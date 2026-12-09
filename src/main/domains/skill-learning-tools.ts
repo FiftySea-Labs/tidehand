@@ -296,6 +296,7 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       sensitiveReason?: string;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      nonBypassableOnTrustedUpgrade?: boolean;
       sessionScopeKey?: string;
       sessionScopeLabel?: string;
       disableRulePersistence?: boolean;
@@ -333,6 +334,7 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       sensitiveReason: 'UNTRUSTED_WORKSPACE_SKILL_READ',
       riskLevel: 'medium',
       approvalType: 'tool_approval',
+      nonBypassableOnTrustedUpgrade: true,
       sessionScopeKey,
       sessionScopeLabel: 'Read workspace skills',
       disableRulePersistence: true,
@@ -713,6 +715,7 @@ export async function executeSkillUpdateOrLearning(deps: {
         sensitiveReason: isLearning ? 'SKILL_LEARNING_CONFIRMATION' : 'SKILL_UPDATE_CONFIRMATION',
         riskLevel: 'medium',
         approvalType: 'settings_action',
+        ...(isLearning ? { nonBypassableOnTrustedUpgrade: true } : {}),
       },
     );
   }

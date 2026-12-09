@@ -146,7 +146,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.attachmentLimitReached': 'Up to {max} attachments can be added per message',
   'mobile.bots.voiceListeningHint': 'Listening… tap to finish',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
-    'Mac automatically assigns an isolated workspace; enabling Trusted mode and custom host paths stay Mac-only.',
+    'Mac automatically assigns an isolated workspace; custom host folder paths stay Mac-only.',
   'mobile.bots.makeLead': 'Make lead',
   'mobile.bots.manageBotGroups': 'Manage BOT groups',
   'mobile.bots.manageGroupsSorting': 'Manage groups & sorting',
@@ -426,5 +426,5 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.enableWorkspaceWriteMessage':
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.enableConfirm': 'Enable',
-  'mobile.bots.trustAndAllow': 'Trust & allow',
+  'mobile.bots.trustAndAllow': 'Always allow (Trusted)',
 });

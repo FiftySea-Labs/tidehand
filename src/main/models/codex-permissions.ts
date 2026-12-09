@@ -2,7 +2,7 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { isSensitivePath } from '../policy/sensitive-paths';
-import type { ToolExecutionProfile } from './execution-profile';
+import { isTrustedOwnerExecutionProfile, type ToolExecutionProfile } from './execution-profile';
 import { record, str } from './types';
 
 const RESTRICTED_PROFILE = 'tidehand-restricted';
@@ -11,11 +11,8 @@ const PLAN_READONLY_PROFILE = 'tidehand-plan-readonly';
 
 function isTrustedFullAccessProfile(executionProfile?: ToolExecutionProfile): boolean {
   return Boolean(
-    executionProfile &&
-      executionProfile.mode === 'native_owner' &&
-      !executionProfile.nonOwner &&
-      executionProfile.permissionPolicy === 'trusted' &&
-      executionProfile.allowNativeShell &&
+    isTrustedOwnerExecutionProfile(executionProfile) &&
+      executionProfile?.allowNativeShell &&
       !executionProfile.planMode &&
       executionProfile.allowNativeFileWrites !== false,
   );

@@ -513,8 +513,9 @@ test('B-36 & B-38: cross_bot_or_self_role_edit and schedule_delete hit safety fl
     assert.equal(asked[0]!.nonBypassableOnTrustedUpgrade, true);
     assert.equal(asked[0]!.riskLevel, 'high');
 
-    // 3. Pending cross_bot/self-role card AND legacy bot_lifecycle card without safetyFloorCategory
-    // MUST remain pending when BOT upgrades from workspace_auto -> trusted.
+    // 3. Pending safety-floor / privilege-escalation / nonBypassableOnTrustedUpgrade cards
+    // MUST remain pending when BOT upgrades from workspace_auto -> trusted, while eligible
+    // non-escalation BOT update and benign tool approval cards settle mid-turn.
     const sessionB = domains.handlers['conversations.create']!({ botId: botB.id, title: 'Main B' }) as Item & {
       id: string;
       version: number;
@@ -531,19 +532,41 @@ test('B-36 & B-38: cross_bot_or_self_role_edit and schedule_delete hit safety fl
 
     const standaloneAttention = createAttention(store, (id) => store.get<Run>('runs', id), Date.now);
     const abortCtrl = new AbortController();
-    const pendingNewCard = standaloneAttention.ask(
+    const pendingPrivilegeFloorCard = standaloneAttention.ask(
       waitingRunB,
       'approval',
       {
         type: 'bot_lifecycle',
-        reason: 'BOT_CROSS_OR_ROLE_EDIT_CONFIRMATION',
+        reason: 'BOT_PERMISSION_WIDEN_CONFIRMATION',
         riskLevel: 'high',
-        safetyFloorCategory: 'cross_bot_or_self_role_edit',
+        safetyFloorCategory: 'privilege_escalation',
         nonBypassableOnTrustedUpgrade: true,
       },
       abortCtrl.signal,
     );
-    const pendingLegacyCard = standaloneAttention.ask(
+    const pendingWidenReasonOnlyCard = standaloneAttention.ask(
+      waitingRunB,
+      'approval',
+      {
+        type: 'bot_lifecycle',
+        reason: 'BOT_CREATE_HIGH_PRIVILEGE',
+        riskLevel: 'high',
+      },
+      abortCtrl.signal,
+    );
+    const pendingNonBypassableCard = standaloneAttention.ask(
+      waitingRunB,
+      'approval',
+      {
+        type: 'flow_approval',
+        reason: 'FLOW_APPROVAL_STEP',
+        riskLevel: 'medium',
+        nonBypassableOnTrustedUpgrade: true,
+      },
+      abortCtrl.signal,
+    );
+    // Eligible non-escalation bot update + benign tool approval card MUST settle on trusted upgrade.
+    const pendingNonEscalationBotCard = standaloneAttention.ask(
       waitingRunB,
       'approval',
       {
@@ -553,19 +576,6 @@ test('B-36 & B-38: cross_bot_or_self_role_edit and schedule_delete hit safety fl
       },
       abortCtrl.signal,
     );
-    const pendingScheduleDelete = standaloneAttention.ask(
-      waitingRunB,
-      'approval',
-      {
-        type: 'schedule_lifecycle',
-        reason: 'SCHEDULE_DELETE_CONFIRMATION',
-        riskLevel: 'high',
-        safetyFloorCategory: 'delete_schedule',
-        nonBypassableOnTrustedUpgrade: true,
-      },
-      abortCtrl.signal,
-    );
-    // Also add one benign non-floor approval card to verify trusted upgrade DOES still settle benign cards.
     const pendingBenignCard = standaloneAttention.ask(
       waitingRunB,
       'approval',
@@ -578,15 +588,21 @@ test('B-36 & B-38: cross_bot_or_self_role_edit and schedule_delete hit safety fl
     );
 
     const settledCount = standaloneAttention.settleBotApprovalsOnTrustedUpgrade(botB.id);
-    assert.equal(settledCount, 1, 'Only benign non-floor card may settle on trusted upgrade');
+    assert.equal(settledCount, 2, 'Only eligible non-floor approvals may settle on trusted upgrade');
 
     const pendingRecords = store
       .list<Item & { status: string; runId: string }>('attention_requests')
       .filter((r) => r.runId === runB.id && r.status === 'pending');
-    assert.equal(pendingRecords.length, 3, 'None of the safety-floor or legacy bot_lifecycle cards may auto-settle');
+    assert.equal(pendingRecords.length, 3, 'None of the safety-floor or nonBypassable cards may auto-settle');
 
     abortCtrl.abort();
-    await Promise.allSettled([pendingNewCard, pendingLegacyCard, pendingScheduleDelete, pendingBenignCard]);
+    await Promise.allSettled([
+      pendingPrivilegeFloorCard,
+      pendingWidenReasonOnlyCard,
+      pendingNonBypassableCard,
+      pendingNonEscalationBotCard,
+      pendingBenignCard,
+    ]);
   } finally {
     await domains.close?.();
     await runtime.shutdown();

@@ -95,18 +95,25 @@ export const NATIVE_REDUNDANT_FILE_TOOLS = new Set([
 export const NATIVE_REDUNDANT_SHELL_TOOLS = new Set(['run_shell']);
 
 /**
- * Returns `SSH_AUTH_SOCK` from the host environment exclusively for interactive
- * owner 1:1 `trusted` native CLI sessions with shell access enabled (and not in
- * read-only Plan Mode) so `ssh`/`git`/`rsync` can authenticate via ssh-agent.
+ * Returns true when an execution profile represents a genuine Owner `trusted`
+ * run (covering both interactive `native_owner` chats and owner
+ * `native_confined_workspace` runs such as schedules, Flows, and owner IM DMs,
+ * while strictly excluding `host_controlled_strict` and non-owner runs).
+ */
+export function isTrustedOwnerExecutionProfile(profile?: ToolExecutionProfile): boolean {
+  return Boolean(
+    profile && profile.mode !== 'host_controlled_strict' && !profile.nonOwner && profile.permissionPolicy === 'trusted',
+  );
+}
+
+/**
+ * Returns `SSH_AUTH_SOCK` from the host environment for owner `trusted` native
+ * CLI runs (interactive 1:1, owner Flows, owner schedules, and owner IM DMs)
+ * with shell access enabled and not in read-only Plan Mode so `ssh`/`git`/`rsync`
+ * can authenticate via ssh-agent.
  */
 export function trustedSshAgentEnv(profile?: ToolExecutionProfile): Record<string, string> {
-  if (
-    profile?.mode !== 'native_owner' ||
-    profile.nonOwner ||
-    profile.permissionPolicy !== 'trusted' ||
-    !profile.allowNativeShell ||
-    profile.planMode
-  ) {
+  if (!isTrustedOwnerExecutionProfile(profile) || !profile?.allowNativeShell || profile.planMode) {
     return {};
   }
   const sock = process.env.SSH_AUTH_SOCK?.trim();
@@ -367,12 +374,14 @@ export function evaluateNativeToolDecision(params: {
 
   const cwd = profile.workspacePath;
   const effectiveDataRoot = dataRoot ?? profile.dataRoot;
-  const trustedNativeOwner =
-    profile.mode === 'native_owner' && !profile.nonOwner && profile.permissionPolicy === 'trusted';
+  // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
+  // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
+  // isolation, Plan Mode, and `dataRoot` / sensitive-path hard denials.
+  const trustedOwnerProfile = isTrustedOwnerExecutionProfile(profile);
   const paths = extractPathsFromToolInput(input, cwd);
   if (profile.denySensitivePaths) {
     const readAllowlist = !isWrite ? profile.allowedReadFiles : undefined;
-    const allowSafeSshConfig = !isWrite && trustedNativeOwner;
+    const allowSafeSshConfig = !isWrite && trustedOwnerProfile;
     for (const target of paths) {
       if (isSensitivePath(target, effectiveDataRoot, cwd, readAllowlist, { allowSafeSshConfig })) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
@@ -395,7 +404,7 @@ export function evaluateNativeToolDecision(params: {
       }
     }
     if (profile.denySensitivePaths) {
-      if (trustedNativeOwner) {
+      if (trustedOwnerProfile) {
         if (shellReferencesDataRoot(cmd, effectiveDataRoot, cwd, cwd)) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
         }
@@ -405,10 +414,6 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);
-    // Allow shell commands for owner `trusted` profiles across both `native_owner` and
-    // `native_confined_workspace` (owner Flows, schedules, owner IM DMs), while preserving
-    // sensitive-path (`dataRoot`) denials and SEC-03 `host_controlled_strict` isolation.
-    const trustedOwnerProfile = !profile.nonOwner && profile.permissionPolicy === 'trusted';
 
     if (!trustedOwnerProfile && assessment.risk === 'dangerous_blocked') {
       const blockReasons = assessment.reasons;

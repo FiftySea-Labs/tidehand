@@ -166,7 +166,7 @@ export const enAttention = {
   'attention.ui.allowSessionScoped': 'Allow for session: {scope}',
   'attention.ui.rememberRuleForBot': 'Remember for this BOT: {scope}',
   'attention.ui.rememberRuleForFlow': 'Remember for this Flow: {scope}',
-  'attention.ui.highRiskFooterHint': 'High-risk action · single-use confirmation only',
+  'attention.ui.highRiskFooterHint': 'High-risk action · requires two-step confirmation (shortcut disabled)',
   'attention.ui.highRiskStep1': 'High risk · Click to arm',
   'attention.ui.highRiskStep2': 'Click again to confirm',
   'attention.ui.highRiskMobileStep1': 'High risk · Tap to arm',
@@ -179,12 +179,12 @@ export const enAttention = {
   'attention.ui.connectMcp': 'Connect MCP',
   'attention.ui.sendAnswer': 'Send answer',
   'attention.ui.switchWorkspaceAuto': 'Switch to Workspace auto',
-  'attention.ui.switchTrusted': 'Switch to Trusted',
+  'attention.ui.switchTrusted': 'Always allow (Switch to Trusted)',
   'attention.ui.switchTrustedConfirmTitle': 'Enable Trusted mode?',
   'attention.ui.switchTrustedConfirmBody':
     'Trusted mode runs local tools automatically for owner 1:1 chats and schedules—including unsandboxed shell, enabled MCP apps, built-in browser, desktop control, and file writes—without routine prompts. Privilege escalation still requires confirmation, protected host data paths remain blocked, and external group chats or non-owner runs never inherit trusted mode.',
   'attention.ui.switchTrustedConfirmAction': 'Enable Trusted & Allow',
-  'attention.ui.switchFlowTrusted': 'Switch Flow to Trusted',
+  'attention.ui.switchFlowTrusted': 'Always allow (Switch Flow to Trusted)',
   'attention.ui.switchFlowTrustedConfirmTitle': 'Enable Trusted mode for this Flow?',
   'attention.ui.switchFlowTrustedConfirmBody':
     '"{name}" will run tools automatically for owner-triggered runs—including enabled MCP apps, built-in browser, desktop control, and workspace writes—without routine confirmation prompts. Explicit Flow approval steps and privilege escalation still require confirmation.',

@@ -389,6 +389,12 @@
   gap: 12px;
   flex-wrap: wrap;
 }
+.sem-attention-footer-hints {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
 .inline-attention-secondary-links {
   display: inline-flex;
   align-items: center;
@@ -398,11 +404,16 @@
 .inline-attention-secondary-links .text-link,
 .inline-attention-upgrade {
   font-size: 12.5px;
-  color: var(--muted);
+  font-weight: 500;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-strong, var(--line));
 }
 .inline-attention-secondary-links .text-link:hover,
 .inline-attention-upgrade:hover {
   color: var(--text);
+  text-decoration-color: currentColor;
 }
 .inline-attention-actions {
   display: flex;

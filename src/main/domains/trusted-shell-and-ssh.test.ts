@@ -835,9 +835,101 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
     assert.equal(sshSearchEntry.isVisible({ isDesktop: true, isRemoteHost: false, language: 'en' } as never), true);
     assert.equal(sshSearchEntry.isVisible({ isDesktop: true, isRemoteHost: true, language: 'en' } as never), false);
 
-    // 6. CR Suggestion #5: trustedSshAgentEnv propagates SSH_AUTH_SOCK only for trusted native_owner with shell
+    // 6. CR Suggestion #5 + G-2 parity: trustedSshAgentEnv, allowSafeSshConfig, shellReferencesDataRoot,
+    //    and Codex danger-full-access align across owner `trusted` native_owner and native_confined_workspace
+    //    (owner schedules, Flows, owner IM DMs) while keeping host_controlled_strict / nonOwner / planMode /
+    //    workspace_auto isolated.
     process.env.SSH_AUTH_SOCK = '/tmp/cr-agent.sock';
     assert.deepEqual(trustedSshAgentEnv(trustedProfile), { SSH_AUTH_SOCK: '/tmp/cr-agent.sock' });
+
+    const scheduledTrustedRun: Run = {
+      ...fakeRun,
+      request: {
+        ...fakeRun.request,
+        trigger: 'schedule',
+        origin: { kind: 'schedule', scheduleId: 'sched-ops-1', unattended: true },
+      },
+    };
+    const scheduledTrustedProfile = resolveExecutionProfile({
+      run: scheduledTrustedRun,
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(scheduledTrustedProfile.mode, 'native_confined_workspace');
+    assert.deepEqual(trustedSshAgentEnv(scheduledTrustedProfile), { SSH_AUTH_SOCK: '/tmp/cr-agent.sock' });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: scheduledTrustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(realSshDir, 'config') },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: scheduledTrustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(realSshDir, 'id_ed25519') },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: scheduledTrustedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'source .env && ssh -F ~/.ssh/config home-box uptime' },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: scheduledTrustedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: `cat "${join(dataRoot, 'state.sqlite')}"` },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+    const codexScheduledTrusted = codexThreadPermissions(ws, scheduledTrustedProfile);
+    assert.equal(codexScheduledTrusted.sandbox, 'danger-full-access');
+    assert.equal(codexScheduledTrusted.approvalPolicy, 'untrusted');
+
+    // Non-owner and external group runs remain host_controlled_strict and never get SSH_AUTH_SOCK or full access.
+    const strictGroupProfile = resolveExecutionProfile({
+      run: {
+        ...fakeRun,
+        request: {
+          ...fakeRun.request,
+          origin: { kind: 'channel', chatType: 'group', isOwner: true },
+        },
+      },
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(strictGroupProfile.mode, 'host_controlled_strict');
+    assert.deepEqual(trustedSshAgentEnv(strictGroupProfile), {});
+
     const autoProfile = resolveExecutionProfile({
       run: fakeRun,
       prepared: {

@@ -1,3 +1,4 @@
+import { NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS } from '@tidehand/remote-protocol';
 import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
 import { isInteractiveBotMessage, isUnattendedFailClosedRun } from './run-origin';
 
@@ -184,18 +185,10 @@ export function isTrustedOwnerBypass(
 
 /**
  * Unattended block reason codes that remain gated even after upgrading the
- * blocked executor to `trusted` mode (privilege-escalation prompts, group-chat
- * mutations, external-group workspace reads, or unclassified native tools).
+ * blocked executor to `trusted` mode. Shared with interactive approval upgrade
+ * eligibility via `@tidehand/remote-protocol` so host and clients stay aligned.
  */
-export const NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS: ReadonlySet<string> = new Set([
-  'FLOW_PERMISSION_WIDEN_CONFIRMATION',
-  'BOT_PERMISSION_WIDEN_CONFIRMATION',
-  'BOT_CREATE_HIGH_PRIVILEGE',
-  'FLOW_CREATE_HIGH_PRIVILEGE',
-  'EXTERNAL_GROUP_WORKSPACE_READ',
-  'UNKNOWN_NATIVE_TOOL_REVIEW',
-  'GROUP_CHAT_MUTATION_APPROVAL',
-]);
+export const NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS: ReadonlySet<string> = NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS;
 
 /**
  * Host-authoritative decision for whether upgrading the blocked executor to

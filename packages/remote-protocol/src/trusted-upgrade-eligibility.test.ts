@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  isTrustedUpgradeEligibleApprovalDetails,
+  NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS,
+  NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES,
+} from './trusted-upgrade-eligibility';
+
+test('isTrustedUpgradeEligibleApprovalDetails allows eligible routine and high-risk approvals', () => {
+  const eligibleCases: Array<[string, Record<string, unknown>]> = [
+    ['routine workspace write', { toolName: 'write_file', riskLevel: 'low' }],
+    [
+      'high-risk networked shell',
+      {
+        type: 'controlled_shell',
+        toolName: 'run_shell',
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'SHELL_NETWORK_ACCESS_REVIEW',
+      },
+    ],
+    [
+      'dangerous shell command',
+      {
+        type: 'controlled_shell',
+        toolName: 'run_shell',
+        riskLevel: 'high',
+        destructive: true,
+        shellCatastrophic: true,
+        reason: 'SHELL_DANGEROUS_COMMAND_REVIEW',
+      },
+    ],
+    [
+      'external file write',
+      {
+        type: 'object_action',
+        toolName: 'write_file',
+        riskLevel: 'high',
+        external: true,
+        externalFile: true,
+        outsideWorkspace: true,
+        reason: 'EXTERNAL_FILE_WRITE_REVIEW',
+      },
+    ],
+    [
+      'drifted or destructive MCP tool',
+      {
+        type: 'local_mcp_tool',
+        toolName: 'mcp_notion_delete',
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'MCP_DEFINITION_DRIFT',
+      },
+    ],
+    [
+      'computer use action including unverified frontmost app',
+      {
+        type: 'computer_use',
+        toolName: 'cua_type',
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'FRONTMOST_APP_UNVERIFIED',
+      },
+    ],
+    [
+      'mutating vault HTTP request',
+      {
+        type: 'controlled_http',
+        toolName: 'http_request',
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'VAULT_HTTP_INJECTION_REVIEW',
+      },
+    ],
+    [
+      'non-escalation BOT lifecycle or settings action',
+      {
+        type: 'bot_lifecycle',
+        toolName: 'update_bot',
+        riskLevel: 'medium',
+        reason: 'BOT_UPDATE_CONFIRMATION',
+      },
+    ],
+    [
+      'non-escalation settings action',
+      {
+        type: 'settings_action',
+        toolName: 'app_settings_update',
+        riskLevel: 'medium',
+      },
+    ],
+  ];
+
+  for (const [label, details] of eligibleCases) {
+    assert.equal(isTrustedUpgradeEligibleApprovalDetails(details), true, `expected eligible: ${label}`);
+  }
+});
+
+test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, handoffs, SEC-03, and untrusted workspace skills', () => {
+  assert.equal(isTrustedUpgradeEligibleApprovalDetails(undefined), false);
+
+  const blockedCases: Array<[string, Record<string, unknown>]> = [
+    ['privilege escalation safety floor', { safetyFloorCategory: 'privilege_escalation', riskLevel: 'high' }],
+    ['explicit nonBypassableOnTrustedUpgrade flag', { nonBypassableOnTrustedUpgrade: true }],
+    ['workspace skill trust eligible flag', { workspaceSkillTrustEligible: true }],
+    ['native group chat id', { groupChatId: 'grp-1' }],
+    ['root group chat id', { rootGroupChatId: 'grp-root' }],
+    ['owner_dm_only approval route', { approvalRoute: 'owner_dm_only' }],
+    ['ownerDmOnly flag', { ownerDmOnly: true }],
+    ['requesterOnly flag', { requesterOnly: true }],
+  ];
+
+  for (const [label, details] of blockedCases) {
+    assert.equal(isTrustedUpgradeEligibleApprovalDetails(details), false, `expected blocked: ${label}`);
+  }
+
+  for (const blockedType of NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES) {
+    assert.equal(
+      isTrustedUpgradeEligibleApprovalDetails({ type: blockedType }),
+      false,
+      `expected blocked type: ${blockedType}`,
+    );
+    assert.equal(
+      isTrustedUpgradeEligibleApprovalDetails({ approvalType: blockedType }),
+      false,
+      `expected blocked approvalType: ${blockedType}`,
+    );
+  }
+
+  for (const blockedReason of NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS) {
+    assert.equal(
+      isTrustedUpgradeEligibleApprovalDetails({ reason: blockedReason }),
+      false,
+      `expected blocked reason: ${blockedReason}`,
+    );
+    assert.equal(
+      isTrustedUpgradeEligibleApprovalDetails({ sensitiveReason: blockedReason }),
+      false,
+      `expected blocked sensitiveReason: ${blockedReason}`,
+    );
+  }
+});
