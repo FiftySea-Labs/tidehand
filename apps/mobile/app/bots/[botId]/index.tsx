@@ -889,7 +889,7 @@ export default function BotChatScreen() {
     handleSend,
     retryingFailedRunId,
     handleRetryFailedRun,
-    handleEditLastUserMessage,
+    handleEditFailedUserMessage,
     handleInspectFailedRun,
     handleDismissFailedRun,
   } = useBotChatSlashAndSend({
@@ -944,6 +944,13 @@ export default function BotChatScreen() {
     sendBotMessage,
     retryBotMessage,
   });
+
+  const handleOpenFailedSchedule = useCallback((scheduleId: string) => {
+    const matched = useFlowStore.getState().schedules.find((s) => s.id === scheduleId);
+    if (!matched) return;
+    setEditingSchedule(matched);
+    setShowAddSchedule(true);
+  }, []);
 
   useKeyCommand(
     'send',
@@ -1069,7 +1076,8 @@ export default function BotChatScreen() {
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
-            onEditLastMessage={canChat ? handleEditLastUserMessage : undefined}
+            onEditFailedUserMessage={canChat ? handleEditFailedUserMessage : undefined}
+            onOpenSchedule={allowCreateSchedule ? handleOpenFailedSchedule : undefined}
             onInspectFailedRun={handleInspectFailedRun}
             onDismissFailedRun={handleDismissFailedRun}
             onOpenTriggerDetail={handleOpenTriggerDetail}

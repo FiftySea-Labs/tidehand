@@ -1099,12 +1099,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onRewind={(msg) => setRewindTarget(msg)}
         onRetryRun={retryRun}
         onEditResend={editAndResend}
-        onEditLastUserDraft={() => {
-          const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
-          if (previous) {
-            setDraft(previous);
-            input?.focus();
-          }
+        onEditFailedUserDraft={(text) => {
+          setDraft(text);
+          input?.focus();
         }}
         onDelete={deleteMessage}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}

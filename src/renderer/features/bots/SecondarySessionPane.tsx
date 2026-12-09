@@ -20,6 +20,7 @@ import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
+import { resolveDesktopFailedTurnEditableUserMessage } from '../../shared/execution/failedTurnRecovery';
 import { persistFailedTurnDismiss } from './page/dismissFailedBotTurn';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
@@ -631,29 +632,32 @@ export function SecondarySessionPane(props: {
               }
             >
               <Show when={latestRun()}>
-                {(failed) => (
-                  <ChatTurnErrorCard
-                    run={failed()}
-                    retrying={action.pending()}
-                    onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
-                    onEditAndResend={
-                      props.bot.archived || session()?.archived
-                        ? undefined
-                        : () => {
-                            const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
-                            if (previous) {
-                              setDraft(previous);
-                              inputEl?.focus();
+                {(failed) => {
+                  const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), transcript());
+                  return (
+                    <ChatTurnErrorCard
+                      run={failed()}
+                      retrying={action.pending()}
+                      onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
+                      onEditAndResend={
+                        props.bot.archived || session()?.archived || !editableUser()
+                          ? undefined
+                          : () => {
+                              const target = editableUser();
+                              if (target) {
+                                setDraft(target.text);
+                                inputEl?.focus();
+                              }
                             }
-                          }
-                    }
-                    onDismiss={() => {
-                      setDismissedFailedRunId(failed().id);
-                      persistFailedTurnDismiss(props.sessionId, failed().id);
-                    }}
-                    onSwitched={refreshHostViews}
-                  />
-                )}
+                      }
+                      onDismiss={() => {
+                        setDismissedFailedRunId(failed().id);
+                        persistFailedTurnDismiss(props.sessionId, failed().id);
+                      }}
+                      onSwitched={refreshHostViews}
+                    />
+                  );
+                }}
               </Show>
             </Show>
           </div>

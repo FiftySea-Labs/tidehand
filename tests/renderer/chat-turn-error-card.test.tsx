@@ -162,4 +162,65 @@ describe('ChatTurnErrorCard', () => {
     );
     expect(retryButtons).toHaveLength(0);
   });
+
+  it('hides retry and edit-resend for scheduled failures and links directly to the schedule', async () => {
+    const onRetry = vi.fn();
+    const onEditAndResend = vi.fn();
+    view = renderWithProviders(
+      () => (
+        <ChatTurnErrorCard
+          run={makeFailedRun({
+            id: 'run-sched-1',
+            status: 'interrupted',
+            error: 'EXECUTION_UNKNOWN',
+            request: {
+              requestId: 'req-sched-1',
+              trigger: 'schedule',
+              executor: { kind: 'bot', id: 'bot-1' },
+              target: { sessionId: 'sess-sched-1' },
+              origin: { scheduleId: 'sched-poem', sourceLabel: 'Morning Reading' },
+            },
+          })}
+          onRetry={onRetry}
+          onEditAndResend={onEditAndResend}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    const actionButtons = Array.from(view.container.querySelectorAll('button.chat-error-btn'));
+    expect(actionButtons.some((btn) => btn.textContent?.includes('重试'))).toBe(false);
+    expect(actionButtons.some((btn) => btn.textContent?.includes('编辑重发'))).toBe(false);
+
+    const scheduleLink = Array.from(view.container.querySelectorAll('a.chat-error-btn')).find((link) =>
+      link.textContent?.includes('查看定时任务'),
+    ) as HTMLAnchorElement | undefined;
+    expect(scheduleLink).toBeDefined();
+    expect(scheduleLink?.getAttribute('href')).toContain('schedules/sched-poem');
+  });
+
+  it('hides retry, edit-resend, and schedule link for proactive failures', async () => {
+    view = renderWithProviders(() => (
+      <ChatTurnErrorCard
+        run={makeFailedRun({
+          id: 'run-proactive-1',
+          status: 'failed',
+          error: 'EXECUTION_UNKNOWN',
+          request: {
+            requestId: 'req-proactive-1',
+            trigger: 'proactive',
+            executor: { kind: 'bot', id: 'bot-1' },
+            target: { sessionId: 'sess-1' },
+          },
+        })}
+        onRetry={vi.fn()}
+        onEditAndResend={vi.fn()}
+      />
+    ));
+    await flushUi();
+
+    expect(view.container.querySelectorAll('button.chat-error-btn')).toHaveLength(0);
+    expect(view.container.querySelectorAll('a.chat-error-btn')).toHaveLength(0);
+  });
 });

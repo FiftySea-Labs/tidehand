@@ -6,6 +6,7 @@ import { refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import type { A2uiUserAction } from '../../../shared/execution/a2ui';
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
 import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
 import { ErrorNotice, Loading } from '../../../ui/live';
@@ -50,7 +51,7 @@ export interface BotTranscriptBodyProps {
   onRewind: (message: ConversationMessage) => void;
   onRetryRun: (runId: string) => void;
   onEditResend: (message: ConversationMessage, nextText: string) => void;
-  onEditLastUserDraft: () => void;
+  onEditFailedUserDraft: (text: string) => void;
   onDelete: (message: ConversationMessage) => void;
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onInspectDiff: (cs: TurnChangeSetSummary, initialFile?: string) => void;
@@ -172,19 +173,31 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         }
       >
         <Show when={props.latestRun}>
-          {(failed) => (
-            <ChatTurnErrorCard
-              run={failed()}
-              retrying={props.actionPending}
-              onRetry={props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)}
-              onEditAndResend={props.bot.archived || props.session?.archived ? undefined : props.onEditLastUserDraft}
-              onDismiss={() => {
-                props.onDismissFailedRun(failed().id);
-                persistFailedTurnDismiss(props.session?.id, failed().id);
-              }}
-              onSwitched={refreshHostViews}
-            />
-          )}
+          {(failed) => {
+            const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), props.transcript);
+            return (
+              <ChatTurnErrorCard
+                run={failed()}
+                retrying={props.actionPending}
+                onRetry={
+                  props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
+                }
+                onEditAndResend={
+                  props.bot.archived || props.session?.archived || !editableUser()
+                    ? undefined
+                    : () => {
+                        const target = editableUser();
+                        if (target) props.onEditFailedUserDraft(target.text);
+                      }
+                }
+                onDismiss={() => {
+                  props.onDismissFailedRun(failed().id);
+                  persistFailedTurnDismiss(props.session?.id, failed().id);
+                }}
+                onSwitched={refreshHostViews}
+              />
+            );
+          }}
         </Show>
       </Show>
     </div>

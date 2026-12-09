@@ -11,6 +11,7 @@ import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
 import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
+import { resolveMobileFailedTurnEditableUserMessage } from '../features/bots/failedTurnRecovery';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
 import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
@@ -447,7 +448,9 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   botId: string;
   sessionId: string | undefined;
+  messages: readonly MobileChatMessage[];
   lastMessage?: MobileChatMessage;
+  editableScheduleIds?: ReadonlySet<string>;
   language: MobileLanguage;
   streamingMode?: MobileStreamingMode;
   allowDownloadAttach: boolean;
@@ -479,7 +482,8 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
-  onEditLastMessage?: () => void;
+  onEditFailedUserMessage?: (msg: MobileChatMessage) => void;
+  onOpenSchedule?: (scheduleId: string) => void;
   onInspectFailedRun?: (runId: string) => void;
   onDismissFailedRun?: (runId: string) => void;
   onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
@@ -542,6 +546,16 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
 
   const showStreamingWait = Boolean(isStreaming && !isWaiting && attentionCount === 0 && !hasLiveBody);
   const showFailedCard = Boolean(failedRun && !isStreaming);
+  const editableFailedUserMessage = useMemo(
+    () => (showFailedCard && failedRun ? resolveMobileFailedTurnEditableUserMessage(failedRun, props.messages) : null),
+    [failedRun, props.messages, showFailedCard],
+  );
+  const canOpenFailedSchedule = Boolean(
+    showFailedCard &&
+      failedRun?.scheduleId &&
+      props.onOpenSchedule &&
+      props.editableScheduleIds?.has(failedRun.scheduleId),
+  );
   const liveTrigger = sessionStream ? normalizeMessageTriggerMeta(sessionStream.trigger) : undefined;
   const isDuplicateSettledTail = Boolean(
     sessionStream && props.lastMessage?.role === 'assistant' && props.lastMessage.runId === sessionStream.runId,
@@ -635,7 +649,12 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
           language={props.language}
           retrying={props.retryingFailedRunId === failedRun.runId}
           onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
-          onEditAndResend={props.onEditLastMessage}
+          onEditAndResend={
+            props.onEditFailedUserMessage && editableFailedUserMessage
+              ? () => props.onEditFailedUserMessage?.(editableFailedUserMessage)
+              : undefined
+          }
+          onOpenSchedule={canOpenFailedSchedule ? props.onOpenSchedule : undefined}
           onInspectRun={props.onInspectFailedRun}
           onDismiss={props.onDismissFailedRun}
           onNotice={props.onNotice}
@@ -1037,7 +1056,9 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         <BotLiveStreamFooter
           botId={props.botId}
           sessionId={props.sessionId}
+          messages={props.messages}
           lastMessage={lastMessage}
+          editableScheduleIds={editableScheduleIds}
           language={props.language}
           streamingMode={props.streamingMode}
           allowDownloadAttach={props.allowDownloadAttach}
@@ -1056,7 +1077,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onCancelRun={props.onCancelRun}
           retryingFailedRunId={props.retryingFailedRunId}
           onRetryFailedRun={props.onRetryFailedRun}
-          onEditLastMessage={props.onEditLastMessage}
+          onEditFailedUserMessage={props.onEditFailedUserMessage}
+          onOpenSchedule={props.onOpenSchedule}
           onInspectFailedRun={props.onInspectFailedRun}
           onDismissFailedRun={props.onDismissFailedRun}
           onOpenTriggerDetail={props.onOpenTriggerDetail}
@@ -1066,19 +1088,22 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     ),
     [
       centeredColumnStyle,
+      editableScheduleIds,
       lastMessage,
       props.allowDownloadAttach,
       props.botId,
       props.inlineAttentions,
       props.inlineAttentionOmitThroughRunIds,
       props.language,
+      props.messages,
       props.onCancelRun,
       props.onDismissFailedRun,
       props.onDownloadAttachment,
-      props.onEditLastMessage,
+      props.onEditFailedUserMessage,
       props.onInspectFailedRun,
       props.onLoadAttentionFullPayload,
       props.onNotice,
+      props.onOpenSchedule,
       props.onOpenTriggerDetail,
       props.onPromoteQueuedToSteer,
       props.onResumePausedQueue,

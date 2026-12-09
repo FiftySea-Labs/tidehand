@@ -247,6 +247,10 @@ export interface MobileFailedRunSummary {
   steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
   stepNotes?: MobileRunStepNote[];
   userMessageId?: string;
+  /** Origin trigger kind (e.g. `bot_message`, `schedule`, `schedule_trial`, `proactive`). */
+  triggerKind?: string;
+  /** Associated schedule rule ID when the failed run was triggered by a schedule. */
+  scheduleId?: string;
   /** False for proactive/scheduled/webhook triggers that cannot be retried via conversations.retry. */
   retryable?: boolean;
   /** Distinguishes real-time failures from hydrated history to prevent spurious haptics on reopen. */
@@ -373,8 +377,24 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
       });
     }
   }
-  const trigger = typeof req?.trigger === 'string' ? req.trigger : undefined;
-  const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : trigger ? trigger === 'bot_message' : true;
+  const reqOrigin =
+    req?.origin && typeof req.origin === 'object' && !Array.isArray(req.origin)
+      ? (req.origin as Record<string, unknown>)
+      : undefined;
+  const triggerKind =
+    typeof obj.triggerKind === 'string' && obj.triggerKind.trim()
+      ? obj.triggerKind.trim()
+      : typeof req?.trigger === 'string' && req.trigger.trim()
+        ? req.trigger.trim()
+        : undefined;
+  const scheduleId =
+    typeof obj.scheduleId === 'string' && obj.scheduleId.trim()
+      ? obj.scheduleId.trim()
+      : typeof reqOrigin?.scheduleId === 'string' && reqOrigin.scheduleId.trim()
+        ? reqOrigin.scheduleId.trim()
+        : undefined;
+  const retryable =
+    typeof obj.retryable === 'boolean' ? obj.retryable : triggerKind ? triggerKind === 'bot_message' : true;
   const source = obj.source === 'live' ? 'live' : 'hydrated';
   return {
     runId,
@@ -388,6 +408,8 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     ...(steps && steps.length > 0 ? { steps } : {}),
     ...(stepNotes.length > 0 ? { stepNotes } : {}),
     ...(userMessageId ? { userMessageId } : {}),
+    ...(triggerKind ? { triggerKind } : {}),
+    ...(scheduleId ? { scheduleId } : {}),
     retryable,
     source,
   };
