@@ -31,6 +31,12 @@ export interface ShellRiskAssessment {
    */
   prefixKey?: string;
   prefixLabel?: string;
+  /**
+   * True when the command invokes a binary or subcommand whose primary intent is
+   * outbound network access (e.g. `curl`, `ssh`, `git push`, `npm install`).
+   * Offline sandbox auto-allow under `workspace_auto` stays gated when true.
+   */
+  hasNetworkIntent?: boolean;
 }
 
 export const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([

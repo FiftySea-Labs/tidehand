@@ -93,8 +93,8 @@ test('Task workspacePath and three-tier permissionPolicy persist across versions
     assert.ok(lastToolError instanceof Error);
     assert.equal((lastToolError as Error).message, 'TOOL_PERMISSION_REQUIRED');
 
-    // 2. Switch to explicit `ask`: read_file is no longer exposed without an explicit folder grant.
-    readPath = join(workspace, 'report.txt');
+    // 2. Switch to explicit `ask`: bound workspacePath retains read-only read_file in parity with ask BOT.
+    readPath = join(workspace, 'report.md');
     const updated = await invoke<{ id: string; version: number; permissionPolicy: string }>('flows.save', {
       id: created.id,
       expectedVersion: created.version,
@@ -114,7 +114,7 @@ test('Task workspacePath and three-tier permissionPolicy persist across versions
 
     const r3 = await invoke<{ runId: string }>('flows.start', { flowId: created.id, requestId: 'req-3', input: {} });
     await runtime.runs.wait(r3.runId);
-    assert.equal(lastToolResult, 'NO_READ_TOOL');
+    assert.deepEqual(lastToolResult, { text: 'Quarterly metrics: 99.8% uptime' });
   } finally {
     await cleanup();
   }

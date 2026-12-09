@@ -201,7 +201,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     ) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
-    return;
+    return false;
   }
 
   const allowedRoot = cwd ?? executionProfile.workspacePath;
@@ -218,7 +218,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
-    return;
+    return false;
   }
 
   const readOnly = executionProfile.planMode === true || executionProfile.allowNativeFileWrites === false;
@@ -236,4 +236,36 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
   }
+  const sandboxObj = record(response.sandbox);
+  const networkConfirmedOff =
+    activeProfileId === WORKSPACE_PROFILE ||
+    (activeSandbox === 'workspace-write' && sandboxObj.networkAccess === false);
+  return Boolean(
+    process.platform === 'darwin' &&
+      !readOnly &&
+      !executionProfile.nonOwner &&
+      executionProfile.permissionPolicy === 'workspace_auto' &&
+      networkConfirmedOff,
+  );
+}
+
+/**
+ * Returns true when a Codex `requestApproval` payload asks to break out of the
+ * active offline workspace sandbox (additional permissions, network access, or
+ * escalated sandbox execution). Such requests must never be auto-allowed under
+ * `workspace_auto` offline-sandbox rules.
+ */
+export function codexApprovalRequestsSandboxEscalation(params: Data): boolean {
+  if (!params || typeof params !== 'object') return false;
+  if (params.additionalPermissions && typeof params.additionalPermissions === 'object') return true;
+  if (params.networkApprovalContext && typeof params.networkApprovalContext === 'object') return true;
+  if (params.networkAccess === true || params.withEscalatedPermissions === true) return true;
+  if (typeof params.sandboxPermissions === 'string' && params.sandboxPermissions.trim()) return true;
+  if (params.sandboxPermissions && typeof params.sandboxPermissions === 'object') return true;
+  if (typeof params.grantRoot === 'string' && params.grantRoot.trim()) return true;
+  if (params.escalation && typeof params.escalation === 'object') return true;
+  if (typeof params.sandboxPolicy === 'string' && /danger|full|network|unrestricted/i.test(params.sandboxPolicy)) {
+    return true;
+  }
+  return false;
 }

@@ -652,6 +652,13 @@
   font-weight: 600;
   color: var(--muted);
 }
+.group-inspector-safety-note {
+  margin: 0;
+  padding: 8px 0 4px 12px;
+  border-left: 1.5px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .group-member-row {
   display: flex;
   align-items: center;

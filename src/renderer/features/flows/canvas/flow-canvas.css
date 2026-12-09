@@ -877,6 +877,31 @@
   min-width: 0;
 }
 
+.flow-node-policy-notice {
+  display: grid;
+  gap: 8px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.flow-node-policy-notice.is-warning {
+  border-left-color: var(--status-warning);
+  color: var(--text);
+}
+
+.flow-node-policy-notice p {
+  margin: 0;
+}
+
+.flow-node-policy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .flow-node-advanced-toggle {
   display: flex;
   align-items: center;

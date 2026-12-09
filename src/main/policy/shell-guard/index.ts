@@ -28,7 +28,14 @@ import {
   type ShellSegment,
 } from './parser';
 
+import {
+  detectShellNetworkIntent,
+  shellSegmentsReferenceOutsideWorkspace,
+  shellTouchesWorkspaceSkillPath,
+} from './workspace-intent';
+
 export type { ShellRiskAssessment, ShellRiskLevel, ShellSegment };
+export { detectShellNetworkIntent, shellSegmentsReferenceOutsideWorkspace, shellTouchesWorkspaceSkillPath };
 
 function normalizedHostHomeDir(): string {
   try {
@@ -1012,6 +1019,7 @@ function assessShellCommandInternal(
 
   const allReadonly = segments.every((seg) => isSegmentSafeReadonly(seg, workspaceRoot));
   const prefix = derivePrefix(segments);
+  const hasNetworkIntent = detectShellNetworkIntent(segments);
 
   return {
     risk: allReadonly ? 'safe_readonly' : 'workspace_write',
@@ -1019,6 +1027,7 @@ function assessShellCommandInternal(
     catastrophicReasons: [],
     reasons: [],
     segments,
+    hasNetworkIntent,
     ...(prefix ? { prefixKey: prefix.key, prefixLabel: prefix.label } : {}),
   };
 }

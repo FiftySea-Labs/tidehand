@@ -109,7 +109,18 @@ test('P1/P1.5 tools stay deferred within 12KB Eager budget for both BOT and Flow
     ok(flowDirect.includes(ATTACH_FILE_SPEC.name), 'Flow should expose attach_file directly');
     ok(flowDeferred.includes(READ_TOOL_RESULT_SPEC.name), 'Flow should expose read_tool_result');
     ok(flowDeferred.includes('browser_export_pdf'), 'Flow should expose browser_export_pdf');
-    ok(!flowDeferred.includes('browser_handoff'), 'Unattended Flow must NOT expose browser_handoff');
+    ok(flowDeferred.includes('browser_handoff'), 'Manual Flow should expose browser_handoff in parity with BOT');
+
+    const scheduledRun = runtime.runs.start({
+      requestId: 'req-budget-flow-scheduled',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+      origin: { kind: 'schedule', unattended: true },
+    });
+    equal((await runtime.runs.wait(scheduledRun.id)).status, 'succeeded');
+    ok(!flowDeferred.includes('browser_handoff'), 'Unattended/scheduled Flow must NOT expose browser_handoff');
   } finally {
     await runtime.shutdown();
     await domains.close();

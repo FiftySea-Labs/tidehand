@@ -1362,14 +1362,14 @@ test('R5-32: Flow tightening revokes approval rules including allowShell true ->
     rules.save({ executor: ref, scopeKey: 'mcp:s1:read', scopeLabel: 'read', toolName: 'mcp_read' });
     assert.equal(rules.matches(ref, 'run_shell:git'), true);
 
-    // Direct helper check: Flow allowShell true -> undefined revokes shell rules.
+    // Direct helper check: Flow allowShell true -> false (opt-out tightening) revokes shell rules.
     const removed = revokeExecutorRulesOnTightening(
       store,
       ref,
       { allowShell: true, permissionPolicy: 'workspace_auto', workspacePath: ws },
-      { allowShell: undefined, permissionPolicy: 'workspace_auto', workspacePath: ws },
+      { allowShell: false, permissionPolicy: 'workspace_auto', workspacePath: ws },
     );
-    assert.equal(removed, 1, 'Flow allowShell true -> undefined must revoke shell rule');
+    assert.equal(removed, 1, 'Flow allowShell true -> false must revoke shell rule');
     assert.equal(rules.matches(ref, 'run_shell:git'), false);
     assert.equal(rules.matches(ref, 'mcp:s1:read'), true);
 

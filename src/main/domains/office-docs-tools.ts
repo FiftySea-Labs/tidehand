@@ -905,7 +905,7 @@ async function writeScopedDocument(deps: {
 
   const isGroupChannel =
     execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-  if (ws.policy === 'ask' || isGroupChannel) {
+  if ((ws.policy === 'ask' && !ws.isEphemeralOutput) || isGroupChannel) {
     await approveWrite(relPath);
   }
 

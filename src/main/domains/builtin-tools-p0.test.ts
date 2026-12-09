@@ -543,7 +543,7 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
     // symlink escape blocked
     assert.equal(symlinkError, 'RESOURCE_OUT_OF_SCOPE');
 
-    // Task with permissionPolicy='ask' still does NOT expose workspace read tools without explicit grant
+    // Task with permissionPolicy='ask' and bound workspacePath aligns with ask BOT by exposing read-only workspace tools.
     const task = harness.domains.handlers['flows.save']({
       definition: {
         name: 'Strict Task',
@@ -561,7 +561,7 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
     }) as { runId: string };
     const taskRun = await harness.runtime.runs.wait(taskStart.runId);
     assert.equal(taskRun.status, 'succeeded');
-    assert.equal(taskSawReadTool, false);
+    assert.equal(taskSawReadTool, true);
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });

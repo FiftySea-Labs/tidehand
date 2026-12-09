@@ -278,7 +278,7 @@ function inspectFlowVersionElevation(
     parts.push(`permissionPolicy ${currentPolicy} -> ${targetPolicy} (v${targetVersion})`);
     if (targetPolicy === 'trusted') requiresHostNotice = true;
   }
-  if (snapshot.allowShell === true && current.allowShell !== true) {
+  if (snapshot.allowShell !== false && current.allowShell === false) {
     fields.push('allowShell');
     parts.push(`allowShell false -> true (v${targetVersion})`);
     requiresHostNotice = true;
@@ -369,7 +369,20 @@ function inspectPrivilegeElevation(
     const { id: flowId } = resolveEntityIdStrict(input, 'id', 'flowId');
     const existing = flowId
       ? store.get<
-          Item & { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean }
+          Item & {
+            name?: string;
+            permissionPolicy?: string;
+            allowShell?: boolean;
+            allowWorkspaceWrite?: boolean;
+            steps?: Array<{
+              id?: string;
+              kind?: string;
+              targetBotId?: string;
+              targetFlowId?: string;
+              approvedTargetPolicyRank?: number;
+              capChildPolicyToFlow?: boolean;
+            }>;
+          }
         >(STORE_TABLES.flows, flowId)
       : undefined;
     const fields: string[] = [];
@@ -401,7 +414,7 @@ function inspectPrivilegeElevation(
         parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
         if (input.permissionPolicy === 'trusted') requiresHostNotice = true;
       }
-      if (input.allowShell === true && existing.allowShell !== true) {
+      if (input.allowShell === true && existing.allowShell === false) {
         fields.push('allowShell');
         parts.push('allowShell false -> true');
         requiresHostNotice = true;
@@ -409,6 +422,48 @@ function inspectPrivilegeElevation(
       if (input.allowWorkspaceWrite === true && existing.allowWorkspaceWrite !== true) {
         fields.push('allowWorkspaceWrite');
         parts.push('allowWorkspaceWrite false -> true');
+        requiresHostNotice = true;
+      }
+      // Guard pinned child-step authorization snapshots and capChildPolicyToFlow against unauthorized elevation.
+      if (Array.isArray(input.steps)) {
+        const prevStepsById = new Map((existing.steps ?? []).map((s) => [s?.id, s]));
+        let stepChildElevated = false;
+        for (const rawStep of input.steps) {
+          if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
+          const step = rawStep as Record<string, unknown>;
+          const prev = typeof step.id === 'string' ? prevStepsById.get(step.id) : undefined;
+          if (typeof step.approvedTargetPolicyRank === 'number') {
+            if (
+              prev?.approvedTargetPolicyRank === undefined ||
+              step.approvedTargetPolicyRank > prev.approvedTargetPolicyRank
+            ) {
+              stepChildElevated = true;
+              break;
+            }
+          }
+          if (prev?.capChildPolicyToFlow === true && step.capChildPolicyToFlow !== true) {
+            stepChildElevated = true;
+            break;
+          }
+        }
+        if (stepChildElevated) {
+          fields.push('steps.childPolicy');
+          parts.push('steps child policy approval widened');
+          requiresHostNotice = true;
+        }
+      }
+    }
+    if (!existing && Array.isArray(input.steps)) {
+      const hasSmuggledRank = input.steps.some(
+        (s) =>
+          s &&
+          typeof s === 'object' &&
+          !Array.isArray(s) &&
+          (s as Record<string, unknown>).approvedTargetPolicyRank !== undefined,
+      );
+      if (hasSmuggledRank) {
+        fields.push('steps.childPolicy');
+        parts.push('steps approvedTargetPolicyRank supplied on create');
         requiresHostNotice = true;
       }
     }
@@ -572,7 +627,7 @@ export function evaluateRemoteGuardrail(
           }
         }
       }
-      if (botRec && Object.hasOwn(botRec, 'allowShell') && botRec.allowShell === true) {
+      if (!owner && botRec && Object.hasOwn(botRec, 'allowShell') && botRec.allowShell === true) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',
@@ -599,7 +654,7 @@ export function evaluateRemoteGuardrail(
           };
         }
       }
-      if (flowRec && Object.hasOwn(flowRec, 'allowShell') && flowRec.allowShell === true) {
+      if (!owner && flowRec && Object.hasOwn(flowRec, 'allowShell') && flowRec.allowShell === true) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',

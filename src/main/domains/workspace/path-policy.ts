@@ -407,7 +407,7 @@ export async function resolveAuthorizedReadRoots(
   if (isNonOwnerChannelOrigin(run.request.origin)) {
     return [];
   }
-  if (ws.workspacePath && (run.request.executor.kind === 'bot' || ws.policy !== 'ask')) {
+  if (ws.workspacePath) {
     await pushRoot(ws.workspacePath, undefined, 'workspace');
   }
   if (ws.readWorkspacePath) {
@@ -430,15 +430,10 @@ export async function resolveScopedTarget(
   roots: ReadonlyArray<{ root: string; label: string }>,
   signal?: AbortSignal,
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } }> {
-  let candidatePath: string;
-  if (isAbsolute(requested)) {
-    candidatePath = resolve(requested);
-  } else {
-    if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    let realWorkspace: string;
+  const resolveBaseRoot = async (base: string): Promise<string> => {
     try {
-      realWorkspace = await withFsTimeout(() => safeRealpath(ws.workspacePath!), {
-        targetPath: ws.workspacePath,
+      return await withFsTimeout(() => safeRealpath(base), {
+        targetPath: base,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
       });
@@ -448,8 +443,25 @@ export async function resolveScopedTarget(
       }
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
-    candidatePath = resolve(realWorkspace, requested);
-    if (!within(realWorkspace, candidatePath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  };
+
+  let candidatePath: string;
+  let fallbackReadCandidate: string | undefined;
+  if (isAbsolute(requested)) {
+    candidatePath = resolve(requested);
+  } else {
+    const primaryBase = ws.isEphemeralOutput && ws.readWorkspacePath ? ws.readWorkspacePath : ws.workspacePath;
+    if (!primaryBase) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    const realPrimary = await resolveBaseRoot(primaryBase);
+    candidatePath = resolve(realPrimary, requested);
+    if (!within(realPrimary, candidatePath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    if (ws.isEphemeralOutput && ws.readWorkspacePath && ws.workspacePath) {
+      const realEphemeral = await resolveBaseRoot(ws.workspacePath);
+      const ephemeralCand = resolve(realEphemeral, requested);
+      if (within(realEphemeral, ephemeralCand)) {
+        fallbackReadCandidate = ephemeralCand;
+      }
+    }
   }
 
   let realPath: string;
@@ -463,7 +475,25 @@ export async function resolveScopedTarget(
     if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
       throw err;
     }
-    throw new HostError('RESOURCE_UNREADABLE');
+    if (fallbackReadCandidate) {
+      try {
+        realPath = await withFsTimeout(() => safeRealpath(fallbackReadCandidate), {
+          targetPath: fallbackReadCandidate,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal,
+        });
+      } catch (err2) {
+        if (
+          err2 instanceof HostError &&
+          (err2.code === 'FS_PERMISSION_TIMEOUT' || err2.code === 'EXECUTION_CANCELLED')
+        ) {
+          throw err2;
+        }
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+    } else {
+      throw new HostError('RESOURCE_UNREADABLE');
+    }
   }
 
   const matchedRoot = roots.find((entry) => within(entry.root, realPath));

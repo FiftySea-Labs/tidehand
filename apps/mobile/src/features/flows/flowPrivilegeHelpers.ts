@@ -1,5 +1,19 @@
 import type { MobileFlowSummary } from './flowStore';
 
+export type MobileExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
+
+/**
+ * Mirrors host `normalizeExecutorPermissionPolicy`: legacy Flows without a
+ * persisted policy fail closed to `'ask'`, while BOTs default to `'workspace_auto'`.
+ */
+export function normalizeMobileExecutorPolicy(
+  entityKind: 'bot' | 'flow',
+  policy: string | undefined,
+): MobileExecutorPermissionPolicy {
+  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
+  return entityKind === 'flow' ? 'ask' : 'workspace_auto';
+}
+
 export interface MobileUnattendedBlockedExecutor {
   kind: 'bot' | 'flow';
   id: string;

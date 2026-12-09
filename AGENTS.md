@@ -20,6 +20,7 @@ Write this file and all code comments in English to support TideHand's internati
 
 - Document new features before changing code. For changes to existing functionality, update the relevant documentation first. Record the expected behavior, impact, and acceptance criteria.
 - Develop a complete design covering requirements, interactions, contracts, failure handling, and acceptance criteria before implementation.
+- Whenever feature iterations or code changes alter user-facing capabilities, tools, permissions, settings, or workflows, update the built-in System Skills (`resources/system-skills/` together with a new monotonic `_versions/*.md` record) and the product help catalog (`src/main/capabilities/product-catalog.ts`) in sync, and verify them with `pnpm check:system-skills`.
 
 ## Code Organization
 

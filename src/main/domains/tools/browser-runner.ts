@@ -32,7 +32,7 @@ import {
   recordRunBrowserAuthRequired,
 } from '../../policy/run-guardrails';
 import { parseToolArguments, type BuiltinToolSpec } from '../tool-registry';
-import { isUnattendedFailClosedRun } from '../../policy/trusted-policy';
+import { isBrowserHandoffUnavailable } from '../../policy/run-origin';
 import type { Vault } from '../vault';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
@@ -115,12 +115,11 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
     });
   }
 
-  const unattended =
-    execution.run.request.executor.kind === 'flow' ||
-    isUnattendedFailClosedRun(execution.run) ||
-    ctx.isGroupChannel ||
-    ctx.isNativeGroupChat ||
-    ctx.nonOwnerRun;
+  const unattended = isBrowserHandoffUnavailable(execution.run, {
+    nonOwnerRun: ctx.nonOwnerRun,
+    isGroupChannel: ctx.isGroupChannel,
+    isNativeGroupChat: ctx.isNativeGroupChat,
+  });
   const canStagePersistentBrowserAuth = unattended && browserProfile.persistent && !ctx.nonOwnerRun;
 
   if (name === BROWSER_HANDOFF_SPEC.name && unattended) {

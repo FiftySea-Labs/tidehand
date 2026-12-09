@@ -329,7 +329,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (!run || run.status !== 'waiting_approval') continue;
       if (run.request.executor.kind !== kind || run.request.executor.id !== executorId) continue;
       if (kind === 'bot') {
-        if (run.request.trigger !== 'bot_message') continue;
+        if (run.request.trigger !== 'bot_message' && run.request.trigger !== 'object_call') continue;
       } else if (run.request.trigger !== 'flow_manual' && run.request.trigger !== 'object_call') {
         continue;
       }

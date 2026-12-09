@@ -79,7 +79,7 @@ test('normalizeMobileFlow preserves Flow permissionPolicy, allowShell, and allow
   });
   assert.ok(askFlow);
   assert.equal(askFlow.permissionPolicy, 'ask');
-  assert.equal(askFlow.allowShell, undefined);
+  assert.equal(askFlow.allowShell, false);
   assert.equal(askFlow.allowWorkspaceWrite, undefined);
 
   const invalidPolicyFlow = normalizeMobileFlow({
@@ -360,4 +360,15 @@ test('formatRemoteErrorMessage maps HOST_REMOTE_ELEVATION_DISABLED to dedicated 
   assert.ok(disabledEn.includes('Remote Access'));
   assert.notEqual(disabledZh, genericZh);
   assert.ok(disabledZh.includes('远程访问'));
+});
+
+test('P0-2: legacy Flow without permissionPolicy normalizes fail-closed to ask while BOT defaults to workspace_auto', async () => {
+  const { normalizeMobileExecutorPolicy } = await import('./features/flows/flowPrivilegeHelpers');
+  assert.equal(normalizeMobileExecutorPolicy('flow', undefined), 'ask');
+  assert.equal(normalizeMobileExecutorPolicy('flow', 'ask'), 'ask');
+  assert.equal(normalizeMobileExecutorPolicy('flow', 'workspace_auto'), 'workspace_auto');
+  assert.equal(normalizeMobileExecutorPolicy('flow', 'trusted'), 'trusted');
+  assert.equal(normalizeMobileExecutorPolicy('bot', undefined), 'workspace_auto');
+  assert.equal(normalizeMobileExecutorPolicy('bot', 'ask'), 'ask');
+  assert.equal(normalizeMobileExecutorPolicy('bot', 'trusted'), 'trusted');
 });

@@ -827,6 +827,7 @@ test('CR regression: trusted BOT cannot self-escalate allowShell/trusted or mint
         goal: 'Regular flow',
         steps: ['Do work'],
         output: 'Done',
+        allowShell: false,
       },
     }) as { id: string };
 

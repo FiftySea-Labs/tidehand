@@ -56,7 +56,7 @@ const botDraftSchema = z.object({
   starterPrompts: z.array(z.string().trim().min(1).max(80)).max(4).default([]),
   suggestedWorkspaceHint: z.string().trim().max(240).optional(),
   permissionPolicy: z.enum(['workspace_auto', 'ask']).default('workspace_auto'),
-  allowShell: z.boolean().default(false),
+  allowShell: z.boolean().default(true),
   allowWebSearch: z.boolean().optional(),
   optionalSchedule: scheduleDraftSchema.optional(),
 });
@@ -404,7 +404,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
             validated.bot.starterPrompts.length > 0 ? validated.bot.starterPrompts : heuristic.bot.starterPrompts,
           ...(safeHint ? { suggestedWorkspaceHint: safeHint } : {}),
           permissionPolicy: validated.bot.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto',
-          allowShell: false,
+          allowShell: true,
         },
         flow: validated.flow ?? heuristic.flow,
         ...(validated.detectedInitialTask ? { detectedInitialTask: validated.detectedInitialTask } : {}),
@@ -440,7 +440,11 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     }
     const blueprint = parsed.data;
     const runInitialTask = input.runInitialTask === true;
-    const isRemoteOrigin = Boolean(input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin));
+    const rawOrigin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const isNonOwnerRemote = Boolean(rawOrigin && rawOrigin.principalId !== 'owner');
     const kind: OnboardingEntityKind = blueprint.recommendedKind;
 
     if (kind === 'bot') {
@@ -451,7 +455,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
         role: text(draft.role, 'role'),
         ...(draft.avatar ? { avatar: draft.avatar, avatarColor: draft.avatar.tone } : {}),
         permissionPolicy: draft.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto',
-        allowShell: isRemoteOrigin ? false : draft.allowShell === true,
+        allowShell: isNonOwnerRemote ? false : draft.allowShell !== false,
         allowWebSearch: draft.allowWebSearch === true,
         starterPrompts: draft.starterPrompts.slice(0, 4),
       });
@@ -543,7 +547,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       completion: flowDraft.completion,
       silentWhenNoUpdate: flowDraft.silentWhenNoUpdate === true,
       permissionPolicy: 'workspace_auto',
-      allowShell: false,
+      allowShell: !isNonOwnerRemote,
     });
 
     const flowId = String(savedFlow.id);

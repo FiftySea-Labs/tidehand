@@ -30,7 +30,7 @@ import {
 } from './codex-prompt';
 import { extractCodexItemObservationEvent, isCodexOutputLimitError } from './codex-item-events';
 import { codexProfiles } from './codex-profile';
-import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
+import * as codexPerms from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
 import { formatCodexToolContentItems } from './mcp-result-format';
@@ -431,7 +431,7 @@ export function createCodex(
             dynamicToolMeta,
             nativeWorkspaceEnabled,
           );
-          const threadPerms = codexThreadPermissions(cwd, execProfile);
+          const threadPerms = codexPerms.codexThreadPermissions(cwd, execProfile);
           const setup = {
             model: input.modelId,
             cwd,
@@ -448,7 +448,7 @@ export function createCodex(
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
-          assertCodexThreadPermissions(opened, execProfile, cwd);
+          const offlineSandbox = codexPerms.assertCodexThreadPermissions(opened, execProfile, cwd);
           if (!rawThreadId || (requireEphemeral && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
@@ -558,6 +558,7 @@ export function createCodex(
                 input: params,
                 command,
                 dataRoot: input.dataRoot,
+                osOfflineSandboxActive: offlineSandbox && !codexPerms.codexApprovalRequestsSandboxEscalation(params),
               });
               if (decision.action === 'allow') return { decision: 'accept' };
               if (decision.action === 'deny') return { decision: 'decline' };
@@ -1072,7 +1073,7 @@ export function createCodex(
           }
           const threadId = parseCodexHandle(identity, input.handle);
           if (!threadId) return { status: 'session_missing', reason: 'invalid_handle' };
-          const threadPerms = codexThreadPermissions(cwd, undefined);
+          const threadPerms = codexPerms.codexThreadPermissions(cwd, undefined);
           const resumed = await client.call('thread/resume', {
             model: input.modelId,
             cwd,
@@ -1080,7 +1081,7 @@ export function createCodex(
             threadId,
             excludeTurns: true,
           });
-          assertCodexThreadPermissions(resumed, undefined, cwd);
+          codexPerms.assertCodexThreadPermissions(resumed, undefined, cwd);
           let turnId: string | undefined;
           let summaryText = '';
           let compactedSeen = false;

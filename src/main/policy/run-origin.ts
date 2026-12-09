@@ -35,3 +35,29 @@ export function isInteractiveBotMessage(run: Run): boolean {
 export function isInteractiveDelegationCall(run: Run): boolean {
   return run.request.trigger === 'object_call' && !isUnattendedFailClosedRun(run);
 }
+
+/**
+ * Single source of truth for whether interactive browser login handoff
+ * (`browser_handoff`) must be disabled for a run. Manual interactive Flows and
+ * their delegated child BOTs are treated consistently with interactive BOT chats;
+ * unattended runs (schedules, webhooks, watchers, proactive, detached async tasks),
+ * non-owner runs, and group chats disable interactive handoff and record
+ * `browserAuthRequired` instead.
+ */
+export function isBrowserHandoffUnavailable(
+  run: Run,
+  ctx: {
+    readonly nonOwnerRun: boolean;
+    readonly isGroupChannel: boolean;
+    readonly isNativeGroupChat: boolean;
+  },
+): boolean {
+  return (
+    isUnattendedFailClosedRun(run) ||
+    ctx.nonOwnerRun ||
+    ctx.isGroupChannel ||
+    ctx.isNativeGroupChat ||
+    run.request.origin?.asyncTask === true ||
+    run.request.detachFromParent === true
+  );
+}

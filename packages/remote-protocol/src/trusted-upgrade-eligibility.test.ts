@@ -102,6 +102,10 @@ test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, hando
   const blockedCases: Array<[string, Record<string, unknown>]> = [
     ['privilege escalation safety floor', { safetyFloorCategory: 'privilege_escalation', riskLevel: 'high' }],
     ['explicit nonBypassableOnTrustedUpgrade flag', { nonBypassableOnTrustedUpgrade: true }],
+    [
+      'OS TCC permission preflight context',
+      { osPermission: { permissionId: 'automation', settingsArea: 'automation', status: 'not-determined' } },
+    ],
     ['secretHandoff defense-in-depth flag', { secretHandoff: true }],
     ['ephemeralPrivacy defense-in-depth flag', { ephemeralPrivacy: true }],
     ['workspace skill trust eligible flag', { workspaceSkillTrustEligible: true }],

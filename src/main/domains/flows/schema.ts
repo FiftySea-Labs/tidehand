@@ -408,6 +408,15 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
       kind === 'object_call' ? optionalText(value.targetBotId, `steps[${index}].targetBotId`, 200) : undefined;
     const targetFlowId =
       kind === 'flow_call' ? optionalText(value.targetFlowId, `steps[${index}].targetFlowId`, 200) : undefined;
+    const approvedTargetPolicyRank: 0 | 1 | 2 | undefined =
+      (kind === 'object_call' || kind === 'flow_call') &&
+      (value.approvedTargetPolicyRank === 0 ||
+        value.approvedTargetPolicyRank === 1 ||
+        value.approvedTargetPolicyRank === 2)
+        ? value.approvedTargetPolicyRank
+        : undefined;
+    const capChildPolicyToFlow =
+      (kind === 'object_call' || kind === 'flow_call') && value.capChildPolicyToFlow === true ? true : undefined;
     const toolName = kind === 'tool' ? optionalText(value.toolName, `steps[${index}].toolName`, 200) : undefined;
     const conditionExpr =
       kind === 'condition' ? optionalText(value.conditionExpr, `steps[${index}].conditionExpr`, 1000) : undefined;
@@ -469,6 +478,8 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
       kind,
       ...(targetBotId ? { targetBotId } : {}),
       ...(targetFlowId ? { targetFlowId } : {}),
+      ...(approvedTargetPolicyRank !== undefined ? { approvedTargetPolicyRank } : {}),
+      ...(capChildPolicyToFlow ? { capChildPolicyToFlow: true } : {}),
       ...(toolName ? { toolName } : {}),
       ...(conditionExpr ? { conditionExpr } : {}),
       ...(onTrueStepId ? { onTrueStepId } : {}),
@@ -675,7 +686,7 @@ export function validateFlowDefinition(
     ? source.allowShell === true
     : fallback && Object.hasOwn(fallback, 'allowShell')
       ? fallback.allowShell === true
-      : (previous?.allowShell ?? false);
+      : (previous?.allowShell ?? true);
   const browserProfile = Object.hasOwn(source, 'browserProfile')
     ? source.browserProfile === null || source.browserProfile === undefined
       ? undefined
@@ -754,7 +765,7 @@ export function validateFlowDefinition(
     silentWhenNoUpdate,
     allowWorkspaceWrite,
     ...(allowWebSearch ? { allowWebSearch: true } : {}),
-    ...(allowShell ? { allowShell: true } : {}),
+    allowShell,
     ...(edges !== undefined ? { edges } : {}),
     ...(layout !== undefined ? { layout } : {}),
     ...(executionMode !== undefined ? { executionMode } : {}),

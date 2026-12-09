@@ -3,7 +3,11 @@ import type { InboundWebhookSummary, WebhookRelayStatusSummary } from '@tidehand
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
-import { getMobilePermissionPolicyLabel, type MobilePermissionPolicy } from '../PermissionPolicyPicker';
+import {
+  getMobilePermissionPolicyLabel,
+  normalizeMobileExecutorPolicy,
+  type MobilePermissionPolicy,
+} from '../PermissionPolicyPicker';
 import { WebhookSummarySection } from '../WebhookSummarySection';
 import { flowDetailStyles as styles } from './flowDetailStyles';
 
@@ -15,6 +19,7 @@ interface FlowOverviewMetaSectionProps {
   outputMode?: string;
   permissionPolicy?: MobilePermissionPolicy;
   canChangePermission?: boolean;
+  onPressCapabilities?: () => void;
   stepCount: number;
   webhooks: readonly InboundWebhookSummary[];
   webhookRelayStatus: WebhookRelayStatusSummary | null;
@@ -35,6 +40,7 @@ export function FlowOverviewMetaSection({
   outputMode,
   permissionPolicy,
   canChangePermission,
+  onPressCapabilities,
   stepCount,
   webhooks,
   webhookRelayStatus,
@@ -123,9 +129,23 @@ export function FlowOverviewMetaSection({
               fontWeight: '600',
             }}
           >
-            {getMobilePermissionPolicyLabel(permissionPolicy, language)}
+            {getMobilePermissionPolicyLabel(normalizeMobileExecutorPolicy('flow', permissionPolicy), language)}
           </Text>
         </Pressable>
+
+        {onPressCapabilities ? (
+          <Pressable
+            disabled={!canChangePermission}
+            onPress={onPressCapabilities}
+            testID="flow.capabilitiesChip"
+            style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+          >
+            <Reicon name="layers" color={theme.colors.muted} size={12} boxSize={15} />
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.bots.appsAndSkills')}
+            </Text>
+          </Pressable>
+        ) : null}
 
         {outputMode ? (
           <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>

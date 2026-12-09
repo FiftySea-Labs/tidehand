@@ -21,7 +21,6 @@ export function BlueprintPreviewCard(props: {
   onBack: () => void;
 }) {
   const { t } = usePreferences();
-  const [showAdvanced, setShowAdvanced] = createSignal(false);
   const [runInitialTask, setRunInitialTask] = createSignal(Boolean(props.blueprint.detectedInitialTask));
   const [refineInput, setRefineInput] = createSignal('');
 
@@ -233,32 +232,6 @@ export function BlueprintPreviewCard(props: {
             <span>{t('desktop.onboarding.scheduleToggle', { label: sched().label })}</span>
           </label>
         )}
-      </Show>
-
-      <Show when={kind() === 'bot'}>
-        <div class="onboarding-advanced">
-          <button
-            type="button"
-            class="onboarding-text-link"
-            aria-expanded={showAdvanced() ? 'true' : 'false'}
-            onClick={() => setShowAdvanced((v) => !v)}
-          >
-            <Icon name={showAdvanced() ? 'up' : 'down'} size="xs" />
-            <span>{t('desktop.onboarding.advancedOptions')}</span>
-          </button>
-          <Show when={showAdvanced()}>
-            <div class="onboarding-advanced-body">
-              <label class="onboarding-check-row">
-                <input
-                  type="checkbox"
-                  checked={props.blueprint.bot.allowShell === true}
-                  onChange={(e) => updateBotField('allowShell', e.currentTarget.checked)}
-                />
-                <span>{t('desktop.onboarding.allowShellToggle')}</span>
-              </label>
-            </div>
-          </Show>
-        </div>
       </Show>
 
       <Show when={props.hasModel}>

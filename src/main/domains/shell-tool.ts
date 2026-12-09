@@ -12,7 +12,14 @@ import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
-import { assessShellCommand, type ShellRiskAssessment } from '../policy/shell-guard';
+import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
+import {
+  assessShellCommand,
+  shellSegmentsReferenceOutsideWorkspace,
+  shellTouchesWorkspaceSkillPath,
+  type ShellRiskAssessment,
+} from '../policy/shell-guard';
+import { canAutoAllowSandboxedWorkspaceShell } from '../policy/shell-policy';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
@@ -167,8 +174,8 @@ async function resolveShellCwd(
 
 /**
  * Single source of truth for controlled shell availability:
- * - Interactive BOTs default ON (opt-out: enabled unless explicitly `false`).
- * - Unattended Flows default OFF (opt-in: enabled only when explicitly `true`).
+ * - Both BOTs and Flows default ON (opt-out: enabled unless explicitly `false`).
+ * - Imported Flows and non-owner remote creations persist explicit `allowShell: false`.
  */
 import { isShellAllowed } from '../policy/shell-policy';
 export { isShellAllowed };
@@ -302,15 +309,44 @@ export async function executeRunShell(
 
   // Under owner `trusted` mode, run shell commands without interactive approval,
   // while preserving SEC-03 external group and non-owner isolation.
+  // Under owner `workspace_auto` mode with a verified OS offline Seatbelt sandbox,
+  // allow safe workspace-scoped non-network commands without interactive approval.
+  const osOfflineSandboxActive = plan.sandboxed === true && plan.engine === 'macos-seatbelt' && !allowNetwork;
+  const sandboxTempDir = resolveSandboxTempDir();
+  const touchesSensitiveTarget =
+    SENSITIVE_SHELL_RE.test(parsed.command) ||
+    shellReferencesDataRoot(parsed.command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
+    shellTouchesWorkspaceSkillPath(parsed.command, realCwd) ||
+    shellTouchesWorkspaceSkillPath(displayCwd);
+  const touchesOutsideWorkspace = shellSegmentsReferenceOutsideWorkspace(assessment.segments, realCwd, realWorkspace, [
+    sandboxTempDir,
+  ]);
+  const autoAllowSandboxedWorkspace = canAutoAllowSandboxedWorkspaceShell({
+    permissionPolicy: ws.policy,
+    nonOwnerRun: nonOwner,
+    isGroupChannel,
+    isNativeGroupChat,
+    planMode: execution.prepared.metadata?.planMode === true,
+    osOfflineSandboxActive,
+    allowNetwork,
+    hasVaultEnv: requestedVaultEnv.length > 0,
+    assessmentRisk: assessment.risk,
+    touchesOutsideWorkspace,
+    touchesSensitiveTarget,
+    hasNetworkIntent: assessment.hasNetworkIntent === true,
+  });
+
   const mustApprove = isGroupChannel
     ? true
     : trustedOwnerBypass
       ? false
-      : assessment.risk === 'dangerous_blocked' ||
-        allowNetwork ||
-        requestedVaultEnv.length > 0 ||
-        !plan.sandboxed ||
-        (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
+      : autoAllowSandboxedWorkspace
+        ? false
+        : assessment.risk === 'dangerous_blocked' ||
+          allowNetwork ||
+          requestedVaultEnv.length > 0 ||
+          !plan.sandboxed ||
+          (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
   if (mustApprove) {
     await approveShell({

@@ -234,7 +234,7 @@ export function WorkspaceLaunchpad(props: {
         role: tpl.goal,
         starterPrompts: [],
         permissionPolicy: 'workspace_auto',
-        allowShell: false,
+        allowShell: true,
       },
       flow: {
         name: tpl.name,

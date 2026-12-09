@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { hasFlowDirectoryBindingWidened } from '../policy/flow-directory-scope';
 import { hasFlowStaticDelegationWidened } from '../policy/schedule-readiness';
+import { isShellAllowed } from '../policy/shell-policy';
 import { resolveRealOrParent } from '../policy/sensitive-paths';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
@@ -467,7 +468,8 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     mergedDefinition.permissionPolicy === 'trusted'
       ? mergedDefinition.permissionPolicy
       : currentFlowPolicy;
-  const nextFlowAllowShell = mergedDefinition.allowShell === true;
+  const nextFlowAllowShell = isShellAllowed('flow', mergedDefinition as { allowShell?: boolean });
+  const existingFlowAllowShell = isShellAllowed('flow', existing);
   const nextFlowAllowWorkspaceWrite = mergedDefinition.allowWorkspaceWrite === true;
   const existingWorkspace = typeof existing.workspacePath === 'string' ? existing.workspacePath.trim() : '';
   const nextWorkspace = typeof mergedDefinition.workspacePath === 'string' ? mergedDefinition.workspacePath.trim() : '';
@@ -498,14 +500,35 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
         >(STORE_TABLES.bots, execution.run.request.executor.id)
       : undefined;
   const staticDelegationWidened = hasFlowStaticDelegationWidened(store, existing, mergedDefinition, callerBotRecord);
+  const existingStepsById = new Map((existing.steps ?? []).map((s) => [s.id, s]));
+  const stepChildPolicyWidened =
+    Array.isArray(mergedDefinition.steps) &&
+    mergedDefinition.steps.some((rawStep) => {
+      if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) return false;
+      const step = rawStep as Record<string, unknown>;
+      const prev = typeof step.id === 'string' ? existingStepsById.get(step.id) : undefined;
+      if (typeof step.approvedTargetPolicyRank === 'number') {
+        if (
+          prev?.approvedTargetPolicyRank === undefined ||
+          step.approvedTargetPolicyRank > prev.approvedTargetPolicyRank
+        ) {
+          return true;
+        }
+      }
+      if (prev?.capChildPolicyToFlow === true && step.capChildPolicyToFlow !== true) {
+        return true;
+      }
+      return false;
+    });
   const flowPermissionWidened =
     FLOW_POLICY_RANK[nextFlowPolicy] > FLOW_POLICY_RANK[currentFlowPolicy] ||
-    (nextFlowAllowShell && existing.allowShell !== true) ||
+    (nextFlowAllowShell && !existingFlowAllowShell) ||
     (nextFlowAllowWorkspaceWrite && existing.allowWorkspaceWrite !== true) ||
     workspacePathWidened ||
     inputDirectoryWidened ||
     preRunGuardWeakened ||
-    staticDelegationWidened;
+    staticDelegationWidened ||
+    stepChildPolicyWidened;
 
   if (
     shouldRequireToolApproval({

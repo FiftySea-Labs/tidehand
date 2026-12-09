@@ -286,7 +286,7 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
         cleanData.permissionPolicy = 'workspace_auto';
         warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
       }
-      if (cleanData.allowShell === true) {
+      if (cleanData.allowShell !== false) {
         warnings.push('Disabled allowShell from imported Flow for host safety.');
       }
       if (cleanData.allowWorkspaceWrite === true) {
@@ -317,6 +317,7 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
           const sanitizedStep = { ...(step as Data) };
           delete sanitizedStep.targetBotId;
           delete sanitizedStep.targetFlowId;
+          delete sanitizedStep.approvedTargetPolicyRank;
           if (typeof sanitizedStep.title === 'string') sanitizedStep.title = sanitizeText(sanitizedStep.title);
           if (typeof sanitizedStep.instruction === 'string')
             sanitizedStep.instruction = sanitizeText(sanitizedStep.instruction);

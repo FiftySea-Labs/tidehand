@@ -1,4 +1,4 @@
-import type { ToolAnnotations } from '../../shared/host';
+import type { ExecutorPermissionPolicy, ToolAnnotations } from '../../shared/host';
 
 /**
  * Shared heuristic matching destructive tool names across MCP tools, Flow tool
@@ -45,4 +45,26 @@ export function isDestructiveMcpTool(toolName: string, annotations?: ToolAnnotat
  */
 export function isReadOnlySafeMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
   return annotations?.readOnlyHint === true && !isDestructiveMcpTool(toolName, annotations);
+}
+
+/**
+ * Single source of truth for whether a Flow under `workspace_auto` may expose
+ * and invoke a trusted read-only MCP tool without an explicit per-tool Grant
+ * (aligned with BOT `workspace_auto` read-only MCP ergonomics while keeping
+ * write, untrusted, drifted, non-owner, and group calls gated).
+ */
+export function isFlowTrustedReadOnlyMcpExempt(params: {
+  readonly policy: ExecutorPermissionPolicy;
+  readonly nonOwnerRun: boolean;
+  readonly isGroupChannel: boolean;
+  readonly isNativeGroupChat: boolean;
+  readonly serverTrustReadOnlyHint?: boolean;
+  readonly toolName: string;
+  readonly annotations?: ToolAnnotations;
+  readonly riskEscalated?: boolean;
+}): boolean {
+  if (params.policy !== 'workspace_auto') return false;
+  if (params.nonOwnerRun || params.isGroupChannel || params.isNativeGroupChat) return false;
+  if (params.serverTrustReadOnlyHint !== true || params.riskEscalated === true) return false;
+  return isReadOnlySafeMcpTool(params.toolName, params.annotations);
 }

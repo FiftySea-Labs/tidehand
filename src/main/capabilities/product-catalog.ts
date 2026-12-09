@@ -33,7 +33,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Three tiers per BOT/Flow (ask, workspace_auto, trusted); AI can tighten permissions but only the local desktop owner can widen them.',
     detail:
-      'Each BOT or Flow runs under ask (confirm writes/shell), workspace_auto (default: auto-allow inside bound workspace, confirm outside or non-readonly shell), or trusted (high-trust: auto-allow enabled local tools, unsandboxed shell, MCP apps, browser, desktop control, and file writes for owner 1:1 BOT and Flow runs; only privilege escalation and explicit Flow approval checkpoints require confirmation, while protected host data paths stay hard-blocked). AI tools enforce a one-way ratchet and can never widen permissions; external group chats and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to direct the owner to switch policies.',
+      'Each BOT or Flow runs under ask (read-only inside bound workspace; confirm writes/shell), workspace_auto (default: auto-allow in-workspace file ops, trusted read-only MCP tools, and routine in-workspace shell commands when an OS-enforced offline sandbox is active; confirm network-intent shell, Vault env, high-risk commands, outside/sensitive/skill paths, or non-sandboxed platforms), or trusted (high-trust: auto-allow enabled local tools, unsandboxed shell, MCP apps, browser, desktop control, and file writes for owner 1:1 BOT and Flow runs; privilege escalation, OS TCC prompts, pinned Flow child privilege drift, and explicit Flow approval checkpoints stay non-bypassable, while protected host data paths stay hard-blocked). Controlled Shell defaults ON (opt-out per BOT/Flow in Inspector -> Apps & Skills). AI tools enforce a one-way ratchet and can never widen permissions; native multi-BOT group chats, external group chats, and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to switch policies or section: "capabilities" for Controlled Shell.',
   },
   {
     key: 'computer-use',
@@ -91,15 +91,15 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
 export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
   {
     key: 'permissions-switch',
-    title: 'Switching BOT Permission Policy (Ask / Standard / Trusted)',
+    title: 'Switching BOT / Flow Permission Policy (Ask / Workspace Auto / Trusted)',
     summary:
-      'Where to switch a BOT between Ask, Standard (workspace_auto), and High-Trust (trusted), and how to toggle Shell access.',
+      'Where to switch a BOT or Flow between Ask, Workspace Auto (workspace_auto), and Trusted (trusted), and where to opt out of Controlled Shell.',
     aliases: ['permission', 'trusted', 'ask', 'shell', '权限', '高信任', '命令行'],
     content: [
-      '1. Click the permission pill in the bottom toolbar of the BOT chat composer, or open the right-hand BOT Inspector (Cmd+I / Ctrl+I) -> Runtime -> Permission Policy.',
-      '2. Selecting Trusted opens an explicit confirmation dialog because it auto-allows enabled tools—including unsandboxed shell, MCP apps, browser, desktop control, and file writes—for owner runs (keeping privilege-escalation confirmation, protected host data path guards, and group/non-owner isolation).',
-      '3. To toggle controlled shell execution, open BOT Inspector -> Capabilities -> Allow Shell (or use the Capabilities subpage).',
-      'Note: High-Trust mode can only be enabled directly on the local desktop host by the owner; mobile and remote sessions can only tighten permissions.',
+      '1. Click the permission pill in the bottom toolbar of the BOT chat composer (applies to all chats and schedules of that BOT), or open the right-hand BOT/Flow Inspector (Cmd+I / Ctrl+I) -> Runtime -> Permission Policy.',
+      '2. Selecting Trusted opens an explicit confirmation dialog (including active schedule impact) because it auto-allows enabled tools—including unsandboxed shell, MCP apps, browser, desktop control, and file writes—for owner runs (keeping privilege-escalation, OS permission prompts, pinned Flow child drift guards, protected host data path guards, and group/non-owner isolation).',
+      '3. Controlled Shell is enabled by default (opt-out) for both BOTs and Flows. To disable or re-enable it for a specific BOT or Flow, open Inspector -> Apps & Skills -> Controlled Shell.',
+      'Note: Switching to Trusted requires owner access on the local desktop host (or an owner remote session when remote privilege elevation is enabled by the host).',
     ].join('\n'),
   },
   {
@@ -111,7 +111,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     content: [
       '1. Open Settings -> Apps -> Local Capabilities -> Computer Use (or click the open_settings_link row pointing to local.computerUse).',
       '2. Install the verified cua-driver runtime if prompted, then toggle Computer Use on.',
-      '3. On macOS, follow the on-page permission checklist to grant Accessibility and Screen Recording in System Settings -> Privacy & Security.',
+      '3. On macOS, open Settings -> Permissions -> System permissions (or follow the on-page checklist) to grant Accessibility, Screen Recording, Automation, and any other required macOS TCC permissions.',
       '4. Once ready, Computer Use tools (cua_*) are automatically available to BOTs on the next turn unless opted out in the BOT Inspector.',
     ].join('\n'),
   },

@@ -161,7 +161,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     isGroupChannel,
     isNativeGroupChat,
     isReadOnlyHeartbeat,
-    workspaceBound: Boolean(ws.workspacePath),
+    workspaceBound: Boolean(ws.workspacePath && !ws.isEphemeralOutput),
     hasWorkspaceRead: hasWorkspaceReadAccess(
       run,
       ws,

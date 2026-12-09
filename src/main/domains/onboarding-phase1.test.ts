@@ -39,11 +39,11 @@ describe('Cold-Start Onboarding Phase 1 — Templates & Heuristic Blueprint', ()
       assert.ok(tpl.name.length > 0);
       assert.ok(tpl.role.length > 20);
       assert.equal(tpl.permissionPolicy, 'workspace_auto');
-      assert.equal(tpl.allowShell, false);
+      assert.equal(tpl.allowShell, true);
       assert.ok(tpl.starterPrompts.length >= 3 && tpl.starterPrompts.length <= 4);
       const bp = blueprintFromBotTemplate(tpl, 'en');
       assert.equal(bp.source, 'template');
-      assert.equal(bp.bot.allowShell, false);
+      assert.equal(bp.bot.allowShell, true);
     }
 
     assert.ok(defaultBotFallbackRole('en').length > 20);
@@ -54,7 +54,7 @@ describe('Cold-Start Onboarding Phase 1 — Templates & Heuristic Blueprint', ()
     const flowBp = buildHeuristicBlueprint('每周五自动汇总我工作区里的开发周报', 'zh-CN');
     assert.equal(flowBp.recommendedKind, 'flow');
     assert.equal(flowBp.source, 'heuristic_fallback');
-    assert.equal(flowBp.bot.allowShell, false);
+    assert.equal(flowBp.bot.allowShell, true);
     assert.equal(flowBp.bot.permissionPolicy, 'workspace_auto');
     assert.ok(flowBp.flow && flowBp.flow.steps.length >= 3);
     assert.ok(flowBp.flow?.optionalSchedule?.cron === '0 16 * * 5');
@@ -62,7 +62,7 @@ describe('Cold-Start Onboarding Phase 1 — Templates & Heuristic Blueprint', ()
 
     const botBp = buildHeuristicBlueprint('Help me review React pull requests and explain trade-offs', 'en');
     assert.equal(botBp.recommendedKind, 'bot');
-    assert.equal(botBp.bot.allowShell, false);
+    assert.equal(botBp.bot.allowShell, true);
     assert.ok(botBp.bot.starterPrompts.length >= 3);
   });
 });
@@ -257,9 +257,9 @@ describe('Cold-Start Onboarding Phase 1 — Domain Planner, Safety & Commit Undo
       const llmPlan = await onboarding.planBlueprint({ prompt: 'Build a PR reviewer', language: 'en' });
       assert.equal(executedToolsCount, 0);
       assert.equal(llmPlan.blueprint.source, 'llm');
-      // Safety invariants enforced: raw absolute path stripped & allowShell forced false
+      // Safety invariants enforced: raw absolute path stripped & allowShell defaults ON (opt-out) for owner
       assert.equal(llmPlan.blueprint.bot.suggestedWorkspaceHint, undefined);
-      assert.equal(llmPlan.blueprint.bot.allowShell, false);
+      assert.equal(llmPlan.blueprint.bot.allowShell, true);
 
       const committed = onboarding.commitBlueprint({ blueprint: llmPlan.blueprint, runInitialTask: false });
       assert.equal(committed.kind, 'bot');
@@ -386,22 +386,31 @@ describe('Cold-Start Onboarding Phase 1 — Remote Allowlist, ACL, Projection & 
         principalId: 'owner',
         clientKind: 'mobile' as const,
       };
+      const guestDevice = {
+        deviceId: 'dev-guest',
+        deviceName: 'Guest Phone',
+        platform: 'ios',
+        principalId: 'family-1',
+        clientKind: 'mobile' as const,
+      };
       const baseBp = buildHeuristicBlueprint('Code reviewer', 'en', 'bot');
 
-      const shellAttempt = evaluateRemoteGuardrail(
+      const guestShellAttempt = evaluateRemoteGuardrail(
         store,
         'onboarding.commitBlueprint',
         { blueprint: { ...baseBp, bot: { ...baseBp.bot, allowShell: true } } },
-        device,
+        guestDevice,
+        { id: 'family-1', preset: 'family' } as never,
       );
-      assert.equal(shellAttempt.allowed, false);
-      if (!shellAttempt.allowed) assert.equal(shellAttempt.code, 'REMOTE_PRIVILEGE_REQUIRED');
+      assert.equal(guestShellAttempt.allowed, false);
+      if (!guestShellAttempt.allowed) assert.equal(guestShellAttempt.code, 'REMOTE_PRIVILEGE_REQUIRED');
 
       const trustedAttempt = evaluateRemoteGuardrail(
         store,
         'onboarding.commitBlueprint',
         { blueprint: { ...baseBp, bot: { ...baseBp.bot, permissionPolicy: 'trusted' } } },
         device,
+        { id: 'owner', preset: 'owner' } as never,
       );
       assert.equal(trustedAttempt.allowed, false);
       if (!trustedAttempt.allowed) assert.equal(trustedAttempt.code, 'REMOTE_PRIVILEGE_REQUIRED');
@@ -411,11 +420,15 @@ describe('Cold-Start Onboarding Phase 1 — Remote Allowlist, ACL, Projection & 
         'onboarding.commitBlueprint',
         { blueprint: { ...baseBp, bot: { ...baseBp.bot, workspacePath: '/etc' } } },
         device,
+        { id: 'owner', preset: 'owner' } as never,
       );
       assert.equal(wsAttempt.allowed, false);
       if (!wsAttempt.allowed) assert.equal(wsAttempt.code, 'REMOTE_PRIVILEGE_REQUIRED');
 
-      const safeAttempt = evaluateRemoteGuardrail(store, 'onboarding.commitBlueprint', { blueprint: baseBp }, device);
+      const safeAttempt = evaluateRemoteGuardrail(store, 'onboarding.commitBlueprint', { blueprint: baseBp }, device, {
+        id: 'owner',
+        preset: 'owner',
+      } as never);
       assert.equal(safeAttempt.allowed, true);
 
       // Defense-in-depth inside onboarding domain: remote origin always clamps allowShell=false

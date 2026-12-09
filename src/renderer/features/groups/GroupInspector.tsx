@@ -188,6 +188,8 @@ export function GroupInspector(props: {
             </Action>
           </Show>
         </div>
+
+        <p class="group-inspector-safety-note muted">{t('desktop.nav.groupTrustedDowngradeNotice')}</p>
       </Show>
 
       <Show when={tab() === 'members'}>

@@ -341,4 +341,8 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.memoryMoreActions': 'Memory actions',
   'desktop.bots.memoryExpand': 'Show more',
   'desktop.bots.memoryCollapse': 'Show less',
+  'desktop.bots.policyMenuScopeHint': 'Applies to all chats & schedules of this BOT',
+  'desktop.bots.policyMenuPlanModeHint': 'Plan mode active for this session (read-only)',
+  'desktop.bots.trustedElevationScheduleImpact':
+    'Also applies to {count} active schedule(s) bound to this BOT, allowing unattended execution without confirmation.',
 });

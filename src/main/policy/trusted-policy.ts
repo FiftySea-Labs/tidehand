@@ -81,6 +81,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'groupChatName',
   'unattended',
   'readOnlyOnly',
+  'maxPermissionPolicyRank',
 ] as const;
 
 /**
@@ -160,6 +161,26 @@ export function normalizeExecutorPermissionPolicy(kind: 'bot' | 'flow', policy: 
 export function permissionPolicyRank(policy: string | undefined, kind: 'bot' | 'flow' = 'bot'): number {
   const normalized = normalizeExecutorPermissionPolicy(kind, policy);
   return normalized === 'trusted' ? 2 : normalized === 'workspace_auto' ? 1 : 0;
+}
+
+/**
+ * Single authoritative resolver for an executor's effective permission policy during a run,
+ * applying optional parent-Flow ceiling clamps (`origin.maxPermissionPolicyRank`).
+ */
+export function resolveEffectiveExecutorPolicy(
+  kind: 'bot' | 'flow',
+  rawPolicy: unknown,
+  origin?: Data,
+): ExecutorPermissionPolicy {
+  const base = normalizeExecutorPermissionPolicy(kind, rawPolicy);
+  const rawMaxRank = origin?.maxPermissionPolicyRank;
+  if (typeof rawMaxRank === 'number' && Number.isInteger(rawMaxRank) && rawMaxRank >= 0 && rawMaxRank <= 2) {
+    const currentRank = base === 'trusted' ? 2 : base === 'workspace_auto' ? 1 : 0;
+    if (currentRank > rawMaxRank) {
+      return rawMaxRank === 0 ? 'ask' : 'workspace_auto';
+    }
+  }
+  return base;
 }
 
 /**

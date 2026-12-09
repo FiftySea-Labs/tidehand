@@ -729,13 +729,11 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
           language={language}
           entityKind="bot"
           policy={bot.permissionPolicy ?? 'workspace_auto'}
-          allowShell={bot.allowShell !== false}
           canElevate={ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities)}
           canEdit={ownerAccess && allowEditBot}
           onSave={async (patch) => {
             await updateBot(bot.id, bot.version, {
               permissionPolicy: patch.permissionPolicy,
-              allowShell: patch.allowShell,
               ...(patch.confirmedHighRisk ? { confirmedHighRisk: true } : {}),
             });
           }}
@@ -752,6 +750,23 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
         canTrustWorkspace={canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities)}
         canEnableWorkspaceTrust={canEnableWorkspaceSkillTrustOnHost(effectiveAcl, hostCapabilities)}
+        allowShell={bot ? bot.allowShell !== false : undefined}
+        canToggleShell={Boolean(
+          bot &&
+            ownerAccess &&
+            allowEditBot &&
+            (bot.allowShell !== false || canElevateRemotePrivilege(effectiveAcl, hostCapabilities)),
+        )}
+        onToggleShell={
+          bot && ownerAccess && allowEditBot
+            ? async (next) => {
+                await updateBot(bot.id, bot.version, {
+                  allowShell: next,
+                  ...(next && bot.allowShell === false ? { confirmedHighRisk: true } : {}),
+                });
+              }
+            : undefined
+        }
         hostKey={hostKey}
         isOnline={isOnline}
         onListMcpServers={listMcpServers}

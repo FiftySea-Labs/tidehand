@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ObjectRef } from '../../../shared/host';
 import { createHostAction, createHostQuery, refreshHostViews } from '../../app/host';
+import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
@@ -23,7 +24,8 @@ export interface ScheduleReadinessBlockerView {
     | 'FLOW_MCP_DRIFT_DETECTED'
     | 'FLOW_MCP_IRREVERSIBLE_TOOL'
     | 'WORKSPACE_SKILLS_UNTRUSTED'
-    | 'FLOW_NESTING_DEPTH_EXCEEDED';
+    | 'FLOW_NESTING_DEPTH_EXCEEDED'
+    | 'FLOW_CHILD_PRIVILEGE_DRIFT';
   severity: 'blocking' | 'warning';
   executor: ObjectRef;
   executorName: string;
@@ -130,6 +132,11 @@ export function ScheduleReadinessBanner(props: {
         return t('desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted', {
           name: item.executorName,
         });
+      case 'FLOW_CHILD_PRIVILEGE_DRIFT':
+        return t('desktop.operations.scheduleReadinessChildPrivilegeDrift', {
+          name: item.executorName,
+          step: item.stepTitle ?? item.stepId ?? '',
+        });
       case 'FLOW_NESTING_DEPTH_EXCEEDED':
         return t('desktop.operations.scheduleReadinessNestingDepthExceeded', {
           name: item.executorName,
@@ -174,6 +181,22 @@ export function ScheduleReadinessBanner(props: {
                 >
                   <Icon name="shield" />
                   <span>{t('desktop.operations.switchExecutorToTrusted', { name: item.executorName })}</span>
+                </button>
+              </Show>
+              <Show when={item.code === 'WORKSPACE_SKILLS_UNTRUSTED'}>
+                <button
+                  type="button"
+                  class="run-diag-pill-link"
+                  onClick={() =>
+                    go(
+                      item.executor.kind === 'bot'
+                        ? `/bots/${item.executor.id}?inspector=capabilities`
+                        : `/flows/${item.executor.id}?inspector=capabilities`,
+                    )
+                  }
+                >
+                  <Icon name="shield" />
+                  <span>{t('desktop.operations.openWorkspaceSkillTrust')}</span>
                 </button>
               </Show>
             </div>

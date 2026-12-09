@@ -42,6 +42,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.candidateApproved': 'Candidate approved',
   'mobile.bots.candidateRejected': 'Candidate rejected',
   'mobile.bots.capabilities': '{botName} · Capabilities',
+  'mobile.bots.appsAndSkills': 'Apps & Skills',
   'mobile.bots.channel': 'Channel',
   'mobile.bots.collapseCode': 'Collapse code',
   'mobile.bots.compact': 'Compact',
@@ -429,4 +430,6 @@ export const enMobileBots = defineMessages('mobile.bots', {
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.enableConfirm': 'Enable',
   'mobile.bots.trustAndAllow': 'Always allow (Trusted)',
+  'mobile.bots.groupTrustedDowngradeNotice':
+    'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
 });

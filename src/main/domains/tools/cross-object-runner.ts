@@ -15,7 +15,8 @@ import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
 import type { createSkills } from '../skills';
 import type { ReadGrantRow } from '../workspace/path-policy';
 import { hasFlowExternalDirectoryBinding } from '../../policy/flow-directory-scope';
-import { inspectFlowStaticDelegationRisk } from '../../policy/schedule-readiness';
+import { detectPinnedStepPrivilegeDrift, inspectFlowStaticDelegationRisk } from '../../policy/schedule-readiness';
+import { isShellAllowed } from '../../policy/shell-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 import { isNonOwnerChannelOrigin } from '../trusted-policy';
@@ -107,10 +108,12 @@ export async function executeCrossObjectTool(params: {
     name === 'create_flow'
       ? inspectFlowStaticDelegationRisk(store, createFlowDef, callerBotRecord)
       : { hasCrossObjectBinding: false, escalatesPrivilege: false };
+  const callerHasShell = isShellAllowed('bot', callerBotRecord);
+  const createFlowHasShell = isShellAllowed('flow', createFlowDef);
   const createFlowHighRisk =
     name === 'create_flow' &&
     (createFlowDef?.permissionPolicy === 'trusted' ||
-      createFlowDef?.allowShell === true ||
+      (createFlowHasShell && !callerHasShell) ||
       createFlowDef?.allowWorkspaceWrite === true ||
       createFlowWorkspaceWidened ||
       staticDelegationRisk.escalatesPrivilege);
@@ -118,14 +121,33 @@ export async function executeCrossObjectTool(params: {
     typeof calls.isPinnedFlowStepTarget === 'function'
       ? calls.isPinnedFlowStepTarget(execution, name, input, child)
       : false;
+  let childPrivilegeDrift = false;
+  if (declaredPinnedFlowStep && execution.run.request.executor.kind === 'flow') {
+    const parentFlow = store.get<Item & { permissionPolicy?: ExecutorPermissionPolicy; steps?: Data[] }>(
+      STORE_TABLES.flows,
+      execution.run.request.executor.id,
+    );
+    const stepId = typeof input.stepId === 'string' ? input.stepId.trim() : '';
+    const matchedStep = Array.isArray(parentFlow?.steps)
+      ? parentFlow.steps.find((s) => s && typeof s === 'object' && (s as Data).id === stepId)
+      : undefined;
+    if (parentFlow && matchedStep && typeof matchedStep === 'object') {
+      childPrivilegeDrift = detectPinnedStepPrivilegeDrift(store, parentFlow, matchedStep as Data).drifted;
+    }
+  }
   const crossDecision = evaluateToolApprovalPolicy({
-    approvalTier: createFlowHighRisk ? 'L3_destructive' : declaredPinnedFlowStep ? 'L1_policy' : 'L2_confirm',
+    approvalTier:
+      createFlowHighRisk || childPrivilegeDrift
+        ? 'L3_destructive'
+        : declaredPinnedFlowStep
+          ? 'L1_policy'
+          : 'L2_confirm',
     ctx,
-    destructive: createFlowHighRisk,
-    policyAllowsAuto: declaredPinnedFlowStep && ctx.permissionPolicy === 'workspace_auto',
+    destructive: createFlowHighRisk || childPrivilegeDrift,
+    policyAllowsAuto: declaredPinnedFlowStep && !childPrivilegeDrift && ctx.permissionPolicy === 'workspace_auto',
     allowDirectApplyWithUndo:
       name === 'create_flow' && !createFlowHighRisk && !staticDelegationRisk.hasCrossObjectBinding,
-    ...(createFlowHighRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
+    ...(createFlowHighRisk || childPrivilegeDrift ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
   });
   const directApplyCreateFlow = name === 'create_flow' && !crossDecision.requiresApproval;
   if (crossDecision.requiresApproval) {
@@ -140,7 +162,7 @@ export async function executeCrossObjectTool(params: {
           }
         : input;
     await approve(execution, name, approvalPayload, child, {
-      riskLevel: createFlowHighRisk ? 'high' : 'medium',
+      riskLevel: createFlowHighRisk || childPrivilegeDrift ? 'high' : 'medium',
       ...(createFlowHighRisk
         ? {
             sensitiveReason: 'FLOW_CREATE_HIGH_PRIVILEGE',
@@ -148,8 +170,15 @@ export async function executeCrossObjectTool(params: {
             safetyFloorCategory: 'privilege_escalation' as const,
             nonBypassableOnTrustedUpgrade: true,
           }
-        : {}),
-      ...(child
+        : childPrivilegeDrift
+          ? {
+              sensitiveReason: 'FLOW_CHILD_PRIVILEGE_DRIFT',
+              destructive: true,
+              safetyFloorCategory: 'privilege_escalation' as const,
+              nonBypassableOnTrustedUpgrade: true,
+            }
+          : {}),
+      ...(child && !childPrivilegeDrift
         ? {
             sessionScopeKey: `object_call:${child.kind}:${child.id}`,
             sessionScopeLabel: `${name === 'invoke_bot' || name === DELEGATE_TO_BOT_SPEC.name ? 'Call BOT' : 'Run Flow'} · ${subjectName}`,

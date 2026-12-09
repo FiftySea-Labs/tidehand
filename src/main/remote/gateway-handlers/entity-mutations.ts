@@ -81,7 +81,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       name: input.name,
       role: input.role,
       permissionPolicy: safePolicy,
-      allowShell: owner ? input.allowShell === true : false,
+      allowShell: owner ? input.allowShell !== false : false,
     };
     if (typeof input.summary === 'string') payload.summary = input.summary;
     if (typeof input.avatarColor === 'string') payload.avatarColor = input.avatarColor;
@@ -366,11 +366,13 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       allowShell: owner
         ? typeof input.allowShell === 'boolean'
           ? input.allowShell
-          : (existing?.allowShell ?? false)
+          : existing
+            ? existing.allowShell !== false
+            : true
         : existing
           ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
             ? false
-            : (existing.allowShell ?? false)
+            : existing.allowShell === true
           : false,
       allowWorkspaceWrite: owner
         ? typeof input.allowWorkspaceWrite === 'boolean'

@@ -239,4 +239,10 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.hideSuggestion': '收起',
   'desktop.flows.restoreVersionAs': '恢复为 v{version}',
   'desktop.flows.restoredVersionToast': '已将 v{from} 恢复为 v{to}',
+  'desktop.flows.childPolicyShortfallNotice': '目标「{name}」当前为「{policy}」，定时运行时遇到需确认的工具将被拦截。',
+  'desktop.flows.childPolicyDriftNotice': '目标「{name}」在绑定后被提升为「{policy}」，超出绑定时的权限快照。',
+  'desktop.flows.approveChildPolicyDrift': '确认允许高权限调用',
+  'desktop.flows.capChildPolicyToFlow': '按当前流程权限上限运行',
+  'desktop.flows.capChildPolicyToFlowActive': '已限制按此流程的权限上限运行',
+  'desktop.flows.uncapChildPolicyToFlow': '恢复按目标自身权限运行',
 });

@@ -13,7 +13,13 @@ type SessionScopeItem = { key: string; label: string };
  * Minimalist composer-bar permission policy pill for quick switching and session
  * approval inspection without opening the right-hand Inspector.
  */
-export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disabled?: boolean }) {
+export function PermissionPolicyPill(props: {
+  bot: Bot;
+  sessionId?: string;
+  session?: { id?: string; planMode?: boolean };
+  disabled?: boolean;
+  planMode?: boolean;
+}) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [open, setOpen] = createSignal(false);
@@ -21,13 +27,28 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   const action = createHostAction();
   let wrapRef: HTMLDivElement | undefined;
 
+  const effectiveSessionId = () => props.sessionId ?? props.session?.id;
+  const effectivePlanMode = () => props.planMode ?? props.session?.planMode === true;
   const currentPolicy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
   const sessionApprovals = createHostQuery<{ scopes: SessionScopeItem[] }>(
     'attention.sessionApprovals',
-    () => (!remote.isRemote() && props.sessionId ? { sessionId: props.sessionId } : undefined),
+    () => (!remote.isRemote() && effectiveSessionId() ? { sessionId: effectiveSessionId() } : undefined),
     true,
   );
   const scopeList = () => sessionApprovals.data()?.scopes ?? [];
+  const schedules = createHostQuery<{
+    rules?: Array<{ enabled?: boolean; mode?: string; targetId?: string; owner?: { kind?: string; id?: string } }>;
+  }>('schedules.list', () => (pendingPolicy() === 'trusted' ? {} : undefined), true);
+  const activeScheduleCount = () => {
+    const rules = schedules.data()?.rules;
+    if (!Array.isArray(rules)) return 0;
+    return rules.filter(
+      (s) =>
+        s.enabled !== false &&
+        ((s.mode === 'bot' && s.targetId === props.bot.id) ||
+          (s.owner?.kind === 'bot' && s.owner?.id === props.bot.id)),
+    ).length;
+  };
 
   createEffect(open, (isOpen) => {
     if (!isOpen) return;
@@ -97,9 +118,10 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   }
 
   function clearSessionApprovals() {
-    if (!props.sessionId) return;
+    const sid = effectiveSessionId();
+    if (!sid) return;
     void action.execute(
-      () => invoke('attention.clearSessionApprovals', { sessionId: props.sessionId }),
+      () => invoke('attention.clearSessionApprovals', { sessionId: sid }),
       () => {
         sessionApprovals.refresh();
         refreshHostViews();
@@ -134,6 +156,10 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
 
         <Show when={open()}>
           <div role="menu" class="action-popover composer-policy-menu">
+            <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuScopeHint')}</div>
+            <Show when={effectivePlanMode()}>
+              <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuPlanModeHint')}</div>
+            </Show>
             <For each={options}>
               {(opt) => (
                 <button
@@ -148,7 +174,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
                 </button>
               )}
             </For>
-            <Show when={scopeList().length > 0 && props.sessionId}>
+            <Show when={scopeList().length > 0 && effectiveSessionId()}>
               <div class="composer-policy-divider" />
               <div class="composer-policy-session-row">
                 <span class="muted">{t('desktop.bots.sessionGrants', { count: scopeList().length })}</span>
@@ -177,6 +203,11 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
                   ? t('desktop.bots.trustedModeAllowsThisBot')
                   : t('desktop.execution.workspaceAutoElevationAllowsThisBot')}
               </p>
+              <Show when={targetPolicy() === 'trusted' && activeScheduleCount() > 0}>
+                <p class="muted">
+                  {t('desktop.bots.trustedElevationScheduleImpact', { count: activeScheduleCount() })}
+                </p>
+              </Show>
               <div class="dialog-footer-actions">
                 <Action onClick={() => setPendingPolicy(undefined)}>{t('desktop.base.cancel')}</Action>
                 <Action
