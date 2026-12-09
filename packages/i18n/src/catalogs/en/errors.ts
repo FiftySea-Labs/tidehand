@@ -78,7 +78,25 @@ export const enErrors = defineMessages('errors', {
     'The local outbound proxy refused the connection. Check that your local proxy service is running and try again.',
   'errors.host.MODEL_OUTPUT_TRUNCATED':
     'The model hit its output token limit before generating a final reply. Retry or switch to a model with a higher output limit.',
+  'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING':
+    'Thinking used up most of the output token budget before generating a reply. Lower reasoning effort, compact the conversation, or switch models and retry.',
+  'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING_TOKENS':
+    'Thinking used up most of the output token budget ({outputTokens} output tokens, {reasoningTokens} reasoning) before generating a reply. Lower reasoning effort, compact the conversation, or switch models and retry.',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': 'Timed out waiting for the model provider response. Please retry.',
+  'errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL':
+    'This run reached the maximum cumulative model processing time and was stopped automatically. No persistent write actions were executed; narrow the scope or switch to a faster model and retry.',
+  'errors.host.MODEL_TURN_STALL_TIMEOUT':
+    'This turn produced no activity for an extended period and was stopped automatically. Please retry.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED':
+    'The model got stuck repeating tool calls and this turn was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
+    'The model repeated the same tool call {count} times in a row without progress and was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_PINGPONG':
+    'The model alternated repeatedly between the same tool calls ({count} steps) without progress and was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_ROTATION':
+    'The model cycled through the same set of tool calls ({count} steps) without progress and was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT':
+    'The model repeated invalid tool arguments ({count} times) and was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_ENDPOINT_FAILED': 'Could not reach the model service. Check the address and try again.',
   'errors.host.MODEL_DUPLICATE_DISPATCH':
     'The model runtime attempted to repeat a turn without a valid tool result. Retry to start a clean turn.',

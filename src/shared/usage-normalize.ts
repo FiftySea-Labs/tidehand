@@ -312,3 +312,44 @@ export function normalizeGenericUsage(raw: unknown): RunUsage | undefined {
     incomplete: obj.incomplete === true,
   });
 }
+
+/**
+ * Sums two per-request RunUsage snapshots into an accumulated turn usage total,
+ * keeping the latest non-empty contextTokens and propagating incomplete flags.
+ */
+export function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
+  if (!next) return acc;
+  if (!acc) return { ...next };
+  const addOpt = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  const inputTokens = addOpt(acc.inputTokens, next.inputTokens);
+  const outputTokens = addOpt(acc.outputTokens, next.outputTokens);
+  const cacheReadTokens = addOpt(acc.cacheReadTokens, next.cacheReadTokens);
+  const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
+  const cacheWrite5mTokens = addOpt(acc.cacheWrite5mTokens, next.cacheWrite5mTokens);
+  const cacheWrite1hTokens = addOpt(acc.cacheWrite1hTokens, next.cacheWrite1hTokens);
+  const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
+  const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
+  const totalTokens =
+    (inputTokens ?? 0) +
+    (outputTokens ?? 0) +
+    (cacheReadTokens ?? 0) +
+    (cacheWriteTokens ?? 0) +
+    (reasoningTokens ?? 0);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(cacheWrite5mTokens !== undefined && cacheWrite5mTokens > 0 ? { cacheWrite5mTokens } : {}),
+    ...(cacheWrite1hTokens !== undefined && cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(next.contextTokens !== undefined
+      ? { contextTokens: next.contextTokens }
+      : acc.contextTokens !== undefined
+        ? { contextTokens: acc.contextTokens }
+        : {}),
+    totalTokens: totalTokens > 0 ? totalTokens : (acc.totalTokens ?? 0) + (next.totalTokens ?? 0),
+    ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+    ...(acc.incomplete || next.incomplete ? { incomplete: true } : {}),
+  };
+}

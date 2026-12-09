@@ -687,6 +687,9 @@ export function createDomains(
         ...(params.origin ? { origin: params.origin } : {}),
       });
     },
+    spillRunToolOutput(runId, toolName, rawText) {
+      return tools.spillToolOutput(runId, toolName, rawText);
+    },
     resolveLibraryItemForLocalAction(itemId) {
       return library.resolveItemForLocalAction(itemId);
     },

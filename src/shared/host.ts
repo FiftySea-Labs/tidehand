@@ -9,6 +9,7 @@ import type {
   SteerMode,
 } from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
+import type { OutputLimitDetails } from './models/output-limit';
 import type { KnownStoreTable, StoreTableRecordMap } from './store-tables';
 
 export type Data = Record<string, unknown>;
@@ -24,6 +25,8 @@ export interface Store {
   searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
   put<K extends KnownStoreTable, T extends StoreTableRecordMap[K]>(table: K, item: T): T;
   put<T extends Item>(table: string, item: T): T;
+  /** Writes a record while emitting a narrower change scope (e.g. `runs:delta` or `runs:step`) to avoid waking lifecycle-only observers. */
+  putWithScope?<T extends Item>(table: string, item: T, emitScope?: string): T;
   remove(table: KnownStoreTable | (string & {}), id: string): void;
   redactRunEvents?(runId: string): void;
   emitScopeChange?(scope: string, notify?: boolean): void;
@@ -522,6 +525,12 @@ export type RunErrorCandidate = {
   reason?: string;
 };
 
+export type RunToolLoopDetail = {
+  kind: 'consecutive' | 'pingpong' | 'rotation' | 'contract';
+  count: number;
+  toolName?: string;
+};
+
 export type RunErrorDetail = {
   reason?: string;
   errRef?: string;
@@ -531,6 +540,11 @@ export type RunErrorDetail = {
   stderrTail?: string[];
   candidates?: RunErrorCandidate[];
   retryAttempts?: number;
+  timeoutKind?: 'idle' | 'total' | 'stall';
+  timeoutMs?: number;
+  outputLimit?: OutputLimitDetails;
+  toolLoop?: RunToolLoopDetail;
+  activeTools?: string[];
 };
 
 export type ModelRetryProgress = {
@@ -555,6 +569,8 @@ export type Run = Item & {
   text: string;
   reasoning?: string;
   steps?: RunStep[];
+  /** Monotonic total tool/child step count for this run, unaffected by the bounded `steps` window. */
+  totalStepCount?: number;
   stepNotes?: RunStepNote[];
   uiBlocks?: UiBlock[];
   steeredInputs?: Array<{ id: string; text: string; createdAt: number }>;
@@ -722,13 +738,15 @@ export interface Execution {
   phase(attemptId: string, phase: AttemptPhase, evidence?: Data): void;
   delta(text: string): void;
   reasoningDelta?(text: string): void;
-  reportUsage?(usage: RunUsage): void;
+  reportUsage?(usage: RunUsage, meta?: { mode?: 'step' | 'cumulative'; receiptId?: string }): void;
   archiveInterimText?(explicitText?: string): void;
   recordStep?(step: RunStep): void;
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;
   reportRetryProgress?(progress: ModelRetryProgress): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  /** Losslessly caches an earlier tool output in the per-run spillover cache and returns its `resultId` for `read_tool_result`. */
+  spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;
   callTool(
     attemptId: string,
     callId: string,
@@ -774,6 +792,7 @@ export interface Domains {
     run: Run,
     params: { name: string; mimeType?: string; bytes: Buffer; caption?: string; origin?: AttachmentOrigin },
   ): AttachmentMeta;
+  spillRunToolOutput?(runId: string, toolName: string, rawText: string): { resultId: string } | undefined;
   resolveLibraryItemForLocalAction?(itemId: string): {
     item: import('./library').LibraryItem;
     bytes: Buffer;

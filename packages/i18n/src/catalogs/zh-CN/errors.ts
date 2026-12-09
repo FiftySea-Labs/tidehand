@@ -70,7 +70,23 @@ export const zhCNErrors = defineTranslation(enErrors, {
     '网络连接发生变动或重置，模型流式响应中途中断。前序已完成的步骤未受影响，可直接重试。',
   'errors.host.LOCAL_PROXY_UNREACHABLE': '本机出站代理连接被拒绝，请检查本机代理服务是否正在运行后重试。',
   'errors.host.MODEL_OUTPUT_TRUNCATED': '模型在生成最终回复前触及输出上限而被截断，请重试或切换到输出上限更高的模型。',
+  'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING':
+    '思考已消耗本次输出的大部分预算，未能生成正文回复。建议降低推理强度、先压缩对话上下文或切换其他模型后重试。',
+  'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING_TOKENS':
+    '思考已消耗本次输出的大部分预算（输出 {outputTokens} tokens，其中思考 {reasoningTokens} tokens），未能生成正文回复。建议降低推理强度、先压缩对话上下文或切换其他模型后重试。',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': '等待模型响应超时，请稍后重试。',
+  'errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL':
+    '单次运行累计模型处理耗时已达上限，已自动中止。本轮未执行持久化写入，建议缩小任务范围或切换更高效模型后重试。',
+  'errors.host.MODEL_TURN_STALL_TIMEOUT': '本轮长时间无任何执行进展，已自动中止，请重试。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED': '检测到模型陷入工具重复调用循环，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
+    '检测到模型连续重复调用同一工具 {count} 次且无实质进展，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_PINGPONG':
+    '检测到模型在少数工具调用间来回循环（{count} 步）且无实质进展，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_ROTATION':
+    '检测到模型在固定工具集合中反复轮转（{count} 步）且无实质进展，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT':
+    '检测到模型连续 {count} 次传入无效工具参数未修正，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_ENDPOINT_FAILED': '无法连接模型服务。请检查地址后重试。',
   'errors.host.MODEL_DUPLICATE_DISPATCH': '模型运行时在缺少有效工具结果时重复发起了续轮，请点击重试重新发起本轮。',
   'errors.host.MODEL_TOOL_DENIED': '模型尝试调用本次运行未授权的工具，已拦截。',

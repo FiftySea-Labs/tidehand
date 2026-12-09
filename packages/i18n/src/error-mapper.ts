@@ -15,6 +15,18 @@ export interface HostErrorDetails {
   readonly toolName?: unknown;
   readonly reason?: unknown;
   readonly retryAfterMs?: unknown;
+  readonly timeoutKind?: unknown;
+  readonly timeoutMs?: unknown;
+  readonly outputLimit?: {
+    readonly outputTokens?: unknown;
+    readonly reasoningTokens?: unknown;
+    readonly reasoningDominated?: unknown;
+  };
+  readonly toolLoop?: {
+    readonly kind?: unknown;
+    readonly count?: unknown;
+    readonly toolName?: unknown;
+  };
   readonly candidates?: ReadonlyArray<{
     readonly connectionName?: unknown;
     readonly modelId?: unknown;
@@ -260,6 +272,89 @@ export function formatHostError(
       message: t('errors.host.HOST_REMOTE_ELEVATION_DISABLED'),
       technicalCode: code,
     };
+  }
+
+  if (code === 'MODEL_PROTOCOL_TIMEOUT') {
+    const isTotal =
+      details?.timeoutKind === 'total' ||
+      (typeof details?.reason === 'string' && /\(total\s+\d+s\)/u.test(details.reason));
+    if (isTotal) {
+      return {
+        code,
+        message: t('errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL'),
+        technicalCode: code,
+      };
+    }
+  }
+
+  if (code === 'MODEL_OUTPUT_TRUNCATED' && details?.outputLimit && typeof details.outputLimit === 'object') {
+    const ol = details.outputLimit;
+    const outputTokens =
+      typeof ol.outputTokens === 'number' && Number.isSafeInteger(ol.outputTokens) && ol.outputTokens > 0
+        ? ol.outputTokens
+        : undefined;
+    const reasoningTokens =
+      typeof ol.reasoningTokens === 'number' &&
+      Number.isSafeInteger(ol.reasoningTokens) &&
+      ol.reasoningTokens >= 0 &&
+      (outputTokens === undefined || ol.reasoningTokens <= outputTokens)
+        ? ol.reasoningTokens
+        : undefined;
+    const reasoningDominated =
+      ol.reasoningDominated === true ||
+      (outputTokens !== undefined && reasoningTokens !== undefined && reasoningTokens / outputTokens >= 0.9);
+    if (reasoningDominated) {
+      if (outputTokens !== undefined && reasoningTokens !== undefined) {
+        return {
+          code,
+          message: t('errors.host.MODEL_OUTPUT_TRUNCATED_REASONING_TOKENS', {
+            outputTokens: String(outputTokens),
+            reasoningTokens: String(reasoningTokens),
+          }),
+          technicalCode: code,
+        };
+      }
+      return {
+        code,
+        message: t('errors.host.MODEL_OUTPUT_TRUNCATED_REASONING'),
+        technicalCode: code,
+      };
+    }
+  }
+
+  if (code === 'MODEL_TOOL_LOOP_DETECTED' && details?.toolLoop && typeof details.toolLoop === 'object') {
+    const tl = details.toolLoop;
+    const count = typeof tl.count === 'number' && Number.isFinite(tl.count) && tl.count > 0 ? Math.round(tl.count) : 0;
+    if (count > 0) {
+      if (tl.kind === 'consecutive') {
+        return {
+          code,
+          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE', { count: String(count) }),
+          technicalCode: code,
+        };
+      }
+      if (tl.kind === 'pingpong') {
+        return {
+          code,
+          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_PINGPONG', { count: String(count) }),
+          technicalCode: code,
+        };
+      }
+      if (tl.kind === 'rotation') {
+        return {
+          code,
+          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_ROTATION', { count: String(count) }),
+          technicalCode: code,
+        };
+      }
+      if (tl.kind === 'contract') {
+        return {
+          code,
+          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT', { count: String(count) }),
+          technicalCode: code,
+        };
+      }
+    }
   }
 
   const canonical = HOST_ERROR_ALIASES[code] ?? code;

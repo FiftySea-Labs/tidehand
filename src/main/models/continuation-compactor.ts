@@ -2,17 +2,26 @@ import type { Data } from '../../shared/host';
 import { DEFAULT_MODEL_CONTEXT_WINDOW } from './metadata-catalog';
 
 const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW;
-const MAX_TRIGGER_CHARS = 160_000;
-const MIN_TRIGGER_CHARS = 24_000;
-const CONTEXT_WINDOW_TOOL_SHARE = 0.35;
+const MAX_TRIGGER_CHARS = 640_000;
+const MIN_TRIGGER_CHARS = 48_000;
+const CONTEXT_WINDOW_TOOL_SHARE = 0.3;
+const NATIVE_COMPACTION_EMERGENCY_MIN_CHARS = 240_000;
+const NATIVE_COMPACTION_EMERGENCY_MAX_CHARS = 1_200_000;
+const NATIVE_COMPACTION_EMERGENCY_SHARE = 0.65;
 const CHARS_PER_TOKEN = 4;
-const TARGET_RATIO = 0.45;
-const KEEP_RECENT_TOOL_STEPS = 4;
+const TARGET_RATIO = 0.55;
+const KEEP_RECENT_TOOL_STEPS = 8;
 const HEAD_PRESERVE_CHARS = 400;
 const TAIL_PRESERVE_CHARS = 400;
 
+export type ContinuationSpillFn = (toolName: string, rawText: string) => { resultId: string } | undefined;
+
 export interface ContinuationCompactionPolicy {
   contextWindow?: number;
+  /** When true, native session auto-compaction owns normal context management and proxy stubbing defers to an emergency ceiling. */
+  nativeAutoCompactionEnabled?: boolean;
+  /** Optional lossless per-run spillover writer so compacted earlier tool results remain readable via `read_tool_result`. */
+  spillToCache?: ContinuationSpillFn;
   triggerChars?: number;
   targetChars?: number;
   keepRecentTools?: number;
@@ -23,10 +32,18 @@ function resolvePolicy(policy?: ContinuationCompactionPolicy) {
     typeof policy?.contextWindow === 'number' && Number.isFinite(policy.contextWindow) && policy.contextWindow > 0
       ? policy.contextWindow
       : DEFAULT_CONTEXT_WINDOW;
-  const computedTrigger = Math.min(
-    MAX_TRIGGER_CHARS,
-    Math.max(MIN_TRIGGER_CHARS, Math.floor(windowTokens * CONTEXT_WINDOW_TOOL_SHARE * CHARS_PER_TOKEN)),
-  );
+  const computedTrigger = policy?.nativeAutoCompactionEnabled
+    ? Math.min(
+        NATIVE_COMPACTION_EMERGENCY_MAX_CHARS,
+        Math.max(
+          NATIVE_COMPACTION_EMERGENCY_MIN_CHARS,
+          Math.floor(windowTokens * NATIVE_COMPACTION_EMERGENCY_SHARE * CHARS_PER_TOKEN),
+        ),
+      )
+    : Math.min(
+        MAX_TRIGGER_CHARS,
+        Math.max(MIN_TRIGGER_CHARS, Math.floor(windowTokens * CONTEXT_WINDOW_TOOL_SHARE * CHARS_PER_TOKEN)),
+      );
   const triggerChars = policy?.triggerChars ?? computedTrigger;
   const targetChars = policy?.targetChars ?? Math.floor(triggerChars * TARGET_RATIO);
   const keepRecentTools = policy?.keepRecentTools ?? KEEP_RECENT_TOOL_STEPS;
@@ -50,7 +67,7 @@ function readToolText(raw: unknown): string {
   }
 }
 
-function buildDeterministicToolStub(toolName: string, rawText: string): string {
+function buildDeterministicToolStub(toolName: string, rawText: string, spillToCache?: ContinuationSpillFn): string {
   const trimmed = rawText.trim();
   // Preserve spill pointer cleanly when the result already overflowed into tool-result-cache.
   if (trimmed.startsWith('{') && trimmed.includes('"overflowTruncated"') && trimmed.includes('"resultId"')) {
@@ -66,7 +83,7 @@ function buildDeterministicToolStub(toolName: string, rawText: string): string {
         });
       }
     } catch {
-      // Fall through to generic head/tail deterministic stub.
+      // Fall through to spillover / generic head/tail deterministic stub.
     }
   }
 
@@ -74,6 +91,27 @@ function buildDeterministicToolStub(toolName: string, rawText: string): string {
   if (rawText.length <= HEAD_PRESERVE_CHARS + TAIL_PRESERVE_CHARS + 160) {
     return rawText;
   }
+
+  // Spill full earlier output into the per-run cache before replacing it with a compact stub so
+  // critical documents (such as rules pages or schemas) can always be re-read losslessly without re-fetching.
+  if (spillToCache) {
+    try {
+      const spilled = spillToCache(toolName, rawText);
+      if (spilled && typeof spilled.resultId === 'string' && spilled.resultId.length > 0) {
+        return JSON.stringify({
+          toolName,
+          compactedInContinuation: true,
+          resultId: spilled.resultId,
+          totalChars: rawText.length,
+          headPreview: rawText.slice(0, HEAD_PRESERVE_CHARS),
+          hint: `Full earlier tool output was archived to preserve context budget; call read_tool_result({ resultId: "${spilled.resultId}" }) to inspect exact sections without re-fetching.`,
+        });
+      }
+    } catch {
+      // Fall back to generic deterministic stub if cache storage fails.
+    }
+  }
+
   const head = rawText.slice(0, HEAD_PRESERVE_CHARS);
   const tail = rawText.slice(-TAIL_PRESERVE_CHARS);
   return `[Earlier tool output "${toolName}" compacted in continuation (${byteLen} bytes) to preserve context budget]\n${head}\n...[omitted ${rawText.length - HEAD_PRESERVE_CHARS - TAIL_PRESERVE_CHARS} chars]...\n${tail}`;
@@ -89,9 +127,11 @@ function buildDeterministicToolStub(toolName: string, rawText: string): string {
 export class ContinuationCompactor {
   readonly #lockedStubs = new Map<string, string>();
   readonly #policy: { triggerChars: number; targetChars: number; keepRecentTools: number };
+  readonly #spillToCache?: ContinuationSpillFn;
 
   constructor(policy?: ContinuationCompactionPolicy) {
     this.#policy = resolvePolicy(policy);
+    this.#spillToCache = policy?.spillToCache;
   }
 
   compactChatContinuation(
@@ -123,7 +163,7 @@ export class ContinuationCompactor {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
       const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text);
+      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         cloned[entry.idx]!.content = stub;
@@ -163,7 +203,7 @@ export class ContinuationCompactor {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
       const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text);
+      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         cloned[entry.idx]!.output = stub;
@@ -229,7 +269,7 @@ export class ContinuationCompactor {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
       const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text);
+      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         const targetBlock = (cloned[entry.msgIdx]!.content as Data[])[entry.blockIdx]!;

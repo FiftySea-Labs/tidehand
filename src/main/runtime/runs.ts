@@ -23,9 +23,10 @@ import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref'
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { buildRunErrorDetail } from './run-error-detail';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
+import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
+import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
 import { createAttention } from './attention';
 import { createLiveRunUsageTracker } from './live-run-usage';
 import { PlanContinuationTracker } from './plan-continuation';
@@ -146,7 +147,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     if (!entry || entry.pendingEvents.length === 0) return;
     const eventsToPersist = entry.pendingEvents;
     store.transaction(() => {
-      store.put('runs', entry.run);
+      if (store.putWithScope) {
+        store.putWithScope('runs', entry.run, 'runs:delta');
+      } else {
+        store.put('runs', entry.run);
+      }
       for (const ev of eventsToPersist) {
         store.append(ev);
       }
@@ -218,8 +223,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     if (terminal(previous.status)) return previous;
     const next: Run = { ...previous, ...patch, id, lastSeq: previous.lastSeq + 1 };
     const event = { runId: id, seq: next.lastSeq, type, payload };
+    const isStepOnlyEvent = type === 'tool_start' || type === 'tool_end' || type === 'step_note';
     store.transaction(() => {
-      store.put('runs', next);
+      if (isStepOnlyEvent && store.putWithScope) {
+        store.putWithScope('runs', next, 'runs:step');
+      } else {
+        store.put('runs', next);
+      }
       store.append(event);
     });
     // `flushLiveRunToStore` has already drained pending deltas, so dropping the live cache entry
@@ -251,27 +261,6 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     pump();
   }
 
-  function finalizePendingUiBlocks(current: Run, status: RunStatus, patch: Partial<Run>): Partial<Run> {
-    const blocks = patch.uiBlocks ?? current.uiBlocks;
-    if (!blocks?.some((block) => block.kind === 'image_generation' && block.status === 'generating')) {
-      return patch;
-    }
-    const interrupted = status === 'cancelled' || status === 'interrupted';
-    const nextStatus = interrupted ? ('interrupted' as const) : ('failed' as const);
-    const fallbackError = interrupted
-      ? 'Image generation was interrupted.'
-      : 'Image generation did not return an image.';
-    const endedAt = patch.endedAt ?? now();
-    return {
-      ...patch,
-      uiBlocks: blocks.map((block) =>
-        block.kind === 'image_generation' && block.status === 'generating'
-          ? { ...block, status: nextStatus, error: block.error ?? fallbackError, completedAt: endedAt }
-          : block,
-      ),
-    };
-  }
-
   function finish(id: string, prepared: PreparedRun | undefined, status: RunStatus, patch: Partial<Run> = {}) {
     // Flush already-broadcast streaming deltas in their own transaction before entering the
     // terminal settlement transaction so a `domains.settle()` rollback never drops buffered
@@ -290,7 +279,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             ? { ...patch, result: { ...(previous?.result ?? {}), ...(patch.result ?? {}), mcpAuthRequired } }
             : patch;
         const finalizedPatch = previous
-          ? finalizePendingUiBlocks(previous, status, patchWithMcpAuth)
+          ? finalizePendingUiBlocks(previous, status, patchWithMcpAuth, now)
           : patchWithMcpAuth;
         const next = update(
           id,
@@ -319,6 +308,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       );
     }
     liveUsage.finishRun(id, Boolean(patch.usage || patch.result?.usage));
+    markRunUsageReceiptsSettled(store.db, id);
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
     const settled = get(id);
@@ -537,7 +527,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         buffer: pendingBuffer,
         explicitText,
         existing: current.stepNotes,
-        stepCount: current.steps?.length ?? 0,
+        stepCount: current.totalStepCount ?? current.steps?.length ?? 0,
         createdAt: now(),
         isFollowUp: run.request.trigger === 'follow_up',
       });
@@ -686,6 +676,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (signal.aborted) throw new HostError('EXECUTION_CANCELLED');
       validateRule(run.request);
       item.leases = requested;
+      const usageSettlementId = randomUUID();
+      let usageReceiptSeq = 0;
       const execution: Execution = {
         run: get(run.id)!,
         prepared,
@@ -770,9 +762,30 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           reasoningBuffer = (reasoningBuffer + text).slice(0, 128_000);
           timer ??= setTimeout(flush, STREAM_DELTA_FLUSH_MS);
         },
-        reportUsage(usage) {
+        reportUsage(usage, meta) {
           if (signal.aborted || !usage) return;
-          liveUsage.record(run.id, usage);
+          const mode = meta?.mode ?? 'cumulative';
+          liveUsage.record(run.id, usage, mode);
+          const current = get(run.id);
+          const actual = current?.actualModel;
+          try {
+            recordRunUsageReceipt(store.db, {
+              runId: run.id,
+              settlementId: usageSettlementId,
+              receiptId: meta?.receiptId ?? `usage:${++usageReceiptSeq}`,
+              mode,
+              connectionId: typeof actual?.connectionId === 'string' ? actual.connectionId : undefined,
+              harness: typeof actual?.harness === 'string' ? actual.harness : undefined,
+              modelId: typeof actual?.modelId === 'string' ? actual.modelId : undefined,
+              usage,
+              recordedAt: now(),
+            });
+          } catch (err) {
+            runLog.warn('Failed to persist run usage receipt', {
+              runId: run.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         },
         reportRetryProgress(progress) {
           const current = get(run.id);
@@ -799,12 +812,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
           const index = existing.findIndex((item) => item.id === step.id);
+          const prevTotal = current.totalStepCount ?? existing.length;
+          const totalStepCount = index >= 0 ? prevTotal : prevTotal + 1;
           const steps =
-            index >= 0 ? existing.map((item, i) => (i === index ? step : item)) : [...existing.slice(-79), step];
+            index >= 0 ? existing.map((item, i) => (i === index ? step : item)) : [...existing.slice(-119), step];
           update(
             run.id,
             step.status === 'running' ? 'tool_start' : 'tool_end',
-            { steps },
+            { steps, totalStepCount },
             {
               stepId: step.id,
               id: step.id,
@@ -865,6 +880,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         },
         stageGeneratedImage: domains.stageRunAttachment
           ? (p) => domains.stageRunAttachment!(get(run.id) ?? run, p)
+          : undefined,
+        spillToolOutput: domains.spillRunToolOutput
+          ? (toolName, rawText) => domains.spillRunToolOutput!(run.id, toolName, rawText)
           : undefined,
         ask,
         approveNativeTool: domains.approveNativeTool
@@ -1051,11 +1069,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       );
       const currentRun = get(run.id);
       const endedAt = now();
+      const partialUsage =
+        liveUsage.snapshot(run.id, { markIncomplete: true }) ??
+        aggregateRunUsageReceipts(store.db, run.id, { markIncomplete: true });
       finish(run.id, prepared, status, {
         error: code,
         ...(errorDetail ? { errorDetail } : {}),
         endedAt,
-        ...(currentRun ? { timing: buildTiming(currentRun, endedAt) } : {}),
+        ...(currentRun ? { timing: buildTiming(currentRun, endedAt, partialUsage) } : {}),
+        ...(partialUsage ? { usage: partialUsage } : {}),
         needsVerification: unknown || undefined,
         modelRetryAt: retryAt,
         switchOffer,
@@ -1407,8 +1429,17 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         hasSentAttempt: (id) => attempts(id).some((a) => a.sent),
         isInDoubt: thisRunInDoubt,
         update,
-        finishInterrupted: (id, needsVerification) =>
-          finish(id, undefined, 'interrupted', { error: 'APP_INTERRUPTED', needsVerification }),
+        finishInterrupted: (id, needsVerification) => {
+          const recoveredUsage = aggregateRunUsageReceipts(store.db, id, {
+            onlyUnsettled: true,
+            markIncomplete: true,
+          });
+          finish(id, undefined, 'interrupted', {
+            error: 'APP_INTERRUPTED',
+            needsVerification,
+            ...(recoveredUsage ? { usage: recoveredUsage } : {}),
+          });
+        },
       });
     },
     expire() {

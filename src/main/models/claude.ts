@@ -670,7 +670,10 @@ export function createClaude(
                 if (typeof stepUsage.contextTokens === 'number' && stepUsage.contextTokens > 0) {
                   lastStepContextTokens = stepUsage.contextTokens;
                 }
-                input.reportUsage?.(stepUsage);
+                input.reportUsage?.(stepUsage, {
+                  mode: 'step',
+                  receiptId: `claude:${Date.now()}:${stepUsage.outputTokens ?? 0}:${stepUsage.contextTokens ?? 0}`,
+                });
               }
             }
             if (event.type === 'completed') {

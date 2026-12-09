@@ -1,15 +1,16 @@
-import { HostError, type Run } from '../../shared/host';
+import { HostError, type Run, type RunErrorDetail, type RunStatus, type RunToolLoopDetail } from '../../shared/host';
+import { parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
 
 /**
- * Extracts a sanitized, bounded `RunErrorDetail` payload from a thrown run error
- * and its diagnostics metadata.
+ * Extracts a sanitized, structured RunErrorDetail payload from a thrown run error
+ * for persistence on the Run record and display in Desktop/Mobile error cards.
  */
 export function buildRunErrorDetail(
   error: unknown,
   code: string,
   diag: { errRef: string; message?: string },
-): Run['errorDetail'] {
+): RunErrorDetail {
   if (!(error instanceof HostError) || !error.details) {
     return { errRef: diag.errRef, reason: diag.message };
   }
@@ -62,6 +63,38 @@ export function buildRunErrorDetail(
     typeof error.details.retryAttempts === 'number' && Number.isFinite(error.details.retryAttempts)
       ? error.details.retryAttempts
       : undefined;
+  const outputLimit = parseOutputLimitDetails(error.details.outputLimit);
+  const rawToolLoop =
+    error.details.toolLoop && typeof error.details.toolLoop === 'object' && !Array.isArray(error.details.toolLoop)
+      ? (error.details.toolLoop as Record<string, unknown>)
+      : undefined;
+  const rawToolLoopKind = rawToolLoop?.kind;
+  const toolLoopKind =
+    rawToolLoopKind === 'consecutive' ||
+    rawToolLoopKind === 'pingpong' ||
+    rawToolLoopKind === 'rotation' ||
+    rawToolLoopKind === 'contract'
+      ? rawToolLoopKind
+      : undefined;
+  const toolLoopCount =
+    typeof rawToolLoop?.count === 'number' && Number.isFinite(rawToolLoop.count) && rawToolLoop.count > 0
+      ? Math.round(rawToolLoop.count)
+      : undefined;
+  const toolLoop: RunToolLoopDetail | undefined =
+    toolLoopKind && toolLoopCount !== undefined
+      ? {
+          kind: toolLoopKind,
+          count: toolLoopCount,
+          ...(typeof rawToolLoop?.toolName === 'string' && rawToolLoop.toolName
+            ? { toolName: rawToolLoop.toolName }
+            : {}),
+        }
+      : undefined;
+  const activeTools = Array.isArray(error.details.activeTools)
+    ? error.details.activeTools
+        .filter((item): item is string => typeof item === 'string' && item.length > 0)
+        .slice(0, 8)
+    : undefined;
   return {
     errRef: diag.errRef,
     ...(reason ? { reason } : {}),
@@ -71,5 +104,38 @@ export function buildRunErrorDetail(
     ...(stderrTail?.length ? { stderrTail } : {}),
     ...(candidates?.length ? { candidates } : {}),
     ...(retryAttempts !== undefined ? { retryAttempts } : {}),
+    ...(timeoutKind === 'idle' || timeoutKind === 'total' || timeoutKind === 'stall' ? { timeoutKind } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(outputLimit ? { outputLimit } : {}),
+    ...(toolLoop ? { toolLoop } : {}),
+    ...(activeTools?.length ? { activeTools } : {}),
+  };
+}
+
+/**
+ * Transitions any in-flight `image_generation` UI blocks to a terminal failed/interrupted
+ * state when a run settles so cards never remain stuck in a loading spinner.
+ */
+export function finalizePendingUiBlocks(
+  current: Run,
+  status: RunStatus,
+  patch: Partial<Run>,
+  now: () => number,
+): Partial<Run> {
+  const blocks = patch.uiBlocks ?? current.uiBlocks;
+  if (!blocks?.some((block) => block.kind === 'image_generation' && block.status === 'generating')) {
+    return patch;
+  }
+  const interrupted = status === 'cancelled' || status === 'interrupted';
+  const nextStatus = interrupted ? ('interrupted' as const) : ('failed' as const);
+  const fallbackError = interrupted ? 'Image generation was interrupted.' : 'Image generation did not return an image.';
+  const endedAt = patch.endedAt ?? now();
+  return {
+    ...patch,
+    uiBlocks: blocks.map((block) =>
+      block.kind === 'image_generation' && block.status === 'generating'
+        ? { ...block, status: nextStatus, error: block.error ?? fallbackError, completedAt: endedAt }
+        : block,
+    ),
   };
 }

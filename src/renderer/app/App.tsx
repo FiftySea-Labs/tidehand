@@ -139,7 +139,7 @@ export function App() {
     // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
     // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
     // avoids 10Hz full `runs.list` IPC refetches while any run is streaming.
-    scopes: ['runs', 'run_events', 'run_attempts'],
+    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
   });
   const liveRemoteClients = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',

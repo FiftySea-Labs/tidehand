@@ -5,7 +5,7 @@ import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './t
 
 export const TOOL_RESULT_OVERFLOW_BYTES = 24_576;
 const OVERFLOW_PREVIEW_CHARS = 6_000;
-const MAX_CACHED_RESULTS_PER_RUN = 16;
+const MAX_CACHED_RESULTS_PER_RUN = 64;
 const MAX_CACHED_RESULT_CHARS = 2_000_000;
 const DEFAULT_READ_CHARS = 12_000;
 const MAX_READ_CHARS = 24_000;
@@ -278,12 +278,19 @@ export function createToolResultCache() {
     };
   }
 
+  function cacheRawText(runId: string, toolName: string, rawText: string): { resultId: string } {
+    const fullText = rawText.slice(0, MAX_CACHED_RESULT_CHARS);
+    const resultId = storeSpillEntry(runId, toolName, fullText);
+    return { resultId };
+  }
+
   function clearRun(runId: string): void {
     byRun.delete(runId);
   }
 
   return {
     spillIfNeeded,
+    cacheRawText,
     read,
     clearRun,
   };

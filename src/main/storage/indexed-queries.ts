@@ -566,3 +566,89 @@ export function queryRecentToolReceiptsByRunIds<
     limit: capped,
   });
 }
+
+function parseOptionalJson<T>(raw: unknown): T | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Lightweight projection of `runs` rows for Unified Inbox failure & switch-offer evaluation.
+ * Avoids deserializing large `reasoning`, `text`, `steps`, and `request.input` payloads on the main thread.
+ */
+export function queryInboxRunProjections(store: Store): Run[] {
+  const db = (store as { db?: DatabaseSync }).db;
+  if (!db) return store.list<Run>(STORE_TABLES.runs);
+  const rows = db
+    .prepare(
+      `SELECT
+        id,
+        json_extract(body, '$.status') AS status,
+        json_extract(body, '$.createdAt') AS created_at,
+        json_extract(body, '$.endedAt') AS ended_at,
+        json_extract(body, '$.error') AS error,
+        json_extract(body, '$.needsVerification') AS needs_verification,
+        json_extract(body, '$.errorDismissed') AS error_dismissed,
+        json_extract(body, '$.request.trigger') AS trigger_kind,
+        json_extract(body, '$.request.executor') AS executor_json,
+        json_extract(body, '$.request.target') AS target_json,
+        json_extract(body, '$.request.origin') AS origin_json,
+        json_extract(body, '$.switchOffer') AS switch_offer_json,
+        json_extract(body, '$.errorDetail') AS error_detail_json,
+        json_extract(body, '$.result.browserAuthRequired') AS browser_auth_json,
+        json_extract(body, '$.result.unattendedBlocked') AS unattended_blocked_json
+      FROM records
+      WHERE scope = 'runs'
+      ORDER BY id`,
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const projected: Run[] = [];
+  for (const row of rows) {
+    const id = typeof row.id === 'string' ? row.id : '';
+    const status = typeof row.status === 'string' ? (row.status as Run['status']) : undefined;
+    const trigger = typeof row.trigger_kind === 'string' ? (row.trigger_kind as Run['request']['trigger']) : undefined;
+    const executor = parseOptionalJson<Run['request']['executor']>(row.executor_json);
+    const target = parseOptionalJson<Run['request']['target']>(row.target_json);
+    if (!id || !status || !trigger || !executor || !target) continue;
+    const origin = parseOptionalJson<Run['request']['origin']>(row.origin_json);
+    const switchOffer = parseOptionalJson<Run['switchOffer']>(row.switch_offer_json);
+    const errorDetail = parseOptionalJson<Run['errorDetail']>(row.error_detail_json);
+    const browserAuthRequired = parseOptionalJson<Record<string, unknown>>(row.browser_auth_json);
+    const unattendedBlocked = parseOptionalJson<Record<string, unknown>>(row.unattended_blocked_json);
+    const result =
+      browserAuthRequired || unattendedBlocked
+        ? {
+            ...(browserAuthRequired ? { browserAuthRequired } : {}),
+            ...(unattendedBlocked ? { unattendedBlocked } : {}),
+          }
+        : undefined;
+    projected.push({
+      id,
+      status,
+      lastSeq: 0,
+      createdAt: typeof row.created_at === 'number' ? row.created_at : 0,
+      ...(typeof row.ended_at === 'number' ? { endedAt: row.ended_at } : {}),
+      text: '',
+      ...(typeof row.error === 'string' ? { error: row.error } : {}),
+      ...(row.needs_verification === 1 || row.needs_verification === true ? { needsVerification: true } : {}),
+      ...(row.error_dismissed === 1 || row.error_dismissed === true ? { errorDismissed: true } : {}),
+      ...(switchOffer ? { switchOffer } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+      ...(result ? { result } : {}),
+      request: {
+        requestId: id,
+        trigger,
+        executor,
+        target,
+        ...(origin ? { origin } : {}),
+        input: {},
+      },
+    });
+  }
+  return projected;
+}

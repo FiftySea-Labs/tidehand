@@ -67,7 +67,7 @@ test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder li
   }
 
   const appSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/App.tsx'), 'utf8');
-  assert.match(appSrc, /scopes:\s*\['runs',\s*'run_events',\s*'run_attempts'\]/);
+  assert.match(appSrc, /scopes:\s*\['runs',\s*'runs:step',\s*'run_events',\s*'run_attempts'\]/);
   assert.match(appSrc, /stabilizeQueryData\(prev,\s*buildFlowSummaries\(\)\)/);
 
   const canvasSrc = readFileSync(join(REPO_ROOT, 'src/renderer/features/flows/canvas/FlowCanvas.tsx'), 'utf8');

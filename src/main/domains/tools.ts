@@ -922,10 +922,15 @@ export function createTools(
     store.remove('schedule_open_item_stage', run.id);
   }
 
+  function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } {
+    return toolResultCache.cacheRawText(runId, toolName, rawText);
+  }
+
   return {
     handlers,
     decorate,
     validatePrepared,
+    spillToolOutput,
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
     settle,
