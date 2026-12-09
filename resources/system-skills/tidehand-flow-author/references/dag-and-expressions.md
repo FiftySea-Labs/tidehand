@@ -6,8 +6,8 @@
 - `tool`: Declared host/MCP tool step (`toolName` required). At runtime, call `invoke_flow_tool` with matching `stepId` and `toolName`.
 - `condition`: Deterministic zero-token branch evaluated from `conditionExpr` against `inputs` and upstream typed answers (`steps.<stepId>.<field>`), routing via `onTrueStepId` / `onFalseStepId` (or `edges` with `branch: "true" | "false"`).
 - `approval`: Explicit human confirmation gate (`flow_request_approval` with `approvalPrompt`).
-- `object_call`: Invoke a specialist BOT (`targetBotId`).
-- `flow_call`: Invoke a reusable sub-Flow (`targetFlowId`).
+- `object_call`: Invoke a specialist BOT (`targetBotId`). Pinned steps snapshot `approvedTargetPolicyRank` at bind time (flagging post-bind target elevation to `trusted`) and support optional `capChildPolicyToFlow: true` to cap child runtime permissions to the parent Flow's level.
+- `flow_call`: Invoke a reusable sub-Flow (`targetFlowId`), with the same `approvedTargetPolicyRank` drift guard and optional `capChildPolicyToFlow: true` ceiling.
 
 ## Parallel Branches, Joins & Loop Back-Edges
 

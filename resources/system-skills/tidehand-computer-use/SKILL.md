@@ -10,10 +10,12 @@ Use this Skill when operating native macOS desktop applications through TideHand
 
 ## Before Acting: Check Live Readiness
 
-1. If `cua_*` tools are missing or fail with `COMPUTER_DISABLED` / `CUA_OS_PERMISSION_MISSING` / `DESKTOP_INPUT_SHELL_BLOCKED`:
+1. If `cua_*` tools are missing or fail with `COMPUTER_DISABLED` / `CUA_OS_PERMISSION_MISSING` / `OS_PERMISSION_REQUIRED` / `DESKTOP_INPUT_SHELL_BLOCKED`:
    - Call `app_capabilities({ scope: "runtime", capabilityId: "computer_use" })` to inspect the exact blocker (`disabled_globally`, `driver_not_installed`, `driver_not_running`, `missing_os_permission`, or `opted_out_for_executor`).
-   - If globally disabled, missing driver, or missing macOS Screen Recording / Accessibility permissions, call:
-     `open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse", reason: "Enable Computer Use and grant macOS permissions" })`
+   - If globally disabled or missing the `cua-driver` runtime, call:
+     `open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse", reason: "Enable Computer Use and install driver" })`
+   - If missing macOS OS permissions (Accessibility, Screen Recording, Automation, Calendar, Reminders, Contacts, Protected Folders, or Full Disk Access — none of which are bypassed by `trusted` mode), call:
+     `open_settings_link({ scope: "settings", page: "permissions", reason: "Grant macOS System Permissions" })`
    - If opted out for the current BOT/Flow only, call:
      `open_settings_link({ scope: "executor_inspector", section: "capabilities", reason: "Re-enable Computer Use for this executor" })`
 2. **Never bypass disabled Computer Use via shell**: do not use `osascript` (`System Events` keystroke/click), `cliclick`, `CGEvent`, or Python GUI automation in `run_shell` when Computer Use is off — TideHand blocks those attempts.

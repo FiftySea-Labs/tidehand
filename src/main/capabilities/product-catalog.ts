@@ -111,7 +111,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     content: [
       '1. Open Settings -> Apps -> Local Capabilities -> Computer Use (or click the open_settings_link row pointing to local.computerUse).',
       '2. Install the verified cua-driver runtime if prompted, then toggle Computer Use on.',
-      '3. On macOS, follow the on-page permission checklist to grant Accessibility and Screen Recording in System Settings -> Privacy & Security.',
+      '3. On macOS, open Settings -> Permissions -> System permissions (or follow the on-page checklist) to grant Accessibility, Screen Recording, Automation, and any other required macOS TCC permissions.',
       '4. Once ready, Computer Use tools (cua_*) are automatically available to BOTs on the next turn unless opted out in the BOT Inspector.',
     ].join('\n'),
   },

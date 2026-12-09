@@ -28,5 +28,6 @@ Use this Skill whenever the user asks to install, inspect, create, update, bind,
    - To install from GitHub or a registry candidate, call `install_skill({ sourceKind, source, skillId?, slug?, name?, bindToCurrentBot? })`. TideHand runs a pre-flight preview, presents an explicit owner confirmation card, and supports one-click Undo.
    - For deleting Skills or visual browsing/bulk management, call `open_settings_link({ scope: "settings", page: "skills" })` so the user can complete the action directly in **Settings → Skills**.
 
-5. **Per-BOT / Flow opt-out and bindings**
+5. **Per-BOT / Flow opt-out, bindings, and workspace trust**
    - Enabled Skills apply to all BOTs by default (opt-out model). Use `bind_skill({ skillId, bound: false, target? })` to opt out on a specific BOT/Flow, or `bound: true` to re-enable.
+   - Workspace Skills under `.agents/skills` or `.claude/skills` require trusting the workspace before unattended/scheduled runs or zero-prompt `read_skill` (even under `trusted` mode); guide the owner via `open_settings_link({ scope: "executor_inspector", section: "capabilities", reason: "Trust workspace skills" })`. Sandboxed shell execution never permits unapproved writes into `.agents/skills` or `.claude/skills`.

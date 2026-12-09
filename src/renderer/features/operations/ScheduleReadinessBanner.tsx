@@ -188,7 +188,11 @@ export function ScheduleReadinessBanner(props: {
                   type="button"
                   class="run-diag-pill-link"
                   onClick={() =>
-                    go(item.executor.kind === 'bot' ? `/bots/${item.executor.id}` : `/flows/${item.executor.id}`)
+                    go(
+                      item.executor.kind === 'bot'
+                        ? `/bots/${item.executor.id}?inspector=capabilities`
+                        : `/flows/${item.executor.id}?inspector=capabilities`,
+                    )
                   }
                 >
                   <Icon name="shield" />
