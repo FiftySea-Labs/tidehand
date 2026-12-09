@@ -167,9 +167,13 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
   const latestOverlayNoteId = overlay.stepNotes?.at(-1)?.id;
   const itemCaughtUpToReset =
     Boolean(latestOverlayNoteId) && Boolean(item.stepNotes?.some((note) => note.id === latestOverlayNoteId));
+  const pendingUnmatchedReset = Boolean(overlay.textReset && latestOverlayNoteId && !itemCaughtUpToReset);
   const itemCaughtUpBySeq =
-    typeof item.lastSeq === 'number' && typeof overlay.lastSeq === 'number' && item.lastSeq >= overlay.lastSeq;
-  const preserveReset = !itemTerminal && overlay.textReset && !itemCaughtUpToReset && !itemCaughtUpBySeq;
+    !pendingUnmatchedReset &&
+    typeof item.lastSeq === 'number' &&
+    typeof overlay.lastSeq === 'number' &&
+    item.lastSeq >= overlay.lastSeq;
+  const preserveReset = !itemTerminal && Boolean(overlay.textReset) && !itemCaughtUpToReset && !itemCaughtUpBySeq;
   const mergedText = preserveReset
     ? (overlay.text ?? '')
     : itemCaughtUpBySeq
@@ -353,7 +357,8 @@ export function applyRemoteRunEventOverlay(
 
 /**
  * Drops any overlay whose authoritative `runs` entry has already reached a terminal status
- * (even when `run.settled` was missed during reconnect), or once a settled overlay's grace window expires.
+ * (even when `run.settled` was missed during reconnect), once a settled overlay's grace window expires,
+ * or trims caught-up streaming text buffers on non-terminal runs so subsequent deltas do not duplicate.
  */
 export function pruneSettledOverlays(
   current: Record<string, RemoteRunDeltaOverlay>,
@@ -373,6 +378,32 @@ export function pruneSettledOverlays(
     if (overlay.settledAt !== undefined && nowMs - overlay.settledAt >= graceMs) {
       changed = true;
       continue;
+    }
+    if (
+      authoritative &&
+      typeof authoritative.lastSeq === 'number' &&
+      typeof overlay.lastSeq === 'number' &&
+      authoritative.lastSeq >= overlay.lastSeq
+    ) {
+      const latestOverlayNoteId = overlay.stepNotes?.at(-1)?.id;
+      const pendingUnmatchedReset = Boolean(
+        overlay.textReset &&
+          latestOverlayNoteId &&
+          !authoritative.stepNotes?.some((note) => note.id === latestOverlayNoteId),
+      );
+      if (
+        !pendingUnmatchedReset &&
+        (overlay.text !== undefined || overlay.reasoning !== undefined || overlay.textReset)
+      ) {
+        next[runId] = {
+          ...overlay,
+          text: undefined,
+          reasoning: undefined,
+          textReset: undefined,
+        };
+        changed = true;
+        continue;
+      }
     }
     next[runId] = overlay;
   }

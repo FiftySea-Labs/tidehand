@@ -303,3 +303,84 @@ test('remote run overlay tracks monotonic lastSeq, drops stale events, and trust
   );
   assert.equal(caughtUpAfterReset.text, 'Post-tool text with final line.');
 });
+
+test('mergeRemoteRunOverlay preserves unmatched stepNote textReset even when item.lastSeq >= overlay.lastSeq, and pruneSettledOverlays clears caught-up buffers without duplicating later deltas', () => {
+  // 1. Unmatched stepNote textReset MUST NOT be suppressed by item.lastSeq >= overlay.lastSeq.
+  let overlays = applyStepNoteOverlay(
+    { 'run-reset': { text: 'Pre-tool chatter' } },
+    'run-reset',
+    {
+      resetText: true,
+      note: { id: 'note-unmatched', text: 'Pre-tool chatter', createdAt: 100, afterStepCount: 0 },
+    },
+    4,
+  );
+  overlays = {
+    ...overlays,
+    'run-reset': {
+      ...overlays['run-reset'],
+      text: 'Final post-tool reply.',
+    },
+  };
+  const unmatchedAuthoritative = makeRun({
+    id: 'run-reset',
+    status: 'running',
+    lastSeq: 4,
+    text: 'Pre-tool chatter',
+    stepNotes: undefined,
+  });
+  const mergedUnmatched = mergeRemoteRunOverlay(unmatchedAuthoritative, overlays['run-reset']);
+  assert.equal(mergedUnmatched.text, 'Final post-tool reply.');
+  assert.equal(mergedUnmatched.stepNotes?.length, 1);
+
+  // pruneSettledOverlays MUST retain text & textReset while authoritative.stepNotes has not caught up.
+  const prunedWhileUnmatched = pruneSettledOverlays(overlays, [unmatchedAuthoritative]);
+  assert.equal(prunedWhileUnmatched, overlays);
+  assert.equal(prunedWhileUnmatched['run-reset']?.text, 'Final post-tool reply.');
+  assert.equal(prunedWhileUnmatched['run-reset']?.textReset, true);
+
+  // 2. Once authoritative catches up on both lastSeq and stepNotes, pruneSettledOverlays clears
+  // text/reasoning/textReset while preserving lastSeq and structured fields.
+  const richOverlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {
+    'run-reset': {
+      ...overlays['run-reset'],
+      reasoning: 'Old reasoning',
+      steps: [{ id: 'st-1', kind: 'tool', name: 'read_file', label: 'Read', status: 'confirmed', startedAt: 10 }],
+      steeredInputs: [{ id: 'steer-1', text: 'Focus on tests', createdAt: 20 }],
+    },
+  };
+  const caughtUpAuthoritative = makeRun({
+    id: 'run-reset',
+    status: 'running',
+    lastSeq: 4,
+    text: 'Final post-tool reply.',
+    reasoning: 'Old reasoning',
+    stepNotes: [{ id: 'note-unmatched', text: 'Pre-tool chatter', createdAt: 100, afterStepCount: 0 }],
+  });
+  const prunedCaughtUp = pruneSettledOverlays(richOverlays, [caughtUpAuthoritative]);
+  assert.notEqual(prunedCaughtUp, richOverlays);
+  assert.equal(prunedCaughtUp['run-reset']?.text, undefined);
+  assert.equal(prunedCaughtUp['run-reset']?.reasoning, undefined);
+  assert.equal(prunedCaughtUp['run-reset']?.textReset, undefined);
+  assert.equal(prunedCaughtUp['run-reset']?.lastSeq, 4);
+  assert.equal(prunedCaughtUp['run-reset']?.steps?.length, 1);
+  assert.equal(prunedCaughtUp['run-reset']?.stepNotes?.length, 1);
+  assert.equal(prunedCaughtUp['run-reset']?.steeredInputs?.length, 1);
+
+  // Re-running pruneSettledOverlays with already-cleared buffers is a referential no-op.
+  assert.equal(pruneSettledOverlays(prunedCaughtUp, [caughtUpAuthoritative]), prunedCaughtUp);
+
+  // 3. When the next run.delta arrives after pruning, it appends cleanly onto authoritative text
+  // without re-concatenating old buffered overlay text.
+  const afterNextDelta = applyRemoteRunEventOverlay(prunedCaughtUp, {
+    runId: 'run-reset',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: ' Next sentence.' },
+  });
+  assert.equal(afterNextDelta['run-reset']?.text, ' Next sentence.');
+  assert.equal(afterNextDelta['run-reset']?.lastSeq, 5);
+
+  const mergedNext = mergeRemoteRunOverlay(caughtUpAuthoritative, afterNextDelta['run-reset']);
+  assert.equal(mergedNext.text, 'Final post-tool reply. Next sentence.');
+});

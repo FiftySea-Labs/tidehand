@@ -767,15 +767,21 @@ export async function executeAcpTurn(
             );
             let ackTimer: ReturnType<typeof setTimeout> | undefined;
             let onAbort: (() => void) | undefined;
+            let ackSettled = false;
             try {
               return await Promise.race([
                 steerCall.then(
                   () => true,
                   (error) => {
-                    log.warn('ACP promptSteer RPC rejected; falling back to queue', {
-                      sessionId: activeSessionId,
-                      error: error instanceof Error ? error.message : String(error),
-                    });
+                    log.warn(
+                      ackSettled
+                        ? 'ACP promptSteer RPC settled with error after ack window'
+                        : 'ACP promptSteer RPC rejected; falling back to queue',
+                      {
+                        sessionId: activeSessionId,
+                        error: error instanceof Error ? error.message : String(error),
+                      },
+                    );
                     return false;
                   },
                 ),
@@ -786,10 +792,11 @@ export async function executeAcpTurn(
                     return;
                   }
                   input.signal.addEventListener('abort', onAbort, { once: true });
-                  ackTimer = setTimeout(
-                    () => resolve(activeClient.isAlive() && !input.signal.aborted),
-                    PROMPT_STEER_ACK_WINDOW_MS,
-                  );
+                  ackTimer = setTimeout(() => {
+                    const accepted = activeClient.isAlive() && !input.signal.aborted;
+                    if (accepted) ackSettled = true;
+                    resolve(accepted);
+                  }, PROMPT_STEER_ACK_WINDOW_MS);
                 }),
               ]);
             } finally {

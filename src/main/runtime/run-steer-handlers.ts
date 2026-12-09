@@ -80,6 +80,8 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     resolveSteerContext,
   } = deps;
 
+  const inFlightSteerRequests = new Map<string, { fingerprint: string; promise: Promise<SteerDeliveryResult> }>();
+
   function canLiveSteerRun(run: Run): boolean {
     return run.request.trigger === 'bot_message' && run.request.input?.silentByDefault !== true;
   }
@@ -291,7 +293,9 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
       const steerText = typeof input.text === 'string' ? input.text.trim() : '';
       const attachmentIds = Array.isArray(input.attachmentIds)
-        ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+        ? input.attachmentIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim())
         : [];
       if (!botId || !sessionId || !steerText || steerText.length > 100_000) throw new HostError('INVALID_INPUT');
       const explicitOrigin =
@@ -309,7 +313,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       const domains = getDomains();
       const explicitRequestId =
         typeof input.requestId === 'string' && input.requestId.trim()
-          ? input.requestId.trim().slice(0, 120)
+          ? input.requestId.trim().slice(0, 160)
           : undefined;
       const clientReqId = explicitRequestId ?? randomUUID();
       const requestRecordId = `${botId}:${clientReqId}`;
@@ -322,177 +326,224 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         replyToMessageId: undefined,
       });
 
-      // Unified idempotency across `runs.steerActive` and `conversations.send` under `${botId}:${clientReqId}`.
-      const priorRecord = explicitRequestId
-        ? (store.get(STORE_TABLES.conversation_requests, requestRecordId) as
-            | (Item & {
-                fingerprint?: string;
-                sessionId?: string;
-                messageId?: string;
-                runId?: string;
-                delivery?: 'steered' | 'queued' | 'answered_input';
-                reason?: SteerFallbackReason;
-                resolvedAttentionId?: string;
-              })
-            | undefined)
-        : undefined;
-      if (priorRecord) {
-        if (typeof priorRecord.fingerprint === 'string' && priorRecord.fingerprint !== requestFingerprint) {
+      type StoredConversationRequest = Item & {
+        fingerprint?: string;
+        sessionId?: string;
+        messageId?: string;
+        runId?: string;
+        delivery?: 'steered' | 'queued' | 'answered_input';
+        reason?: SteerFallbackReason;
+        resolvedAttentionId?: string;
+      };
+
+      const resolveStoredRequest = (
+        record: StoredConversationRequest | undefined,
+        fallback: SteerFallbackReason,
+      ): SteerDeliveryResult | undefined => {
+        if (!record) return undefined;
+        if (typeof record.fingerprint === 'string' && record.fingerprint !== requestFingerprint) {
           throw new HostError('REQUEST_CONFLICT');
         }
-        if (priorRecord.resolvedAttentionId && typeof priorRecord.runId === 'string') {
+        if (record.resolvedAttentionId && typeof record.runId === 'string') {
           return {
             delivery: 'answered_input',
-            runId: priorRecord.runId,
-            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
-            resolvedAttentionId: priorRecord.resolvedAttentionId,
+            runId: record.runId,
+            ...(typeof record.messageId === 'string' ? { messageId: record.messageId } : {}),
+            resolvedAttentionId: record.resolvedAttentionId,
           } satisfies SteerDeliveryResult;
         }
-        if (priorRecord.delivery === 'steered' && typeof priorRecord.runId === 'string') {
+        if (record.delivery === 'steered' && typeof record.runId === 'string') {
           return {
             delivery: 'steered',
-            runId: priorRecord.runId,
-            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
+            runId: record.runId,
+            ...(typeof record.messageId === 'string' ? { messageId: record.messageId } : {}),
           } satisfies SteerDeliveryResult;
         }
-        if (typeof priorRecord.runId === 'string') {
+        if (typeof record.runId === 'string') {
           return {
             delivery: 'queued',
-            runId: priorRecord.runId,
-            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
-            reason: priorRecord.reason ?? fallbackReason,
+            runId: record.runId,
+            ...(typeof record.messageId === 'string' ? { messageId: record.messageId } : {}),
+            reason: record.reason ?? fallback,
           } satisfies SteerDeliveryResult;
         }
-      }
+        return undefined;
+      };
 
-      const renderedDirectReply = attachmentIds.length === 0 ? renderMentionDisplayText(steerText).trim() : '';
-      const canResolveAskUserDirectly =
-        renderedDirectReply.length > 0 &&
-        renderedDirectReply.length <= MAX_DIRECT_REPLY_CHARS &&
-        Boolean(
-          findEligibleAskUserForMessage(store, {
-            botId,
-            sessionId,
-            callerPrincipalId,
-            callerOrigin: explicitOrigin,
-          }),
-        );
+      // Unified idempotency across `runs.steerActive` and `conversations.send` under `${botId}:${clientReqId}`.
+      const priorRecord = explicitRequestId
+        ? (store.get(STORE_TABLES.conversation_requests, requestRecordId) as StoredConversationRequest | undefined)
+        : undefined;
+      const priorResult = resolveStoredRequest(priorRecord, fallbackReason);
+      if (priorResult) return priorResult;
 
-      if (canResolveAskUserDirectly) {
-        fallbackReason = activeEntry ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN';
-      }
-
-      if (activeEntry && !canResolveAskUserDirectly) {
-        const [activeRunId] = activeEntry;
-        const currentRun = get(activeRunId);
-        if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
-          if (!canLiveSteerRun(currentRun)) {
-            fallbackReason = 'INPUT_BOUNDARY_BUSY';
-          } else {
-            const activePrincipalId = resolveRunPrincipalId(currentRun);
-            if (activePrincipalId !== callerPrincipalId) {
-              fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
-            } else if (attachmentIds.length > 0) {
-              fallbackReason = 'STEER_UNSUPPORTED';
-            } else {
-              const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
-              const outcome = models?.steer
-                ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
-                : 'unsupported';
-              if (outcome === 'steered') {
-                const steeredResult = store.transaction((): SteerDeliveryResult | undefined => {
-                  const refreshed = get(activeRunId);
-                  if (!refreshed || terminal(refreshed.status)) return undefined;
-                  const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
-                  const nextSteered = [
-                    ...(refreshed.steeredInputs ?? []),
-                    { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
-                  ];
-                  update(
-                    activeRunId,
-                    'steer_injected',
-                    { steeredInputs: nextSteered },
-                    { messageId: msg?.id, text: steerText.slice(0, 400) },
-                  );
-                  store.put(STORE_TABLES.conversation_requests, {
-                    id: requestRecordId,
-                    botId,
-                    requestId: clientReqId,
-                    fingerprint: requestFingerprint,
-                    sessionId,
-                    ...(msg?.id ? { messageId: msg.id } : {}),
-                    runId: activeRunId,
-                    delivery: 'steered',
-                  });
-                  return {
-                    delivery: 'steered',
-                    runId: activeRunId,
-                    ...(msg?.id ? { messageId: msg.id } : {}),
-                  } satisfies SteerDeliveryResult;
-                });
-                if (steeredResult) {
-                  publish();
-                  return steeredResult;
-                }
-                fallbackReason = 'ACTIVE_TURN_SETTLED';
-              } else {
-                fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
-              }
-            }
+      if (explicitRequestId) {
+        const inFlight = inFlightSteerRequests.get(requestRecordId);
+        if (inFlight) {
+          if (inFlight.fingerprint !== requestFingerprint) {
+            throw new HostError('REQUEST_CONFLICT');
           }
-        } else {
-          fallbackReason = 'INPUT_BOUNDARY_BUSY';
+          return await inFlight.promise;
         }
       }
 
-      const sendHandler = domains?.handlers['conversations.send'];
-      if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
-      const submitted = (await sendHandler({
-        botId,
-        sessionId,
-        requestId: clientReqId,
-        text: steerText,
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-        ...(explicitOrigin ? { origin: explicitOrigin } : {}),
-      })) as { sessionId: string; messageId: string; runId: string; resolvedAttentionId?: string };
-      if (submitted.resolvedAttentionId) {
-        return {
-          delivery: 'answered_input',
-          runId: submitted.runId,
-          messageId: submitted.messageId,
-          resolvedAttentionId: submitted.resolvedAttentionId,
-        } satisfies SteerDeliveryResult;
-      }
-      let reordered = false;
-      if (fallbackReason !== 'CROSS_PRINCIPAL_ACTIVE_TURN') {
-        store.transaction(() => {
-          const created = get(submitted.runId);
-          if (created && created.status === 'queued') {
-            if (callerPrincipalId === OWNER_PRINCIPAL_ID) {
-              const queuedOthers = queryQueuedRuns(store).filter(
-                (r) => r.id !== submitted.runId && targetKey(r.request) === scopeKey,
-              );
-              if (queuedOthers.length > 0) {
-                const currentOrder = queueOrderOf(created);
-                const nextOrder = Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1);
-                if (nextOrder < currentOrder) {
-                  store.put<Run>(STORE_TABLES.runs, { ...created, queueOrder: nextOrder });
-                  reordered = true;
+      const executeSteer = async (): Promise<SteerDeliveryResult> => {
+        const renderedDirectReply = attachmentIds.length === 0 ? renderMentionDisplayText(steerText).trim() : '';
+        const canResolveAskUserDirectly =
+          renderedDirectReply.length > 0 &&
+          renderedDirectReply.length <= MAX_DIRECT_REPLY_CHARS &&
+          Boolean(
+            findEligibleAskUserForMessage(store, {
+              botId,
+              sessionId,
+              callerPrincipalId,
+              callerOrigin: explicitOrigin,
+            }),
+          );
+
+        if (canResolveAskUserDirectly) {
+          fallbackReason = activeEntry ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN';
+        }
+
+        if (activeEntry && !canResolveAskUserDirectly) {
+          const [activeRunId] = activeEntry;
+          const currentRun = get(activeRunId);
+          if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
+            if (!canLiveSteerRun(currentRun)) {
+              fallbackReason = 'INPUT_BOUNDARY_BUSY';
+            } else {
+              const activePrincipalId = resolveRunPrincipalId(currentRun);
+              if (activePrincipalId !== callerPrincipalId) {
+                fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
+              } else if (attachmentIds.length > 0) {
+                fallbackReason = 'STEER_UNSUPPORTED';
+              } else {
+                const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
+                const outcome = models?.steer
+                  ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
+                  : 'unsupported';
+                if (outcome === 'steered') {
+                  let wroteSteer = false;
+                  const steeredResult = store.transaction((): SteerDeliveryResult | undefined => {
+                    if (explicitRequestId) {
+                      const existingRecord = store.get(STORE_TABLES.conversation_requests, requestRecordId) as
+                        | StoredConversationRequest
+                        | undefined;
+                      const existingResult = resolveStoredRequest(existingRecord, fallbackReason);
+                      if (existingResult) return existingResult;
+                    }
+                    const refreshed = get(activeRunId);
+                    if (!refreshed || terminal(refreshed.status)) return undefined;
+                    const msg = domains?.appendSteeredMessage?.(
+                      botId,
+                      sessionId,
+                      activeRunId,
+                      steerText,
+                      attachmentIds,
+                    );
+                    const nextSteered = [
+                      ...(refreshed.steeredInputs ?? []),
+                      { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
+                    ];
+                    update(
+                      activeRunId,
+                      'steer_injected',
+                      { steeredInputs: nextSteered },
+                      { messageId: msg?.id, text: steerText.slice(0, 400) },
+                    );
+                    store.put(STORE_TABLES.conversation_requests, {
+                      id: requestRecordId,
+                      botId,
+                      requestId: clientReqId,
+                      fingerprint: requestFingerprint,
+                      sessionId,
+                      ...(msg?.id ? { messageId: msg.id } : {}),
+                      runId: activeRunId,
+                      delivery: 'steered',
+                    });
+                    wroteSteer = true;
+                    return {
+                      delivery: 'steered',
+                      runId: activeRunId,
+                      ...(msg?.id ? { messageId: msg.id } : {}),
+                    } satisfies SteerDeliveryResult;
+                  });
+                  if (steeredResult) {
+                    if (wroteSteer) publish();
+                    return steeredResult;
+                  }
+                  fallbackReason = 'ACTIVE_TURN_SETTLED';
+                } else {
+                  fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
                 }
               }
-            } else {
-              reordered = rotateSamePrincipalQueuedRunToHead(scopeKey, submitted.runId, callerPrincipalId, false);
             }
+          } else {
+            fallbackReason = 'INPUT_BOUNDARY_BUSY';
           }
-        });
+        }
+
+        const sendHandler = domains?.handlers['conversations.send'];
+        if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
+        const submitted = (await sendHandler({
+          botId,
+          sessionId,
+          requestId: clientReqId,
+          text: steerText,
+          ...(attachmentIds.length ? { attachmentIds } : {}),
+          ...(explicitOrigin ? { origin: explicitOrigin } : {}),
+        })) as { sessionId: string; messageId: string; runId: string; resolvedAttentionId?: string };
+        if (submitted.resolvedAttentionId) {
+          return {
+            delivery: 'answered_input',
+            runId: submitted.runId,
+            messageId: submitted.messageId,
+            resolvedAttentionId: submitted.resolvedAttentionId,
+          } satisfies SteerDeliveryResult;
+        }
+        let reordered = false;
+        if (fallbackReason !== 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+          store.transaction(() => {
+            const created = get(submitted.runId);
+            if (created && created.status === 'queued') {
+              if (callerPrincipalId === OWNER_PRINCIPAL_ID) {
+                const queuedOthers = queryQueuedRuns(store).filter(
+                  (r) => r.id !== submitted.runId && targetKey(r.request) === scopeKey,
+                );
+                if (queuedOthers.length > 0) {
+                  const currentOrder = queueOrderOf(created);
+                  const nextOrder = Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1);
+                  if (nextOrder < currentOrder) {
+                    store.put<Run>(STORE_TABLES.runs, { ...created, queueOrder: nextOrder });
+                    reordered = true;
+                  }
+                }
+              } else {
+                reordered = rotateSamePrincipalQueuedRunToHead(scopeKey, submitted.runId, callerPrincipalId, false);
+              }
+            }
+          });
+        }
+        if (reordered) publish();
+        return {
+          delivery: 'queued',
+          runId: submitted.runId,
+          messageId: submitted.messageId,
+          reason: fallbackReason,
+        } satisfies SteerDeliveryResult;
+      };
+
+      const workPromise = executeSteer();
+      if (explicitRequestId) {
+        inFlightSteerRequests.set(requestRecordId, { fingerprint: requestFingerprint, promise: workPromise });
       }
-      if (reordered) publish();
-      return {
-        delivery: 'queued',
-        runId: submitted.runId,
-        messageId: submitted.messageId,
-        reason: fallbackReason,
-      } satisfies SteerDeliveryResult;
+      try {
+        return await workPromise;
+      } finally {
+        if (explicitRequestId && inFlightSteerRequests.get(requestRecordId)?.promise === workPromise) {
+          inFlightSteerRequests.delete(requestRecordId);
+        }
+      }
     },
 
     'runs.promoteQueuedToSteer': async (input) => {

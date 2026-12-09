@@ -227,6 +227,106 @@ test('runs.steerActive and conversations.send share unified conversation_request
   }
 });
 
+test('concurrent runs.steerActive calls with the same requestId deduplicate in-flight models.steer and reject fingerprint conflicts', async () => {
+  let markActiveStarted!: () => void;
+  const activeStarted = new Promise<void>((resolve) => {
+    markActiveStarted = resolve;
+  });
+  let releaseActive!: () => void;
+  const activeGate = new Promise<void>((resolve) => {
+    releaseActive = resolve;
+  });
+
+  let markSteerEntered!: () => void;
+  const steerEntered = new Promise<void>((resolve) => {
+    markSteerEntered = resolve;
+  });
+  let releaseSteer!: () => void;
+  const steerGate = new Promise<void>((resolve) => {
+    releaseSteer = resolve;
+  });
+
+  let steerCalls = 0;
+  const { store, runtime, invoke, cleanup } = setupSteerHarness({
+    async execute(execution) {
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      markActiveStarted();
+      await activeGate;
+      execution.phase(attemptId, 'terminal');
+      return { text: 'DONE' };
+    },
+    async steer() {
+      steerCalls += 1;
+      markSteerEntered();
+      await steerGate;
+      return 'steered';
+    },
+    steerCapability: () => 'native',
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'ConcurrentSteerBot', role: 'Helper.' });
+    const first = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'req-init-concurrent',
+      text: 'INITIAL',
+    });
+    await activeStarted;
+
+    // Fire two concurrent runs.steerActive calls with the same 160-char requestId and identical text.
+    const longRequestId = `req-${'x'.repeat(156)}`;
+    const firstCall = invoke<SteerDeliveryResult>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: longRequestId,
+      text: 'Hold steady',
+      attachmentIds: ['  ', ''],
+    });
+    await steerEntered;
+
+    const secondCall = invoke<SteerDeliveryResult>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: longRequestId,
+      text: 'Hold steady',
+    });
+
+    // A concurrent call with the same requestId but conflicting text MUST reject with REQUEST_CONFLICT.
+    await assert.rejects(
+      () =>
+        invoke('runs.steerActive', {
+          botId: bot.id,
+          sessionId: first.sessionId,
+          requestId: longRequestId,
+          text: 'Conflicting concurrent text',
+        }),
+      (err: { code?: string }) => err.code === 'REQUEST_CONFLICT',
+    );
+
+    releaseSteer();
+    const [resA, resB] = await Promise.all([firstCall, secondCall]);
+    assert.equal(steerCalls, 1, 'concurrent duplicate steerActive calls must invoke models.steer only once');
+    assert.equal(resA.delivery, 'steered');
+    assert.deepEqual(resB, resA);
+
+    const userMessages = store
+      .list<Message>(STORE_TABLES.messages)
+      .filter((m) => m.sessionId === first.sessionId && m.role === 'user' && m.text === 'Hold steady');
+    assert.equal(userMessages.length, 1, 'concurrent duplicate steerActive calls must append only one user message');
+    assert.ok(
+      store.get(STORE_TABLES.conversation_requests, `${bot.id}:${longRequestId}`),
+      'full 160-char requestId must be preserved without truncation to 120',
+    );
+
+    releaseActive();
+    await runtime.runs.wait(first.runId);
+  } finally {
+    await cleanup();
+  }
+});
+
 test('AcpPermissionGate.hasPendingRequests tracks in-flight permission and elicitation requests accurately', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-r9-acp-gate-'));
   try {
