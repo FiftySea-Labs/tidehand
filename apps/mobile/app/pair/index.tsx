@@ -230,12 +230,12 @@ export default function PairScreen() {
   }
 
   const displayedError = localError ?? formatPairingError(language, pairingState.errorCode);
-  const heroSize = compact ? 76 : 88;
-  const heroRadius = compact ? 22 : 26;
+  const heroSize = compact ? 72 : 82;
+  const heroRadius = compact ? 20 : 24;
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} testID="pair.screen">
-      <PairAmbientBackdrop active={busy} focalRatio={compact ? 0.17 : 0.21} />
+      <PairAmbientBackdrop active={busy} focalRatio={compact ? 0.16 : 0.19} />
 
       {canNavigateBack ? (
         <View style={[styles.topBar, { paddingHorizontal: adaptive.isWide ? 28 : 16 }]}>
@@ -272,8 +272,8 @@ export default function PairScreen() {
           styles.scroll,
           {
             paddingHorizontal: adaptive.isWide ? 40 : 22,
-            paddingTop: canNavigateBack ? (compact ? 8 : 16) : compact ? 20 : 32,
-            paddingBottom: compact ? 20 : 32,
+            paddingTop: canNavigateBack ? (compact ? 6 : 12) : compact ? 12 : 18,
+            paddingBottom: compact ? 12 : 16,
             width: '100%',
             maxWidth: adaptive.isWide ? 520 : undefined,
             alignSelf: 'center',
@@ -317,8 +317,8 @@ export default function PairScreen() {
               {
                 color: theme.colors.text,
                 fontFamily: theme.typography.fontBold,
-                fontSize: compact ? 25 : 29,
-                marginTop: compact ? 16 : 20,
+                fontSize: compact ? 24 : 28,
+                marginTop: compact ? 12 : 16,
               },
             ]}
           >
@@ -497,7 +497,7 @@ export default function PairScreen() {
           /* Idle Onboarding Flow: 3-Step Guide + Primary/Secondary CTAs + Demo Entry */
           <Animated.View
             entering={theme.reduceMotion ? undefined : FadeIn.duration(200)}
-            style={{ marginTop: compact ? 18 : 24 }}
+            style={{ marginTop: compact ? 14 : 18 }}
           >
             <PairOnboardingStepsCard language={language} compact={compact} />
 
@@ -528,7 +528,7 @@ export default function PairScreen() {
               </View>
             ) : null}
 
-            <View style={{ marginTop: compact ? 18 : 22, gap: 11 }}>
+            <View style={{ marginTop: compact ? 14 : 18, gap: 10 }}>
               <UpdateReadyBanner language={language} />
 
               <Pressable
@@ -603,7 +603,7 @@ export default function PairScreen() {
                 style={({ pressed }) => [
                   styles.demoEntryBtn,
                   {
-                    marginTop: compact ? 14 : 18,
+                    marginTop: compact ? 10 : 12,
                     opacity: pressed ? 0.65 : 1,
                   },
                 ]}
@@ -629,8 +629,8 @@ export default function PairScreen() {
             styles.footerNote,
             {
               borderTopColor: theme.colors.border,
-              marginTop: compact ? 20 : 28,
-              paddingTop: compact ? 14 : 16,
+              marginTop: compact ? 14 : 18,
+              paddingTop: compact ? 12 : 14,
             },
           ]}
         >
