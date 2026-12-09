@@ -134,7 +134,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
                   },
                 }
               : {
-                  continue: false,
+                  continue: true,
                   hookSpecificOutput: {
                     hookEventName: 'PreToolUse',
                     permissionDecision: 'deny',
@@ -240,7 +240,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
                   subtype: 'success',
                   request_id: reqId,
                   response: {
-                    continue: false,
+                    continue: true,
                     hookSpecificOutput: {
                       hookEventName: 'PreToolUse',
                       permissionDecision: 'deny',
@@ -261,7 +261,16 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
               toolName,
               input: toolInput,
             });
+            return;
           }
+          sendLine({
+            type: 'control_response',
+            response: {
+              subtype: 'success',
+              request_id: reqId,
+              response: { continue: true },
+            },
+          });
           return;
         }
         if (reqId && (req.subtype === 'can_use_tool' || req.subtype === 'pre_tool_use')) {

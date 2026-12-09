@@ -442,7 +442,7 @@ lines.on('line', async (line) => {
                   const res = await requestHostCheck('pre_tool_use', toolName, toolInput);
                   if (res.behavior === 'deny') {
                     return {
-                      continue: false,
+                      continue: true,
                       hookSpecificOutput: {
                         hookEventName: 'PreToolUse',
                         permissionDecision: 'deny',

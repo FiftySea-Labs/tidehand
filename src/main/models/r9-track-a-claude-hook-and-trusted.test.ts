@@ -244,10 +244,10 @@ rl.on('line', (line) => {
       },
     });
 
-    // Sensitive reads denied in PreToolUse hook format.
+    // Sensitive reads denied in PreToolUse hook format (continue: true keeps the turn alive so the model can recover).
     for (const id of ['hk-env', 'hk-ssh', 'hk-db']) {
       const res = capture.responses[id]!;
-      assert.equal(res.continue, false, `Expected continue=false for ${id}`);
+      assert.equal(res.continue, true, `Expected continue=true for ${id}`);
       const hookOut = res.hookSpecificOutput as Data;
       assert.equal(hookOut.hookEventName, 'PreToolUse');
       assert.equal(hookOut.permissionDecision, 'deny');
@@ -404,12 +404,101 @@ rl.on('line', (line) => {
     };
     assert.deepEqual(compactCapture.initReq, { subtype: 'initialize' });
     assert.deepEqual(compactCapture.hookResponse, {
-      continue: false,
+      continue: true,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
         permissionDecisionReason: 'Tools are disabled during compaction.',
       },
+    });
+  } finally {
+    runtime.close?.();
+    await processes.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R9-P0-1: Claude native CLI acknowledges unmatched hook_callback requests with continue: true to avoid blocking', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tidehand-r9-claude-unmatched-hook-'));
+  const ws = join(base, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const captureFile = join(base, 'unmatched-hook.json');
+
+  const fakeCli = writeFakeCli(
+    base,
+    'fake-claude-unmatched-hook',
+    `
+const { writeFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const rl = createInterface({ input: process.stdin });
+let sent = false;
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'user' && !sent) {
+    sent = true;
+    process.stdout.write(JSON.stringify({
+      type: 'control_request',
+      request_id: 'hk-unmatched',
+      request: {
+        subtype: 'hook_callback',
+        callback_id: 'other-hook-id',
+        input: { hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: '/tmp/a' } },
+      },
+    }) + '\\n');
+    return;
+  }
+  if (msg.type === 'control_response' && msg.response && msg.response.request_id === 'hk-unmatched') {
+    writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(msg.response));
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'unmatched-ok' }) + '\\n');
+  }
+});
+`,
+  );
+
+  const processes = new ChildProcesses();
+  const runtime = createClaude(processes, join(base, 'profiles'));
+  let approvalCalled = false;
+  try {
+    const output = await runtime.run({
+      connection: makeClaudeConnection(fakeCli),
+      credentials: { apiKey: 'sk-ant-test' },
+      modelId: 'claude-sonnet-5',
+      messages: [{ role: 'user', content: 'run' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      executionProfile: {
+        mode: 'native_owner',
+        nonOwner: false,
+        allowNativeFileTools: true,
+        allowNativeFileWrites: true,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        workspacePath: ws,
+        permissionPolicy: 'workspace_auto',
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+      },
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+      askApproval: async () => {
+        approvalCalled = true;
+        return { decision: 'deny' };
+      },
+    } as RuntimeInput);
+
+    assert.equal(output.text, 'unmatched-ok');
+    assert.equal(approvalCalled, false);
+    const captured = JSON.parse(readFileSync(captureFile, 'utf8')) as Data;
+    assert.deepEqual(captured, {
+      subtype: 'success',
+      request_id: 'hk-unmatched',
+      response: { continue: true },
     });
   } finally {
     runtime.close?.();
