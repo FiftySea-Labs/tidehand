@@ -768,7 +768,8 @@ test('AC-M15-11: short-lived online drops and relay congestion closes (1013/4429
   ctrl.stop();
 
   // 2. Relay congestion closes (1013 RELAY_CLOSE_CONGESTED / 4429 RELAY_CLOSE_TOO_MANY_CONNECTIONS)
-  //    start at CONGESTED_MIN_BACKOFF_MS (5s) and escalate 5s -> 10s -> 20s -> 30s.
+  //    start at CONGESTED_MIN_BACKOFF_MS (5s) and escalate 5s -> 10s -> 20s -> 30s —
+  //    even if the session stayed online >= stableResetMs before each congested kick.
   const congestedCtrl = new ConnectionRecoveryController({
     connect: async () => ({ route: 'relay' }),
     disconnect: () => {},
@@ -787,7 +788,9 @@ test('AC-M15-11: short-lived online drops and relay congestion closes (1013/4429
       await (congestedCtrl as unknown as { runConnect: (r: 'retry') => Promise<void> }).runConnect('retry');
       assert.equal(readState(congestedCtrl).kind, 'online');
     }
-    mono += 50;
+    // Alternate short-lived (< stableResetMs) and long-lived (>= stableResetMs) intervals:
+    // congestion closes must NEVER reset attempt back to 1.
+    mono += i % 2 === 0 ? 50 : DEFAULT_STABLE_ONLINE_RESET_MS + 500;
     const closeCode = i % 2 === 0 ? RELAY_CLOSE_CONGESTED : RELAY_CLOSE_TOO_MANY_CONNECTIONS;
     congestedCtrl.onTransportClosed(closeCode, 'relay congested');
     const cState = readState(congestedCtrl);
@@ -798,22 +801,30 @@ test('AC-M15-11: short-lived online drops and relay congestion closes (1013/4429
   }
   congestedCtrl.stop();
 
-  // 3. Handshake-phase RELAY_CLOSED with details.code = 1013 also honors congested 5s minimum backoff.
-  const connectFailCtrl = new ConnectionRecoveryController({
-    connect: async () => {
-      throw new RemoteProtocolError('RELAY_CLOSED', { code: RELAY_CLOSE_CONGESTED, reason: 'relay congested' });
-    },
-    disconnect: () => {},
-    now: () => wall,
-    monotonicNow: () => mono,
-    random: () => 0.5,
-  });
-  connectFailCtrl.start();
-  await new Promise((r) => setTimeout(r, 10));
-  const failState = readState(connectFailCtrl);
-  assert.equal(failState.kind, 'reconnecting');
-  if (failState.kind === 'reconnecting') {
-    assert.equal(failState.nextRetryAt - wall, CONGESTED_MIN_BACKOFF_MS);
+  // 3. Handshake-phase congestion errors (`RELAY_CLOSED` 1013/4429 and `E2EE_HANDSHAKE_FAILED` 1013)
+  //    all honor the 5s minimum congested backoff.
+  const handshakeErrors: Array<[string, number]> = [
+    ['RELAY_CLOSED', RELAY_CLOSE_CONGESTED],
+    ['RELAY_CLOSED', RELAY_CLOSE_TOO_MANY_CONNECTIONS],
+    ['E2EE_HANDSHAKE_FAILED', RELAY_CLOSE_CONGESTED],
+  ];
+  for (const [errCode, closeCode] of handshakeErrors) {
+    const connectFailCtrl = new ConnectionRecoveryController({
+      connect: async () => {
+        throw new RemoteProtocolError(errCode, { code: closeCode, reason: 'relay congested' });
+      },
+      disconnect: () => {},
+      now: () => wall,
+      monotonicNow: () => mono,
+      random: () => 0.5,
+    });
+    connectFailCtrl.start();
+    await new Promise((r) => setTimeout(r, 10));
+    const failState = readState(connectFailCtrl);
+    assert.equal(failState.kind, 'reconnecting');
+    if (failState.kind === 'reconnecting') {
+      assert.equal(failState.nextRetryAt - wall, CONGESTED_MIN_BACKOFF_MS);
+    }
+    connectFailCtrl.stop();
   }
-  connectFailCtrl.stop();
 });

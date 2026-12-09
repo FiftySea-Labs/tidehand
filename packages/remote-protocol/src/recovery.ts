@@ -357,9 +357,9 @@ export class ConnectionRecoveryController {
     const onlineForMs = wasOnline ? Math.max(0, this.mono() - this.onlineSinceMono!) : 0;
     this.onlineSinceMono = null;
     const congested = this.isCongestedCloseCode(code);
-    // Only reset backoff after a genuinely stable online session so short-lived
-    // connect -> kick loops (e.g. relay congestion 1013 / 4429) escalate instead of spinning at 1s.
-    if (wasOnline && onlineForMs >= this.stableResetMs) {
+    // Only reset backoff after a genuinely stable non-congested online session so short-lived
+    // or periodic relay congestion (1013 / 4429) kick loops keep escalating instead of spinning.
+    if (!congested && wasOnline && onlineForMs >= this.stableResetMs) {
       this.attempt = 1;
     }
 

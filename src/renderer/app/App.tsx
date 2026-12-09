@@ -111,36 +111,6 @@ export function App() {
   const previewLightClient = previewParams.get('previewLightClient') === '1';
   const [showExamples, setExamples] = createSignal(!desktop && !previewLightClient);
   const examples = () => !desktop && showExamples();
-  const liveBots = createHostQuery<Bot[]>('bots.list', () => (desktop ? { includeArchived: true } : undefined), true);
-  const liveBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () => (desktop ? {} : undefined), true);
-  const liveFlowGroups = createHostQuery<FlowGroup[]>('flowGroups.list', () => (desktop ? {} : undefined), true);
-  const liveGroupChats = createHostQuery<GroupChat[]>(
-    'groupChats.list',
-    () => (desktop ? { includeArchived: true } : undefined),
-    true,
-  );
-  const liveSidebarPrefs = createHostQuery<SidebarPreferences>(
-    'sidebarPrefs.get',
-    () => (desktop ? {} : undefined),
-    true,
-  );
-  const liveFlows = createHostQuery<Flow[]>(
-    'flows.list',
-    () => (desktop ? { includeArchived: true } : undefined),
-    true,
-  );
-  const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => (desktop ? {} : undefined), true);
-  const liveInbox = createHostQuery<UnifiedInboxSnapshot>(
-    'inbox.snapshot',
-    () => (desktop ? { includeResolved: false } : undefined),
-    true,
-  );
-  const liveRuns = createHostQuery<Run[]>('runs.list', () => (desktop ? { limit: 60 } : undefined), true, {
-    // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
-    // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
-    // avoids 10Hz full `runs.list` IPC refetches while any run is streaming.
-    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
-  });
   const liveRemoteClients = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
     () => (desktop ? {} : undefined),
@@ -156,6 +126,7 @@ export function App() {
   const remoteHosts = () => remoteClientsState()?.hosts ?? [];
   const activeRemoteHost = () =>
     activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
+  const [syncedHostScope, setSyncedHostScope] = createSignal<string | undefined>(undefined);
   const hydratedOfflineHosts = new Set<string>();
   let knownRemoteHostIds = new Set<string>();
   const aclSignatureByHost = new Map<string, string>();
@@ -176,6 +147,7 @@ export function App() {
       if (!snapshot) return;
       const { hostId, hostSignatures, revokedHostId } = snapshot;
       setQueryCacheHostScope(hostId);
+      setSyncedHostScope(hostId);
       const nextSet = new Set(hostSignatures.map((item) => item.hostId));
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) {
@@ -212,6 +184,58 @@ export function App() {
       }
     },
   );
+  // Gate top-level host-scoped queries until the initial `remoteClients.getState` resolves
+  // AND `queryCacheHostScope` has caught up to `activeHostId()` (or `getState` failed), so
+  // cold-starting directly into a remote host never dispatches duplicate RPCs under `'local'`
+  // or seeds remote payloads into the `'local'` SWR cache.
+  const hostScopeReady = () =>
+    Boolean(
+      desktop &&
+        (liveRemoteClients.error() !== undefined ||
+          (liveRemoteClients.data() !== undefined && syncedHostScope() === activeHostId())),
+    );
+  const liveBots = createHostQuery<Bot[]>(
+    'bots.list',
+    () => (hostScopeReady() ? { includeArchived: true } : undefined),
+    true,
+  );
+  const liveBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () => (hostScopeReady() ? {} : undefined), true);
+  const liveFlowGroups = createHostQuery<FlowGroup[]>(
+    'flowGroups.list',
+    () => (hostScopeReady() ? {} : undefined),
+    true,
+  );
+  const liveGroupChats = createHostQuery<GroupChat[]>(
+    'groupChats.list',
+    () => (hostScopeReady() ? { includeArchived: true } : undefined),
+    true,
+  );
+  const liveSidebarPrefs = createHostQuery<SidebarPreferences>(
+    'sidebarPrefs.get',
+    () => (hostScopeReady() ? {} : undefined),
+    true,
+  );
+  const liveFlows = createHostQuery<Flow[]>(
+    'flows.list',
+    () => (hostScopeReady() ? { includeArchived: true } : undefined),
+    true,
+  );
+  const liveAttention = createHostQuery<AttentionItem[]>(
+    'attention.list',
+    () => (hostScopeReady() ? {} : undefined),
+    true,
+  );
+  const liveInbox = createHostQuery<UnifiedInboxSnapshot>(
+    'inbox.snapshot',
+    () => (hostScopeReady() ? { includeResolved: false } : undefined),
+    true,
+  );
+  const liveRuns = createHostQuery<Run[]>('runs.list', () => (hostScopeReady() ? { limit: 60 } : undefined), true, {
+    // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
+    // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
+    // avoids 10Hz full `runs.list` IPC refetches while any run is streaming.
+    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
+  });
   const canCreateInActiveHost = () => {
     const remote = activeRemoteHost();
     if (!remote) return true;

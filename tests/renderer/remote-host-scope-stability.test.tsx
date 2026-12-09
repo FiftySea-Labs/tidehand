@@ -1,11 +1,13 @@
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createHostQuery, refreshHostViews } from '../../src/renderer/app/host';
+import { createHostQuery, desktopBridge, refreshHostViews } from '../../src/renderer/app/host';
 import {
   clearAllQueryCache,
   clearQueryCacheForHost,
+  getQueryCacheEntry,
   getQueryCacheHostScope,
   setQueryCacheHostScope,
+  stableQueryKey,
 } from '../../src/renderer/app/query-cache';
 import { buildRemoteHostAclSignature } from '../../src/renderer/app/remote-privilege-gates';
 import { SidebarFooter } from '../../src/renderer/app/SidebarFooter';
@@ -81,7 +83,7 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     expect(isClientLocalQueryAction('remote.flowSave')).toBe(false);
   });
 
-  it('keeps host switchers mounted and eliminates local<->remote scope oscillation on cold start into a remote host', async () => {
+  it('gates host-scoped queries until remoteClients.getState settles, eliminating cold-start double RPCs, local cache pollution, and scope oscillation', async () => {
     const remoteHost = makeRemoteHost('host-relay-1', 'Studio Mac');
     const remoteState: RemoteClientsPublicState = {
       activeHostId: 'host-relay-1',
@@ -96,13 +98,13 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     view = renderWithProviders(
       () => {
         const liveRemoteClients = createHostQuery<RemoteClientsPublicState>('remoteClients.getState', () => ({}), true);
-        const liveBots = createHostQuery<Array<{ id: string; name: string }>>(
-          'bots.list',
-          () => ({ includeArchived: true }),
-          true,
-        );
-        const localRemoteSettings = createHostQuery<{ enabled: boolean }>('remote.getState', () => ({}), true);
-
+        const unsubHostContext = desktopBridge()?.subscribe((event) => {
+          if ('hostContextChanged' in event && event.hostContextChanged) {
+            refreshHostViews();
+          }
+        });
+        onCleanup(() => unsubHostContext?.());
+        const [syncedHostScope, setSyncedHostScope] = createSignal<string | undefined>(undefined);
         const activeHostId = () => liveRemoteClients.data()?.activeHostId ?? 'local';
         const remoteHosts = () => liveRemoteClients.data()?.hosts ?? [];
 
@@ -125,6 +127,7 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
               scopeTransitions.push(`${prev}->${snapshot.hostId}`);
             }
             setQueryCacheHostScope(snapshot.hostId);
+            setSyncedHostScope(snapshot.hostId);
             const nextSet = new Set(snapshot.hostSignatures.map((item) => item.hostId));
             for (const prevId of knownHostIds) {
               if (!nextSet.has(prevId)) {
@@ -135,6 +138,16 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
             knownHostIds = nextSet;
           },
         );
+
+        const hostScopeReady = () =>
+          liveRemoteClients.error() !== undefined ||
+          (liveRemoteClients.data() !== undefined && syncedHostScope() === activeHostId());
+        const liveBots = createHostQuery<Array<{ id: string; name: string }>>(
+          'bots.list',
+          () => (hostScopeReady() ? { includeArchived: true } : undefined),
+          true,
+        );
+        const localRemoteSettings = createHostQuery<{ enabled: boolean }>('remote.getState', () => ({}), true);
 
         return (
           <div>
@@ -193,8 +206,13 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     const remoteSettingsCalls = view.bridge.calls.filter((c) => c.action === 'remote.getState');
 
     expect(getStateCalls.length).toBe(1);
-    expect(botsListCalls.length).toBeLessThanOrEqual(2);
+    expect(botsListCalls.length).toBe(1);
     expect(remoteSettingsCalls.length).toBe(1);
+
+    // Remote payload must be cached exclusively under `'host-relay-1'`, never polluting `'local'`.
+    const botsKey = stableQueryKey({ includeArchived: true });
+    expect(getQueryCacheEntry('bots.list', botsKey, 'local')).toBeUndefined();
+    expect(getQueryCacheEntry<Array<{ id: string }>>('bots.list', botsKey, 'host-relay-1')?.data).toHaveLength(1);
 
     // Host switcher capsule & "This Mac" local switch option remain mounted and visible.
     const switcher = view.container.querySelector('[data-testid="sidebar-host-switcher"]');
@@ -209,16 +227,26 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     expect(view.container.querySelector('[data-testid="local-remote-enabled"]')?.textContent).toBe('true');
   });
 
-  it('switches cleanly between local and remote hosts without dropping remoteClients state or oscillating', async () => {
+  it('handles effect-driven hostContextChanged switches, transient remoteClients errors, and explicit hostScoped overrides cleanly', async () => {
     const remoteHost = makeRemoteHost('host-relay-2', 'Lab Mac');
     let currentActiveHostId: string | 'local' = 'local';
+    let failGetState = false;
     const scopeTransitions: string[] = [];
-
-    const [switchTrigger, setSwitchTrigger] = createSignal(0);
+    let knownHostIds = new Set<string>();
+    let cacheClears = 0;
 
     view = renderWithProviders(
       () => {
         const liveRemoteClients = createHostQuery<RemoteClientsPublicState>('remoteClients.getState', () => ({}), true);
+        const unsubHostContext = desktopBridge()?.subscribe((event) => {
+          if ('hostContextChanged' in event && event.hostContextChanged) {
+            refreshHostViews();
+          }
+        });
+        onCleanup(() => unsubHostContext?.());
+        const explicitHostScopedOverride = createHostQuery<{ scopeSeen: string }>('settings.get', () => ({}), false, {
+          hostScoped: true,
+        });
         const activeHostId = () => liveRemoteClients.data()?.activeHostId ?? 'local';
         const remoteHosts = () => liveRemoteClients.data()?.hosts ?? [];
 
@@ -226,43 +254,57 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
           () => {
             const state = liveRemoteClients.data();
             if (!state) return undefined;
-            return state.activeHostId ?? 'local';
+            return {
+              hostId: state.activeHostId ?? 'local',
+              hostIds: state.hosts.map((h) => h.hostId),
+            };
           },
-          (hostId) => {
-            if (!hostId) return;
+          (snapshot) => {
+            if (!snapshot) return;
             const prev = getQueryCacheHostScope();
-            if (prev !== hostId) scopeTransitions.push(`${prev}->${hostId}`);
-            setQueryCacheHostScope(hostId);
+            if (prev !== snapshot.hostId) scopeTransitions.push(`${prev}->${snapshot.hostId}`);
+            setQueryCacheHostScope(snapshot.hostId);
+            const nextSet = new Set(snapshot.hostIds);
+            for (const prevId of knownHostIds) {
+              if (!nextSet.has(prevId)) {
+                cacheClears++;
+                clearQueryCacheForHost(prevId);
+              }
+            }
+            knownHostIds = nextSet;
           },
         );
 
-        createEffect(switchTrigger, () => {
-          // Track signal so test can verify live reactivity across host switches.
-        });
-
         return (
-          <SidebarFooter
-            page="home"
-            kind="bots"
-            desktop
-            examples={false}
-            attentionCount={0}
-            activeHostId={activeHostId()}
-            remoteHosts={remoteHosts()}
-            onToggleExamples={() => {}}
-            onNavigate={() => {}}
-          />
+          <div>
+            <span data-testid="override-scope">{explicitHostScopedOverride.data()?.scopeSeen ?? 'loading'}</span>
+            <SidebarFooter
+              page="home"
+              kind="bots"
+              desktop
+              examples={false}
+              attentionCount={0}
+              activeHostId={activeHostId()}
+              remoteHosts={remoteHosts()}
+              onToggleExamples={() => {}}
+              onNavigate={() => {}}
+            />
+          </div>
         );
       },
       {
         language: 'en',
         handlers: {
-          'remoteClients.getState': () => ({
-            activeHostId: currentActiveHostId,
-            startupTarget: { mode: 'last_used' },
-            hosts: [remoteHost],
-            discoveredLanHosts: [],
-          }),
+          'remoteClients.getState': () => {
+            if (failGetState) throw new Error('TRANSIENT_IPC_FAILURE');
+            return {
+              activeHostId: currentActiveHostId,
+              startupTarget: { mode: 'last_used' },
+              hosts: [remoteHost],
+              discoveredLanHosts: [],
+            };
+          },
+          'settings.get': () => ({ scopeSeen: getQueryCacheHostScope() }),
         },
       },
     );
@@ -270,32 +312,44 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     await flushUi();
     expect(getQueryCacheHostScope()).toBe('local');
     expect(view.container.querySelector('[data-testid="sidebar-host-switcher"]')?.textContent).toContain('This Mac');
+    expect(view.container.querySelector('[data-testid="override-scope"]')?.textContent).toBe('local');
 
-    // Simulate `selectActiveHost('host-relay-2')`: set scope eagerly + refresh views.
+    // 1. Main-process-driven `hostContextChanged` switch (no manual `setQueryCacheHostScope` pre-call):
+    //    `createEffect` must transition scope exactly once from `local -> host-relay-2`.
     currentActiveHostId = 'host-relay-2';
-    setQueryCacheHostScope('host-relay-2');
-    refreshHostViews();
-    setSwitchTrigger((n) => n + 1);
-
-    await new Promise((r) => setTimeout(r, 60));
+    view.bridge.emit({ hostContextChanged: true });
+    await new Promise((r) => setTimeout(r, 40));
     await flushUi();
 
     expect(getQueryCacheHostScope()).toBe('host-relay-2');
+    expect(scopeTransitions).toEqual(['local->host-relay-2']);
     expect(view.container.querySelector('[data-testid="sidebar-host-switcher"]')?.textContent).toContain('Lab Mac');
     expect(view.container.querySelector('[data-testid="host-option-local"]')).not.toBeNull();
-    // Initial mount + 1 refresh on switch = 2 calls (zero loop).
-    const callsAfterSwitch = view.bridge.calls.filter((c) => c.action === 'remoteClients.getState').length;
-    expect(callsAfterSwitch).toBe(2);
+    // Explicit `hostScoped: true` override refetched under the new remote host scope.
+    expect(view.container.querySelector('[data-testid="override-scope"]')?.textContent).toBe('host-relay-2');
+    expect(view.bridge.calls.filter((c) => c.action === 'remoteClients.getState').length).toBe(2);
 
-    // Switch back to local.
-    currentActiveHostId = 'local';
-    setQueryCacheHostScope('local');
+    // 2. Transient `remoteClients.getState` refresh failure must retain existing data,
+    //    keep the switcher mounted, and never wipe remote query caches.
+    failGetState = true;
     refreshHostViews();
     await new Promise((r) => setTimeout(r, 40));
     await flushUi();
 
+    expect(getQueryCacheHostScope()).toBe('host-relay-2');
+    expect(cacheClears).toBe(0);
+    expect(view.container.querySelector('[data-testid="sidebar-host-switcher"]')?.textContent).toContain('Lab Mac');
+
+    // 3. Recovery + switch back to local via `hostContextChanged`.
+    failGetState = false;
+    currentActiveHostId = 'local';
+    view.bridge.emit({ hostContextChanged: true });
+    await new Promise((r) => setTimeout(r, 40));
+    await flushUi();
+
     expect(getQueryCacheHostScope()).toBe('local');
+    expect(scopeTransitions).toEqual(['local->host-relay-2', 'host-relay-2->local']);
     expect(view.container.querySelector('[data-testid="sidebar-host-switcher"]')?.textContent).toContain('This Mac');
-    expect(scopeTransitions).toEqual([]);
+    expect(view.container.querySelector('[data-testid="override-scope"]')?.textContent).toBe('local');
   });
 });
