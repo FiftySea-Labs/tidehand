@@ -7,6 +7,7 @@ import {
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
+import { isLocalAlwaysHostAction } from '../../shared/local-host-actions';
 import { classifyAttachment } from '../domains/attachments';
 import {
   downloadArtifactFromRemoteHost,
@@ -22,63 +23,6 @@ import {
   tryHandleDesktopRemoteBridgeAction,
   tryLegacyMentionCatalogFallback,
 } from './remote-action-bridge';
-
-const LOCAL_ALWAYS_PREFIXES = [
-  'appearance.',
-  'updates.',
-  'diagnostics.',
-  'telemetry.',
-  'dictation.',
-  'settings.',
-  'systemPermissions.',
-  'loginItem.',
-  'artifactSandbox.',
-];
-
-// Actions under LOCAL_ALWAYS_PREFIXES that belong to the active Host's runs/workspace
-// and must never silently query the local client Mac when connected to a remote Host.
-const LOCAL_PREFIX_REMOTE_EXCLUSIONS = new Set<string>(['diagnostics.queryRunLogs']);
-
-const LOCAL_ALWAYS_ACTIONS = new Set<string>([
-  'mcpApps.registerView',
-  'mcpApps.openLink',
-  'links.open',
-  'apps.openDocs',
-  'apps.openMacAutomation',
-  'apps.openMacPrivacy',
-  'models.openProviderDocs',
-  // Local Host Remote & Mobile settings stay bound to this machine's Host server.
-  'remote.getState',
-  'remote.setEnabled',
-  'remote.setHostName',
-  'remote.setKeepAwake',
-  'remote.setAllowPrivilegeElevation',
-  'remote.setRelayMode',
-  'remote.setRelayProxyMode',
-  'remote.setDirectAccess',
-  'remote.setRelayEnv',
-  'remote.probeRelay',
-  'remote.startLocalRelay',
-  'remote.stopLocalRelay',
-  'remote.setPushDeliveryMode',
-  'remote.setPushNotificationLevel',
-  'remote.testPush',
-  'remote.startPairing',
-  'remote.cancelPairing',
-  'remote.decidePairing',
-  'remote.revokeDevice',
-  'remote.setDeviceEnabled',
-  'remote.renameDevice',
-  'remote.disconnectAll',
-  'remote.listAuditLogs',
-  'remote.listPrincipals',
-  'remote.savePrincipal',
-  'remote.deletePrincipal',
-  'remote.assignDevicePrincipal',
-  // Local desktop settings views (models/tools/channels/skills/grants/localApi/usage)
-  // are only reachable when Settings is open; keep settings-side local reads safe when needed
-  // while blocking remote mutations on Tier D actions.
-]);
 
 export interface HostRouterOptions {
   localInvoke: (action: unknown, input?: unknown) => Promise<HostResponse>;
@@ -105,12 +49,6 @@ function parseAttachmentOwner(input: Data): ObjectRef {
     return { kind: 'bot', id: input.botId.trim() };
   }
   throw new HostError('INVALID_INPUT', { field: 'owner' });
-}
-
-function isLocalAlwaysAction(action: string): boolean {
-  if (LOCAL_PREFIX_REMOTE_EXCLUSIONS.has(action)) return false;
-  if (LOCAL_ALWAYS_ACTIONS.has(action)) return true;
-  return LOCAL_ALWAYS_PREFIXES.some((prefix) => action.startsWith(prefix));
 }
 
 function mapError(error: unknown): HostResponse {
@@ -720,7 +658,7 @@ export function createHostRouter(options: HostRouterOptions) {
       return handleRemoteClientsAction(action, input);
     }
 
-    if (isLocalAlwaysAction(action)) {
+    if (isLocalAlwaysHostAction(action)) {
       return localInvoke(action, rawInput);
     }
 

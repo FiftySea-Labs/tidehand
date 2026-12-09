@@ -160,15 +160,21 @@ export function App() {
   let knownRemoteHostIds = new Set<string>();
   const aclSignatureByHost = new Map<string, string>();
   createEffect(
-    () => ({
-      hostId: activeHostId(),
-      hostSignatures: remoteHosts().map((h) => ({
-        hostId: h.hostId,
-        aclSig: buildRemoteHostAclSignature(h.effectiveAcl),
-      })),
-      revokedHostId: remoteClientsState()?.lastRevokedHostId,
-    }),
-    ({ hostId, hostSignatures, revokedHostId }) => {
+    () => {
+      const state = remoteClientsState();
+      if (!state) return undefined;
+      return {
+        hostId: state.activeHostId ?? 'local',
+        hostSignatures: state.hosts.map((h) => ({
+          hostId: h.hostId,
+          aclSig: buildRemoteHostAclSignature(h.effectiveAcl),
+        })),
+        revokedHostId: state.lastRevokedHostId,
+      };
+    },
+    (snapshot) => {
+      if (!snapshot) return;
+      const { hostId, hostSignatures, revokedHostId } = snapshot;
       setQueryCacheHostScope(hostId);
       const nextSet = new Set(hostSignatures.map((item) => item.hostId));
       for (const prevId of knownRemoteHostIds) {

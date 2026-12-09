@@ -1,10 +1,18 @@
-import { RELAY_CLOSE_DEVICE_REMOVED, RELAY_CLOSE_VERSION_MISMATCH, type TransportMode } from './transport';
+import {
+  RELAY_CLOSE_CONGESTED,
+  RELAY_CLOSE_DEVICE_REMOVED,
+  RELAY_CLOSE_TOO_MANY_CONNECTIONS,
+  RELAY_CLOSE_VERSION_MISMATCH,
+  type TransportMode,
+} from './transport';
 
 export const APP_BACKGROUND_FAST_PROBE_MS = 25_000;
 export const APP_BACKGROUND_KEEP_MS = 120_000;
 export const FOREGROUND_PROBE_TIMEOUT_MS = 2_000;
 export const FOREGROUND_SOFT_PROBE_TIMEOUT_MS = 1_500;
 export const MAX_BACKOFF_MS = 30_000;
+export const DEFAULT_STABLE_ONLINE_RESET_MS = 10_000;
+export const CONGESTED_MIN_BACKOFF_MS = 5_000;
 export const HOST_OFFLINE_BASE_BACKOFF_MS = 5_000;
 export const HOST_OFFLINE_MAX_BACKOFF_MS = 5 * 60_000;
 export const MAX_RETRY_AFTER_MS = 10 * 60 * 1000;
@@ -53,6 +61,8 @@ export interface RecoveryHooks {
   probeAlive?(timeoutMs: number): Promise<boolean>;
   onStateChange?(state: ConnectionState): void;
   onRevoked?(): void | Promise<void>;
+  /** Minimum continuous online duration before resetting reconnect backoff attempts (default 10s). */
+  stableResetMs?: number;
   now?: () => number;
   monotonicNow?: () => number;
   random?: () => number;
@@ -84,15 +94,18 @@ export class ConnectionRecoveryController {
   private localDisconnectDepth = 0;
   private stopped = true;
   private inHostOfflineStandby = false;
+  private onlineSinceMono: number | null = null;
 
   private readonly now: () => number;
   private readonly mono: () => number;
   private readonly random: () => number;
+  private readonly stableResetMs: number;
 
   constructor(private readonly hooks: RecoveryHooks) {
     this.now = hooks.now ?? Date.now;
     this.mono = hooks.monotonicNow ?? (() => performance.now());
     this.random = hooks.random ?? Math.random;
+    this.stableResetMs = Math.max(0, hooks.stableResetMs ?? DEFAULT_STABLE_ONLINE_RESET_MS);
   }
 
   get currentState(): ConnectionState {
@@ -150,6 +163,7 @@ export class ConnectionRecoveryController {
   start(): void {
     this.stopped = false;
     this.inHostOfflineStandby = false;
+    this.onlineSinceMono = null;
     this.attempt = 0;
     this.clearRetryTimer();
     if (this.network === 'none') {
@@ -162,6 +176,7 @@ export class ConnectionRecoveryController {
   stop(nextState: ConnectionState = { kind: 'unpaired' }): void {
     this.stopped = true;
     this.inHostOfflineStandby = false;
+    this.onlineSinceMono = null;
     this.backgroundedAt = null;
     this.backgroundDisconnectPending = false;
     this.clearRetryTimer();
@@ -194,6 +209,7 @@ export class ConnectionRecoveryController {
       return;
     }
     this.inHostOfflineStandby = false;
+    this.onlineSinceMono = null;
     this.clearRetryTimer();
     this.attempt = 0;
     void this.runConnect('retry');
@@ -244,6 +260,7 @@ export class ConnectionRecoveryController {
 
       // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
       this.inHostOfflineStandby = false;
+      this.onlineSinceMono = null;
       this.abortInFlightConnect();
       this.disconnectTransport('foreground_rebuild');
       this.attempt = 0;
@@ -259,6 +276,7 @@ export class ConnectionRecoveryController {
 
     if (next === 'none') {
       this.inHostOfflineStandby = false;
+      this.onlineSinceMono = null;
       this.clearRetryTimer();
       this.abortInFlightConnect();
       this.disconnectTransport('network_offline');
@@ -270,6 +288,7 @@ export class ConnectionRecoveryController {
       // Wi-Fi <-> Cellular or Offline -> Online: skip backoff and rebuild immediately.
       const wasStandby = this.inHostOfflineStandby;
       this.inHostOfflineStandby = false;
+      this.onlineSinceMono = null;
       this.clearRetryTimer();
       this.abortInFlightConnect();
       if (wasStandby || prev === 'wifi' || prev === 'cellular') {
@@ -293,6 +312,7 @@ export class ConnectionRecoveryController {
         ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
         : true;
       if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
+      this.onlineSinceMono = null;
       this.disconnectTransport('network_moved');
       this.attempt = 0;
       await this.runConnect('network_moved');
@@ -313,6 +333,7 @@ export class ConnectionRecoveryController {
 
     if (code === RELAY_CLOSE_DEVICE_REMOVED || reason === 'DEVICE_REVOKED') {
       this.stopped = true;
+      this.onlineSinceMono = null;
       this.clearRetryTimer();
       this.abortInFlightConnect();
       this.setState({ kind: 'revoked' });
@@ -322,6 +343,7 @@ export class ConnectionRecoveryController {
 
     if (code === RELAY_CLOSE_VERSION_MISMATCH || reason === 'PROTOCOL_VERSION_MISMATCH') {
       this.stopped = true;
+      this.onlineSinceMono = null;
       this.clearRetryTimer();
       this.abortInFlightConnect();
       this.setState({ kind: 'protocol_incompatible' });
@@ -330,6 +352,16 @@ export class ConnectionRecoveryController {
 
     // Ignore non-terminal closes from superseded links while a new connect attempt owns recovery.
     if (this.connecting) return;
+
+    const wasOnline = this.onlineSinceMono !== null;
+    const onlineForMs = wasOnline ? Math.max(0, this.mono() - this.onlineSinceMono!) : 0;
+    this.onlineSinceMono = null;
+    const congested = this.isCongestedCloseCode(code);
+    // Only reset backoff after a genuinely stable online session so short-lived
+    // connect -> kick loops (e.g. relay congestion 1013 / 4429) escalate instead of spinning at 1s.
+    if (wasOnline && onlineForMs >= this.stableResetMs) {
+      this.attempt = 1;
+    }
 
     if (reason === 'REMOTE_DISABLED') {
       this.setState({ kind: 'host_offline', reason: 'remote_disabled' });
@@ -360,7 +392,11 @@ export class ConnectionRecoveryController {
       return;
     }
 
-    this.scheduleRetry(reason || `close_${code}`);
+    this.scheduleRetry(reason || `close_${code}`, undefined, congested);
+  }
+
+  private isCongestedCloseCode(code?: number): boolean {
+    return code === RELAY_CLOSE_CONGESTED || code === RELAY_CLOSE_TOO_MANY_CONNECTIONS;
   }
 
   private isTerminalState(): boolean {
@@ -407,7 +443,7 @@ export class ConnectionRecoveryController {
         this.connectAbort = undefined;
       }
       this.clearRetryTimer();
-      this.attempt = 0;
+      this.onlineSinceMono = this.mono();
       this.setState({ kind: 'online', route: result.route, connectedAt: this.now() });
     } catch (error) {
       if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) return;
@@ -471,7 +507,8 @@ export class ConnectionRecoveryController {
       if (typeof errObj?.retryAfterMs === 'number' && errObj.retryAfterMs > 0) {
         this.applyRetryAfter(errObj.retryAfterMs);
       }
-      this.scheduleRetry(errObj?.code ?? 'connect_failed');
+      const errCloseCode = typeof errObj?.details?.code === 'number' ? errObj.details.code : undefined;
+      this.scheduleRetry(errObj?.code ?? 'connect_failed', undefined, this.isCongestedCloseCode(errCloseCode));
     } finally {
       if (epoch === this.connectEpoch) {
         this.connecting = false;
@@ -482,18 +519,21 @@ export class ConnectionRecoveryController {
     }
   }
 
-  private scheduleRetry(reason: string, explicitWaitMs?: number): void {
+  private scheduleRetry(reason: string, explicitWaitMs?: number, congested = false): void {
     if (this.stopped || this.appState === 'background' || this.network === 'none') return;
     this.clearRetryTimer();
     const keepHostOffline = reason === 'remote_disabled' || reason === 'host_offline' || reason === 'host_sleeping';
     // Use a gentler exponential cap (5s..5m) when the host itself is offline/disabled so
     // fallback polling without standby never hammers Cloudflare Durable Objects every 30s.
+    // Relay congestion closes (`1013` / `4429`) start at 5s and escalate to 30s.
     const baseMs = keepHostOffline
       ? Math.min(
           HOST_OFFLINE_MAX_BACKOFF_MS,
           HOST_OFFLINE_BASE_BACKOFF_MS * 2 ** Math.min(Math.max(this.attempt - 1, 0), 6),
         )
-      : Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(Math.max(this.attempt - 1, 0), 5));
+      : congested
+        ? Math.min(MAX_BACKOFF_MS, CONGESTED_MIN_BACKOFF_MS * 2 ** Math.min(Math.max(this.attempt - 1, 0), 3))
+        : Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(Math.max(this.attempt - 1, 0), 5));
     const jittered = Math.round(baseMs * (0.8 + this.random() * 0.4));
     const retryAfter = this.remainingRetryAfterMs();
     const delayMs = Math.max(explicitWaitMs ?? 0, retryAfter > 0 ? retryAfter + Math.round(jittered * 0.25) : jittered);

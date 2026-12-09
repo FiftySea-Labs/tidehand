@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { ACTIVE_RUN_STATUSES, type CoreHostActionName, type CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
+import { isClientLocalQueryAction } from '../../shared/local-host-actions';
 import {
   deleteQueryCacheEntry,
   getQueryCacheEntry,
@@ -107,6 +108,12 @@ export interface HostQueryOptions {
   cache?: 'swr' | 'none';
   /** Optional reactive gate that defers individual RPCs while a composite hydration is in flight. */
   deferFetch?: () => boolean;
+  /**
+   * Whether this query is partitioned by the active remote host scope.
+   * Defaults to `false` for client-local actions (`remoteClients.*`, `desktop.*`,
+   * and `LOCAL_ALWAYS_*`) and `true` for all host-scoped domain queries.
+   */
+  hostScoped?: boolean;
 }
 
 export interface HostQueryState<T> {
@@ -176,8 +183,9 @@ export function createHostQuery<T>(
   watching = false,
   options?: HostQueryOptions,
 ) {
-  const [hostScope, setHostScope] = createSignal(getQueryCacheHostScope());
-  const unsubScope = subscribeQueryCacheHostScope((next) => setHostScope(next));
+  const hostScoped = options?.hostScoped ?? !isClientLocalQueryAction(action);
+  const [hostScope, setHostScope] = createSignal(hostScoped ? getQueryCacheHostScope() : 'local');
+  const unsubScope = hostScoped ? subscribeQueryCacheHostScope((next) => setHostScope(next)) : undefined;
   const [state, setState] = createSignal<{ key?: string; data?: T; error?: unknown; loading: boolean }>({
     loading: false,
   });
@@ -220,7 +228,7 @@ export function createHostQuery<T>(
     ++lastVersion;
     invalidation.removeEventListener('refresh', refresh);
     unsubscribe?.();
-    unsubScope();
+    unsubScope?.();
     unsubKey?.();
     clearTimeout(streamTimer);
   });
@@ -307,7 +315,7 @@ export function createHostQuery<T>(
       void invokeCoalesced<T>(action, input, scopedKey).then(
         ({ value: raw, offlineFallback }) => {
           if (version !== lastVersion) return;
-          if (getQueryCacheHostScope() !== scope) return;
+          if (hostScoped && getQueryCacheHostScope() !== scope) return;
           setState((prev) =>
             reconcileHostQueryResponse({
               action,
