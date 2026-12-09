@@ -286,6 +286,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       devices: options.devices,
       gateway: options.gateway,
       link: virtualLink,
+      peerDeviceIdHint: deviceId,
       now,
       onAuthenticated: () => options.onConnectionChange?.(),
       onClosed: () => {
