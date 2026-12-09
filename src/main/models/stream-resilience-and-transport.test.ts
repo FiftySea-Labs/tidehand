@@ -1,0 +1,760 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { formatHostError } from '@tidehand/i18n';
+import { HostError } from '../../shared/host';
+import {
+  createModelOutboundTransport,
+  findLoopbackRefusedEndpoint,
+  parseChromiumProxyDirective,
+  parseOutboundProxyUrl,
+} from './outbound-transport';
+import { createPi } from './pi';
+import { piProxy } from './pi-proxy';
+import { ChildProcesses } from './process';
+import { registerModelNetworkFetch } from './proxy-env';
+import {
+  computeTransientRetryDelayMs,
+  isLocalProxyUnreachableError,
+  isTransientUpstreamStreamError,
+} from './stream-resilience';
+import { RunError, type Connection } from './types';
+
+/**
+ * Minimal in-process RFC 1928 / RFC 1929 SOCKS5 test proxy for verifying
+ * tunneled TCP requests without external binaries or network access.
+ */
+async function startTestSocks5Server(auth?: { username: string; password: string }) {
+  let connectCount = 0;
+  const server = net.createServer((client) => {
+    let stage: 'greeting' | 'auth' | 'request' | 'tunnel' = 'greeting';
+    let buf = Buffer.alloc(0);
+    let upstream: net.Socket | undefined;
+
+    const fail = () => {
+      upstream?.destroy();
+      client.destroy();
+    };
+
+    client.on('data', (chunk) => {
+      if (stage === 'tunnel') {
+        upstream?.write(chunk);
+        return;
+      }
+      buf = Buffer.concat([buf, chunk]);
+
+      if (stage === 'greeting') {
+        if (buf.length < 2) return;
+        const nmethods = buf[1]!;
+        if (buf.length < 2 + nmethods) return;
+        const methods = [...buf.subarray(2, 2 + nmethods)];
+        buf = buf.subarray(2 + nmethods);
+        if (auth) {
+          if (!methods.includes(0x02)) {
+            client.write(Buffer.from([0x05, 0xff]));
+            fail();
+            return;
+          }
+          client.write(Buffer.from([0x05, 0x02]));
+          stage = 'auth';
+        } else {
+          client.write(Buffer.from([0x05, 0x00]));
+          stage = 'request';
+        }
+      }
+
+      if (stage === 'auth') {
+        if (buf.length < 2) return;
+        const ulen = buf[1]!;
+        if (buf.length < 2 + ulen + 1) return;
+        const plen = buf[2 + ulen]!;
+        if (buf.length < 3 + ulen + plen) return;
+        const user = buf.subarray(2, 2 + ulen).toString('utf8');
+        const pass = buf.subarray(3 + ulen, 3 + ulen + plen).toString('utf8');
+        buf = buf.subarray(3 + ulen + plen);
+        if (user !== auth?.username || pass !== auth?.password) {
+          client.write(Buffer.from([0x01, 0x01]));
+          fail();
+          return;
+        }
+        client.write(Buffer.from([0x01, 0x00]));
+        stage = 'request';
+      }
+
+      if (stage === 'request') {
+        if (buf.length < 5) return;
+        const atyp = buf[3]!;
+        let host: string;
+        let offset: number;
+        if (atyp === 0x01) {
+          if (buf.length < 10) return;
+          host = [...buf.subarray(4, 8)].join('.');
+          offset = 8;
+        } else if (atyp === 0x03) {
+          const dlen = buf[4]!;
+          if (buf.length < 5 + dlen + 2) return;
+          host = buf.subarray(5, 5 + dlen).toString('utf8');
+          offset = 5 + dlen;
+        } else {
+          fail();
+          return;
+        }
+        const port = buf.readUInt16BE(offset);
+        const remainder = buf.subarray(offset + 2);
+        buf = Buffer.alloc(0);
+        connectCount += 1;
+        // Route synthetic test hostname to local loopback target.
+        const connectHost = host === 'socks-target.test' ? '127.0.0.1' : host;
+        upstream = net.connect({ host: connectHost, port }, () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          stage = 'tunnel';
+          if (remainder.length > 0) upstream?.write(remainder);
+        });
+        upstream.on('data', (uChunk) => client.write(uChunk));
+        upstream.on('end', () => client.end());
+        upstream.on('error', fail);
+      }
+    });
+    client.on('end', () => upstream?.end());
+    client.on('error', fail);
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  return {
+    port: addr.port,
+    connectCount: () => connectCount,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
+}
+
+test('outbound proxy directive and URL parsing handle PROXY, SOCKS5, DIRECT, and credentials', () => {
+  assert.equal(
+    parseChromiumProxyDirective('PROXY 127.0.0.1:7897; SOCKS5 127.0.0.1:7898; DIRECT'),
+    'http://127.0.0.1:7897',
+  );
+  assert.equal(parseChromiumProxyDirective('SOCKS5 127.0.0.1:1080; DIRECT'), 'socks5://127.0.0.1:1080');
+  assert.equal(parseChromiumProxyDirective('DIRECT; PROXY 127.0.0.1:7897'), undefined);
+
+  const httpTarget = parseOutboundProxyUrl('http://alice:s3cr3t@127.0.0.1:7897');
+  assert.equal(httpTarget?.kind, 'http');
+  assert.equal(httpTarget?.url, 'http://127.0.0.1:7897');
+  assert.equal(httpTarget?.authHeader, `Basic ${Buffer.from('alice:s3cr3t').toString('base64')}`);
+
+  const socksTarget = parseOutboundProxyUrl('socks5h://bob:pw@127.0.0.1:1080');
+  assert.equal(socksTarget?.kind, 'socks5');
+  assert.equal(socksTarget?.host, '127.0.0.1');
+  assert.equal(socksTarget?.port, 1080);
+  assert.equal(socksTarget?.username, 'bob');
+  assert.equal(socksTarget?.password, 'pw');
+
+  assert.equal(parseOutboundProxyUrl('ftp://127.0.0.1:21'), undefined);
+});
+
+test('createModelOutboundTransport supports manual redirects, HTTP proxy routing, SOCKS5 tunneling, and loopback proxy diagnostics', async (t) => {
+  // 1. Direct target with 307 redirect: manual returns status + Location without following.
+  const targetServer = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(307, { Location: 'https://example.invalid/elsewhere' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    targetServer.close();
+    targetServer.closeAllConnections();
+  });
+  const targetAddr = targetServer.address();
+  assert.ok(targetAddr && typeof targetAddr !== 'string');
+
+  const directTransport = createModelOutboundTransport({
+    resolveProxy: async () => 'PROXY 127.0.0.1:1',
+    env: {},
+    scutilOutput: '',
+  });
+  t.after(() => directTransport.close());
+
+  // Loopback target bypasses proxy and preserves manual 307 response.
+  const redirectRes = await directTransport.fetch(`http://127.0.0.1:${targetAddr.port}/redirect`, {
+    redirect: 'manual',
+  });
+  assert.equal(redirectRes.status, 307);
+  assert.equal(redirectRes.headers.get('location'), 'https://example.invalid/elsewhere');
+
+  // 2. HTTP proxy routing via resolveProxy callback.
+  let httpProxyHits = 0;
+  const httpProxy = createServer((req, res) => {
+    httpProxyHits += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ via: 'http-proxy', url: req.url }));
+  });
+  await new Promise<void>((resolve) => httpProxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    httpProxy.close();
+    httpProxy.closeAllConnections();
+  });
+  const proxyAddr = httpProxy.address();
+  assert.ok(proxyAddr && typeof proxyAddr !== 'string');
+
+  const httpProxiedTransport = createModelOutboundTransport({
+    resolveProxy: async () => `PROXY 127.0.0.1:${proxyAddr.port}`,
+    env: {},
+    scutilOutput: '',
+  });
+  t.after(() => httpProxiedTransport.close());
+  const proxiedRes = await httpProxiedTransport.fetch('http://model-api.test/v1/messages');
+  assert.equal(proxiedRes.status, 200);
+  assert.deepEqual(await proxiedRes.json(), { via: 'http-proxy', url: 'http://model-api.test/v1/messages' });
+  assert.equal(httpProxyHits, 1);
+
+  // 3. SOCKS5 proxy with username/password authentication.
+  const socks5 = await startTestSocks5Server({ username: 'th', password: 'secret' });
+  t.after(() => socks5.close());
+  const socksTransport = createModelOutboundTransport({
+    env: { HTTP_PROXY: `socks5://th:secret@127.0.0.1:${socks5.port}` },
+    scutilOutput: '',
+  });
+  t.after(() => socksTransport.close());
+  const socksRes = await socksTransport.fetch(`http://socks-target.test:${targetAddr.port}/v1/chat`);
+  assert.equal(socksRes.status, 200);
+  assert.deepEqual(await socksRes.json(), { ok: true, path: '/v1/chat' });
+  assert.equal(socks5.connectCount(), 1);
+
+  // 4. Stopped local loopback proxy produces structured LOCAL_PROXY_UNREACHABLE error.
+  const deadPortServer = createServer();
+  await new Promise<void>((resolve) => deadPortServer.listen(0, '127.0.0.1', resolve));
+  const deadAddr = deadPortServer.address();
+  assert.ok(deadAddr && typeof deadAddr !== 'string');
+  const deadPort = deadAddr.port;
+  await new Promise<void>((resolve) => deadPortServer.close(() => resolve()));
+
+  const deadProxyTransport = createModelOutboundTransport({
+    resolveProxy: async () => `PROXY 127.0.0.1:${deadPort}`,
+    env: {},
+    scutilOutput: '',
+  });
+  t.after(() => deadProxyTransport.close());
+  await assert.rejects(deadProxyTransport.fetch('https://model-api.test/v1/messages'), (err: unknown) => {
+    assert.equal(isLocalProxyUnreachableError(err), true);
+    assert.ok(findLoopbackRefusedEndpoint(err));
+    assert.match(err instanceof Error ? err.message : '', new RegExp(`127\\.0\\.0\\.1:${deadPort}`));
+    return true;
+  });
+});
+
+test('transient stream error classification and backoff helper enforce strict boundaries', () => {
+  assert.equal(isTransientUpstreamStreamError(new Error('net::ERR_NETWORK_CHANGED')), true);
+  assert.equal(isTransientUpstreamStreamError(Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })), true);
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('terminated', { cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }) }),
+    ),
+    true,
+  );
+
+  // Non-retryable categories must never match.
+  assert.equal(isTransientUpstreamStreamError(new DOMException('Aborted', 'AbortError')), false);
+  assert.equal(isTransientUpstreamStreamError(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })), false);
+  assert.equal(
+    isTransientUpstreamStreamError(Object.assign(new Error('local proxy down'), { code: 'LOCAL_PROXY_UNREACHABLE' })),
+    false,
+  );
+  assert.equal(
+    isTransientUpstreamStreamError(Object.assign(new Error('certificate expired'), { code: 'CERT_HAS_EXPIRED' })),
+    false,
+  );
+  assert.equal(isTransientUpstreamStreamError(new HostError('MODEL_AUTH_FAILED')), false);
+
+  assert.equal(
+    computeTransientRetryDelayMs(1, () => 0.5),
+    1_500,
+  );
+  assert.equal(
+    computeTransientRetryDelayMs(2, () => 0.5),
+    3_500,
+  );
+});
+
+test('piProxy grants bounded single-step retry on pure mid-stream disconnect and recovers without duplicate dispatch', async (t) => {
+  let upstreamCalls = 0;
+  const server = createServer((_request, response) => {
+    upstreamCalls += 1;
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    if (upstreamCalls === 1) {
+      response.write(
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"working..."}}\n\n',
+      );
+      setTimeout(() => response.socket?.destroy(), 15);
+      return;
+    }
+    response.write(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Recovered answer"}}\n\n',
+    );
+    response.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  t.after(() => proxy.close());
+
+  const reqBody = JSON.stringify({
+    model: 'MiniMax-M3.1-Flash',
+    stream: true,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+
+  // Attempt 1 drops mid-thinking stream.
+  await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.equal(proxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(proxy.canTransientRetry(), true);
+
+  // Authorized retry #1 with same continuation succeeds and clears error state.
+  const retryRes = await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  });
+  assert.equal(retryRes.status, 200);
+  const text = await retryRes.text();
+  assert.match(text, /Recovered answer/);
+  assert.equal(proxy.error(), undefined);
+  assert.equal(proxy.canTransientRetry(), false);
+  assert.equal(proxy.transientRetryCount(), 1);
+  assert.equal(upstreamCalls, 2);
+});
+
+test('piProxy caps retries at step budget (2), marks MODEL_STREAM_INTERRUPTED, and never retries when tool_use was emitted', async (t) => {
+  // Part A: Exhaust retry budget (initial + 2 retries = 3 drops).
+  let dropCalls = 0;
+  const dropServer = createServer((_req, res) => {
+    dropCalls += 1;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"drop"}}\n\n',
+    );
+    setTimeout(() => res.socket?.destroy(), 10);
+  });
+  await new Promise<void>((resolve) => dropServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    dropServer.close();
+    dropServer.closeAllConnections();
+  });
+  const dropAddr = dropServer.address();
+  assert.ok(dropAddr && typeof dropAddr !== 'string');
+
+  const dropProxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${dropAddr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  t.after(() => dropProxy.close());
+
+  const reqBody = JSON.stringify({
+    model: 'MiniMax-M3.1-Flash',
+    stream: true,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+
+  for (let i = 0; i < 3; i += 1) {
+    await fetch(dropProxy.baseUrl + '/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: reqBody,
+    })
+      .then((r) => r.text())
+      .catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 35));
+  }
+
+  assert.equal(dropCalls, 3);
+  assert.equal(dropProxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(dropProxy.canTransientRetry(), false);
+  assert.equal(dropProxy.transientRetryCount(), 2);
+  assert.match(dropProxy.errorDetail()?.reason ?? '', /after 2 retries/u);
+
+  // 4th call must be rejected by MODEL_DUPLICATE_DISPATCH.
+  const fourth = await fetch(dropProxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  });
+  assert.equal(fourth.status, 502);
+  const fourthJson = (await fourth.json()) as { error?: { code?: string } };
+  assert.equal(fourthJson.error?.code, 'MODEL_DUPLICATE_DISPATCH');
+
+  // Part B: Stream emits tool_use before disconnect -> EXECUTION_UNKNOWN & zero retry allowed.
+  const toolDropServer = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file"}}\n\n',
+    );
+    setTimeout(() => res.socket?.destroy(), 10);
+  });
+  await new Promise<void>((resolve) => toolDropServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    toolDropServer.close();
+    toolDropServer.closeAllConnections();
+  });
+  const toolAddr = toolDropServer.address();
+  assert.ok(toolAddr && typeof toolAddr !== 'string');
+
+  const toolProxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${toolAddr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  t.after(() => toolProxy.close());
+
+  await fetch(toolProxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 35));
+
+  assert.equal(toolProxy.error(), 'EXECUTION_UNKNOWN');
+  assert.equal(toolProxy.canTransientRetry(), false);
+});
+
+test('piProxy transparently retries transient pre-header connect errors on accepted continuation turns', async (t) => {
+  t.after(() => registerModelNetworkFetch(undefined));
+  let upstreamAttempts = 0;
+  registerModelNetworkFetch((async () => {
+    upstreamAttempts += 1;
+    if (upstreamAttempts === 1) {
+      return new Response('data: {"choices":[{"delta":{"content":"step1"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    if (upstreamAttempts === 2) {
+      throw Object.assign(new Error('socket reset before headers'), { code: 'ECONNRESET' });
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"step2-ok"}}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }) as unknown as typeof fetch);
+
+  const proxy = await piProxy(
+    {
+      connection: { baseUrl: 'https://model.example.test/v1', protocol: 'openai-chat' } as Connection,
+      modelId: 'test-model',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => ({ ok: true }),
+      ask: async () => ({}),
+    },
+    { transientRetryDelayMs: () => 5 },
+  );
+  t.after(() => proxy.close());
+
+  // Turn 1 succeeds.
+  const first = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'test-model', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(first.status, 200);
+  await first.text();
+
+  // Tool call executes cleanly.
+  const toolRes = await fetch(proxy.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'call_1', name: 'ping', input: {} }),
+  });
+  assert.equal(toolRes.status, 200);
+
+  // Turn 2 fails once before headers with ECONNRESET, then retries transparently and succeeds.
+  const second = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'test-model',
+      stream: true,
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'ping', arguments: '{}' } }],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' },
+      ],
+    }),
+  });
+  assert.equal(second.status, 200);
+  assert.match(await second.text(), /step2-ok/);
+  assert.equal(upstreamAttempts, 3);
+  assert.equal(proxy.transientRetryCount(), 1);
+  assert.equal(proxy.error(), undefined);
+});
+
+test('formatHostError provides dedicated EN and zh-CN copy for MODEL_STREAM_INTERRUPTED and LOCAL_PROXY_UNREACHABLE', () => {
+  const enStream = formatHostError('MODEL_STREAM_INTERRUPTED', 'en');
+  assert.match(enStream.message, /network change or reset/iu);
+  assert.match(enStream.message, /safely retry/iu);
+
+  const zhStream = formatHostError('MODEL_STREAM_INTERRUPTED', 'zh-CN');
+  assert.match(zhStream.message, /网络连接/u);
+  assert.match(zhStream.message, /直接重试/u);
+
+  const enProxy = formatHostError('MODEL_ENDPOINT_FAILED', 'en', { reason: 'LOCAL_PROXY_UNREACHABLE' });
+  assert.match(enProxy.message, /local outbound proxy/iu);
+
+  const zhProxy = formatHostError('MODEL_ENDPOINT_FAILED', 'zh-CN', { reason: 'LOCAL_PROXY_UNREACHABLE' });
+  assert.match(zhProxy.message, /本机出站代理/u);
+});
+
+test('pi.run enables auto_retry, recovers from mid-stream disconnect via auto_retry_start/auto_retry_end, and fails fast on pre-execution 503', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-pi-retry-e2e-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const capturePath = join(dir, 'settings-capture.json');
+  const fakePi = join(dir, 'fake-pi');
+  writeFileSync(
+    fakePi,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const cfgDir = process.env.PI_CODING_AGENT_DIR;
+const modelsJson = JSON.parse(fs.readFileSync(path.join(cfgDir, 'models.json'), 'utf8'));
+const settingsPath = path.join(cfgDir, 'settings.json');
+const settingsJson = fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, 'utf8')) : null;
+const captured = { autoRetryEnabled: null, settingsJson };
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.type === 'set_model') {
+    process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: 'set_model', success: true, data: { id: req.modelId, provider: req.provider } }) + '\\n');
+  } else if (req.type === 'set_auto_retry') {
+    captured.autoRetryEnabled = req.enabled;
+    fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(captured));
+    process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: 'set_auto_retry', success: true }) + '\\n');
+  } else if (req.type === 'set_auto_compaction' || req.type === 'set_thinking_level' || req.type === 'abort') {
+    process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: req.type, success: true }) + '\\n');
+  } else if (req.type === 'prompt') {
+    const baseUrl = modelsJson.providers.tidehand.baseUrl;
+    const body = JSON.stringify({ model: 'MiniMax-M3.1-Flash', stream: true, messages: [{ role: 'user', content: req.message }] });
+    process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: 'prompt', success: true, data: { disposition: 'queued' } }) + '\\n');
+    let firstErr = null;
+    try {
+      const r1 = await fetch(baseUrl + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (!r1.ok) {
+        firstErr = 'HTTP ' + r1.status;
+      } else {
+        await r1.text();
+      }
+    } catch (e) {
+      firstErr = String(e);
+    }
+    if (firstErr) {
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: firstErr } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 2, delayMs: 20, errorMessage: firstErr }) + '\\n');
+      await new Promise((r) => setTimeout(r, 25));
+      const r2 = await fetch(baseUrl + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (r2.ok) {
+        await r2.text();
+        process.stdout.write(JSON.stringify({ type: 'auto_retry_end', success: true }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'recovered-from-pi-retry' } }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'end_turn' } }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');
+      } else {
+        process.stdout.write(JSON.stringify({ type: 'auto_retry_end', success: false, finalError: 'HTTP ' + r2.status }) + '\\n');
+      }
+    }
+  }
+});
+`,
+  );
+  chmodSync(fakePi, 0o755);
+
+  // Scenario 1: Mid-stream drop on attempt 1 -> succeeds on retry #1.
+  let mode: 'drop-once' | 'reject-503' = 'drop-once';
+  let hits = 0;
+  const upstream = createServer((_req, res) => {
+    hits += 1;
+    if (mode === 'reject-503') {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end('{"error":{"message":"temporarily unavailable"}}');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    if (hits === 1) {
+      res.write(
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}\n\n',
+      );
+      setTimeout(() => res.socket?.destroy(), 15);
+      return;
+    }
+    res.write(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"recovered-from-pi-retry"}}\n\n',
+    );
+    res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+    res.end();
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    upstream.close();
+    upstream.closeAllConnections();
+  });
+  const addr = upstream.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+  const pi = createPi(processes, dir, async () => fakePi);
+
+  const out = await pi.run({
+    connection: {
+      id: '33333333-3333-4333-8333-333333333333',
+      version: 1,
+      name: 'MiniMax',
+      kind: 'pi',
+      presetId: 'minimax-cn',
+      baseUrl: `http://127.0.0.1:${addr.port}`,
+      protocol: 'anthropic-messages',
+      authMode: 'api-key',
+      poolMode: 'pooled',
+      acceptTasks: true,
+      enabled: true,
+      identityEpoch: 1,
+      createdAt: Date.now(),
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  assert.equal(out.text, 'recovered-from-pi-retry');
+  assert.equal(hits, 2);
+  const captured = JSON.parse(readFileSync(capturePath, 'utf8')) as {
+    autoRetryEnabled: boolean;
+    settingsJson: { retry?: { enabled?: boolean; maxRetries?: number } };
+  };
+  assert.equal(captured.autoRetryEnabled, true);
+  assert.equal(captured.settingsJson?.retry?.enabled, true);
+  assert.equal(captured.settingsJson?.retry?.maxRetries, 2);
+
+  // Scenario 2: Pre-execution HTTP 503 -> fails fast on auto_retry_start with unexecuted RunError.
+  mode = 'reject-503';
+  hits = 0;
+  await assert.rejects(
+    pi.run({
+      connection: {
+        id: '33333333-3333-4333-8333-333333333333',
+        version: 1,
+        name: 'MiniMax',
+        kind: 'pi',
+        presetId: 'minimax-cn',
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        protocol: 'anthropic-messages',
+        authMode: 'api-key',
+        poolMode: 'pooled',
+        acceptTasks: true,
+        enabled: true,
+        identityEpoch: 1,
+        createdAt: Date.now(),
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      } as Connection,
+      modelId: 'MiniMax-M3.1-Flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof RunError);
+      assert.equal(err.code, 'MODEL_UPSTREAM_TEMPORARY');
+      assert.equal(err.outcome, 'unexecuted');
+      assert.equal(err.retryable, true);
+      return true;
+    },
+  );
+  assert.equal(hits, 1);
+});

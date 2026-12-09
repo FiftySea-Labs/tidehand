@@ -66,7 +66,7 @@ import { registerImageEncoder } from './platform/image-encoder';
 import { createElectronRuntimeFetch, type ElectronNetLike } from './platform/electron-net-fetch';
 import { registerRuntimeFetch } from './platform/runtime-fetch';
 import { createModels } from './models';
-import { registerModelNetworkFetch, registerModelProxyResolver } from './models/proxy-env';
+import { registerDefaultModelTransport } from './models/outbound-transport';
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';
 import { HostError } from '../shared/host';
 import type { SystemAppearanceState } from '../shared/appearance';
@@ -109,8 +109,7 @@ registerImageEncoder({
     }
   },
 });
-registerModelNetworkFetch(electronRuntimeFetch);
-registerModelProxyResolver((url) =>
+registerDefaultModelTransport(electronRuntimeFetch, (url) =>
   app.isReady() ? session.defaultSession.resolveProxy(url) : Promise.resolve('DIRECT'),
 );
 

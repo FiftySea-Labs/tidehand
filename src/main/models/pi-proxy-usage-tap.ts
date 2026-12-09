@@ -52,6 +52,7 @@ export function createUsageTap(
   onTerminal?: () => void,
   onActivity?: () => void,
   onChunkBytes?: (bytes: number) => void,
+  onToolCall?: () => void,
 ): { stream: Transform; flushCapturedUsage: () => void } {
   const isSse = contentType.toLowerCase().includes('text/event-stream');
   let sseBuffer = '';
@@ -78,6 +79,12 @@ export function createUsageTap(
       if (protocol === 'anthropic-messages') {
         if (parsed.type === 'message_stop') {
           onTerminal?.();
+        }
+        if (parsed.type === 'content_block_start') {
+          const blockType = str(record(parsed.content_block).type);
+          if (blockType === 'tool_use' || blockType === 'server_tool_use') {
+            onToolCall?.();
+          }
         }
         if (parsed.type === 'message_start') {
           const msgUsage = record(record(parsed.message).usage);
@@ -132,6 +139,14 @@ export function createUsageTap(
         if (firstCandidate && str(firstCandidate.finishReason)) {
           onTerminal?.();
         }
+        if (firstCandidate && onToolCall) {
+          const parts = Array.isArray(record(firstCandidate.content).parts)
+            ? (record(firstCandidate.content).parts as unknown[])
+            : [];
+          if (parts.some((part) => part && typeof part === 'object' && 'functionCall' in part)) {
+            onToolCall();
+          }
+        }
         const meta = record(parsed.usageMetadata);
         const promptRaw = typeof meta.promptTokenCount === 'number' ? Math.round(meta.promptTokenCount) : undefined;
         const outputRaw =
@@ -156,16 +171,31 @@ export function createUsageTap(
         }
         return;
       }
-      if (
-        (protocol === 'openai-responses' || protocol === 'azure-openai-responses') &&
-        (parsed.type === 'response.completed' ||
+      if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
+        if (
+          parsed.type === 'response.completed' ||
           parsed.type === 'response.incomplete' ||
-          parsed.type === 'response.failed')
-      ) {
-        onTerminal?.();
+          parsed.type === 'response.failed'
+        ) {
+          onTerminal?.();
+        }
+        if (
+          onToolCall &&
+          ((parsed.type === 'response.output_item.added' && str(record(parsed.item).type) === 'function_call') ||
+            parsed.type === 'response.function_call_arguments.delta')
+        ) {
+          onToolCall();
+        }
       }
       const responseObj = record(parsed.response);
       const firstChoice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : undefined;
+      if (firstChoice && onToolCall) {
+        const deltaTools = record(firstChoice.delta).tool_calls;
+        const msgTools = record(firstChoice.message).tool_calls;
+        if ((Array.isArray(deltaTools) && deltaTools.length > 0) || (Array.isArray(msgTools) && msgTools.length > 0)) {
+          onToolCall();
+        }
+      }
       const usageObj =
         'usage' in parsed && parsed.usage
           ? parsed.usage
@@ -215,7 +245,12 @@ export function createUsageTap(
             payload.includes('message_stop') ||
             payload.includes('response.completed') ||
             payload.includes('response.incomplete') ||
-            payload.includes('response.failed')
+            payload.includes('response.failed') ||
+            (onToolCall !== undefined &&
+              (payload.includes('tool_use') ||
+                payload.includes('tool_calls') ||
+                payload.includes('function_call') ||
+                payload.includes('functionCall')))
           ) {
             inspectJson(payload);
           }

@@ -23,6 +23,7 @@ import {
 } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import { mergeRunUsage, piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
+import { MAX_TRANSIENT_STEP_RETRIES } from './stream-resilience';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { loadModelShim } from './shims/loader';
@@ -99,6 +100,9 @@ export function mergePiErrorDetails(
     ...(proxyDetail?.protocolCode !== undefined ? { protocolCode: proxyDetail.protocolCode } : {}),
     ...(proxyDetail?.errorName ? { errorName: proxyDetail.errorName } : {}),
     ...(proxyDetail?.retryAfterMs !== undefined ? { retryAfterMs: proxyDetail.retryAfterMs } : {}),
+    ...(proxyDetail?.retryAttempts !== undefined && proxyDetail.retryAttempts > 0
+      ? { retryAttempts: proxyDetail.retryAttempts }
+      : {}),
     ...(protocolMessage ? { protocolMessage } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;
@@ -405,17 +409,25 @@ export function createPi(
             }),
             { mode: 0o600 },
           );
+          const enablePiAutoRetry = !directSdkMode && !input.probe;
+          const piSettings: Data = {};
           if (enableAutoCompaction && reserveTokens !== undefined) {
-            await writeFile(
-              join(config, 'settings.json'),
-              JSON.stringify({
-                compaction: {
-                  enabled: true,
-                  reserveTokens,
-                },
-              }),
-              { mode: 0o600 },
-            );
+            piSettings.compaction = {
+              enabled: true,
+              reserveTokens,
+            };
+          }
+          if (enablePiAutoRetry) {
+            piSettings.retry = {
+              enabled: true,
+              maxRetries: MAX_TRANSIENT_STEP_RETRIES,
+              baseDelayMs: 1_500,
+              maxDelayMs: 5_000,
+              maxAgentDelayMs: 5_000,
+            };
+          }
+          if (Object.keys(piSettings).length > 0) {
+            await writeFile(join(config, 'settings.json'), JSON.stringify(piSettings), { mode: 0o600 });
           }
           const args = [...piRpcArguments];
           let handle: string | undefined;
@@ -472,7 +484,7 @@ export function createPi(
           const selection = await client.call('set_model', { provider: 'tidehand', modelId: input.modelId });
           if (selection.id !== input.modelId || selection.provider !== 'tidehand')
             throw new HostError('MODEL_NOT_FOUND');
-          await client.call('set_auto_retry', { enabled: false });
+          await client.call('set_auto_retry', { enabled: enablePiAutoRetry });
           if (enableAutoCompaction) {
             await client.call('set_auto_compaction', { enabled: true }).catch(() => {});
           } else {
@@ -485,6 +497,8 @@ export function createPi(
           });
           activeComplete = complete;
           client.disconnect = complete.reject;
+          let settled = false;
+          let awaitingAutoRetry = false;
           let text = '';
           let lastArchivedText = '';
           let needsParagraphBreak = false;
@@ -497,6 +511,88 @@ export function createPi(
           let fallbackUsage: RunUsage | undefined;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
           let directAccepted = false;
+          const settleTurn = () => {
+            if (settled) return;
+            settled = true;
+            const errorDetails = mergePiErrorDetails(proxy.errorDetail(), assistantErrorMessage);
+            if (proxy.error() === 'EXECUTION_UNKNOWN') {
+              complete.reject(new HostError('EXECUTION_UNKNOWN', errorDetails));
+            } else if (input.signal.aborted) {
+              complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+            } else if (proxy.rejectedBeforeExecution()) {
+              complete.reject(new RunError(proxy.error() ?? 'MODEL_PROVIDER_FAILED', 'unexecuted', true, errorDetails));
+            } else if (proxy.error() || failed) {
+              const code =
+                proxy.error() ??
+                (directSdkMode
+                  ? classifyDirectSdkErrorCode(assistantErrorMessage)
+                  : assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
+                    ? 'MODEL_CONTEXT_OVERFLOW'
+                    : assistantErrorMessage &&
+                        /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
+                      ? 'MODEL_PROTOCOL_TIMEOUT'
+                      : 'MODEL_PROVIDER_FAILED');
+              if (directSdkMode && !directAccepted) {
+                complete.reject(new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', errorDetails));
+              } else {
+                complete.reject(new RunError(code, 'failed', false, errorDetails));
+              }
+            } else if (!proxy.started()) {
+              complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
+            } else if (
+              (lastAssistantStopReason === 'length' || lastAssistantStopReason === 'max_tokens') &&
+              !finalTurnHasText
+            ) {
+              complete.reject(
+                new RunError(
+                  'MODEL_OUTPUT_TRUNCATED',
+                  'failed',
+                  false,
+                  mergePiErrorDetails(
+                    proxy.errorDetail(),
+                    assistantErrorMessage ?? 'Model reached max output tokens before generating a visible reply',
+                  ),
+                ),
+              );
+            } else if (lastAssistantStopReason === 'aborted' && !input.signal.aborted) {
+              complete.reject(
+                new RunError(
+                  'MODEL_PROVIDER_FAILED',
+                  'failed',
+                  false,
+                  mergePiErrorDetails(
+                    proxy.errorDetail(),
+                    assistantErrorMessage ?? 'Model response stream aborted unexpectedly',
+                  ),
+                ),
+              );
+            } else if (
+              lastAssistantStopReason === undefined &&
+              finalTurnHasThinking &&
+              !finalTurnHasToolCall &&
+              !finalTurnHasText
+            ) {
+              complete.reject(
+                new RunError(
+                  'MODEL_OUTPUT_TRUNCATED',
+                  'failed',
+                  false,
+                  mergePiErrorDetails(
+                    proxy.errorDetail(),
+                    assistantErrorMessage ?? 'Model stream ended during reasoning without producing a reply',
+                  ),
+                ),
+              );
+            } else {
+              const usage = proxy.usage() ?? fallbackUsage;
+              complete.resolve({
+                text: text.trim().length > 0 ? text : lastArchivedText,
+                handle,
+                ...(usage ? { usage } : {}),
+                ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),
+              });
+            }
+          };
           const markDirectAccepted = () => {
             if (!directSdkMode || directAccepted) return;
             directAccepted = true;
@@ -510,6 +606,39 @@ export function createPi(
           };
           client.notify = (event) => {
             complete.touch();
+            if (event.type === 'auto_retry_start') {
+              if (settled) return;
+              if (!directSdkMode && !proxy.canTransientRetry()) {
+                // Fail fast without waiting for Pi's backoff whenever the proxy did not authorize
+                // a transient single-step retry (e.g. pre-execution 429/502 fallback or unverified tools).
+                void client.call('abort').catch(() => {});
+                settleTurn();
+                return;
+              }
+              awaitingAutoRetry = true;
+              failed = false;
+              assistantErrorMessage = undefined;
+              lastAssistantStopReason = undefined;
+              finalTurnHasThinking = false;
+              finalTurnHasToolCall = false;
+              finalTurnHasText = false;
+              return;
+            }
+            if (event.type === 'auto_retry_end') {
+              awaitingAutoRetry = false;
+              if (event.success === true) {
+                failed = false;
+                assistantErrorMessage = undefined;
+                return;
+              }
+              if (settled) return;
+              const rawFinalErr = str(event.finalError);
+              if (rawFinalErr) {
+                assistantErrorMessage = redactText(rawFinalErr, { maxLength: 512 });
+              }
+              settleTurn();
+              return;
+            }
             if (event.type === 'compaction_start') {
               proxy.setMidTurnCompacting(true);
               return;
@@ -631,86 +760,8 @@ export function createPi(
               }
             }
             if (event.type === 'agent_settled') {
-              const errorDetails = mergePiErrorDetails(proxy.errorDetail(), assistantErrorMessage);
-              if (proxy.error() === 'EXECUTION_UNKNOWN') {
-                complete.reject(new HostError('EXECUTION_UNKNOWN', errorDetails));
-              } else if (input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (proxy.rejectedBeforeExecution()) {
-                complete.reject(
-                  new RunError(proxy.error() ?? 'MODEL_PROVIDER_FAILED', 'unexecuted', true, errorDetails),
-                );
-              } else if (proxy.error() || failed) {
-                const code =
-                  proxy.error() ??
-                  (directSdkMode
-                    ? classifyDirectSdkErrorCode(assistantErrorMessage)
-                    : assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
-                      ? 'MODEL_CONTEXT_OVERFLOW'
-                      : assistantErrorMessage &&
-                          /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
-                        ? 'MODEL_PROTOCOL_TIMEOUT'
-                        : 'MODEL_PROVIDER_FAILED');
-                if (directSdkMode && !directAccepted) {
-                  complete.reject(new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', errorDetails));
-                } else {
-                  complete.reject(new RunError(code, 'failed', false, errorDetails));
-                }
-              } else if (!proxy.started()) {
-                complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
-              } else if (
-                (lastAssistantStopReason === 'length' || lastAssistantStopReason === 'max_tokens') &&
-                !finalTurnHasText
-              ) {
-                complete.reject(
-                  new RunError(
-                    'MODEL_OUTPUT_TRUNCATED',
-                    'failed',
-                    false,
-                    mergePiErrorDetails(
-                      proxy.errorDetail(),
-                      assistantErrorMessage ?? 'Model reached max output tokens before generating a visible reply',
-                    ),
-                  ),
-                );
-              } else if (lastAssistantStopReason === 'aborted' && !input.signal.aborted) {
-                complete.reject(
-                  new RunError(
-                    'MODEL_PROVIDER_FAILED',
-                    'failed',
-                    false,
-                    mergePiErrorDetails(
-                      proxy.errorDetail(),
-                      assistantErrorMessage ?? 'Model response stream aborted unexpectedly',
-                    ),
-                  ),
-                );
-              } else if (
-                lastAssistantStopReason === undefined &&
-                finalTurnHasThinking &&
-                !finalTurnHasToolCall &&
-                !finalTurnHasText
-              ) {
-                complete.reject(
-                  new RunError(
-                    'MODEL_OUTPUT_TRUNCATED',
-                    'failed',
-                    false,
-                    mergePiErrorDetails(
-                      proxy.errorDetail(),
-                      assistantErrorMessage ?? 'Model stream ended during reasoning without producing a reply',
-                    ),
-                  ),
-                );
-              } else {
-                const usage = proxy.usage() ?? fallbackUsage;
-                complete.resolve({
-                  text: text.trim().length > 0 ? text : lastArchivedText,
-                  handle,
-                  ...(usage ? { usage } : {}),
-                  ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),
-                });
-              }
+              if (settled || awaitingAutoRetry) return;
+              settleTurn();
             }
           };
           try {
