@@ -168,7 +168,10 @@ export const zhCNDesktopSettingsOverview = defineTranslation(enDesktopSettingsOv
   'desktop.search.synonyms.channels': '渠道,消息渠道,飞书,钉钉,企微,企业微信,回调,推送',
   'desktop.search.synonyms.remote': '远程,手机,平板,局域网,中继,配对,扫码,二维码,权限,设备,代理',
   'desktop.search.synonyms.capabilities': '工具,技能,插件,扩展,浏览器,电脑操控,联网搜索,本地接口',
-  'desktop.search.synonyms.permissions': '权限,安全,隐私,审批,规则,授权目录,保险库,密钥库,远程内容',
+  'desktop.settingsOverview.gap.systemPermissions.title': '有 {count} 项系统权限需要处理',
+  'desktop.settingsOverview.gap.systemPermissions.cta': '查看系统权限',
+  'desktop.search.synonyms.permissions':
+    '权限,安全,隐私,审批,规则,授权目录,保险库,密钥库,远程内容,系统权限,日历,提醒事项,自动化,磁盘,完全磁盘访问,辅助功能,屏幕录制',
   'desktop.search.synonyms.usage': '用量,花费,费用,账单,预算,额度,统计,价格,消耗',
   'desktop.search.synonyms.data': '数据,备份,导出,导入,压缩包,目录,存储,恢复,迁移',
   'desktop.search.synonyms.diagnostics': '诊断,日志,崩溃,报错,排障,调试,遥测,反馈,错误',

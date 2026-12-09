@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 const pkg = require('./package.json');
 const { resolveDesktopPublishConfig } = require('./scripts/release-channel.cjs');
@@ -56,10 +57,16 @@ module.exports = {
     { from: 'public/tidehand.png', to: 'tidehand.png' },
     { from: 'resources/system-skills', to: 'system-skills' },
   ],
+  afterPack: './scripts/stage-mac-permission-locales.cjs',
   mac: {
     category: 'public.app-category.productivity',
     minimumSystemVersion: '13.0',
     icon: 'build/icons/icon.icns',
+    extraResources: [
+      ...(existsSync(join(__dirname, 'out/native/macos-permissions.node'))
+        ? [{ from: 'out/native/macos-permissions.node', to: 'native/macos-permissions.node' }]
+        : []),
+    ],
     hardenedRuntime: macSigning.hardenedRuntime,
     gatekeeperAssess: false,
     ...(macSigning.identity !== undefined ? { identity: macSigning.identity } : {}),
@@ -75,6 +82,23 @@ module.exports = {
         'TideHand uses macOS automation to interact with local apps you explicitly authorize.',
       NSLocalNetworkUsageDescription:
         'TideHand uses the local network to connect your paired mobile device over encrypted LAN transport.',
+      NSCalendarsFullAccessUsageDescription:
+        'TideHand reads and creates calendar events when you ask a BOT or Flow to manage your schedule.',
+      NSCalendarsWriteOnlyAccessUsageDescription:
+        'TideHand adds events to your calendar when you ask a BOT or Flow to schedule them.',
+      NSCalendarsUsageDescription:
+        'TideHand accesses your calendars when you ask a BOT or Flow to manage your schedule.',
+      NSRemindersFullAccessUsageDescription:
+        'TideHand reads and creates reminders when you ask a BOT or Flow to track tasks.',
+      NSRemindersUsageDescription: 'TideHand accesses your reminders when you ask a BOT or Flow to track tasks.',
+      NSContactsUsageDescription:
+        'TideHand accesses Contacts only when you ask a BOT or Flow to look up or update contact details.',
+      NSDesktopFolderUsageDescription:
+        'TideHand accesses files on your Desktop when you authorize a workspace or ask a BOT to work with them.',
+      NSDocumentsFolderUsageDescription:
+        'TideHand accesses files in your Documents folder when you authorize a workspace or ask a BOT to work with them.',
+      NSDownloadsFolderUsageDescription:
+        'TideHand accesses files in your Downloads folder when you authorize a workspace or ask a BOT to work with them.',
       NSBonjourServices: ['_tidehand._tcp'],
     },
     target: [{ target: 'zip' }, { target: 'dmg' }],

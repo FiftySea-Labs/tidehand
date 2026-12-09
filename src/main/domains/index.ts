@@ -65,6 +65,7 @@ import { createPortability } from './portability';
 import { createWorkspaceFiles } from './workspace-files';
 import { createComposerMentions } from './composer-mentions';
 import { createRemoteAclStore, resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
+import type { TccGuardHooks } from './tools/tcc-guard';
 import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
 export interface CreateDomainsOptions {
@@ -116,6 +117,7 @@ export interface DomainRuntimePorts {
     onPublicEndpointsChanged: () => void;
     onPublicEndpointDeleted: (endpointId: string) => void;
   };
+  tccGuard?: TccGuardHooks;
 }
 
 export function createDomains(
@@ -190,6 +192,7 @@ export function createDomains(
     compactionSummarizer?: CompactionSummarizer;
     skillLearningSynthesizer?: SkillLearningSynthesizer;
     engineeringCapabilities: EngineeringCapabilities;
+    tccGuard?: TccGuardHooks;
   } = {
     channel: options.channelBridge,
     engineeringCapabilities: {
@@ -485,6 +488,7 @@ export function createDomains(
     waits,
     watchers,
     webhooks,
+    getTccGuard: () => bridges.tccGuard,
   });
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
   const composerMentions = createComposerMentions(store, {
@@ -623,6 +627,7 @@ export function createDomains(
       if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
       if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
       if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;
+      if (ports.tccGuard) bridges.tccGuard = ports.tccGuard;
     },
     startWatchers() {
       watchers.startAll();

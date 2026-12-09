@@ -202,4 +202,14 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.skillLearningAutoSuggestTitle': '自动沉淀 Skill 改进建议',
   'mobile.settings.skillLearningAutoSuggestHint':
     '在复杂会话结束后生成可复用的 Skill 草案并推送到待处理供审阅，绝不自动覆盖本地文件。',
+  'mobile.settings.systemPermissionsSection': '本机系统权限',
+  'mobile.settings.systemPermissionsFooter': '查看并管理当前手机或平板授予搭把手的系统权限。',
+  'mobile.settings.permNotifications': '通知',
+  'mobile.settings.permCalendar': '日历',
+  'mobile.settings.permLocation': '定位',
+  'mobile.settings.permPhotos': '相册',
+  'mobile.settings.permStatusGranted': '已允许',
+  'mobile.settings.permStatusDenied': '未开启',
+  'mobile.settings.permStatusNotSet': '未设置',
+  'mobile.settings.openDeviceSettings': '打开系统设置',
 });

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
+import { buildMacosPermissionsAddon } from './build-macos-permissions.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
@@ -132,6 +133,13 @@ export async function buildMainAndPreload(mode = 'production') {
     recursive: true,
     filter: (src) => !src.endsWith('.ts'),
   });
+
+  if (process.platform === 'darwin') {
+    const nativeResult = buildMacosPermissionsAddon();
+    if (nativeResult.built) {
+      console.info(`[tidehand:build] compiled macOS permissions addon (${nativeResult.outputPath})`);
+    }
+  }
 }
 
 export async function buildRenderer(mode = 'production') {

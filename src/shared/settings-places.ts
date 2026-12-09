@@ -248,7 +248,11 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
 export const SETTINGS_PLACE_IDS: readonly SettingsPlaceId[] = SETTINGS_PLACES.map((place) => place.id);
 
 const placeById = new Map<string, SettingsPlace>(SETTINGS_PLACES.map((place) => [place.id, place]));
-const validPaths = new Set<string>(SETTINGS_PLACES.map((place) => place.path));
+const validPaths = new Set<string>([
+  ...SETTINGS_PLACES.map((place) => place.path),
+  'settings/permissions/system',
+  'settings/permissions/grants',
+]);
 
 export function isSettingsPlaceId(value: unknown): value is SettingsPlaceId {
   return typeof value === 'string' && placeById.has(value);
@@ -322,6 +326,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   channels: ['channels.list', 'channels.webhooks'],
   remote: ['remote.access', 'remote.pairing', 'remote.audit'],
   permissions: [
+    'permissions.systemPermissions',
     'permissions.remoteChatContent',
     'permissions.sshTools',
     'permissions.authorizedFolders',

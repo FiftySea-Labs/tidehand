@@ -47,6 +47,20 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     () => formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined),
     [failedRun.error, failedRun.errorDetail, language],
   );
+  const osPermissionHint = useMemo(() => {
+    const raw = failedRun.errorDetail?.osPermission;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const rec = raw as Record<string, unknown>;
+      const target =
+        typeof rec.targetApp === 'string' && rec.targetApp.trim()
+          ? rec.targetApp.trim()
+          : typeof rec.permissionId === 'string'
+            ? rec.permissionId
+            : 'macOS';
+      return tMobile(language, 'errors.turn.macPermissionHint', { target });
+    }
+    return undefined;
+  }, [failedRun.errorDetail, language]);
 
   const title =
     failedRun.status === 'interrupted'
@@ -124,7 +138,9 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
           </View>
           <View style={styles.copy}>
             <Text style={[styles.title, { color: theme.colors.text }]}>{title}</Text>
-            <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>{formatted.message}</Text>
+            <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>
+              {osPermissionHint ?? formatted.message}
+            </Text>
           </View>
           {props.onDismiss ? (
             <Pressable

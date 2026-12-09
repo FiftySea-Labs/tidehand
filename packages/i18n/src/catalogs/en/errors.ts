@@ -382,4 +382,9 @@ export const enErrors = defineMessages('errors', {
   'errors.host.SKILL_EXPORT_EXISTS': 'A skill with this name already exists in ~/.agents/skills.',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED':
     'This skill archive contains script files and requires confirmation before installation.',
+  'errors.host.OS_PERMISSION_REQUIRED':
+    'macOS system permission is required for this action. Grant access in System Settings, then retry.',
+  'errors.turn.openSystemSettings': 'Open System Settings',
+  'errors.turn.macPermissionHint':
+    'Enable {target} access for TideHand in macOS System Settings on your Mac, then retry.',
 });

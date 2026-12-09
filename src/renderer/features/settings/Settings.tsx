@@ -361,7 +361,11 @@ export function Settings(props: {
                     <RemoteSettings desktop={props.desktop} />
                   </Match>
                   <Match when={props.desktop && activePage === 'permissions'}>
-                    <PermissionSettings />
+                    <PermissionSettings
+                      initialTab={
+                        props.subTab === 'system' ? 'system' : props.subTab === 'grants' ? 'grants' : undefined
+                      }
+                    />
                   </Match>
                   <Match
                     when={

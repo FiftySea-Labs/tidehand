@@ -11,6 +11,7 @@ export type OverviewAttentionCode =
   | 'runtime_missing_required'
   | 'app_update_ready'
   | 'login_item_approval'
+  | 'system_permission_missing'
   | 'usage_budget_alert'
   | 'remote_pending_pairing';
 

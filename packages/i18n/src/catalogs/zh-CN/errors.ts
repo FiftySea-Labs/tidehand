@@ -317,4 +317,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MEMORY_RETIRED_USE_RESTORE': '已归档记忆请前往「已归档」列表点击恢复，不可直接切换启用状态。',
   'errors.host.SKILL_EXPORT_EXISTS': '~/.agents/skills 目录中已存在同名技能。',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED': '该技能压缩包包含脚本文件，请确认后再安装。',
+  'errors.host.OS_PERMISSION_REQUIRED': '该操作需要对应的 macOS 系统权限。请在系统设置中授权后重试。',
+  'errors.turn.openSystemSettings': '打开系统设置',
+  'errors.turn.macPermissionHint': '请在 Mac 的「系统设置」中为搭把手开启「{target}」权限，再点击重试。',
 });

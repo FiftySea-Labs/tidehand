@@ -49,6 +49,13 @@ import {
   unwrapDeferredToolInput,
 } from '../tools/redaction';
 import { createSecurityStampValidator } from './tools/security-stamps';
+import {
+  enrichErrorWithMacTccContext,
+  inspectShellResultForTccError,
+  inspectToolTccRequirement,
+  runTccPreflightGate,
+  withTccStallWatchdog,
+} from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
@@ -843,9 +850,47 @@ export function createTools(
           },
         }
       : execution;
+    const tccGuard = extras?.getTccGuard?.();
+    const tccRequirement = inspectToolTccRequirement({
+      toolName: effectiveName,
+      input: effectiveInput,
+      mcpServerName: foundMeta?.server.name,
+      mcpServerCommand: foundMeta?.server.command,
+      mcpServerArgs: foundMeta?.server.args,
+      mcpToolName: foundMeta?.tool.name,
+      platform: tccGuard?.platform,
+    });
     const work = (async (): Promise<Outcome> => {
       try {
-        const rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent());
+        if (tccRequirement && tccGuard) {
+          await runTccPreflightGate({
+            execution: scopedExecution,
+            toolName: effectiveName,
+            requirement: tccRequirement,
+            hooks: tccGuard,
+          });
+        }
+        const rawResult = await withTccStallWatchdog({
+          execution: scopedExecution,
+          toolName: effectiveName,
+          baseStep,
+          requirement: tccRequirement,
+          hooks: tccGuard,
+          work: () => perform(scopedExecution, key, name, input, () => receipt.markIntent()),
+        });
+        if (effectiveName === RUN_SHELL_SPEC.name) {
+          const shellTcc = inspectShellResultForTccError(rawResult, { platform: tccGuard?.platform });
+          if (shellTcc) {
+            throw new HostError('OS_PERMISSION_REQUIRED', {
+              toolName: effectiveName,
+              osPermission: shellTcc,
+              reason:
+                typeof (rawResult as Data)?.stderr === 'string' && (rawResult as Data).stderr
+                  ? String((rawResult as Data).stderr).slice(0, 320)
+                  : 'macOS denied system permission for this command.',
+            });
+          }
+        }
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
@@ -866,7 +911,15 @@ export function createTools(
           (!(cause instanceof HostError) || cause.code === 'RUN_CANCELLED')
             ? new HostError('EXECUTION_CANCELLED')
             : cause;
-        const error = normalizedCause instanceof HostError ? normalizedCause : new HostError('TOOL_EXECUTION_FAILED');
+        const baseError =
+          normalizedCause instanceof HostError ? normalizedCause : new HostError('TOOL_EXECUTION_FAILED');
+        const error = enrichErrorWithMacTccContext(baseError, {
+          extraText:
+            normalizedCause instanceof Error && !(normalizedCause instanceof HostError)
+              ? normalizedCause.message
+              : undefined,
+          platform: tccGuard?.platform,
+        });
         const errorDetail = formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);

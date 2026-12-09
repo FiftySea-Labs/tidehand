@@ -306,6 +306,11 @@ export function SettingsOverview(props: { desktop?: boolean }) {
           meta: t('desktop.settingsOverview.gap.loginApproval.meta'),
           cta: t('desktop.settingsOverview.gap.loginApproval.cta'),
         };
+      case 'system_permission_missing':
+        return {
+          title: t('desktop.settingsOverview.gap.systemPermissions.title', { count: Number(p.count ?? 1) }),
+          cta: t('desktop.settingsOverview.gap.systemPermissions.cta'),
+        };
       case 'usage_budget_alert':
         return {
           title:

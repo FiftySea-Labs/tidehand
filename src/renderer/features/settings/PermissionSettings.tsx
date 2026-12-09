@@ -1,6 +1,7 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ApprovalRuleRecord, RunRequest } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
+import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
@@ -10,6 +11,7 @@ import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, SwitchField
 import type { ScheduleListResult } from '../operations/live-types';
 import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from './CapabilityTarget';
 import type { DesktopSettingsData } from './DesktopPreferences';
+import { SystemPermissionsPanel } from './SystemPermissionsPanel';
 import type { Grant, McpServer } from './capability-types';
 
 interface VaultPublicEntry {
@@ -98,9 +100,31 @@ export function resolveGrantDisplay(
   };
 }
 
-export function PermissionSettings() {
+export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) {
   const { t, language, setRemoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
+  const [activeTab, setActiveTab] = createSignal<'system' | 'grants'>(props.initialTab ?? 'system');
+  const [sysRefreshTick, setSysRefreshTick] = createSignal(0);
+  const [sysLoading, setSysLoading] = createSignal(false);
+  createEffect(
+    () => props.initialTab,
+    (tab) => {
+      if (tab) {
+        setActiveTab(tab);
+        return;
+      }
+      const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      if (
+        hash.includes('target=permissions.authorizedFolders') ||
+        hash.includes('target=permissions.savedApprovalRules') ||
+        hash.includes('target=permissions.encryptedVault') ||
+        hash.includes('target=permissions.remoteChatContent') ||
+        hash.includes('target=permissions.sshTools')
+      ) {
+        setActiveTab('grants');
+      }
+    },
+  );
   const localOnly = () => (remote.isRemote() ? undefined : {});
   const desktopSettings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const privacyAction = createHostAction();
@@ -254,261 +278,301 @@ export function PermissionSettings() {
 
   return (
     <>
-      <header class="settings-section-head" data-setting-target="permissions.authorizedFolders">
-        <h2>{t('desktop.base.permissions')}</h2>
-        <RemoteLockBox inline>
-          <Action icon="plus" onClick={() => setEditor('new')}>
-            {t('desktop.settingsGeneral.addPermission')}
-          </Action>
-        </RemoteLockBox>
+      <header class="model-settings-header" data-setting-target="permissions.authorizedFolders">
+        <div class="model-settings-top">
+          <h2>{t('desktop.base.permissions')}</h2>
+          <nav class="model-settings-tabs" aria-label={t('desktop.base.permissions')}>
+            <a
+              href={href('settings/permissions/system')}
+              aria-current={activeTab() === 'system' ? 'page' : undefined}
+              onClick={() => setActiveTab('system')}
+            >
+              {t('desktop.settingsGeneral.sysPerm.tabSystem')}
+            </a>
+            <a
+              href={href('settings/permissions/grants')}
+              aria-current={activeTab() === 'grants' ? 'page' : undefined}
+              onClick={() => setActiveTab('grants')}
+            >
+              {t('desktop.settingsGeneral.sysPerm.tabGrants')}
+            </a>
+          </nav>
+        </div>
+        <Show
+          when={activeTab() === 'grants'}
+          fallback={
+            <div class="actions model-settings-actions">
+              <Action icon="refresh" disabled={sysLoading()} onClick={() => setSysRefreshTick((cur) => cur + 1)}>
+                {t('desktop.settingsGeneral.sysPerm.action.refresh')}
+              </Action>
+            </div>
+          }
+        >
+          <div class="actions model-settings-actions">
+            <RemoteLockBox inline>
+              <Action icon="plus" onClick={() => setEditor('new')}>
+                {t('desktop.settingsGeneral.addPermission')}
+              </Action>
+            </RemoteLockBox>
+          </div>
+        </Show>
       </header>
 
-      <Show when={desktopSettings.data()}>
-        {(current) => (
-          <div class="settings-rows">
-            <h3>{t('desktop.settingsGeneral.privacyAndContent')}</h3>
-            <ErrorNotice error={privacyAction.error()} />
-            <div class="setting-row" data-setting-target="permissions.remoteChatContent">
-              <SwitchField
-                label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
-                description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
-                checked={current().behavior?.remoteChatContentEnabled ?? false}
-                disabled={privacyAction.pending()}
-                onChange={(checked) => toggleRemoteChatContent(checked)}
-              />
-            </div>
-            <Show when={!remote.isRemote()}>
-              <div class="setting-row" data-setting-target="permissions.sshTools">
-                <SwitchField
-                  label={t('desktop.settingsGeneral.sshToolsLabel')}
-                  description={sshToolsDescription()}
-                  checked={current().behavior?.sshEnabled !== false}
-                  disabled={privacyAction.pending()}
-                  onChange={(checked) => toggleSshTools(checked)}
-                />
-              </div>
-            </Show>
-          </div>
-        )}
+      <Show when={activeTab() === 'system'}>
+        <SystemPermissionsPanel refreshTrigger={sysRefreshTick()} onLoadingChange={setSysLoading} />
       </Show>
 
-      <RemoteLockBox>
-        <header class="settings-section-head settings-subsection-head">
-          <div class="perm-section-title">
-            <h3>{t('desktop.settingsGeneral.grantedPermissions')}</h3>
-            <Show when={totalGrantCount() > 0}>
-              <span class="status-chip">
-                {t('desktop.settingsGeneral.permissionsCount', { count: totalGrantCount() })}
-              </span>
-            </Show>
-          </div>
-          <Show when={totalGrantCount() > 4}>
-            <div class="perm-section-tools">
-              <label class="search-field compact-search perm-search">
-                <Icon name="search" size="sm" />
-                <input
-                  type="search"
-                  aria-label={t('desktop.settingsGeneral.searchPermissions')}
-                  placeholder={t('desktop.settingsGeneral.searchPermissions')}
-                  value={grantSearch()}
-                  onInput={(e) => setGrantSearch(e.currentTarget.value)}
+      <Show when={activeTab() === 'grants'}>
+        <Show when={desktopSettings.data()}>
+          {(current) => (
+            <div class="settings-rows">
+              <h3>{t('desktop.settingsGeneral.privacyAndContent')}</h3>
+              <ErrorNotice error={privacyAction.error()} />
+              <div class="setting-row" data-setting-target="permissions.remoteChatContent">
+                <SwitchField
+                  label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
+                  description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
+                  checked={current().behavior?.remoteChatContentEnabled ?? false}
+                  disabled={privacyAction.pending()}
+                  onChange={(checked) => toggleRemoteChatContent(checked)}
                 />
-              </label>
-              <Show when={!isSearchingGrants()}>
-                <button
-                  type="button"
-                  class="text-link perm-toggle-all"
-                  onClick={() => {
-                    const allOpen = groupedGrants().every((g) => isGroupExpanded(g.key));
-                    toggleAllGroups(!allOpen);
-                  }}
-                >
-                  {groupedGrants().every((g) => isGroupExpanded(g.key))
-                    ? t('desktop.settingsGeneral.collapseAll')
-                    : t('desktop.settingsGeneral.expandAll')}
-                </button>
+              </div>
+              <Show when={!remote.isRemote()}>
+                <div class="setting-row" data-setting-target="permissions.sshTools">
+                  <SwitchField
+                    label={t('desktop.settingsGeneral.sshToolsLabel')}
+                    description={sshToolsDescription()}
+                    checked={current().behavior?.sshEnabled !== false}
+                    disabled={privacyAction.pending()}
+                    onChange={(checked) => toggleSshTools(checked)}
+                  />
+                </div>
               </Show>
             </div>
-          </Show>
-        </header>
-        <Loading active={grants.loading()} />
-        <ErrorNotice error={grants.error()} onRetry={grants.refresh} />
-        <Show
-          when={totalGrantCount() > 0}
-          fallback={
-            <Show when={!grants.loading()}>
-              <Empty icon="shield" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />
-            </Show>
-          }
-        >
-          <Show
-            when={groupedGrants().length > 0}
-            fallback={<Empty icon="search" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />}
-          >
-            <div class="perm-groups">
-              <For each={groupedGrants()}>
-                {(group) => {
-                  const open = () => isGroupExpanded(group.key);
-                  return (
-                    <div class={['perm-group', { 'is-open': open() }]}>
-                      <button
-                        type="button"
-                        class="perm-group-head"
-                        aria-expanded={open() ? 'true' : 'false'}
-                        onClick={() => toggleGroup(group.key)}
-                      >
-                        <Icon name={open() ? 'down' : 'next'} size="sm" />
-                        <span class="perm-group-copy">
-                          <strong>{group.executorLabel}</strong>
-                          <span class="muted">{formatCategorySummary(group.categoryCounts)}</span>
-                        </span>
-                        <span class="status-chip">{group.items.length}</span>
-                      </button>
-                      <Show when={open()}>
-                        <ul class="live-rows perm-group-list">
-                          <For each={group.items}>
-                            {({ grant, display }) => (
-                              <li class="live-row perm-grant-row">
-                                <div class="perm-grant-main">
-                                  <strong title={display.rawId ?? display.subtitle ?? display.title}>
-                                    {display.title}
-                                  </strong>
-                                  <span class="muted perm-grant-meta">
-                                    {grant.access === 'read'
-                                      ? t('desktop.settingsGeneral.read')
-                                      : t('desktop.settingsGeneral.write')}
-                                    {' · '}
-                                    {grant.expiresAt
-                                      ? t('desktop.settingsGeneral.permissionExpiresAt', {
-                                          time: timestamp(grant.expiresAt, language()),
-                                        })
-                                      : t('desktop.settingsGeneral.permissionPermanent')}
-                                    <Show when={display.subtitle}>
-                                      {' · '}
-                                      {display.subtitle}
-                                    </Show>
-                                  </span>
-                                </div>
-                                <div class="perm-grant-actions">
-                                  <Action onClick={() => setEditor(grant)}>{t('desktop.base.edit')}</Action>
-                                  <CommandButton
-                                    action="grants.revoke"
-                                    label={t('desktop.settingsCapabilities.revoke')}
-                                    confirm={t('desktop.settingsGeneral.revokeThisPermissionFromThe')}
-                                    input={() => ({ id: grant.id, expectedVersion: grant.version })}
-                                  />
-                                </div>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
+          )}
+        </Show>
+
+        <RemoteLockBox>
+          <header class="settings-section-head settings-subsection-head">
+            <div class="perm-section-title">
+              <h3>{t('desktop.settingsGeneral.grantedPermissions')}</h3>
+              <Show when={totalGrantCount() > 0}>
+                <span class="status-chip">
+                  {t('desktop.settingsGeneral.permissionsCount', { count: totalGrantCount() })}
+                </span>
+              </Show>
             </div>
+            <Show when={totalGrantCount() > 4}>
+              <div class="perm-section-tools">
+                <label class="search-field compact-search perm-search">
+                  <Icon name="search" size="sm" />
+                  <input
+                    type="search"
+                    aria-label={t('desktop.settingsGeneral.searchPermissions')}
+                    placeholder={t('desktop.settingsGeneral.searchPermissions')}
+                    value={grantSearch()}
+                    onInput={(e) => setGrantSearch(e.currentTarget.value)}
+                  />
+                </label>
+                <Show when={!isSearchingGrants()}>
+                  <button
+                    type="button"
+                    class="text-link perm-toggle-all"
+                    onClick={() => {
+                      const allOpen = groupedGrants().every((g) => isGroupExpanded(g.key));
+                      toggleAllGroups(!allOpen);
+                    }}
+                  >
+                    {groupedGrants().every((g) => isGroupExpanded(g.key))
+                      ? t('desktop.settingsGeneral.collapseAll')
+                      : t('desktop.settingsGeneral.expandAll')}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </header>
+          <Loading active={grants.loading()} />
+          <ErrorNotice error={grants.error()} onRetry={grants.refresh} />
+          <Show
+            when={totalGrantCount() > 0}
+            fallback={
+              <Show when={!grants.loading()}>
+                <Empty icon="shield" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />
+              </Show>
+            }
+          >
+            <Show
+              when={groupedGrants().length > 0}
+              fallback={<Empty icon="search" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />}
+            >
+              <div class="perm-groups">
+                <For each={groupedGrants()}>
+                  {(group) => {
+                    const open = () => isGroupExpanded(group.key);
+                    return (
+                      <div class={['perm-group', { 'is-open': open() }]}>
+                        <button
+                          type="button"
+                          class="perm-group-head"
+                          aria-expanded={open() ? 'true' : 'false'}
+                          onClick={() => toggleGroup(group.key)}
+                        >
+                          <Icon name={open() ? 'down' : 'next'} size="sm" />
+                          <span class="perm-group-copy">
+                            <strong>{group.executorLabel}</strong>
+                            <span class="muted">{formatCategorySummary(group.categoryCounts)}</span>
+                          </span>
+                          <span class="status-chip">{group.items.length}</span>
+                        </button>
+                        <Show when={open()}>
+                          <ul class="live-rows perm-group-list">
+                            <For each={group.items}>
+                              {({ grant, display }) => (
+                                <li class="live-row perm-grant-row">
+                                  <div class="perm-grant-main">
+                                    <strong title={display.rawId ?? display.subtitle ?? display.title}>
+                                      {display.title}
+                                    </strong>
+                                    <span class="muted perm-grant-meta">
+                                      {grant.access === 'read'
+                                        ? t('desktop.settingsGeneral.read')
+                                        : t('desktop.settingsGeneral.write')}
+                                      {' · '}
+                                      {grant.expiresAt
+                                        ? t('desktop.settingsGeneral.permissionExpiresAt', {
+                                            time: timestamp(grant.expiresAt, language()),
+                                          })
+                                        : t('desktop.settingsGeneral.permissionPermanent')}
+                                      <Show when={display.subtitle}>
+                                        {' · '}
+                                        {display.subtitle}
+                                      </Show>
+                                    </span>
+                                  </div>
+                                  <div class="perm-grant-actions">
+                                    <Action onClick={() => setEditor(grant)}>{t('desktop.base.edit')}</Action>
+                                    <CommandButton
+                                      action="grants.revoke"
+                                      label={t('desktop.settingsCapabilities.revoke')}
+                                      confirm={t('desktop.settingsGeneral.revokeThisPermissionFromThe')}
+                                      input={() => ({ id: grant.id, expectedVersion: grant.version })}
+                                    />
+                                  </div>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
           </Show>
-        </Show>
 
-        {/* Saved Approval Rules section (DEC-04 Option A) */}
-        <header
-          class="settings-section-head settings-subsection-head"
-          data-setting-target="permissions.savedApprovalRules"
-        >
-          <h3>{t('desktop.settingsGeneral.savedApprovalRules')}</h3>
-        </header>
-        <ErrorNotice error={approvalRules.error()} onRetry={approvalRules.refresh} />
-        <Show
-          when={approvalRules.data()?.length}
-          fallback={
-            <Show when={!approvalRules.loading()}>
-              <Empty icon="shield" compact label={t('desktop.settingsGeneral.noSavedApprovalRules')} />
-            </Show>
-          }
-        >
-          <ul class="live-rows">
-            <For each={approvalRules.data()}>
-              {(rule) => (
-                <li class="live-row">
-                  <div class="live-step-head">
-                    <div class="apps-catalog-title">
-                      <strong>{rule.scopeLabel}</strong>
-                      <span class="status-chip">{rule.toolName}</span>
-                      <span class="muted">{targets.label(rule.executor)}</span>
-                    </div>
-                    <CommandButton
-                      action="approvalRules.delete"
-                      label={t('desktop.settingsCapabilities.revoke')}
-                      confirm={t('desktop.settingsGeneral.revokeSavedRule', { scopeLabel: rule.scopeLabel })}
-                      input={() => ({ id: rule.id })}
-                      onSuccess={() => approvalRules.refresh()}
-                    />
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-
-        {/* Encrypted Vault section */}
-        <header class="settings-section-head settings-subsection-head" data-setting-target="permissions.encryptedVault">
-          <h3>{t('desktop.settingsGeneral.encryptedVault')}</h3>
-          <Action icon="plus" onClick={() => setVaultEditor('new')}>
-            {t('desktop.settingsGeneral.addSecret')}
-          </Action>
-        </header>
-        <ErrorNotice error={vault.error()} onRetry={vault.refresh} />
-        <Show
-          when={vault.data()?.length}
-          fallback={
-            <Show when={!vault.loading()}>
-              <Empty icon="key" compact label={t('desktop.settingsGeneral.noVaultSecretsSaved')} />
-            </Show>
-          }
-        >
-          <ul class="live-rows">
-            <For each={vault.data()}>
-              {(entry) => (
-                <li class="live-row">
-                  <div class="live-step-head">
-                    <div class="apps-catalog-title">
-                      <strong>{entry.name}</strong>
-                      <span class="status-chip">{entry.scope}</span>
-                      <span class="status-chip">{entry.maskedHint}</span>
-                      <Show when={entry.allowedHosts?.length}>
-                        <span class="status-chip">{entry.allowedHosts!.join(', ')}</span>
-                      </Show>
-                      <Show when={entry.allowedBotIds?.length}>
-                        <span class="status-chip">
-                          {entry.allowedBotIds!.length === 1
-                            ? targets.label({ kind: 'bot', id: entry.allowedBotIds![0]! })
-                            : t('desktop.settingsGeneral.vaultRestrictedBots', {
-                                count: entry.allowedBotIds!.length,
-                              })}
-                        </span>
-                      </Show>
-                    </div>
-                    <div class="perm-grant-actions">
-                      <Action onClick={() => setVaultEditor(entry)}>{t('common.action.edit')}</Action>
+          {/* Saved Approval Rules section (DEC-04 Option A) */}
+          <header
+            class="settings-section-head settings-subsection-head"
+            data-setting-target="permissions.savedApprovalRules"
+          >
+            <h3>{t('desktop.settingsGeneral.savedApprovalRules')}</h3>
+          </header>
+          <ErrorNotice error={approvalRules.error()} onRetry={approvalRules.refresh} />
+          <Show
+            when={approvalRules.data()?.length}
+            fallback={
+              <Show when={!approvalRules.loading()}>
+                <Empty icon="shield" compact label={t('desktop.settingsGeneral.noSavedApprovalRules')} />
+              </Show>
+            }
+          >
+            <ul class="live-rows">
+              <For each={approvalRules.data()}>
+                {(rule) => (
+                  <li class="live-row">
+                    <div class="live-step-head">
+                      <div class="apps-catalog-title">
+                        <strong>{rule.scopeLabel}</strong>
+                        <span class="status-chip">{rule.toolName}</span>
+                        <span class="muted">{targets.label(rule.executor)}</span>
+                      </div>
                       <CommandButton
-                        action="vault.delete"
-                        label={t('common.action.delete')}
-                        confirm={t('desktop.settingsGeneral.deleteVaultSecret', { name: entry.name })}
-                        input={() => ({ id: entry.id })}
-                        onSuccess={() => vault.refresh()}
+                        action="approvalRules.delete"
+                        label={t('desktop.settingsCapabilities.revoke')}
+                        confirm={t('desktop.settingsGeneral.revokeSavedRule', { scopeLabel: rule.scopeLabel })}
+                        input={() => ({ id: rule.id })}
+                        onSuccess={() => approvalRules.refresh()}
                       />
                     </div>
-                  </div>
-                  <Show when={entry.description}>
-                    <p class="muted">{entry.description}</p>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </RemoteLockBox>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+
+          {/* Encrypted Vault section */}
+          <header
+            class="settings-section-head settings-subsection-head"
+            data-setting-target="permissions.encryptedVault"
+          >
+            <h3>{t('desktop.settingsGeneral.encryptedVault')}</h3>
+            <Action icon="plus" onClick={() => setVaultEditor('new')}>
+              {t('desktop.settingsGeneral.addSecret')}
+            </Action>
+          </header>
+          <ErrorNotice error={vault.error()} onRetry={vault.refresh} />
+          <Show
+            when={vault.data()?.length}
+            fallback={
+              <Show when={!vault.loading()}>
+                <Empty icon="key" compact label={t('desktop.settingsGeneral.noVaultSecretsSaved')} />
+              </Show>
+            }
+          >
+            <ul class="live-rows">
+              <For each={vault.data()}>
+                {(entry) => (
+                  <li class="live-row">
+                    <div class="live-step-head">
+                      <div class="apps-catalog-title">
+                        <strong>{entry.name}</strong>
+                        <span class="status-chip">{entry.scope}</span>
+                        <span class="status-chip">{entry.maskedHint}</span>
+                        <Show when={entry.allowedHosts?.length}>
+                          <span class="status-chip">{entry.allowedHosts!.join(', ')}</span>
+                        </Show>
+                        <Show when={entry.allowedBotIds?.length}>
+                          <span class="status-chip">
+                            {entry.allowedBotIds!.length === 1
+                              ? targets.label({ kind: 'bot', id: entry.allowedBotIds![0]! })
+                              : t('desktop.settingsGeneral.vaultRestrictedBots', {
+                                  count: entry.allowedBotIds!.length,
+                                })}
+                          </span>
+                        </Show>
+                      </div>
+                      <div class="perm-grant-actions">
+                        <Action onClick={() => setVaultEditor(entry)}>{t('common.action.edit')}</Action>
+                        <CommandButton
+                          action="vault.delete"
+                          label={t('common.action.delete')}
+                          confirm={t('desktop.settingsGeneral.deleteVaultSecret', { name: entry.name })}
+                          input={() => ({ id: entry.id })}
+                          onSuccess={() => vault.refresh()}
+                        />
+                      </div>
+                    </div>
+                    <Show when={entry.description}>
+                      <p class="muted">{entry.description}</p>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </RemoteLockBox>
+      </Show>
 
       <Show when={editor()} keyed>
         {(grant) => (

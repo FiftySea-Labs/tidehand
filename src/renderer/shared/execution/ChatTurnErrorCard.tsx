@@ -1,6 +1,7 @@
 import type { HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
+import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
 import { useI18n } from '../../i18n/preferences';
@@ -64,6 +65,8 @@ export function ChatTurnErrorCard(props: {
 
   const formatted = () => formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined);
   const errorCode = () => props.run.error ?? '';
+  const osPermission = () => props.run.errorDetail?.osPermission;
+  const isOsPermissionError = () => Boolean(osPermission() || errorCode() === 'OS_PERMISSION_REQUIRED');
   const isModelConfigError = () => isModelConfigErrorCode(errorCode());
   const isRemoteRestricted = () =>
     errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
@@ -166,6 +169,22 @@ export function ChatTurnErrorCard(props: {
           </div>
 
           <div class="chat-error-actions">
+            <Show when={isOsPermissionError()}>
+              <button
+                type="button"
+                class="chat-error-btn is-primary"
+                onClick={() => {
+                  const area = osPermission()?.settingsArea ?? 'automation';
+                  void invoke('systemPermissions.openSettings', { area }).catch(() => {
+                    window.location.hash = href('settings/permissions/system');
+                  });
+                }}
+              >
+                <Icon name="shield" />
+                <span>{t('errors.turn.openSystemSettings')}</span>
+              </button>
+            </Show>
+
             <Show when={isModelConfigError()}>
               <a class="chat-error-btn is-primary" href={href('settings/models')}>
                 <Icon name="sliders" />
@@ -176,7 +195,11 @@ export function ChatTurnErrorCard(props: {
             <Show when={showRetryAction()}>
               <button
                 type="button"
-                class={isModelConfigError() ? 'chat-error-btn is-secondary' : 'chat-error-btn is-primary'}
+                class={
+                  isModelConfigError() || isOsPermissionError()
+                    ? 'chat-error-btn is-secondary'
+                    : 'chat-error-btn is-primary'
+                }
                 disabled={props.retrying}
                 onClick={() => props.onRetry?.()}
               >

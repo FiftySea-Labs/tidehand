@@ -50,6 +50,16 @@ const entries = defineSettingsSearch([
   },
   // Permissions & Security
   {
+    id: 'permissions.systemPermissions',
+    placeId: 'permissions',
+    subTab: 'system',
+    anchorId: 'permissions.systemPermissions',
+    titleKey: 'desktop.settingsGeneral.sysPerm.tabSystem',
+    sectionKey: 'desktop.base.permissions',
+    synonymKeys: ['desktop.search.synonyms.permissions'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
+  {
     id: 'permissions.remoteChatContent',
     placeId: 'permissions',
     anchorId: 'permissions.remoteChatContent',

@@ -300,9 +300,23 @@ export function AppCatalogConnectModal(props: {
                   ? t('desktop.settingsCapabilities.localRuntimeReady', { npx: props.runtimes.npx })
                   : t('desktop.settingsCapabilities.requiresNodeJsNpxInstalled')}
               </p>
-              <Action onClick={() => void invoke('apps.openMacAutomation')}>
-                {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
-              </Action>
+              <div class="sysperm-quick-chips">
+                <Action onClick={() => void invoke('systemPermissions.request', { id: 'calendar' })}>
+                  {t('desktop.settingsGeneral.sysPerm.item.calendar')}
+                </Action>
+                <Action onClick={() => void invoke('systemPermissions.request', { id: 'reminders' })}>
+                  {t('desktop.settingsGeneral.sysPerm.item.reminders')}
+                </Action>
+                <Action onClick={() => void invoke('systemPermissions.request', { id: 'automationNotes' })}>
+                  {t('desktop.settingsGeneral.sysPerm.item.automationNotes')}
+                </Action>
+                <Action onClick={() => void invoke('systemPermissions.request', { id: 'automationMail' })}>
+                  {t('desktop.settingsGeneral.sysPerm.item.automationMail')}
+                </Action>
+                <Action onClick={() => void invoke('apps.openMacAutomation')}>
+                  {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
+                </Action>
+              </div>
             </div>
           </Show>
         </Show>

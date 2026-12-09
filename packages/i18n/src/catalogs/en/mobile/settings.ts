@@ -208,4 +208,14 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
   'mobile.settings.skillLearningAutoSuggestHint':
     'Draft reusable Skill updates after complex sessions and send them to your Inbox for review. Never auto-applied.',
+  'mobile.settings.systemPermissionsSection': 'System permissions',
+  'mobile.settings.systemPermissionsFooter': 'Manage device permissions granted to TideHand on this phone or tablet.',
+  'mobile.settings.permNotifications': 'Notifications',
+  'mobile.settings.permCalendar': 'Calendar',
+  'mobile.settings.permLocation': 'Location',
+  'mobile.settings.permPhotos': 'Photos',
+  'mobile.settings.permStatusGranted': 'Allowed',
+  'mobile.settings.permStatusDenied': 'Off',
+  'mobile.settings.permStatusNotSet': 'Not set',
+  'mobile.settings.openDeviceSettings': 'Open device settings',
 });

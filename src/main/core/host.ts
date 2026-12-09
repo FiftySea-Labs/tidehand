@@ -73,9 +73,10 @@ import { createHostLocalHandlers } from './host/local-handlers';
 import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
 import { createHostPushDeliverer } from './host/push-delivery';
 import { createHostSettingsBridge } from './host/settings-bridge';
+import { createHostSettingsOverviewBridge } from './host/settings-overview-bridge';
+import { createHostSystemPermissionsBridge } from './host/system-permissions-bridge';
 import { createCoreSecrets, type SecretBackend } from './secrets';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
-import { createSettingsOverviewService } from './settings-overview';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
@@ -103,6 +104,7 @@ export interface CoreHostPlatformHooks {
   probeMacPermissions?: () => MacPermissionsSnapshot;
   probeMicPermission?: () => 'granted' | 'denied' | 'not-determined' | 'unsupported';
   requestMicPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
+  notifyMacAttention?: () => void;
   computerSafety?: CreateComputerUseOptions['safety'];
 }
 
@@ -927,8 +929,18 @@ export function createCoreHost(
   });
   domains.startWatchers?.();
 
+  const sysPerms = createHostSystemPermissionsBridge({
+    platform,
+    domains,
+    getSettings: () => settings,
+    getRemotePush: () => remotePush,
+    getRemoteState: () => remoteService?.devices.getSettings(),
+    getLoginItemStatus: () => adapters.loginItem?.getState(),
+    isWindowFocused: adapters.isWindowFocused,
+  });
   domains.bindRuntimePorts?.({
     settingsBridge: createHostSettingsBridge({ appearance: adapters.appearance, settings, models }),
+    tccGuard: sysPerms.tccGuard,
   });
 
   let session: Promise<void> | undefined;
@@ -959,45 +971,18 @@ export function createCoreHost(
   // Prime restart-safe baseline immediately so pre-existing items do not re-fire notifications.
   unifiedInbox.notifyChanged();
 
-  const overviewLogger = createLogger('settings-overview');
-  const settingsOverview = createSettingsOverviewService({
-    getModelsDirectory: () => models.handlers['models.list']?.({}) as Data | undefined,
-    getRuntimesInventory: async () =>
-      (await models.handlers['models.runtimesInventory']?.({ checkUpdates: false })) as
-        | import('../../shared/model-runtimes').RuntimesInventoryResponse
-        | undefined,
-    getChannels: () => channels.handlers['channels.list']?.({}) as Data[] | undefined,
-    getWebhooks: () => domains.handlers['webhooks.list']?.({}) as Data[] | undefined,
-    getRemoteState: async () => (await remoteService.handlers['remote.getState']?.({})) as Data | undefined,
-    getMcpServers: () => domains.handlers['tools.list']?.({}) as Data[] | undefined,
-    getSkills: () => domains.handlers['skills.list']?.({}) as Data[] | undefined,
-    getApprovalRules: () => domains.handlers['approvalRules.list']?.({}) as Data[] | undefined,
-    getBrowserSettings: () => domains.handlers['browser.settings']?.({}) as Data | undefined,
-    getComputerUseSettings: () => domains.handlers['computer.settings']?.({}) as Data | undefined,
-    getUpdatesState: () => updates.handlers['updates.getState']?.({}) as Data | undefined,
-    getDesktopSettings: () => settings.handlers['settings.get']?.({}) as Data | undefined,
-    getBots: () => domains.handlers['bots.list']?.({}) as Data[] | undefined,
-    getGroupChats: () => domains.handlers['groupChats.list']?.({}) as Data[] | undefined,
-    getFlows: () => domains.handlers['flows.list']?.({}) as Data[] | undefined,
-    getSchedules: () => scheduler.handlers['schedules.list']?.({}) as Data | undefined,
-    getUsage7d: async () =>
-      (await usage.handlers['usage.dashboard']?.({
-        range: '7d',
-        metric: 'tokens',
-        groupBy: 'model',
-        limit: 0,
-        offset: 0,
-      })) as import('../../shared/usage').UsageDashboardDto | undefined,
-    getAppVersion: () => ({
-      version: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
-      gitCommit: buildCommit,
-    }),
-    onWarn: (domain, error) => {
-      overviewLogger.warn(`Settings overview domain failed: ${domain}`, {
-        domain,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    },
+  const settingsOverview = createHostSettingsOverviewBridge({
+    models,
+    channels,
+    domains,
+    remoteService,
+    updates,
+    settings,
+    scheduler,
+    usage,
+    getSystemPermissions: () => sysPerms.service.getSnapshot(),
+    appVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+    gitCommit: buildCommit,
   });
 
   const modelAndAuthWrappers = createHostModelAndAuthWrappers({
@@ -1062,6 +1047,7 @@ export function createCoreHost(
       ...(adapters.appearance?.handlers ?? {}),
       'settings.get': (input) => ({ ...(settings.handlers['settings.get'](input) as Data), recoveryPending }),
       ...localHandlers,
+      ...sysPerms.handlers,
       'remote.getPushPreferences': () => {
         const s = remoteService.devices.getSettings();
         return {
@@ -1069,11 +1055,10 @@ export function createCoreHost(
           pushDeliveryMode: s.pushDeliveryMode ?? 'auto',
         };
       },
-      'remote.testPush': async (input) => {
-        const targetDeviceId =
-          typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : undefined;
-        return remotePush.sendTestPush(targetDeviceId);
-      },
+      'remote.testPush': async (input) =>
+        remotePush.sendTestPush(
+          typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : undefined,
+        ),
     },
     {
       onTrace: (span) => diagnostics.trace.record(span),

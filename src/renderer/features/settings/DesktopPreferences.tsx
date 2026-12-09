@@ -1,6 +1,8 @@
 import type { QuietHoursConfig } from '@tidehand/remote-protocol';
 import { createSignal, For, Show } from 'solid-js';
+import type { SystemPermissionsSnapshot } from '../../../shared/system-permissions';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
+import { href } from '../../app/navigation';
 import type { ShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
@@ -28,6 +30,9 @@ export interface DesktopSettingsData {
 export function DesktopNotifications() {
   const { t } = usePreferences();
   const settings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
+  const sysPerms = createHostQuery<SystemPermissionsSnapshot>('systemPermissions.getSnapshot', () => ({}), true);
+  const notificationsDenied = () =>
+    sysPerms.data()?.items.some((item) => item.id === 'notifications' && item.status === 'denied') ?? false;
   const quietHoursQuery = createHostQuery<{ quietHours: QuietHoursConfig; version: number }>(
     'settings.getQuietHours',
     () => ({}),
@@ -82,12 +87,25 @@ export function DesktopNotifications() {
     <>
       <header class="settings-section-head">
         <h2>{t('desktop.base.notifications')}</h2>
-        <Action disabled={testAction.pending()} onClick={sendTestNotification}>
-          {testAction.pending()
-            ? t('desktop.settingsGeneral.sending')
-            : t('desktop.settingsGeneral.sendTestNotification')}
-        </Action>
+        <div class="actions">
+          <a class="button" href={href('settings/permissions/system')}>
+            {t('desktop.settingsGeneral.sysPerm.action.manageSystemPermissions')}
+          </a>
+          <Action disabled={testAction.pending()} onClick={sendTestNotification}>
+            {testAction.pending()
+              ? t('desktop.settingsGeneral.sending')
+              : t('desktop.settingsGeneral.sendTestNotification')}
+          </Action>
+        </div>
       </header>
+      <Show when={notificationsDenied()}>
+        <div class="sysperm-inline-notice" role="status">
+          <span>{t('desktop.settingsGeneral.sysPerm.notificationsBlockedNotice')}</span>
+          <Action onClick={() => void invoke('systemPermissions.openSettings', { area: 'notifications' })}>
+            {t('desktop.settingsGeneral.sysPerm.action.openSettings')}
+          </Action>
+        </div>
+      </Show>
       <Loading active={settings.loading()} />
       <ErrorNotice error={settings.error()} onRetry={settings.refresh} />
       <ErrorNotice error={update.error() ?? testAction.error()} />
