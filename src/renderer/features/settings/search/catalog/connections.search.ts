@@ -50,8 +50,19 @@ const entries = defineSettingsSearch([
   },
   // Permissions & Security
   {
+    id: 'permissions.systemPermissions',
+    placeId: 'permissions',
+    subTab: 'system',
+    anchorId: 'permissions.systemPermissions',
+    titleKey: 'desktop.settingsGeneral.sysPerm.tabSystem',
+    sectionKey: 'desktop.base.permissions',
+    synonymKeys: ['desktop.search.synonyms.permissions'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
+  {
     id: 'permissions.remoteChatContent',
     placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'permissions.remoteChatContent',
     titleKey: 'desktop.settingsGeneral.loadRemoteContentInChats',
     sectionKey: 'desktop.base.permissions',
@@ -60,6 +71,7 @@ const entries = defineSettingsSearch([
   {
     id: 'permissions.sshTools',
     placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'permissions.sshTools',
     titleKey: 'desktop.settingsGeneral.sshToolsLabel',
     sectionKey: 'desktop.base.permissions',
@@ -69,6 +81,7 @@ const entries = defineSettingsSearch([
   {
     id: 'permissions.authorizedFolders',
     placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'permissions.authorizedFolders',
     titleKey: 'desktop.base.authorizedFolders',
     sectionKey: 'desktop.base.permissions',
@@ -77,6 +90,7 @@ const entries = defineSettingsSearch([
   {
     id: 'permissions.savedApprovalRules',
     placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'permissions.savedApprovalRules',
     titleKey: 'desktop.settingsGeneral.savedApprovalRules',
     sectionKey: 'desktop.base.permissions',
@@ -85,6 +99,7 @@ const entries = defineSettingsSearch([
   {
     id: 'permissions.encryptedVault',
     placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'permissions.encryptedVault',
     titleKey: 'desktop.settingsGeneral.encryptedVault',
     sectionKey: 'desktop.base.permissions',

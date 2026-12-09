@@ -1,4 +1,5 @@
-import { createSignal, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show } from 'solid-js';
+import type { SystemPermissionId, SystemPermissionStatus } from '../../../shared/system-permissions';
 import { HostFailure, invoke } from '../../app/host';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
@@ -33,6 +34,10 @@ export function AppCatalogConnectModal(props: {
   const [copiedLink, setCopiedLink] = createSignal(false);
   const [activeServerId, setActiveServerId] = createSignal('');
   const [signedInServerId, setSignedInServerId] = createSignal('');
+  const [permBusyId, setPermBusyId] = createSignal<SystemPermissionId | null>(null);
+  const [permStatusById, setPermStatusById] = createSignal<Partial<Record<SystemPermissionId, SystemPermissionStatus>>>(
+    {},
+  );
   const [error, setError] = createSignal<unknown>();
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -246,6 +251,38 @@ export function AppCatalogConnectModal(props: {
     }
   }
 
+  async function handleQuickPermission(id: SystemPermissionId) {
+    if (permBusyId()) return;
+    setPermBusyId(id);
+    setError(undefined);
+    try {
+      const res = await invoke<{ status?: SystemPermissionStatus }>('systemPermissions.request', { id });
+      if (res?.status) {
+        setPermStatusById((prev) => ({ ...prev, [id]: res.status }));
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      setPermBusyId(null);
+    }
+  }
+
+  function quickPermLabel(id: SystemPermissionId, label: string): string {
+    const status = permStatusById()[id];
+    if (status === 'granted') return `${label} · ${t('desktop.settingsGeneral.sysPerm.status.granted')}`;
+    if (status === 'denied') return `${label} · ${t('desktop.settingsGeneral.sysPerm.status.denied')}`;
+    return label;
+  }
+
+  const appleQuickPermItems = () =>
+    [
+      { id: 'calendar' as const, label: t('desktop.settingsGeneral.sysPerm.item.calendar') },
+      { id: 'reminders' as const, label: t('desktop.settingsGeneral.sysPerm.item.reminders') },
+      { id: 'contacts' as const, label: t('desktop.settingsGeneral.sysPerm.item.contacts') },
+      { id: 'automationNotes' as const, label: t('desktop.settingsGeneral.sysPerm.item.automationNotes') },
+      { id: 'automationMail' as const, label: t('desktop.settingsGeneral.sysPerm.item.automationMail') },
+    ] as const;
+
   return (
     <Modal
       title={t('desktop.settingsCapabilities.connect', { p0: displayName() })}
@@ -300,9 +337,18 @@ export function AppCatalogConnectModal(props: {
                   ? t('desktop.settingsCapabilities.localRuntimeReady', { npx: props.runtimes.npx })
                   : t('desktop.settingsCapabilities.requiresNodeJsNpxInstalled')}
               </p>
-              <Action onClick={() => void invoke('apps.openMacAutomation')}>
-                {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
-              </Action>
+              <div class="sysperm-quick-chips">
+                <For each={appleQuickPermItems()}>
+                  {(chip) => (
+                    <Action disabled={permBusyId() !== null} onClick={() => void handleQuickPermission(chip.id)}>
+                      {quickPermLabel(chip.id, chip.label)}
+                    </Action>
+                  )}
+                </For>
+                <Action disabled={permBusyId() !== null} onClick={() => void invoke('apps.openMacAutomation')}>
+                  {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
+                </Action>
+              </div>
             </div>
           </Show>
         </Show>

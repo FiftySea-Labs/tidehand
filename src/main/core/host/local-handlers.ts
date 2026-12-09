@@ -3,19 +3,14 @@ import { writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
+import { isSystemPermissionSettingsArea } from '../../../shared/system-permissions';
 import { providerPreset } from '../../../shared/provider-presets';
 import { registerArtifactView } from '../../desktop/artifact-sandbox';
 import { registerMcpAppView } from '../../desktop/mcp-sandbox';
 import { classifyAttachment } from '../../domains/attachments';
+import { MAC_SETTINGS_URLS } from '../../platform/system-permissions/service';
 import type { createArtifacts } from '../../storage/artifacts';
 import type { ChannelCapableDomains, CoreHostPlatformHooks } from '../host';
-
-const MAC_PRIVACY_PANES: Record<string, string> = {
-  automation: 'Privacy_Automation',
-  screen: 'Privacy_ScreenCapture',
-  accessibility: 'Privacy_Accessibility',
-  microphone: 'Privacy_Microphone',
-};
 
 export interface HostLocalHandlersDeps {
   root: string;
@@ -73,9 +68,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
     'apps.openMacPrivacy': async (input) => {
       if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
       const area = typeof input.area === 'string' ? input.area : 'automation';
-      const pane = MAC_PRIVACY_PANES[area];
-      if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
-      await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+      if (!isSystemPermissionSettingsArea(area)) throw new HostError('INVALID_FIELD', { field: 'area' });
+      await platform.openExternalUrl(MAC_SETTINGS_URLS[area]);
       return { opened: true, area };
     },
 

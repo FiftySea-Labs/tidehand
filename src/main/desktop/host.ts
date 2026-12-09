@@ -143,6 +143,14 @@ function createElectronPlatformHooks(
         return 'denied';
       }
     },
+    notifyMacAttention: () => {
+      if (process.platform !== 'darwin') return;
+      try {
+        app.dock?.bounce('informational');
+      } catch {
+        // Ignore dock bounce errors in headless or unsupported test runs.
+      }
+    },
     computerSafety: {
       acquireDisplayWakeLock: () => powerSaveBlocker.start('prevent-display-sleep'),
       releaseDisplayWakeLock: (id) => {

@@ -169,7 +169,10 @@ export const enDesktopSettingsOverview = defineMessages('desktop', {
   'desktop.search.synonyms.channels': 'channel,im,feishu,lark,telegram,slack,discord,dingtalk,wecom,webhook',
   'desktop.search.synonyms.remote': 'remote,mobile,phone,ipad,lan,relay,pair,qr,acl,device,proxy',
   'desktop.search.synonyms.capabilities': 'mcp,tool,skill,plugin,browser,cookie,computer use,cua,web search,local api',
-  'desktop.search.synonyms.permissions': 'permission,security,privacy,approval,rule,folder,vault,secret,remote content',
+  'desktop.settingsOverview.gap.systemPermissions.title': '{count} system permission(s) need attention',
+  'desktop.settingsOverview.gap.systemPermissions.cta': 'Review permissions',
+  'desktop.search.synonyms.permissions':
+    'permission,security,privacy,approval,rule,folder,vault,secret,remote content,calendar,reminders,automation,disk,full disk access,tcc,accessibility,screen recording',
   'desktop.search.synonyms.usage': 'usage,cost,billing,budget,quota,spend,tokens,price,analytics',
   'desktop.search.synonyms.data': 'data,backup,export,import,zip,folder,storage,restore,migrate',
   'desktop.search.synonyms.diagnostics': 'diagnostics,log,logs,crash,bug,debug,telemetry,trace,feedback,error',

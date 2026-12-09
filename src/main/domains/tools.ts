@@ -48,7 +48,16 @@ import {
   formatToolStepSummary,
   unwrapDeferredToolInput,
 } from '../tools/redaction';
+import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
+import {
+  enrichErrorWithMacTccContext,
+  inspectShellResultForTccError,
+  inspectToolTccRequirement,
+  OS_PERMISSION_REMEDIATION_HINT,
+  runTccPreflightGate,
+  startTccStallWatchdog,
+} from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
@@ -267,6 +276,7 @@ export function createTools(
     name: string,
     input: Data,
     intent: () => void,
+    beforeExecute?: () => Promise<void>,
   ): Promise<unknown> {
     enforceLive(execution);
 
@@ -308,7 +318,7 @@ export function createTools(
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, normalizedTarget, targetArgs, intent);
+      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute);
     }
 
     // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
@@ -584,6 +594,7 @@ export function createTools(
                   ? !isComputerUseOptedOut(execution.run.request.executor)
                   : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
             ),
+          beforeExecute,
         },
       );
     }
@@ -746,6 +757,7 @@ export function createTools(
       isMcpServerOptedOut,
       hasExplicitMcpGrant,
       mcpToolSecurityStamp,
+      beforeExecute,
     });
   }
 
@@ -843,9 +855,63 @@ export function createTools(
           },
         }
       : execution;
+    const tccGuard = extras?.getTccGuard?.();
+    const tccRequirement = inspectToolTccRequirement({
+      toolName: effectiveName,
+      input: effectiveInput,
+      mcpServerName: foundMeta?.server.name,
+      mcpServerCommand: foundMeta?.server.command,
+      mcpServerArgs: foundMeta?.server.args,
+      mcpToolName: foundMeta?.tool.name,
+      platform: tccGuard?.platform,
+    });
     const work = (async (): Promise<Outcome> => {
+      let stopTccWatchdog: (() => void) | undefined;
+      // Run TCC pre-flight and arm the Layer 2 stall watchdog strictly AFTER
+      // Plan Mode, Proactive read-only, ACL, MCP opt-out, and TideHand's own
+      // approval gates have succeeded inside `executeRunShell` / `executeMcpTool`.
+      const tccBeforeExecute =
+        tccRequirement && tccGuard
+          ? async () => {
+              await runTccPreflightGate({
+                execution: scopedExecution,
+                toolName: effectiveName,
+                requirement: tccRequirement,
+                baseStep,
+                hooks: tccGuard,
+              });
+              stopTccWatchdog = startTccStallWatchdog({
+                execution: scopedExecution,
+                toolName: effectiveName,
+                baseStep,
+                requirement: tccRequirement,
+                hooks: tccGuard,
+              });
+            }
+          : undefined;
       try {
-        const rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent());
+        let rawResult: unknown;
+        try {
+          rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent(), tccBeforeExecute);
+        } finally {
+          stopTccWatchdog?.();
+          stopTccWatchdog = undefined;
+        }
+        if (effectiveName === RUN_SHELL_SPEC.name) {
+          const shellTcc = inspectShellResultForTccError(rawResult, { platform: tccGuard?.platform });
+          if (shellTcc) {
+            const rawStderr = typeof (rawResult as Data)?.stderr === 'string' ? String((rawResult as Data).stderr) : '';
+            const redactedReason = rawStderr
+              ? redactOutboundText(rawStderr).slice(0, 320)
+              : 'macOS denied system permission for this command.';
+            throw new HostError('OS_PERMISSION_REQUIRED', {
+              toolName: effectiveName,
+              osPermission: shellTcc,
+              hint: OS_PERMISSION_REMEDIATION_HINT,
+              reason: redactedReason,
+            });
+          }
+        }
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
@@ -866,7 +932,15 @@ export function createTools(
           (!(cause instanceof HostError) || cause.code === 'RUN_CANCELLED')
             ? new HostError('EXECUTION_CANCELLED')
             : cause;
-        const error = normalizedCause instanceof HostError ? normalizedCause : new HostError('TOOL_EXECUTION_FAILED');
+        const baseError =
+          normalizedCause instanceof HostError ? normalizedCause : new HostError('TOOL_EXECUTION_FAILED');
+        const error = enrichErrorWithMacTccContext(baseError, {
+          extraText:
+            normalizedCause instanceof Error && !(normalizedCause instanceof HostError)
+              ? normalizedCause.message
+              : undefined,
+          platform: tccGuard?.platform,
+        });
         const errorDetail = formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);

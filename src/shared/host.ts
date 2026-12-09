@@ -10,6 +10,7 @@ import type {
 } from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
 import type { OutputLimitDetails } from './models/output-limit';
+import type { OsPermissionErrorContext } from './system-permissions';
 import type { KnownStoreTable, StoreTableRecordMap } from './store-tables';
 
 export type Data = Record<string, unknown>;
@@ -547,6 +548,7 @@ export type RunErrorDetail = {
   outputLimit?: OutputLimitDetails;
   toolLoop?: RunToolLoopDetail;
   activeTools?: string[];
+  osPermission?: OsPermissionErrorContext;
 };
 
 export type ModelRetryProgress = {

@@ -21,6 +21,7 @@ export interface SettingsOverviewDeps {
   getComputerUseSettings?: () => Data | undefined;
   getUpdatesState?: () => Data | undefined;
   getDesktopSettings?: () => Data | undefined;
+  getSystemPermissions?: () => Promise<{ attentionCount?: number } | undefined>;
   getBots?: () => Data[] | undefined;
   getGroupChats?: () => Data[] | undefined;
   getFlows?: () => Data[] | undefined;
@@ -145,6 +146,7 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
       computerSettings,
       updatesState,
       desktopSettings,
+      systemPermissionsSnap,
       botsRaw,
       groupChatsRaw,
       flowsRaw,
@@ -163,6 +165,7 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
       safeCollect('computerUse', deps.getComputerUseSettings, onWarn),
       safeCollect('updates', deps.getUpdatesState, onWarn),
       safeCollect('settings', deps.getDesktopSettings, onWarn),
+      safeCollect('systemPermissions', deps.getSystemPermissions, onWarn),
       safeCollect('bots', deps.getBots, onWarn),
       safeCollect('groupChats', deps.getGroupChats, onWarn),
       safeCollect('flows', deps.getFlows, onWarn),
@@ -386,6 +389,19 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
         target: { placeId: 'general', anchorId: 'general.launchAtLogin' },
         params: {},
         quickAction: { kind: 'open_login_items' },
+      });
+    }
+
+    const missingOsPermCount =
+      typeof systemPermissionsSnap?.attentionCount === 'number' ? systemPermissionsSnap.attentionCount : 0;
+    if (missingOsPermCount > 0) {
+      attention.push({
+        id: 'system_permission_missing',
+        code: 'system_permission_missing',
+        severity: 'warning',
+        target: { placeId: 'permissions', subTab: 'system', anchorId: 'permissions.systemPermissions' },
+        params: { count: missingOsPermCount },
+        quickAction: { kind: 'open_settings' },
       });
     }
 

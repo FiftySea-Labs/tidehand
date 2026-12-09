@@ -15,6 +15,52 @@ function formatDurationCompact(ms: number | undefined): string | undefined {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function resolveOsPermissionTargetLabel(language: MobileLanguage, rec: Record<string, unknown>): string {
+  if (typeof rec.targetApp === 'string' && rec.targetApp.trim()) {
+    return rec.targetApp.trim();
+  }
+  switch (rec.permissionId) {
+    case 'notifications':
+      return tMobile(language, 'mobile.settings.permTarget.notifications');
+    case 'localNetwork':
+      return tMobile(language, 'mobile.settings.permTarget.localNetwork');
+    case 'loginItems':
+      return tMobile(language, 'mobile.settings.permTarget.loginItems');
+    case 'calendar':
+      return tMobile(language, 'mobile.settings.permTarget.calendar');
+    case 'reminders':
+      return tMobile(language, 'mobile.settings.permTarget.reminders');
+    case 'contacts':
+      return tMobile(language, 'mobile.settings.permTarget.contacts');
+    case 'automationNotes':
+      return tMobile(language, 'mobile.settings.permTarget.automationNotes');
+    case 'automationMail':
+      return tMobile(language, 'mobile.settings.permTarget.automationMail');
+    case 'automationMessages':
+      return tMobile(language, 'mobile.settings.permTarget.automationMessages');
+    case 'automationSafari':
+      return tMobile(language, 'mobile.settings.permTarget.automationSafari');
+    case 'fullDiskAccess':
+      return tMobile(language, 'mobile.settings.permTarget.fullDiskAccess');
+    case 'folderDesktop':
+      return tMobile(language, 'mobile.settings.permTarget.folderDesktop');
+    case 'folderDocuments':
+      return tMobile(language, 'mobile.settings.permTarget.folderDocuments');
+    case 'folderDownloads':
+      return tMobile(language, 'mobile.settings.permTarget.folderDownloads');
+    case 'screenRecording':
+      return tMobile(language, 'mobile.settings.permTarget.screenRecording');
+    case 'accessibility':
+      return tMobile(language, 'mobile.settings.permTarget.accessibility');
+    case 'microphone':
+      return tMobile(language, 'mobile.settings.permTarget.microphone');
+    case 'automation':
+      return tMobile(language, 'mobile.settings.permTarget.automation');
+    default:
+      return 'macOS';
+  }
+}
+
 /**
  * Calm inline error card rendered in the mobile conversation stream when a BOT
  * run fails or is interrupted. Mirrors the desktop neutral card grammar:
@@ -47,6 +93,14 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     () => formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined),
     [failedRun.error, failedRun.errorDetail, language],
   );
+  const osPermissionHint = useMemo(() => {
+    const raw = failedRun.errorDetail?.osPermission;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const target = resolveOsPermissionTargetLabel(language, raw as Record<string, unknown>);
+      return tMobile(language, 'errors.turn.macPermissionHint', { target });
+    }
+    return undefined;
+  }, [failedRun.errorDetail, language]);
 
   const title =
     failedRun.status === 'interrupted'
@@ -124,7 +178,9 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
           </View>
           <View style={styles.copy}>
             <Text style={[styles.title, { color: theme.colors.text }]}>{title}</Text>
-            <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>{formatted.message}</Text>
+            <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>
+              {osPermissionHint ?? formatted.message}
+            </Text>
           </View>
           {props.onDismiss ? (
             <Pressable

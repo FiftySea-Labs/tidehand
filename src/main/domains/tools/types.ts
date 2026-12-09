@@ -41,6 +41,7 @@ import type { WatchersDomain } from '../watchers';
 import type { createWebSearch } from '../web-search';
 import type { createInboundWebhooks } from '../webhooks';
 import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
+import type { TccGuardHooks } from './tcc-guard';
 
 export type Outcome = { ok: true; result: unknown } | { ok: false; error: HostError };
 
@@ -87,6 +88,7 @@ export type ToolsExtras = {
   waits?: WaitsDomain;
   watchers?: WatchersDomain;
   webhooks?: ReturnType<typeof createInboundWebhooks>;
+  getTccGuard?: () => TccGuardHooks | undefined;
 };
 
 export const MAX_WRITE_INPUT_CHARS = 2_100_000;

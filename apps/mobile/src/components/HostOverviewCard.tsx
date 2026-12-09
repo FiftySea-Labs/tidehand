@@ -61,6 +61,10 @@ function formatAttentionTitle(language: MobileLanguage, item: RemoteOverviewAtte
       return tMobile(language, 'mobile.settings.hostOverviewGapPendingPairing', {
         count: Number(p.count ?? 1),
       });
+    case 'system_permission_missing':
+      return tMobile(language, 'mobile.settings.hostOverviewGapSystemPermissions', {
+        count: Number(p.count ?? 1),
+      });
     default:
       return tMobile(language, 'mobile.settings.hostOverviewDesktopHint');
   }

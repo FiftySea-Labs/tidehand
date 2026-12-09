@@ -289,6 +289,13 @@ export function DictationSettings() {
                         {t('desktop.settingsGeneral.requestAccess')}
                       </Action>
                     </Show>
+                    <Action
+                      onClick={() => {
+                        location.hash = href('settings/permissions/system');
+                      }}
+                    >
+                      {t('desktop.settingsGeneral.sysPerm.tabSystem')}
+                    </Action>
                     <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'microphone' }).catch(() => {})}>
                       {t('desktop.settingsGeneral.systemSettings')}
                     </Action>

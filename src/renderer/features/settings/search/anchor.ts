@@ -44,6 +44,12 @@ function resolveRoutePath(target: SettingsNavigationTarget): string {
   if (target.placeId === 'mcp' && target.subTab === 'connected') {
     return 'settings/mcp/connected';
   }
+  if (target.placeId === 'permissions' && target.subTab === 'system') {
+    return 'settings/permissions/system';
+  }
+  if (target.placeId === 'permissions' && target.subTab === 'grants') {
+    return 'settings/permissions/grants';
+  }
   return findSettingsPlace(target.placeId).path;
 }
 
@@ -77,6 +83,12 @@ export function syncSettingsTargetFromHash(): void {
         : segments[1];
   if (!isSettingsPlaceId(candidatePlace)) return;
 
+  const subTab =
+    candidatePlace === 'permissions' && (segments[2] === 'system' || segments[2] === 'grants')
+      ? segments[2]
+      : candidatePlace === 'mcp' && (segments[2] === 'local' || segments[2] === 'connected')
+        ? segments[2]
+        : undefined;
   const anchorId = sanitizeAnchorId(query.get('target'));
   const expandSectionId = sanitizeAnchorId(query.get('expand'));
   const focusEntityId = sanitizeFocusId(query.get('focus'));
@@ -87,6 +99,7 @@ export function syncSettingsTargetFromHash(): void {
   setActiveTarget({
     target: {
       placeId: candidatePlace,
+      ...(subTab ? { subTab } : {}),
       anchorId,
       expandSectionId,
       focusEntityId,

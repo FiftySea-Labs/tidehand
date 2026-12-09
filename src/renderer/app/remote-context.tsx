@@ -145,16 +145,26 @@ export function RemoteLockBox(
     }
   };
 
+  const detachCapture = (el: HTMLDivElement | undefined) => {
+    if (!el) return;
+    el.removeEventListener('click', intercept, true);
+    el.removeEventListener('mousedown', intercept, true);
+    el.removeEventListener('keydown', intercept, true);
+  };
+
+  onCleanup(() => {
+    detachCapture(containerRef);
+    containerRef = undefined;
+  });
+
   const attachCapture = (el: HTMLDivElement) => {
+    if (containerRef && containerRef !== el) {
+      detachCapture(containerRef);
+    }
     containerRef = el;
     el.addEventListener('click', intercept, true);
     el.addEventListener('mousedown', intercept, true);
     el.addEventListener('keydown', intercept, true);
-    onCleanup(() => {
-      el.removeEventListener('click', intercept, true);
-      el.removeEventListener('mousedown', intercept, true);
-      el.removeEventListener('keydown', intercept, true);
-    });
   };
 
   return (

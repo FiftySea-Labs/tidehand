@@ -532,6 +532,50 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     );
   }
 
+  async function onTccWaitAlert(params: {
+    runId: string;
+    sessionId?: string;
+    groupChatId?: string;
+    groupSessionId?: string;
+    targetLabel: string;
+    quietHours?: QuietHoursConfig;
+  }): Promise<number> {
+    if (currentPushLevel() === 'off') return 0;
+    if (options.isDesktopFocusedAndActive?.()) return 0;
+    const run = options.store.get<Run>(STORE_TABLES.runs, params.runId);
+    const host = await options.getHostIdentity();
+    const groupChatId = params.groupChatId ?? run?.request?.target?.groupChatId;
+    const groupSessionId = params.groupSessionId ?? run?.request?.target?.groupSessionId;
+    const sessionId = params.sessionId ?? run?.request?.target?.sessionId;
+    const deepLink = (() => {
+      if (groupChatId) {
+        const encodedGroup = encodeURIComponent(groupChatId);
+        return groupSessionId
+          ? `tidehand://host/${encodeURIComponent(host.hostId)}/groups/${encodedGroup}/${encodeURIComponent(groupSessionId)}`
+          : `tidehand://host/${encodeURIComponent(host.hostId)}/groups/${encodedGroup}`;
+      }
+      if (run?.request.executor.kind === 'bot') {
+        const botId = encodeURIComponent(run.request.executor.id);
+        return sessionId
+          ? `tidehand://host/${encodeURIComponent(host.hostId)}/bots/${botId}/sessions/${encodeURIComponent(sessionId)}`
+          : `tidehand://host/${encodeURIComponent(host.hostId)}/bots/${botId}`;
+      }
+      if (run?.request.executor.kind === 'flow') {
+        const flowId = encodeURIComponent(run.request.executor.id);
+        return `tidehand://host/${encodeURIComponent(host.hostId)}/flows/${flowId}?runId=${encodeURIComponent(params.runId)}`;
+      }
+      return `tidehand://host/${encodeURIComponent(host.hostId)}/runs/${encodeURIComponent(params.runId)}`;
+    })();
+    return sendSealedToEligible((_reg, policy) => isOwnerPolicy(policy), {
+      kind: 'attention.approval',
+      title: `Action needed on Mac · ${params.targetLabel}`,
+      body: `Waiting for macOS ${params.targetLabel} permission dialog. Check your Mac screen to allow.`,
+      deepLink,
+      collapseId: `th:${host.hostId}:tcc-wait:${params.runId}`,
+      runId: params.runId,
+    });
+  }
+
   async function sendTestPush(targetDeviceId?: string): Promise<{
     attempted: number;
     sent: number;
@@ -647,6 +691,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     onAttentionCreated,
     onAttentionSettled,
     onMcpAuthRequired,
+    onTccWaitAlert,
     onRunSettled,
     sendTestPush,
     close,

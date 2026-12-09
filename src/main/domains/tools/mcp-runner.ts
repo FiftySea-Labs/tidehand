@@ -48,6 +48,7 @@ export interface ExecuteMcpToolParams {
   isMcpServerOptedOut: (executor: ObjectRef, serverId: string) => boolean;
   hasExplicitMcpGrant: (run: Run, item: NonNullable<ReturnType<ReturnType<typeof createMcp>['find']>>) => boolean;
   mcpToolSecurityStamp: (run: Run, item: NonNullable<ReturnType<ReturnType<typeof createMcp>['find']>>) => unknown;
+  beforeExecute?: () => Promise<void>;
 }
 
 function isApprovedDriftStampTransition(
@@ -84,6 +85,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     isMcpServerOptedOut,
     hasExplicitMcpGrant,
     mcpToolSecurityStamp,
+    beforeExecute,
   } = params;
 
   if (!ctx.allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
@@ -190,6 +192,10 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     if (pendingDriftAtStart) {
       preApprovedDriftDigest = found.tool.schemaDigest;
     }
+  }
+
+  if (beforeExecute) {
+    await beforeExecute();
   }
 
   const executorKey = `${execution.run.request.executor.kind}:${execution.run.request.executor.id}`;

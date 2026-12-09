@@ -30,6 +30,7 @@ const LOCAL_ALWAYS_PREFIXES = [
   'telemetry.',
   'dictation.',
   'settings.',
+  'systemPermissions.',
   'loginItem.',
   'artifactSandbox.',
 ];

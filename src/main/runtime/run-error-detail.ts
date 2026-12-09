@@ -1,4 +1,9 @@
 import { HostError, type Run, type RunErrorDetail, type RunStatus, type RunToolLoopDetail } from '../../shared/host';
+import {
+  isSystemPermissionSettingsArea,
+  type OsPermissionErrorContext,
+  type SystemPermissionId,
+} from '../../shared/system-permissions';
 import { parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
 
@@ -105,6 +110,28 @@ export function buildRunErrorDetail(
     error.details.msSinceLastEvent >= 0
       ? Math.round(error.details.msSinceLastEvent)
       : undefined;
+  const rawOsPerm =
+    error.details.osPermission &&
+    typeof error.details.osPermission === 'object' &&
+    !Array.isArray(error.details.osPermission)
+      ? (error.details.osPermission as Record<string, unknown>)
+      : undefined;
+  const osPermission: OsPermissionErrorContext | undefined =
+    rawOsPerm && typeof rawOsPerm.permissionId === 'string' && isSystemPermissionSettingsArea(rawOsPerm.settingsArea)
+      ? {
+          permissionId: rawOsPerm.permissionId as SystemPermissionId,
+          settingsArea: rawOsPerm.settingsArea,
+          ...(rawOsPerm.status === 'denied' || rawOsPerm.status === 'not-determined' || rawOsPerm.status === 'unknown'
+            ? { status: rawOsPerm.status }
+            : {}),
+          ...(typeof rawOsPerm.targetApp === 'string' && rawOsPerm.targetApp.trim()
+            ? { targetApp: rawOsPerm.targetApp.trim().slice(0, 80) }
+            : {}),
+          ...(typeof rawOsPerm.targetBundleId === 'string' && rawOsPerm.targetBundleId.trim()
+            ? { targetBundleId: rawOsPerm.targetBundleId.trim().slice(0, 128) }
+            : {}),
+        }
+      : undefined;
   return {
     errRef: diag.errRef,
     ...(reason ? { reason } : {}),
@@ -121,6 +148,7 @@ export function buildRunErrorDetail(
     ...(outputLimit ? { outputLimit } : {}),
     ...(toolLoop ? { toolLoop } : {}),
     ...(activeTools?.length ? { activeTools } : {}),
+    ...(osPermission ? { osPermission } : {}),
   };
 }
 
