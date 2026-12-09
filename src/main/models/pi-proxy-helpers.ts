@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { Data } from '../../shared/host';
+import type { IncomingMessage } from 'node:http';
+import { HostError, type Data } from '../../shared/host';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactText } from '../diagnostics/redact';
 import { record, type RuntimeInput } from './types';
 
@@ -136,8 +138,20 @@ export function resolvePiToolBindings(tools: RuntimeInput['tools']): PiToolBindi
 export const SAFE_GEMINI_MODEL_ID = /^[A-Za-z0-9._:@-]+$/u;
 const SAFE_AZURE_API_VERSION = /^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)?$/iu;
 
+export async function readProxyJsonBody(request: IncomingMessage, limit: number): Promise<Data> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) throw new HostError('MODEL_FRAME_TOO_LARGE');
+    parts.push(bytes);
+  }
+  return record(JSON.parse(Buffer.concat(parts).toString('utf8')));
+}
+
 export function extractProxyAction(pathName: string | undefined, token: string): string | undefined {
-  if (!pathName || !pathName.startsWith('/')) return undefined;
+  if (!pathName?.startsWith('/')) return undefined;
   const slashIdx = pathName.indexOf('/', 1);
   if (slashIdx <= 1) return undefined;
   const candidate = pathName.slice(1, slashIdx);
@@ -160,4 +174,91 @@ export function sanitizeProxyQuery(rawQuery: string, protocol: string): string {
     }
   }
   return out.toString();
+}
+
+/**
+ * Collects up to 4 unmatched continuation tool outputs for `MODEL_DUPLICATE_DISPATCH` diagnostics.
+ */
+export function collectUnmatchedContinuationTools(params: {
+  protocol: string;
+  upstreamMessages: readonly Data[];
+  upstreamResponsesItems: readonly Data[];
+  completedTools: ReadonlySet<string>;
+  includedTools: ReadonlySet<string>;
+  assistantCallNameById: ReadonlyMap<string, string>;
+  canonId: (raw: string) => string;
+}): Array<{ name: string; preview: string }> {
+  const unmatchedTools: Array<{ name: string; preview: string }> = [];
+  for (const message of params.upstreamMessages) {
+    if (unmatchedTools.length >= 4) break;
+    if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') continue;
+    if (params.completedTools.has(message.tool_call_id) || params.includedTools.has(message.tool_call_id)) continue;
+    unmatchedTools.push({
+      name: params.assistantCallNameById.get(message.tool_call_id) ?? 'unknown',
+      preview: extractToolMessageText(message).trim().slice(0, 160),
+    });
+  }
+  for (const item of params.upstreamResponsesItems) {
+    if (unmatchedTools.length >= 4) break;
+    if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') continue;
+    const callId = params.canonId(item.call_id);
+    if (params.completedTools.has(callId) || params.includedTools.has(callId)) continue;
+    const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
+    unmatchedTools.push({
+      name: params.assistantCallNameById.get(callId) ?? params.assistantCallNameById.get(item.call_id) ?? 'unknown',
+      preview: outputText.trim().slice(0, 160),
+    });
+  }
+  if (params.protocol === 'anthropic-messages') {
+    for (const message of params.upstreamMessages) {
+      if (unmatchedTools.length >= 4) break;
+      if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+      for (const block of message.content) {
+        if (unmatchedTools.length >= 4) break;
+        const rec = record(block);
+        if (rec.type !== 'tool_result' || typeof rec.tool_use_id !== 'string') continue;
+        if (params.completedTools.has(rec.tool_use_id) || params.includedTools.has(rec.tool_use_id)) continue;
+        unmatchedTools.push({
+          name: params.assistantCallNameById.get(rec.tool_use_id) ?? 'unknown',
+          preview: extractToolMessageText(rec).trim().slice(0, 160),
+        });
+      }
+    }
+  }
+  return unmatchedTools;
+}
+
+const COMPACTION_SUMMARY_PREFIX = 'Compacted conversation summary:\n';
+
+/**
+ * Rebuilds effective `RuntimeInput` messages/segments after a mid-turn native compaction summary.
+ */
+export function applyMidTurnCompactionToInput(effectiveInput: RuntimeInput, cleanedSummary: string): RuntimeInput {
+  const baseSegments = effectiveInput.systemSegments;
+  const nextSegments = baseSegments
+    ? appendSystemBlocks(
+        {
+          ...baseSegments,
+          context: baseSegments.context.filter((block) => block.source !== 'compaction_summary'),
+        },
+        'context',
+        [promptBlock('bot:compaction_summary', 'compaction_summary', cleanedSummary)],
+      )
+    : undefined;
+  const latestUser = effectiveInput.messages.findLast((msg) => msg.role === 'user');
+  const systemMessages = nextSegments
+    ? [{ role: 'system' as const, content: renderSystemSegments(nextSegments) }]
+    : [
+        ...effectiveInput.messages.filter(
+          (msg) =>
+            msg.role === 'system' &&
+            !(typeof msg.content === 'string' && msg.content.startsWith(COMPACTION_SUMMARY_PREFIX)),
+        ),
+        { role: 'system' as const, content: `${COMPACTION_SUMMARY_PREFIX}${cleanedSummary}` },
+      ];
+  return {
+    ...effectiveInput,
+    ...(nextSegments ? { systemSegments: nextSegments } : {}),
+    messages: latestUser ? [...systemMessages, latestUser] : systemMessages,
+  };
 }

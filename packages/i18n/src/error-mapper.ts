@@ -246,6 +246,14 @@ export function formatHostError(
     };
   }
 
+  if (code === 'MODEL_ENDPOINT_FAILED' && details?.reason === 'LOCAL_PROXY_UNREACHABLE') {
+    return {
+      code,
+      message: t('errors.host.LOCAL_PROXY_UNREACHABLE'),
+      technicalCode: code,
+    };
+  }
+
   if (code === 'REMOTE_PRIVILEGE_REQUIRED' && details?.reason === 'HOST_REMOTE_ELEVATION_DISABLED') {
     return {
       code,

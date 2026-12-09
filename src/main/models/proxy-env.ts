@@ -17,6 +17,7 @@ const EXPLICIT_PROXY_KEYS = [
 let registeredFetch: typeof fetch | undefined;
 let registeredProxyResolver: ((url: string) => Promise<string>) | undefined;
 let cachedResolvedProxy: { fetchedAt: number; targetUrl: string; proxyUrl?: string } | undefined;
+const proxyCacheResetListeners = new Set<() => void>();
 
 /**
  * Registers a proxy-aware fetch implementation (such as Electron's `net.fetch`)
@@ -52,10 +53,27 @@ export function getRegisteredProxyResolver(): ((url: string) => Promise<string>)
 }
 
 /**
+ * Registers a listener invoked whenever `resetModelProxyCache()` is called.
+ */
+export function onModelProxyCacheReset(listener: () => void): () => void {
+  proxyCacheResetListeners.add(listener);
+  return () => {
+    proxyCacheResetListeners.delete(listener);
+  };
+}
+
+/**
  * Clears the cached system proxy lookup (intended for tests or network resets).
  */
 export function resetModelProxyCache(): void {
   cachedResolvedProxy = undefined;
+  for (const listener of proxyCacheResetListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore cache reset listener errors.
+    }
+  }
 }
 
 /**

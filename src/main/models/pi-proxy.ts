@@ -9,7 +9,6 @@ import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
-import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
 import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
 import { parseRetryAfterMs } from './model-compat';
@@ -31,8 +30,11 @@ import {
   collectGeminiLocalErrorToolIds,
 } from './pi-proxy-gemini-helpers';
 import {
+  applyMidTurnCompactionToInput,
+  collectUnmatchedContinuationTools,
   extractProxyAction,
   extractToolMessageText,
+  readProxyJsonBody,
   resolvePiToolBindings,
   SAFE_GEMINI_MODEL_ID,
   sanitizeLocalValidationError,
@@ -43,28 +45,25 @@ import {
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
+import {
+  buildPiProxyFailureLogData,
+  classifyPiProxyStreamFailure,
+  isTransientUpstreamStreamError,
+  MAX_TRANSIENT_RUN_RETRIES,
+  MAX_TRANSIENT_STEP_RETRIES,
+  runWithPreHeaderTransientRetry,
+} from './stream-resilience';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
 
 export { mergeRunUsage };
 
 const LIMIT = 16 * 1024 * 1024;
 const MID_TURN_STATE_WAIT_MS = 250;
-const COMPACTION_SUMMARY_PREFIX = 'Compacted conversation summary:\n';
-async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
-  const parts: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += bytes.length;
-    if (size > limit) throw new HostError('MODEL_FRAME_TOO_LARGE');
-    parts.push(bytes);
-  }
-  return record(JSON.parse(Buffer.concat(parts).toString('utf8')));
-}
 
 export interface PiProxyOptions {
   onActivity?: () => void;
   holdIdle?: () => () => void;
+  transientRetryDelayMs?: (attempt: number) => number;
 }
 
 export interface PiProxyErrorDetail {
@@ -73,6 +72,7 @@ export interface PiProxyErrorDetail {
   protocolMessage?: string;
   errorName?: string;
   retryAfterMs?: number;
+  retryAttempts?: number;
 }
 
 const MAX_UNKNOWN_TOOL_RECOVERIES = 2;
@@ -151,6 +151,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let providerError: string | undefined;
   let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
+  let inFlightToolCalls = 0;
+  let transientStepRetries = 0;
+  let transientRunRetries = 0;
+  let transientRetryPending = false;
+  let transientRetryExpectedContinuationSig: string | undefined;
   let midTurnCompacting = false;
   let midTurnCompactCalls = 0;
   let midTurnCompactionResumePending = false;
@@ -331,7 +336,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         : maxBodyBytes;
     let content: Data;
     try {
-      content = await body(request, bodyLimit);
+      content = await readProxyJsonBody(request, bodyLimit);
     } catch (error) {
       if (midTurnCompacting && action !== 'tool') {
         writeIsolatedCompactError(response, error);
@@ -360,6 +365,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       };
       response.once('close', onClose);
       const releaseIdle = options.holdIdle?.();
+      inFlightToolCalls += 1;
       try {
         result = await input.callTool(id, tool.name, record(content.input));
       } catch (error) {
@@ -370,6 +376,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
         result = formatToolErrorPayload(error, code);
       } finally {
+        inFlightToolCalls = Math.max(0, inFlightToolCalls - 1);
         response.off('close', onClose);
         releaseIdle?.();
       }
@@ -639,11 +646,44 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return;
       }
     }
+    const incomingContinuationSig = [...completedTools, ...recoveredToolCalls].sort().join(',');
+    const isAuthorizedTransientRetry =
+      transientRetryPending &&
+      !inFlight &&
+      newToolIds.length === 0 &&
+      !canRecoverLocalToolError &&
+      !hasAuthorizedSteer &&
+      !midTurnCompactionResumePending &&
+      incomingContinuationSig === transientRetryExpectedContinuationSig;
+    if (isAuthorizedTransientRetry) {
+      transientRetryPending = false;
+      transientRetryExpectedContinuationSig = undefined;
+      transientStepRetries += 1;
+      transientRunRetries += 1;
+      providerError = undefined;
+      providerErrorDetail = undefined;
+      rejectionProven = false;
+      piProxyLogger.warn(
+        'Allowing bounded single-step retry after transient stream interruption',
+        {
+          protocol,
+          modelId: input.modelId,
+          stepRetryAttempt: transientStepRetries,
+          runRetryAttempt: transientRunRetries,
+        },
+        activeLogContext,
+      );
+    } else if (newToolIds.length > 0 || hasAuthorizedSteer || midTurnCompactionResumePending) {
+      transientStepRetries = 0;
+      transientRetryPending = false;
+      transientRetryExpectedContinuationSig = undefined;
+    }
     if (
       providerError ||
       inFlight ||
       exceededRecoveryBudget ||
       (started &&
+        !isAuthorizedTransientRetry &&
         newToolIds.length === 0 &&
         !canRecoverLocalToolError &&
         !hasAuthorizedSteer &&
@@ -656,43 +696,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           : exceededRecoveryBudget
             ? 'recovery_budget_exceeded'
             : 'no_new_tool_result';
-      const unmatchedTools: Array<{ name: string; preview: string }> = [];
-      for (const message of upstreamMessages) {
-        if (unmatchedTools.length >= 4) break;
-        if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') continue;
-        if (completedTools.has(message.tool_call_id) || includedTools.has(message.tool_call_id)) continue;
-        unmatchedTools.push({
-          name: assistantCallNameById.get(message.tool_call_id) ?? 'unknown',
-          preview: extractToolMessageText(message).trim().slice(0, 160),
-        });
-      }
-      for (const item of upstreamResponsesItems) {
-        if (unmatchedTools.length >= 4) break;
-        if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') continue;
-        const callId = canonId(item.call_id);
-        if (completedTools.has(callId) || includedTools.has(callId)) continue;
-        const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
-        unmatchedTools.push({
-          name: assistantCallNameById.get(callId) ?? assistantCallNameById.get(item.call_id) ?? 'unknown',
-          preview: outputText.trim().slice(0, 160),
-        });
-      }
-      if (protocol === 'anthropic-messages') {
-        for (const message of upstreamMessages) {
-          if (unmatchedTools.length >= 4) break;
-          if (message.role !== 'user' || !Array.isArray(message.content)) continue;
-          for (const block of message.content) {
-            if (unmatchedTools.length >= 4) break;
-            const rec = record(block);
-            if (rec.type !== 'tool_result' || typeof rec.tool_use_id !== 'string') continue;
-            if (completedTools.has(rec.tool_use_id) || includedTools.has(rec.tool_use_id)) continue;
-            unmatchedTools.push({
-              name: assistantCallNameById.get(rec.tool_use_id) ?? 'unknown',
-              preview: extractToolMessageText(rec).trim().slice(0, 160),
-            });
-          }
-        }
-      }
+      const unmatchedTools = collectUnmatchedContinuationTools({
+        protocol,
+        upstreamMessages,
+        upstreamResponsesItems,
+        completedTools,
+        includedTools,
+        assistantCallNameById,
+        canonId,
+      });
       const details: Data = {
         reason,
         inFlight,
@@ -715,6 +727,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     let streamStage: 'upstream_connect' | 'upstream_stream' = 'upstream_connect';
     let upstreamStatus: number | undefined;
     let upstreamTerminated = false;
+    let emittedToolCall = false;
+    let emittedVisibleText = false;
+    let settledContinuationSig = incomingContinuationSig;
     let bytesForwarded = 0;
     let chunksForwarded = 0;
     let upstreamStreamError: unknown;
@@ -723,38 +738,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       for (const callId of newToolIds) includedTools.add(callId);
       if (canRecoverLocalToolError) {
         consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;
-        for (const callId of seenUnknownErrorIds) {
-          recoveredUnknownToolCalls.add(callId);
-        }
-        for (const message of localErrorTools) {
-          const callId = String(message.tool_call_id);
+        for (const callId of seenUnknownErrorIds) recoveredUnknownToolCalls.add(callId);
+        const recordLocalRecovery = (callId: string) => {
           recoveredToolCalls.add(callId);
           includedTools.add(callId);
           const sanitized = pendingSanitizedContent.get(callId);
           if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const item of localErrorResponsesTools) {
-          const callId = canonId(String(item.call_id));
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const callId of localErrorAnthropicToolIds) {
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const callId of localErrorGeminiToolIds) {
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
+        };
+        for (const message of localErrorTools) recordLocalRecovery(String(message.tool_call_id));
+        for (const item of localErrorResponsesTools) recordLocalRecovery(canonId(String(item.call_id)));
+        for (const callId of localErrorAnthropicToolIds) recordLocalRecovery(callId);
+        for (const callId of localErrorGeminiToolIds) recordLocalRecovery(callId);
       } else if (newToolIds.length > 0 || hasAuthorizedSteer) {
         consecutiveLocalRecoveries = 0;
       }
+      settledContinuationSig = [...completedTools, ...recoveredToolCalls].sort().join(',');
       const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
       const retainedAssistantMessages = new Set<Data>();
       const retainedCallIds = new Set<string>();
@@ -874,23 +872,53 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             authorizedGeminiSteerByIndex,
           })
         : [];
-      const dispatched = await dispatchPiProxyUpstream({
-        input: effectiveInput,
-        protocol,
-        destination,
-        actionPath: effectiveActionPath,
-        isChatGptSiwc,
-        activeCredentials,
-        mediaBudget,
-        content,
-        continuation,
-        responsesContinuation,
-        anthropicContinuation,
-        geminiContinuation,
-        exposedTools,
-        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
-        upstreamSignal,
-        accepted,
+      const dispatched = await runWithPreHeaderTransientRetry({
+        run: () =>
+          dispatchPiProxyUpstream({
+            input: effectiveInput,
+            protocol,
+            destination,
+            actionPath: effectiveActionPath,
+            isChatGptSiwc,
+            activeCredentials,
+            mediaBudget,
+            content,
+            continuation,
+            responsesContinuation,
+            anthropicContinuation,
+            geminiContinuation,
+            exposedTools,
+            incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+            upstreamSignal,
+            accepted,
+          }),
+        canRetry: (connectErr) =>
+          accepted &&
+          !closed &&
+          !upstreamSignal.aborted &&
+          inFlightToolCalls === 0 &&
+          isTransientUpstreamStreamError(connectErr) &&
+          transientStepRetries < MAX_TRANSIENT_STEP_RETRIES &&
+          transientRunRetries < MAX_TRANSIENT_RUN_RETRIES,
+        delayMsForAttempt: options.transientRetryDelayMs,
+        signal: upstreamSignal,
+        onRetry: (_attempt, delayMs, errorMessage) => {
+          transientStepRetries += 1;
+          transientRunRetries += 1;
+          piProxyLogger.warn(
+            'Retrying transient upstream connect failure before response headers',
+            {
+              protocol,
+              modelId: input.modelId,
+              stepRetryAttempt: transientStepRetries,
+              runRetryAttempt: transientRunRetries,
+              delayMs,
+              errorMessage,
+            },
+            activeLogContext,
+          );
+          options.onActivity?.();
+        },
       });
       activeCredentials = dispatched.activeCredentials;
       mediaBudget = dispatched.mediaBudget;
@@ -996,6 +1024,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           bytesForwarded += bytes;
           chunksForwarded += 1;
         },
+        () => {
+          emittedToolCall = true;
+        },
+        () => {
+          emittedVisibleText = true;
+        },
       );
       const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
       const onSourceError = (err: unknown) => {
@@ -1031,67 +1065,58 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         sourceStream.off('error', onSourceError);
         response.off('close', onResponseClose);
       }
+      transientStepRetries = 0;
+      transientRetryPending = false;
+      transientRetryExpectedContinuationSig = undefined;
     } catch (error) {
       if (!closed && !input.signal.aborted && !(error instanceof HostError)) {
-        providerError ??= 'EXECUTION_UNKNOWN';
-        const faultSource =
-          streamStage === 'upstream_connect'
-            ? 'upstream_connect_error'
-            : (firstStreamFault ??
-              (upstreamStreamError !== undefined
-                ? 'upstream_stream_error'
-                : response.destroyed
-                  ? 'loopback_client_closed'
-                  : 'upstream_stream_error'));
-        const primaryError = upstreamStreamError ?? error;
-        const summary = summarizeProxyError(primaryError);
-        const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
-        const rawReason =
-          faultSource === 'upstream_connect_error'
-            ? codeTag
-              ? `UPSTREAM_CONNECT_FAILED (${codeTag})`
-              : 'UPSTREAM_CONNECT_FAILED'
-            : faultSource === 'loopback_client_closed'
-              ? codeTag
-                ? `LOOPBACK_STREAM_CLOSED (${codeTag})`
-                : 'LOOPBACK_STREAM_CLOSED'
-              : codeTag
-                ? `UPSTREAM_STREAM_INTERRUPTED (${codeTag})`
-                : 'UPSTREAM_STREAM_INTERRUPTED';
-        const reason = redactText(rawReason, { maxLength: 256 });
-        const protocolMessage = redactText(
-          faultSource === 'upstream_connect_error'
-            ? `Upstream model request failed before response headers: ${summary.summary}`
-            : faultSource === 'loopback_client_closed'
-              ? `Model stream closed before completion (${bytesForwarded} bytes forwarded): ${summary.summary}`
-              : `Upstream stream interrupted before completion (${bytesForwarded} bytes forwarded): ${summary.summary}`,
-          { maxLength: 512 },
-        );
+        const classified = classifyPiProxyStreamFailure({
+          streamStage,
+          firstStreamFault,
+          upstreamStreamError,
+          caughtError: error,
+          responseDestroyed: response.destroyed,
+          accepted,
+          emittedToolCall,
+          emittedVisibleText,
+          inFlightToolCalls,
+          transientStepRetries,
+          transientRunRetries,
+          bytesForwarded,
+        });
+        providerError ??= classified.providerError;
+        if (classified.rejectionProven) rejectionProven = true;
+        if (classified.grantTransientRetry) {
+          transientRetryPending = true;
+          transientRetryExpectedContinuationSig = settledContinuationSig;
+        }
         providerErrorDetail ??= {
-          reason,
-          protocolMessage,
-          ...(summary.errorName ? { errorName: summary.errorName } : {}),
+          reason: classified.reason,
+          protocolMessage: classified.protocolMessage,
+          ...(classified.errorName ? { errorName: classified.errorName } : {}),
+          ...(classified.retryAttempts !== undefined ? { retryAttempts: classified.retryAttempts } : {}),
         };
         markErrorLogged();
         piProxyLogger.warn(
           'Pi proxy upstream request/stream interrupted',
-          {
+          buildPiProxyFailureLogData(classified, {
             stage: streamStage,
-            faultSource,
             providerError,
             protocol,
             modelId: input.modelId,
             accepted,
             upstreamStatus,
             upstreamTerminated,
+            emittedToolCall,
+            emittedVisibleText,
+            inFlightToolCalls,
+            transientRetryPending,
+            transientStepRetries,
+            transientRunRetries,
             bytesForwarded,
             chunksForwarded,
             responseDestroyed: response.destroyed,
-            errorName: summary.errorName,
-            errorCode: summary.errorCode,
-            causeCode: summary.causeCode,
-            errorMessage: summary.summary,
-          },
+          }),
           activeLogContext,
         );
       }
@@ -1120,6 +1145,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     baseUrl: 'http://127.0.0.1:' + address.port + '/' + token,
     error: () => providerError,
     errorDetail: () => providerErrorDetail,
+    canTransientRetry: () => transientRetryPending,
+    waitInFlightSettled: () => inFlightDone ?? Promise.resolve(),
+    hasUnconfirmedSideEffect: () => inFlightToolCalls > 0,
+    transientRetryCount: () => transientRunRetries,
     started: () => started,
     markStarted: () => {
       started = true;
@@ -1139,33 +1168,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         providerErrorDetail = undefined;
         rejectionProven = false;
       }
-      const baseSegments = effectiveInput.systemSegments;
-      const nextSegments = baseSegments
-        ? appendSystemBlocks(
-            {
-              ...baseSegments,
-              context: baseSegments.context.filter((block) => block.source !== 'compaction_summary'),
-            },
-            'context',
-            [promptBlock('bot:compaction_summary', 'compaction_summary', cleaned)],
-          )
-        : undefined;
-      const latestUser = effectiveInput.messages.findLast((msg) => msg.role === 'user');
-      const systemMessages = nextSegments
-        ? [{ role: 'system' as const, content: renderSystemSegments(nextSegments) }]
-        : [
-            ...effectiveInput.messages.filter(
-              (msg) =>
-                msg.role === 'system' &&
-                !(typeof msg.content === 'string' && msg.content.startsWith(COMPACTION_SUMMARY_PREFIX)),
-            ),
-            { role: 'system' as const, content: `${COMPACTION_SUMMARY_PREFIX}${cleaned}` },
-          ];
-      effectiveInput = {
-        ...effectiveInput,
-        ...(nextSegments ? { systemSegments: nextSegments } : {}),
-        messages: latestUser ? [...systemMessages, latestUser] : systemMessages,
-      };
+      effectiveInput = applyMidTurnCompactionToInput(effectiveInput, cleaned);
       midTurnCompactionResumePending = true;
       notifyMidTurnState();
     },

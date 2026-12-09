@@ -10,6 +10,8 @@ import { trustSystemCertificates } from '../desktop/system-certificates';
 import { createLogger } from '../diagnostics/logger';
 import { createDomains } from '../domains';
 import { createModels, type DispatchConnectionAvailability } from '../models';
+import { createModelOutboundTransport } from '../models/outbound-transport';
+import { registerModelNetworkFetch } from '../models/proxy-env';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
@@ -106,6 +108,8 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
   if (caResult.applied) {
     serverLog.info('Loaded OS CA certificates into Node TLS store', { addedCount: caResult.addedCount });
   }
+  const modelTransport = createModelOutboundTransport();
+  registerModelNetworkFetch(modelTransport.fetch);
 
   const dataDir = options.dataDir ?? resolveDefaultServerDataDir();
   const workspaceDir = join(dataDir, 'workspace');
@@ -276,6 +280,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
     unwrapHostResponse(await coreHost.invoke('remote.setEnabled', { enabled: true }));
   } catch (err) {
     await coreHost.shutdown();
+    await modelTransport.close();
     throw err;
   }
   coreHost.resume(true);
@@ -435,6 +440,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
         controlSocket = undefined;
       }
       await coreHost.shutdown();
+      await modelTransport.close();
     },
   };
 }

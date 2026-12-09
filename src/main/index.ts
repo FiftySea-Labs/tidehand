@@ -5,7 +5,6 @@ import {
   dialog,
   ipcMain,
   Menu,
-  nativeImage,
   nativeTheme,
   net,
   powerMonitor,
@@ -27,6 +26,7 @@ import { createElectronAppIconController, type DesktopAppIconController } from '
 import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
 import { parseTideHandDeepLink } from './desktop/deep-link';
 import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
+import { registerElectronImageEncoder } from './desktop/electron-image-encoder';
 import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdog';
 import { createDesktopHost } from './desktop/host';
 import { createHostRouter, type HostRouter } from './desktop/host-router';
@@ -62,11 +62,10 @@ import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-b
 import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
-import { registerImageEncoder } from './platform/image-encoder';
 import { createElectronRuntimeFetch, type ElectronNetLike } from './platform/electron-net-fetch';
 import { registerRuntimeFetch } from './platform/runtime-fetch';
 import { createModels } from './models';
-import { registerModelNetworkFetch, registerModelProxyResolver } from './models/proxy-env';
+import { registerDefaultModelTransport, resetModelProxyCache } from './models/outbound-transport';
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';
 import { HostError } from '../shared/host';
 import type { SystemAppearanceState } from '../shared/appearance';
@@ -86,32 +85,11 @@ if (systemCaResult.applied) {
 // instead of rejecting with `Error: Redirect was cancelled`.
 const electronRuntimeFetch = createElectronRuntimeFetch(net as unknown as ElectronNetLike);
 registerRuntimeFetch(electronRuntimeFetch, { kind: 'electron-net' });
-registerImageEncoder({
-  async resizeAndEncode(raw, options) {
-    try {
-      const image = nativeImage.createFromBuffer(raw);
-      if (image.isEmpty()) return null;
-      const { width, height } = image.getSize();
-      if (width <= 0 || height <= 0) return null;
-      const longEdge = Math.max(width, height);
-      const resized =
-        longEdge > options.maxLongEdgePx
-          ? width >= height
-            ? image.resize({ width: options.maxLongEdgePx, quality: 'good' })
-            : image.resize({ height: options.maxLongEdgePx, quality: 'good' })
-          : image;
-      const quality = Math.max(20, Math.min(95, Math.round(options.quality)));
-      const bytes = resized.toJPEG(quality);
-      if (!bytes || bytes.length === 0) return null;
-      return { bytes, mimeType: 'image/jpeg' };
-    } catch {
-      return null;
-    }
-  },
-});
-registerModelNetworkFetch(electronRuntimeFetch);
-registerModelProxyResolver((url) =>
-  app.isReady() ? session.defaultSession.resolveProxy(url) : Promise.resolve('DIRECT'),
+registerElectronImageEncoder();
+const modelTransport = registerDefaultModelTransport(
+  electronRuntimeFetch,
+  (url) => session.defaultSession.resolveProxy(url),
+  { isResolverReady: () => app.isReady() },
 );
 
 const DEFAULT_WINDOW_SIZE = { width: 1440, height: 900 };
@@ -1062,6 +1040,7 @@ async function startDesktopApp() {
       syncTrayState();
     },
     onResume: () => {
+      resetModelProxyCache();
       host?.diagnostics.markResumed();
       host?.resume();
       host?.onChannelsSystemResume();
@@ -1173,7 +1152,11 @@ app.on('before-quit', (event) => {
   host.diagnostics.markShutdownBegin('before-quit');
   void runBoundedShutdown(
     async () => {
-      const results = await Promise.allSettled([host!.shutdown(), appIconController?.flushPendingPersistence()]);
+      const results = await Promise.allSettled([
+        host!.shutdown(),
+        appIconController?.flushPendingPersistence(),
+        modelTransport.close(),
+      ]);
       if (results[0].status === 'rejected') throw results[0].reason;
     },
     SHUTDOWN_TIMEOUT_MS,

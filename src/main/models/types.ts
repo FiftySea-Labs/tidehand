@@ -6,6 +6,7 @@ import type {
   Data,
   Execution,
   Item,
+  ModelRetryProgress,
   NativeCompactionResult,
   PromptMessage,
   RunUsage,
@@ -206,6 +207,7 @@ export type RuntimeInput = {
   delta(text: string): void;
   reasoningDelta?(text: string): void;
   reportUsage?(usage: RunUsage): void;
+  onRetryProgress?(progress: ModelRetryProgress): void;
   archiveInterimText?(explicitText?: string): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;

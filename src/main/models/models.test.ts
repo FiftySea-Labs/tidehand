@@ -1183,7 +1183,7 @@ test('piProxy tolerates client closing SSE right after [DONE] and allows tool co
   assert.equal(proxy.usage()?.outputTokens, 30);
 });
 
-test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion sentinel and records stream diagnostics', async (t) => {
+test('piProxy marks MODEL_STREAM_INTERRUPTED on pure mid-stream disconnect before completion sentinel and records stream diagnostics', async (t) => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
     response.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
@@ -1229,7 +1229,8 @@ test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion
     .then((r) => r.text())
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(proxy.error(), 'EXECUTION_UNKNOWN');
+  assert.equal(proxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(proxy.canTransientRetry(), false);
   const detail = proxy.errorDetail();
   assert.ok(detail, 'Expected piProxy.errorDetail() to be populated on mid-stream disconnect');
   assert.match(detail.reason ?? '', /^UPSTREAM_STREAM_INTERRUPTED\b/u);

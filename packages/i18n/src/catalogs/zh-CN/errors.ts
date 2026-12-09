@@ -66,6 +66,9 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_PROTOCOL_UNAVAILABLE': '该模型要求的接口格式暂不可用。',
   'errors.host.MODEL_PROTOCOL_ERROR': '模型服务端返回协议错误，请重试或查看诊断日志。',
   'errors.host.EXECUTION_UNKNOWN': '本轮中有外部操作未能确认执行结果，请先核对是否已生效后再决定是否重试。',
+  'errors.host.MODEL_STREAM_INTERRUPTED':
+    '网络连接发生变动或重置，模型流式响应中途中断。前序已完成的步骤未受影响，可直接重试。',
+  'errors.host.LOCAL_PROXY_UNREACHABLE': '本机出站代理连接被拒绝，请检查本机代理服务是否正在运行后重试。',
   'errors.host.MODEL_OUTPUT_TRUNCATED': '模型在生成最终回复前触及输出上限而被截断，请重试或切换到输出上限更高的模型。',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': '等待模型响应超时，请稍后重试。',
   'errors.host.MODEL_ENDPOINT_FAILED': '无法连接模型服务。请检查地址后重试。',

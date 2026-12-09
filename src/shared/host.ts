@@ -530,6 +530,14 @@ export type RunErrorDetail = {
   field?: string;
   stderrTail?: string[];
   candidates?: RunErrorCandidate[];
+  retryAttempts?: number;
+};
+
+export type ModelRetryProgress = {
+  attempt: number;
+  maxAttempts?: number;
+  delayMs?: number;
+  active: boolean;
 };
 
 export type Run = Item & {
@@ -719,6 +727,7 @@ export interface Execution {
   recordStep?(step: RunStep): void;
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;
+  reportRetryProgress?(progress: ModelRetryProgress): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   callTool(
     attemptId: string,

@@ -23,7 +23,7 @@ import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref'
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { redactText } from '../diagnostics/redact';
+import { buildRunErrorDetail } from './run-error-detail';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import { createAttention } from './attention';
@@ -774,6 +774,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           if (signal.aborted || !usage) return;
           liveUsage.record(run.id, usage);
         },
+        reportRetryProgress(progress) {
+          const current = get(run.id);
+          if (!current || terminal(current.status)) return;
+          update(
+            run.id,
+            'model_retry',
+            {},
+            {
+              attempt: progress.attempt,
+              active: progress.active,
+              ...(progress.maxAttempts !== undefined ? { maxAttempts: progress.maxAttempts } : {}),
+              ...(progress.delayMs !== undefined ? { delayMs: progress.delayMs } : {}),
+            },
+          );
+          publish();
+        },
         archiveInterimText,
         recordStep(step) {
           if (step.status === 'running') {
@@ -1021,66 +1037,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         typeof error.details.switchOffer === 'object'
           ? (error.details.switchOffer as Run['switchOffer'])
           : undefined;
-      let errorDetail: Run['errorDetail'];
       const diag = extractErrorDiagnostic(error, 'runtime');
-      if (error instanceof HostError && error.details) {
-        const rawReason =
-          typeof error.details.reason === 'string' && error.details.reason.trim()
-            ? redactText(error.details.reason.trim(), { maxLength: 256 })
-            : undefined;
-        const underlyingCode =
-          typeof error.details.code === 'string' && error.details.code !== code ? error.details.code : undefined;
-        const timeoutKind = typeof error.details.timeoutKind === 'string' ? error.details.timeoutKind : undefined;
-        const timeoutMs = typeof error.details.timeoutMs === 'number' ? error.details.timeoutMs : undefined;
-        const actualBytes = typeof error.details.actualBytes === 'number' ? error.details.actualBytes : undefined;
-        const maxBytes = typeof error.details.maxBytes === 'number' ? error.details.maxBytes : undefined;
-        const reason =
-          rawReason ??
-          (underlyingCode
-            ? timeoutKind && timeoutMs
-              ? `${underlyingCode} (${timeoutKind} ${Math.round(timeoutMs / 1000)}s)`
-              : actualBytes !== undefined && maxBytes !== undefined
-                ? `${underlyingCode} (${(actualBytes / (1024 * 1024)).toFixed(1)} MB > ${(maxBytes / (1024 * 1024)).toFixed(1)} MB)`
-                : underlyingCode
-            : undefined);
-        const protocolCode = typeof error.details.protocolCode === 'number' ? error.details.protocolCode : undefined;
-        const protocolMessage =
-          typeof error.details.protocolMessage === 'string'
-            ? redactText(error.details.protocolMessage, { maxLength: 512 })
-            : undefined;
-        const field = typeof error.details.field === 'string' ? error.details.field : undefined;
-        const stderrTail = Array.isArray(error.details.stderrTail)
-          ? error.details.stderrTail.filter((line): line is string => typeof line === 'string').slice(-5)
-          : undefined;
-        const rawCandidates = Array.isArray(error.details.candidates) ? error.details.candidates : undefined;
-        const candidates = rawCandidates?.slice(0, 6).flatMap((item) => {
-          if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-          const row = item as Record<string, unknown>;
-          const candidateReason = typeof row.reason === 'string' ? row.reason : undefined;
-          const connectionName = typeof row.connectionName === 'string' ? row.connectionName : undefined;
-          const modelId = typeof row.modelId === 'string' ? row.modelId : undefined;
-          return candidateReason || connectionName || modelId
-            ? [
-                {
-                  ...(connectionName ? { connectionName } : {}),
-                  ...(modelId ? { modelId } : {}),
-                  ...(candidateReason ? { reason: candidateReason } : {}),
-                },
-              ]
-            : [];
-        });
-        errorDetail = {
-          errRef: diag.errRef,
-          ...(reason ? { reason } : {}),
-          ...(protocolCode !== undefined ? { protocolCode } : {}),
-          ...(protocolMessage ? { protocolMessage } : {}),
-          ...(field ? { field } : {}),
-          ...(stderrTail?.length ? { stderrTail } : {}),
-          ...(candidates?.length ? { candidates } : {}),
-        };
-      } else {
-        errorDetail = { errRef: diag.errRef, reason: diag.message };
-      }
+      const errorDetail = buildRunErrorDetail(error, code, diag);
       runLog.error(
         `Run execution error: ${code}`,
         { errRef: diag.errRef, error },
