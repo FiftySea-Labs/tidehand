@@ -9,6 +9,7 @@ import type {
   MobileConversationItem,
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
+import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurnRecovery';
 import { toCacheableGroupMessages } from '../../features/cache/workspaceCacheBridge';
 import type {
   createFlowController,
@@ -236,6 +237,7 @@ export function handleSettledRunTargetRefresh(params: {
         payload.errorDetail && typeof payload.errorDetail === 'object' && !Array.isArray(payload.errorDetail)
           ? (payload.errorDetail as Record<string, unknown>)
           : snap?.errorDetail;
+      const triggerFields = deriveLiveFailedRunTriggerFields(snap?.trigger);
       useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
         runId,
         status: settledStatus,
@@ -245,7 +247,7 @@ export function handleSettledRunTargetRefresh(params: {
         ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
         ...(snap?.steps?.length ? { steps: snap.steps } : {}),
         ...(snap?.stepNotes?.length ? { stepNotes: snap.stepNotes } : {}),
-        retryable: true,
+        ...triggerFields,
         source: 'live',
       });
     } else if (settledStatus === 'succeeded') {

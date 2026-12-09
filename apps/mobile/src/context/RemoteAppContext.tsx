@@ -32,6 +32,7 @@ import {
   type MobileModelCatalog,
 } from '../features/bots/botChatStore';
 import { createDurableOutboxStore, projectSessionMessagesWithOutbox } from '../features/bots/durableOutbox';
+import { deriveLiveFailedRunTriggerFields } from '../features/bots/failedTurnRecovery';
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
 import {
   createStreamBatcher,
@@ -401,6 +402,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const target = runTargetRef.current.get(runId);
       if (target?.kind === 'bot') {
         if (caught.status === 'failed' || caught.status === 'interrupted') {
+          const triggerFields = deriveLiveFailedRunTriggerFields(caught.trigger);
           useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
             runId,
             status: caught.status,
@@ -410,7 +412,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
             ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
             ...(caught.stepNotes?.length ? { stepNotes: caught.stepNotes } : {}),
-            retryable: true,
+            ...triggerFields,
             source: 'live',
           });
           clearRunTarget(runId);

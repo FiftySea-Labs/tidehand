@@ -80,7 +80,8 @@ export interface BotChatMessageListProps {
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
-  onEditLastMessage?: () => void;
+  onEditFailedUserMessage?: (msg: MobileChatMessage) => void;
+  onOpenSchedule?: (scheduleId: string) => void;
   onInspectFailedRun?: (runId: string) => void;
   onDismissFailedRun?: (runId: string) => void;
   onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;

@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { HostErrorDetails } from '@tidehand/i18n';
 import type { MobileFailedRunSummary } from '../features/bots/botChatStore';
+import { isScheduleFailedTurn } from '../features/bots/failedTurnRecovery';
 import { formatMobileError, tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -27,6 +28,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   retrying?: boolean;
   onRetry?: () => void;
   onEditAndResend?: () => void;
+  onOpenSchedule?: (scheduleId: string) => void;
   onInspectRun?: (runId: string) => void;
   onDismiss?: (runId: string) => void;
   onNotice?: (text: string) => void;
@@ -79,6 +81,8 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   const isRemoteRestricted =
     failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
   const canOfferRetry = Boolean(props.onRetry && !isRemoteRestricted && failedRun.retryable !== false);
+  const canOfferEditAndResend = Boolean(props.onEditAndResend && failedRun.retryable !== false);
+  const canOfferOpenSchedule = Boolean(props.onOpenSchedule && isScheduleFailedTurn(failedRun));
 
   const handleCopySummary = async () => {
     const text = diagnosticLines.join('\n') || failedRun.error;
@@ -155,7 +159,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
             </Pressable>
           ) : null}
 
-          {props.onEditAndResend ? (
+          {canOfferEditAndResend ? (
             <Pressable
               onPress={props.onEditAndResend}
               style={[
@@ -168,6 +172,24 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
             >
               <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
                 {tMobile(language, 'errors.turn.editAndResend')}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {canOfferOpenSchedule && failedRun.scheduleId ? (
+            <Pressable
+              onPress={() => props.onOpenSchedule?.(failedRun.scheduleId!)}
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            >
+              <Reicon name="clock" color={theme.colors.text} size={13} boxSize={14} />
+              <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'errors.turn.viewSchedule')}
               </Text>
             </Pressable>
           ) : null}
@@ -290,6 +312,7 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,

@@ -20,6 +20,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.turn.title': '本轮未能完成',
   'errors.turn.interruptedTitle': '本轮执行已中断',
   'errors.turn.editAndResend': '编辑重发',
+  'errors.turn.viewSchedule': '查看定时任务',
   'errors.turn.technicalDetails': '技术详情',
   'errors.turn.copySummary': '复制诊断摘要',
   'errors.turn.modelSettings': '模型设置',

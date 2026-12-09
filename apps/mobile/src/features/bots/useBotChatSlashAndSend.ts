@@ -318,19 +318,17 @@ export function useBotChatSlashAndSend(params: {
     [botId, canChat, flashNotice, language, resolvedSessionId, retryBotMessage],
   );
 
-  const handleEditLastUserMessage = useCallback(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const item = messages[i];
-      if (item && item.role === 'user' && item.text.trim()) {
-        setEditingMessageId(item.id);
-        composerKit.clearComposerState();
-        setDraft(item.text);
-        composerKit.onChangeText(item.text);
-        setTimeout(() => inputRef.current?.focus(), 60);
-        return;
-      }
-    }
-  }, [composerKit, inputRef, messages, setDraft, setEditingMessageId]);
+  const handleEditFailedUserMessage = useCallback(
+    (target: MobileChatMessage) => {
+      if (target.role !== 'user' || !target.text.trim()) return;
+      setEditingMessageId(target.id);
+      composerKit.clearComposerState();
+      setDraft(target.text);
+      composerKit.onChangeText(target.text);
+      setTimeout(() => inputRef.current?.focus(), 60);
+    },
+    [composerKit, inputRef, setDraft, setEditingMessageId],
+  );
 
   const handleInspectFailedRun = useCallback(
     (runId: string) => {
@@ -356,7 +354,7 @@ export function useBotChatSlashAndSend(params: {
     handleSend,
     retryingFailedRunId,
     handleRetryFailedRun,
-    handleEditLastUserMessage,
+    handleEditFailedUserMessage,
     handleInspectFailedRun,
     handleDismissFailedRun,
   };

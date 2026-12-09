@@ -5,6 +5,7 @@ import { href } from '../../app/navigation';
 import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
 import { useI18n } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { resolveDesktopFailedTurnScheduleId } from './failedTurnRecovery';
 import { MessageSteps } from './MessageSteps';
 import './chat-turn-error-card.css';
 
@@ -68,6 +69,8 @@ export function ChatTurnErrorCard(props: {
     errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
   const isRetryableTrigger = () => props.run.request.trigger === 'bot_message';
   const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted() && isRetryableTrigger());
+  const showEditAndResendAction = () => Boolean(props.onEditAndResend && isRetryableTrigger());
+  const scheduleId = () => resolveDesktopFailedTurnScheduleId(props.run);
 
   const titleText = () =>
     props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
@@ -182,11 +185,18 @@ export function ChatTurnErrorCard(props: {
               </button>
             </Show>
 
-            <Show when={props.onEditAndResend}>
-              {(reuse) => (
-                <button type="button" class="chat-error-btn is-secondary" onClick={() => reuse()()}>
-                  <span>{t('errors.turn.editAndResend')}</span>
-                </button>
+            <Show when={showEditAndResendAction()}>
+              <button type="button" class="chat-error-btn is-secondary" onClick={() => props.onEditAndResend?.()}>
+                <span>{t('errors.turn.editAndResend')}</span>
+              </button>
+            </Show>
+
+            <Show when={scheduleId()}>
+              {(sid) => (
+                <a class="chat-error-btn is-secondary" href={href(`schedules/${sid()}`)}>
+                  <Icon name="clock" />
+                  <span>{t('errors.turn.viewSchedule')}</span>
+                </a>
               )}
             </Show>
 
