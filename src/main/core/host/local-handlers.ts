@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { classifyLocalImageHref } from '@tidehand/composer-kit';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
 import { isSystemPermissionSettingsArea } from '../../../shared/system-permissions';
@@ -10,6 +11,10 @@ import { registerArtifactView } from '../../desktop/artifact-sandbox';
 import { registerMcpAppView } from '../../desktop/mcp-sandbox';
 import { registerPreviewBuffer, registerPreviewFile, registerPreviewFromDataUrl } from '../../desktop/preview-protocol';
 import { classifyAttachment } from '../../domains/attachments';
+import { buildUnifiedFilePreview } from '../../domains/file-preview';
+import { validateImageBuffer } from '../../domains/image-validation';
+import { within } from '../../domains/skills';
+import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
 import { MAC_SETTINGS_URLS } from '../../platform/system-permissions/service';
 import type { createArtifacts } from '../../storage/artifacts';
 import type { ChannelCapableDomains, CoreHostPlatformHooks } from '../host';
@@ -204,6 +209,55 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       return registerPreviewBuffer({ bytes: resolved.bytes, name: resolved.item.name, mimeType });
     },
 
+    'previewProtocol.registerWorkspaceImage': async (input) => {
+      const rawPath = typeof input.path === 'string' ? input.path.trim() : '';
+      const localRef = classifyLocalImageHref(rawPath);
+      if (!localRef) throw new HostError('INVALID_INPUT');
+      let botId: string | undefined;
+      if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
+        const raw = input.owner as Data;
+        if (raw.kind === 'bot' && typeof raw.id === 'string' && raw.id.trim()) botId = raw.id.trim();
+      } else if (typeof input.botId === 'string' && input.botId.trim()) {
+        botId = input.botId.trim();
+      }
+      if (!botId) throw new HostError('INVALID_INPUT');
+      const bot = store.get<{ id: string; workspacePath?: string }>(STORE_TABLES.bots, botId);
+      if (!bot?.workspacePath || !existsSync(bot.workspacePath)) throw new HostError('WORKSPACE_NOT_BOUND');
+      let rootReal: string;
+      let targetReal: string;
+      try {
+        rootReal = realpathSync(bot.workspacePath);
+        const candidate = isAbsolute(localRef.path) ? localRef.path : resolve(rootReal, localRef.path);
+        targetReal = realpathSync(candidate);
+      } catch {
+        throw new HostError('ATTACHMENT_UNAVAILABLE');
+      }
+      if (!within(rootReal, targetReal)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      const rel = relative(rootReal, targetReal).replace(/\\/g, '/');
+      if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+      const stat = statSync(targetReal);
+      const maxWorkspaceImgBytes = 8 * 1024 * 1024;
+      if (!stat.isFile() || stat.size === 0 || stat.size > maxWorkspaceImgBytes) {
+        throw new HostError('ATTACHMENT_UNAVAILABLE');
+      }
+      const bytes = await readFile(targetReal);
+      const classified = classifyAttachment(localRef.name);
+      if (classified.kind !== 'image') throw new HostError('UNSUPPORTED_IMAGE_FORMAT');
+      if (classified.mimeType !== 'image/avif') {
+        const check = validateImageBuffer(bytes, classified.mimeType);
+        if (!check.ok) throw new HostError(check.code, { reason: check.reason });
+      }
+      const registered = registerPreviewFile({
+        filePath: targetReal,
+        name: localRef.name,
+        mimeType: classified.mimeType,
+        maxBytes: maxWorkspaceImgBytes,
+      });
+      return { ...registered, name: localRef.name };
+    },
+
     'attachments.reveal': async (input) => {
       if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
       if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
@@ -232,6 +286,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
         throw new HostError('INVALID_INPUT');
       }
+      const requestedSheet = typeof input.sheet === 'string' && input.sheet.trim() ? input.sheet.trim() : undefined;
       const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
       const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
       const meta = {
@@ -246,24 +301,27 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         sha256: artifact.sha256,
         createdAt: Date.now(),
       };
+      const unified = buildUnifiedFilePreview({ name: artifact.name, mimeType }, bytes, { requestedSheet });
       const maxTextPreview = 128_000;
       const maxBinaryPreview = 15 * 1024 * 1024;
       if (kind === 'text') {
         const truncated = bytes.length > maxTextPreview;
         return {
+          ...unified,
           meta,
-          text: bytes.subarray(0, maxTextPreview).toString('utf8'),
-          truncated,
+          text: unified.text ?? bytes.subarray(0, maxTextPreview).toString('utf8'),
+          truncated: unified.truncated ?? truncated,
         };
       }
       if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
         return {
+          ...unified,
           meta,
           base64: bytes.toString('base64'),
-          dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+          dataUrl: unified.dataUrl ?? `data:${mimeType};base64,${bytes.toString('base64')}`,
         };
       }
-      return { meta };
+      return { ...unified, meta };
     },
 
     'artifacts.saveResult': (input) => {

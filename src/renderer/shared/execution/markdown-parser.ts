@@ -3,9 +3,12 @@ import {
   chatMathBlockStart,
   chatMathStart,
   classifyInlineLink,
+  classifyLocalImageHref,
   getFileVisualKind,
   inlineChatMath,
+  isStaticSvgMarkup,
   parseMentionTokens,
+  scanMarkdownFences,
   type MentionKind,
 } from '@tidehand/composer-kit';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -233,7 +236,14 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
         }
         const safe =
           safeHref(rawHref) ?? (rawHref.startsWith('data:image/') || rawHref.startsWith('blob:') ? rawHref : undefined);
-        if (!safe) return `<span>${escapeHtml(altText)}</span>`;
+        if (!safe) {
+          const localImg = classifyLocalImageHref(rawHref);
+          if (localImg) {
+            const label = altText.trim() || localImg.name;
+            return `<span class="local-img-slot" data-local-img-path="${escapeHtml(localImg.path)}" data-local-img-alt="${escapeHtml(label)}" data-local-img-name="${escapeHtml(localImg.name)}"><span class="local-img-slot-label">${escapeHtml(label)}</span></span>`;
+          }
+          return `<span>${escapeHtml(altText)}</span>`;
+        }
         const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
         return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(altText)}" loading="lazy"${title} />`;
       },
@@ -439,23 +449,23 @@ function pushProseOrTableSegments(segments: ContentSegment[], prose: string): vo
   flushProse();
 }
 
+export { isStaticSvgMarkup };
+
 /**
  * Splits a Markdown document into prose chunks, interactive GFM tables, and fenced
  * code/mermaid/a2ui/html-preview blocks so streaming updates preserve interactive controls without flickering.
+ * Supports 3+ backticks or tildes and info strings with trailing attributes (e.g. ```svg title="Arch").
  */
 export function splitMarkdownSegments(raw: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
-  const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)(?:```|$)/g;
-  let lastIndex = 0;
   let a2uiCount = 0;
   let htmlCount = 0;
-  for (const match of raw.matchAll(fenceRegex)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      pushProseOrTableSegments(segments, raw.slice(lastIndex, start));
+  for (const chunk of scanMarkdownFences(raw)) {
+    if (chunk.kind === 'prose') {
+      pushProseOrTableSegments(segments, chunk.text);
+      continue;
     }
-    const lang = (match[1] ?? '').trim().toLowerCase();
-    const code = (match[2] ?? '').replace(/\n$/, '');
+    const { lang, code } = chunk;
     if (lang === 'mermaid' || lang === 'mmd') {
       segments.push({ key: `${segments.length}:mermaid`, kind: 'mermaid', code });
     } else if (lang === 'chart' || lang === 'chart-json') {
@@ -471,7 +481,8 @@ export function splitMarkdownSegments(raw: string): ContentSegment[] {
       lang === 'svg-preview'
     ) {
       const artifactLang = lang.startsWith('svg') ? 'svg' : 'html';
-      const defaultView = lang.endsWith('-preview') ? 'preview' : 'code';
+      const defaultView =
+        lang.endsWith('-preview') || (artifactLang === 'svg' && isStaticSvgMarkup(code)) ? 'preview' : 'code';
       const idx = htmlCount++;
       segments.push({
         key: `${segments.length}:html:${idx}`,
@@ -484,10 +495,6 @@ export function splitMarkdownSegments(raw: string): ContentSegment[] {
     } else {
       segments.push({ key: `${segments.length}:code`, kind: 'code', lang, code });
     }
-    lastIndex = start + match[0].length;
-  }
-  if (lastIndex < raw.length) {
-    pushProseOrTableSegments(segments, raw.slice(lastIndex));
   }
   return segments;
 }

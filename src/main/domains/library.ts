@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, type Stats, statSync } from 'node:fs';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
@@ -45,7 +45,7 @@ import type { ArtifactRecord } from '../storage/artifacts';
 import { classifyAttachment, MAX_ATTACHMENT_BYTES, type Attachments } from './attachments';
 import { isDefaultBotWorkspace } from './bot-workspace';
 import { integer, optionalText, text } from './common';
-import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from './office-docs-tools';
+import { buildUnifiedFilePreview } from './file-preview';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
 
@@ -54,13 +54,6 @@ const WORKSPACE_SCAN_MAX_FILES_PER_BOT = 200;
 const WORKSPACE_SCAN_MAX_FILE_BYTES = MAX_ATTACHMENT_BYTES;
 const WORKSPACE_EAGER_HASH_MAX_BYTES = 10 * 1024 * 1024;
 const WORKSPACE_CACHE_TTL_MS = 30_000;
-const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
-const MAX_THUMBNAIL_TEXT_PREVIEW_BYTES = 2 * 1024;
-const MAX_THUMBNAIL_PDF_PREVIEW_BYTES = 4 * 1024 * 1024;
-const MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES = 180 * 1024;
-const MAX_INLINE_BINARY_PREVIEW_BYTES = 15 * 1024 * 1024;
-const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
-const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 
@@ -84,36 +77,6 @@ const WORKSPACE_IGNORED_DIRS = new Set([
   'coverage',
   'target',
 ]);
-
-const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = {
-  '.ts': 'ts',
-  '.tsx': 'ts',
-  '.js': 'js',
-  '.jsx': 'js',
-  '.mjs': 'js',
-  '.cjs': 'js',
-  '.json': 'json',
-  '.jsonl': 'json',
-  '.yaml': 'yaml',
-  '.yml': 'yaml',
-  '.toml': 'toml',
-  '.py': 'py',
-  '.rb': 'rb',
-  '.go': 'go',
-  '.rs': 'rs',
-  '.java': 'java',
-  '.kt': 'kt',
-  '.swift': 'swift',
-  '.sql': 'sql',
-  '.sh': 'bash',
-  '.zsh': 'bash',
-  '.bash': 'bash',
-  '.css': 'css',
-  '.scss': 'css',
-  '.xml': 'xml',
-  '.diff': 'diff',
-  '.patch': 'diff',
-};
 
 type BotRecord = Item & {
   name?: string;
@@ -234,11 +197,6 @@ function decodeWorkspaceDocId(id: string): { botId: string; relPath: string } | 
 
 function isBotWritableForChat(mode: string): boolean {
   return mode === 'chat_shared' || mode === 'chat_isolated' || mode === 'dedicated';
-}
-
-function isBinaryBuffer(buf: Buffer): boolean {
-  const sample = buf.subarray(0, Math.min(buf.length, 8192));
-  return sample.includes(0);
 }
 
 function hasDisallowedWorkspaceSegment(relPath: string): boolean {
@@ -1015,139 +973,14 @@ export function createLibrary(options: LibraryDomainOptions) {
     isRemote = false,
     thumbnail = false,
   ): LibraryPreviewPayload {
-    const ext = extname(item.name).toLowerCase();
-    const maxBinaryBytes = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
-    const maxTextBytes = thumbnail
-      ? MAX_THUMBNAIL_TEXT_PREVIEW_BYTES
-      : isRemote
-        ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES
-        : MAX_INLINE_TEXT_PREVIEW_BYTES;
-
-    if (item.category === 'image') {
-      if (bytes.byteLength <= maxBinaryBytes) {
-        const mime = item.mimeType.startsWith('image/') ? item.mimeType : 'image/png';
-        return {
-          item,
-          previewKind: 'image',
-          dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
-        };
-      }
-      if (isRemote && bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
-        return { item, previewKind: 'image', reason: 'TRANSFER_REQUIRED' };
-      }
-      return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-    }
-
-    if (item.category === 'pdf') {
-      const pdfLimit = thumbnail ? Math.min(maxBinaryBytes, MAX_THUMBNAIL_PDF_PREVIEW_BYTES) : maxBinaryBytes;
-      if (bytes.byteLength <= pdfLimit) {
-        return {
-          item,
-          previewKind: 'pdf',
-          dataUrl: `data:application/pdf;base64,${bytes.toString('base64')}`,
-        };
-      }
-      if (isRemote && bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
-        return { item, previewKind: 'pdf', reason: 'TRANSFER_REQUIRED' };
-      }
-      return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-    }
-
-    if (ext === '.xlsx' || ext === '.csv' || ext === '.tsv') {
-      if (bytes.byteLength > MAX_OFFICE_PREVIEW_BYTES) {
-        return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-      }
-      try {
-        const maxRows = thumbnail ? 6 : isRemote ? 80 : 100;
-        const sheet = previewSpreadsheetBuffer(new Uint8Array(bytes), ext, requestedSheet, maxRows);
-        if (thumbnail || isRemote) {
-          const maxCols = thumbnail ? 4 : Number.POSITIVE_INFINITY;
-          const maxCell = thumbnail ? 64 : 512;
-          sheet.rows = sheet.rows.map((row) =>
-            row.slice(0, maxCols).map((cell) => (cell.length > maxCell ? `${cell.slice(0, maxCell)}…` : cell)),
-          );
-        }
-        return { item, previewKind: 'sheet', sheet };
-      } catch {
-        return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
-      }
-    }
-
-    if (ext === '.docx') {
-      if (bytes.byteLength > MAX_OFFICE_PREVIEW_BYTES) {
-        return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-      }
-      try {
-        const maxParas = thumbnail ? 8 : isRemote ? 100 : 120;
-        const docx = previewDocxBuffer(new Uint8Array(bytes), maxParas);
-        if (thumbnail || isRemote) {
-          const maxLen = thumbnail ? 200 : 2000;
-          docx.paragraphs = docx.paragraphs.map((p) => (p.length > maxLen ? `${p.slice(0, maxLen)}…` : p));
-        }
-        return { item, previewKind: 'docx', docx };
-      } catch {
-        return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
-      }
-    }
-
-    if (ext === '.pptx') {
-      if (bytes.byteLength > MAX_OFFICE_PREVIEW_BYTES) {
-        return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-      }
-      try {
-        const maxSlides = thumbnail ? 2 : isRemote ? 32 : 40;
-        const pptx = previewPptxBuffer(new Uint8Array(bytes), maxSlides);
-        if (thumbnail || isRemote) {
-          const maxTitle = thumbnail ? 120 : 300;
-          const maxLine = thumbnail ? 160 : 600;
-          pptx.slides = pptx.slides.map((s) => ({
-            ...s,
-            title: s.title.slice(0, maxTitle),
-            lines: s.lines
-              .slice(0, thumbnail ? 5 : s.lines.length)
-              .map((l) => (l.length > maxLine ? `${l.slice(0, maxLine)}…` : l)),
-          }));
-        }
-        return { item, previewKind: 'pptx', pptx };
-      } catch {
-        return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
-      }
-    }
-
-    if (ext === '.html' || ext === '.htm') {
-      if (bytes.byteLength <= maxTextBytes) {
-        return { item, previewKind: 'html', text: bytes.toString('utf8'), truncated: false };
-      }
-      return {
-        item,
-        previewKind: 'html',
-        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
-        truncated: true,
-      };
-    }
-
-    if (ext === '.md' || ext === '.markdown') {
-      const truncated = bytes.byteLength > maxTextBytes;
-      return {
-        item,
-        previewKind: 'markdown',
-        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
-        truncated,
-      };
-    }
-
-    if (!isBinaryBuffer(bytes)) {
-      const truncated = bytes.byteLength > maxTextBytes;
-      return {
-        item,
-        previewKind: 'text',
-        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
-        language: CODE_LANG_BY_EXT[ext],
-        truncated,
-      };
-    }
-
-    return { item, previewKind: 'unsupported', reason: 'BINARY_PREVIEW_UNSUPPORTED' };
+    return {
+      item,
+      ...buildUnifiedFilePreview({ name: item.name, mimeType: item.mimeType, category: item.category }, bytes, {
+        requestedSheet,
+        isRemote,
+        thumbnail,
+      }),
+    };
   }
 
   const handlers: Handlers = {

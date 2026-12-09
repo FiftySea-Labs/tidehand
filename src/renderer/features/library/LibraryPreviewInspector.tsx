@@ -62,15 +62,18 @@ export function LibraryPreviewInspector(props: {
   );
 
   createEffect(
-    () => ({
-      itemId: props.item.id,
-      name: props.item.name,
-      category: props.item.category,
-      status: props.item.status,
-      dataUrl: preview.data()?.dataUrl,
-      previewKind: preview.data()?.previewKind,
-      isRemote: remote.isRemote(),
-    }),
+    () => {
+      const isRemote = remote.isRemote();
+      return {
+        itemId: props.item.id,
+        name: props.item.name,
+        category: props.item.category,
+        status: props.item.status,
+        dataUrl: isRemote ? preview.data()?.dataUrl : undefined,
+        previewKind: preview.data()?.previewKind,
+        isRemote,
+      };
+    },
     ({ itemId, name, category, status, dataUrl, previewKind, isRemote }) => {
       if (status !== 'available' || (category !== 'pdf' && previewKind !== 'pdf')) {
         setPdfPreviewUrl(undefined);

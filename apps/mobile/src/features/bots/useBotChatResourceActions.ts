@@ -159,12 +159,21 @@ export function useBotChatResourceActions(params: {
   const handleOpenMessageAttachment = useCallback(
     async (att: MobileChatAttachment, resolvedUri?: string) => {
       if (!botId) return;
+      const isSvg = (att.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(att.name ?? '');
       if (isImageAttachment(att) && (resolvedUri || att.localUri)) {
         const uri = resolvedUri ?? att.localUri!;
+        let svgText: string | undefined;
+        if (isSvg) {
+          svgText = await FileSystem.readAsStringAsync(uri, {
+            encoding: FileSystem.EncodingType.UTF8,
+          }).catch(() => undefined);
+          if (svgText && svgText.length > 512 * 1024) svgText = undefined;
+        }
         setArtifactPreview({
           name: att.name,
-          mimeType: att.mimeType ?? 'image/jpeg',
+          mimeType: att.mimeType ?? (isSvg ? 'image/svg+xml' : 'image/jpeg'),
           kind: 'image',
+          text: svgText,
           localUri: uri,
         });
         return;
@@ -176,7 +185,9 @@ export function useBotChatResourceActions(params: {
           cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
         }
         const kind = classifyArtifactPreviewKind(res.name, res.mimeType);
-        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(res.bytes) : undefined;
+        const resIsSvg = (res.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(res.name ?? '');
+        const shouldDecodeText = kind === 'text' || kind === 'html' || (resIsSvg && res.bytes.byteLength <= 512 * 1024);
+        const text = shouldDecodeText ? new TextDecoder().decode(res.bytes) : undefined;
         setArtifactPreview({
           name: res.name,
           mimeType: res.mimeType,
@@ -365,7 +376,11 @@ export function useBotChatResourceActions(params: {
             encoding: FileSystem.EncodingType.Base64,
           }).catch(() => {});
         }
-        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(downloaded.bytes) : undefined;
+        const isSvgArtifact =
+          (downloaded.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(downloaded.name ?? '');
+        const shouldDecodeText =
+          kind === 'text' || kind === 'html' || (isSvgArtifact && downloaded.bytes.byteLength <= 512 * 1024);
+        const text = shouldDecodeText ? new TextDecoder().decode(downloaded.bytes) : undefined;
         setArtifactPreview({
           name: downloaded.name,
           mimeType: downloaded.mimeType,

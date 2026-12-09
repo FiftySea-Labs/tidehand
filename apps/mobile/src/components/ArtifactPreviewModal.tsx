@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import * as Sharing from 'expo-sharing';
 import { WebView } from 'react-native-webview';
-import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
+import {
+  buildMobileArtifactThemeCss,
+  buildSandboxedArtifactHtml,
+  isArtifactNavigationAllowed,
+} from '../features/attention/attentionStore';
 import type { ArtifactPreviewKind } from '../features/media/binaryUtils';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
-import { RichMessageContent } from './RichMessageContent';
+import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 import { useRetainedModalValue } from './SafeModal';
 
@@ -21,12 +24,66 @@ export interface MobileArtifactPreviewPayload {
   localUri?: string;
 }
 
+function isMarkdownArtifact(payload: MobileArtifactPreviewPayload): boolean {
+  const mime = (payload.mimeType || '').toLowerCase();
+  const name = (payload.name || '').toLowerCase();
+  return mime === 'text/markdown' || /\.(md|markdown)$/i.test(name);
+}
+
+function isSvgArtifact(payload: MobileArtifactPreviewPayload): boolean {
+  const mime = (payload.mimeType || '').toLowerCase();
+  const name = (payload.name || '').toLowerCase();
+  return mime === 'image/svg+xml' || /\.svg$/i.test(name);
+}
+
+function inferCodeLanguage(name: string, mimeType: string): string {
+  const lower = (name || '').toLowerCase();
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.') + 1) : '';
+  const byExt: Record<string, string> = {
+    ts: 'ts',
+    tsx: 'tsx',
+    js: 'js',
+    jsx: 'jsx',
+    mjs: 'js',
+    cjs: 'js',
+    json: 'json',
+    jsonl: 'json',
+    py: 'python',
+    sh: 'bash',
+    zsh: 'bash',
+    bash: 'bash',
+    yaml: 'yaml',
+    yml: 'yaml',
+    toml: 'toml',
+    sql: 'sql',
+    css: 'css',
+    scss: 'css',
+    html: 'html',
+    htm: 'html',
+    xml: 'xml',
+    svg: 'xml',
+    go: 'go',
+    rs: 'rust',
+    java: 'java',
+    kt: 'kotlin',
+    swift: 'swift',
+    csv: 'csv',
+    tsv: 'csv',
+    md: 'markdown',
+  };
+  if (ext && byExt[ext]) return byExt[ext]!;
+  if (mimeType.toLowerCase().includes('json')) return 'json';
+  return 'text';
+}
+
 /**
- * Multi-format artifact preview modal (M12 / P1-2):
- * - Images: responsive lightbox preview;
- * - HTML artifacts: zero-egress CSP sandboxed WebView with `isArtifactNavigationAllowed`;
+ * Multi-format artifact preview modal (M12 / P1-2 + M4/M5 upgrades):
+ * - Images & SVG: `expo-image` lightbox (supporting SVG on iOS/Android) with automatic
+ *   zero-egress WebView fallback for complex SVGs and explicit decode-failure retry;
+ * - HTML artifacts: zero-egress CSP sandboxed WebView with host theme variables & source toggle;
  * - PDF: native iOS WKWebView reader (Android falls back cleanly to system share/open);
- * - Markdown/code/JSON: rich syntax-highlighted text viewer;
+ * - Markdown: rendered RichMessageContent with rendered/source toggle;
+ * - Code / JSON / CSV / plain text: syntax-highlighted monospace viewer (never misrendered as Markdown);
  * - System share / save via `expo-sharing`.
  */
 export function ArtifactPreviewModal(props: {
@@ -39,12 +96,20 @@ export function ArtifactPreviewModal(props: {
   const [shareNote, setShareNote] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
   const [imageRetryNonce, setImageRetryNonce] = useState(0);
+  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
 
   useEffect(() => {
     setImageFailed(false);
     setImageRetryNonce(0);
-  }, [props.payload?.localUri, props.payload?.name]);
+    setViewMode('preview');
+  }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
+
+  const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
+  const isMd = payload ? isMarkdownArtifact(payload) : false;
+  const isSvg = payload ? isSvgArtifact(payload) : false;
+  const canToggleSource = Boolean(payload && payload.text !== undefined && (payload.kind === 'html' || isMd || isSvg));
+  const codeLang = payload ? inferCodeLanguage(payload.name, payload.mimeType) : 'text';
 
   async function handleShare() {
     if (!payload?.localUri || sharing) return;
@@ -82,6 +147,18 @@ export function ArtifactPreviewModal(props: {
         <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
           {payload?.name ?? ''}
         </Text>
+        {canToggleSource ? (
+          <Pressable
+            onPress={() => setViewMode((m) => (m === 'preview' ? 'source' : 'preview'))}
+            style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+              {viewMode === 'preview'
+                ? tMobile(props.language, 'mobile.inbox.source')
+                : tMobile(props.language, 'mobile.inbox.preview')}
+            </Text>
+          </Pressable>
+        ) : null}
         {payload?.localUri ? (
           <Pressable
             disabled={sharing}
@@ -101,8 +178,25 @@ export function ArtifactPreviewModal(props: {
         </View>
       ) : null}
 
-      {!payload ? null : payload.kind === 'image' && payload.localUri ? (
-        imageFailed ? (
+      {!payload ? null : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
+        <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <HighlightedCodeText code={payload.text} language={codeLang} />
+          </ScrollView>
+        </ScrollView>
+      ) : payload.kind === 'image' && (payload.localUri || (isSvg && payload.text)) ? (
+        imageFailed && isSvg && payload.text ? (
+          <WebView
+            originWhitelist={['about:blank', 'data:*']}
+            source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
+            javaScriptEnabled={false}
+            domStorageEnabled={false}
+            mixedContentMode="never"
+            allowFileAccess={false}
+            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+            style={{ flex: 1, backgroundColor: theme.colors.surface }}
+          />
+        ) : imageFailed ? (
           <View style={styles.binaryFallback}>
             <Reicon name="alertCircle" color={theme.colors.danger} size={32} boxSize={44} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
@@ -130,7 +224,7 @@ export function ArtifactPreviewModal(props: {
               </Text>
             </Pressable>
           </View>
-        ) : (
+        ) : payload.localUri ? (
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.imageStage}
@@ -146,6 +240,17 @@ export function ArtifactPreviewModal(props: {
               onError={() => setImageFailed(true)}
             />
           </ScrollView>
+        ) : (
+          <WebView
+            originWhitelist={['about:blank', 'data:*']}
+            source={{ html: buildSandboxedArtifactHtml(payload.text ?? '', { themeCss }) }}
+            javaScriptEnabled={false}
+            domStorageEnabled={false}
+            mixedContentMode="never"
+            allowFileAccess={false}
+            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+            style={{ flex: 1, backgroundColor: theme.colors.surface }}
+          />
         )
       ) : payload.kind === 'html' && payload.text !== undefined ? (
         <View style={{ flex: 1 }}>
@@ -158,13 +263,13 @@ export function ArtifactPreviewModal(props: {
           </View>
           <WebView
             originWhitelist={['about:blank', 'data:*']}
-            source={{ html: buildSandboxedArtifactHtml(payload.text) }}
+            source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
             javaScriptEnabled
             domStorageEnabled={false}
             mixedContentMode="never"
             allowFileAccess={false}
             onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-            style={{ flex: 1, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}
+            style={{ flex: 1, backgroundColor: theme.colors.surface }}
           />
         </View>
       ) : payload.kind === 'pdf' && payload.localUri && Platform.OS === 'ios' ? (
@@ -177,9 +282,17 @@ export function ArtifactPreviewModal(props: {
           style={{ flex: 1, backgroundColor: theme.colors.background }}
         />
       ) : payload.kind === 'text' && payload.text !== undefined ? (
-        <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
-          <RichMessageContent text={payload.text} language={props.language} />
-        </ScrollView>
+        isMd ? (
+          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
+            <RichMessageContent text={payload.text} language={props.language} />
+          </ScrollView>
+        ) : (
+          <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <HighlightedCodeText code={payload.text} language={codeLang} />
+            </ScrollView>
+          </ScrollView>
+        )
       ) : (
         <View style={styles.binaryFallback}>
           <Reicon name="fileText" color={theme.colors.muted} size={32} boxSize={44} />

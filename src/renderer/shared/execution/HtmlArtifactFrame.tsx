@@ -1,10 +1,11 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
 import { buildHtmlArtifactThemeCss, buildHtmlArtifactThemePayload } from '../../theme/rich-bridge';
 import { Action, IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { isStaticSvgMarkup } from './markdown-parser';
 
 const DEFAULT_HEIGHT = 280;
 const MIN_HEIGHT = 120;
@@ -32,6 +33,7 @@ export function HtmlArtifactFrame(props: {
   const { t } = usePreferences();
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
+  const [userToggledView, setUserToggledView] = createSignal(false);
   const [height, setHeight] = createSignal(
     typeof props.initialHeight === 'number' && Number.isFinite(props.initialHeight)
       ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(props.initialHeight)))
@@ -40,12 +42,23 @@ export function HtmlArtifactFrame(props: {
   const [expanded, setExpanded] = createSignal(false);
   const [sandboxUrl, setSandboxUrl] = createSignal<string>();
   const [loadError, setLoadError] = createSignal<string>();
+  const [staticSvgError, setStaticSvgError] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [pendingLink, setPendingLink] = createSignal<string>();
   const [pendingMessage, setPendingMessage] = createSignal<string>();
   let inlineIframeRef: HTMLIFrameElement | undefined;
   let modalIframeRef: HTMLIFrameElement | undefined;
   let lastMessagePromptAt = 0;
+
+  const useStaticSvgImg = createMemo(() => props.lang === 'svg' && !staticSvgError() && isStaticSvgMarkup(props.html));
+  const staticSvgDataUrl = createMemo(() => {
+    if (!useStaticSvgImg()) return undefined;
+    let svg = props.html.trim();
+    if (!/\bxmlns\s*=/i.test(svg)) {
+      svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
 
   const activeIframe = () => (expanded() ? modalIframeRef : inlineIframeRef);
 
@@ -62,9 +75,20 @@ export function HtmlArtifactFrame(props: {
     );
   }
 
-  // Register HTML only when preview mode is active and streaming has finished.
+  // Reset static SVG decode error on updated markup and promote completed static SVGs to preview unless user toggled.
   createEffect(
-    () => ({ html: props.html, active: viewMode() === 'preview' && !props.streaming }),
+    () => ({ html: props.html, streaming: props.streaming, lang: props.lang }),
+    ({ html, streaming, lang }) => {
+      setStaticSvgError(false);
+      if (!streaming && lang === 'svg' && !userToggledView() && isStaticSvgMarkup(html)) {
+        setViewMode('preview');
+      }
+    },
+  );
+
+  // Register HTML only when preview mode is active, streaming has finished, and static SVG image mode is not used.
+  createEffect(
+    () => ({ html: props.html, active: viewMode() === 'preview' && !props.streaming && !useStaticSvgImg() }),
     ({ html, active }) => {
       if (!active || !html.trim()) return;
       let cancelled = false;
@@ -213,7 +237,10 @@ export function HtmlArtifactFrame(props: {
               class="md-code-copy"
               aria-pressed={viewMode() === 'preview' ? 'true' : 'false'}
               disabled={props.streaming}
-              onClick={() => setViewMode('preview')}
+              onClick={() => {
+                setUserToggledView(true);
+                setViewMode('preview');
+              }}
             >
               <span>{t('common.action.preview')}</span>
             </button>
@@ -221,12 +248,15 @@ export function HtmlArtifactFrame(props: {
               type="button"
               class="md-code-copy"
               aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
-              onClick={() => setViewMode('code')}
+              onClick={() => {
+                setUserToggledView(true);
+                setViewMode('code');
+              }}
             >
               <span>{t('desktop.execution.code')}</span>
             </button>
           </div>
-          <Show when={viewMode() === 'preview' && sandboxUrl()}>
+          <Show when={viewMode() === 'preview' && (sandboxUrl() || staticSvgDataUrl())}>
             <IconButton icon="eye" label={t('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
           </Show>
           <IconButton icon="upload" label={t('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
@@ -293,37 +323,67 @@ export function HtmlArtifactFrame(props: {
             </div>
           }
         >
-          <Show when={!expanded() && sandboxUrl()}>
-            {(url) => (
-              <iframe
-                ref={inlineIframeRef}
-                class="artifact-iframe"
-                title={props.title}
-                sandbox="allow-scripts allow-forms"
-                referrerpolicy="no-referrer"
-                style={{ height: `${height()}px` }}
-                src={url()}
-                onLoad={() => pushThemeToFrame(inlineIframeRef?.contentWindow)}
-              />
-            )}
+          <Show
+            when={!useStaticSvgImg()}
+            fallback={
+              <Show when={!expanded() && staticSvgDataUrl()}>
+                {(src) => (
+                  <div class="artifact-static-svg-stage">
+                    <img
+                      src={src()}
+                      alt={props.title}
+                      class="artifact-static-svg-img"
+                      onError={() => setStaticSvgError(true)}
+                    />
+                  </div>
+                )}
+              </Show>
+            }
+          >
+            <Show when={!expanded() && sandboxUrl()}>
+              {(url) => (
+                <iframe
+                  ref={inlineIframeRef}
+                  class="artifact-iframe"
+                  title={props.title}
+                  sandbox="allow-scripts allow-forms"
+                  referrerpolicy="no-referrer"
+                  style={{ height: `${height()}px` }}
+                  src={url()}
+                  onLoad={() => pushThemeToFrame(inlineIframeRef?.contentWindow)}
+                />
+              )}
+            </Show>
           </Show>
         </Show>
       </Show>
 
-      <Show when={expanded() && sandboxUrl()}>
-        {(url) => (
-          <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+      <Show when={expanded() && (staticSvgDataUrl() || sandboxUrl())}>
+        <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+          <Show
+            when={!useStaticSvgImg()}
+            fallback={
+              <div class="artifact-static-svg-stage is-modal">
+                <img
+                  src={staticSvgDataUrl()}
+                  alt={props.title}
+                  class="artifact-static-svg-img"
+                  onError={() => setStaticSvgError(true)}
+                />
+              </div>
+            }
+          >
             <iframe
               ref={modalIframeRef}
               class="artifact-iframe artifact-iframe-modal"
               title={props.title}
               sandbox="allow-scripts allow-forms"
               referrerpolicy="no-referrer"
-              src={url()}
+              src={sandboxUrl()}
               onLoad={() => pushThemeToFrame(modalIframeRef?.contentWindow)}
             />
-          </Modal>
-        )}
+          </Show>
+        </Modal>
       </Show>
     </section>
   );

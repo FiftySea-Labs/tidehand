@@ -1,4 +1,5 @@
 import {
+  ARTIFACT_EGRESS_GUARD_BODY,
   ARTIFACT_SANDBOX_CSP,
   buildA2uiSurface,
   buildSandboxedArtifactDocument,
@@ -418,12 +419,109 @@ export function buildMobileA2uiSubmission(
 /** Strict zero-egress CSP shared with Desktop `artifact-sandbox.ts` via `@tidehand/remote-protocol`. */
 export const MOBILE_ARTIFACT_CSP = ARTIFACT_SANDBOX_CSP;
 
+const MOBILE_ARTIFACT_RESIZE_GUARD_SCRIPT = `(function(){
+  'use strict';${ARTIFACT_EGRESS_GUARD_BODY}
+  var lastHeight = 0;
+  var measure = function() {
+    var body = document.body;
+    if (!body) return;
+    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight));
+    if (h > 0 && Math.abs(h - lastHeight) >= 2) {
+      lastHeight = h;
+      try {
+        if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'artifact/resize', height: h }));
+        }
+      } catch (_) {}
+    }
+  };
+  var scheduled = false;
+  var scheduleMeasure = function() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(function() { scheduled = false; measure(); });
+  };
+  window.addEventListener('load', function() {
+    scheduleMeasure();
+    if (typeof ResizeObserver !== 'undefined' && document.body) {
+      new ResizeObserver(scheduleMeasure).observe(document.body);
+    }
+  });
+  document.addEventListener('DOMContentLoaded', scheduleMeasure);
+})();`;
+
+export interface MobileArtifactThemeInput {
+  scheme: 'light' | 'dark';
+  colors: {
+    surface: string;
+    raised: string;
+    quiet: string;
+    text: string;
+    textSecondary: string;
+    muted: string;
+    border: string;
+    fieldBorder: string;
+    accent: string;
+    ctaNeutral: string;
+    onCtaNeutral: string;
+    danger: string;
+    warning: string;
+    success: string;
+    info: string;
+  };
+  typography: {
+    fontMono: string;
+  };
+}
+
+function isSafeCssTokenValue(value: string): boolean {
+  return value.length > 0 && value.length <= 256 && !/[<>{}@;\\]/.test(value);
+}
+
 /**
- * Wraps an untrusted HTML Artifact in a zero-egress offline WebView document
- * enforcing the unified CSP + network/RTC/device-surface lockdown (`AC-M10-4`).
+ * Generates Desktop-parity `--th-*` CSS custom properties for sandboxed Mobile HTML/SVG WebViews.
  */
-export function buildSandboxedArtifactHtml(rawHtml: string): string {
-  return buildSandboxedArtifactDocument(rawHtml);
+export function buildMobileArtifactThemeCss(theme: MobileArtifactThemeInput): string {
+  const vars: Array<[string, string]> = [
+    ['--th-bg', theme.colors.surface],
+    ['--th-surface', theme.colors.raised],
+    ['--th-quiet', theme.colors.quiet],
+    ['--th-fg', theme.colors.text],
+    ['--th-fg-secondary', theme.colors.textSecondary],
+    ['--th-muted', theme.colors.muted],
+    ['--th-border', theme.colors.border],
+    ['--th-border-strong', theme.colors.fieldBorder],
+    ['--th-accent', theme.colors.accent],
+    ['--th-action', theme.colors.ctaNeutral],
+    ['--th-on-action', theme.colors.onCtaNeutral],
+    ['--th-danger', theme.colors.danger],
+    ['--th-warning', theme.colors.warning],
+    ['--th-success', theme.colors.success],
+    ['--th-info', theme.colors.info],
+    ['--th-font-sans', "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"],
+    ['--th-font-mono', theme.typography.fontMono],
+    ['--th-radius', '12px'],
+  ];
+  const decls = [`color-scheme:${theme.scheme === 'dark' ? 'dark' : 'light'}`];
+  for (const [key, val] of vars) {
+    if (isSafeCssTokenValue(val)) decls.push(`${key}:${val}`);
+  }
+  return `:root{${decls.join(';')};}body{background:var(--th-bg);color:var(--th-fg);font-family:var(--th-font-sans);}`;
+}
+
+/**
+ * Wraps an untrusted HTML/SVG Artifact in a zero-egress offline WebView document
+ * enforcing the unified CSP + network/RTC/device-surface lockdown (`AC-M10-4`),
+ * optional host theme CSS variables, and optional dynamic ResizeObserver height bridge.
+ */
+export function buildSandboxedArtifactHtml(
+  rawHtml: string,
+  options?: { themeCss?: string; enableResizeBridge?: boolean },
+): string {
+  return buildSandboxedArtifactDocument(rawHtml, {
+    themeCss: options?.themeCss,
+    ...(options?.enableResizeBridge ? { guardScript: MOBILE_ARTIFACT_RESIZE_GUARD_SCRIPT } : {}),
+  });
 }
 
 /** WebView `onShouldStartLoadWithRequest` guard: blocks every external navigation. */

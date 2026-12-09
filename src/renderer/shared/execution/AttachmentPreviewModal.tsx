@@ -1,7 +1,7 @@
 import { formatCompactBytes } from '@tidehand/i18n';
-import { createEffect, createSignal, Show } from 'solid-js';
-import { createKeyedEffect } from '../../ui/reactivity';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
+import type { LibraryPreviewDocxData, LibraryPreviewPptxData, LibraryPreviewSheetData } from '../../../shared/library';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -9,14 +9,22 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { annotatedFileName, burnAnnotationsToPng } from './annotation-burn-in';
+import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { ImageAnnotator } from './ImageAnnotator';
+import { MarkdownContent } from './MarkdownContent';
 
 type AttachmentPayload = {
   meta: AttachmentMeta;
+  previewKind?: 'image' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
   text?: string;
+  language?: string;
   truncated?: boolean;
   dataUrl?: string;
+  sheet?: LibraryPreviewSheetData;
+  docx?: LibraryPreviewDocxData;
+  pptx?: LibraryPreviewPptxData;
 };
 
 export type ArtifactPreviewTarget = {
@@ -31,9 +39,10 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Safe in-app preview modal shared by BOT attachments and Flow run artifacts
- * for image, text, and PDF inspection, with non-destructive hand-drawn image annotation.
- * Dangerous executable extensions are never launched directly.
+ * Safe in-app preview modal shared by BOT attachments and Flow run artifacts.
+ * Reuses the unified file preview pipeline for images/SVG, PDF (via `tidehand-preview://`),
+ * XLSX/CSV/TSV spreadsheets, DOCX paragraphs, PPTX slides, Markdown rendered/source views,
+ * zero-egress HTML sandboxes, and code/text inspection, with non-destructive image annotation.
  */
 export function AttachmentPreviewModal(props: {
   owner?: ObjectRef;
@@ -59,6 +68,9 @@ export function AttachmentPreviewModal(props: {
   const [imageError, setImageError] = createSignal(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = createSignal<string>();
   const [pdfPreviewError, setPdfPreviewError] = createSignal(false);
+  const [selectedSheet, setSelectedSheet] = createSignal<string | undefined>(undefined);
+  const [markdownMode, setMarkdownMode] = createSignal<'rendered' | 'source'>('rendered');
+  const [svgMode, setSvgMode] = createSignal<'preview' | 'source'>('preview');
 
   createKeyedEffect(
     () => props.attachment?.id ?? props.artifact?.id,
@@ -68,34 +80,69 @@ export function AttachmentPreviewModal(props: {
       setImageError(false);
       setPdfPreviewUrl(undefined);
       setPdfPreviewError(false);
+      setSelectedSheet(undefined);
+      setMarkdownMode('rendered');
+      setSvgMode('preview');
     },
   );
 
   const attachmentPayload = createHostQuery<AttachmentPayload>('attachments.read', () =>
-    props.attachment && resolvedOwner() ? { owner: resolvedOwner(), attachmentId: props.attachment.id } : undefined,
+    props.attachment && resolvedOwner()
+      ? {
+          owner: resolvedOwner(),
+          attachmentId: props.attachment.id,
+          ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
+        }
+      : undefined,
   );
   const artifactPayload = createHostQuery<AttachmentPayload>('artifacts.read', () =>
-    props.artifact ? { runId: props.artifact.runId, artifactId: props.artifact.id } : undefined,
+    props.artifact
+      ? {
+          runId: props.artifact.runId,
+          artifactId: props.artifact.id,
+          ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
+        }
+      : undefined,
   );
 
   const payload = () => (isArtifact() ? artifactPayload : attachmentPayload);
   const displayMeta = () => payload().data()?.meta ?? props.attachment;
+  const effectivePreviewKind = () => {
+    const d = payload().data();
+    if (!d) return undefined;
+    if (d.previewKind) return d.previewKind;
+    if (d.meta.kind === 'image') return 'image';
+    if (d.meta.kind === 'pdf') return 'pdf';
+    if (d.meta.kind === 'text') return 'text';
+    return 'unsupported';
+  };
+  const isSvgAttachment = () =>
+    displayMeta()?.mimeType?.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(displayMeta()?.name ?? '');
 
   // Register PDFs on the CSP-allowed `tidehand-preview://` protocol instead of blocked `data:` iframes.
+  // Local mode avoids watching `dataUrl` so PDFs up to 30 MiB stream directly without double registration.
   createEffect(
-    () => ({
-      kind: displayMeta()?.kind,
-      name: displayMeta()?.name ?? title(),
-      dataUrl: payload().data()?.dataUrl,
-      isRemote: remote.isRemote(),
-      attId: props.attachment?.id,
-      owner: resolvedOwner(),
-      artId: props.artifact?.id,
-      artRunId: props.artifact?.runId,
-    }),
-    ({ kind, name, dataUrl, isRemote, attId, owner, artId, artRunId }) => {
+    () => {
+      const isRemote = remote.isRemote();
+      return {
+        kind: effectivePreviewKind(),
+        name: displayMeta()?.name ?? title(),
+        dataUrl: isRemote ? payload().data()?.dataUrl : undefined,
+        loading: payload().loading(),
+        isRemote,
+        attId: props.attachment?.id,
+        owner: resolvedOwner(),
+        artId: props.artifact?.id,
+        artRunId: props.artifact?.runId,
+      };
+    },
+    ({ kind, name, dataUrl, loading, isRemote, attId, owner, artId, artRunId }) => {
       if (kind !== 'pdf') {
         setPdfPreviewUrl(undefined);
+        setPdfPreviewError(false);
+        return;
+      }
+      if (isRemote && loading && !dataUrl) {
         setPdfPreviewError(false);
         return;
       }
@@ -139,9 +186,11 @@ export function AttachmentPreviewModal(props: {
       };
     },
   );
+
   const canAnnotate = () =>
     !isArtifact() &&
     displayMeta()?.kind === 'image' &&
+    !isSvgAttachment() &&
     Boolean(payload().data()?.dataUrl) &&
     Boolean(props.isDraftAttachment ? props.onSaveDraftAnnotations : props.onQuoteAnnotatedAttachment);
 
@@ -240,55 +289,217 @@ export function AttachmentPreviewModal(props: {
         <Show when={payload().data()}>
           {(data) => (
             <>
-              <Show when={data().meta.kind === 'image' && data().dataUrl}>
-                <Show
-                  when={annotating() && canAnnotate() && !imageError()}
-                  fallback={
-                    <Show
-                      when={!imageError()}
-                      fallback={
-                        <div class="attachment-image-error-card" role="alert">
-                          <Icon name="alertCircle" size="md" />
-                          <div class="attachment-image-error-copy">
-                            <strong>{data().meta.name}</strong>
-                            <span class="muted">{t('common.media.imageDecodeFailed')}</span>
-                          </div>
-                          <Action
-                            onClick={() => {
-                              setImageError(false);
-                              payload().refresh();
-                            }}
-                          >
-                            {t('common.action.retry')}
-                          </Action>
-                        </div>
-                      }
+              <Show when={effectivePreviewKind() === 'image' && data().dataUrl}>
+                <Show when={isSvgAttachment() && data().text !== undefined}>
+                  <div class="attachment-mode-bar">
+                    <button
+                      type="button"
+                      class={['md-code-copy', { 'is-active': svgMode() === 'preview' }]}
+                      aria-pressed={svgMode() === 'preview' ? 'true' : 'false'}
+                      onClick={() => setSvgMode('preview')}
                     >
-                      <div class="attachment-lightbox-stage">
-                        <img
-                          src={data().dataUrl}
-                          alt={data().meta.name}
-                          class="attachment-lightbox-img"
-                          onError={() => setImageError(true)}
-                        />
-                      </div>
-                    </Show>
+                      <span>{t('common.action.preview')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class={['md-code-copy', { 'is-active': svgMode() === 'source' }]}
+                      aria-pressed={svgMode() === 'source' ? 'true' : 'false'}
+                      onClick={() => setSvgMode('source')}
+                    >
+                      <span>{t('desktop.execution.code')}</span>
+                    </button>
+                  </div>
+                </Show>
+                <Show
+                  when={!isSvgAttachment() || svgMode() === 'preview'}
+                  fallback={
+                    <pre class="attachment-text-preview">
+                      <code>{data().text}</code>
+                    </pre>
                   }
                 >
-                  <ImageAnnotator
-                    dataUrl={data().dataUrl!}
-                    alt={data().meta.name}
-                    initialItems={props.initialAnnotations}
-                    committing={burning()}
-                    commitLabel={
-                      props.isDraftAttachment ? t('common.action.done') : t('desktop.execution.quoteToComposer')
+                  <Show
+                    when={annotating() && canAnnotate() && !imageError()}
+                    fallback={
+                      <Show
+                        when={!imageError()}
+                        fallback={
+                          <div class="attachment-image-error-card" role="alert">
+                            <Icon name="alertCircle" size="md" />
+                            <div class="attachment-image-error-copy">
+                              <strong>{data().meta.name}</strong>
+                              <span class="muted">{t('common.media.imageDecodeFailed')}</span>
+                            </div>
+                            <Action
+                              onClick={() => {
+                                setImageError(false);
+                                payload().refresh();
+                              }}
+                            >
+                              {t('common.action.retry')}
+                            </Action>
+                          </div>
+                        }
+                      >
+                        <div class="attachment-lightbox-stage">
+                          <img
+                            src={data().dataUrl}
+                            alt={data().meta.name}
+                            class="attachment-lightbox-img"
+                            onError={() => setImageError(true)}
+                          />
+                        </div>
+                      </Show>
                     }
-                    onCommit={(items) => void handleAnnotationCommit(items)}
-                    onCancel={() => setAnnotating(false)}
-                  />
+                  >
+                    <ImageAnnotator
+                      dataUrl={data().dataUrl!}
+                      alt={data().meta.name}
+                      initialItems={props.initialAnnotations}
+                      committing={burning()}
+                      commitLabel={
+                        props.isDraftAttachment ? t('common.action.done') : t('desktop.execution.quoteToComposer')
+                      }
+                      onCommit={(items) => void handleAnnotationCommit(items)}
+                      onCancel={() => setAnnotating(false)}
+                    />
+                  </Show>
                 </Show>
               </Show>
-              <Show when={data().meta.kind === 'text' && data().text !== undefined}>
+
+              <Show when={effectivePreviewKind() === 'html' && data().text !== undefined}>
+                <HtmlArtifactFrame
+                  title={data().meta.name}
+                  html={data().text!}
+                  initialHeight={480}
+                  defaultView="preview"
+                />
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'markdown' && data().text !== undefined}>
+                <div class="attachment-mode-bar">
+                  <button
+                    type="button"
+                    class={['md-code-copy', { 'is-active': markdownMode() === 'rendered' }]}
+                    aria-pressed={markdownMode() === 'rendered' ? 'true' : 'false'}
+                    onClick={() => setMarkdownMode('rendered')}
+                  >
+                    <span>{t('desktop.library.renderedView')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={['md-code-copy', { 'is-active': markdownMode() === 'source' }]}
+                    aria-pressed={markdownMode() === 'source' ? 'true' : 'false'}
+                    onClick={() => setMarkdownMode('source')}
+                  >
+                    <span>{t('desktop.library.sourceView')}</span>
+                  </button>
+                </div>
+                <Show
+                  when={markdownMode() === 'rendered'}
+                  fallback={
+                    <pre class="attachment-text-preview">
+                      <code>{data().text}</code>
+                    </pre>
+                  }
+                >
+                  <div class="attachment-md-preview">
+                    <MarkdownContent text={data().text!} workspaceOwner={resolvedOwner()} />
+                  </div>
+                </Show>
+                <Show when={data().truncated}>
+                  <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
+                </Show>
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'sheet' && data().sheet}>
+                {(sheet) => (
+                  <>
+                    <div class="attachment-mode-bar">
+                      <For each={sheet().sheets}>
+                        {(sheetName) => (
+                          <button
+                            type="button"
+                            class={['md-code-copy', { 'is-active': sheet().activeSheet === sheetName }]}
+                            aria-pressed={sheet().activeSheet === sheetName ? 'true' : 'false'}
+                            onClick={() => setSelectedSheet(sheetName)}
+                          >
+                            <span>{sheetName}</span>
+                          </button>
+                        )}
+                      </For>
+                      <span class="muted attachment-mode-meta">
+                        {t('desktop.library.rowsCount', {
+                          shown: sheet().rows.length,
+                          total: sheet().totalRows,
+                        })}
+                      </span>
+                    </div>
+                    <div class="attachment-sheet-wrap">
+                      <table class="md-table">
+                        <Show when={sheet().rows.length > 0}>
+                          <thead>
+                            <tr>
+                              <For each={sheet().rows[0]}>{(cell) => <th title={cell}>{cell || '—'}</th>}</For>
+                            </tr>
+                          </thead>
+                        </Show>
+                        <tbody>
+                          <For each={sheet().rows.slice(1)}>
+                            {(row) => (
+                              <tr>
+                                <For each={row}>{(cell) => <td title={cell}>{cell}</td>}</For>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'docx' && data().docx}>
+                {(docx) => (
+                  <>
+                    <div class="attachment-docx-preview">
+                      <For each={docx().paragraphs}>{(para) => <p>{para}</p>}</For>
+                    </div>
+                    <Show when={docx().truncated}>
+                      <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
+                    </Show>
+                  </>
+                )}
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'pptx' && data().pptx}>
+                {(pptx) => (
+                  <>
+                    <div class="attachment-mode-bar">
+                      <span class="muted">{t('desktop.library.slidesCount', { count: pptx().slides.length })}</span>
+                    </div>
+                    <div class="attachment-pptx-preview">
+                      <For each={pptx().slides}>
+                        {(slide) => (
+                          <div class="attachment-slide-card">
+                            <span class="muted attachment-slide-idx">
+                              {t('desktop.library.slideNumber', { index: slide.index })}
+                            </span>
+                            <strong>{slide.title}</strong>
+                            <Show when={slide.lines.length > 0}>
+                              <ul>
+                                <For each={slide.lines}>{(line) => <li>{line}</li>}</For>
+                              </ul>
+                            </Show>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </>
+                )}
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'text' && data().text !== undefined}>
                 <pre class="attachment-text-preview">
                   <code>{data().text}</code>
                 </pre>
@@ -296,7 +507,8 @@ export function AttachmentPreviewModal(props: {
                   <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
                 </Show>
               </Show>
-              <Show when={data().meta.kind === 'pdf'}>
+
+              <Show when={effectivePreviewKind() === 'pdf'}>
                 <Show
                   when={pdfPreviewUrl()}
                   fallback={
@@ -308,12 +520,8 @@ export function AttachmentPreviewModal(props: {
                   {(url) => <iframe class="attachment-pdf-frame" src={url()} title={data().meta.name} />}
                 </Show>
               </Show>
-              <Show
-                when={
-                  data().meta.kind === 'file' ||
-                  (data().meta.kind !== 'pdf' && !data().dataUrl && data().text === undefined)
-                }
-              >
+
+              <Show when={effectivePreviewKind() === 'unsupported'}>
                 <p class="muted">
                   {isArtifact()
                     ? t('desktop.execution.inlinePreviewIsNotAvailable')
