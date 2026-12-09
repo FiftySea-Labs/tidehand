@@ -345,5 +345,5 @@ test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG au
   const flowScreen = fs.readFileSync(path.join(mobileRoot, 'app/flows/[flowId]/index.tsx'), 'utf8');
   assert.ok(flowScreen.includes('useSplitDetailRoot()'));
   assert.ok(flowScreen.includes("useTabletAutoCollapse('flow-dag'"));
-  assert.ok(flowScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
+  assert.ok(flowScreen.includes('showRail={shell.geometry.showRail}'));
 });

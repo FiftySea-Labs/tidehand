@@ -5,7 +5,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
-import { canCreateBotOnHost, formatRemoteErrorMessage, isOwnerAcl } from '../features/security/aclPermissions';
+import {
+  canCreateBotOnHost,
+  canSelectFlowModel,
+  formatRemoteErrorMessage,
+  isOwnerAcl,
+} from '../features/security/aclPermissions';
 import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile } from '../i18n';
 import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
@@ -127,6 +132,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
     setSidebarSortMode,
     reorderSidebarItems,
     searchGlobal,
+    listModels,
     uploadAttachment,
     startFlow,
     listFlowTemplates,
@@ -331,6 +337,8 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         visible={Boolean(state.runSheetFlow)}
         language={language}
         flow={state.runSheetFlow}
+        canSelectModel={Boolean(state.runSheetFlow && canSelectFlowModel(effectiveAcl, state.runSheetFlow.id))}
+        onLoadModels={listModels}
         onUploadAttachment={uploadAttachment}
         onStartFlow={startFlow}
         onStarted={(runId, fid) => {

@@ -18,6 +18,13 @@ interface FlowOverviewMetaSectionProps {
   scheduleCount: number;
   outputMode?: string;
   permissionPolicy?: MobilePermissionPolicy;
+  modelLabel?: string;
+  canChangeModel?: boolean;
+  onPressModel?: () => void;
+  notifyGuardSummary?: string;
+  hasActiveGuard?: boolean;
+  onPressNotifyGuard?: () => void;
+  workspaceLabel?: string;
   canChangePermission?: boolean;
   onPressCapabilities?: () => void;
   stepCount: number;
@@ -39,6 +46,13 @@ export function FlowOverviewMetaSection({
   scheduleCount,
   outputMode,
   permissionPolicy,
+  modelLabel,
+  canChangeModel,
+  onPressModel,
+  notifyGuardSummary,
+  hasActiveGuard,
+  onPressNotifyGuard,
+  workspaceLabel,
   canChangePermission,
   onPressCapabilities,
   stepCount,
@@ -133,6 +147,20 @@ export function FlowOverviewMetaSection({
           </Text>
         </Pressable>
 
+        {onPressModel ? (
+          <Pressable
+            disabled={!canChangeModel}
+            onPress={onPressModel}
+            testID="flow.defaultModelChip"
+            style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+          >
+            <Reicon name="sparkles" color={theme.colors.muted} size={12} boxSize={15} />
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+              {modelLabel || tMobile(language, 'mobile.flows.followWorkspaceDefault')}
+            </Text>
+          </Pressable>
+        ) : null}
+
         {onPressCapabilities ? (
           <Pressable
             disabled={!canChangePermission}
@@ -145,6 +173,47 @@ export function FlowOverviewMetaSection({
               {tMobile(language, 'mobile.bots.appsAndSkills')}
             </Text>
           </Pressable>
+        ) : null}
+
+        {onPressNotifyGuard ? (
+          <Pressable
+            disabled={!canChangePermission}
+            onPress={onPressNotifyGuard}
+            testID="flow.notifyGuardChip"
+            style={[
+              styles.metaChip,
+              {
+                backgroundColor: hasActiveGuard ? theme.colors.accentWash : theme.colors.quiet,
+                borderColor: hasActiveGuard ? theme.colors.accent : theme.colors.border,
+              },
+            ]}
+          >
+            <Reicon
+              name="sliders"
+              color={hasActiveGuard ? theme.colors.accent : theme.colors.muted}
+              size={12}
+              boxSize={15}
+            />
+            <Text
+              style={{
+                color: hasActiveGuard ? theme.colors.accent : theme.colors.textSecondary,
+                fontSize: 12,
+                fontWeight: '600',
+              }}
+              numberOfLines={1}
+            >
+              {notifyGuardSummary || tMobile(language, 'mobile.flows.notificationsAndGuard')}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {workspaceLabel ? (
+          <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+            <Reicon name="folder" color={theme.colors.muted} size={12} boxSize={15} />
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }} numberOfLines={1}>
+              {tMobile(language, 'mobile.flows.workspaceLabelChip', { name: workspaceLabel })}
+            </Text>
+          </View>
         ) : null}
 
         {outputMode ? (

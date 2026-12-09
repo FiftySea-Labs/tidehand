@@ -14,7 +14,9 @@ import {
   type MobileArtifactPreviewPayload,
 } from '../../../../src/components/ArtifactPreviewModal';
 import { AttentionCard, InteractiveUiBlockCard } from '../../../../src/components/AttentionCard';
+import { ModelPickerModal } from '../../../../src/components/BotModals';
 import { FlowUnattendedBlockedBanner } from '../../../../src/components/flow-detail/FlowUnattendedBlockedBanner';
+import type { MobileModelCatalog } from '../../../../src/features/bots/botChatStore';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
 import { KeyboardAwareBottomSheet } from '../../../../src/components/KeyboardAwareBottomSheet';
 import { confirmMobileTrustedMode } from '../../../../src/components/PermissionPolicyPicker';
@@ -57,6 +59,7 @@ import {
   canElevateRemotePrivilege,
   canManageFlowsOnHost,
   canRunFlow,
+  canSelectFlowModel,
   formatRemoteErrorMessage,
 } from '../../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile } from '../../../../src/i18n';
@@ -93,6 +96,7 @@ export default function FlowRunDetailScreen() {
   const {
     getFlow,
     getFlowVersion,
+    listModels,
     saveFlow,
     updateBot,
     inspectRunDetail,
@@ -133,6 +137,8 @@ export default function FlowRunDetailScreen() {
   const [actionBusy, setActionBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [showTechDetails, setShowTechDetails] = useState(false);
+  const [showRerunModelPicker, setShowRerunModelPicker] = useState(false);
+  const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const loadSeqRef = useRef(0);
 
   const liveMatchesRun = Boolean(liveRun && liveRun.runId === runId);
@@ -446,7 +452,11 @@ export default function FlowRunDetailScreen() {
     return res;
   }
 
-  async function handleRerun(stepOptions?: { fromStepId?: string; onlyStepId?: string }) {
+  async function handleRerun(stepOptions?: {
+    fromStepId?: string;
+    onlyStepId?: string;
+    modelOverride?: Record<string, unknown>;
+  }) {
     if (!flowId || !runId || actionBusy || !canExecuteFlow) return;
     setActionBusy(true);
     setErrorBanner(null);
@@ -934,6 +944,26 @@ export default function FlowRunDetailScreen() {
                   </Text>
                 </Pressable>
               ) : null}
+              {canExecuteFlow && canSelectFlowModel(effectiveAcl, flowId) ? (
+                <Pressable
+                  disabled={actionBusy}
+                  onPress={() => {
+                    if (!modelCatalog)
+                      void listModels()
+                        .then(setModelCatalog)
+                        .catch(() => {});
+                    setShowRerunModelPicker(true);
+                  }}
+                  style={[
+                    styles.footerSoftBtn,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.flows.rerunWithModel')}
+                  </Text>
+                </Pressable>
+              ) : null}
               {!flow?.archived && (activeBots.length > 0 || activeGroups.length > 0) ? (
                 <Pressable
                   disabled={actionBusy}
@@ -1118,6 +1148,18 @@ export default function FlowRunDetailScreen() {
       {artifactPreview ? (
         <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
       ) : null}
+
+      <ModelPickerModal
+        visible={showRerunModelPicker}
+        language={language}
+        catalog={modelCatalog}
+        botSelection={flow?.selection}
+        onSelect={(selection) => {
+          setShowRerunModelPicker(false);
+          void handleRerun({ modelOverride: selection });
+        }}
+        onClose={() => setShowRerunModelPicker(false)}
+      />
     </SafeAreaView>
   );
 }

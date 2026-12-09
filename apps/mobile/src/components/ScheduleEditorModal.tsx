@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
-import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
-import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import { useRemoteActions } from '../context/RemoteAppContext';
+import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
+import { resolveEffectiveModelSelection } from '../features/bots/modelSelection';
+import {
+  buildInitialFlowInputValues,
+  type MobileFlowInputField,
+  type MobileFlowSummary,
+  type MobileScheduleSummary,
+} from '../features/flows/flowStore';
+import { readPickedFileBytes, selectDocumentFile, selectPhotoFromLibrary } from '../features/media/pickerClient';
+import {
+  prepareScheduleFlowInputPayload,
+  sanitizeFallbackScheduleInput,
+} from '../features/schedules/scheduleReadiness';
 import {
   buildVisibleDeliverySessions,
   filterActiveBotChatSessions,
@@ -15,15 +27,18 @@ import {
   shouldPreserveExistingBoundSession,
 } from '../features/schedules/scheduleDelivery';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
+import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { InlineModelPickerContent } from './BotModals';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
+import { FlowInputFieldsEditor } from './FlowInputFieldsEditor';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 import { ScheduleDeliverySection } from './schedules/ScheduleDeliverySection';
-
-type ScheduleFrequency = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'hourly' | 'interval' | 'once' | 'cron';
+import { ScheduleTimingFields, type ScheduleFrequency } from './schedules/ScheduleTimingFields';
 
 const FREQUENCIES = [
   { id: 'weekdays' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekdays' as const },
@@ -64,6 +79,7 @@ export function ScheduleEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const { listModels, uploadAttachment } = useRemoteActions();
   const isEdit = Boolean(props.rule);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'bot' | 'flow'>('flow');
@@ -80,6 +96,14 @@ export function ScheduleEditorModal(props: {
   const [date, setDate] = useState('');
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
+  const [catchUp, setCatchUp] = useState(false);
+  const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
+  const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
+  const [subView, setSubView] = useState<'form' | 'model'>('form');
+  const [flowInputs, setFlowInputs] = useState<Record<string, unknown>>({});
+  const [flowInputErrors, setFlowInputErrors] = useState<Record<string, string>>({});
+  const [uploadingFieldName, setUploadingFieldName] = useState<string | null>(null);
+  const [uploadedNamesByField, setUploadedNamesByField] = useState<Record<string, { id: string; name: string }[]>>({});
   const [previewTimes, setPreviewTimes] = useState<number[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,7 +118,13 @@ export function ScheduleEditorModal(props: {
   const userTouchedModeRef = useRef(false);
   const loadedBotsRef = useRef<Set<string>>(new Set());
   const sessionLoadSeqRef = useRef(0);
+  const navTransitionRef = useRef(createModalTransitionController());
   const { onLoadBotSessions } = props;
+
+  useEffect(() => {
+    const controller = navTransitionRef.current;
+    return () => controller.cancel();
+  }, []);
 
   const creatableBots = useMemo(() => props.bots.filter((b) => !b.archived), [props.bots]);
   const creatableFlows = useMemo(() => props.flows.filter((f) => !f.archived), [props.flows]);
@@ -112,8 +142,11 @@ export function ScheduleEditorModal(props: {
       loadedBotsRef.current.clear();
       sessionLoadSeqRef.current += 1;
       setReadyInitKey(null);
+      setSubView('form');
       setTargetId('');
       setSessionId('');
+      setUploadedNamesByField({});
+      setUploadingFieldName(null);
       setFetchedSessionsByBot({});
       setLoadedSessionBots({});
       setLoadingSessionsBotId(null);
@@ -126,6 +159,9 @@ export function ScheduleEditorModal(props: {
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
+    setSubView('form');
+    setUploadedNamesByField({});
+    setUploadingFieldName(null);
     const tz = resolveLocalTimeZone();
     if (props.rule) {
       setName(props.rule.name);
@@ -144,6 +180,14 @@ export function ScheduleEditorModal(props: {
       setDate(props.rule.date ?? '');
       setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
       setTimeZone(props.rule.timeZone ?? tz);
+      setCatchUp(props.rule.catchUp === true);
+      setModelOverride(props.rule.modelOverride);
+      const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
+      setFlowInputs({
+        ...buildInitialFlowInputValues(boundFlow?.inputFields ?? []),
+        ...(props.rule.input ?? {}),
+      });
+      setFlowInputErrors({});
     } else {
       const defMode = props.defaultTarget?.mode ?? (creatableFlows.length > 0 ? 'flow' : 'bot');
       const requestedTarget = props.defaultTarget?.targetId;
@@ -173,6 +217,11 @@ export function ScheduleEditorModal(props: {
       setDate(new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
+      setCatchUp(false);
+      setModelOverride(undefined);
+      const defFlow = defMode === 'flow' ? creatableFlows.find((f) => f.id === defTarget) : undefined;
+      setFlowInputs(buildInitialFlowInputValues(defFlow?.inputFields ?? []));
+      setFlowInputErrors({});
     }
     setReadyInitKey(expectedInitKey);
   }, [expectedInitKey, props.rule, props.defaultTarget, props.defaultSessionId, creatableBots, creatableFlows]);
@@ -385,8 +434,70 @@ export function ScheduleEditorModal(props: {
     deliverySubmittable &&
     !busy;
 
+  const selectedFlow = useMemo(
+    () => (mode === 'flow' ? props.flows.find((f) => f.id === targetId) : undefined),
+    [mode, props.flows, targetId],
+  );
+  const resolvedModelLabel = useMemo(() => {
+    if (!modelOverride) return tMobile(props.language, 'mobile.flows.followTargetDefault');
+    return resolveEffectiveModelSelection({
+      botSelection: modelOverride,
+      catalog: modelCatalog,
+      language: props.language,
+    }).label;
+  }, [modelCatalog, modelOverride, props.language]);
+
+  async function handlePickFlowInputFile(field: MobileFlowInputField) {
+    if (!selectedFlow || uploadingFieldName) return;
+    setErrorText(null);
+    try {
+      const picked = field.type === 'image' ? await selectPhotoFromLibrary() : await selectDocumentFile();
+      if (!picked) return;
+      setUploadingFieldName(field.name);
+      const bytes = await readPickedFileBytes(picked.uri);
+      const uploaded = await uploadAttachment(
+        { kind: 'flow', id: selectedFlow.id },
+        { name: picked.name, mimeType: picked.mimeType, bytes },
+      );
+      if (field.multiple) {
+        const nextList = [...(uploadedNamesByField[field.name] ?? []), { id: uploaded.id, name: uploaded.name }];
+        setUploadedNamesByField((prev) => ({ ...prev, [field.name]: nextList }));
+        setFlowInputs((prev) => ({ ...prev, [field.name]: nextList.map((item) => item.id) }));
+      } else {
+        setUploadedNamesByField((prev) => ({ ...prev, [field.name]: [{ id: uploaded.id, name: uploaded.name }] }));
+        setFlowInputs((prev) => ({ ...prev, [field.name]: uploaded.id }));
+      }
+      setFlowInputErrors((prev) => {
+        if (!(field.name in prev)) return prev;
+        const next = { ...prev };
+        delete next[field.name];
+        return next;
+      });
+    } catch (err) {
+      setErrorText(formatRemoteErrorMessage(err, props.language));
+    } finally {
+      setUploadingFieldName(null);
+    }
+  }
+
+  function handleRemoveFlowInputFile(field: MobileFlowInputField, attachmentId: string) {
+    const nextList = (uploadedNamesByField[field.name] ?? []).filter((item) => item.id !== attachmentId);
+    setUploadedNamesByField((prev) => ({ ...prev, [field.name]: nextList }));
+    setFlowInputs((prev) => ({
+      ...prev,
+      [field.name]: field.multiple ? nextList.map((item) => item.id) : (nextList[0]?.id ?? ''),
+    }));
+  }
+
   async function handleSave() {
     if (!canSubmit) return;
+    let preparedFlowInput: Record<string, unknown> = sanitizeFallbackScheduleInput(props.rule?.input);
+    if (mode === 'flow' && selectedFlow?.inputFields?.length) {
+      const prepared = prepareScheduleFlowInputPayload(selectedFlow.inputFields, flowInputs);
+      setFlowInputErrors(prepared.errors);
+      if (Object.keys(prepared.errors).length > 0) return;
+      preparedFlowInput = prepared.payload;
+    }
     setBusy(true);
     setErrorText(null);
     try {
@@ -408,13 +519,15 @@ export function ScheduleEditorModal(props: {
         mode,
         targetId,
         enabled: props.rule ? props.rule.enabled : true,
+        ...(frequency === 'once' ? { catchUp } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
         ...(mode === 'bot'
           ? {
               instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
               sessionId: resolvedDelivery.sessionId,
               ...(resolvedDelivery.autoCreateSession ? { autoCreateSession: true } : {}),
             }
-          : { input: props.rule?.input ?? {} }),
+          : { input: preparedFlowInput }),
         ...timingPayload,
       };
       await props.onSave(payload);
@@ -454,6 +567,10 @@ export function ScheduleEditorModal(props: {
       setDeliveryMode('background');
       setSessionId('');
       setLoadingSessionsBotId(null);
+      const nextFlow = props.flows.find((f) => f.id === nextTargetId);
+      setFlowInputs(buildInitialFlowInputValues(nextFlow?.inputFields ?? []));
+      setFlowInputErrors({});
+      setUploadedNamesByField({});
       return;
     }
     if (nextTargetId && onLoadBotSessions && !loadedBotsRef.current.has(nextTargetId)) {
@@ -481,501 +598,474 @@ export function ScheduleEditorModal(props: {
   }
 
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {isEdit
-            ? tMobile(props.language, 'mobile.flows.editSchedule')
-            : tMobile(props.language, 'mobile.flows.newSchedule')}
-        </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
-      {errorText ? (
-        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
-        </View>
-      ) : null}
-
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }} style={{ maxHeight: 560 }}>
-        {/* Quick presets */}
-        <View style={styles.chipRow}>
-          {(
-            [
-              ['workdays9', tMobile(props.language, 'mobile.flows.weekdays0900')],
-              ['fri16', tMobile(props.language, 'mobile.flows.fri1600')],
-              ['every2h', tMobile(props.language, 'mobile.flows.every2h')],
-              ['month1', tMobile(props.language, 'mobile.flows.1stOfMonth')],
-            ] as const
-          ).map(([id, label]) => (
-            <Pressable
-              key={id}
-              onPress={() => applyQuickPreset(id)}
-              style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12 }}>{label}</Text>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={() => navTransitionRef.current.notifyDismissed()}
+      maxHeightRatio={0.9}
+    >
+      {subView === 'model' ? (
+        <>
+          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+            <Pressable onPress={() => setSubView('form')} hitSlop={8} style={styles.backBtn}>
+              <Reicon name="back" color={theme.colors.text} size={17} />
             </Pressable>
-          ))}
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.scheduleName')}
-          </Text>
-          <TextInput
-            maxLength={160}
-            value={name}
-            onChangeText={setName}
-            placeholder={tMobile(props.language, 'mobile.flows.eGMorningBriefing')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
-            ]}
-          />
-        </View>
-
-        {/* Target mode + target picker (or read-only target identity in edit mode) */}
-        {isEdit ? (
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.scheduleExecutor')}
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.flows.scheduleModelOverride')}
             </Text>
-            <View
-              testID="scheduleEditor.readonlyTarget"
-              style={[
-                styles.readonlyTargetCard,
-                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-              ]}
-            >
-              {mode === 'bot'
-                ? (() => {
-                    const boundBot = props.bots.find((b) => b.id === targetId);
-                    return boundBot ? (
-                      <MobileBotAvatar bot={boundBot} size={24} state="idle" cutoutColor={theme.colors.quiet} />
-                    ) : (
-                      <Reicon name="bots" color={theme.colors.muted} size={16} boxSize={24} />
-                    );
-                  })()
-                : (() => {
-                    const boundFlow = props.flows.find((f) => f.id === targetId);
-                    return boundFlow ? (
-                      <MobileFlowAvatar flow={boundFlow} size={24} state="idle" cutoutColor={theme.colors.quiet} />
-                    ) : (
-                      <Reicon name="flows" color={theme.colors.muted} size={16} boxSize={24} />
-                    );
-                  })()}
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-                {`${tMobile(
-                  props.language,
-                  mode === 'bot' ? 'mobile.flows.scheduleFilterBot' : 'mobile.flows.scheduleFilterFlow',
-                )} · ${
-                  (mode === 'bot'
-                    ? props.bots.find((b) => b.id === targetId)?.name
-                    : props.flows.find((f) => f.id === targetId)?.name) ?? targetId
-                }`}
-              </Text>
-            </View>
+            <Pressable onPress={props.onClose} hitSlop={8}>
+              <Reicon name="x" color={theme.colors.muted} size={17} />
+            </Pressable>
           </View>
-        ) : (
-          <View style={{ gap: 8 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.target')}
+          <InlineModelPickerContent
+            language={props.language}
+            catalog={modelCatalog}
+            botSelection={modelOverride}
+            allowClear
+            clearLabel={tMobile(props.language, 'mobile.flows.followTargetDefault')}
+            onClear={() => {
+              setModelOverride(undefined);
+              setSubView('form');
+            }}
+            onSelect={(selection) => {
+              setModelOverride(selection);
+              setSubView('form');
+            }}
+          />
+        </>
+      ) : (
+        <>
+          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+              {isEdit
+                ? tMobile(props.language, 'mobile.flows.editSchedule')
+                : tMobile(props.language, 'mobile.flows.newSchedule')}
             </Text>
-            <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+            <Pressable onPress={props.onClose} hitSlop={8}>
+              <Reicon name="x" color={theme.colors.muted} size={17} />
+            </Pressable>
+          </View>
+
+          {errorText ? (
+            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+            </View>
+          ) : null}
+
+          <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }} style={{ maxHeight: 560 }}>
+            {/* Quick presets */}
+            <View style={styles.chipRow}>
               {(
                 [
-                  ['flow', tMobile(props.language, 'mobile.flows.flow')],
-                  ['bot', tMobile(props.language, 'domain.nav.bot')],
+                  ['workdays9', tMobile(props.language, 'mobile.flows.weekdays0900')],
+                  ['fri16', tMobile(props.language, 'mobile.flows.fri1600')],
+                  ['every2h', tMobile(props.language, 'mobile.flows.every2h')],
+                  ['month1', tMobile(props.language, 'mobile.flows.1stOfMonth')],
                 ] as const
-              ).map(([m, label]) => {
-                const active = mode === m;
-                return (
-                  <Pressable
-                    key={m}
-                    onPress={() => {
-                      selectModeAndTarget(
-                        m,
-                        m === 'flow' ? (creatableFlows[0]?.id ?? '') : (creatableBots[0]?.id ?? ''),
-                      );
-                    }}
-                    style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                  >
-                    <Text
-                      style={{
-                        color: active ? theme.colors.text : theme.colors.muted,
-                        fontSize: 13,
-                        fontWeight: active ? '600' : '500',
-                      }}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              ).map(([id, label]) => (
+                <Pressable
+                  key={id}
+                  onPress={() => applyQuickPreset(id)}
+                  style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 12 }}>{label}</Text>
+                </Pressable>
+              ))}
             </View>
-            <View style={styles.chipRow}>
-              {targets.map((item) => {
-                const active = targetId === item.id;
-                return (
-                  <Pressable
-                    key={item.id}
-                    onPress={() => selectModeAndTarget(mode, item.id)}
-                    style={[
-                      styles.chip,
-                      styles.targetChip,
-                      {
-                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                        borderColor: active ? theme.colors.accent : 'transparent',
-                      },
-                    ]}
-                  >
-                    {mode === 'bot' ? (
-                      <MobileBotAvatar
-                        bot={item as MobileBotSummary}
-                        size={18}
-                        state="idle"
-                        cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
-                      />
-                    ) : (
-                      <MobileFlowAvatar
-                        flow={item as MobileFlowSummary}
-                        size={18}
-                        state="idle"
-                        cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
-                      />
-                    )}
-                    <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12.5 }}>
-                      {item.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        )}
 
-        {mode === 'bot' ? (
-          <View style={{ gap: 10 }}>
-            {targetId ? (
-              <ScheduleDeliverySection
-                language={props.language}
-                deliveryMode={deliveryMode}
-                sessionId={sessionId}
-                visibleOptions={visibleDeliveryOptions}
-                activeChatSessionCount={activeChatSessions.length}
-                isLoadingSessions={isLoadingTargetSessions}
-                sessionsLoaded={targetSessionsLoaded}
-                sessionsError={targetSessionsError}
-                boundSessionConfirmedUnavailable={boundSessionConfirmedUnavailable}
-                canRetryLoad={Boolean(onLoadBotSessions)}
-                onChangeDeliveryMode={(dm) => {
-                  setDeliveryMode(dm);
-                  if (
-                    dm === 'conversation' &&
-                    !activeChatSessions.some((s) => s.id === sessionId) &&
-                    !isAutoCreateScheduleSession(sessionId) &&
-                    !shouldPreserveExistingBoundSession({
-                      isEdit,
-                      existingRule: props.rule,
-                      targetId,
-                      sessionId,
-                      sessionsLoaded: targetSessionsLoaded,
-                      hasSessionsError: Boolean(targetSessionsError),
-                    })
-                  ) {
-                    setSessionId(
-                      resolveAutoSelectedSessionId(activeChatSessions, '', props.defaultSessionId, {
-                        sessionsLoaded: targetSessionsLoaded,
-                        hasSessionsError: Boolean(targetSessionsError),
-                      }),
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.scheduleName')}
+              </Text>
+              <TextInput
+                maxLength={160}
+                value={name}
+                onChangeText={setName}
+                placeholder={tMobile(props.language, 'mobile.flows.eGMorningBriefing')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
+
+            {/* Target mode + target picker (or read-only target identity in edit mode) */}
+            {isEdit ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.scheduleExecutor')}
+                </Text>
+                <View
+                  testID="scheduleEditor.readonlyTarget"
+                  style={[
+                    styles.readonlyTargetCard,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  {mode === 'bot'
+                    ? (() => {
+                        const boundBot = props.bots.find((b) => b.id === targetId);
+                        return boundBot ? (
+                          <MobileBotAvatar bot={boundBot} size={24} state="idle" cutoutColor={theme.colors.quiet} />
+                        ) : (
+                          <Reicon name="bots" color={theme.colors.muted} size={16} boxSize={24} />
+                        );
+                      })()
+                    : (() => {
+                        const boundFlow = props.flows.find((f) => f.id === targetId);
+                        return boundFlow ? (
+                          <MobileFlowAvatar flow={boundFlow} size={24} state="idle" cutoutColor={theme.colors.quiet} />
+                        ) : (
+                          <Reicon name="flows" color={theme.colors.muted} size={16} boxSize={24} />
+                        );
+                      })()}
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }}
+                    numberOfLines={1}
+                  >
+                    {`${tMobile(
+                      props.language,
+                      mode === 'bot' ? 'mobile.flows.scheduleFilterBot' : 'mobile.flows.scheduleFilterFlow',
+                    )} · ${
+                      (mode === 'bot'
+                        ? props.bots.find((b) => b.id === targetId)?.name
+                        : props.flows.find((f) => f.id === targetId)?.name) ?? targetId
+                    }`}
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.target')}
+                </Text>
+                <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+                  {(
+                    [
+                      ['flow', tMobile(props.language, 'mobile.flows.flow')],
+                      ['bot', tMobile(props.language, 'domain.nav.bot')],
+                    ] as const
+                  ).map(([m, label]) => {
+                    const active = mode === m;
+                    return (
+                      <Pressable
+                        key={m}
+                        onPress={() => {
+                          selectModeAndTarget(
+                            m,
+                            m === 'flow' ? (creatableFlows[0]?.id ?? '') : (creatableBots[0]?.id ?? ''),
+                          );
+                        }}
+                        style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.text : theme.colors.muted,
+                            fontSize: 13,
+                            fontWeight: active ? '600' : '500',
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
                     );
-                  }
-                }}
-                onSelectSessionId={setSessionId}
-                onRetryLoad={() => {
-                  loadedBotsRef.current.delete(targetId);
-                  setLoadedSessionBots((prev) => {
-                    if (!(targetId in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[targetId];
-                    return next;
-                  });
-                  setSessionRetryNonce((n) => n + 1);
+                  })}
+                </View>
+                <View style={styles.chipRow}>
+                  {targets.map((item) => {
+                    const active = targetId === item.id;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() => selectModeAndTarget(mode, item.id)}
+                        style={[
+                          styles.chip,
+                          styles.targetChip,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        {mode === 'bot' ? (
+                          <MobileBotAvatar
+                            bot={item as MobileBotSummary}
+                            size={18}
+                            state="idle"
+                            cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
+                          />
+                        ) : (
+                          <MobileFlowAvatar
+                            flow={item as MobileFlowSummary}
+                            size={18}
+                            state="idle"
+                            cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
+                          />
+                        )}
+                        <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12.5 }}>
+                          {item.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {targetId ? (
+              <MobileScheduleReadinessBanner
+                target={{ kind: mode, id: targetId }}
+                language={props.language}
+                active={props.visible}
+                onBeforeNavigate={(navigate) => {
+                  navTransitionRef.current.scheduleAfterDismiss(navigate);
+                  props.onClose();
                 }}
               />
             ) : null}
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.flows.promptSentToBot')}
-              </Text>
-              <TextInput
-                multiline
-                value={instruction}
-                onChangeText={setInstruction}
-                placeholder={tMobile(props.language, 'mobile.flows.eGSummarizePendingWork')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    minHeight: 72,
-                    textAlignVertical: 'top',
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          </View>
-        ) : null}
 
-        {/* Frequency */}
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.frequency')}
-          </Text>
-          <View style={styles.chipRow}>
-            {FREQUENCIES.map((f) => {
-              const active = frequency === f.id;
-              return (
-                <Pressable
-                  key={f.id}
-                  onPress={() => {
-                    setFrequency(f.id);
-                    setPreviewTimes([]);
+            {mode === 'flow' && selectedFlow?.inputFields?.length ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.scheduleInputsTitle')}
+                </Text>
+                <FlowInputFieldsEditor
+                  language={props.language}
+                  fields={selectedFlow.inputFields}
+                  presets={selectedFlow.inputPresets}
+                  values={flowInputs}
+                  fieldErrors={flowInputErrors}
+                  uploadingFieldName={uploadingFieldName}
+                  uploadedNamesByField={uploadedNamesByField}
+                  readOnlyDirectories
+                  onChangeValue={(fieldName, val) => setFlowInputs((prev) => ({ ...prev, [fieldName]: val }))}
+                  onPickFile={(field) => void handlePickFlowInputFile(field)}
+                  onRemoveFile={handleRemoveFlowInputFile}
+                  onApplyPreset={(presetVals) => {
+                    setFlowInputs((prev) => ({ ...prev, ...presetVals }));
+                    setFlowInputErrors({});
                   }}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                      borderColor: active ? theme.colors.accent : 'transparent',
-                    },
-                  ]}
-                >
-                  <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                    {tMobile(props.language, f.labelKey)}
+                />
+              </View>
+            ) : null}
+
+            {mode === 'bot' ? (
+              <View style={{ gap: 10 }}>
+                {targetId ? (
+                  <ScheduleDeliverySection
+                    language={props.language}
+                    deliveryMode={deliveryMode}
+                    sessionId={sessionId}
+                    visibleOptions={visibleDeliveryOptions}
+                    activeChatSessionCount={activeChatSessions.length}
+                    isLoadingSessions={isLoadingTargetSessions}
+                    sessionsLoaded={targetSessionsLoaded}
+                    sessionsError={targetSessionsError}
+                    boundSessionConfirmedUnavailable={boundSessionConfirmedUnavailable}
+                    canRetryLoad={Boolean(onLoadBotSessions)}
+                    onChangeDeliveryMode={(dm) => {
+                      setDeliveryMode(dm);
+                      if (
+                        dm === 'conversation' &&
+                        !activeChatSessions.some((s) => s.id === sessionId) &&
+                        !isAutoCreateScheduleSession(sessionId) &&
+                        !shouldPreserveExistingBoundSession({
+                          isEdit,
+                          existingRule: props.rule,
+                          targetId,
+                          sessionId,
+                          sessionsLoaded: targetSessionsLoaded,
+                          hasSessionsError: Boolean(targetSessionsError),
+                        })
+                      ) {
+                        setSessionId(
+                          resolveAutoSelectedSessionId(activeChatSessions, '', props.defaultSessionId, {
+                            sessionsLoaded: targetSessionsLoaded,
+                            hasSessionsError: Boolean(targetSessionsError),
+                          }),
+                        );
+                      }
+                    }}
+                    onSelectSessionId={setSessionId}
+                    onRetryLoad={() => {
+                      loadedBotsRef.current.delete(targetId);
+                      setLoadedSessionBots((prev) => {
+                        if (!(targetId in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[targetId];
+                        return next;
+                      });
+                      setSessionRetryNonce((n) => n + 1);
+                    }}
+                  />
+                ) : null}
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.promptSentToBot')}
+                  </Text>
+                  <TextInput
+                    multiline
+                    value={instruction}
+                    onChangeText={setInstruction}
+                    placeholder={tMobile(props.language, 'mobile.flows.eGSummarizePendingWork')}
+                    placeholderTextColor={theme.colors.muted}
+                    style={[
+                      styles.input,
+                      {
+                        minHeight: 72,
+                        textAlignVertical: 'top',
+                        backgroundColor: theme.colors.background,
+                        borderColor: theme.colors.border,
+                        color: theme.colors.text,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+
+            {/* Frequency */}
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.frequency')}
+              </Text>
+              <View style={styles.chipRow}>
+                {FREQUENCIES.map((f) => {
+                  const active = frequency === f.id;
+                  return (
+                    <Pressable
+                      key={f.id}
+                      onPress={() => {
+                        setFrequency(f.id);
+                        setPreviewTimes([]);
+                      }}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                          borderColor: active ? theme.colors.accent : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
+                      >
+                        {tMobile(props.language, f.labelKey)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Timing fields per frequency */}
+            <ScheduleTimingFields
+              language={props.language}
+              frequency={frequency}
+              time={time}
+              weekday={weekday}
+              dayOfMonth={dayOfMonth}
+              minute={minute}
+              intervalMinutes={intervalMinutes}
+              date={date}
+              cronExpr={cronExpr}
+              catchUp={catchUp}
+              onChangeTime={setTime}
+              onChangeWeekday={setWeekday}
+              onChangeDayOfMonth={setDayOfMonth}
+              onChangeMinute={setMinute}
+              onChangeIntervalMinutes={setIntervalMinutes}
+              onChangeDate={setDate}
+              onChangeCronExpr={setCronExpr}
+              onChangeCatchUp={setCatchUp}
+            />
+
+            {/* Optional per-schedule model override */}
+            <Pressable
+              onPress={() => {
+                if (!modelCatalog)
+                  void listModels()
+                    .then(setModelCatalog)
+                    .catch(() => {});
+                setSubView('model');
+              }}
+              style={[
+                styles.readonlyTargetCard,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.scheduleModelOverride')}
+                </Text>
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }} numberOfLines={1}>
+                  {resolvedModelLabel}
+                </Text>
+              </View>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+            </Pressable>
+
+            {/* Human summary + Preview next 4 runs */}
+            <View
+              style={[styles.previewBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <View style={styles.rowBetween}>
+                <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
+                  {humanSummary} ({timeZone})
+                </Text>
+                <Pressable onPress={() => void handlePreview()} hitSlop={8}>
+                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.preview4')}
                   </Text>
                 </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* Timing fields per frequency */}
-        <View style={{ gap: 10 }}>
-          {frequency === 'daily' ||
-          frequency === 'weekdays' ||
-          frequency === 'weekly' ||
-          frequency === 'monthly' ||
-          frequency === 'once' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.timeHhMm')}
-              </Text>
-              <TextInput
-                value={time}
-                onChangeText={setTime}
-                placeholder="09:00"
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
+              </View>
+              {previewTimes.length > 0 ? (
+                <View style={{ gap: 3, marginTop: 6 }}>
+                  {previewTimes.map((ts, idx) => (
+                    <Text key={ts} style={{ color: theme.colors.muted, fontSize: 12 }}>
+                      {idx + 1}. {new Date(ts).toLocaleString()}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
             </View>
-          ) : null}
 
-          {frequency === 'weekly' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.weekday0Sun6Sat')}
-              </Text>
-              <TextInput
-                value={weekday}
-                onChangeText={setWeekday}
-                keyboardType="numeric"
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {frequency === 'monthly' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.dayOfMonth131')}
-              </Text>
-              <TextInput
-                value={dayOfMonth}
-                onChangeText={setDayOfMonth}
-                keyboardType="numeric"
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {frequency === 'hourly' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.minuteOfHour059')}
-              </Text>
-              <TextInput
-                value={minute}
-                onChangeText={setMinute}
-                keyboardType="numeric"
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {frequency === 'interval' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.intervalMinutes5')}
-              </Text>
-              <TextInput
-                value={intervalMinutes}
-                onChangeText={setIntervalMinutes}
-                keyboardType="numeric"
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {frequency === 'once' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.dateYyyyMmDd')}
-              </Text>
-              <TextInput
-                value={date}
-                onChangeText={setDate}
-                placeholder="2026-12-01"
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-
-          {frequency === 'cron' ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {tMobile(props.language, 'mobile.flows.5FieldCronExpression')}
-              </Text>
-              <TextInput
-                value={cronExpr}
-                onChangeText={setCronExpr}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="0 9 * * 1-5"
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    fontFamily: theme.typography.fontMono,
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-        </View>
-
-        {/* Human summary + Preview next 4 runs */}
-        <View style={[styles.previewBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-          <View style={styles.rowBetween}>
-            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
-              {humanSummary} ({timeZone})
-            </Text>
-            <Pressable onPress={() => void handlePreview()} hitSlop={8}>
-              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.flows.preview4')}
+            <Pressable
+              disabled={!canSubmit}
+              onPress={() => void handleSave()}
+              style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
+              testID="scheduleEditor.submitButton"
+            >
+              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+                {busy
+                  ? '…'
+                  : isEdit
+                    ? tMobile(props.language, 'mobile.flows.saveSchedule')
+                    : tMobile(props.language, 'mobile.flows.createSchedule')}
               </Text>
             </Pressable>
-          </View>
-          {previewTimes.length > 0 ? (
-            <View style={{ gap: 3, marginTop: 6 }}>
-              {previewTimes.map((ts, idx) => (
-                <Text key={ts} style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {idx + 1}. {new Date(ts).toLocaleString()}
+
+            {isEdit && props.onDelete ? (
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleDelete()}
+                style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+              >
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+                  {confirmDelete
+                    ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDelete')
+                    : tMobile(props.language, 'mobile.flows.deleteSchedule')}
                 </Text>
-              ))}
-            </View>
-          ) : null}
-        </View>
-
-        <Pressable
-          disabled={!canSubmit}
-          onPress={() => void handleSave()}
-          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
-          testID="scheduleEditor.submitButton"
-        >
-          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-            {busy
-              ? '…'
-              : isEdit
-                ? tMobile(props.language, 'mobile.flows.saveSchedule')
-                : tMobile(props.language, 'mobile.flows.createSchedule')}
-          </Text>
-        </Pressable>
-
-        {isEdit && props.onDelete ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void handleDelete()}
-            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
-          >
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
-              {confirmDelete
-                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDelete')
-                : tMobile(props.language, 'mobile.flows.deleteSchedule')}
-            </Text>
-          </Pressable>
-        ) : null}
-      </ScrollView>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        </>
+      )}
     </KeyboardAwareBottomSheet>
   );
 }
@@ -997,9 +1087,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingHorizontal: 18,
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  backBtn: {
+    paddingRight: 2,
   },
   errorBar: {
     paddingHorizontal: 16,

@@ -102,13 +102,13 @@ test('Mobile settings, BOT inspector, and AppliedActionList wire Built-in System
 test('CR regressions: opted-out system skill inspect, race guards, ACL gate, shell notice, and route param clear', () => {
   const capsSrc = readFileSync(join(srcDir, 'components', 'CapabilitiesOverviewModal.tsx'), 'utf8');
   // 1. Built-in system skills must NOT pass executor so opted-out (Off) skills still preview cleanly.
-  assert.ok(capsSrc.includes("skill.origin === 'workspace' && props.botId"));
+  assert.ok(capsSrc.includes("skill.origin === 'workspace' && effectiveExecutor"));
   // 2. Null/failed inspect renders a calm fallback label rather than an empty box.
   assert.ok(capsSrc.includes("tMobile(props.language, 'mobile.bots.skillDetailsUnavailable')"));
   assert.ok(capsSrc.includes('failedSkillIds'));
-  // 3. In-flight inspect race guard + host/bot switch reset + hostKey passthrough.
+  // 3. In-flight inspect race guard + host/executor switch reset + hostKey passthrough.
   assert.ok(capsSrc.includes('inspectSeqRef'));
-  assert.ok(capsSrc.includes('lastBotIdRef'));
+  assert.ok(capsSrc.includes('lastExecutorKeyRef'));
   assert.ok(capsSrc.includes('hostKey={props.hostKey}'));
 
   const botScreenSrc = readFileSync(join(mobileRoot, 'app', 'bots', '[botId]', 'index.tsx'), 'utf8');

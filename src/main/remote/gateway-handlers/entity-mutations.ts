@@ -1,4 +1,5 @@
 import { HostError, type Data, type Item } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../../policy/trusted-policy';
 import { isOwnerPolicy } from '../acl';
 import { readSafeWorkspaceFile } from '../workspace-read';
@@ -299,6 +300,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
             executionMode?: string;
             paused?: boolean;
             avatar?: unknown;
+            inputFields?: Array<Record<string, unknown>>;
             version: number;
           }
         >('flows', existingId)
@@ -322,19 +324,50 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       nextPermissionPolicy = requested;
     }
 
+    // Preserve Mac-side `directory` input defaultValues when a remote client omits them
+    // (Mobile strips projector-sanitized directory defaults on metadata/policy saves so
+    // it never echoes redacted paths back over remote RPC).
+    const existingDirDefaults = new Map<string, unknown>();
+    if (Array.isArray(existing?.inputFields)) {
+      for (const rawField of existing.inputFields) {
+        if (!rawField || typeof rawField !== 'object' || rawField.type !== 'directory') continue;
+        const name = typeof rawField.name === 'string' && rawField.name.trim() ? rawField.name.trim() : '';
+        if (name && rawField.defaultValue !== undefined) {
+          existingDirDefaults.set(name, rawField.defaultValue);
+        }
+      }
+    }
+    const mergedInputFields = Array.isArray(input.inputFields)
+      ? input.inputFields.map((rawField) => {
+          if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) return rawField;
+          const field = rawField as Record<string, unknown>;
+          if (field.type !== 'directory') return field;
+          const name = typeof field.name === 'string' && field.name.trim() ? field.name.trim() : '';
+          if (
+            name &&
+            existingDirDefaults.has(name) &&
+            (!Object.hasOwn(field, 'defaultValue') || field.defaultValue === undefined)
+          ) {
+            return { ...field, defaultValue: existingDirDefaults.get(name) };
+          }
+          return field;
+        })
+      : (input.inputFields ?? []);
+
     const payload: Data = {
       ...(existingId ? { id: existingId } : {}),
       ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       name: input.name,
       goal: input.goal,
       steps: input.steps,
-      inputFields: input.inputFields ?? [],
+      inputFields: mergedInputFields,
       output: input.output,
       completion: input.completion,
       ...(Object.hasOwn(input, 'outputMode') ? { outputMode: input.outputMode } : {}),
       ...(Object.hasOwn(input, 'inputPresets') ? { inputPresets: input.inputPresets } : {}),
       ...(Object.hasOwn(input, 'notifyPolicy') ? { notifyPolicy: input.notifyPolicy } : {}),
       ...(Object.hasOwn(input, 'silentWhenNoUpdate') ? { silentWhenNoUpdate: input.silentWhenNoUpdate === true } : {}),
+      ...(Object.hasOwn(input, 'preRunGuard') ? { preRunGuard: input.preRunGuard } : {}),
       ...(Object.hasOwn(input, 'allowWebSearch') ? { allowWebSearch: input.allowWebSearch === true } : {}),
       ...(Object.hasOwn(input, 'selection') ? { selection: input.selection } : {}),
       ...(Object.hasOwn(input, 'edges')
@@ -398,7 +431,49 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
   'remote.flowDelete': handleFlowLifecycle,
 
   'remote.scheduleSave': async (ctx, input) => {
-    const res = await ctx.invokeHostAction('schedules.save', input);
+    let payload: Data = input;
+    const scheduleId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined;
+    if (scheduleId && input.mode === 'flow' && typeof input.targetId === 'string' && input.targetId.trim()) {
+      const targetId = input.targetId.trim();
+      const existingRule = ctx.store.get<Item & { mode?: string; targetId?: string; input?: Record<string, unknown> }>(
+        STORE_TABLES.schedules,
+        scheduleId,
+      );
+      const flow = ctx.store.get<Item & { inputFields?: Array<{ name?: string; type?: string }> }>(
+        STORE_TABLES.flows,
+        targetId,
+      );
+      if (
+        existingRule &&
+        existingRule.mode === 'flow' &&
+        existingRule.targetId === targetId &&
+        existingRule.input &&
+        typeof existingRule.input === 'object' &&
+        !Array.isArray(existingRule.input) &&
+        Array.isArray(flow?.inputFields)
+      ) {
+        const nextInput: Record<string, unknown> =
+          input.input && typeof input.input === 'object' && !Array.isArray(input.input)
+            ? { ...(input.input as Record<string, unknown>) }
+            : {};
+        let restored = false;
+        for (const field of flow.inputFields) {
+          if (field?.type !== 'directory' || typeof field.name !== 'string' || !field.name.trim()) continue;
+          const fieldName = field.name.trim();
+          if (
+            (!Object.hasOwn(nextInput, fieldName) || nextInput[fieldName] === undefined) &&
+            existingRule.input[fieldName] !== undefined
+          ) {
+            nextInput[fieldName] = existingRule.input[fieldName];
+            restored = true;
+          }
+        }
+        if (restored) {
+          payload = { ...input, input: nextInput };
+        }
+      }
+    }
+    const res = await ctx.invokeHostAction('schedules.save', payload);
     if (res.ok) {
       const rule = res.value as { id?: string; mode?: string; targetId?: string; sessionId?: string } | undefined;
       ctx.eventBus.emitFlowsOverview('schedule.changed', { ...(rule?.id ? { scheduleId: rule.id } : {}) });
