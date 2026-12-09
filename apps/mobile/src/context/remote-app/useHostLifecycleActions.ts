@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useCallback, useMemo } from 'react';
 import {
+  OFFICIAL_RELAY_URLS,
   RemoteProtocolError,
   type ActiveEntityRunSummary,
   type PairUriPayload,
@@ -10,6 +11,7 @@ import {
   type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
+import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { createBotChatController, MobileBotSummary, MobileModelCatalog } from '../../features/bots/botChatStore';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
@@ -47,7 +49,7 @@ import {
 import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { ConnectedHostSession } from '../../transport/connectHost';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
-import { executePairingSubmission } from '../../transport/pairingClient';
+import { executePairingSubmission, executeShortCodePairing } from '../../transport/pairingClient';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { detachActiveHostConnection, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
@@ -80,6 +82,7 @@ export interface HostLifecycleActionDeps {
   syncCursorByHostRef: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
   getActiveRpc: () => RemoteRpcClient | null;
+  onBeforeRealHostActivated?: () => void;
   rebuildMultiHostPool: (preferredHostId?: string) => Promise<void>;
   clearActiveWorkspaceView: () => void;
   syncPoolView: () => void;
@@ -129,6 +132,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     syncCursorByHostRef,
     pendingAttentionIdsByHostRef,
     getActiveRpc,
+    onBeforeRealHostActivated,
     rebuildMultiHostPool,
     clearActiveWorkspaceView,
     syncPoolView,
@@ -275,14 +279,17 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
 
         setPairingState({
           phase: 'connecting',
+          method: options?.method ?? 'qr',
           verifyCode: result.verifyCode,
           hostHint: defaultHostHint,
         });
 
+        onBeforeRealHostActivated?.();
         await hostManager.registerPairedHost(result.credential);
         await rebuildMultiHostPool(result.credential.hostId);
         setPairingState({
           phase: 'connected',
+          method: options?.method ?? 'qr',
           verifyCode: result.verifyCode,
           hostHint: defaultHostHint,
         });
@@ -293,13 +300,97 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           return false;
         }
         const code = err instanceof RemoteProtocolError ? err.code : err instanceof Error ? err.message : 'PAIR_FAILED';
-        setPairingState({ phase: 'error', errorCode: code });
+        setPairingState({ phase: 'error', method: options?.method ?? 'qr', errorCode: code });
         return false;
       } finally {
         if (pairingAbortRef.current === abort) pairingAbortRef.current = null;
       }
     },
-    [hostManager, pairingAbortRef, rebuildMultiHostPool, relayEnvRef, setPairingState, testEntryEnabled],
+    [
+      hostManager,
+      onBeforeRealHostActivated,
+      pairingAbortRef,
+      rebuildMultiHostPool,
+      relayEnvRef,
+      setPairingState,
+      testEntryEnabled,
+    ],
+  );
+
+  const pairWithShortCode = useCallback(
+    async (shortCode: string, options?: { customEndpoint?: string }): Promise<boolean> => {
+      pairingAbortRef.current?.abort();
+      const abort = new AbortController();
+      pairingAbortRef.current = abort;
+
+      const { deviceName, platform } = resolveMobileDeviceIdentity();
+      const officialRelayUrl = OFFICIAL_RELAY_URLS[testEntryEnabled ? relayEnvRef.current : 'production'];
+      const customEndpoint = options?.customEndpoint?.trim();
+      // Never fall back to the official relay when the user specified a custom or LAN endpoint (M17 §3.1).
+      const resolveEndpoints = customEndpoint ? [customEndpoint] : [officialRelayUrl];
+
+      setPairingState({
+        phase: 'resolving',
+        method: 'short_code',
+        hostHint: customEndpoint || officialRelayUrl,
+      });
+
+      try {
+        const result = await executeShortCodePairing({
+          shortCode,
+          resolveEndpoints,
+          deviceName,
+          platform,
+          signal: abort.signal,
+          onPhase: (phase, info) => {
+            setPairingState({
+              phase,
+              method: 'short_code',
+              verifyCode: info.verifyCode,
+              hostHint: info.endpoint,
+              expiresAt: info.expiresAt,
+            });
+          },
+        });
+
+        setPairingState({
+          phase: 'connecting',
+          method: 'short_code',
+          verifyCode: result.verifyCode,
+          hostHint: result.credential.lanHint || result.credential.relayUrl,
+        });
+
+        onBeforeRealHostActivated?.();
+        await hostManager.registerPairedHost(result.credential);
+        await rebuildMultiHostPool(result.credential.hostId);
+        setPairingState({
+          phase: 'connected',
+          method: 'short_code',
+          verifyCode: result.verifyCode,
+          hostHint: result.credential.lanHint || result.credential.relayUrl,
+        });
+        return true;
+      } catch (err) {
+        if (err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED') {
+          setPairingState({ phase: 'idle' });
+          return false;
+        }
+        const code = err instanceof RemoteProtocolError ? err.code : err instanceof Error ? err.message : 'PAIR_FAILED';
+        setPairingState({ phase: 'error', method: 'short_code', errorCode: code });
+        return false;
+      } finally {
+        if (pairingAbortRef.current === abort) pairingAbortRef.current = null;
+      }
+    },
+    [
+      hostManager,
+      onBeforeRealHostActivated,
+      pairingAbortRef,
+      rebuildMultiHostPool,
+      relayEnvRef,
+      setPairingState,
+      testEntryEnabled,
+    ],
   );
 
   const renameHost = useCallback(
@@ -526,16 +617,27 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       });
       const all = attCtrl.listAll();
       poolRef.current?.updateHostAttentions(hostId, all);
-      if (activeHostRef.current?.hostId === hostId) {
+      const isDemoHost = !activeHostRef.current && hostId === DEMO_HOST_ID;
+      if (activeHostRef.current?.hostId === hostId || isDemoHost) {
         setAttentions(all);
-        const rpc = connectionsByHostRef.current.get(hostId)?.rpc;
+        const rpc = isDemoHost ? getActiveRpc() : connectionsByHostRef.current.get(hostId)?.rpc;
         if (rpc) {
           const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
-          if (sum && activeHostRef.current?.hostId === hostId) setHostSummary(sum);
+          if (sum && (activeHostRef.current?.hostId === hostId || (!activeHostRef.current && isDemoHost))) {
+            setHostSummary(sum);
+          }
         }
       }
     },
-    [activeHostRef, attentionCtrlsByHostRef, connectionsByHostRef, poolRef, setAttentions, setHostSummary],
+    [
+      activeHostRef,
+      attentionCtrlsByHostRef,
+      connectionsByHostRef,
+      getActiveRpc,
+      poolRef,
+      setAttentions,
+      setHostSummary,
+    ],
   );
 
   const respondAttention = useCallback(
@@ -544,16 +646,20 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       decision: 'allow' | 'deny',
       options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
     ) => {
-      const hostId = activeHostRef.current?.hostId;
+      const hostId =
+        activeHostRef.current?.hostId ?? (attentionCtrlsByHostRef.current.has(DEMO_HOST_ID) ? DEMO_HOST_ID : undefined);
       if (!hostId) return;
       await respondHostAttention(hostId, attentionId, decision, options);
     },
-    [activeHostRef, respondHostAttention],
+    [activeHostRef, attentionCtrlsByHostRef, respondHostAttention],
   );
 
   const getAttentionFullPayload = useCallback(
     async (attentionId: string, hostId?: string) => {
-      const resolvedHostId = hostId ?? activeHostRef.current?.hostId;
+      const resolvedHostId =
+        hostId ??
+        activeHostRef.current?.hostId ??
+        (attentionCtrlsByHostRef.current.has(DEMO_HOST_ID) ? DEMO_HOST_ID : undefined);
       if (!resolvedHostId) return null;
       const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
       if (!attCtrl) return null;
@@ -635,6 +741,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       switchHost,
       cancelPairing,
       pairWithPayload,
+      pairWithShortCode,
       renameHost,
       removeHost,
       refreshWorkspace,
@@ -651,6 +758,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       disconnectAndReset,
       getAttentionFullPayload,
       pairWithPayload,
+      pairWithShortCode,
       probeRelayEnv,
       refreshWorkspace,
       removeHost,

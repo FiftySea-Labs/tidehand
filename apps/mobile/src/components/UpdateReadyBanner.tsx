@@ -1,17 +1,20 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
 import { translateMobile, type MobileLanguage } from '../i18n';
+import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 
 /**
  * Unobtrusive single-line pill shown only after an OTA update is already downloaded
  * and verified, or when a newer store binary is available.
+ * Suppressed during offline Demo Mode (App Store 2.5.2 compliance).
  */
 export function UpdateReadyBanner(props: { language: MobileLanguage }) {
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const { snapshot, applyUpdate, dismissUpdate } = useMobileUpdates();
   const { theme } = useMobileTheme();
   const pending = snapshot.pendingUpdate;
-  if (!pending) return null;
+  if (demoMode || !pending) return null;
 
   const isOta = pending.kind === 'ota_ready';
   const label = isOta

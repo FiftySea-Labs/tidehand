@@ -45,6 +45,7 @@ export interface RemoteSettingsActionDeps {
   qrModal: Accessor<ActiveQrModal | undefined>;
   setQrModal: Setter<ActiveQrModal | undefined>;
   setCopiedLink: Setter<boolean>;
+  setCopiedShortCode: Setter<boolean>;
   modalPendingPairing: Accessor<unknown>;
   getPairingDraft: (requestId: string) => PairingRoleDraft;
   renameDraft: Accessor<string>;
@@ -72,6 +73,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     qrModal,
     setQrModal,
     setCopiedLink,
+    setCopiedShortCode,
     modalPendingPairing,
     getPairingDraft,
     renameDraft,
@@ -478,6 +480,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
 
   async function openQrPairing() {
     setCopiedLink(false);
+    setCopiedShortCode(false);
     const existingPendingIds = (state()?.pendingPairings ?? []).map((p) => p.requestId);
     const openedAt = Date.now();
     if (!desktop()) {
@@ -487,12 +490,18 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       setQrModal({
         codeId: 'preview-qr',
         pairUri,
+        shortCode: 'K7M9-P4X2',
+        shortCodeScope: 'official',
         qrSvg,
         expiresAt: openedAt + 5 * 60 * 1000,
         openedAt,
         initialPendingIds: existingPendingIds,
       });
       return;
+    }
+    const previousModal = qrModal();
+    if (previousModal && !modalPendingPairing()) {
+      await invoke('remote.cancelPairing', { codeId: previousModal.codeId }).catch(() => {});
     }
     await action.execute(
       () => invoke<Omit<ActiveQrModal, 'openedAt' | 'initialPendingIds'>>('remote.startPairing', {}),
@@ -510,6 +519,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     const hasArrivedRequest = Boolean(modalPendingPairing());
     setQrModal(undefined);
     setCopiedLink(false);
+    setCopiedShortCode(false);
     if (desktop() && current && !skipCancel && !hasArrivedRequest) {
       await invoke('remote.cancelPairing', { codeId: current.codeId }).catch(() => {});
     }
@@ -523,6 +533,17 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       setCopiedLink(true);
     } catch {
       setCopiedLink(false);
+    }
+  }
+
+  async function copyPairingShortCode() {
+    const code = qrModal()?.shortCode;
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedShortCode(true);
+    } catch {
+      setCopiedShortCode(false);
     }
   }
 
@@ -661,6 +682,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     openQrPairing,
     closeQrPairing,
     copyPairingLink,
+    copyPairingShortCode,
     decidePairing,
     saveDeviceAcl,
     commitRename,

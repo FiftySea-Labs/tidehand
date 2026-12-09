@@ -3,6 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { CapabilitiesOverviewContent } from '../../src/components/CapabilitiesOverviewModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
 import { canInspectCapabilitiesOnHost, canManageCapabilitiesOnHost } from '../../src/features/security/aclPermissions';
 import {
   SettingsSection,
@@ -19,6 +20,7 @@ export default function SettingsCapabilitiesScreen() {
   const initialTab = tabParam === 'skills' ? 'skills' : tabParam === 'mcp' ? 'mcp' : undefined;
   const language = useHostSessionStore((s) => s.language);
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const connectionState = useHostSessionStore((s) => s.connectionState);
@@ -35,10 +37,11 @@ export default function SettingsCapabilitiesScreen() {
   } = useRemoteActions();
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const allowInspectCaps = Boolean(activeHost) && canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
-  const allowManageCaps = canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
+  const allowInspectCaps =
+    (Boolean(activeHost) || demoMode) && canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
+  const allowManageCaps = !demoMode && canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
   const isOnline = connectionState.kind === 'online';
-  const hostKey = activeHost?.hostId ?? 'none';
+  const hostKey = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : 'none');
 
   return (
     <SettingsSubScreenScaffold

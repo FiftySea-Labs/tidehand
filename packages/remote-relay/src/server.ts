@@ -350,8 +350,44 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         const body = await readJsonBody(req);
         const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim() : '';
         const ttlMs = typeof body.ttlMs === 'number' ? body.ttlMs : undefined;
-        const result = pairing.createJoinCode(host.hostId, joinCodeHash, ttlMs);
+        const shortCodeLookupHash =
+          typeof body.shortCodeLookupHash === 'string' ? body.shortCodeLookupHash.trim().toLowerCase() : '';
+        const sealedOffer = typeof body.sealedOffer === 'string' ? body.sealedOffer.trim() : '';
+        const shortCode =
+          shortCodeLookupHash && sealedOffer ? { lookupHash: shortCodeLookupHash, sealedOffer } : undefined;
+        const result = pairing.createJoinCode(host.hostId, joinCodeHash, ttlMs, shortCode);
         writeJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && route.kind === 'pair_cancel') {
+        const host = requireHost(req);
+        const body = await readJsonBody(req);
+        const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim().toLowerCase() : '';
+        if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
+        }
+        pairing.cancelJoinCode(host.hostId, joinCodeHash);
+        writeJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'POST' && route.kind === 'pair_short_resolve') {
+        const body = await readJsonBody(req);
+        const lookupHash = typeof body.lookupHash === 'string' ? body.lookupHash.trim().toLowerCase() : '';
+        const sourceIp = req.socket.remoteAddress ?? 'unknown';
+        const result = pairing.resolveShortCode(lookupHash, sourceIp);
+        writeJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && route.kind === 'pair_reveal') {
+        const host = requireHost(req);
+        const body = await readJsonBody(req);
+        const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+        const hostNonce = typeof body.hostNonce === 'string' ? body.hostNonce.trim() : '';
+        pairing.revealHostNonce(host.hostId, requestId, hostNonce);
+        writeJson(res, 200, { ok: true });
         return;
       }
 
@@ -388,7 +424,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
         const waitParam = Number(url.searchParams.get('waitMs') ?? '0');
         const waitMs = Number.isFinite(waitParam) && waitParam > 0 ? waitParam : 0;
-        const result = await pairing.poll(requestId, pollToken, waitMs);
+        const afterReveal = url.searchParams.get('afterReveal') === '1';
+        const result = await pairing.poll(requestId, pollToken, waitMs, afterReveal);
         writeJson(res, 200, result);
         return;
       }

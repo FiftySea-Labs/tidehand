@@ -137,6 +137,19 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '3. Inside a 1:1 owner BOT chat, the assistant can also author or update managed Skills directly using create_skill and update_skill with owner confirmation.',
     ].join('\n'),
   },
+  {
+    key: 'mobile-pairing',
+    title: 'Pairing Mobile App (QR Code, Short Pairing Code & Demo Mode)',
+    summary:
+      'How to connect the TideHand mobile app to your Mac via QR code or 8-character short pairing code, or explore offline Demo Mode.',
+    aliases: ['mobile', 'pair', 'qr', 'short code', 'demo', '手机', '配对', '配对码', '演示模式'],
+    content: [
+      '1. On Mac, open Settings -> Remote & mobile (or call open_settings_link({ scope: "settings", page: "remote" })), enable phone remote access, and click Connect new phone.',
+      '2. The pairing dialog shows both a QR code and an 8-character short pairing code (XXXX-XXXX). Scan the QR code or tap Enter pairing code on mobile (the input sheet auto-detects both 8-character short codes and full tidehand://pair links, with an optional custom relay or LAN address override).',
+      '3. Verify the 6-digit confirmation code matches on both devices, then click Allow on Mac to issue an end-to-end encrypted Ed25519 device certificate.',
+      '4. Without a Mac nearby, mobile users can tap Explore Demo Mode on the unpaired screen to preview sample BOTs, Flows, approvals, and read-only settings offline without affecting paired host credentials.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

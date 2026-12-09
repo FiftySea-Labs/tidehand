@@ -8,6 +8,7 @@ import {
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { useHostSessionStore } from '../../stores/remoteStores';
 import type { MobileChannelSummary } from '../bots/controlAndInsightsStore';
+import { DEMO_HOST_ID } from '../demo/demoFixtures';
 import { isOwnerAcl } from '../security/aclPermissions';
 
 export type MobilePushLevel = 'needs_me' | 'all' | 'off';
@@ -74,6 +75,7 @@ export const useSettingsRemoteDataStore = create<SettingsRemoteDataState>((set) 
  */
 export function useSyncHostSettingsRemoteData() {
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const connectionState = useHostSessionStore((s) => s.connectionState);
@@ -103,7 +105,7 @@ export function useSyncHostSettingsRemoteData() {
   }, [getSettingsOverview, hasOverview, isOnline, ownerAccess]);
 
   useEffect(() => {
-    const hostId = activeHost?.hostId ?? null;
+    const hostId = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : null);
     const store = useSettingsRemoteDataStore.getState();
     if (store.hostId !== hostId) {
       store.resetForHost(hostId);

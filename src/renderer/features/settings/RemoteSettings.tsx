@@ -126,6 +126,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const [testPushFeedback, setTestPushFeedback] = createSignal<FeedbackMessage | undefined>();
   const [qrModal, setQrModal] = createSignal<ActiveQrModal | undefined>();
   const [copiedLink, setCopiedLink] = createSignal(false);
+  const [copiedShortCode, setCopiedShortCode] = createSignal(false);
   const [nowTick, setNowTick] = createSignal(Date.now());
   const [renamingId, setRenamingId] = createSignal<string | undefined>();
   const [renameDraft, setRenameDraft] = createSignal('');
@@ -222,6 +223,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     qrModal,
     setQrModal,
     setCopiedLink,
+    setCopiedShortCode,
     modalPendingPairing,
     getPairingDraft,
     renameDraft,
@@ -410,6 +412,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             pendingPairing={modalPendingPairing()}
             remainingQrMs={remainingQrMs()}
             copiedLink={copiedLink()}
+            copiedShortCode={copiedShortCode()}
             pending={action.pending()}
             availableBots={availableBots()}
             familyPrincipals={familyPrincipals()}
@@ -418,6 +421,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             togglePairingBot={togglePairingBot}
             onRefreshQr={actions.openQrPairing}
             onCopyLink={actions.copyPairingLink}
+            onCopyShortCode={actions.copyPairingShortCode}
             onDecidePairing={actions.decidePairing}
             onClose={actions.closeQrPairing}
           />

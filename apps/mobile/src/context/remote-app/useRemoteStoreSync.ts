@@ -44,6 +44,7 @@ export interface RemoteStoreSyncParams {
   cacheStorage: ReturnType<typeof getSharedMobilePrefsStorage>;
   setNonGmsKeepaliveModeState: (next: NonGmsKeepaliveMode) => void;
   bootReady: boolean;
+  demoMode: boolean;
   hydrationState: WorkspaceHydrationState;
   quietStartUntil: number;
   language: MobileLanguage;
@@ -86,6 +87,7 @@ export function useRemoteStoreSync(params: RemoteStoreSyncParams) {
     cacheStorage,
     setNonGmsKeepaliveModeState,
     bootReady,
+    demoMode,
     hydrationState,
     quietStartUntil,
     language,
@@ -153,6 +155,7 @@ export function useRemoteStoreSync(params: RemoteStoreSyncParams) {
   useEffect(() => {
     useHostSessionStore.getState().patch({
       bootReady,
+      demoMode,
       hydrationState,
       quietStartUntil,
       language,
@@ -172,6 +175,7 @@ export function useRemoteStoreSync(params: RemoteStoreSyncParams) {
     });
   }, [
     bootReady,
+    demoMode,
     hydrationState,
     quietStartUntil,
     language,

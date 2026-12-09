@@ -52,6 +52,8 @@ export interface SettingsHomeListProps {
   onOpenLibrary: () => void;
   onOpenHostSwitcher: () => void;
   onOpenLanguagePicker: () => void;
+  onConnectMac?: () => void;
+  onExitDemo?: () => void;
   onDisconnectReset: () => Promise<void>;
 }
 
@@ -72,6 +74,8 @@ export function SettingsHomeList({
   onOpenLibrary,
   onOpenHostSwitcher,
   onOpenLanguagePicker,
+  onConnectMac,
+  onExitDemo,
   onDisconnectReset,
 }: SettingsHomeListProps) {
   const { theme, mode, presetId } = useMobileTheme();
@@ -85,6 +89,7 @@ export function SettingsHomeList({
   const testEntryEnabled = useHostSessionStore((s) => s.testEntryEnabled);
   const relayEnv = useHostSessionStore((s) => s.relayEnv);
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
@@ -153,6 +158,22 @@ export function SettingsHomeList({
       : mobileConnectionStatusLabel(language, indicator.status);
   const languageSummary = tMobile(language, 'mobile.settings.currentLanguageName');
 
+  function confirmExitDemo() {
+    Alert.alert(
+      tMobile(language, 'mobile.demo.exitConfirmTitle'),
+      tMobile(language, 'mobile.demo.exitConfirmMessage'),
+      [
+        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+        {
+          text: tMobile(language, 'mobile.demo.exitAction'),
+          onPress: () => {
+            onExitDemo?.();
+          },
+        },
+      ],
+    );
+  }
+
   function confirmDisconnect() {
     Alert.alert(
       tMobile(language, 'mobile.settings.disconnectConfirmTitle'),
@@ -181,106 +202,189 @@ export function SettingsHomeList({
         {translateMobile(language, 'tabSettings')}
       </Text>
 
-      {/* Connected Mac hero card */}
-      <View
-        style={[
-          styles.heroCard,
-          {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.border,
-            borderRadius: theme.radius.lg,
-          },
-        ]}
-        testID="settings.hostHeroCard"
-      >
-        <View style={styles.heroTopRow}>
-          <Pressable
-            onPress={() => {
-              tapSettingsHaptic();
-              onSelectSection('host');
-            }}
-            style={styles.heroIdentity}
-          >
-            <Text style={[styles.heroName, { color: theme.colors.text }]} numberOfLines={1}>
-              {activeHost?.hostName ?? tMobile(language, 'mobile.settings.notConnected')}
+      {/* Connected Mac hero card (or calm Demo Mode card when exploring without a paired Mac) */}
+      {demoMode && !activeHost ? (
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              borderRadius: theme.radius.lg,
+              padding: 16,
+              gap: 12,
+            },
+          ]}
+          testID="settings.demoHeroCard"
+        >
+          <View style={styles.heroMetaRow}>
+            <View style={[styles.demoStatusDot, { backgroundColor: theme.colors.info }]} />
+            <Text style={[styles.statusPillText, { color: theme.colors.info }]}>
+              {tMobile(language, 'mobile.demo.settingsCardBadge')}
             </Text>
-            <View style={styles.heroMetaRow}>
-              <View style={[styles.statusPill, { backgroundColor: badgePalette.bg, borderRadius: theme.radius.pill }]}>
-                <ConnectionDot status={indicator.status} size={6} />
-                <Text style={[styles.statusPillText, { color: badgePalette.fg }]}>
-                  {mobileConnectionStatusLabel(language, indicator.status)}
-                </Text>
-              </View>
-              {activeHost ? (
-                <Text style={[styles.heroSubMeta, { color: theme.colors.muted }]} numberOfLines={1}>
-                  {`${tMobile(language, 'mobile.settings.hostCountSummary', { count: hostPoolEntries.length })} · ${roleLabel}`}
-                </Text>
-              ) : null}
-            </View>
-          </Pressable>
-
-          <Pressable
-            testID="settings.switchHostBtn"
-            onPress={() => {
-              tapSettingsHaptic();
-              onOpenHostSwitcher();
-            }}
-            style={({ pressed }) => [
-              styles.switchBtn,
-              {
-                backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
-                borderRadius: theme.radius.pill,
-              },
-            ]}
-          >
-            <Text style={[styles.switchBtnText, { color: theme.colors.text }]}>
-              {tMobile(language, 'mobile.settings.switchHostAction')}
+          </View>
+          <View style={{ gap: 4 }}>
+            <Text style={[styles.heroName, { color: theme.colors.text }]}>
+              {tMobile(language, 'mobile.demo.settingsCardTitle')}
             </Text>
-            <Reicon name="chevronDown" color={theme.colors.muted} size={12} boxSize={14} />
-          </Pressable>
+            <Text style={[styles.heroSubMeta, { color: theme.colors.muted, lineHeight: 18 }]}>
+              {tMobile(language, 'mobile.demo.settingsCardDesc')}
+            </Text>
+          </View>
+          <View style={styles.demoActionsRow}>
+            <Pressable
+              testID="settings.demoConnectMacBtn"
+              onPress={() => {
+                tapSettingsHaptic();
+                onConnectMac?.();
+              }}
+              style={({ pressed }) => [
+                styles.demoPrimaryBtn,
+                {
+                  backgroundColor: theme.colors.ctaNeutral,
+                  borderRadius: theme.radius.pill,
+                  opacity: pressed ? 0.84 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.demoBtnText, { color: theme.colors.onCtaNeutral }]}>
+                {tMobile(language, 'mobile.demo.connectMacAction')}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="settings.demoExitBtn"
+              onPress={() => {
+                tapSettingsHaptic();
+                confirmExitDemo();
+              }}
+              style={({ pressed }) => [
+                styles.demoSecondaryBtn,
+                {
+                  backgroundColor: theme.colors.quiet,
+                  borderColor: theme.colors.border,
+                  borderRadius: theme.radius.pill,
+                  opacity: pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.demoBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.demo.exitAction')}
+              </Text>
+            </Pressable>
+          </View>
         </View>
+      ) : (
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              borderRadius: theme.radius.lg,
+            },
+          ]}
+          testID="settings.hostHeroCard"
+        >
+          <View style={styles.heroTopRow}>
+            <Pressable
+              onPress={() => {
+                tapSettingsHaptic();
+                onSelectSection('host');
+              }}
+              style={styles.heroIdentity}
+            >
+              <Text style={[styles.heroName, { color: theme.colors.text }]} numberOfLines={1}>
+                {activeHost?.hostName ?? tMobile(language, 'mobile.settings.notConnected')}
+              </Text>
+              <View style={styles.heroMetaRow}>
+                <View
+                  style={[styles.statusPill, { backgroundColor: badgePalette.bg, borderRadius: theme.radius.pill }]}
+                >
+                  <ConnectionDot status={indicator.status} size={6} />
+                  <Text style={[styles.statusPillText, { color: badgePalette.fg }]}>
+                    {mobileConnectionStatusLabel(language, indicator.status)}
+                  </Text>
+                </View>
+                {activeHost ? (
+                  <Text style={[styles.heroSubMeta, { color: theme.colors.muted }]} numberOfLines={1}>
+                    {`${tMobile(language, 'mobile.settings.hostCountSummary', { count: hostPoolEntries.length })} · ${roleLabel}`}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
 
-        {attentionCount > 0 ? (
-          <Pressable
-            testID="settings.heroAttentionStrip"
-            onPress={() => {
-              tapSettingsHaptic();
-              onSelectSection('host');
-            }}
-            style={({ pressed }) => [
-              styles.attentionStrip,
-              {
-                borderTopColor: theme.colors.border,
-                backgroundColor: pressed ? theme.colors.quiet : 'transparent',
-              },
-            ]}
-          >
-            <Reicon
-              name="alertCircle"
-              color={topAttentionSeverity === 'error' ? theme.colors.danger : theme.colors.warning}
-              size={15}
-              boxSize={18}
+            <Pressable
+              testID="settings.switchHostBtn"
+              onPress={() => {
+                tapSettingsHaptic();
+                onOpenHostSwitcher();
+              }}
+              style={({ pressed }) => [
+                styles.switchBtn,
+                {
+                  backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+                  borderRadius: theme.radius.pill,
+                },
+              ]}
+            >
+              <Text style={[styles.switchBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.settings.switchHostAction')}
+              </Text>
+              <Reicon name="chevronDown" color={theme.colors.muted} size={12} boxSize={14} />
+            </Pressable>
+          </View>
+
+          {attentionCount > 0 ? (
+            <Pressable
+              testID="settings.heroAttentionStrip"
+              onPress={() => {
+                tapSettingsHaptic();
+                onSelectSection('host');
+              }}
+              style={({ pressed }) => [
+                styles.attentionStrip,
+                {
+                  borderTopColor: theme.colors.border,
+                  backgroundColor: pressed ? theme.colors.quiet : 'transparent',
+                },
+              ]}
+            >
+              <Reicon
+                name="alertCircle"
+                color={topAttentionSeverity === 'error' ? theme.colors.danger : theme.colors.warning}
+                size={15}
+                boxSize={18}
+              />
+              <Text style={[styles.attentionText, { color: theme.colors.text }]} numberOfLines={1}>
+                {tMobile(language, 'mobile.settings.hostOverviewAttentionCount', { count: attentionCount })}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
+            </Pressable>
+          ) : null}
+        </View>
+      )}
+
+      {/* Group 1: Current Host (or Demo Workspace read-only preview) */}
+      {activeHost || demoMode ? (
+        <SettingsSection
+          title={
+            demoMode && !activeHost
+              ? tMobile(language, 'mobile.demo.settingsGroupWorkspace')
+              : tMobile(language, 'mobile.settings.groupHost')
+          }
+          testID="settings.group.host"
+        >
+          {activeHost ? (
+            <SettingsNavRow
+              icon="wifi"
+              title={tMobile(language, 'mobile.settings.hostOverviewAndAccess')}
+              value={hostSummary.text}
+              valueTone={hostSummary.tone}
+              selected={selectedSection === 'host'}
+              onPress={() => onSelectSection('host')}
+              testID="settings.nav.host"
             />
-            <Text style={[styles.attentionText, { color: theme.colors.text }]} numberOfLines={1}>
-              {tMobile(language, 'mobile.settings.hostOverviewAttentionCount', { count: attentionCount })}
-            </Text>
-            <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {/* Group 1: Current Host */}
-      {activeHost ? (
-        <SettingsSection title={tMobile(language, 'mobile.settings.groupHost')} testID="settings.group.host">
-          <SettingsNavRow
-            icon="wifi"
-            title={tMobile(language, 'mobile.settings.hostOverviewAndAccess')}
-            value={hostSummary.text}
-            valueTone={hostSummary.tone}
-            selected={selectedSection === 'host'}
-            onPress={() => onSelectSection('host')}
-            testID="settings.nav.host"
-          />
+          ) : null}
           {allowViewUsage ? (
             <SettingsNavRow
               icon="clock"
@@ -409,16 +513,18 @@ export function SettingsHomeList({
         />
       </SettingsSection>
 
-      {/* Danger Zone */}
-      <SettingsSection testID="settings.group.danger">
-        <SettingsActionRow
-          title={tMobile(language, 'mobile.settings.disconnectPairAgain')}
-          tone="danger"
-          centered
-          onPress={confirmDisconnect}
-          testID="settings.disconnectReset"
-        />
-      </SettingsSection>
+      {/* Danger Zone (hidden in Demo Mode when no real Mac is paired) */}
+      {activeHost ? (
+        <SettingsSection testID="settings.group.danger">
+          <SettingsActionRow
+            title={tMobile(language, 'mobile.settings.disconnectPairAgain')}
+            tone="danger"
+            centered
+            onPress={confirmDisconnect}
+            testID="settings.disconnectReset"
+          />
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }
@@ -507,5 +613,34 @@ const styles = StyleSheet.create({
     minWidth: 0,
     fontSize: 13,
     fontWeight: '500',
+  },
+  demoStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  demoActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 2,
+  },
+  demoPrimaryBtn: {
+    flex: 1,
+    minHeight: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  demoSecondaryBtn: {
+    minHeight: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  demoBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

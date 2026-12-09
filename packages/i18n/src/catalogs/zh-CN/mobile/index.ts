@@ -2,6 +2,7 @@ import { defineTranslation } from '../../../message';
 import { enMobileCore } from '../../en/mobile/index';
 import { zhCNMobileBase } from './base';
 import { zhCNMobileBots } from './bots';
+import { zhCNMobileDemo } from './demo';
 import { zhCNMobileFlows } from './flows';
 import { zhCNMobileInbox } from './inbox';
 import { zhCNMobileLibrary } from './library';
@@ -85,6 +86,7 @@ export const zhCNMobile = {
   ...zhCNMobileCore,
   ...zhCNMobileBase,
   ...zhCNMobilePair,
+  ...zhCNMobileDemo,
   ...zhCNMobileSettings,
   ...zhCNMobileInbox,
   ...zhCNMobileFlows,

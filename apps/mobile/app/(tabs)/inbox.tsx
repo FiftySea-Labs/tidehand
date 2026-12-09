@@ -39,6 +39,7 @@ import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileAttentionItem } from '../../src/features/attention/attentionStore';
 import type { MobileFlowOptimizationView } from '../../src/features/flows/flowRetrospective';
+import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
 import { formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
@@ -80,6 +81,7 @@ export default function InboxTab() {
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const bots = useRosterStore((s) => s.bots);
@@ -176,8 +178,8 @@ export default function InboxTab() {
 
   const hasUnifiedCap = hostCapabilities.has('unified-inbox-v1');
   const multiHost = hostPoolEntries.length > 1;
-  const activeHostId = activeHost?.hostId ?? '';
-  const activeHostAlias = activeHost?.hostName ?? 'Mac';
+  const activeHostId = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : '');
+  const activeHostAlias = activeHost?.hostName ?? (demoMode ? tMobile(language, 'mobile.demo.hostAlias') : 'Mac');
 
   useFocusEffect(
     useCallback(() => {

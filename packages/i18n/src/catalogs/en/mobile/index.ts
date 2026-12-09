@@ -1,6 +1,7 @@
 import { defineMessages } from '../../../message';
 import { enMobileBase } from './base';
 import { enMobileBots } from './bots';
+import { enMobileDemo } from './demo';
 import { enMobileFlows } from './flows';
 import { enMobileInbox } from './inbox';
 import { enMobileLibrary } from './library';
@@ -84,6 +85,7 @@ export const enMobile = {
   ...enMobileCore,
   ...enMobileBase,
   ...enMobilePair,
+  ...enMobileDemo,
   ...enMobileSettings,
   ...enMobileInbox,
   ...enMobileFlows,

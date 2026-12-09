@@ -22,6 +22,7 @@ import { createDebouncedMetaPersister, toCacheableConversations } from '../featu
 import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
 import { bindRosterPrefsStorage } from '../features/groups/rosterPrefsStore';
 import type { createAttentionController, MobileAttentionItem } from '../features/attention/attentionStore';
+import { DEMO_HOST_ID } from '../features/demo/demoFixtures';
 import {
   createBotChatController,
   type MobileActiveRunStream,
@@ -101,7 +102,9 @@ import type {
 } from './remote-app/types';
 import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
 import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
+import { resetActiveWorkspaceView } from './remote-app/clearWorkspaceView';
 import { useBotConversationActions } from './remote-app/useBotConversationActions';
+import { useDemoModeController } from './remote-app/useDemoModeController';
 import { useFilesAndBotLifecycleActions } from './remote-app/useFilesAndBotLifecycleActions';
 import { useFlowAndScheduleActions } from './remote-app/useFlowAndScheduleActions';
 import { useGovernanceAndInboxActions } from './remote-app/useGovernanceAndInboxActions';
@@ -187,6 +190,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [connectionState, setConnectionState] = useState<ConnectionState>({ kind: 'unpaired' });
   const [pairingState, setPairingState] = useState<PairingProgressState>({ phase: 'idle' });
   const [activeHost, setActiveHost] = useState<PairedHostCredential | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
   const [hostPoolEntries, setHostPoolEntries] = useState<HostPoolEntryState[]>([]);
   const [allPendingAttentions, setAllPendingAttentions] = useState<CrossHostAttentionItem[]>([]);
   const [pushStatus, setPushStatus] = useState<PushRegistrationStatus | null>(null);
@@ -247,6 +251,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const flushHostOutboxRef = useRef<((hostId: string) => Promise<void>) | null>(null);
   const activeHostRef = useRef<PairedHostCredential | null>(activeHost);
   activeHostRef.current = activeHost;
+  const demoModeRef = useRef<boolean>(demoMode);
+  demoModeRef.current = demoMode;
   const hydrationStateRef = useRef<WorkspaceHydrationState>(hydrationState);
   hydrationStateRef.current = hydrationState;
   const hostSwitchEpochRef = useRef<number>(0);
@@ -355,9 +361,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     };
   }, []);
 
+  const syncDemoLanguageRef = useRef<((next: MobileLanguage) => void) | null>(null);
+
   const setLanguage = useCallback((next: MobileLanguage) => {
     setLanguageState(next);
     void Promise.resolve(cacheStorage.setItem(LANGUAGE_STORAGE_KEY, next)).catch(() => {});
+    syncDemoLanguageRef.current?.(next);
   }, []);
 
   const syncPoolView = useCallback(() => {
@@ -484,40 +493,45 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     });
   }, []);
 
+  const workspaceSetters = useMemo(
+    () => ({
+      setBots,
+      setBotGroups,
+      setFlowGroups,
+      setSidebarPrefs,
+      setGroupChats,
+      setGroupSessionsByChat,
+      setGroupMessagesBySession,
+      setConversationsByBot,
+      setMessagesBySession,
+      setHasMoreBySession,
+      setQueuedBySession,
+      setFlows,
+      setSchedules,
+      setAttentions,
+      setHostSummary,
+      setEffectiveAcl,
+      setHostCapabilities,
+      setHydrationState,
+      setQuietStartUntil,
+    }),
+    [],
+  );
+
   const clearActiveWorkspaceView = useCallback(() => {
-    streamBatcherRef.current?.clear();
-    chatCtrlRef.current?.dispose();
-    chatCtrlRef.current = null;
-    flowCtrlRef.current = null;
-    runTargetRef.current.clear();
-    activeBotSessionRef.current.clear();
-    activeGroupSessionRef.current.clear();
-    nextBeforeSeqRef.current = {};
-    pageEtagBySessionRef.current.clear();
-    useRunStreamStore.getState().clearActiveRuns();
-    setBots([]);
-    setBotGroups([]);
-    setFlowGroups([]);
-    setSidebarPrefs(null);
-    setGroupChats([]);
-    setGroupSessionsByChat({});
-    setGroupMessagesBySession({});
-    setConversationsByBot({});
-    setMessagesBySession({});
-    setHasMoreBySession({});
-    setQueuedBySession({});
-    useRunStreamStore.getState().clearAllFailedRuns();
-    setFlows([]);
-    setSchedules([]);
-    setAttentions([]);
-    useAttentionStore.getState().setActiveHostUnifiedInbox(null);
-    setHostSummary(null);
-    setEffectiveAcl(null);
-    setHostCapabilities(new Set());
-    setHydrationState('empty');
-    hydrationStateRef.current = 'empty';
-    setQuietStartUntil(0);
-  }, []);
+    resetActiveWorkspaceView({
+      streamBatcherRef,
+      chatCtrlRef,
+      flowCtrlRef,
+      runTargetRef,
+      activeBotSessionRef,
+      activeGroupSessionRef,
+      nextBeforeSeqRef,
+      pageEtagBySessionRef,
+      hydrationStateRef,
+      ...workspaceSetters,
+    });
+  }, [workspaceSetters]);
 
   const { runPageCacheWrite, hydrateOfflinePagesLazy, hydrateOfflineSkeleton } = useOfflineCacheHydration({
     workspaceCache,
@@ -528,29 +542,38 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     hydrationStateRef,
     pageRestoreLockRef,
     deferredPageWritesRef,
-    setBots,
-    setBotGroups,
-    setFlowGroups,
-    setSidebarPrefs,
-    setGroupChats,
-    setFlows,
-    setSchedules,
-    setEffectiveAcl,
-    setHostCapabilities,
-    setHostSummary,
-    setHydrationState,
-    setQuietStartUntil,
-    setConversationsByBot,
-    setMessagesBySession,
-    setGroupSessionsByChat,
-    setGroupMessagesBySession,
+    ...workspaceSetters,
   });
 
+  const { demoHandleRef, enterDemoMode, exitDemoMode, syncDemoLanguage } = useDemoModeController({
+    languageRef,
+    activeHostRef,
+    demoModeRef,
+    setDemoMode,
+    hydrationStateRef,
+    chatCtrlRef,
+    flowCtrlRef,
+    attentionCtrlsByHostRef,
+    runTargetRef,
+    streamBatcherRef,
+    clearActiveWorkspaceView,
+    clearRunTarget,
+    removeQueuedRun,
+    setProjectedSessionMessages,
+    setAllPendingAttentions,
+    setConnectionState,
+    ...workspaceSetters,
+  });
+  syncDemoLanguageRef.current = syncDemoLanguage;
+
   const getActiveRpc = useCallback((): RemoteRpcClient | null => {
+    if (demoModeRef.current && demoHandleRef.current) {
+      return demoHandleRef.current.rpc;
+    }
     const hostId = activeHostRef.current?.hostId;
     if (!hostId) return null;
     return connectionsByHostRef.current.get(hostId)?.rpc ?? null;
-  }, []);
+  }, [demoHandleRef, demoModeRef]);
 
   const hydrateBotActiveRuns = useCallback(
     (
@@ -907,9 +930,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setRelayEnvState,
     setActiveHost,
     setBootReady,
-    setAttentions,
-    setEffectiveAcl,
-    setHostCapabilities,
+    ...workspaceSetters,
     clearActiveWorkspaceView,
     syncPoolView,
     hydrateOfflineSkeleton,
@@ -954,15 +975,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setNonGmsKeepaliveModeState,
     setActiveHost,
     setPairingState,
-    setHostSummary,
-    setBots,
-    setBotGroups,
-    setFlowGroups,
-    setSidebarPrefs,
-    setGroupChats,
-    setFlows,
-    setSchedules,
-    setAttentions,
+    ...workspaceSetters,
+    onBeforeRealHostActivated: exitDemoMode,
   });
   const { switchHost, refreshWorkspace } = hostLifecycleActions;
 
@@ -1109,11 +1123,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     workspaceCache,
     setProjectedBotConversations,
     setProjectedSessionMessages,
-    setBots,
-    setConversationsByBot,
-    setMessagesBySession,
-    setHasMoreBySession,
-    setQueuedBySession,
+    ...workspaceSetters,
   });
   flushHostOutboxRef.current = flushHostOutbox;
 
@@ -1268,6 +1278,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   const resolveHostRpc = useCallback(
     (targetHostId?: string): { rpc: RemoteRpcClient; resolvedHostId: string } | null => {
+      if (demoModeRef.current && demoHandleRef.current) {
+        return { rpc: demoHandleRef.current.rpc, resolvedHostId: DEMO_HOST_ID };
+      }
       const resolvedHostId = targetHostId || activeHostRef.current?.hostId;
       if (!resolvedHostId) return null;
       const conn = connectionsByHostRef.current.get(resolvedHostId);
@@ -1309,6 +1322,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     connectionState,
     pairingState,
     activeHost,
+    demoMode,
     hostPoolEntries,
     pushStatus,
     gmsAvailable,
@@ -1373,15 +1387,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     attentionCtrlsByHostRef,
     groupSessionsByChatRef,
     activeGroupSessionRef,
-    setSidebarPrefs,
-    setBotGroups,
-    setBots,
-    setGroupChats,
-    setFlowGroups,
-    setFlows,
-    setSchedules,
-    setGroupSessionsByChat,
-    setGroupMessagesBySession,
+    ...workspaceSetters,
   });
 
   const capabilitiesAndOnboardingActions = useCapabilitiesAndOnboardingActions({
@@ -1393,6 +1399,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({
       setLanguage,
+      enterDemoMode,
+      exitDemoMode,
       loadBotConversation,
       reconcileTerminalRun,
       handoffFlowToBot,
@@ -1407,6 +1415,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     }),
     [
       setLanguage,
+      enterDemoMode,
+      exitDemoMode,
       loadBotConversation,
       reconcileTerminalRun,
       handoffFlowToBot,

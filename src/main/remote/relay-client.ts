@@ -67,6 +67,8 @@ export interface HostRelayClientOptions {
     platform: string;
     devicePubKey: string;
     proof: string;
+    mode?: 'qr' | 'short_code';
+    deviceNonce?: string;
     createdAt: number;
     expiresAt: number;
   }) => Promise<unknown>;
@@ -764,8 +766,28 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       }
       if (getStatus() !== 'online') throw new Error('RELAY_CONNECT_TIMEOUT');
     },
-    async registerJoinCode(joinCodeHash: string, ttlMs: number) {
-      await relayPost('/v1/pair/create', { joinCodeHash, ttlMs });
+    async registerJoinCode(
+      joinCodeHash: string,
+      ttlMs: number,
+      shortCode?: { shardKey: string; lookupHash: string; sealedOffer: string },
+    ) {
+      await relayPost('/v1/pair/create', {
+        joinCodeHash,
+        ttlMs,
+        ...(shortCode
+          ? {
+              shortCodeShardKey: shortCode.shardKey,
+              shortCodeLookupHash: shortCode.lookupHash,
+              sealedOffer: shortCode.sealedOffer,
+            }
+          : {}),
+      });
+    },
+    async cancelJoinCode(joinCodeHash: string) {
+      await relayPost('/v1/pair/cancel', { joinCodeHash });
+    },
+    async revealHostNonce(requestId: string, hostNonce: string) {
+      await relayPost('/v1/pair/reveal', { requestId, hostNonce });
     },
     async decidePairing(requestId: string, approve: boolean, cert?: DeviceCert, relayToken?: string) {
       await relayPost('/v1/pair/decide', {

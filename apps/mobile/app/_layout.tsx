@@ -1,15 +1,16 @@
 import '../src/transport/polyfills';
 import { useEffect, useMemo } from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
 import { useFonts } from 'expo-font';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaInsetsContext, SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { enableFreeze } from 'react-native-screens';
 import { AdaptiveTabletShell } from '../src/components/AdaptiveTabletShell';
 import { AppLockProvider } from '../src/components/AppLockGate';
+import { DemoModeBanner } from '../src/components/DemoModeBanner';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
@@ -31,7 +32,7 @@ import {
 } from '../src/features/telemetry/runtime';
 import { registerConnectTelemetryReporter } from '../src/transport/connectHost';
 import { registerPairingTelemetryReporter } from '../src/transport/pairingClient';
-import { useMobileLanguage } from '../src/stores/remoteStores';
+import { useHostSessionStore, useMobileLanguage } from '../src/stores/remoteStores';
 import { resolveWindowSizeClass } from '../src/theme/adaptiveLayout';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
 
@@ -55,6 +56,14 @@ const GEIST_FONTS = {
 function RootNavigator() {
   const { theme, mode, presetId } = useMobileTheme();
   const language = useMobileLanguage();
+  const demoMode = useHostSessionStore((s) => s.demoMode);
+  const pathname = usePathname();
+  const safeInsets = useSafeAreaInsets();
+  const demoBannerVisible = demoMode && !pathname.startsWith('/pair');
+  const childSafeInsets = useMemo(
+    () => (demoBannerVisible ? { ...safeInsets, top: 0 } : safeInsets),
+    [demoBannerVisible, safeInsets],
+  );
   useEffect(() => {
     syncMobileTelemetryAppearance({ mode, preset: presetId });
   }, [mode, presetId]);
@@ -76,10 +85,15 @@ function RootNavigator() {
           <KeyCommandHost language={language}>
             <NativeShareIntentBridge />
             <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
-            <AdaptiveTabletShell>
-              <Stack screenOptions={stackScreenOptions} />
-              <MobileTelemetryNoticePill language={language} />
-            </AdaptiveTabletShell>
+            <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+              <DemoModeBanner />
+              <SafeAreaInsetsContext.Provider value={childSafeInsets}>
+                <AdaptiveTabletShell>
+                  <Stack screenOptions={stackScreenOptions} />
+                  <MobileTelemetryNoticePill language={language} />
+                </AdaptiveTabletShell>
+              </SafeAreaInsetsContext.Provider>
+            </View>
           </KeyCommandHost>
         </AppLockProvider>
       </ForcedUpdateGate>

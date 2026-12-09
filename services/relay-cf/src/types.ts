@@ -1,7 +1,9 @@
 export interface Env {
   RELAY_HUB: DurableObjectNamespace;
+  PAIR_CODE_INDEX?: DurableObjectNamespace;
   RL_REGISTER?: RateLimit;
   RL_PAIR_SUBMIT?: RateLimit;
+  RL_PAIR_SHORT_RESOLVE?: RateLimit;
   RL_PAIR_POLL?: RateLimit;
   RL_WS_CONNECT?: RateLimit;
   RL_HOST_CONTROL?: RateLimit;

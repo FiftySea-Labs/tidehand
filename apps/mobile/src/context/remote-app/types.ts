@@ -122,7 +122,16 @@ export interface QueuedSessionRun {
 }
 
 export interface PairingProgressState {
-  phase: 'idle' | 'submitting' | 'awaiting_approval' | 'connecting' | 'connected' | 'error';
+  phase:
+    | 'idle'
+    | 'resolving'
+    | 'submitting'
+    | 'handshaking'
+    | 'awaiting_approval'
+    | 'connecting'
+    | 'connected'
+    | 'error';
+  method?: 'qr' | 'manual' | 'short_code';
   verifyCode?: string;
   hostHint?: string;
   errorCode?: string;
@@ -165,6 +174,7 @@ export interface MobileConnectionSecurityEvent {
 
 export interface RemoteAppContextValue {
   bootReady: boolean;
+  demoMode: boolean;
   language: MobileLanguage;
   setLanguage: (lang: MobileLanguage) => void;
   testEntryEnabled: boolean;
@@ -205,7 +215,10 @@ export interface RemoteAppContextValue {
   allPendingAttentions: CrossHostAttentionItem[];
   pendingAttentionCount: number;
   pairWithPayload: (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }) => Promise<boolean>;
+  pairWithShortCode: (shortCode: string, options?: { customEndpoint?: string }) => Promise<boolean>;
   cancelPairing: () => void;
+  enterDemoMode: () => void;
+  exitDemoMode: () => void;
   switchHost: (hostId: string) => Promise<void>;
   renameHost: (hostId: string, alias: string) => Promise<void>;
   removeHost: (hostId: string) => Promise<boolean>;
@@ -833,6 +846,7 @@ export interface RemoteAppContextValue {
 export type RemoteAppActionsValue = Omit<
   RemoteAppContextValue,
   | 'bootReady'
+  | 'demoMode'
   | 'language'
   | 'testEntryEnabled'
   | 'relayEnv'

@@ -161,6 +161,14 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.ownerUserIdOptional': '管理员用户 ID（可选）',
   'desktop.settingsRemote.pairedDevices': '已配对设备',
   'desktop.settingsRemote.pairingQrCode': '配对二维码',
+  'desktop.settingsRemote.pairingShortCode': '短配对码',
+  'desktop.settingsRemote.copyShortCode': '复制配对码',
+  'desktop.settingsRemote.shortCodeLanOnlyHint':
+    '仅局域网模式：请在手机端输入配对码，并在「自定义地址」中填写 {endpoint}。',
+  'desktop.settingsRemote.shortCodeCustomRelayHint':
+    '自建中继模式：请在手机端输入配对码，并在「自定义地址」中填写 {endpoint}。',
+  'desktop.settingsRemote.shortCodeRequestBadge': '短配对码请求',
+  'desktop.settingsRemote.shortCodeVerifyMatchHint': '请先核对上方 6 位验证码与手机屏幕完全一致，再点击确认允许。',
   'desktop.settingsRemote.pendingPairingConfirmation': '待确认配对申请',
   'desktop.settingsRemote.permissions': '访问权限 · {deviceName}',
   'desktop.settingsRemote.permissions2': '权限',

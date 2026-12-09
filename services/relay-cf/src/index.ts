@@ -7,10 +7,11 @@ import {
 } from '@tidehand/remote-protocol';
 import { resolveHostIdFromAuth, resolveHostIdFromRequestId, resolveHostIdFromWebhookToken, sha256Hex } from './auth';
 import { RelayHostHub } from './hub-do';
+import { ShortCodeIndexDO } from './short-code-index-do';
 import { recordRelayHttpMetric } from './metrics';
 import { INTERNAL_HOST_ID_HEADER, MAX_HTTP_BODY_BYTES, type Env } from './types';
 
-export { RelayHostHub };
+export { RelayHostHub, ShortCodeIndexDO };
 
 const encoder = new TextEncoder();
 
@@ -156,6 +157,34 @@ async function handleRelayFetch(request: Request, env: Env, pathname: string): P
     return forwardToHostDo(env, hostId, request, body.text, true);
   }
 
+  // 2a. Short pairing code resolve (edge rate-limited 5 req/min/IP, routed to 32-shard DO).
+  if (method === 'POST' && route.kind === 'pair_short_resolve') {
+    const limited = await checkRateLimit(
+      env.RL_PAIR_SHORT_RESOLVE ?? env.RL_PAIR_SUBMIT,
+      `short:${clientIp(request)}`,
+      60,
+    );
+    if (limited) return limited;
+    const body = await readBoundedJson(request);
+    if (body instanceof Response) return body;
+    const shardKey = typeof body.parsed.shardKey === 'string' ? body.parsed.shardKey.trim().toUpperCase() : '';
+    const lookupHash = typeof body.parsed.lookupHash === 'string' ? body.parsed.lookupHash.trim().toLowerCase() : '';
+    if (!/^[0-9A-HJKMNP-TV-Z]$/.test(shardKey) || !/^[a-f0-9]{64}$/.test(lookupHash)) {
+      return jsonResponse(400, { error: { code: 'PAIR_CODE_INVALID' } });
+    }
+    if (!env.PAIR_CODE_INDEX) {
+      return jsonResponse(503, { error: { code: 'SHORT_CODE_UNAVAILABLE' } });
+    }
+    const stub = env.PAIR_CODE_INDEX.get(env.PAIR_CODE_INDEX.idFromName(`shard-${shardKey}`));
+    return stub.fetch(
+      new Request(request.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ lookupHash }),
+      }),
+    ) as unknown as Promise<Response>;
+  }
+
   // 2. Pairing submission (extracts hostId from body; edge rate-limited per IP).
   if (method === 'POST' && route.kind === 'pair_submit') {
     const limited = await checkRateLimit(env.RL_PAIR_SUBMIT, `pair:${clientIp(request)}`, 60);
@@ -232,7 +261,9 @@ async function handleRelayFetch(request: Request, env: Env, pathname: string): P
   // 6. Authenticated host control endpoints (edge rate-limited per IP and per hostId before DO lookup).
   const hostRoutes = new Set([
     '/v1/pair/create',
+    '/v1/pair/cancel',
     '/v1/pair/pending',
+    '/v1/pair/reveal',
     '/v1/pair/decide',
     '/v1/peers/admit',
     '/v1/peers/admit-batch',

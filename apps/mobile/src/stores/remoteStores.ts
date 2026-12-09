@@ -49,7 +49,16 @@ export interface RemoteQueuedSessionRun {
 }
 
 export interface RemotePairingProgressState {
-  phase: 'idle' | 'submitting' | 'awaiting_approval' | 'connecting' | 'connected' | 'error';
+  phase:
+    | 'idle'
+    | 'resolving'
+    | 'submitting'
+    | 'handshaking'
+    | 'awaiting_approval'
+    | 'connecting'
+    | 'connected'
+    | 'error';
+  method?: 'qr' | 'manual' | 'short_code';
   verifyCode?: string;
   hostHint?: string;
   errorCode?: string;
@@ -348,6 +357,7 @@ export type WorkspaceHydrationState = 'empty' | 'cached' | 'live';
 
 export interface HostSessionStoreState {
   bootReady: boolean;
+  demoMode: boolean;
   hydrationState: WorkspaceHydrationState;
   quietStartUntil: number;
   language: MobileLanguage;
@@ -371,6 +381,7 @@ const EMPTY_CAPABILITIES: ReadonlySet<string> = new Set();
 
 export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
   bootReady: false,
+  demoMode: false,
   hydrationState: 'empty',
   quietStartUntil: 0,
   language: 'en',
@@ -796,6 +807,7 @@ export function resetAllRemoteStores(): void {
     connectionState: { kind: 'unpaired' },
     pairingState: { phase: 'idle' },
     activeHost: null,
+    demoMode: false,
     hostPoolEntries: [],
     pushStatus: null,
     gmsAvailable: true,

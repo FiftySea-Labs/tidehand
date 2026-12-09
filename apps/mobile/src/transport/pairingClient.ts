@@ -1,5 +1,8 @@
 import type { PairUriPayload } from '@tidehand/remote-protocol';
-import { executePairingSubmission as executeSharedPairingSubmission } from '@tidehand/remote-client';
+import {
+  executePairingSubmission as executeSharedPairingSubmission,
+  executeShortCodePairingSubmission as executeSharedShortCodePairingSubmission,
+} from '@tidehand/remote-client';
 import { mobileCryptoProvider } from './mobileCrypto';
 import type { PairedHostCredential } from './secureStore';
 
@@ -81,6 +84,62 @@ export async function executePairingSubmission(
     pairingTelemetryReporter?.({
       route: defaultRoute,
       method,
+      outcome: 'failed',
+      failCode: safePairingFailCode(error),
+    });
+    throw error;
+  }
+}
+
+export interface ExecuteShortCodePairingClientOptions {
+  shortCode: string;
+  resolveEndpoints: string[];
+  deviceName: string;
+  platform: 'ios' | 'android';
+  lanTimeoutMs?: number;
+  revealTimeoutMs?: number;
+  pollWaitMs?: number;
+  maxPollAttempts?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  onPhase?: (
+    phase: 'resolving' | 'submitting' | 'handshaking' | 'awaiting_approval',
+    info: { verifyCode?: string; endpoint: string; expiresAt?: number },
+  ) => void;
+}
+
+/**
+ * Mobile thin wrapper over `@tidehand/remote-client` Commit-Reveal SAS short-code pairing.
+ */
+export async function executeShortCodePairing(
+  options: ExecuteShortCodePairingClientOptions,
+): Promise<{ credential: PairedHostCredential; verifyCode: string; pairedVia: 'lan' | 'direct' | 'relay' }> {
+  try {
+    const result = await executeSharedShortCodePairingSubmission({
+      crypto: mobileCryptoProvider,
+      shortCode: options.shortCode,
+      resolveEndpoints: options.resolveEndpoints,
+      deviceName: options.deviceName,
+      platform: options.platform,
+      clientKind: 'mobile',
+      lanTimeoutMs: options.lanTimeoutMs,
+      revealTimeoutMs: options.revealTimeoutMs,
+      pollWaitMs: options.pollWaitMs,
+      maxPollAttempts: options.maxPollAttempts,
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+      onPhase: options.onPhase,
+    });
+    pairingTelemetryReporter?.({
+      route: result.pairedVia === 'relay' ? 'relay' : 'lan',
+      method: 'manual',
+      outcome: 'succeeded',
+    });
+    return result;
+  } catch (error) {
+    pairingTelemetryReporter?.({
+      route: 'relay',
+      method: 'manual',
       outcome: 'failed',
       failCode: safePairingFailCode(error),
     });

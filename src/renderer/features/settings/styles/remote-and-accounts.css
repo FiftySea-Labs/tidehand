@@ -189,6 +189,39 @@
   height: 100%;
   display: block;
 }
+.remote-short-code-panel {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-l2, var(--quiet));
+  border: 1px solid var(--line);
+}
+.remote-short-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.remote-short-code-label {
+  font-size: 12px;
+}
+.remote-short-code-value {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.remote-short-code-scope,
+.remote-short-code-verify-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .remote-qr-meta {
   width: 100%;
   display: flex;

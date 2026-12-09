@@ -49,6 +49,7 @@ export interface RemoteDeviceView {
 export interface PendingPairingView {
   requestId: string;
   source: 'relay' | 'lan';
+  sourceMethod?: 'qr' | 'short_code';
   deviceId: string;
   deviceName: string;
   platform: string;
@@ -120,6 +121,9 @@ export interface PairingRoleDraft {
 export interface ActiveQrModal {
   codeId: string;
   pairUri: string;
+  shortCode?: string;
+  shortCodeScope?: 'official' | 'custom' | 'lan_only';
+  shortCodeEndpointHint?: string;
   qrSvg: string;
   expiresAt: number;
   openedAt: number;

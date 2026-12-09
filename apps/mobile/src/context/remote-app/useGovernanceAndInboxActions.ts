@@ -24,6 +24,7 @@ import {
   type WebhookDeliveryLogPublic,
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
+import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
 import { normalizeMobileFlowList, type MobileFlowSummary } from '../../features/flows/flowStore';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../stores/remoteStores';
@@ -227,7 +228,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
         try {
           const snap = await rpc.invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true });
-          useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostRef.current?.hostId);
+          const activeHostIdForSync =
+            activeHostRef.current?.hostId ?? (resolvedHostId === DEMO_HOST_ID ? DEMO_HOST_ID : undefined);
+          useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostIdForSync);
           return snap;
         } catch {
           return null;
