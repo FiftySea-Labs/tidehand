@@ -70,7 +70,7 @@ export function extractCodexItemObservationEvent(
     return undefined;
   }
 
-  if (itemType === 'contextCompaction' || itemType === 'context_compaction') {
+  if (itemType === 'contextCompaction' || itemType === 'context_compaction' || itemType === 'compaction') {
     return {
       kind: 'compaction',
       phase: method === 'item/started' ? 'start' : 'end',

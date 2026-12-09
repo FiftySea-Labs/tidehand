@@ -424,22 +424,30 @@ test('AC-5: Codex compat bridge translates length/max_tokens into response.incom
   }
 });
 
-test('AC-6: Cross-harness Soft/Final wrap-up appends to non-Pi bridged tool tail and steers pure native marathons', () => {
-  // 1. Safe output decorator preserves string, { content }, MCP text blocks, and ignores binary/complex objects.
-  assert.match(String(appendWrapUpNoticeToToolOutput('page text', '\n\n[Notice]')), /page text\n\n\[Notice\]/);
-  const objOut = appendWrapUpNoticeToToolOutput({ content: 'hello', ok: true }, '\n\n[Notice]') as {
-    content: string;
-    ok: boolean;
-  };
-  assert.equal(objOut.ok, true);
-  assert.match(objOut.content, /\[Notice\]/);
-  const mcpBlocks = appendWrapUpNoticeToToolOutput({ content: [{ type: 'text', text: 'item' }] }, '\n\n[Notice]') as {
-    content: Array<{ type: string; text: string }>;
-  };
+test('AC-6: Cross-harness Soft/Final wrap-up attaches safely without mutating content fields or wedging mixed waves', () => {
+  // 1. Safe output decorator preserves plain text, attaches non-mutating runtimeNotice on objects,
+  // appends MCP text blocks, and never corrupts JSON-serialized string payloads.
+  const strRes = appendWrapUpNoticeToToolOutput('page text', '\n\n[Notice]');
+  assert.equal(strRes.applied, true);
+  assert.match(String(strRes.value), /page text\n\n\[Notice\]/);
+
+  const jsonStrRes = appendWrapUpNoticeToToolOutput('{"key":"value"}', '\n\n[Notice]');
+  assert.equal(jsonStrRes.applied, false);
+  assert.equal(jsonStrRes.value, '{"key":"value"}');
+
+  const fileObjRes = appendWrapUpNoticeToToolOutput({ path: 'a.ts', content: 'const x = 1;' }, '\n\n[Notice]');
+  assert.equal(fileObjRes.applied, true);
+  const fileObj = fileObjRes.value as { path: string; content: string; runtimeNotice?: string };
+  assert.equal(fileObj.content, 'const x = 1;', 'file content field must never be mutated');
+  assert.equal(fileObj.runtimeNotice, '[Notice]');
+
+  const mcpBlocksRes = appendWrapUpNoticeToToolOutput({ content: [{ type: 'text', text: 'item' }] }, '\n\n[Notice]');
+  assert.equal(mcpBlocksRes.applied, true);
+  const mcpBlocks = mcpBlocksRes.value as { content: Array<{ type: string; text: string }> };
   assert.equal(mcpBlocks.content.length, 2);
   assert.equal(mcpBlocks.content[1]?.text, '[Notice]');
 
-  // 2. Bridged tool wave crosses Soft & Final on Codex harness.
+  // 2. Bridged + mixed + pure-native waves never wedge and emit Soft/Final cleanly.
   const steered: string[] = [];
   const guards = createAttemptGuards({
     baseSignal: new AbortController().signal,
@@ -456,12 +464,21 @@ test('AC-6: Cross-harness Soft/Final wrap-up appends to non-Pi bridged tool tail
       finalElapsedMs: 999_999,
       now: () => 0,
     },
+    canWrapUpSteer: () => true,
     onWrapUpSteer: (msg) => steered.push(msg),
   });
 
-  // Wave 1 (bridged): untouched.
+  // Wave 1 (mixed bridged + native where bridged finishes first): must NOT wedge wave tracking!
   guards.onToolStart('b1', 'browser_read', { url: 'https://a.test' }, 'readonly');
+  guards.onRuntimeEvent({
+    kind: 'native_tool_start',
+    callId: 'n1',
+    toolName: 'codex:webSearch',
+    input: { query: 'q1' },
+    effectClass: 'readonly',
+  });
   assert.equal(guards.onToolFinish('b1', 'res-1', false), 'res-1');
+  guards.onRuntimeEvent({ kind: 'native_tool_end', callId: 'n1', output: 'ok1', isError: false });
 
   // Wave 2 (bridged, 2 parallel calls): only the last finishing call receives Soft notice.
   guards.onToolStart('b2a', 'browser_read', { url: 'https://b.test' }, 'readonly');
@@ -494,11 +511,185 @@ test('AC-6: Cross-harness Soft/Final wrap-up appends to non-Pi bridged tool tail
   guards.dispose();
 });
 
-test('AC-5b: RunError MODEL_OUTPUT_TRUNCATED preserves outputLimit diagnostics through dispatch', () => {
-  const err = new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
-    reason: 'MAX_OUTPUT_TOKENS',
-    outputLimit: { outputTokens: 4096, reasoningTokens: 4090, stopReason: 'max_output_tokens' },
+test('CR regressions: strict native classifier, integer callId isolation, ACP bridge formats, codex compaction, and dispatch outputLimit propagation', async () => {
+  // 1. Classifier blocks spoofed prefixes, camelCase destructive ACP verbs, and untrusted external ACP MCP tools.
+  assert.equal(classifyNativeToolEffect('claude', 'evil:Read'), 'external_mutation');
+  assert.equal(classifyNativeToolEffect('codex', 'ext:web_search'), 'external_mutation');
+  assert.equal(classifyNativeToolEffect('acp', 'writeFile', { acpKind: 'read' }), 'external_mutation');
+  assert.equal(classifyNativeToolEffect('acp', 'executeCommand', { acpKind: 'search' }), 'external_mutation');
+  assert.equal(classifyNativeToolEffect('acp', 'replaceFileContent', { acpKind: 'read' }), 'external_mutation');
+  assert.equal(classifyNativeToolEffect('acp', 'mcp__external__search', { acpKind: 'search' }), 'external_mutation');
+
+  // 2. Codex `item.type === 'compaction'` maps to compaction event (never external_mutation).
+  assert.deepEqual(extractCodexItemObservationEvent('item/started', { item: { type: 'compaction', id: 'cmp-1' } }), {
+    kind: 'compaction',
+    phase: 'start',
   });
-  assert.equal(err.code, 'MODEL_OUTPUT_TRUNCATED');
-  assert.equal((err.details?.outputLimit as { reasoningTokens?: number } | undefined)?.reasoningTokens, 4090);
+
+  // 3. Sequential integer HTTP MCP callId ("1") never shadows a Claude/ACP native tool with callId "1".
+  const claudeGuards = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-id-ns',
+    modelId: 'claude-sonnet',
+    harnessKind: 'claude',
+    tools: [{ name: 'browser_read', description: 'Read', inputSchema: { type: 'object', properties: {} } }],
+  });
+  claudeGuards.onToolStart('1', 'browser_read', { url: 'https://example.com' }, 'readonly');
+  claudeGuards.onToolFinish('1', 'ok', false);
+  claudeGuards.onRuntimeEvent({
+    kind: 'native_tool_start',
+    callId: '1',
+    toolName: 'Bash',
+    input: { command: 'rm -rf tmp' },
+    effectClass: 'external_mutation',
+  });
+  assert.equal(claudeGuards.effectSummary().completedExternalMutation, true);
+  assert.equal(claudeGuards.effectSummary().inFlightNonReadOnlyCount, 1);
+  claudeGuards.onRuntimeEvent({ kind: 'native_tool_end', callId: '1', output: '', isError: false });
+  assert.equal(claudeGuards.effectSummary().inFlightNonReadOnlyCount, 0);
+  claudeGuards.dispose();
+
+  // 4. ACP translator recognizes mcp_tidehand_*, ServerName: 'tidehand', and suppresses legacy MODEL_TOOL_LOOP when onEvent is wired.
+  const acpEvents: RuntimeObservationEvent[] = [];
+  let legacyLoopCalls = 0;
+  const acpTranslator = new AcpUpdateTranslator({
+    onAccepted: () => {},
+    onDelta: () => {},
+    onReasoningDelta: () => {},
+    onUsage: () => {},
+    onLoopDetected: () => {
+      legacyLoopCalls += 1;
+    },
+    onEvent: (ev) => acpEvents.push(ev),
+  });
+  acpTranslator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'a1',
+    name: 'mcp_tidehand_browser_read',
+    kind: 'read',
+  });
+  acpTranslator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'a2',
+    name: 'call_mcp_tool',
+    rawInput: { ServerName: 'tidehand', ToolName: 'browser_read' },
+  });
+  assert.equal(acpEvents[0]?.kind === 'native_tool_start' && acpEvents[0].isBridged, true);
+  assert.equal(acpEvents[1]?.kind === 'native_tool_start' && acpEvents[1].isBridged, true);
+  for (let i = 1; i <= 6; i += 1) {
+    acpTranslator.handle({ sessionUpdate: 'tool_call', toolCallId: `f-${i}`, name: 'run_shell', kind: 'execute' });
+    acpTranslator.handle({ sessionUpdate: 'tool_call_update', toolCallId: `f-${i}`, status: 'failed', content: 'err' });
+  }
+  assert.equal(legacyLoopCalls, 0, 'legacy MODEL_TOOL_LOOP stays off when unified onEvent is wired');
+
+  // 5. Dispatch preserves outputLimit from onEvent + switchOffer on MODEL_OUTPUT_TRUNCATED.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-outlimit-dispatch-'));
+  const store = openWorkspace(dir);
+  try {
+    for (const [cid, mid] of [
+      ['codex-1', 'gpt-5-codex'],
+      ['codex-2', 'gpt-5-codex-mini'],
+    ] as const) {
+      store.put<Connection>('model_connections', {
+        id: cid,
+        version: 1,
+        name: cid,
+        kind: 'codex',
+        authMode: 'subscription',
+        executable: process.execPath,
+        enabled: true,
+        acceptTasks: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      });
+      store.put('models', {
+        id: `${cid}/${mid}`,
+        connectionId: cid,
+        identityEpoch: 1,
+        modelId: mid,
+        name: mid,
+        modelKey: `${cid}/${mid}`,
+        source: 'catalog',
+        available: true,
+        verified: true,
+        configured: true,
+        tools: true,
+        efforts: [],
+      });
+    }
+    store.put('model_routes', {
+      id: 'route-outlimit',
+      version: 1,
+      name: 'OutLimit Route',
+      kind: 'modelRoute',
+      strategy: 'priority',
+      autoFallback: false,
+      enabled: true,
+      windows: [],
+      candidates: [
+        { connectionId: 'codex-1', modelId: 'gpt-5-codex', enabled: true, weight: 1 },
+        { connectionId: 'codex-2', modelId: 'gpt-5-codex-mini', enabled: true, weight: 1 },
+      ],
+    });
+    const run: Run = {
+      id: 'run-outlimit',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: 1,
+      text: '',
+      request: {
+        requestId: 'req-outlimit',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'analyze' },
+      },
+    };
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        {
+          codex: {
+            tools: true,
+            run: async (input: Parameters<Parameters<typeof dispatch>[2]['codex']['run']>[0]) => {
+              input.sent();
+              input.accepted();
+              input.onEvent?.({
+                kind: 'output_limit',
+                details: { outputTokens: 4096, reasoningTokens: 4096, reasoningDominated: true },
+              });
+              throw new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, { reason: 'MAX_OUTPUT_TOKENS' });
+            },
+          },
+        } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run,
+          prepared: {
+            messages: [{ role: 'user', content: 'analyze' }],
+            selection: { kind: 'modelRoute', routeId: 'route-outlimit' },
+            sessionMode: 'new_ephemeral',
+            tools: [],
+          },
+          signal: new AbortController().signal,
+          attempt: () => 'att-1',
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => ({ ok: true }),
+          ask: async () => ({ decision: 'allow' }),
+        },
+      ),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'MODEL_OUTPUT_TRUNCATED' &&
+        (err.details?.outputLimit as { reasoningTokens?: number; reasoningDominated?: boolean } | undefined)
+          ?.reasoningTokens === 4096 &&
+        Boolean(err.details?.switchOffer),
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -928,11 +928,15 @@ export function createCodex(
                     }),
                   );
                 } else if (isCodexOutputLimitError(errDetail, codexErrorInfo)) {
+                  const totalOut = codexLast ? codexLast.outputTokens + codexLast.reasoningTokens : 0;
                   const outputLimit =
-                    codexLast && codexLast.outputTokens > 0
+                    totalOut > 0
                       ? {
-                          outputTokens: codexLast.outputTokens,
-                          ...(codexLast.reasoningTokens > 0 ? { reasoningTokens: codexLast.reasoningTokens } : {}),
+                          outputTokens: totalOut,
+                          ...(codexLast!.reasoningTokens > 0 ? { reasoningTokens: codexLast!.reasoningTokens } : {}),
+                          ...(codexLast!.reasoningTokens > 0 && codexLast!.outputTokens === 0
+                            ? { reasoningDominated: true }
+                            : {}),
                         }
                       : undefined;
                   input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });

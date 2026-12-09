@@ -414,6 +414,7 @@ async function streamTranslatedToResponsesSse(
           sawTerminalEvent = true;
           if (finishReason === 'length') incompleteReason = 'max_output_tokens';
           else if (finishReason === 'content_filter') incompleteReason = 'content_filter';
+          else incompleteReason = undefined;
         }
       } else if (protocol === 'anthropic-messages') {
         const type = str(parsed.type);
@@ -457,6 +458,7 @@ async function streamTranslatedToResponsesSse(
           const deltaStopReason = str(record(parsed.delta).stop_reason);
           if (deltaStopReason === 'max_tokens') incompleteReason = 'max_output_tokens';
           else if (deltaStopReason === 'refusal') incompleteReason = 'content_filter';
+          else if (deltaStopReason) incompleteReason = undefined;
           const u = record(parsed.usage);
           if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
           let touchedInput = false;
@@ -521,12 +523,13 @@ async function streamTranslatedToResponsesSse(
     throw new Error('Upstream SSE stream ended before terminal completion event');
   }
 
+  const itemTerminalStatus = incompleteReason ? 'incomplete' : 'completed';
   const completedEntries: Array<{ outputIndex: number; item: Data }> = [];
   if (reasoningOutputIndex !== undefined) {
     const reasoningItem = {
       id: reasoningItemId,
       type: 'reasoning',
-      status: 'completed',
+      status: itemTerminalStatus,
       summary: [{ type: 'summary_text', text: accumulatedReasoning }],
     };
     completedEntries.push({ outputIndex: reasoningOutputIndex, item: reasoningItem });
@@ -536,7 +539,7 @@ async function streamTranslatedToResponsesSse(
       id: msgItemId,
       type: 'message',
       role: 'assistant',
-      status: 'completed',
+      status: itemTerminalStatus,
       content: [{ type: 'output_text', text: accumulatedText }],
     };
     completedEntries.push({ outputIndex: textOutputIndex, item: msgItem });
@@ -548,7 +551,7 @@ async function streamTranslatedToResponsesSse(
       call_id: tc.callId,
       name: tc.name,
       arguments: tc.args || '{}',
-      status: 'completed',
+      status: itemTerminalStatus,
     };
     completedEntries.push({ outputIndex: tc.outputIndex, item: fcItem });
   }

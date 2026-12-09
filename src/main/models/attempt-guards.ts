@@ -36,6 +36,8 @@ export interface AttemptGuardsOptions {
   /** Enable cross-harness Soft/Final wrap-up notices (defaults to true for non-Pi harnesses). */
   readonly enableCrossHarnessWrapUp?: boolean;
   readonly wrapUpOptions?: WrapUpNudgeOptions;
+  /** Returns whether a live steer channel is currently ready for pure native-tool wrap-up. */
+  readonly canWrapUpSteer?: () => boolean;
   /** Optional steer callback used when a pure native-tool marathon crosses Soft/Final budget. */
   readonly onWrapUpSteer?: (prompt: string) => void;
   readonly now?: () => number;
@@ -60,6 +62,7 @@ const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;
 const CODEX_BURST_REPEAT_GAP_MS = 2_000;
 const MAX_LOOP_MONITOR_SCOPES = 32;
 const ROOT_SCOPE_ID = '__root__';
+const NATIVE_ROOT_SCOPE_ID = '__native_root__';
 
 interface ScopeLoopState {
   readonly monitor: ToolLoopMonitor;
@@ -110,18 +113,19 @@ function serializeToolOutputForGuard(output: unknown): string | null {
 
 /**
  * Coordinates the product-level `TurnStallWatchdog` (45m inactivity safety net),
- * scoped two-tier `ToolLoopMonitor` (root + subagents), unified `EffectTracker`
- * (covering both host-bridged `input.callTool` and CLI-native tools with strict
- * zero-double-counting deduplication), and cross-harness Soft/Final wrap-up nudges.
+ * scoped two-tier `ToolLoopMonitor` (root bridged, native root, and child subagents),
+ * unified `EffectTracker` (covering both host-bridged `input.callTool` and CLI-native
+ * tools with zero-double-counting deduplication), and cross-harness Soft/Final wrap-up.
  */
 export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuards {
   const harnessKind = options.harnessKind ?? 'pi';
   const controller = new AbortController();
   const effectTracker = new EffectTracker();
   const bridgedCallIds = new Set<string>();
-  const nativeCallEffectById = new Map<string, ToolEffectClass>();
+  const nativeBridgedCallIds = new Set<string>();
   const nativeCallScopeById = new Map<string, string>();
   const allActiveCallIds = new Set<string>();
+  let pendingNativeEffect: ToolEffectClass | undefined;
   let triggeredError: HostError | undefined;
   let observedOutputLimit: OutputLimitDetails | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -212,14 +216,20 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   const sharedReviewBudget = { used: 0 };
   const scopes = new Map<string, ScopeLoopState>();
 
+  const isPinnedScope = (id: string): boolean => id === ROOT_SCOPE_ID || id === NATIVE_ROOT_SCOPE_ID;
+
   const createScopeState = (scopeId: string): ScopeLoopState => {
-    const isChildScope = scopeId !== ROOT_SCOPE_ID;
+    const isNativeScope = scopeId !== ROOT_SCOPE_ID;
+    const disableNativeContract = isNativeScope && (harnessKind === 'codex' || harnessKind === 'acp');
+    const enableCodexBurstFilter = isNativeScope && harnessKind === 'codex';
     const guard = new ToolLoopGuard({
-      ...(harnessKind === 'codex' ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
+      ...(enableCodexBurstFilter ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
+      ...(disableNativeContract ? { contractConsecutiveLimit: Number.POSITIVE_INFINITY } : {}),
       ...(options.now ? { now: options.now } : {}),
       isReadOnlyTool: (toolName, input) => {
-        const nativeEffect = nativeCallEffectById.get(toolName);
-        if (nativeEffect !== undefined) return nativeEffect === 'readonly';
+        if (pendingNativeEffect !== undefined) {
+          return pendingNativeEffect === 'readonly';
+        }
         const def = options.tools.find((t) => t.name === toolName);
         const dataInput = input && typeof input === 'object' && !Array.isArray(input) ? (input as Data) : undefined;
         return (
@@ -243,9 +253,10 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       callBatchById: new Map(),
       waveBatchSeq: 0,
     };
-    if (isChildScope && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
+    if (!isPinnedScope(scopeId) && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
+      // Evict only the least-recently-used *idle* child scope so active subagents are never orphaned.
       for (const [key, oldState] of scopes.entries()) {
-        if (key !== ROOT_SCOPE_ID) {
+        if (!isPinnedScope(key) && oldState.activeCallIds.size === 0) {
           oldState.monitor.dispose();
           scopes.delete(key);
           break;
@@ -256,20 +267,31 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     return state;
   };
 
-  const getScopeState = (rawScopeId?: string): ScopeLoopState => {
-    const scopeId = rawScopeId?.trim() || ROOT_SCOPE_ID;
+  const getScopeState = (scopeId: string): ScopeLoopState => {
     const existing = scopes.get(scopeId);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh LRU ordering for child scopes.
+      if (!isPinnedScope(scopeId)) {
+        scopes.delete(scopeId);
+        scopes.set(scopeId, existing);
+      }
+      return existing;
+    }
     return createScopeState(scopeId);
   };
 
-  // Pre-create root scope so assistant text events attach immediately.
   createScopeState(ROOT_SCOPE_ID);
   watchdog.arm();
 
   const signal = AbortSignal.any([options.baseSignal, controller.signal]);
 
-  const recordToolStartInScope = (scopeId: string, callId: string, toolName: string, input: Data): void => {
+  const recordToolStartInScope = (
+    scopeId: string,
+    callId: string,
+    toolName: string,
+    input: Data,
+    nativeEffect?: ToolEffectClass,
+  ): void => {
     const state = getScopeState(scopeId);
     if (state.activeCallIds.size === 0) {
       state.waveBatchSeq += 1;
@@ -278,7 +300,12 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     allActiveCallIds.add(callId);
     state.callBatchById.set(callId, `wave:${state.waveBatchSeq}`);
     watchdog.trackActiveTool(callId, toolName);
-    state.monitor.onToolUse(callId, toolName, input);
+    pendingNativeEffect = nativeEffect;
+    try {
+      state.monitor.onToolUse(callId, toolName, input);
+    } finally {
+      pendingNativeEffect = undefined;
+    }
   };
 
   const recordToolFinishInScope = (scopeId: string, callId: string, output: unknown, isError: boolean): void => {
@@ -292,13 +319,56 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     if (verdict.kind === 'hard') {
       // For nested child subagent scopes, require `final` before terminating the entire root turn
       // unless an async reviewer explicitly confirmed STOP (handled via `onReviewedStop`).
-      if (scopeId === ROOT_SCOPE_ID || verdict.final) {
+      if (isPinnedScope(scopeId) || verdict.final) {
         onLoopStop(verdict);
       }
     }
     if (triggeredError && allActiveCallIds.size === 0) {
       triggerAbortNow(triggeredError);
     }
+  };
+
+  const trySteerWrapUp = (note: string): void => {
+    if (!options.onWrapUpSteer) return;
+    try {
+      options.onWrapUpSteer(note.trim());
+    } catch {
+      // Best-effort steer must never fail the active run.
+    }
+  };
+
+  const flushCompletedWave = (tailOutput?: unknown, tailCanDecorate = false): unknown => {
+    if (!wrapUpController || allActiveCallIds.size > 0) return tailOutput;
+    const waveIds = [...currentWaveBridgedIds, ...currentWaveNativeIds];
+    currentWaveBridgedIds = [];
+    currentWaveNativeIds = [];
+    if (triggeredError || waveIds.length === 0) return tailOutput;
+
+    const canSteer = Boolean(options.onWrapUpSteer) && (options.canWrapUpSteer ? options.canWrapUpSteer() : true);
+    if (tailCanDecorate) {
+      // Probe if the tail output can safely accept a notice before consuming a Soft/Final tier,
+      // falling back to live steer when output is a raw JSON string or binary payload.
+      const probe = appendWrapUpNoticeToToolOutput(tailOutput, ' ');
+      if (!probe.applied && !canSteer) {
+        return tailOutput;
+      }
+      const tier = wrapUpController.observeWave(waveIds);
+      if (!tier) return tailOutput;
+      const note = wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!);
+      if (!note) return tailOutput;
+      if (probe.applied) {
+        return appendWrapUpNoticeToToolOutput(tailOutput, note).value;
+      }
+      if (canSteer) trySteerWrapUp(note);
+      return tailOutput;
+    }
+
+    if (!canSteer) return tailOutput;
+    const tier = wrapUpController.observeWave(waveIds);
+    if (!tier) return tailOutput;
+    const note = wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!);
+    if (note) trySteerWrapUp(note);
+    return tailOutput;
   };
 
   return {
@@ -312,6 +382,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     onAssistantText(text: string) {
       watchdog.noteActivity('delta');
       getScopeState(ROOT_SCOPE_ID).monitor.onAssistantText(text);
+      const nativeRoot = scopes.get(NATIVE_ROOT_SCOPE_ID);
+      nativeRoot?.monitor.onAssistantText(text);
     },
     onToolStart(callId: string, toolName: string, input: Data, effectClass?: ToolEffectClass) {
       bridgedCallIds.add(callId);
@@ -334,27 +406,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     onToolFinish(callId: string, output: unknown, isError: boolean): unknown {
       effectTracker.finish(callId);
       recordToolFinishInScope(ROOT_SCOPE_ID, callId, output, isError);
-      if (!wrapUpController || triggeredError || isError) {
-        if (allActiveCallIds.size === 0) {
-          currentWaveBridgedIds = [];
-          currentWaveNativeIds = [];
-        }
-        return output;
-      }
-      if (allActiveCallIds.size === 0 && currentWaveBridgedIds.length > 0) {
-        const waveIds = [...currentWaveBridgedIds, ...currentWaveNativeIds];
-        currentWaveBridgedIds = [];
-        currentWaveNativeIds = [];
-        const tier = wrapUpController.observeWave(waveIds);
-        if (tier) {
-          const note =
-            wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!) ?? wrapUpController.getLockedNote(callId);
-          if (note) {
-            return appendWrapUpNoticeToToolOutput(output, note);
-          }
-        }
-      }
-      return output;
+      return flushCompletedWave(output, !isError);
     },
     onRuntimeEvent(event: RuntimeObservationEvent) {
       if (event.kind === 'activity') {
@@ -373,46 +425,40 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       if (event.kind === 'native_tool_start') {
         watchdog.noteActivity('native_tool_start');
         if (event.isBridged === true) {
-          bridgedCallIds.add(event.callId);
+          nativeBridgedCallIds.add(event.callId);
           return;
         }
-        if (bridgedCallIds.has(event.callId)) {
+        // Only Codex shares the same item ID namespace between `input.callTool` and native items;
+        // Claude/ACP HTTP MCP bridges mint independent integer JSON-RPC IDs (`"1"`, `"2"`).
+        if (harnessKind === 'codex' && bridgedCallIds.has(event.callId)) {
+          nativeBridgedCallIds.add(event.callId);
           return;
         }
-        const scopeId = event.scopeId?.trim() || ROOT_SCOPE_ID;
+        const rawScope = event.scopeId?.trim();
+        const scopeId = rawScope || NATIVE_ROOT_SCOPE_ID;
         nativeCallScopeById.set(event.callId, scopeId);
-        nativeCallEffectById.set(event.toolName, event.effectClass);
         effectTracker.start(event.callId, event.effectClass);
-        if (wrapUpController && scopeId === ROOT_SCOPE_ID) {
+        if (wrapUpController && scopeId === NATIVE_ROOT_SCOPE_ID) {
           currentWaveNativeIds.push(event.callId);
         }
-        recordToolStartInScope(scopeId, event.callId, event.toolName, event.input ?? {});
+        recordToolStartInScope(scopeId, event.callId, event.toolName, event.input ?? {}, event.effectClass);
         return;
       }
       if (event.kind === 'native_tool_end') {
         watchdog.noteActivity('native_tool_end');
-        if (event.isBridged === true || bridgedCallIds.has(event.callId)) {
+        if (event.isBridged === true || nativeBridgedCallIds.has(event.callId)) {
+          nativeBridgedCallIds.delete(event.callId);
           return;
         }
-        const scopeId = event.scopeId?.trim() || nativeCallScopeById.get(event.callId) || ROOT_SCOPE_ID;
+        const recordedScopeId = nativeCallScopeById.get(event.callId);
+        if (!recordedScopeId) {
+          // Orphan native_tool_end without a matching start: keep watchdog warm and never allocate a scope.
+          return;
+        }
         nativeCallScopeById.delete(event.callId);
         effectTracker.finish(event.callId);
-        recordToolFinishInScope(scopeId, event.callId, event.output, event.isError === true);
-        if (
-          wrapUpController &&
-          !triggeredError &&
-          allActiveCallIds.size === 0 &&
-          currentWaveBridgedIds.length === 0 &&
-          currentWaveNativeIds.length > 0
-        ) {
-          const waveIds = [...currentWaveNativeIds];
-          currentWaveNativeIds = [];
-          const tier = wrapUpController.observeWave(waveIds);
-          if (tier && options.onWrapUpSteer) {
-            const note = wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!);
-            if (note) options.onWrapUpSteer(note.trim());
-          }
-        }
+        recordToolFinishInScope(recordedScopeId, event.callId, event.output, event.isError === true);
+        flushCompletedWave(undefined, false);
       }
     },
     holdForInteraction() {
@@ -422,7 +468,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       clearDrainTimer();
       allActiveCallIds.clear();
       bridgedCallIds.clear();
-      nativeCallEffectById.clear();
+      nativeBridgedCallIds.clear();
       nativeCallScopeById.clear();
       currentWaveBridgedIds = [];
       currentWaveNativeIds = [];

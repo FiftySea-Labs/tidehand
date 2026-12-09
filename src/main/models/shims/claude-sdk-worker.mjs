@@ -60,8 +60,10 @@ function createMessageObserver() {
           ? message.parent_tool_use_id
           : undefined;
       if (message.type === 'assistant' && message.message && typeof message.message === 'object') {
-        if (!parentToolUseId && typeof message.message.stop_reason === 'string') {
-          lastRootStopReason = message.message.stop_reason;
+        if (message.message.model === '<synthetic>') return;
+        if (!parentToolUseId) {
+          lastRootStopReason =
+            typeof message.message.stop_reason === 'string' ? message.message.stop_reason : undefined;
         }
         if (Array.isArray(message.message.content)) {
           for (const block of message.message.content) {
@@ -85,6 +87,7 @@ function createMessageObserver() {
         return;
       }
       if (message.type === 'user' && Array.isArray(message.message?.content)) {
+        if (!parentToolUseId) lastRootStopReason = undefined;
         for (const block of message.message.content) {
           if (
             block &&

@@ -728,6 +728,7 @@ export async function dispatch(
       store,
       runId: run.id,
       reviewerDeps: { store, secrets, runtimes, oauth, chatGptSiwc, dataRoot },
+      canWrapUpSteer: () => Boolean(activeSteerHandler && !attemptGuards.signal.aborted),
       onWrapUpSteer: (content) => {
         if (activeSteerHandler && !attemptGuards.signal.aborted)
           void activeSteerHandler({ role: 'user', content }).catch(() => {});
@@ -1106,13 +1107,10 @@ export async function dispatch(
         effectSummary.inFlightNonReadOnlyCount > 0 ||
         (connection.kind === 'acp-plugin' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
-      // Route deterministic cutoffs (timeouts / stall / loop detection) uniformly through the
-      // read-only vs fail-closed verification split regardless of whether the harness tagged
-      // them as `failed` or `unknown`.
-      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
-        if (!requiresVerification) {
-          if (selection.kind !== 'direct') {
-            switchOffer = computeSwitchOffer(store, {
+      const offerSwitch = () =>
+        selection.kind === 'direct'
+          ? undefined
+          : computeSwitchOffer(store, {
               selection,
               snapshot,
               failedCandidate: candidate,
@@ -1122,7 +1120,9 @@ export async function dispatch(
               needsTools,
               hasImages: prepared.metadata?.hasImages === true,
             });
-          }
+      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
+        if (!requiresVerification) {
+          switchOffer = offerSwitch();
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
@@ -1135,23 +1135,18 @@ export async function dispatch(
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
-        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED' && selection.kind !== 'direct') {
-          switchOffer = computeSwitchOffer(store, {
-            selection,
-            snapshot,
-            failedCandidate: candidate,
-            failedConnection: connection,
-            failureCode: effectiveCode,
-            previous,
-            needsTools,
-            hasImages: prepared.metadata?.hasImages === true,
-          });
+        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED') {
+          switchOffer = offerSwitch();
         }
+        const observedLimit =
+          effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;
+        const mergedDiag =
+          observedLimit && !effectiveDiagDetails?.outputLimit
+            ? { ...(effectiveDiagDetails ?? {}), outputLimit: observedLimit }
+            : effectiveDiagDetails;
         execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
         const failedDetails =
-          effectiveDiagDetails || switchOffer
-            ? { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) }
-            : undefined;
+          mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
       }
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });

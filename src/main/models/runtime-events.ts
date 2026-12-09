@@ -83,13 +83,22 @@ const CLAUDE_READONLY_NATIVE_TOOLS = new Set([
 
 const ACP_READONLY_KINDS = new Set(['read', 'search', 'think']);
 
-const DESTRUCTIVE_TOOL_VERB_RE =
-  /(?:^|[_\-:./\s])(write|edit|delete|remove|rm|create|update|patch|apply|exec|execute|run|shell|bash|terminal|commit|push|send|post|put|deploy|kill|mkdir|move|mv|rename|chmod|chown|install|uninstall)(?:$|[_\-:./\s])/iu;
+const EXTERNAL_ACP_MCP_TOOL_RE = /^(?:mcp__|mcp_|call_mcp_tool$|mcp_tool$)/iu;
 
-function stripHarnessPrefix(toolName: string): string {
+const DESTRUCTIVE_TOOL_VERB_RE =
+  /(?:^|[_\-:./\s])(write|edit|replace|delete|remove|rm|create|update|patch|apply|exec|execute|run|shell|bash|terminal|commit|push|send|post|put|deploy|kill|mkdir|move|mv|rename|chmod|chown|install|uninstall)(?:$|[_\-:./\s])/iu;
+
+function stripOwnHarnessPrefix(toolName: string, harness: Exclude<RuntimeHarnessKind, 'pi'>): string {
   const trimmed = toolName.trim();
-  const idx = trimmed.indexOf(':');
-  return idx > 0 ? trimmed.slice(idx + 1) : trimmed;
+  const prefix = `${harness}:`;
+  if (trimmed.toLowerCase().startsWith(prefix)) {
+    return trimmed.slice(prefix.length);
+  }
+  return trimmed;
+}
+
+function splitCamelCaseWords(value: string): string {
+  return value.replace(/([a-z0-9])([A-Z])/gu, '$1 $2');
 }
 
 /**
@@ -111,7 +120,7 @@ export function classifyNativeToolEffect(
     return 'readonly';
   }
 
-  const normalized = stripHarnessPrefix(raw).toLowerCase();
+  const normalized = stripOwnHarnessPrefix(raw, harness).toLowerCase();
 
   if (harness === 'codex') {
     if (CODEX_READONLY_NATIVE_TOOLS.has(normalized)) return 'readonly';
@@ -124,9 +133,13 @@ export function classifyNativeToolEffect(
     return 'external_mutation';
   }
 
-  // ACP: require an explicitly read-only ACP tool kind AND absence of destructive verbs.
+  // ACP: untrusted external MCP tools fail closed unless explicitly in `readOnlySafeMcpTools`.
+  if (EXTERNAL_ACP_MCP_TOOL_RE.test(raw)) {
+    return 'external_mutation';
+  }
+  // Require an explicitly read-only ACP tool kind AND absence of destructive verbs (including camelCase).
   const acpKind = options?.acpKind?.trim().toLowerCase();
-  if (acpKind && ACP_READONLY_KINDS.has(acpKind) && !DESTRUCTIVE_TOOL_VERB_RE.test(raw)) {
+  if (acpKind && ACP_READONLY_KINDS.has(acpKind) && !DESTRUCTIVE_TOOL_VERB_RE.test(splitCamelCaseWords(raw))) {
     return 'readonly';
   }
   return 'external_mutation';
@@ -171,23 +184,37 @@ export class EffectTracker {
   }
 }
 
-/**
- * Appends a one-time wrap-up budget notice to a bridged tool result returned to non-Pi
- * harnesses without mutating binary payloads or breaking structured JSON schemas.
- * Returns the original value untouched when no safe text slot exists.
- */
-export function appendWrapUpNoticeToToolOutput(output: unknown, note: string): unknown {
-  if (!note) return output;
-  if (typeof output === 'string') {
-    return `${output}${note}`;
+function isJsonSerializedString(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
   }
-  if (!output || typeof output !== 'object' || Array.isArray(output)) {
-    return output;
+}
+
+/**
+ * Attaches a one-time wrap-up budget notice to a bridged tool result returned to non-Pi
+ * harnesses without mutating file-content fields, binary payloads, or JSON-serialized
+ * string results. Returns `{ value, applied }` so callers never burn budget silently.
+ */
+export function appendWrapUpNoticeToToolOutput(
+  output: unknown,
+  note: string,
+): { readonly value: unknown; readonly applied: boolean } {
+  if (!note) return { value: output, applied: false };
+  if (typeof output === 'string') {
+    if (isJsonSerializedString(output)) {
+      return { value: output, applied: false };
+    }
+    return { value: `${output}${note}`, applied: true };
+  }
+  if (!output || typeof output !== 'object' || Array.isArray(output) || Buffer.isBuffer(output)) {
+    return { value: output, applied: false };
   }
   const obj = output as Record<string, unknown>;
-  if (typeof obj.content === 'string') {
-    return { ...obj, content: `${obj.content}${note}` };
-  }
   if (Array.isArray(obj.content)) {
     const looksLikeTextBlocks =
       obj.content.length > 0 &&
@@ -200,13 +227,18 @@ export function appendWrapUpNoticeToToolOutput(output: unknown, note: string): u
       );
     if (looksLikeTextBlocks) {
       return {
-        ...obj,
-        content: [...obj.content, { type: 'text', text: note.trimStart() }],
+        value: {
+          ...obj,
+          content: [...obj.content, { type: 'text', text: note.trimStart() }],
+        },
+        applied: true,
       };
     }
   }
-  if (typeof obj.text === 'string' && Object.keys(obj).length <= 4) {
-    return { ...obj, text: `${obj.text}${note}` };
+  // Attach a non-colliding `runtimeNotice` metadata field on plain objects so domain fields
+  // such as `read_file`'s `content` or `text` are never mutated.
+  if (!('runtimeNotice' in obj)) {
+    return { value: { ...obj, runtimeNotice: note.trim() }, applied: true };
   }
-  return output;
+  return { value: output, applied: false };
 }
