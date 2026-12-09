@@ -38,6 +38,7 @@ import { TurnChangesCard } from './TurnChangesAndDiff';
 import { BotChatCompactionDivider } from './bot-chat/BotChatCompactionDivider';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
 import { BotChatUserMessageRow } from './bot-chat/BotChatUserMessageRow';
+import { BotDelegationResultCard } from './bot-chat/BotDelegationResultCard';
 
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
@@ -97,7 +98,6 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 }) {
   const { theme } = useMobileTheme();
   const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
-  const [delegationExpanded, setDelegationExpanded] = useState(false);
   const [assistantFolded, setAssistantFolded] = useState(false);
 
   const handleToggleAssistantFolded = useCallback(
@@ -131,82 +131,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   );
 
   if (msg.kind === 'delegation_result' && msg.delegation) {
-    const d = msg.delegation;
-    const isErr = Boolean(d.error && !d.resultExcerpt);
-    const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
-    const durLabel =
-      typeof d.durationMs === 'number'
-        ? d.durationMs < 1000
-          ? `${d.durationMs}ms`
-          : `${Math.round(d.durationMs / 1000)}s`
-        : undefined;
-    const statusText =
-      d.status === 'succeeded'
-        ? tMobile(language, 'mobile.bots.done')
-        : d.status === 'cancelled'
-          ? tMobile(language, 'domain.status.cancelled')
-          : d.status === 'failed'
-            ? tMobile(language, 'domain.status.failed')
-            : d.status;
-    return (
-      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
-        <View
-          style={{
-            borderLeftWidth: 2,
-            borderLeftColor: isErr ? theme.colors.danger : theme.colors.fieldBorder,
-            paddingLeft: 12,
-            paddingVertical: 3,
-            gap: 5,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-              <Reicon name="bots" color={theme.colors.muted} size={14} boxSize={16} />
-              <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
-                {d.targetBotName}
-              </Text>
-              <Text
-                style={{
-                  color: isErr ? theme.colors.dangerFg : theme.colors.muted,
-                  fontSize: 11.5,
-                  fontWeight: '500',
-                }}
-              >
-                · {statusText}
-                {durLabel ? ` · ${durLabel}` : ''}
-              </Text>
-            </View>
-          </View>
-          {summaryText ? (
-            <>
-              <Text
-                style={{
-                  color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
-                  fontSize: 13,
-                  lineHeight: 19,
-                }}
-                numberOfLines={delegationExpanded ? undefined : 6}
-              >
-                {summaryText}
-              </Text>
-              {summaryText.length > 200 || summaryText.split('\n').length > 6 ? (
-                <Pressable
-                  onPress={() => setDelegationExpanded((v) => !v)}
-                  hitSlop={6}
-                  style={{ alignSelf: 'flex-start', paddingTop: 2 }}
-                >
-                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                    {delegationExpanded
-                      ? tMobile(language, 'common.longMsg.collapse')
-                      : tMobile(language, 'common.longMsg.expandReply')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </>
-          ) : null}
-        </View>
-      </Pressable>
-    );
+    return <BotDelegationResultCard msg={msg} language={language} onLongPress={props.onLongPress} />;
   }
 
   if (msg.kind === 'compaction') {

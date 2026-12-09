@@ -52,6 +52,12 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       testID: 'tabletRail.schedules',
     },
     {
+      domain: 'runs',
+      icon: 'activity',
+      label: tMobile(language, 'mobile.base.tabRuns'),
+      testID: 'tabletRail.runs',
+    },
+    {
       domain: 'inbox',
       icon: 'inbox',
       label: translateMobile(language, 'tabInbox'),

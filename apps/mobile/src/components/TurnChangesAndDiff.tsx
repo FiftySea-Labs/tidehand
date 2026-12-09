@@ -107,7 +107,7 @@ export function UnifiedDiffModal(props: {
   language: MobileLanguage;
   detail: MobileTurnChangeSetDetail | null;
   loading?: boolean;
-  onUndo: (changeSetId: string) => Promise<{ ok?: boolean; conflicts?: Array<{ path: string; reason?: string }> }>;
+  onUndo?: (changeSetId: string) => Promise<{ ok?: boolean; conflicts?: Array<{ path: string; reason?: string }> }>;
   onReapply?: (changeSetId: string) => Promise<{ ok?: boolean; conflicts?: Array<{ path: string; reason?: string }> }>;
   onClose: () => void;
 }) {
@@ -146,7 +146,7 @@ export function UnifiedDiffModal(props: {
   const currentFile = parsedFiles[activeFileIdx] ?? parsedFiles[0];
 
   async function handleUndo() {
-    if (!props.detail || undoBusy) return;
+    if (!props.detail || undoBusy || !props.onUndo) return;
     if (!armedUndo) {
       if (Platform.OS === 'ios') {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -160,6 +160,8 @@ export function UnifiedDiffModal(props: {
       setArmedUndo(false);
       if (res.conflicts?.length) {
         setConflicts(res.conflicts.map((c) => c.path));
+        setUndoFeedback(translateMobile(props.language, 'diffUndoConflict'));
+      } else if (res.ok === false) {
         setUndoFeedback(translateMobile(props.language, 'diffUndoConflict'));
       } else {
         setUndoFeedback(translateMobile(props.language, 'diffUndoDone'));
@@ -201,7 +203,7 @@ export function UnifiedDiffModal(props: {
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
           {translateMobile(props.language, 'diffTitle')}
         </Text>
-        {props.detail?.isReversible && props.detail.status !== 'reverted' ? (
+        {props.onUndo && props.detail?.isReversible && props.detail.status !== 'reverted' ? (
           <Pressable
             disabled={undoBusy}
             onPress={() => void handleUndo()}

@@ -41,7 +41,7 @@ test('M14 P1: interceptIncomingDeepLink parses multi-host push deep links and se
   assert.equal(consumePendingHostSwitchId(), 'mac-home');
 
   const runRoute = interceptIncomingDeepLink('tidehand://host/mac-home/runs/run-42');
-  assert.equal(runRoute, '/(tabs)/flows?runId=run-42');
+  assert.equal(runRoute, '/runs/run-42');
   assert.equal(consumePendingHostSwitchId(), 'mac-home');
 
   assert.equal(interceptIncomingDeepLink('tidehand://flows/flow-1'), '/flows/flow-1');

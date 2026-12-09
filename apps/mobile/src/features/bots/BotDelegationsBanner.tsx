@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { type Href, useRouter } from 'expo-router';
 import { Reicon } from '../../components/Reicon';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -11,10 +12,12 @@ export interface BotDelegationsBannerProps {
   language: MobileLanguage;
   onToggleExpanded: () => void;
   onCancelTask: (taskId: string) => void;
+  onOpenRun?: (runId: string) => void;
 }
 
 export function BotDelegationsBanner(props: BotDelegationsBannerProps) {
   const { theme } = useMobileTheme();
+  const router = useRouter();
   if (props.activeDelegations.length === 0) return null;
 
   return (
@@ -71,9 +74,26 @@ export function BotDelegationsBanner(props: BotDelegationsBannerProps) {
                 borderTopColor: theme.colors.border,
               }}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                {task.targetBotName} · {task.requestSummary}
-              </Text>
+              <Pressable
+                testID={`delegation.active.${task.childRunId}`}
+                disabled={!task.childRunId}
+                onPress={() => {
+                  if (!task.childRunId) return;
+                  if (props.onOpenRun) {
+                    props.onOpenRun(task.childRunId);
+                  } else {
+                    router.push(`/runs/${encodeURIComponent(task.childRunId)}` as Href);
+                  }
+                }}
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                  {task.targetBotName} · {task.requestSummary}
+                </Text>
+                {task.childRunId ? (
+                  <Reicon name="chevronRight" color={theme.colors.muted} size={12} boxSize={14} />
+                ) : null}
+              </Pressable>
               <Pressable onPress={() => props.onCancelTask(task.id)} hitSlop={6}>
                 <Reicon name="x" color={theme.colors.dangerFg} size={14} boxSize={16} />
               </Pressable>

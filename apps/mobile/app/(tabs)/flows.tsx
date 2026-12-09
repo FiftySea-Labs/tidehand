@@ -86,7 +86,7 @@ export default function FlowsTab() {
   const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
-  const { segment: segmentParam } = useLocalSearchParams<{
+  const { runId: runIdParam, segment: segmentParam } = useLocalSearchParams<{
     runId?: string;
     segment?: string;
   }>();
@@ -140,14 +140,19 @@ export default function FlowsTab() {
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowLibrary = canViewLibraryOnHost(hostCapabilities);
 
-  // Redirect legacy deep links (`/(tabs)/flows?segment=schedules`) to the dedicated `/schedules` route
-  // without replacing `(tabs)` on the root stack.
+  // Redirect legacy deep links (`/(tabs)/flows?segment=schedules` and `/(tabs)/flows?runId=<id>`)
+  // to dedicated routes without replacing `(tabs)` on the root stack.
   useEffect(() => {
+    if (runIdParam) {
+      router.setParams({ runId: undefined });
+      router.push(`/runs/${encodeURIComponent(runIdParam)}` as Href);
+      return;
+    }
     if (segmentParam === 'schedules') {
       router.setParams({ segment: undefined });
       router.push('/schedules' as Href);
     }
-  }, [router, segmentParam]);
+  }, [router, runIdParam, segmentParam]);
 
   useKeyCommand(
     'search',

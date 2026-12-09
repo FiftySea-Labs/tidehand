@@ -165,6 +165,7 @@ export function buildBotModelMetaParts(
 }
 
 export type BotInspectorActivityEntry =
+  | { kind: 'runs_link' }
   | { kind: 'proactive' }
   | { kind: 'webhooks' }
   | { kind: 'wait'; item: BotEventWaitPublic }
@@ -188,6 +189,7 @@ export function buildBotInspectorActivitySections(params: {
   botSchedules: readonly MobileScheduleSummary[];
   canCreateSchedule?: boolean;
   hasViewAllSchedules?: boolean;
+  hasRecentRunsLink?: boolean;
 }): BotInspectorActivitySection[] {
   const {
     language,
@@ -198,8 +200,16 @@ export function buildBotInspectorActivitySections(params: {
     botSchedules,
     canCreateSchedule,
     hasViewAllSchedules,
+    hasRecentRunsLink,
   } = params;
   const sections: BotInspectorActivitySection[] = [];
+  if (hasRecentRunsLink) {
+    sections.push({
+      key: 'runs',
+      title: tMobile(language, 'mobile.runs.title'),
+      data: [{ kind: 'runs_link' }],
+    });
+  }
   if (proactiveSupported) {
     sections.push({
       key: 'proactive',
@@ -250,6 +260,8 @@ export function buildBotInspectorActivitySections(params: {
 
 export function botInspectorActivityEntryKey(entry: BotInspectorActivityEntry): string {
   switch (entry.kind) {
+    case 'runs_link':
+      return 'bot-recent-runs';
     case 'empty_followups':
       return 'empty-followups';
     case 'proactive':
