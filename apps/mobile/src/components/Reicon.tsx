@@ -79,7 +79,8 @@ export type ReiconName =
   | 'layers'
   | 'laptop'
   | 'qrCode'
-  | 'keyboard';
+  | 'keyboard'
+  | 'activity';
 
 interface ReiconProps {
   name: ReiconName;
@@ -903,6 +904,15 @@ export const Reicon = React.memo(function Reicon({
               strokeLinecap="round"
             />
           </>
+        )}
+        {name === 'activity' && (
+          <Path
+            d="M3 12h4l2.5-7 5 14 2.5-7H21"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         )}
       </Svg>
     </View>

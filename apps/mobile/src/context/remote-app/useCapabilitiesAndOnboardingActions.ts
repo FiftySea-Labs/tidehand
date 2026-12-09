@@ -38,7 +38,16 @@ import {
   type MobileOnboardingCommitResult,
   type MobileOnboardingTemplateCatalog,
 } from '../../features/onboarding/onboardingTypes';
+import {
+  useRunHistoryStore,
+  type MobileRunChildRecord,
+  type MobileRunDetail,
+  type MobileRunEventRecord,
+  type MobileRunListParams,
+  type MobileRunSummary,
+} from '../../features/runs/runHistoryStore';
 import type { MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 
 export interface CapabilitiesAndOnboardingDeps {
   getActiveRpc: () => RemoteRpcClient | null;
@@ -48,6 +57,94 @@ export interface CapabilitiesAndOnboardingDeps {
 
 export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboardingDeps) {
   const { getActiveRpc, refreshWorkspace, languageRef } = deps;
+
+  const listRuns = useCallback(
+    async (params?: MobileRunListParams): Promise<MobileRunSummary[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const payload: Record<string, unknown> = {
+        limit: params?.limit ?? 120,
+      };
+      if (params?.botId) payload.botId = params.botId;
+      if (params?.flowId) payload.flowId = params.flowId;
+      if (params?.sessionId) payload.sessionId = params.sessionId;
+      if (params?.groupChatId) payload.groupChatId = params.groupChatId;
+      if (params?.groupSessionId) payload.groupSessionId = params.groupSessionId;
+      if (params?.status) payload.status = params.status;
+      const res = await rpc.invoke<unknown>('runs.list', payload);
+      const list = Array.isArray(res) ? (res as MobileRunSummary[]) : [];
+      const isGlobalFetch =
+        !params?.botId && !params?.flowId && !params?.sessionId && !params?.groupChatId && !params?.status;
+      if (isGlobalFetch) {
+        const hostId = useHostSessionStore.getState().activeHost?.hostId;
+        if (hostId) {
+          useRunHistoryStore.getState().setHostRuns(hostId, list);
+        }
+      }
+      return list;
+    },
+    [getActiveRpc],
+  );
+
+  const getRunDetail = useCallback(
+    async (runId: string, options?: { throwOnError?: boolean }): Promise<MobileRunDetail | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) {
+        if (options?.throwOnError) {
+          throw new RemoteProtocolError('HOST_OFFLINE');
+        }
+        return null;
+      }
+      if (options?.throwOnError) {
+        return rpc.invoke<MobileRunDetail>('runs.get', { runId });
+      }
+      return rpc.invoke<MobileRunDetail>('runs.get', { runId }).catch(() => null);
+    },
+    [getActiveRpc],
+  );
+
+  const listRunChildren = useCallback(
+    async (runId: string): Promise<MobileRunChildRecord[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const res = await rpc.invoke<unknown>('runs.children', { runId }).catch(() => []);
+      return Array.isArray(res) ? (res as MobileRunChildRecord[]) : [];
+    },
+    [getActiveRpc],
+  );
+
+  const listRunEvents = useCallback(
+    async (runId: string, options?: { afterSeq?: number; limit?: number }): Promise<MobileRunEventRecord[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const payload: Record<string, unknown> = {
+        runId,
+        limit: options?.limit ?? 120,
+      };
+      if (typeof options?.afterSeq === 'number' && options.afterSeq >= 0) {
+        payload.afterSeq = options.afterSeq;
+      }
+      const res = await rpc.invoke<unknown>('runs.events', payload).catch(() => []);
+      return Array.isArray(res) ? (res as MobileRunEventRecord[]) : [];
+    },
+    [getActiveRpc],
+  );
+
+  const exportFlowRunMarkdown = useCallback(
+    async (runId: string, includeSteps = true): Promise<{ fileName: string; markdown: string } | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      const res = await rpc
+        .invoke<{ fileName?: string; markdown?: string }>('flows.exportMarkdown', { runId, includeSteps })
+        .catch(() => null);
+      if (!res || typeof res.markdown !== 'string') return null;
+      return {
+        fileName: typeof res.fileName === 'string' && res.fileName.trim() ? res.fileName : `run-${runId}.md`,
+        markdown: res.markdown,
+      };
+    },
+    [getActiveRpc],
+  );
 
   const inspectRunDetail = useCallback(
     async (runId: string, options?: { throwOnError?: boolean }): Promise<MobileRunInspectDetail | null> => {
@@ -545,6 +642,11 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
 
   return useMemo(
     () => ({
+      listRuns,
+      getRunDetail,
+      listRunChildren,
+      listRunEvents,
+      exportFlowRunMarkdown,
       inspectRunDetail,
       listAllRunSteps,
       searchGlobal,
@@ -585,6 +687,11 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       commitRemoteOAuth,
     }),
     [
+      listRuns,
+      getRunDetail,
+      listRunChildren,
+      listRunEvents,
+      exportFlowRunMarkdown,
       inspectRunDetail,
       listAllRunSteps,
       searchGlobal,

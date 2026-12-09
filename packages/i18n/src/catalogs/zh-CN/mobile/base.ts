@@ -169,5 +169,7 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.workspaceFileTooLarge': '文件超过 256 KiB 预览上限，请在 Mac 桌面端查看。',
   'mobile.base.workspaceFilesEmpty': '暂无可预览的工作区文件',
   'mobile.base.workspaceFilesSearch': '搜索相对路径…',
+  'mobile.base.tabRuns': '运行记录',
+  'mobile.base.tabletSelectRunPrompt': '在左侧选择一条运行记录，查看执行步骤、结果与变更',
   'mobile.base.workspaceFilesTitle': '工作区文件（只读）',
 });

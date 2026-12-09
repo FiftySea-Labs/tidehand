@@ -7,13 +7,13 @@ import { resolveWindowSizeClass, type WindowSizeClass } from '../../theme/adapti
  * - expanded (>=960): 68pt leading Navigation Rail + collapsible/resizable Master column + Detail stage
  */
 
-export type TabletDomain = 'bots' | 'flows' | 'schedules' | 'inbox' | 'library' | 'settings' | 'modal';
+export type TabletDomain = 'bots' | 'flows' | 'schedules' | 'runs' | 'inbox' | 'library' | 'settings' | 'modal';
 
 export interface TabletRouteContext {
   domain: TabletDomain;
   isDetail: boolean;
   isSubDetail: boolean;
-  activeEntityKind: 'bot' | 'group' | 'flow' | 'schedule' | null;
+  activeEntityKind: 'bot' | 'group' | 'flow' | 'schedule' | 'run' | null;
   activeEntityId: string | null;
   supportsSplitMaster: boolean;
   hideRail: boolean;
@@ -158,6 +158,19 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
       isSubDetail: false,
       activeEntityKind: scheduleId ? 'schedule' : null,
       activeEntityId: scheduleId,
+      supportsSplitMaster: true,
+      hideRail: false,
+    };
+  }
+
+  if (head === 'runs') {
+    const runId = segments[1] ? safeDecodeSegment(segments[1]) : null;
+    return {
+      domain: 'runs',
+      isDetail: Boolean(runId),
+      isSubDetail: false,
+      activeEntityKind: runId ? 'run' : null,
+      activeEntityId: runId,
       supportsSplitMaster: true,
       hideRail: false,
     };
@@ -360,6 +373,7 @@ const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
   bots: '/(tabs)/bots',
   flows: '/(tabs)/flows',
   schedules: '/schedules',
+  runs: '/runs',
   inbox: '/(tabs)/inbox',
   library: '/library',
   settings: '/(tabs)/settings',
@@ -384,7 +398,7 @@ export function resolveTabletDomainNavigationPlan(
 ): TabletDomainNavigationPlan {
   const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
 
-  if (targetDomain === 'library' || targetDomain === 'schedules') {
+  if (targetDomain === 'library' || targetDomain === 'schedules' || targetDomain === 'runs') {
     if (routeContext.domain === targetDomain && !routeContext.isDetail && !options?.hrefOverride) {
       return { kind: 'noop' };
     }

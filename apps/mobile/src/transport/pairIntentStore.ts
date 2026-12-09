@@ -120,7 +120,10 @@ export function interceptIncomingDeepLink(path: string): string {
     }
     const runMatch = /^runs\/([^/]+)$/i.exec(subPath);
     if (runMatch) {
-      return `/(tabs)/flows?runId=${encodeURIComponent(runMatch[1]!)}`;
+      return `/runs/${encodeURIComponent(runMatch[1]!)}${query}`;
+    }
+    if (/^runs$/i.test(subPath)) {
+      return `/runs${query}`;
     }
     if (/^settings\/(?:mcp|capabilities)$/i.test(subPath)) {
       return '/settings/capabilities?tab=mcp';
@@ -128,7 +131,7 @@ export function interceptIncomingDeepLink(path: string): string {
     return '/(tabs)/bots';
   }
 
-  const hostNav = /^tidehand:\/\/(bots?|flows?|tasks?|inbox|settings)(?:\/([^?]+))?(\?.*)?$/i.exec(trimmed);
+  const hostNav = /^tidehand:\/\/(bots?|flows?|tasks?|runs?|inbox|settings)(?:\/([^?]+))?(\?.*)?$/i.exec(trimmed);
   if (hostNav) {
     const rawSection = hostNav[1]!.toLowerCase();
     const section =
@@ -136,11 +139,14 @@ export function interceptIncomingDeepLink(path: string): string {
         ? 'bots'
         : rawSection === 'flow' || rawSection === 'flows' || rawSection === 'task' || rawSection === 'tasks'
           ? 'flows'
-          : rawSection;
+          : rawSection === 'run' || rawSection === 'runs'
+            ? 'runs'
+            : rawSection;
     const entityId = hostNav[2];
     const query = hostNav[3] ?? '';
     if (section === 'bots' && entityId) return `/bots/${encodeURIComponent(entityId)}${query}`;
     if (section === 'flows' && entityId) return `/flows/${encodeURIComponent(entityId)}${query}`;
+    if (section === 'runs') return entityId ? `/runs/${encodeURIComponent(entityId)}${query}` : `/runs${query}`;
     return `/(tabs)/${section}${query}`;
   }
   return trimmed || '/';

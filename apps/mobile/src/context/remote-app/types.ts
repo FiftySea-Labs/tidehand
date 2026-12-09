@@ -101,6 +101,13 @@ import type {
   MobileOnboardingTemplateCatalog,
 } from '../../features/onboarding/onboardingTypes';
 import type { MobileRelayProbeResult } from '../../features/testing/testEnvironment';
+import type {
+  MobileRunChildRecord,
+  MobileRunDetail,
+  MobileRunEventRecord,
+  MobileRunListParams,
+  MobileRunSummary,
+} from '../../features/runs/runHistoryStore';
 import type { MobileLanguage } from '../../i18n';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
@@ -382,6 +389,14 @@ export interface RemoteAppContextValue {
   restoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
   previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
   commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
+  listRuns: (params?: MobileRunListParams) => Promise<MobileRunSummary[]>;
+  getRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunDetail | null>;
+  listRunChildren: (runId: string) => Promise<MobileRunChildRecord[]>;
+  listRunEvents: (runId: string, options?: { afterSeq?: number; limit?: number }) => Promise<MobileRunEventRecord[]>;
+  exportFlowRunMarkdown: (
+    runId: string,
+    includeSteps?: boolean,
+  ) => Promise<{ fileName: string; markdown: string } | null>;
   inspectRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunInspectDetail | null>;
   listAllRunSteps?: (
     runId: string,

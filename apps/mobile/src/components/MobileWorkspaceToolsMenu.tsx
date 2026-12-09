@@ -5,7 +5,7 @@ import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatSchedulesEntrySummary } from '../features/schedules/schedulePresentation';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { useFlowStore } from '../stores/remoteStores';
+import { useFlowStore, useRunStreamStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AnchoredHeaderMenu, type AnchoredHeaderMenuItem } from './AnchoredHeaderMenu';
 import { Reicon } from './Reicon';
@@ -61,11 +61,13 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const schedules = useFlowStore((s) => s.schedules);
+  const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
 
   const scheduleSummary = useMemo(
     () => formatSchedulesEntrySummary(Array.isArray(schedules) ? schedules : [], props.language),
     [props.language, schedules],
   );
+  const activeRunCount = useMemo(() => Object.keys(activeEntityRuns).length, [activeEntityRuns]);
 
   const items = useMemo<AnchoredHeaderMenuItem[]>(() => {
     const list: AnchoredHeaderMenuItem[] = [
@@ -77,6 +79,19 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
         testID: 'workspaceTools.schedules',
         onPress: () => {
           router.push('/schedules' as Href);
+        },
+      },
+      {
+        key: 'runs',
+        label: tMobile(props.language, 'mobile.runs.title'),
+        subtitle:
+          activeRunCount > 0
+            ? tMobile(props.language, 'mobile.runs.activeSummary', { count: activeRunCount })
+            : undefined,
+        icon: 'activity',
+        testID: 'workspaceTools.runs',
+        onPress: () => {
+          router.push('/runs' as Href);
         },
       },
     ];
@@ -92,7 +107,7 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
       });
     }
     return list;
-  }, [props.allowLibrary, props.language, router, scheduleSummary]);
+  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary]);
 
   return (
     <AnchoredHeaderMenu
