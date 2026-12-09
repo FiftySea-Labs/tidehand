@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -71,7 +72,12 @@ export function MobileImageGenerationBlock(props: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<MobileArtifactPreviewPayload | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [decodeError, setDecodeError] = useState(false);
   const pulse = useRef(new Animated.Value(0.35)).current;
+
+  useEffect(() => {
+    setDecodeError(false);
+  }, [localUri, reloadNonce]);
 
   const attachmentId = block.attachment?.id;
   const aspectRatio = resolveAspectRatioNumber(block.aspectRatio, block.width, block.height);
@@ -197,7 +203,7 @@ export function MobileImageGenerationBlock(props: {
 
   return (
     <View style={{ gap: 6 }} testID={`imageGen.${block.id}.completed`}>
-      {localUri ? (
+      {localUri && !decodeError ? (
         <Pressable
           onPress={() =>
             setLightbox({
@@ -216,7 +222,13 @@ export function MobileImageGenerationBlock(props: {
             },
           ]}
         >
-          <Image source={{ uri: localUri }} style={styles.fullImage} resizeMode="cover" />
+          <ExpoImage
+            source={{ uri: localUri }}
+            style={styles.fullImage}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            onError={() => setDecodeError(true)}
+          />
         </Pressable>
       ) : (
         <View
@@ -233,11 +245,16 @@ export function MobileImageGenerationBlock(props: {
             <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center', paddingHorizontal: 16 }}>
               {tMobile(language, 'mobile.bots.upgradeMacHostOrEnable')}
             </Text>
-          ) : loadError ? (
+          ) : decodeError || loadError ? (
             <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, textAlign: 'center' }}>{loadError}</Text>
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, textAlign: 'center' }}>
+                {decodeError ? tMobile(language, 'common.media.imageDecodeFailed') : loadError}
+              </Text>
               <Pressable
-                onPress={() => setReloadNonce((n) => n + 1)}
+                onPress={() => {
+                  setDecodeError(false);
+                  setReloadNonce((n) => n + 1);
+                }}
                 style={[styles.retryPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
@@ -126,6 +127,11 @@ export function LibraryDetailModal(props: {
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [props.item?.id, localFileUri, preview?.dataUrl]);
 
   const downloadBinaryToLocal = useCallback(
     async (targetItem: MobileLibraryItem): Promise<string | null> => {
@@ -589,18 +595,29 @@ export function LibraryDetailModal(props: {
                   />
                 </View>
               ) : preview.previewKind === 'image' && (localFileUri || preview.dataUrl) ? (
-                <ScrollView
-                  horizontal
-                  maximumZoomScale={3}
-                  minimumZoomScale={1}
-                  contentContainerStyle={styles.imageWrap}
-                >
-                  <Image
-                    source={{ uri: localFileUri ?? preview.dataUrl! }}
-                    style={styles.previewImage}
-                    resizeMode="contain"
-                  />
-                </ScrollView>
+                imageFailed ? (
+                  <View style={styles.centerStage}>
+                    <Reicon name="alertCircle" color={theme.colors.danger} size={28} boxSize={40} />
+                    <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
+                      {tMobile(props.language, 'common.media.imageDecodeFailed')}
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView
+                    horizontal
+                    maximumZoomScale={3}
+                    minimumZoomScale={1}
+                    contentContainerStyle={styles.imageWrap}
+                  >
+                    <ExpoImage
+                      source={{ uri: localFileUri ?? preview.dataUrl! }}
+                      style={styles.previewImage}
+                      contentFit="contain"
+                      cachePolicy="memory-disk"
+                      onError={() => setImageFailed(true)}
+                    />
+                  </ScrollView>
+                )
               ) : preview.previewKind === 'pdf' && localFileUri && Platform.OS === 'ios' ? (
                 <View style={{ height: 380, borderRadius: 12, overflow: 'hidden' }}>
                   <WebView

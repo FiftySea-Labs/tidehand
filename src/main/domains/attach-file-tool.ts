@@ -11,7 +11,8 @@ import {
   type Store,
 } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
-import { MAX_ATTACHMENT_BYTES } from './attachments';
+import { classifyAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
+import { validateImageBuffer } from './image-validation';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { safeRealpath } from './safe-realpath';
 import { within } from './skills';
@@ -283,6 +284,16 @@ export async function executeAttachFile(deps: {
     signal: execution.signal,
   });
   const displayName = input.name?.trim() || basename(realPath);
+  const classified = classifyAttachment(displayName);
+  if (classified.kind === 'image' && classified.mimeType !== 'image/avif') {
+    const validation = validateImageBuffer(bytes, classified.mimeType);
+    if (!validation.ok) {
+      throw new HostError(validation.code, {
+        path: displayName,
+        reason: validation.reason,
+      });
+    }
+  }
   const meta = stageRunAttachment(execution.run, {
     name: displayName,
     bytes,

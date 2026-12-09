@@ -6,6 +6,7 @@ import { HostError, type Data, type Execution, type Store } from '../../../share
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
+import { validateImageBuffer } from '../image-validation';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
@@ -622,9 +623,10 @@ export async function executeReadImage(
     timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
     signal: execution.signal,
   });
-  const header = inspectImageHeader(buf);
-  if (!header) {
-    throw new HostError('UNSUPPORTED_IMAGE_FORMAT');
+  const extHint = extname(realPath).toLowerCase() === '.svg' ? 'image/svg+xml' : undefined;
+  const validation = validateImageBuffer(buf, extHint);
+  if (!validation.ok) {
+    throw new HostError(validation.code, { reason: validation.reason, path: rel });
   }
 
   const sha256 = createHash('sha256').update(buf).digest('hex');
@@ -633,13 +635,14 @@ export async function executeReadImage(
 
   return {
     path: rel,
-    mimeType: header.mimeType,
-    ...(header.width !== undefined ? { width: header.width } : {}),
-    ...(header.height !== undefined ? { height: header.height } : {}),
+    mimeType: validation.mimeType,
+    valid: true,
+    ...(validation.width !== undefined ? { width: validation.width } : {}),
+    ...(validation.height !== undefined ? { height: validation.height } : {}),
     bytes: buf.length,
     sha256,
     ...(includeData
-      ? { dataUrl: `data:${header.mimeType};base64,${buf.toString('base64')}` }
+      ? { dataUrl: `data:${validation.mimeType};base64,${buf.toString('base64')}` }
       : { dataUrlOmitted: wantDataUrl && buf.length > MAX_IMAGE_DATA_URL_BYTES }),
   };
 }

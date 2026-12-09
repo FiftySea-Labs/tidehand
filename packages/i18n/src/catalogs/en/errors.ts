@@ -386,6 +386,8 @@ export const enErrors = defineMessages('errors', {
     'This skill archive contains script files and requires confirmation before installation.',
   'errors.host.OS_PERMISSION_REQUIRED':
     'macOS system permission is required for this action. Grant access in System Settings, then retry.',
+  'errors.host.CORRUPT_IMAGE_DATA': 'The image file appears corrupted or incomplete and cannot be decoded.',
+  'errors.host.PREVIEW_UNSUPPORTED_MIME': 'Inline preview is not supported for this file type.',
   'errors.turn.openSystemSettings': 'Open System Settings',
   'errors.turn.macPermissionHint':
     'Enable {target} access for TideHand in macOS System Settings on your Mac, then retry.',

@@ -1401,12 +1401,12 @@ test('External IM group Owner turns require per-call Owner DM approval for all w
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'spec.txt'), 'TOP_SECRET_SPEC_LINE', 'utf8');
   writeFileSync(join(wsDir, 'AGENTS.md'), 'INTERNAL_AGENTS_RULE', 'utf8');
-  // Minimal valid 1x1 PNG.
+  // Minimal valid 1x1 transparent PNG.
   writeFileSync(
     join(wsDir, 'diagram.png'),
     Buffer.from(
-      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
-      'hex',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
     ),
   );
 

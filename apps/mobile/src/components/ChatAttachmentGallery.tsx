@@ -8,7 +8,7 @@ import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif|svg)$/i;
 
 /** Module-level host-scoped cache mapping `(hostId, attachmentId)` -> verified local file URI. */
 const thumbnailUriCache = new Map<string, string>();
@@ -70,6 +70,7 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
   attachment: MobileChatAttachment;
   hostId?: string;
   single: boolean;
+  variant?: 'user' | 'assistant';
   canDownload: boolean;
   onResolveUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpen: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -80,6 +81,7 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
   const [uri, setUri] = useState<string | undefined>(initialUri);
   const [loading, setLoading] = useState(!initialUri && props.canDownload);
   const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (props.attachment.localUri) {
@@ -146,52 +148,91 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
     props.attachment.name,
     props.canDownload,
     props.hostId,
+    retryNonce,
   ]);
 
-  const tileStyle = props.single ? styles.singleThumb : styles.gridThumb;
+  const isAssistantSingle = props.single && props.variant === 'assistant';
+  const assistantSingleSize = useMemo(() => {
+    if (!isAssistantSingle) return undefined;
+    const maxW = 280;
+    const w = props.attachment.width;
+    const h = props.attachment.height;
+    if (w && h && w > 0 && h > 0) {
+      const ratio = Math.max(0.65, Math.min(2.2, w / h));
+      const computedH = Math.round(Math.max(120, Math.min(260, maxW / ratio)));
+      return { width: maxW, height: computedH };
+    }
+    return { width: maxW, height: 196 };
+  }, [isAssistantSingle, props.attachment.height, props.attachment.width]);
+
+  const tileStyle = isAssistantSingle
+    ? [styles.assistantSingleThumb, assistantSingleSize]
+    : props.single
+      ? styles.singleThumb
+      : styles.gridThumb;
 
   return (
-    <Pressable
-      disabled={!props.canDownload && !uri}
-      onPress={() => props.onOpen(props.attachment, uri)}
-      accessibilityLabel={props.attachment.name}
-      style={[
-        tileStyle,
-        {
-          backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.border,
-        },
-      ]}
-    >
-      {uri && !failed ? (
-        <ExpoImage
-          source={{ uri }}
-          style={props.single ? styles.singleImg : styles.gridImg}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          recyclingKey={props.attachment.id}
-          transition={120}
-          onError={() => {
+    <View style={isAssistantSingle ? { maxWidth: 280, gap: 4 } : undefined}>
+      <Pressable
+        disabled={!props.canDownload && !uri}
+        onPress={() => {
+          if (failed && props.canDownload) {
             thumbnailUriCache.delete(cacheKey);
-            setFailed(true);
-          }}
-        />
-      ) : loading ? (
-        <View style={styles.placeholder}>
-          <ActivityIndicator size="small" color={theme.colors.muted} />
-        </View>
-      ) : (
-        <View style={styles.placeholder}>
-          <Reicon name="image" color={theme.colors.muted} size={20} boxSize={24} />
-          <Text
-            style={{ color: theme.colors.muted, fontSize: 11, marginTop: 4, paddingHorizontal: 8 }}
-            numberOfLines={1}
-          >
-            {props.attachment.name}
-          </Text>
-        </View>
-      )}
-    </Pressable>
+            setFailed(false);
+            setRetryNonce((n) => n + 1);
+            return;
+          }
+          props.onOpen(props.attachment, uri);
+        }}
+        accessibilityLabel={props.attachment.name}
+        style={[
+          tileStyle,
+          {
+            backgroundColor: theme.colors.surfaceL2,
+            borderColor: theme.colors.border,
+          },
+        ]}
+      >
+        {uri && !failed ? (
+          <ExpoImage
+            source={{ uri }}
+            style={isAssistantSingle ? assistantSingleSize : props.single ? styles.singleImg : styles.gridImg}
+            contentFit={isAssistantSingle ? 'contain' : 'cover'}
+            cachePolicy="memory-disk"
+            recyclingKey={props.attachment.id}
+            transition={120}
+            onError={() => {
+              thumbnailUriCache.delete(cacheKey);
+              setFailed(true);
+            }}
+          />
+        ) : loading ? (
+          <View style={styles.placeholder}>
+            <ActivityIndicator size="small" color={theme.colors.muted} />
+          </View>
+        ) : (
+          <View style={styles.placeholder}>
+            <Reicon
+              name={failed ? 'alertCircle' : 'image'}
+              color={failed ? theme.colors.danger : theme.colors.muted}
+              size={20}
+              boxSize={24}
+            />
+            <Text
+              style={{ color: theme.colors.muted, fontSize: 11, marginTop: 4, paddingHorizontal: 8 }}
+              numberOfLines={1}
+            >
+              {props.attachment.name}
+            </Text>
+          </View>
+        )}
+      </Pressable>
+      {isAssistantSingle && props.attachment.caption ? (
+        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={2}>
+          {props.attachment.caption}
+        </Text>
+      ) : null}
+    </View>
   );
 });
 
@@ -202,6 +243,7 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
 export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(props: {
   attachments: readonly MobileChatAttachment[];
   hostId?: string;
+  variant?: 'user' | 'assistant';
   canDownload: boolean;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -222,6 +264,7 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
               attachment={att}
               hostId={effectiveHostId}
               single={images.length === 1}
+              variant={props.variant}
               canDownload={props.canDownload}
               onResolveUri={props.onResolveImageUri}
               onOpen={props.onOpenAttachment}
@@ -268,6 +311,11 @@ const styles = StyleSheet.create({
   singleThumb: {
     width: 196,
     height: 148,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  assistantSingleThumb: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',

@@ -320,6 +320,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.SKILL_EXPORT_EXISTS': '~/.agents/skills 目录中已存在同名技能。',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED': '该技能压缩包包含脚本文件，请确认后再安装。',
   'errors.host.OS_PERMISSION_REQUIRED': '该操作需要对应的 macOS 系统权限。请在系统设置中授权后重试。',
+  'errors.host.CORRUPT_IMAGE_DATA': '该图片文件不完整或像素数据已损坏，无法正常解码显示。',
+  'errors.host.PREVIEW_UNSUPPORTED_MIME': '当前文件类型暂不支持安全协议预览。',
   'errors.turn.openSystemSettings': '打开系统设置',
   'errors.turn.macPermissionHint': '请在 Mac 的「系统设置」中为搭把手开启「{target}」权限，再点击重试。',
 });

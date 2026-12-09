@@ -66,6 +66,12 @@ export interface MobileChatAttachment {
   name: string;
   mimeType?: string;
   kind?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  caption?: string;
+  botId?: string;
+  owner?: { kind: 'bot' | 'flow'; id: string };
   /** Local cached/picked file URI used for zero-flicker thumbnail previews. */
   localUri?: string;
 }

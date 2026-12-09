@@ -43,7 +43,7 @@ export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
 const MAX_INLINE_TEXT_PREVIEW = 32_000;
 const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
 
-const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg']);
 const TEXT_EXTS = new Set([
   '.txt',
   '.md',
@@ -90,7 +90,6 @@ const TEXT_EXTS = new Set([
   '.log',
   '.diff',
   '.patch',
-  '.svg',
 ]);
 const KNOWN_TEXT_NAMES = new Set(['dockerfile', 'makefile', 'procfile', 'readme', 'license', '.gitignore']);
 const DANGEROUS_EXTS = new Set([

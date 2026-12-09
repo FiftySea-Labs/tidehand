@@ -7,7 +7,7 @@ import {
 } from '@tidehand/composer-kit';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { Run } from '../../../shared/host';
+import type { AttachmentMeta, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
@@ -32,9 +32,12 @@ import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
+import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import { MessageAttachmentGallery } from '../../shared/execution/MessageAttachmentGallery';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
@@ -120,6 +123,7 @@ export function GroupChatPage(props: {
   const [copiedId, setCopiedId] = createSignal<string>();
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
   const [foldedBotIds, setFoldedBotIds] = createSignal<Record<string, boolean>>({});
+  const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
   const scrollController = createChatScrollController({ thresholdPx: 120 });
   onCleanup(() => scrollController.dispose());
 
@@ -511,6 +515,13 @@ export function GroupChatPage(props: {
                           </button>
                         </div>
                       </Show>
+                      <Show when={msg.attachments?.length}>
+                        <MessageAttachmentGallery
+                          attachments={msg.attachments ?? []}
+                          compact
+                          onPreviewAttachment={setPreviewAttachment}
+                        />
+                      </Show>
                     </div>
                     <div class="message-actions message-actions-user">
                       <button
@@ -624,20 +635,42 @@ export function GroupChatPage(props: {
                         </div>
                       )}
                     </Show>
+                    <Show when={msg.attachments?.length}>
+                      <MessageAttachmentGallery
+                        attachments={msg.attachments ?? []}
+                        botId={senderBot.id}
+                        onPreviewAttachment={setPreviewAttachment}
+                      />
+                    </Show>
                     <Show
                       when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some(
-                        (block) => block.kind === 'image_generation' || block.kind === 'a2ui',
+                        (block) =>
+                          block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
                       )}
                     >
                       <div class="message-ui-blocks">
                         <For
                           each={(msg.uiBlocks ?? run?.uiBlocks ?? []).filter(
-                            (block) => block.kind === 'image_generation' || block.kind === 'a2ui',
+                            (block) =>
+                              block.kind === 'image_generation' ||
+                              block.kind === 'a2ui' ||
+                              block.kind === 'html_artifact',
                           )}
                         >
                           {(block) =>
                             block.kind === 'image_generation' ? (
-                              <ImageGenerationBlock block={block} botId={senderBot.id} />
+                              <ImageGenerationBlock
+                                block={block}
+                                botId={senderBot.id}
+                                onPreviewAttachment={setPreviewAttachment}
+                              />
+                            ) : block.kind === 'html_artifact' ? (
+                              <HtmlArtifactFrame
+                                title={block.title}
+                                html={block.html}
+                                initialHeight={block.height}
+                                defaultView="preview"
+                              />
                             ) : block.kind === 'a2ui' ? (
                               <A2uiCard
                                 block={block}
@@ -747,6 +780,15 @@ export function GroupChatPage(props: {
           />
         </Show>
       </div>
+      <Show when={previewAttachment()}>
+        {(att) => (
+          <AttachmentPreviewModal
+            owner={att().owner ?? (att().botId ? { kind: 'bot', id: att().botId } : undefined)}
+            attachment={att()}
+            onClose={() => setPreviewAttachment(undefined)}
+          />
+        )}
+      </Show>
     </WorkspaceLayout>
   );
 }

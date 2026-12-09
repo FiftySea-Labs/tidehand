@@ -1,6 +1,5 @@
 import {
   buildAssistantFoldSummary,
-  getFileVisualKind,
   isAssistantMessageCollapsible,
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
@@ -14,9 +13,8 @@ import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { Status, timestamp } from '../../ui/live';
-import { fileVisualToDesktopIcon } from '../../shared/icons/web-brand-icons';
-import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { MessageAttachmentGallery } from '../../shared/execution/MessageAttachmentGallery';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { AppliedActionList } from '../../shared/execution/AppliedActionLine';
@@ -276,24 +274,12 @@ export function MessageItem(props: {
                   </div>
                 </Show>
                 <Show when={props.message.attachments?.length}>
-                  <div class="message-attachments">
-                    <For each={props.message.attachments}>
-                      {(att) => (
-                        <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                          <Icon
-                            name={
-                              att.kind === 'image'
-                                ? 'image'
-                                : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
-                            }
-                            size="sm"
-                          />
-                          <span class="attachment-chip-name">{att.name}</span>
-                          <small class="muted">{formatBytes(att.bytes)}</small>
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  <MessageAttachmentGallery
+                    attachments={props.message.attachments ?? []}
+                    botId={props.bot.id}
+                    compact
+                    onPreviewAttachment={props.onPreviewAttachment}
+                  />
                 </Show>
               </div>
               <div class="message-actions message-actions-user">
@@ -563,24 +549,11 @@ export function MessageItem(props: {
           )}
         </Show>
         <Show when={props.message.attachments?.length}>
-          <div class="message-attachments">
-            <For each={props.message.attachments}>
-              {(att) => (
-                <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                  <Icon
-                    name={
-                      att.kind === 'image'
-                        ? 'image'
-                        : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
-                    }
-                    size="sm"
-                  />
-                  <span class="attachment-chip-name">{att.name}</span>
-                  <small class="muted">{formatBytes(att.bytes)}</small>
-                </button>
-              )}
-            </For>
-          </div>
+          <MessageAttachmentGallery
+            attachments={props.message.attachments ?? []}
+            botId={props.bot.id}
+            onPreviewAttachment={props.onPreviewAttachment}
+          />
         </Show>
         <Show when={uiBlocks().length > 0}>
           <div class="message-ui-blocks">

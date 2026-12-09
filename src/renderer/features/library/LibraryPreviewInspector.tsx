@@ -1,4 +1,4 @@
-import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { LibraryItem, LibraryPreviewPayload } from '../../../shared/library';
 import { createHostQuery, invoke } from '../../app/host';
@@ -37,6 +37,8 @@ export function LibraryPreviewInspector(props: {
   const [fullscreen, setFullscreen] = createSignal(false);
   const [actionError, setActionError] = createSignal<unknown>();
   const [busyMode, setBusyMode] = createSignal<string>();
+  const [imageError, setImageError] = createSignal(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = createSignal<string>();
 
   createKeyedEffect(
     () => props.item.id,
@@ -45,6 +47,8 @@ export function LibraryPreviewInspector(props: {
       setMarkdownMode('rendered');
       setFullscreen(false);
       setActionError(undefined);
+      setImageError(false);
+      setPdfPreviewUrl(undefined);
     },
   );
 
@@ -55,6 +59,44 @@ export function LibraryPreviewInspector(props: {
           ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
         }
       : undefined,
+  );
+
+  createEffect(
+    () => ({
+      itemId: props.item.id,
+      name: props.item.name,
+      category: props.item.category,
+      status: props.item.status,
+      dataUrl: preview.data()?.dataUrl,
+      previewKind: preview.data()?.previewKind,
+      isRemote: remote.isRemote(),
+    }),
+    ({ itemId, name, category, status, dataUrl, previewKind, isRemote }) => {
+      if (status !== 'available' || (category !== 'pdf' && previewKind !== 'pdf')) {
+        setPdfPreviewUrl(undefined);
+        return;
+      }
+      let cancelled = false;
+      const register = async () => {
+        if (!isRemote) {
+          return invoke<{ id: string; url: string }>('previewProtocol.registerLibraryItem', { itemId });
+        }
+        if (dataUrl) {
+          return invoke<{ id: string; url: string }>('previewProtocol.registerDataUrl', { dataUrl, name });
+        }
+        return undefined;
+      };
+      void register()
+        .then((res) => {
+          if (!cancelled && res?.url) setPdfPreviewUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) setPdfPreviewUrl(undefined);
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
   );
 
   async function runLocalOrRemoteAction(mode: 'reveal' | 'export' | 'openSystem') {
@@ -93,22 +135,36 @@ export function LibraryPreviewInspector(props: {
     return (
       <Switch fallback={<p class="library-preview-note">{t('desktop.library.previewUnavailable')}</p>}>
         <Match when={data.previewKind === 'image' && data.dataUrl}>
-          <div class="library-preview-image-wrap">
-            <img
-              src={data.dataUrl}
-              alt={data.item.name}
-              class={inModal ? 'attachment-lightbox-img' : 'library-preview-image'}
-              onClick={() => {
-                if (!inModal) setFullscreen(true);
-              }}
-            />
-          </div>
+          <Show
+            when={!imageError()}
+            fallback={
+              <div class="attachment-image-error-card" role="alert">
+                <Icon name="alertCircle" size="md" />
+                <div class="attachment-image-error-copy">
+                  <strong>{data.item.name}</strong>
+                  <span class="muted">{t('common.media.imageDecodeFailed')}</span>
+                </div>
+              </div>
+            }
+          >
+            <div class="library-preview-image-wrap">
+              <img
+                src={data.dataUrl}
+                alt={data.item.name}
+                class={inModal ? 'attachment-lightbox-img' : 'library-preview-image'}
+                onError={() => setImageError(true)}
+                onClick={() => {
+                  if (!inModal) setFullscreen(true);
+                }}
+              />
+            </div>
+          </Show>
         </Match>
 
-        <Match when={data.previewKind === 'pdf' && data.dataUrl}>
+        <Match when={data.previewKind === 'pdf' && pdfPreviewUrl()}>
           <iframe
             class={inModal ? 'attachment-pdf-frame' : 'library-preview-pdf'}
-            src={data.dataUrl}
+            src={pdfPreviewUrl()}
             title={data.item.name}
           />
         </Match>

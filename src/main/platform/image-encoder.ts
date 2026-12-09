@@ -8,8 +8,15 @@ export interface EncodedImageOutput {
   readonly mimeType: 'image/jpeg';
 }
 
+export interface ImageDecodeCheckResult {
+  readonly ok: boolean;
+  readonly width?: number;
+  readonly height?: number;
+}
+
 export interface ImageEncoderAdapter {
   resizeAndEncode(raw: Buffer, options: ImageEncodeOptions): Promise<EncodedImageOutput | null>;
+  decodeCheck?(raw: Buffer): ImageDecodeCheckResult;
 }
 
 const headlessNoopEncoder: ImageEncoderAdapter = {
