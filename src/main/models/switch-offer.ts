@@ -11,6 +11,12 @@ export type SwitchOfferInput = {
   previous?: OwnedSession;
   needsTools: boolean;
   hasImages: boolean;
+  /**
+   * Allow offering a manual switch-once candidate even when the route enables `autoFallback`.
+   * Used for mid-turn read-only failures (`MODEL_OUTPUT_TRUNCATED`, `MODEL_CONTENT_FILTERED`,
+   * `MODEL_TOOL_LOOP_DETECTED`, etc.) where automatic silent fallback cannot run after `accepted`.
+   */
+  allowWhenAutoFallback?: boolean;
 };
 
 const ACCOUNT_LEVEL_ERRORS = new Set([
@@ -30,9 +36,23 @@ const ACCOUNT_LEVEL_ERRORS = new Set([
  * source fails without executing. Never mutates store or advances route cursors.
  */
 export function computeSwitchOffer(store: Store, input: SwitchOfferInput): SwitchOffer | undefined {
-  const { selection, snapshot, failedCandidate, failedConnection, failureCode, previous, needsTools, hasImages } =
-    input;
-  if (selection.kind === 'direct' || snapshot.autoFallback || !snapshot.route || !snapshot.effective) {
+  const {
+    selection,
+    snapshot,
+    failedCandidate,
+    failedConnection,
+    failureCode,
+    previous,
+    needsTools,
+    hasImages,
+    allowWhenAutoFallback,
+  } = input;
+  if (
+    selection.kind === 'direct' ||
+    (snapshot.autoFallback && !allowWhenAutoFallback) ||
+    !snapshot.route ||
+    !snapshot.effective
+  ) {
     return undefined;
   }
 

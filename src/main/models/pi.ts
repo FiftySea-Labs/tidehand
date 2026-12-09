@@ -30,6 +30,7 @@ import { piRpcArguments } from './runtimes/probe';
 import { loadModelShim } from './shims/loader';
 import { PI_TOOL_CAPABLE_PROTOCOLS } from './web-search-native';
 import {
+  isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
   record,
   RunError,
@@ -133,6 +134,7 @@ const DIRECT_SDK_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set(['bedrock-conve
 function classifyDirectSdkErrorCode(message: string | undefined): string {
   if (!message) return 'MODEL_PROVIDER_FAILED';
   if (isContextOverflowErrorMessage(message)) return 'MODEL_CONTEXT_OVERFLOW';
+  if (isContentFilteredErrorMessage(message)) return 'MODEL_CONTENT_FILTERED';
   if (/\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(message)) return 'MODEL_PROTOCOL_TIMEOUT';
   if (
     /\b(401|403|unauthorized|unauthenticated|access\s*denied|invalid\s*(?:api\s*)?key|invalid\s*credentials|expired\s*token|security\s*token|permission\s*denied|forbidden)\b/iu.test(
@@ -535,10 +537,12 @@ export function createPi(
                   ? classifyDirectSdkErrorCode(assistantErrorMessage)
                   : assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
                     ? 'MODEL_CONTEXT_OVERFLOW'
-                    : assistantErrorMessage &&
-                        /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
-                      ? 'MODEL_PROTOCOL_TIMEOUT'
-                      : 'MODEL_PROVIDER_FAILED');
+                    : assistantErrorMessage && isContentFilteredErrorMessage(assistantErrorMessage)
+                      ? 'MODEL_CONTENT_FILTERED'
+                      : assistantErrorMessage &&
+                          /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
+                        ? 'MODEL_PROTOCOL_TIMEOUT'
+                        : 'MODEL_PROVIDER_FAILED');
               if (directSdkMode && !directAccepted) {
                 complete.reject(new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', errorDetails));
               } else {
@@ -734,6 +738,7 @@ export function createPi(
             if (event.type === 'message_start') {
               const startMessage = record(event.message);
               if (!startMessage.role || startMessage.role === 'assistant') {
+                input.onEvent?.({ kind: 'assistant_turn_start' });
                 if (text.trim().length > 0) {
                   needsParagraphBreak = true;
                 }

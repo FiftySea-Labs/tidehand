@@ -300,6 +300,9 @@ const REFUSED_SESSION_RE =
 const CONTEXT_OVERFLOW_RE =
   /\b(?:context_length_exceeded|context_too_long|contextWindowExceeded|maximum\s+context\s+length|maximum\s+number\s+of\s+tokens|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceed(?:s|ed)?\s+(?:the\s+)?(?:available\s+|maximum\s+|model'?s\s+)?(?:context|token)\s*(?:length|limit|window|size)|context\s+size\s+(?:exceeded|has\s+been\s+exceeded|limit|overflow)|too\s+(?:long|large|big)\s+for\s+(?:the\s+)?context\s+size|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed|ran\s+out\s+of\s+room\s+in\s+(?:the\s+)?model'?s\s+context\s+window)/iu;
 
+const CONTENT_FILTERED_RE =
+  /\b(?:output|input)\s+new_sensitive\b|\bnew_sensitive\s*\(\s*102[67]\s*\)|\bcontent_filter(?:ed)?\b|\bcontent_policy_violation\b|\bcontent_moderation\b|\bsafety_filter\b|\bPROHIBITED_CONTENT\b|output\s+blocked\s+by\s+content\s+filtering\s+policy|blocked\s+by\s+(?:the\s+)?(?:provider'?s\s+)?(?:content|safety)\s+(?:filter|policy|moderation)|flagged\s+by\s+(?:our\s+)?(?:content|safety)\s+(?:filter|moderation)/iu;
+
 /**
  * Identifies upstream provider errors indicating that a persisted native session handle
  * can no longer accept turns and should be rotated to a fresh session with history replay.
@@ -319,6 +322,15 @@ export function isContextOverflowErrorMessage(raw?: string): boolean {
     (CONTEXT_OVERFLOW_RE.test(raw) ||
       /\u4e0a\u4e0b\u6587(?:\u957f\u5ea6)?\u8d85\u51fa|\u8d85\u51fa(?:\u6700\u5927)?\u4e0a\u4e0b\u6587/u.test(raw))
   );
+}
+
+/**
+ * Identifies upstream provider content-safety / moderation rejections (for example MiniMax
+ * `output new_sensitive (1027)`, OpenAI/Azure `content_filter` / `content_policy_violation`,
+ * Anthropic content filtering policy blocks, or Gemini `PROHIBITED_CONTENT`).
+ */
+export function isContentFilteredErrorMessage(raw?: string): boolean {
+  return typeof raw === 'string' && raw.length > 0 && CONTENT_FILTERED_RE.test(raw);
 }
 
 const INVALID_MODEL_ID_CHARS_RE = /[^\S ]|[\r\n\t\u0000-\u001f\u007f]/u;

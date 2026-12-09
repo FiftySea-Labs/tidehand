@@ -1119,6 +1119,7 @@ export async function dispatch(
               previous,
               needsTools,
               hasImages: prepared.metadata?.hasImages === true,
+              allowWhenAutoFallback: true,
             });
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
@@ -1135,7 +1136,10 @@ export async function dispatch(
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
-        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED') {
+        if (
+          !requiresVerification &&
+          (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' || effectiveCode === 'MODEL_CONTENT_FILTERED')
+        ) {
           switchOffer = offerSwitch();
         }
         const observedLimit =

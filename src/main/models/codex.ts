@@ -11,7 +11,6 @@ import {
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { createLogger } from '../diagnostics/logger';
-import { redactText } from '../diagnostics/redact';
 const log = createLogger('models:codex');
 import {
   CODEX_BUNDLED_CANDIDATE_PLUGINS,
@@ -28,7 +27,7 @@ import {
   formatCodexTurnText,
   parseCodexHandle,
 } from './codex-prompt';
-import { extractCodexItemObservationEvent, isCodexOutputLimitError } from './codex-item-events';
+import { classifyCodexTurnFailure, extractCodexItemObservationEvent } from './codex-item-events';
 import { codexProfiles } from './codex-profile';
 import * as codexPerms from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
@@ -47,7 +46,6 @@ import {
 import { buildModelProxyEnv } from './proxy-env';
 import {
   failureCode,
-  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -914,45 +912,15 @@ export function createCodex(
               } else if (status === 'interrupted' && input.signal.aborted) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else {
-                const turnErr = record(record(params.turn).error);
-                const codexErrorInfo = str(turnErr.codexErrorInfo) ?? str(record(turnErr.codexErrorInfo).type);
-                const errDetail = str(turnErr.message) ?? str(turnErr.code) ?? str(record(params.turn).error);
-                const isCodexWindowExceeded =
-                  codexErrorInfo === 'contextWindowExceeded' ||
-                  (errDetail !== undefined && /\bran out of room in the model'?s context window\b/iu.test(errDetail));
-                if (isCodexWindowExceeded || isContextOverflowErrorMessage(errDetail)) {
-                  complete.reject(
-                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
-                      reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      ...(codexErrorInfo ? { codexErrorInfo } : {}),
-                      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
-                    }),
-                  );
-                } else if (isCodexOutputLimitError(errDetail, codexErrorInfo)) {
-                  const totalOut = codexLast ? codexLast.outputTokens + codexLast.reasoningTokens : 0;
-                  const outputLimit =
-                    totalOut > 0
-                      ? {
-                          outputTokens: totalOut,
-                          ...(codexLast!.reasoningTokens > 0 ? { reasoningTokens: codexLast!.reasoningTokens } : {}),
-                          ...(codexLast!.reasoningTokens > 0 && codexLast!.outputTokens === 0
-                            ? { reasoningDominated: true }
-                            : {}),
-                        }
-                      : undefined;
-                  input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
-                  complete.reject(
-                    new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
-                      reason: 'MAX_OUTPUT_TOKENS',
-                      ...(outputLimit ? { outputLimit } : {}),
-                      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
-                    }),
-                  );
-                } else if (isRefusedSessionMessage(errDetail)) {
-                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
-                } else {
-                  complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
-                }
+                complete.reject(
+                  classifyCodexTurnFailure({
+                    turn: params.turn,
+                    codexLast,
+                    onOutputLimit: (details) => {
+                      input.onEvent?.({ kind: 'output_limit', ...(details ? { details } : {}) });
+                    },
+                  }),
+                );
               }
             }
           }

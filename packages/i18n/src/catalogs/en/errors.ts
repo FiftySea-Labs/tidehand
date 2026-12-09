@@ -82,6 +82,8 @@ export const enErrors = defineMessages('errors', {
     'Thinking used up most of the output token budget before generating a reply. Lower reasoning effort, compact the conversation, or switch models and retry.',
   'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING_TOKENS':
     'Thinking used up most of the output token budget ({outputTokens} output tokens, {reasoningTokens} reasoning) before generating a reply. Lower reasoning effort, compact the conversation, or switch models and retry.',
+  'errors.host.MODEL_CONTENT_FILTERED':
+    'The model provider blocked this response under its content safety policy. Retry with adjusted wording or switch to another model.',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': 'Timed out waiting for the model provider response. Please retry.',
   'errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL':
     'This run reached the maximum cumulative model processing time and was stopped automatically. No persistent write actions were executed; narrow the scope or switch to a faster model and retry.',

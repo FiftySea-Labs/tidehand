@@ -39,7 +39,7 @@ export const browserActSchema = z.strictObject({
 export const browserReadSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
   offset: z.number().int().min(0).max(5_000_000).optional().describe('Character offset for pagination (default 0).'),
-  maxChars: z.number().int().min(500).max(32_000).optional().describe('Max chars returned (default 16000).'),
+  maxChars: z.number().int().min(100).max(32_000).optional().describe('Max chars returned (100-32000, default 16000).'),
 });
 
 export const browserScreenshotSchema = z.strictObject({

@@ -3,7 +3,9 @@ import type { IncomingMessage } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactText } from '../diagnostics/redact';
-import { record, type RuntimeInput } from './types';
+import { classifyChatGptUpstreamError } from './chatgpt-siwc-adapter';
+import { parseRetryAfterMs } from './model-compat';
+import { isContentFilteredErrorMessage, isContextOverflowErrorMessage, record, type RuntimeInput } from './types';
 
 export interface SummarizedProxyError {
   errorName?: string;
@@ -300,4 +302,86 @@ export function resolveModelActionMatcher(
     return action === actionPath;
   };
   return { isResponsesProtocol, isGeminiProtocol, isMistralProtocol, actionPath, matchesModelAction };
+}
+
+export function classifyPiProxyHttpError(params: {
+  status: number;
+  ok: boolean;
+  rawErrorBody: string;
+  retryAfterHeader: string | null;
+  isChatGptSiwc: boolean;
+  accepted: boolean;
+}): {
+  providerError: string;
+  rejectionProven: boolean;
+  detail: {
+    protocolCode: number;
+    reason: string;
+    retryAfterMs?: number;
+    protocolMessage?: string;
+  };
+} {
+  const { status, ok, rawErrorBody, retryAfterHeader, isChatGptSiwc, accepted } = params;
+  let siwcErrorCode: string | undefined;
+  let overflowErrorText: string | undefined;
+  let contentFilteredErrorText: string | undefined;
+  if (!ok) {
+    if (isChatGptSiwc) {
+      siwcErrorCode = isContextOverflowErrorMessage(rawErrorBody)
+        ? 'MODEL_CONTEXT_OVERFLOW'
+        : isContentFilteredErrorMessage(rawErrorBody)
+          ? 'MODEL_CONTENT_FILTERED'
+          : classifyChatGptUpstreamError(status, rawErrorBody);
+      if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = rawErrorBody;
+      if (siwcErrorCode === 'MODEL_CONTENT_FILTERED') contentFilteredErrorText = rawErrorBody;
+    } else if ((status === 400 || status === 413 || status === 422) && isContextOverflowErrorMessage(rawErrorBody)) {
+      overflowErrorText = rawErrorBody;
+    } else if ((status === 400 || status === 422 || status === 451) && isContentFilteredErrorMessage(rawErrorBody)) {
+      contentFilteredErrorText = rawErrorBody;
+    }
+  }
+  const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+  const providerError =
+    siwcErrorCode ??
+    (overflowErrorText
+      ? 'MODEL_CONTEXT_OVERFLOW'
+      : contentFilteredErrorText
+        ? 'MODEL_CONTENT_FILTERED'
+        : status >= 300 && status < 400
+          ? 'MODEL_REDIRECT_BLOCKED'
+          : status === 401 || status === 403
+            ? 'MODEL_AUTH_FAILED'
+            : status === 402
+              ? 'MODEL_PAYMENT_REQUIRED'
+              : status === 404
+                ? 'MODEL_NOT_FOUND'
+                : status === 429
+                  ? retryAfterHeader === '0'
+                    ? 'MODEL_UPSTREAM_TEMPORARY'
+                    : 'MODEL_RATE_LIMITED'
+                  : status === 502 || status === 503 || status === 529
+                    ? 'MODEL_UPSTREAM_TEMPORARY'
+                    : 'MODEL_ENDPOINT_FAILED');
+  const rejectionProven =
+    !accepted &&
+    (providerError === 'MODEL_CONTEXT_OVERFLOW' ||
+      providerError === 'MODEL_CONTENT_FILTERED' ||
+      [400, 401, 402, 403, 404, 429, 500, 502, 503, 529].includes(status));
+  const sanitizedErrorText = (overflowErrorText ?? contentFilteredErrorText ?? rawErrorBody).trim();
+  return {
+    providerError,
+    rejectionProven,
+    detail: {
+      protocolCode: status,
+      reason: overflowErrorText
+        ? 'CONTEXT_LENGTH_EXCEEDED'
+        : contentFilteredErrorText
+          ? 'CONTENT_FILTERED'
+          : ok
+            ? 'EMPTY_UPSTREAM_BODY'
+            : `HTTP_${status}`,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
+    },
+  };
 }

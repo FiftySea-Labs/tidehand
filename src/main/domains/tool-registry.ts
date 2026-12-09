@@ -62,10 +62,6 @@ const STRIPPED_SCHEMA_KEYS = new Set([
   'minItems',
   'maxItems',
   'uniqueItems',
-  'minimum',
-  'maximum',
-  'exclusiveMinimum',
-  'exclusiveMaximum',
   'multipleOf',
   'minProperties',
   'maxProperties',
@@ -238,6 +234,8 @@ function compactAnnotations(annotations: ToolAnnotations): ToolAnnotations | und
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const EAGER_COMPACT_NUMERIC_BOUND_KEYS = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum']);
+
 function compactEagerSchema(node: unknown, stripDescriptions: boolean): unknown {
   if (node === null || typeof node !== 'object') return node;
   if (Array.isArray(node)) {
@@ -247,6 +245,9 @@ function compactEagerSchema(node: unknown, stripDescriptions: boolean): unknown 
   const out: Data = {};
   for (const [key, value] of Object.entries(record)) {
     if (key === 'additionalProperties' && value === false) continue;
+    // Strip numeric bounds from eager schemas to keep the eager tool payload under 12 KB,
+    // while `advertisedJsonSchema()` preserves them in `spec.inputSchema` (`tool_describe`) and `tool_search`.
+    if (EAGER_COMPACT_NUMERIC_BOUND_KEYS.has(key)) continue;
     if (key === 'description') {
       if (stripDescriptions) continue;
       if (typeof value === 'string' && value.length > 36) {

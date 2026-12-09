@@ -54,6 +54,10 @@ export type RuntimeObservationEvent =
   | {
       readonly kind: 'output_limit';
       readonly details?: OutputLimitDetails;
+    }
+  | {
+      /** Signals the start of a new assistant response turn so same-turn tool calls share one contract batch. */
+      readonly kind: 'assistant_turn_start';
     };
 
 const CODEX_READONLY_NATIVE_TOOLS = new Set([

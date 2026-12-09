@@ -69,6 +69,8 @@ interface ScopeLoopState {
   readonly activeCallIds: Set<string>;
   readonly callBatchById: Map<string, string>;
   waveBatchSeq: number;
+  modelTurnSeq: number;
+  turnBoundaryDriven: boolean;
 }
 
 function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
@@ -253,6 +255,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       activeCallIds: new Set(),
       callBatchById: new Map(),
       waveBatchSeq: 0,
+      modelTurnSeq: 0,
+      turnBoundaryDriven: false,
     };
     if (!isPinnedScope(scopeId) && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
       // Evict only the least-recently-used *idle* child scope so active subagents are never orphaned.
@@ -299,7 +303,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     }
     state.activeCallIds.add(callId);
     allActiveCallIds.add(callId);
-    state.callBatchById.set(callId, `wave:${state.waveBatchSeq}`);
+    const batchId = state.turnBoundaryDriven ? `turn:${state.modelTurnSeq}` : `wave:${state.waveBatchSeq}`;
+    state.callBatchById.set(callId, batchId);
     watchdog.trackActiveTool(callId, toolName);
     pendingNativeEffect = nativeEffect;
     try {
@@ -434,6 +439,18 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       if (event.kind === 'output_limit') {
         if (event.details) observedOutputLimit = event.details;
         watchdog.noteActivity('output_limit');
+        return;
+      }
+      if (event.kind === 'assistant_turn_start') {
+        watchdog.noteActivity('assistant_turn_start');
+        const root = getScopeState(ROOT_SCOPE_ID);
+        root.turnBoundaryDriven = true;
+        root.modelTurnSeq += 1;
+        const nativeRoot = scopes.get(NATIVE_ROOT_SCOPE_ID);
+        if (nativeRoot) {
+          nativeRoot.turnBoundaryDriven = true;
+          nativeRoot.modelTurnSeq += 1;
+        }
         return;
       }
       if (event.kind === 'native_tool_start') {

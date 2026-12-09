@@ -1,5 +1,13 @@
 import type { Data } from '../../shared/host';
+import type { OutputLimitDetails } from '../../shared/models/output-limit';
+import { redactText } from '../diagnostics/redact';
 import { classifyNativeToolEffect, type RuntimeObservationEvent } from './runtime-events';
+import {
+  isContentFilteredErrorMessage,
+  isContextOverflowErrorMessage,
+  isRefusedSessionMessage,
+  RunError,
+} from './types';
 
 const MAX_NATIVE_TOOL_OUTPUT_CHARS = 32_000;
 
@@ -148,4 +156,54 @@ export function extractCodexItemObservationEvent(
     output: typeof rawOutput === 'string' ? clipText(rawOutput) : rawOutput,
     isError,
   };
+}
+
+export function classifyCodexTurnFailure(params: {
+  turn: unknown;
+  codexLast?: { outputTokens: number; reasoningTokens: number };
+  onOutputLimit?: (details?: OutputLimitDetails) => void;
+}): RunError {
+  const turnRec = record(params.turn);
+  const turnErr = record(turnRec.error);
+  const codexErrorInfo = str(turnErr.codexErrorInfo) ?? str(record(turnErr.codexErrorInfo).type);
+  const errDetail = str(turnErr.message) ?? str(turnErr.code) ?? str(turnRec.error);
+  const isCodexWindowExceeded =
+    codexErrorInfo === 'contextWindowExceeded' ||
+    (errDetail !== undefined && /\bran out of room in the model'?s context window\b/iu.test(errDetail));
+  if (isCodexWindowExceeded || isContextOverflowErrorMessage(errDetail)) {
+    return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+      reason: 'CONTEXT_LENGTH_EXCEEDED',
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+    });
+  }
+  if (isCodexOutputLimitError(errDetail, codexErrorInfo)) {
+    const totalOut = params.codexLast ? params.codexLast.outputTokens + params.codexLast.reasoningTokens : 0;
+    const outputLimit: OutputLimitDetails | undefined =
+      totalOut > 0
+        ? {
+            outputTokens: totalOut,
+            ...(params.codexLast!.reasoningTokens > 0 ? { reasoningTokens: params.codexLast!.reasoningTokens } : {}),
+            ...(params.codexLast!.reasoningTokens > 0 && params.codexLast!.outputTokens === 0
+              ? { reasoningDominated: true }
+              : {}),
+          }
+        : undefined;
+    params.onOutputLimit?.(outputLimit);
+    return new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+      reason: 'MAX_OUTPUT_TOKENS',
+      ...(outputLimit ? { outputLimit } : {}),
+      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+    });
+  }
+  if (isContentFilteredErrorMessage(errDetail)) {
+    return new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
+      reason: 'CONTENT_FILTERED',
+      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+    });
+  }
+  if (isRefusedSessionMessage(errDetail)) {
+    return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
+  }
+  return new RunError('MODEL_PROVIDER_FAILED', 'failed');
 }
