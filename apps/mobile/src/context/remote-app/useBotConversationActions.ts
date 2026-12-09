@@ -21,7 +21,13 @@ import {
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import type { MobileLanguage } from '../../i18n';
-import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
+import {
+  appendOptimisticSteeredMessage,
+  isRunStatusActive,
+  useFlowStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
@@ -800,6 +806,37 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(res.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
         };
       }
+      if (res.delivery === 'steered') {
+        const messageId =
+          'messageId' in res && typeof (res as { messageId?: unknown }).messageId === 'string'
+            ? (res as { messageId: string }).messageId
+            : undefined;
+        setMessagesBySession((prev) => {
+          const current = prev[sessionId] ?? [];
+          const next = appendOptimisticSteeredMessage(current, {
+            messageId,
+            requestId: clientRequestId,
+            text: trimmed,
+            runId: res.runId,
+          });
+          if (next === current) return prev;
+          return { ...prev, [sessionId]: next };
+        });
+        if (hostId) {
+          void ctrl
+            .loadPage(botId, sessionId)
+            .then((page) => {
+              if (activeHostRef.current?.hostId !== hostId) return;
+              nextBeforeSeqRef.current[sessionId] = page.nextBeforeSeq;
+              setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
+              setProjectedSessionMessages(sessionId, page.messages);
+            })
+            .catch(() => {
+              // Best-effort post-steer history refresh.
+            });
+        }
+        return res;
+      }
       if (res.delivery === 'queued' && res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
         setQueuedBySession((prev) => ({
@@ -815,8 +852,12 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       durableOutbox,
       flushHostOutbox,
       getActiveRpc,
+      nextBeforeSeqRef,
       registerRunTarget,
       registerSentRunAndRefresh,
+      setHasMoreBySession,
+      setMessagesBySession,
+      setProjectedSessionMessages,
       setQueuedBySession,
       syncSessionOutboxMessages,
     ],

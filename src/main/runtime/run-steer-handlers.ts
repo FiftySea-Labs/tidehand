@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { SteerFallbackReason } from '@tidehand/remote-protocol';
 import {
@@ -24,6 +24,24 @@ import { findEligibleAskUserForMessage } from './attention';
 const MAX_DIRECT_REPLY_CHARS = 16_000;
 
 const steerLog = createLogger('runtime:steer');
+
+function normalizeForDigest(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeForDigest);
+  if (!value || typeof value !== 'object') return value;
+  const source = value as Data;
+  return Object.fromEntries(
+    Object.keys(source)
+      .sort()
+      .map((key) => [key, normalizeForDigest(source[key])]),
+  );
+}
+
+/** Matches `conversations.send` request fingerprint canonicalization without importing domain modules. */
+function digestRequestFingerprint(value: unknown): string {
+  return createHash('sha256')
+    .update(JSON.stringify(normalizeForDigest(value)) ?? 'null')
+    .digest('hex');
+}
 
 export interface RunSteerHandlerDeps {
   store: WorkspaceStore;
@@ -289,35 +307,76 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
       const models = getModels();
       const domains = getDomains();
-      const clientReqId =
+      const explicitRequestId =
         typeof input.requestId === 'string' && input.requestId.trim()
           ? input.requestId.trim().slice(0, 120)
-          : randomUUID();
-      const fallbackRequestId = `steer-fallback:${clientReqId}`;
-
-      // If this exact client request already resolved a pending ask_user card, delegate straight
-      // to `conversations.send` so fingerprint validation and idempotent replay stay authoritative.
-      const priorRecord =
-        typeof input.requestId === 'string' && input.requestId.trim().length > 0
-          ? (store.get(STORE_TABLES.conversation_requests, `${botId}:${fallbackRequestId}`) as
-              | (Item & { resolvedAttentionId?: string })
-              | undefined)
           : undefined;
-      const hasPriorDirectReply = Boolean(priorRecord?.resolvedAttentionId);
+      const clientReqId = explicitRequestId ?? randomUUID();
+      const requestRecordId = `${botId}:${clientReqId}`;
+      const requestFingerprint = digestRequestFingerprint({
+        requestedSession: sessionId,
+        messageText: steerText,
+        retry: undefined,
+        modelOverride: undefined,
+        rawAttachments: attachmentIds,
+        replyToMessageId: undefined,
+      });
+
+      // Unified idempotency across `runs.steerActive` and `conversations.send` under `${botId}:${clientReqId}`.
+      const priorRecord = explicitRequestId
+        ? (store.get(STORE_TABLES.conversation_requests, requestRecordId) as
+            | (Item & {
+                fingerprint?: string;
+                sessionId?: string;
+                messageId?: string;
+                runId?: string;
+                delivery?: 'steered' | 'queued' | 'answered_input';
+                reason?: SteerFallbackReason;
+                resolvedAttentionId?: string;
+              })
+            | undefined)
+        : undefined;
+      if (priorRecord) {
+        if (typeof priorRecord.fingerprint === 'string' && priorRecord.fingerprint !== requestFingerprint) {
+          throw new HostError('REQUEST_CONFLICT');
+        }
+        if (priorRecord.resolvedAttentionId && typeof priorRecord.runId === 'string') {
+          return {
+            delivery: 'answered_input',
+            runId: priorRecord.runId,
+            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
+            resolvedAttentionId: priorRecord.resolvedAttentionId,
+          } satisfies SteerDeliveryResult;
+        }
+        if (priorRecord.delivery === 'steered' && typeof priorRecord.runId === 'string') {
+          return {
+            delivery: 'steered',
+            runId: priorRecord.runId,
+            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
+          } satisfies SteerDeliveryResult;
+        }
+        if (typeof priorRecord.runId === 'string') {
+          return {
+            delivery: 'queued',
+            runId: priorRecord.runId,
+            ...(typeof priorRecord.messageId === 'string' ? { messageId: priorRecord.messageId } : {}),
+            reason: priorRecord.reason ?? fallbackReason,
+          } satisfies SteerDeliveryResult;
+        }
+      }
 
       const renderedDirectReply = attachmentIds.length === 0 ? renderMentionDisplayText(steerText).trim() : '';
       const canResolveAskUserDirectly =
-        hasPriorDirectReply ||
-        (renderedDirectReply.length > 0 &&
-          renderedDirectReply.length <= MAX_DIRECT_REPLY_CHARS &&
-          Boolean(
-            findEligibleAskUserForMessage(store, {
-              botId,
-              sessionId,
-              callerPrincipalId,
-              callerOrigin: explicitOrigin,
-            }),
-          ));
+        renderedDirectReply.length > 0 &&
+        renderedDirectReply.length <= MAX_DIRECT_REPLY_CHARS &&
+        Boolean(
+          findEligibleAskUserForMessage(store, {
+            botId,
+            sessionId,
+            callerPrincipalId,
+            callerOrigin: explicitOrigin,
+          }),
+        );
 
       if (canResolveAskUserDirectly) {
         fallbackReason = activeEntry ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN';
@@ -341,8 +400,9 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                 ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
                 : 'unsupported';
               if (outcome === 'steered') {
-                const refreshed = get(activeRunId);
-                if (refreshed && !terminal(refreshed.status)) {
+                const steeredResult = store.transaction((): SteerDeliveryResult | undefined => {
+                  const refreshed = get(activeRunId);
+                  if (!refreshed || terminal(refreshed.status)) return undefined;
                   const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
                   const nextSteered = [
                     ...(refreshed.steeredInputs ?? []),
@@ -354,12 +414,25 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                     { steeredInputs: nextSteered },
                     { messageId: msg?.id, text: steerText.slice(0, 400) },
                   );
-                  publish();
+                  store.put(STORE_TABLES.conversation_requests, {
+                    id: requestRecordId,
+                    botId,
+                    requestId: clientReqId,
+                    fingerprint: requestFingerprint,
+                    sessionId,
+                    ...(msg?.id ? { messageId: msg.id } : {}),
+                    runId: activeRunId,
+                    delivery: 'steered',
+                  });
                   return {
                     delivery: 'steered',
                     runId: activeRunId,
                     ...(msg?.id ? { messageId: msg.id } : {}),
                   } satisfies SteerDeliveryResult;
+                });
+                if (steeredResult) {
+                  publish();
+                  return steeredResult;
                 }
                 fallbackReason = 'ACTIVE_TURN_SETTLED';
               } else {
@@ -377,7 +450,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       const submitted = (await sendHandler({
         botId,
         sessionId,
-        requestId: fallbackRequestId,
+        requestId: clientReqId,
         text: steerText,
         ...(attachmentIds.length ? { attachmentIds } : {}),
         ...(explicitOrigin ? { origin: explicitOrigin } : {}),

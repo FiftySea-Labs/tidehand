@@ -3,8 +3,10 @@ import test from 'node:test';
 import type { Run } from '../../../../shared/host';
 import { mapRemoteTopicEventToRendererDispatch } from '../../../../main/desktop/remote-event-router';
 import {
+  applyRemoteRunEventOverlay,
   applySettledOverlay,
   applyStatusOverlay,
+  applyStepNoteOverlay,
   mergeRemoteRunOverlay,
   pruneSettledOverlays,
   SETTLED_OVERLAY_GRACE_MS,
@@ -181,4 +183,123 @@ test('pruneSettledOverlays drops unsettled overlays on authoritative terminal st
   // Valid non-terminal status update still applies while run is active.
   const activeUpdated = applyStatusOverlay({}, 'run-5', 'waiting_approval', 'running');
   assert.equal(activeUpdated['run-5']?.status, 'waiting_approval');
+});
+
+test('remote run overlay tracks monotonic lastSeq, drops stale events, and trusts authoritative snapshots when caught up', () => {
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+
+  // Advance overlay through multiple event types with monotonic seq numbers.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-seq',
+    type: 'run.status',
+    seq: 2,
+    payload: { status: 'running' },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-seq',
+    type: 'run.reasoning',
+    seq: 3,
+    payload: { text: 'Plan: ' },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-seq',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Hello world' },
+  });
+  assert.equal(overlays['run-seq']?.lastSeq, 5);
+  assert.equal(overlays['run-seq']?.text, 'Hello world');
+  assert.equal(overlays['run-seq']?.reasoning, 'Plan: ');
+
+  // Out-of-order / duplicate events with seq <= lastSeq MUST be ignored (no duplicated delta text).
+  const afterStaleDelta = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-seq',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Hello world' },
+  });
+  assert.equal(afterStaleDelta, overlays);
+  const afterOlderReasoning = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-seq',
+    type: 'run.reasoning',
+    seq: 4,
+    payload: { text: 'Stale thought' },
+  });
+  assert.equal(afterOlderReasoning, overlays);
+  assert.equal(overlays['run-seq']?.text, 'Hello world');
+  assert.equal(overlays['run-seq']?.reasoning, 'Plan: ');
+
+  // When authoritative runs.list snapshot leaps ahead (item.lastSeq >= overlay.lastSeq),
+  // mergeRemoteRunOverlay trusts authoritative item.text & item.reasoning directly without duplicating.
+  const leaped = mergeRemoteRunOverlay(
+    makeRun({
+      id: 'run-seq',
+      status: 'running',
+      lastSeq: 9,
+      text: 'Hello world! Completed paragraph.',
+      reasoning: 'Plan: check tests and report.',
+    }),
+    overlays['run-seq'],
+  );
+  assert.equal(leaped.text, 'Hello world! Completed paragraph.');
+  assert.equal(leaped.reasoning, 'Plan: check tests and report.');
+
+  // Even when authoritative text diverges completely after a server-side reset at a higher seq,
+  // authoritative text wins with zero mergeStreamText concatenation.
+  const resetCaughtUp = mergeRemoteRunOverlay(
+    makeRun({
+      id: 'run-seq',
+      status: 'running',
+      lastSeq: 12,
+      text: 'Fresh post-tool answer',
+      reasoning: 'New reasoning',
+    }),
+    overlays['run-seq'],
+  );
+  assert.equal(resetCaughtUp.text, 'Fresh post-tool answer');
+  assert.equal(resetCaughtUp.reasoning, 'New reasoning');
+
+  // When overlay has a stepNote textReset ahead of an older polled snapshot (item.lastSeq < overlay.lastSeq),
+  // preserve textReset so pre-tool item.text does not flash back.
+  let resetOverlays = applyStepNoteOverlay(
+    overlays,
+    'run-seq',
+    {
+      resetText: true,
+      note: { id: 'note-1', text: 'Hello world', createdAt: 100, afterStepCount: 0 },
+    },
+    10,
+  );
+  resetOverlays = applyRemoteRunEventOverlay(resetOverlays, {
+    runId: 'run-seq',
+    type: 'run.delta',
+    seq: 11,
+    payload: { text: 'Post-tool text' },
+  });
+  assert.equal(resetOverlays['run-seq']?.lastSeq, 11);
+
+  const staleSnapshot = mergeRemoteRunOverlay(
+    makeRun({
+      id: 'run-seq',
+      status: 'running',
+      lastSeq: 6,
+      text: 'Hello world',
+    }),
+    resetOverlays['run-seq'],
+  );
+  assert.equal(staleSnapshot.text, 'Post-tool text');
+  assert.equal(staleSnapshot.stepNotes?.length, 1);
+
+  // Once authoritative snapshot catches up past the stepNote seq, authoritative text wins.
+  const caughtUpAfterReset = mergeRemoteRunOverlay(
+    makeRun({
+      id: 'run-seq',
+      status: 'running',
+      lastSeq: 14,
+      text: 'Post-tool text with final line.',
+      stepNotes: [{ id: 'note-1', text: 'Hello world', createdAt: 100, afterStepCount: 0 }],
+    }),
+    resetOverlays['run-seq'],
+  );
+  assert.equal(caughtUpAfterReset.text, 'Post-tool text with final line.');
 });

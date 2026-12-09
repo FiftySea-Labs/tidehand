@@ -22,6 +22,16 @@ export interface RemoteRunDeltaOverlay {
   stepResults?: Record<string, FlowStepExecutionState>;
   steeredInputs?: RunSteeredInput[];
   settledAt?: number;
+  lastSeq?: number;
+}
+
+function isStaleOverlaySeq(cur: RemoteRunDeltaOverlay | undefined, seq: number | undefined): boolean {
+  return typeof seq === 'number' && typeof cur?.lastSeq === 'number' && seq <= cur.lastSeq;
+}
+
+function nextOverlaySeq(cur: RemoteRunDeltaOverlay | undefined, seq: number | undefined): number | undefined {
+  if (typeof seq !== 'number') return cur?.lastSeq;
+  return typeof cur?.lastSeq === 'number' ? Math.max(cur.lastSeq, seq) : seq;
 }
 
 function mergeStreamText(base: string | undefined, overlay: string | undefined): string | undefined {
@@ -157,11 +167,15 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
   const latestOverlayNoteId = overlay.stepNotes?.at(-1)?.id;
   const itemCaughtUpToReset =
     Boolean(latestOverlayNoteId) && Boolean(item.stepNotes?.some((note) => note.id === latestOverlayNoteId));
-  const mergedText =
-    !itemTerminal && overlay.textReset && !itemCaughtUpToReset
-      ? (overlay.text ?? '')
+  const itemCaughtUpBySeq =
+    typeof item.lastSeq === 'number' && typeof overlay.lastSeq === 'number' && item.lastSeq >= overlay.lastSeq;
+  const preserveReset = !itemTerminal && overlay.textReset && !itemCaughtUpToReset && !itemCaughtUpBySeq;
+  const mergedText = preserveReset
+    ? (overlay.text ?? '')
+    : itemCaughtUpBySeq
+      ? item.text
       : mergeStreamText(item.text, overlay.text);
-  const mergedReasoning = mergeStreamText(item.reasoning, overlay.reasoning);
+  const mergedReasoning = itemCaughtUpBySeq ? item.reasoning : mergeStreamText(item.reasoning, overlay.reasoning);
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
   const mergedUiBlocks = mergeUiBlocks(item.uiBlocks, overlay.uiBlocks);
   const mergedSteered = mergeSteeredInputs(item.steeredInputs, overlay.steeredInputs);
@@ -189,16 +203,20 @@ export function applyStepNoteOverlay(
   payload: Record<string, unknown>,
   seq?: number,
 ): Record<string, RemoteRunDeltaOverlay> {
+  const cur = current[runId];
+  if (isStaleOverlaySeq(cur, seq)) return current;
   const note = parseOverlayStepNote(payload, seq);
   const resetText = payload.resetText === true;
   if (!note && !resetText) return current;
-  const cur = current[runId] ?? {};
+  const base = cur ?? {};
+  const lastSeq = nextOverlaySeq(base, seq);
   return {
     ...current,
     [runId]: {
-      ...cur,
+      ...base,
+      ...(lastSeq !== undefined ? { lastSeq } : {}),
       ...(resetText ? { text: '', textReset: true } : {}),
-      ...(note ? { stepNotes: mergeStepNotes(cur.stepNotes, [note]) } : {}),
+      ...(note ? { stepNotes: mergeStepNotes(base.stepNotes, [note]) } : {}),
     },
   };
 }
@@ -212,16 +230,26 @@ export function applyStatusOverlay(
   runId: string,
   candidate: unknown,
   authoritativeStatus?: Run['status'],
+  seq?: number,
 ): Record<string, RemoteRunDeltaOverlay> {
   if (!isValidRunStatus(candidate)) return current;
   if (authoritativeStatus && isTerminalRunStatus(authoritativeStatus) && !isTerminalRunStatus(candidate)) {
     return current;
   }
   const cur = current[runId];
+  if (isStaleOverlaySeq(cur, seq)) return current;
   if (cur && (cur.settledAt !== undefined || isTerminalRunStatus(cur.status)) && !isTerminalRunStatus(candidate)) {
     return current;
   }
-  return { ...current, [runId]: { ...(cur ?? {}), status: candidate } };
+  const lastSeq = nextOverlaySeq(cur, seq);
+  return {
+    ...current,
+    [runId]: {
+      ...(cur ?? {}),
+      ...(lastSeq !== undefined ? { lastSeq } : {}),
+      status: candidate,
+    },
+  };
 }
 
 /**
@@ -233,18 +261,94 @@ export function applySettledOverlay(
   runId: string,
   payload: Record<string, unknown>,
   nowMs = Date.now(),
+  seq?: number,
 ): Record<string, RemoteRunDeltaOverlay> {
   const existing = current[runId];
   if (!existing) return current;
+  if (isStaleOverlaySeq(existing, seq)) return current;
   const candidateStatus = payload.runStatus ?? payload.status;
+  const lastSeq = nextOverlaySeq(existing, seq);
   return {
     ...current,
     [runId]: {
       ...existing,
+      ...(lastSeq !== undefined ? { lastSeq } : {}),
       ...(isValidRunStatus(candidateStatus) ? { status: candidateStatus } : {}),
       settledAt: nowMs,
     },
   };
+}
+
+/**
+ * Applies a single remote run stream event (`run.delta`, `run.reasoning`, `run.stepNote`,
+ * `run.step`, `run.dagSteps`, `run.uiBlock`, `run.steer`, `run.status`, `run.settled`)
+ * onto the ephemeral overlay map while enforcing monotonic `lastSeq` ordering.
+ */
+export function applyRemoteRunEventOverlay(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  event: {
+    runId: string;
+    type: string;
+    payload: Record<string, unknown>;
+    seq?: number;
+    authoritativeStatus?: Run['status'];
+    nowMs?: number;
+  },
+): Record<string, RemoteRunDeltaOverlay> {
+  const { runId, type, payload, seq, authoritativeStatus, nowMs } = event;
+  const cur = current[runId];
+  if (type === 'run.settled') {
+    return applySettledOverlay(current, runId, payload, nowMs, seq);
+  }
+  if (isStaleOverlaySeq(cur, seq)) return current;
+  const lastSeq = nextOverlaySeq(cur, seq);
+  const seqPatch = lastSeq !== undefined ? { lastSeq } : {};
+
+  if (type === 'run.delta' && typeof payload.text === 'string') {
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, text: (cur?.text ?? '') + payload.text } };
+  }
+  if (type === 'run.reasoning' && typeof payload.text === 'string') {
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, reasoning: (cur?.reasoning ?? '') + payload.text } };
+  }
+  if (type === 'run.stepNote') {
+    return applyStepNoteOverlay(current, runId, payload, seq);
+  }
+  if (type === 'run.step') {
+    const step = parseOverlayStep(payload, seq);
+    if (!step) return current;
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, steps: upsertRunStep(cur?.steps ?? [], step) } };
+  }
+  if (type === 'run.dagSteps' && payload.stepResults && typeof payload.stepResults === 'object') {
+    const stepResults = payload.stepResults as Record<string, FlowStepExecutionState>;
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, stepResults } };
+  }
+  if (type === 'run.uiBlock' && payload.block && typeof payload.block === 'object') {
+    const block = payload.block as RunUiBlock;
+    if (typeof block.id !== 'string' || !block.id) return current;
+    const existing = cur?.uiBlocks ?? [];
+    const idx = existing.findIndex((b) => b.id === block.id);
+    const nextBlocks = idx >= 0 ? existing.map((b, i) => (i === idx ? block : b)) : [...existing.slice(-11), block];
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, uiBlocks: nextBlocks } };
+  }
+  if (type === 'run.steer' && typeof payload.text === 'string') {
+    const entry: RunSteeredInput = {
+      id:
+        typeof payload.messageId === 'string' && payload.messageId
+          ? payload.messageId
+          : `steer-${seq ?? nowMs ?? Date.now()}`,
+      text: payload.text,
+      createdAt: nowMs ?? Date.now(),
+    };
+    return {
+      ...current,
+      [runId]: { ...(cur ?? {}), ...seqPatch, steeredInputs: mergeSteeredInputs(cur?.steeredInputs, [entry]) },
+    };
+  }
+  if (type === 'run.status') {
+    const candidate = payload.runStatus ?? payload.status;
+    return applyStatusOverlay(current, runId, candidate, authoritativeStatus, seq);
+  }
+  return current;
 }
 
 /**
@@ -378,7 +482,7 @@ export function createRemoteTopicRunOverlay(params: {
         return;
       }
       setRemoteLiveByRun((prev) => {
-        if (!prev[runId]) return prev;
+        if (!prev[runId] || isStaleOverlaySeq(prev[runId], rt.seq)) return prev;
         clearSettledTimer(runId);
         settledTimers.set(
           runId,
@@ -392,81 +496,20 @@ export function createRemoteTopicRunOverlay(params: {
             });
           }, settledGraceMs),
         );
-        return applySettledOverlay(prev, runId, payload);
+        return applySettledOverlay(prev, runId, payload, Date.now(), rt.seq);
       });
       return;
     }
-    if (rt.type === 'run.delta' && typeof payload.text === 'string') {
-      const deltaText = payload.text;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, text: (cur.text ?? '') + deltaText } };
-      });
-      return;
-    }
-    if (rt.type === 'run.reasoning' && typeof payload.text === 'string') {
-      const deltaReasoning = payload.text;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, reasoning: (cur.reasoning ?? '') + deltaReasoning } };
-      });
-      return;
-    }
-    if (rt.type === 'run.stepNote') {
-      setRemoteLiveByRun((prev) => applyStepNoteOverlay(prev, runId, payload, rt.seq));
-      return;
-    }
-    if (rt.type === 'run.step') {
-      const step = parseOverlayStep(payload, rt.seq);
-      if (!step) return;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, steps: upsertRunStep(cur.steps ?? [], step) } };
-      });
-      return;
-    }
-    if (rt.type === 'run.dagSteps' && payload.stepResults && typeof payload.stepResults === 'object') {
-      const stepResults = payload.stepResults as Record<string, FlowStepExecutionState>;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, stepResults } };
-      });
-      return;
-    }
-    if (rt.type === 'run.uiBlock' && payload.block && typeof payload.block === 'object') {
-      const block = payload.block as RunUiBlock;
-      if (typeof block.id === 'string' && block.id) {
-        setRemoteLiveByRun((prev) => {
-          const cur = prev[runId] ?? {};
-          const existing = cur.uiBlocks ?? [];
-          const idx = existing.findIndex((b) => b.id === block.id);
-          const nextBlocks =
-            idx >= 0 ? existing.map((b, i) => (i === idx ? block : b)) : [...existing.slice(-11), block];
-          return { ...prev, [runId]: { ...cur, uiBlocks: nextBlocks } };
-        });
-      }
-      return;
-    }
-    if (rt.type === 'run.steer' && typeof payload.text === 'string') {
-      const entry: RunSteeredInput = {
-        id:
-          typeof payload.messageId === 'string' && payload.messageId
-            ? payload.messageId
-            : `steer-${rt.seq ?? Date.now()}`,
-        text: payload.text,
-        createdAt: Date.now(),
-      };
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, steeredInputs: mergeSteeredInputs(cur.steeredInputs, [entry]) } };
-      });
-      return;
-    }
-    if (rt.type === 'run.status') {
-      const candidate = payload.runStatus ?? payload.status;
-      const authoritative = params.runs?.().find((run) => run.id === runId);
-      setRemoteLiveByRun((prev) => applyStatusOverlay(prev, runId, candidate, authoritative?.status));
-    }
+    const authoritative = rt.type === 'run.status' ? params.runs?.().find((run) => run.id === runId) : undefined;
+    setRemoteLiveByRun((prev) =>
+      applyRemoteRunEventOverlay(prev, {
+        runId,
+        type: rt.type ?? '',
+        payload,
+        seq: rt.seq,
+        authoritativeStatus: authoritative?.status,
+      }),
+    );
   });
   onCleanup(() => unsubRemoteRunStream?.());
 
