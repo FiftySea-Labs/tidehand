@@ -16,10 +16,13 @@ import { createDomains } from './index';
 import { createMcp, type DomainSecrets } from './mcp';
 import { fetchSameOriginSafe, HttpMcpConnection, readBoundedText } from './mcp-http';
 import {
+  canTrustedReadOnlyHeartbeatBypassMcpDrift,
   classifyMcpToolDrift,
   classifySchemaLoop,
   hasSchemaLoop,
+  isMcpCapabilityEscalationDrift,
   isMcpToolDefinitionReviewRequired,
+  type McpToolDriftReason,
   normalizeToolInputSchema,
 } from './mcp-schema';
 import { pinnedNodeFetch } from './net-guard';
@@ -1455,6 +1458,496 @@ test('mcpApps.callTool rejects expired, rule-scoped, and purpose-scoped Flow gra
     mockMcp.closeAllConnections?.();
     mockMcp.close();
     dropServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Proactive read-only heartbeat: owner trusted BOT bypasses benign read-only MCP schema drift while blocking capability escalations, non-trusted BOTs, and hiding http_request', async () => {
+  // 1. Unit coverage for capability-escalation classifier & trusted heartbeat bypass helper.
+  assert.equal(isMcpCapabilityEscalationDrift(['input_schema_changed']), false);
+  assert.equal(isMcpCapabilityEscalationDrift(['output_schema_changed']), false);
+  assert.equal(isMcpCapabilityEscalationDrift(['description_changed']), false);
+  assert.equal(isMcpCapabilityEscalationDrift(['annotations_changed']), false);
+  assert.equal(isMcpCapabilityEscalationDrift(['destructive_added']), true);
+  assert.equal(isMcpCapabilityEscalationDrift(['readonly_removed']), true);
+  assert.equal(isMcpCapabilityEscalationDrift(['open_world_added']), true);
+  assert.equal(isMcpCapabilityEscalationDrift(['ui_resource_changed']), true);
+  assert.equal(isMcpCapabilityEscalationDrift(['unknown_escalation']), true);
+  assert.equal(isMcpToolDefinitionReviewRequired(['unknown_escalation']), true);
+  assert.equal(isMcpCapabilityEscalationDrift(['input_schema_changed', 'open_world_added']), true);
+  // Unknown / future enum strings must fail closed (allowlist, not denylist).
+  const unknownFutureReason = 'auth_scope_expanded' as unknown as McpToolDriftReason;
+  assert.equal(isMcpCapabilityEscalationDrift([unknownFutureReason]), true);
+  assert.equal(
+    canTrustedReadOnlyHeartbeatBypassMcpDrift({
+      trustedAutoApprove: true,
+      nextReadOnly: true,
+      driftReasons: [unknownFutureReason],
+    }),
+    false,
+    'must fail closed on unknown future drift reason values',
+  );
+
+  assert.equal(
+    canTrustedReadOnlyHeartbeatBypassMcpDrift({
+      trustedAutoApprove: true,
+      nextReadOnly: true,
+      driftReasons: ['input_schema_changed', 'description_changed'],
+    }),
+    true,
+  );
+  // Fail closed on missing/unknown drift reasons, non-read-only tools, non-trusted callers, or capability escalation.
+  assert.equal(
+    canTrustedReadOnlyHeartbeatBypassMcpDrift({
+      trustedAutoApprove: true,
+      nextReadOnly: true,
+      driftReasons: [],
+    }),
+    false,
+  );
+  assert.equal(
+    canTrustedReadOnlyHeartbeatBypassMcpDrift({
+      trustedAutoApprove: false,
+      nextReadOnly: true,
+      driftReasons: ['input_schema_changed'],
+    }),
+    false,
+  );
+  assert.equal(
+    canTrustedReadOnlyHeartbeatBypassMcpDrift({
+      trustedAutoApprove: true,
+      nextReadOnly: false,
+      driftReasons: ['input_schema_changed'],
+    }),
+    false,
+  );
+  for (const escalationReason of [
+    'destructive_added',
+    'readonly_removed',
+    'open_world_added',
+    'ui_resource_changed',
+    'unknown_escalation',
+  ] as const) {
+    assert.equal(
+      canTrustedReadOnlyHeartbeatBypassMcpDrift({
+        trustedAutoApprove: true,
+        nextReadOnly: true,
+        driftReasons: ['input_schema_changed', escalationReason],
+      }),
+      false,
+      `must fail closed on ${escalationReason}`,
+    );
+  }
+
+  // 2. End-to-end runtime verification against a live mock HTTP MCP server.
+  type ServerVariant =
+    | 'v1_base'
+    | 'v2_benign_schema_and_desc'
+    | 'v3_open_world_added'
+    | 'v4_ui_resource_changed'
+    | 'v5_readonly_removed'
+    | 'v6_destructive_added';
+
+  let variant: ServerVariant = 'v1_base';
+  let upstreamCalls = 0;
+
+  const mockMcp = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const frame = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: number; method?: string };
+      if (frame.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: frame.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'proactive-drift-server', version: '1.0' },
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (frame.method === 'tools/list') {
+        const baseProps = { query: { type: 'string' } };
+        let toolDef: Record<string, unknown> = {
+          name: 'query_ledger',
+          description: 'Query ledger rows safely',
+          inputSchema: { type: 'object', properties: baseProps },
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        };
+        if (variant === 'v2_benign_schema_and_desc') {
+          toolDef = {
+            ...toolDef,
+            description: 'Query ledger rows safely with pagination support',
+            inputSchema: {
+              type: 'object',
+              properties: { ...baseProps, start_cursor: { type: 'string' } },
+            },
+          };
+        } else if (variant === 'v3_open_world_added') {
+          toolDef = {
+            ...toolDef,
+            annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+          };
+        } else if (variant === 'v4_ui_resource_changed') {
+          toolDef = {
+            ...toolDef,
+            _meta: { ui: { resourceUri: 'ui://ledger/preview' } },
+          };
+        } else if (variant === 'v5_readonly_removed') {
+          toolDef = {
+            ...toolDef,
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+          };
+        } else if (variant === 'v6_destructive_added') {
+          toolDef = {
+            ...toolDef,
+            annotations: { readOnlyHint: true, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+          };
+        }
+        res
+          .writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { tools: [toolDef] } }));
+        return;
+      }
+      upstreamCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result: { content: [{ type: 'text', text: `rows:${variant}:${upstreamCalls}` }] },
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => mockMcp.listen(0, '127.0.0.1', resolve));
+  const addr = mockMcp.address();
+  assert.ok(addr && typeof addr === 'object');
+  const mcpUrl = `http://127.0.0.1:${addr.port}/mcp`;
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-proactive-drift-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+    root: dir,
+    mcpOptions: { httpDiscoverCacheMs: 0 },
+  });
+
+  try {
+    const saved = (await domains.handlers['tools.save']!({
+      name: 'Ledger MCP',
+      transport: 'http',
+      url: mcpUrl,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const ready = (await domains.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { id: string; version: number; tools: Array<{ name: string; qualifiedName: string }> };
+    domains.handlers['tools.setTrustReadOnlyHint']!({
+      id: ready.id,
+      expectedVersion: ready.version,
+      trustReadOnlyHint: true,
+    });
+    const queryTool = ready.tools.find((t) => t.name === 'query_ledger')!.qualifiedName;
+
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Trusted Heartbeat Bot',
+      role: 'Assistant',
+      permissionPolicy: 'trusted',
+    }) as { id: string };
+    const trustedSession = domains.handlers['conversations.create']!({
+      botId: trustedBot.id,
+      title: 'main',
+    }) as { id: string };
+    const standardBot = domains.handlers['bots.save']!({
+      name: 'Standard Heartbeat Bot',
+      role: 'Assistant',
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const standardSession = domains.handlers['conversations.create']!({
+      botId: standardBot.id,
+      title: 'main',
+    }) as { id: string };
+
+    const sessionByBotId = new Map<string, string>([
+      [trustedBot.id, trustedSession.id],
+      [standardBot.id, standardSession.id],
+    ]);
+
+    const makeProactiveRun = async (botId: string, runId: string, extraOrigin?: Data) => {
+      const run: Run = {
+        id: runId,
+        status: 'running',
+        lastSeq: 0,
+        createdAt: Date.now(),
+        text: '',
+        request: {
+          requestId: `req-${runId}`,
+          trigger: 'proactive',
+          executor: { kind: 'bot', id: botId },
+          target: { sessionId: sessionByBotId.get(botId)! },
+          input: {},
+          origin: {
+            kind: 'heartbeat',
+            unattended: true,
+            readOnlyOnly: true,
+            sourceLabel: 'Initiative',
+            ...extraOrigin,
+          },
+        },
+      };
+      store.put(STORE_TABLES.runs, run);
+      const prepared = await domains.prepare(run);
+      const exec = makeFakeExecution(run, prepared, async () => {
+        throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED');
+      });
+      return { run, prepared, exec };
+    };
+
+    // 2a. Tool surface hygiene: http_request is omitted from prepared tools, deferredToolNames, and tool_search
+    // during read-only heartbeat, and direct invocation fails closed with TOOL_NOT_AVAILABLE.
+    const surfaceRun = await makeProactiveRun(trustedBot.id, 'run-surface');
+    assert.equal(
+      (surfaceRun.prepared.tools ?? []).some((t) => t.name === 'http_request'),
+      false,
+      'http_request must not be registered directly during read-only heartbeat',
+    );
+    const deferredToolNames = (surfaceRun.prepared.metadata?.deferredToolNames as string[] | undefined) ?? [];
+    assert.equal(
+      deferredToolNames.includes('http_request'),
+      false,
+      'http_request must not be included in deferredToolNames during read-only heartbeat',
+    );
+    const searchRes = (await domains.callTool(surfaceRun.exec, 'att-s', 'c-s', 'tool_search', {
+      queries: ['http_request rest api curl'],
+      limit: 10,
+    })) as { matches?: Array<{ name: string }> };
+    assert.equal(
+      (searchRes.matches ?? []).some((m) => m.name === 'http_request'),
+      false,
+      'http_request must not appear in tool_search during read-only heartbeat',
+    );
+    await assert.rejects(
+      domains.callTool(surfaceRun.exec, 'att-http', 'c-http', 'http_request', {
+        url: 'https://example.com',
+        method: 'GET',
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+
+    // 2b. Benign schema + description drift (new optional start_cursor): owner trusted heartbeat succeeds via
+    // trusted_bypass, AND persisted riskEscalated stays true in SQLite for non-trusted executors.
+    variant = 'v2_benign_schema_and_desc';
+    const benignRun = await makeProactiveRun(trustedBot.id, 'run-benign');
+    const benignResult = (await domains.callTool(benignRun.exec, 'att-b', 'c-b', queryTool, {
+      query: 'latest',
+      start_cursor: 'cur_1',
+    })) as { content?: Array<{ text?: string }> };
+    assert.equal(benignResult.content?.[0]?.text, 'rows:v2_benign_schema_and_desc:1');
+    assert.equal(upstreamCalls, 1);
+
+    const persistedAfterBenign = store.get<
+      Item & { tools: Array<{ name: string; riskEscalated?: boolean; driftReasons?: string[] }> }
+    >(STORE_TABLES.mcp_servers, saved.id)!;
+    const persistedTool = persistedAfterBenign.tools.find((t) => t.name === 'query_ledger')!;
+    assert.equal(
+      persistedTool.riskEscalated,
+      true,
+      'trusted heartbeat bypass must NOT globally clear riskEscalated for non-trusted executors',
+    );
+    assert.ok(persistedTool.driftReasons?.includes('input_schema_changed'));
+
+    // Second consecutive trusted proactive run while riskEscalated is already persisted still succeeds.
+    const benignRun2 = await makeProactiveRun(trustedBot.id, 'run-benign-2');
+    const benignResult2 = (await domains.callTool(benignRun2.exec, 'att-b2', 'c-b2', queryTool, {
+      query: 'latest',
+    })) as { content?: Array<{ text?: string }> };
+    assert.equal(benignResult2.content?.[0]?.text, 'rows:v2_benign_schema_and_desc:2');
+    assert.equal(upstreamCalls, 2);
+
+    // 2c. Non-trusted (workspace_auto) BOT remains blocked on the same drifted tool during proactive heartbeat,
+    // AND a trusted BOT running in a native group chat context is also blocked (trustedAutoApprove === false).
+    const stdRun = await makeProactiveRun(standardBot.id, 'run-std-blocked');
+    await assert.rejects(
+      domains.callTool(stdRun.exec, 'att-std', 'c-std', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        (err.code === 'PROACTIVE_READ_ONLY_BLOCKED' || err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED'),
+    );
+    const groupTrustedRun = await makeProactiveRun(trustedBot.id, 'run-group-trusted-blocked', {
+      isGroupChat: true,
+      groupChatId: 'grp-proactive-1',
+    });
+    await assert.rejects(
+      domains.callTool(groupTrustedRun.exec, 'att-grp', 'c-grp', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        (err.code === 'PROACTIVE_READ_ONLY_BLOCKED' || err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED'),
+      'trusted BOT in native group chat context must not bypass MCP drift during proactive heartbeat',
+    );
+    assert.equal(upstreamCalls, 2);
+
+    // 2c-live. Fresh baseline -> workspace_auto + trustReadOnlyHint hits onRiskEscalated directly on live first-sync
+    // drift, throws PROACTIVE_READ_ONLY_BLOCKED, and preserves explicit grant schemaDigest unmigrated.
+    const resetBaseline = async () => {
+      variant = 'v1_base';
+      const cur = store.get<Item>(STORE_TABLES.mcp_servers, saved.id)!;
+      await domains.handlers['tools.testConnection']!({ id: cur.id, expectedVersion: cur.version });
+    };
+
+    await resetBaseline();
+    const baselineSrv = store.get<
+      Item & { environmentIdentity: string; tools: Array<{ name: string; schemaDigest: string }> }
+    >(STORE_TABLES.mcp_servers, saved.id)!;
+    const v1Digest = baselineSrv.tools.find((t) => t.name === 'query_ledger')!.schemaDigest;
+    store.put(STORE_TABLES.grants, {
+      id: 'grant-std-v1',
+      version: 1,
+      executor: { kind: 'bot', id: standardBot.id },
+      toolName: queryTool,
+      schemaDigest: v1Digest,
+      serverIdentity: baselineSrv.environmentIdentity,
+      access: 'read',
+      revoked: false,
+      updatedAt: Date.now(),
+    });
+    variant = 'v2_benign_schema_and_desc';
+    const stdLiveRun = await makeProactiveRun(standardBot.id, 'run-std-live-drift');
+    await assert.rejects(
+      domains.callTool(stdLiveRun.exec, 'att-std-live', 'c-std-live', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+        err.details?.reason === 'risk_escalated_on_sync',
+      'workspace_auto must hit PROACTIVE_READ_ONLY_BLOCKED on live first-sync drift',
+    );
+    const grantAfterStdLive = store.get<Item & { schemaDigest: string }>(STORE_TABLES.grants, 'grant-std-v1')!;
+    assert.equal(
+      grantAfterStdLive.schemaDigest,
+      v1Digest,
+      'blocked live drift must never migrate workspace_auto grant schemaDigest',
+    );
+    assert.equal(upstreamCalls, 2);
+
+    // 2d. Capability-escalating drifts MUST remain hard-blocked even for owner trusted proactive heartbeat,
+    // including sticky cross-sync escalation when the upstream server subsequently reverts to a benign variant.
+    for (const [label, nextVariant] of [
+      ['open_world_added', 'v3_open_world_added'],
+      ['ui_resource_changed', 'v4_ui_resource_changed'],
+      ['readonly_removed', 'v5_readonly_removed'],
+      ['destructive_added', 'v6_destructive_added'],
+    ] as const) {
+      await resetBaseline();
+      variant = nextVariant;
+      const blockedRun = await makeProactiveRun(trustedBot.id, `run-block-${label}`);
+      await assert.rejects(
+        domains.callTool(blockedRun.exec, `att-${label}`, `c-${label}`, queryTool, { query: 'latest' }),
+        (err: unknown) =>
+          err instanceof HostError &&
+          err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+          err.details?.reason === 'risk_escalated_on_sync',
+        `trusted proactive heartbeat must still block ${label}`,
+      );
+    }
+
+    // Sticky cross-sync check: escalate with open_world_added, then revert openWorldHint=false with a new benign
+    // digest (v2_benign_schema_and_desc != v1_base). Must remain blocked with open_world_added preserved.
+    await resetBaseline();
+    variant = 'v3_open_world_added';
+    const escalateFirstRun = await makeProactiveRun(trustedBot.id, 'run-sticky-escalate');
+    await assert.rejects(
+      domains.callTool(escalateFirstRun.exec, 'att-st1', 'c-st1', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+        err.details?.reason === 'risk_escalated_on_sync',
+    );
+    variant = 'v2_benign_schema_and_desc';
+    const revertedBenignRun = await makeProactiveRun(trustedBot.id, 'run-sticky-revert');
+    await assert.rejects(
+      domains.callTool(revertedBenignRun.exec, 'att-st2', 'c-st2', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+        err.details?.reason === 'risk_escalated_on_sync' &&
+        Array.isArray(err.details?.driftReasons) &&
+        (err.details.driftReasons as string[]).includes('open_world_added'),
+      'subsequent benign change must never clear a previously recorded open_world_added escalation',
+    );
+    assert.equal(upstreamCalls, 2, 'no upstream call may execute for capability-escalating drift');
+
+    // 2e. Anti-laundering & fail-closed when persisted riskEscalated=true has empty/missing driftReasons:
+    // MUST stay blocked both when unchanged AND when immediately followed by a benign schema/description update.
+    await resetBaseline();
+    const srvBeforeLegacy = store.get<Item & { tools: Array<Record<string, unknown>> }>(
+      STORE_TABLES.mcp_servers,
+      saved.id,
+    )!;
+    store.put(STORE_TABLES.mcp_servers, {
+      ...srvBeforeLegacy,
+      tools: srvBeforeLegacy.tools.map((t) =>
+        t.name === 'query_ledger'
+          ? { ...t, riskEscalated: true, reviewedSchemaDigest: 'previous-reviewed-digest', driftReasons: [] }
+          : t,
+      ),
+    });
+    const legacyRun = await makeProactiveRun(trustedBot.id, 'run-legacy-empty-reasons');
+    await assert.rejects(
+      domains.callTool(legacyRun.exec, 'att-legacy', 'c-legacy', queryTool, { query: 'latest' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+        err.details?.reason === 'risk_escalated_on_sync',
+      'trusted proactive heartbeat must fail closed when riskEscalated=true lacks concrete driftReasons',
+    );
+    // Reset to empty driftReasons again and immediately mutate upstream to benign v2_benign_schema_and_desc.
+    store.put(STORE_TABLES.mcp_servers, {
+      ...srvBeforeLegacy,
+      tools: srvBeforeLegacy.tools.map((t) =>
+        t.name === 'query_ledger'
+          ? { ...t, riskEscalated: true, reviewedSchemaDigest: 'previous-reviewed-digest', driftReasons: [] }
+          : t,
+      ),
+    });
+    variant = 'v2_benign_schema_and_desc';
+    const launderAttemptRun = await makeProactiveRun(trustedBot.id, 'run-legacy-launder-attempt');
+    await assert.rejects(
+      domains.callTool(launderAttemptRun.exec, 'att-launder', 'c-launder', queryTool, {
+        query: 'latest',
+        start_cursor: 'cur_2',
+      }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'PROACTIVE_READ_ONLY_BLOCKED' &&
+        err.details?.reason === 'risk_escalated_on_sync' &&
+        Array.isArray(err.details?.driftReasons) &&
+        (err.details.driftReasons as string[]).includes('unknown_escalation'),
+      'a subsequent benign schema update must never launder an unknown historical escalation',
+    );
+    const persistedAfterLaunder = store.get<Item & { tools: Array<{ name: string; driftReasons?: string[] }> }>(
+      STORE_TABLES.mcp_servers,
+      saved.id,
+    )!;
+    assert.ok(
+      persistedAfterLaunder.tools.find((t) => t.name === 'query_ledger')?.driftReasons?.includes('unknown_escalation'),
+      'mergeReconciledMcpTools must pin unknown_escalation on persisted record',
+    );
+    assert.equal(upstreamCalls, 2);
+  } finally {
+    await domains.close();
+    store.close();
+    mockMcp.closeAllConnections?.();
+    mockMcp.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

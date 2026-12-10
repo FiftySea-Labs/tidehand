@@ -283,7 +283,8 @@ export type McpToolDriftReason =
   | 'input_schema_changed'
   | 'output_schema_changed'
   | 'ui_resource_changed'
-  | 'annotations_changed';
+  | 'annotations_changed'
+  | 'unknown_escalation';
 
 export interface McpToolDriftSummary {
   driftReasons: McpToolDriftReason[];
@@ -577,12 +578,85 @@ export function isMcpToolDefinitionReviewRequired(reasons: readonly McpToolDrift
       r === 'description_changed' ||
       r === 'input_schema_changed' ||
       r === 'output_schema_changed' ||
-      r === 'ui_resource_changed',
+      r === 'ui_resource_changed' ||
+      r === 'unknown_escalation',
   );
 }
 
 export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): boolean {
   return isMcpToolDefinitionReviewRequired(classifyMcpToolDrift(previous, next));
+}
+
+/**
+ * Compile-time exhaustive classification of every `McpToolDriftReason` into either
+ * `'escalation'` (expands capability/risk surface or carries unknown escalation
+ * provenance) or `'benign'` (metadata/schema-only update on a tool that remains
+ * strictly read-only). Adding a new `McpToolDriftReason` forces explicit triage.
+ */
+const MCP_DRIFT_REASON_CLASSIFICATION: Readonly<Record<McpToolDriftReason, 'escalation' | 'benign'>> = {
+  destructive_added: 'escalation',
+  readonly_removed: 'escalation',
+  open_world_added: 'escalation',
+  ui_resource_changed: 'escalation',
+  unknown_escalation: 'escalation',
+  input_schema_changed: 'benign',
+  output_schema_changed: 'benign',
+  description_changed: 'benign',
+  annotations_changed: 'benign',
+};
+
+/**
+ * Explicit allowlist of non-capability-escalating drift reasons permitted for
+ * per-run owner `trusted` read-only proactive heartbeat bypass.
+ */
+export const MCP_BENIGN_READONLY_DRIFT_REASONS: ReadonlySet<McpToolDriftReason> = new Set(
+  (Object.entries(MCP_DRIFT_REASON_CLASSIFICATION) as Array<[McpToolDriftReason, 'escalation' | 'benign']>)
+    .filter(([, kind]) => kind === 'benign')
+    .map(([reason]) => reason),
+);
+
+/**
+ * Drift reasons that expand an MCP tool's effective capability or risk surface
+ * (gaining destructive semantics, losing read-only guarantees, widening network
+ * reach via open-world hints, mutating embedded UI resource surfaces, or carrying
+ * an unrecorded historical escalation).
+ */
+export const MCP_CAPABILITY_ESCALATION_DRIFT_REASONS: ReadonlySet<McpToolDriftReason> = new Set(
+  (Object.entries(MCP_DRIFT_REASON_CLASSIFICATION) as Array<[McpToolDriftReason, 'escalation' | 'benign']>)
+    .filter(([, kind]) => kind === 'escalation')
+    .map(([reason]) => reason),
+);
+
+/**
+ * Returns true when any recorded MCP definition drift is outside the explicit
+ * benign metadata/schema allowlist (failing closed on capability escalations as
+ * well as unknown/future drift reason values).
+ */
+export function isMcpCapabilityEscalationDrift(reasons: readonly McpToolDriftReason[]): boolean {
+  return reasons.some((reason) => !MCP_BENIGN_READONLY_DRIFT_REASONS.has(reason));
+}
+
+/**
+ * Determines whether an owner `trusted` proactive read-only heartbeat may
+ * safely execute a synced MCP tool via per-run `trusted_bypass` without
+ * clearing persisted `riskEscalated` or migrating grants for non-trusted
+ * executors. Fails closed unless:
+ * - owner `trusted` auto-approval is active (`trustedAutoApprove === true`),
+ * - the synced tool remains strictly read-only safe (`nextReadOnly === true`),
+ * - concrete drift reasons are present (`driftReasons.length > 0`), and
+ * - every recorded drift reason belongs to the explicit benign allowlist.
+ */
+export function canTrustedReadOnlyHeartbeatBypassMcpDrift(params: {
+  readonly trustedAutoApprove: boolean;
+  readonly nextReadOnly: boolean;
+  readonly driftReasons: readonly McpToolDriftReason[];
+}): boolean {
+  return (
+    params.trustedAutoApprove &&
+    params.nextReadOnly &&
+    params.driftReasons.length > 0 &&
+    params.driftReasons.every((reason) => MCP_BENIGN_READONLY_DRIFT_REASONS.has(reason))
+  );
 }
 
 /**
@@ -654,7 +728,28 @@ export function mergeReconciledMcpTools<T extends ReconcilableMcpTool>(
     const baselineReviewedDigest = prevTool.reviewedSchemaDigest ?? prevTool.schemaDigest;
     const keepEscalated = prevTool.riskEscalated === true && baselineReviewedDigest !== nextTool.schemaDigest;
     if (reviewRequiredNow || keepEscalated) {
-      const mergedReasons = [...new Set([...(prevTool.driftReasons ?? []), ...reasons])];
+      const prevReasons = prevTool.driftReasons ?? [];
+      const baselineReasons =
+        keepEscalated && prevTool.lastReviewedSnapshot
+          ? classifyMcpToolDrift(
+              {
+                name: prevTool.name,
+                qualifiedName: prevTool.qualifiedName,
+                schemaDigest: baselineReviewedDigest,
+                ...prevTool.lastReviewedSnapshot,
+              },
+              nextTool,
+            )
+          : [];
+      const unknownPriorEscalation = keepEscalated && prevReasons.length === 0;
+      const mergedReasons = [
+        ...new Set([
+          ...prevReasons,
+          ...baselineReasons,
+          ...reasons,
+          ...(unknownPriorEscalation ? (['unknown_escalation'] as const) : []),
+        ]),
+      ];
       const lastReviewedSnapshot: McpToolReviewedSnapshot = prevTool.lastReviewedSnapshot ?? {
         ...(prevTool.description !== undefined ? { description: prevTool.description } : {}),
         ...(prevTool.inputSchema !== undefined ? { inputSchema: prevTool.inputSchema } : {}),

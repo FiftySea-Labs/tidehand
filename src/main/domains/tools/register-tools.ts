@@ -248,12 +248,16 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     }
   };
 
+  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+
   if (capSnapshot.byId.web.ready) {
     if (extras?.webSearch) {
       registerSpec(WEB_SEARCH_SPEC);
     }
     registerSpec(WEB_FETCH_SPEC);
-    registerSpec(HTTP_REQUEST_SPEC);
+    if (!isReadOnlyHeartbeat) {
+      registerSpec(HTTP_REQUEST_SPEC);
+    }
     if (extras?.vault && !nonOwner && !isExternalGroupChannel(run)) {
       registerSpec(VAULT_LIST_SPEC);
     }
@@ -262,7 +266,6 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       registerSpec(ATTACH_FILE_SPEC);
     }
     registerSpec(RENDER_HTML_PREVIEW_SPEC);
-    const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
     const interactiveBotMessage = isInteractiveBotMessage(run);
     const interactiveOwner = isInteractiveOwnerTurn(run, policy);
     if (run.request.executor.kind === 'bot') {

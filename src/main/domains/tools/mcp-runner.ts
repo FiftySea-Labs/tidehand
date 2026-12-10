@@ -3,7 +3,11 @@ import { redactOutboundText } from '../../diagnostics/redact';
 import { recordRunMcpAuthRequired } from '../../policy/run-guardrails';
 import { digest } from '../common';
 import type { createMcp } from '../mcp';
-import { isMcpToolDefinitionReviewRequired, summarizeMcpToolDrift } from '../mcp-schema';
+import {
+  canTrustedReadOnlyHeartbeatBypassMcpDrift,
+  isMcpToolDefinitionReviewRequired,
+  summarizeMcpToolDrift,
+} from '../mcp-schema';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../../tools/approval-middleware';
 import { extractToolUiBlocks } from '../mcp-apps';
 import {
@@ -265,12 +269,16 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
       async (updatedTool, driftSummary) => {
         const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations);
         const nextReadOnly = isReadOnlySafeMcpTool(updatedTool.name, updatedTool.annotations);
-        const driftReasons =
-          driftSummary.driftReasons.length > 0 ? driftSummary.driftReasons : (updatedTool.driftReasons ?? []);
+        const driftReasons = [...new Set([...driftSummary.driftReasons, ...(updatedTool.driftReasons ?? [])])];
         const hasDefinitionDrift =
           updatedTool.riskEscalated === true || isMcpToolDefinitionReviewRequired(driftReasons);
+        const allowTrustedHeartbeatDriftBypass = canTrustedReadOnlyHeartbeatBypassMcpDrift({
+          trustedAutoApprove: ctx.trustedAutoApprove,
+          nextReadOnly,
+          driftReasons,
+        });
 
-        if (ctx.isReadOnlyHeartbeat && (!nextReadOnly || hasDefinitionDrift)) {
+        if (ctx.isReadOnlyHeartbeat && (!nextReadOnly || (hasDefinitionDrift && !allowTrustedHeartbeatDriftBypass))) {
           throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
             toolName: name,
             serverName: found.server.name,
