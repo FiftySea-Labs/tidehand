@@ -35,7 +35,7 @@ import {
 import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy, savedDefaultSelection } from './handoff-policy';
 import { routeSettings } from './route-settings';
 import { isTrustedCloudPresetHost, normalizeBase, readCredentials } from './network';
-import { modelSupportsTools, parseSelection, readQuota, resolve, writeQuota, TABLE } from './routes';
+import { modelSupportsTools, parseSelection, readQuotaSnapshot, resolve, writeQuota, TABLE } from './routes';
 import { onboardingSettings } from './settings-onboarding';
 import {
   asText,
@@ -366,17 +366,21 @@ export function modelSettings(
           : [];
       });
       return {
-        connections: connections.map((connection) => ({
-          ...publicConnection(
-            connection,
-            models.filter((item) => item.connectionId === connection.id && item.available),
-            extras?.dataRoot,
-          ),
-          providerKey: providerIdentity(connection),
-          subscription: isSubscriptionConnection(connection),
-          quota: readQuota(store, connection),
-          reportsQuota: connectionReportsQuota(connection, !!runtime[connection.kind].quota),
-        })),
+        connections: connections.map((connection) => {
+          const snap = readQuotaSnapshot(store, connection);
+          return {
+            ...publicConnection(
+              connection,
+              models.filter((item) => item.connectionId === connection.id && item.available),
+              extras?.dataRoot,
+            ),
+            providerKey: providerIdentity(connection),
+            subscription: isSubscriptionConnection(connection),
+            quota: snap.quota,
+            quotaStale: snap.stale,
+            reportsQuota: connectionReportsQuota(connection, !!runtime[connection.kind].quota),
+          };
+        }),
         models: models.map((model) => publicModel(model, byId.get(model.connectionId), extras?.dataRoot)),
         routes: modelRoutes(store),
         roleDefaults: store.get(TABLE.settings, 'role-defaults'),
@@ -832,7 +836,8 @@ export function modelSettings(
       } else {
         throw new HostError('MODEL_QUOTA_UNAVAILABLE');
       }
-      return { quota: readQuota(store, connectionOf(connection.id)) };
+      const snap = readQuotaSnapshot(store, connectionOf(connection.id));
+      return { quota: snap.quota, quotaStale: snap.stale };
     },
     'models.refreshCatalog': async (input) => {
       const connection = connectionOf(input.connectionId ?? input.id);

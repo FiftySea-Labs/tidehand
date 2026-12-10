@@ -630,7 +630,54 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
 
   const usageQuotas: MobileUsageQuotasResult = {
     scope: 'owner',
-    connections: [],
+    connections: [
+      {
+        connectionId: 'demo-conn-codex',
+        connectionName: 'OpenAI · Codex',
+        harness: 'codex',
+        reportsQuota: true,
+        observedAt: baseNow - 2 * min,
+        stale: false,
+        blocked: false,
+        windows: [
+          {
+            label: '5h',
+            remaining: 88,
+            resetsAt: baseNow + 3 * hour,
+            paceRemainingPercent: 60,
+          },
+          {
+            label: '7d',
+            remaining: 64,
+            resetsAt: baseNow + 4 * 24 * hour,
+            paceRemainingPercent: 57,
+          },
+        ],
+      },
+      {
+        connectionId: 'demo-conn-antigravity',
+        connectionName: 'Google · Antigravity',
+        harness: 'antigravity',
+        reportsQuota: true,
+        observedAt: baseNow - 4 * min,
+        stale: false,
+        blocked: false,
+        windows: [
+          {
+            label: 'Gemini 5h',
+            remaining: 92,
+            resetsAt: baseNow + 4 * hour,
+            paceRemainingPercent: 80,
+          },
+          {
+            label: 'Gemini 7d',
+            remaining: 81,
+            resetsAt: baseNow + 5 * 24 * hour,
+            paceRemainingPercent: 71,
+          },
+        ],
+      },
+    ],
   };
 
   const mcpServers: MobileMcpServerSummary[] = [

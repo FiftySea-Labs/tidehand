@@ -265,7 +265,7 @@ const REMOTE_ACTION_SPECS = {
   'usage.dashboard': capRead('usage-v1', { coalescable: true }),
   'usage.summary': capRead('usage-v1', { coalescable: true }),
   'usage.breakdown': capRead('usage-v1', { coalescable: true }),
-  'usage.quotas': capRead('usage-v1', { coalescable: true }),
+  'usage.quotas': capRead('usage-v1', { coalescable: true, timeoutMs: 35_000 }),
 
   // Desensitized MCP/Skill light management & workspace tree (capabilities-manage-v1)
   'tools.list': capRead('capabilities-manage-v1', { coalescable: true }),

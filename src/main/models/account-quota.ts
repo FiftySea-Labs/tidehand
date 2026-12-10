@@ -48,7 +48,7 @@ export function refreshAccountQuota(
   if (!force && job.nextAttempt && job.nextAttempt > now) {
     return cached
       ? Promise.resolve()
-      : Promise.reject(new HostError('MODEL_QUOTA_UNAVAILABLE', { retryAt: job.nextAttempt }));
+      : Promise.reject(new HostError('MODEL_QUOTA_UNAVAILABLE', { retryAt: job.nextAttempt, backoff: true }));
   }
   const request = read(connection)
     .then((quota) => {

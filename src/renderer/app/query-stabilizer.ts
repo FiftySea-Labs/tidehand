@@ -202,7 +202,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     return ['follow_ups', 'follow_up_settings', 'runs'];
   }
   if (action.startsWith('usage.')) {
-    return ['usage', 'runs', 'settings'];
+    return ['usage', 'runs', 'settings', 'model_connection_quota'];
   }
   if (action.startsWith('models.') || action.startsWith('connections.')) {
     return [

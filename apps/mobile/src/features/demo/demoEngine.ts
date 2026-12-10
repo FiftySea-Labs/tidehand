@@ -723,8 +723,21 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
         return fixtures.usageSummary as T;
       case 'usage.breakdown':
         return fixtures.usageBreakdown as T;
-      case 'usage.quotas':
+      case 'usage.quotas': {
+        const shouldRefresh = rawInput.forceRefresh === true || rawInput.refreshIfStale === true;
+        if (shouldRefresh && fixtures.usageQuotas.scope === 'owner') {
+          const refreshedAt = Date.now();
+          fixtures.usageQuotas = {
+            scope: 'owner',
+            connections: fixtures.usageQuotas.connections.map((conn) => ({
+              ...conn,
+              observedAt: refreshedAt,
+              stale: false,
+            })),
+          };
+        }
         return fixtures.usageQuotas as T;
+      }
       case 'tools.list':
       case 'mcp.list':
         return fixtures.mcpServers as T;

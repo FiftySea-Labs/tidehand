@@ -256,7 +256,10 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
     assert.equal(aliceBdModel.ok, true);
     assert.equal(JSON.stringify(aliceBdModel.value).includes('OwnerPrivateOpenAI'), false);
 
-    const aliceQuotas = await ctx.gateway.dispatchInvoke(aliceDevice, 'usage.quotas', {});
+    const aliceQuotas = await ctx.gateway.dispatchInvoke(aliceDevice, 'usage.quotas', {
+      forceRefresh: true,
+      refreshIfStale: true,
+    });
     assert.equal(aliceQuotas.ok, true);
     const quotaView = aliceQuotas.value as {
       scope: string;

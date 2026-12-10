@@ -261,4 +261,12 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
     '自动创建的升级前快照最多保留 10 份并自动清理较旧备份，手动创建的备份不会自动删除。',
   'desktop.usage.deleteThisBackupConfirm': '确定删除这条本地快照备份？删除后无法恢复。',
   'desktop.usage.showAllBackups': '展开全部 {count} 份快照',
+  'desktop.usage.refreshingQuotas': '刷新中…',
+  'desktop.usage.quotaUpdatedJustNow': '刚刚更新',
+  'desktop.usage.quotaUpdatedMinutesAgo': '{mins} 分钟前更新',
+  'desktop.usage.quotaUpdatedHoursAgo': '{hours} 小时前更新',
+  'desktop.usage.quotaUpdatedDaysAgo': '{days} 天前更新',
+  'desktop.usage.quotaAgeMinutes': '{mins} 分钟前',
+  'desktop.usage.quotaAgeHours': '{hours} 小时前',
+  'desktop.usage.quotaAgeDays': '{days} 天前',
 });

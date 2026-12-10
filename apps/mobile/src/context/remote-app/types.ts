@@ -55,6 +55,7 @@ import type {
   MobileSkillDetail,
   MobileSkillSummary,
   MobileUsageBreakdownRow,
+  MobileUsageQuotasRequest,
   MobileUsageQuotasResult,
   MobileUsageSummary,
   MobileWorkspaceTreeEntry,
@@ -797,7 +798,7 @@ export interface RemoteAppContextValue {
   getUsageBreakdown: (
     range?: 'today' | '7d' | '30d' | 'all',
   ) => Promise<{ model: MobileUsageBreakdownRow[]; executor: MobileUsageBreakdownRow[] }>;
-  getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
+  getUsageQuotas: (options?: MobileUsageQuotasRequest) => Promise<MobileUsageQuotasResult | null>;
   listMcpServers: () => Promise<MobileMcpServerSummary[]>;
   listChannels: () => Promise<MobileChannelSummary[]>;
   listMcpOptOuts: (executorOrBotId?: string | { kind: 'bot' | 'flow'; id: string }) => Promise<MobileMcpOptOut[]>;

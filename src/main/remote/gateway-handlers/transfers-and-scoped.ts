@@ -202,7 +202,10 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
         },
       };
     }
-    const res = await ctx.invokeHostAction('usage.quotas', { forceRefresh: input.forceRefresh === true });
+    const res = await ctx.invokeHostAction('usage.quotas', {
+      forceRefresh: input.forceRefresh === true,
+      refreshIfStale: input.refreshIfStale === true,
+    });
     if (!res.ok) return res;
     return {
       ok: true,

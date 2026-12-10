@@ -269,4 +269,12 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
     'Up to 10 automatic pre-upgrade snapshots are kept and older ones are pruned automatically. Manual snapshots are never deleted automatically.',
   'desktop.usage.deleteThisBackupConfirm': 'Delete this local snapshot backup? This cannot be undone.',
   'desktop.usage.showAllBackups': 'Show all {count} snapshots',
+  'desktop.usage.refreshingQuotas': 'Refreshing…',
+  'desktop.usage.quotaUpdatedJustNow': 'Updated just now',
+  'desktop.usage.quotaUpdatedMinutesAgo': 'Updated {mins}m ago',
+  'desktop.usage.quotaUpdatedHoursAgo': 'Updated {hours}h ago',
+  'desktop.usage.quotaUpdatedDaysAgo': 'Updated {days}d ago',
+  'desktop.usage.quotaAgeMinutes': '{mins}m ago',
+  'desktop.usage.quotaAgeHours': '{hours}h ago',
+  'desktop.usage.quotaAgeDays': '{days}d ago',
 });

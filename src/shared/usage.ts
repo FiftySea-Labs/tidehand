@@ -69,6 +69,8 @@ export interface UsageQuotaConnectionView {
   accountLabel?: string;
   reportsQuota: boolean;
   observedAt?: number;
+  /** True when the cached snapshot exceeded freshness TTL or crossed a window reset boundary. */
+  stale?: boolean;
   blocked?: boolean;
   credits?: boolean;
   refreshError?: string;

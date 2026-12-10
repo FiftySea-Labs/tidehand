@@ -292,6 +292,9 @@ test('Mobile Settings Hierarchy (CR Regressions): host switch reload, root SafeM
   const usageSrc = readFileSync(join(mobileRoot, 'src', 'components', 'UsageOverviewModal.tsx'), 'utf8');
   assert.ok(usageSrc.includes('lastRefreshSignalRef'));
   assert.ok(usageSrc.includes('props.hostKey'));
+  assert.ok(usageSrc.includes('createMobileQuotaController'));
+  assert.ok(usageSrc.includes('usage.quotas.refresh'));
+  assert.ok(usageSrc.includes('AppState.addEventListener'));
 
   // B2: RecentReportsModal is permanently mounted at route roots, never nested inside PrivacySectionContent.
   const privacySectionSrc = readFileSync(

@@ -14,6 +14,7 @@ import type {
 import type { WorkspaceStore } from '../storage/sqlite';
 import { registerStoreDataRoot } from '../models/metadata-catalog';
 import { supportsConnectionQuota } from '../models/quota-providers';
+import { createQuotaRefreshScheduler } from '../models/quota-scheduler';
 import type { Connection } from '../models/types';
 import { queryUsageDashboard, queryUsageQuotas, readUsagePreferences } from './analytics';
 import { MODELS_DEV_CATALOG_SCHEMA_VERSION, readPricingCatalogMeta, syncModelsDevPricingCatalog } from './catalog-sync';
@@ -85,6 +86,7 @@ export interface UsageServiceOptions {
   ) => Promise<{ saved: boolean; path?: string }>;
   fetchPricing?: typeof fetch;
   autoSyncCatalog?: boolean;
+  autoRefreshQuotas?: boolean;
 }
 
 export function createUsageService(store: WorkspaceStore, options: UsageServiceOptions = {}) {
@@ -93,6 +95,16 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
   registerStoreDataRoot(store, options.root);
   let cachedCatalog = loadCachedPricingCatalog(options.root);
   const reportsQuotaFor = options.reportsQuotaFor ?? supportsConnectionQuota;
+  const quotaScheduler = options.refreshConnectionQuota
+    ? createQuotaRefreshScheduler({
+        store,
+        refreshConnectionQuota: options.refreshConnectionQuota,
+        reportsQuotaFor,
+      })
+    : undefined;
+  if (quotaScheduler && options.autoRefreshQuotas) {
+    quotaScheduler.start();
+  }
   let closed = false;
   const shutdownAbort = new AbortController();
 
@@ -152,32 +164,24 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor }).runs,
     'usage.quotas': async (input) => {
       const force = input.forceRefresh === true;
-      const current = queryUsageQuotas(store, reportsQuotaFor);
-      if (force && options.refreshConnectionQuota) {
-        const targets = current.filter((item) => item.reportsQuota);
-        const settled = await Promise.allSettled(
-          targets.map((item) => options.refreshConnectionQuota!(item.connectionId, true)),
-        );
-        const errorByConnection = new Map<string, string>();
-        settled.forEach((result, idx) => {
-          if (result.status === 'rejected') {
-            const reason = result.reason;
-            const code =
-              reason &&
-              typeof reason === 'object' &&
-              'code' in reason &&
-              typeof (reason as { code?: unknown }).code === 'string'
-                ? (reason as { code: string }).code
-                : 'MODEL_QUOTA_UNAVAILABLE';
-            errorByConnection.set(targets[idx]!.connectionId, code);
-          }
+      const refreshIfStale = !force && input.refreshIfStale === true;
+      if ((force || refreshIfStale) && quotaScheduler) {
+        const errors = await quotaScheduler.refreshEligible({
+          force,
+          includeAntigravity: true,
+          requireAuthPassed: false,
+          reason: force ? 'manual' : 'usage_view',
         });
+        cachedTraySummary = undefined;
         return queryUsageQuotas(store, reportsQuotaFor).map((item) => {
-          const refreshError = errorByConnection.get(item.connectionId);
-          return refreshError ? { ...item, refreshError } : item;
+          const entry = errors.get(item.connectionId);
+          // Passive `refreshIfStale` skips connections currently in failure backoff without
+          // surfacing transient throttle errors as hard UI failures.
+          if (!entry || (refreshIfStale && entry.backoff)) return item;
+          return { ...item, refreshError: entry.code };
         });
       }
-      return current;
+      return queryUsageQuotas(store, reportsQuotaFor);
     },
     'usage.pricingStatus': () => getPricingStatus(),
     'usage.refreshPricing': async () => {
@@ -296,6 +300,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     );
     let lowest: number | undefined;
     for (const conn of dto.quotas) {
+      if (conn.stale) continue;
       for (const win of conn.windows) {
         if (lowest === undefined || win.remaining < lowest) {
           lowest = win.remaining;
@@ -368,6 +373,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     ensureFreshCatalog,
     close: () => {
       closed = true;
+      quotaScheduler?.close();
       if (periodicSyncTimer) {
         clearInterval(periodicSyncTimer);
         periodicSyncTimer = undefined;
@@ -382,6 +388,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       } catch {
         // Never allow analytics persistence failure to disrupt run settlement.
       }
+      quotaScheduler?.onRunSettled(run);
     },
   };
 }

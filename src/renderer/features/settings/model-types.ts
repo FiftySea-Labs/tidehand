@@ -40,6 +40,7 @@ export interface ModelConnection {
   allowCredits?: boolean;
   providerKey?: string;
   quota?: RouteQuota;
+  quotaStale?: boolean;
   reportsQuota?: boolean;
   configStatus?: string;
   catalogStatus?: string;
