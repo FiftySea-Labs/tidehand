@@ -586,6 +586,49 @@ export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: Rec
 }
 
 /**
+ * Drift reasons that expand an MCP tool's effective capability or risk surface
+ * (gaining destructive semantics, losing read-only guarantees, widening network
+ * reach via open-world hints, or mutating embedded UI resource surfaces).
+ */
+export const MCP_CAPABILITY_ESCALATION_DRIFT_REASONS: ReadonlySet<McpToolDriftReason> = new Set([
+  'destructive_added',
+  'readonly_removed',
+  'open_world_added',
+  'ui_resource_changed',
+]);
+
+/**
+ * Returns true when any recorded MCP definition drift expands the tool's
+ * capability or risk surface rather than being a metadata/schema-only update.
+ */
+export function isMcpCapabilityEscalationDrift(reasons: readonly McpToolDriftReason[]): boolean {
+  return reasons.some((reason) => MCP_CAPABILITY_ESCALATION_DRIFT_REASONS.has(reason));
+}
+
+/**
+ * Determines whether an owner `trusted` proactive read-only heartbeat may
+ * safely execute a synced MCP tool via per-run `trusted_bypass` without
+ * clearing persisted `riskEscalated` or migrating grants for non-trusted
+ * executors. Fails closed unless:
+ * - owner `trusted` auto-approval is active (`trustedAutoApprove === true`),
+ * - the synced tool remains strictly read-only safe (`nextReadOnly === true`),
+ * - concrete drift reasons are present (`driftReasons.length > 0`), and
+ * - none of the drift reasons expands the tool's capability/risk surface.
+ */
+export function canTrustedReadOnlyHeartbeatBypassMcpDrift(params: {
+  readonly trustedAutoApprove: boolean;
+  readonly nextReadOnly: boolean;
+  readonly driftReasons: readonly McpToolDriftReason[];
+}): boolean {
+  return (
+    params.trustedAutoApprove &&
+    params.nextReadOnly &&
+    params.driftReasons.length > 0 &&
+    !isMcpCapabilityEscalationDrift(params.driftReasons)
+  );
+}
+
+/**
  * Builds a concise, human-reviewable diff summary for approval cards when an
  * upstream MCP server mutates a tool's definition mid-session.
  */
