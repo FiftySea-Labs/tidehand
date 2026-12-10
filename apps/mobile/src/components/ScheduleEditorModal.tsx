@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
@@ -872,6 +872,8 @@ export function ScheduleEditorModal(props: {
                     sessionsError={targetSessionsError}
                     boundSessionConfirmedUnavailable={boundSessionConfirmedUnavailable}
                     canRetryLoad={Boolean(onLoadBotSessions)}
+                    silentByDefault={silentByDefault}
+                    onChangeSilentByDefault={setSilentByDefault}
                     onChangeDeliveryMode={(dm) => {
                       setDeliveryMode(dm);
                       if (
@@ -988,29 +990,6 @@ export function ScheduleEditorModal(props: {
               onChangeCronExpr={setCronExpr}
               onChangeCatchUp={setCatchUp}
             />
-
-            {mode === 'bot' ? (
-              <View
-                style={[
-                  styles.readonlyTargetCard,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                ]}
-              >
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
-                    {tMobile(props.language, 'mobile.flows.scheduleSilentWhenNoUpdate')}
-                  </Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                    {tMobile(props.language, 'mobile.flows.scheduleSilentWhenNoUpdateDesc')}
-                  </Text>
-                </View>
-                <Switch
-                  value={silentByDefault}
-                  onValueChange={setSilentByDefault}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                />
-              </View>
-            ) : null}
 
             {/* Optional per-schedule model override */}
             <Pressable

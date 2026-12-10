@@ -1,5 +1,9 @@
 import type { Data } from '../../../shared/host';
-import { collectExposedPresentationToolNames, isPresentationUiToolName } from '../../policy/rich-output-prompt';
+import {
+  collectPresentationToolContext,
+  isPresentationUiToolName,
+  isToolCallWrapperName,
+} from '../../policy/rich-output-prompt';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { classifyNativeToolEffect, type RuntimeObservationEvent } from '../runtime-events';
 import { record, RunError, str } from '../types';
@@ -111,6 +115,7 @@ export class AcpUpdateTranslator {
   private readonly splitter = new LeadingThoughtSplitter();
   private readonly activeTools = new Map<string, TrackedToolCall>();
   private readonly presentationExposedNames: ReadonlySet<string>;
+  private readonly toolCallExposedNames: ReadonlySet<string>;
   private lastFailureSignature?: string;
   private consecutiveFailures = 0;
   private text = '';
@@ -126,13 +131,15 @@ export class AcpUpdateTranslator {
       bridge?: AcpToolBridge;
     } = {},
   ) {
-    this.presentationExposedNames = collectExposedPresentationToolNames(options.bridge);
+    const ctx = collectPresentationToolContext(options.bridge);
+    this.presentationExposedNames = ctx.exposedPresentationNames;
+    this.toolCallExposedNames = ctx.exposedToolCallNames;
   }
 
   private emitAnswerDelta(rawChunk: string): void {
     let chunk = rawChunk;
     if (this.needsParagraphBreak && chunk.length > 0) {
-      if (this.text.length > 0 && !/\s$/u.test(this.text) && !/^\s/u.test(chunk)) {
+      if (this.text.length > 0 && !this.text.endsWith('\n') && !chunk.startsWith('\n')) {
         chunk = `\n\n${chunk}`;
       }
       this.needsParagraphBreak = false;
@@ -204,10 +211,20 @@ export class AcpUpdateTranslator {
       const exposedNames = this.options.bridge?.exposedNames;
       const structuredServer = str(rawInput.ServerName) ?? str(rawInput.serverName);
       const structuredTool = str(rawInput.ToolName) ?? str(rawInput.toolName) ?? str(rawInput.name);
+      const allowStructuredToolLookup =
+        structuredServer === 'tidehand' ||
+        isToolCallWrapperName(machineName ?? title, this.toolCallExposedNames) ||
+        isToolCallWrapperName(displayTitle, this.toolCallExposedNames);
       const isPresentationTool =
-        isPresentationUiToolName(machineName ?? title, rawInput, this.presentationExposedNames) ||
-        isPresentationUiToolName(displayTitle, rawInput, this.presentationExposedNames) ||
-        isPresentationUiToolName(structuredTool, rawInput, this.presentationExposedNames);
+        isPresentationUiToolName(
+          machineName ?? title,
+          rawInput,
+          this.presentationExposedNames,
+          this.toolCallExposedNames,
+        ) ||
+        isPresentationUiToolName(displayTitle, rawInput, this.presentationExposedNames, this.toolCallExposedNames) ||
+        (allowStructuredToolLookup &&
+          isPresentationUiToolName(structuredTool, rawInput, this.presentationExposedNames, this.toolCallExposedNames));
       if (isPresentationTool) {
         if (this.text.trim().length > 0) {
           this.needsParagraphBreak = true;

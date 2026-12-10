@@ -45,6 +45,45 @@ export function collectExposedPresentationToolNames(
 }
 
 /**
+ * Collects both presentation UI tool aliases and any bridged `tool_call` wrapper alias
+ * from a controlled MCP tool bridge so harnesses can unwrap deferred invocations accurately.
+ */
+export function collectPresentationToolContext(
+  bridge?: { exposedNameFor?: (originalName: string) => string | undefined } | null,
+): {
+  exposedPresentationNames: ReadonlySet<string>;
+  exposedToolCallNames: ReadonlySet<string>;
+} {
+  const exposedPresentationNames = collectExposedPresentationToolNames(bridge);
+  const exposedToolCallNames = new Set<string>();
+  const toolCallAlias = bridge?.exposedNameFor?.('tool_call');
+  if (typeof toolCallAlias === 'string' && toolCallAlias.trim()) {
+    exposedToolCallNames.add(toolCallAlias.trim());
+  }
+  return { exposedPresentationNames, exposedToolCallNames };
+}
+
+/**
+ * Returns `true` when `rawName` matches TideHand's deferred `tool_call` wrapper
+ * (canonical, namespaced, or bridged alias).
+ */
+export function isToolCallWrapperName(
+  rawName: string | undefined,
+  exposedToolCallNames?: ReadonlySet<string>,
+): boolean {
+  if (!rawName || typeof rawName !== 'string') return false;
+  const trimmed = rawName.trim();
+  if (!trimmed) return false;
+  const stripped = stripPresentationToolNamespace(trimmed);
+  if (stripped === 'tool_call') return true;
+  return Boolean(
+    exposedToolCallNames &&
+      exposedToolCallNames.size > 0 &&
+      (exposedToolCallNames.has(trimmed) || exposedToolCallNames.has(stripped)),
+  );
+}
+
+/**
  * Returns `true` when `rawName` (and optional tool arguments for `tool_call` wrappers)
  * targets a built-in inline presentation UI tool (`render_interactive_card` or
  * `render_html_preview`). Presentation tools decorate the final response rather than
@@ -55,6 +94,7 @@ export function isPresentationUiToolName(
   rawName: string | undefined,
   input?: Record<string, unknown>,
   exposedPresentationNames?: ReadonlySet<string>,
+  exposedToolCallNames?: ReadonlySet<string>,
 ): boolean {
   if (!rawName || typeof rawName !== 'string') return false;
   const trimmed = rawName.trim();
@@ -70,8 +110,13 @@ export function isPresentationUiToolName(
   ) {
     return true;
   }
-  if (stripped === 'tool_call' && input && typeof input.name === 'string' && input.name.trim()) {
-    return isPresentationUiToolName(input.name, undefined, exposedPresentationNames);
+  if (
+    isToolCallWrapperName(trimmed, exposedToolCallNames) &&
+    input &&
+    typeof input.name === 'string' &&
+    input.name.trim()
+  ) {
+    return isPresentationUiToolName(input.name, undefined, exposedPresentationNames, exposedToolCallNames);
   }
   return false;
 }

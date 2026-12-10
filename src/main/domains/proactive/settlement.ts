@@ -522,6 +522,14 @@ export function settleProactiveRun(
   // Quiet Hours gate: defer non-urgent reach-out to briefing.
   if (isInQuietHours(nowMs, qh) && !(qh.allowUrgent && urgent)) {
     const deliverAfterMs = nextQuietWindowEndMs(nowMs, qh);
+    const trimmedRunText = run.text.trim().slice(0, 1500);
+    const fallbackQuietSummary =
+      trimmedRunText ||
+      (run.uiBlocks?.length
+        ? `${sourceLabel} (${run.uiBlocks.length} interactive card${run.uiBlocks.length === 1 ? '' : 's'})`
+        : options?.hasDeliverableAttachments
+          ? `${sourceLabel} (attachment ready)`
+          : sourceLabel);
     deferToBriefing({
       botId,
       sessionId,
@@ -529,7 +537,7 @@ export function settleProactiveRun(
       sourceKey: staged?.sourceKey ?? `${triggerKind}:${botId}`,
       sourceLabel: staged?.sourceLabel ?? sourceLabel,
       title: staged?.title ?? sourceLabel,
-      summary: staged?.summary ?? run.text.trim().slice(0, 1500),
+      summary: staged?.summary ?? fallbackQuietSummary,
       dataSources: staged?.dataSources ?? toolsUsed.slice(0, 6),
       actions: staged?.actions,
       deliverAfterMs,

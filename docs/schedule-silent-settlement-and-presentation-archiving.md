@@ -35,7 +35,7 @@ Production forensics on desktop `v0.1.10` uncovered two compounding execution-de
   - Surface `silentByDefault: true` in `optionalTimingFields()` (used by `summarizeRule()` and `schedule_get`) so BOTs and users can inspect whether quiet-when-unchanged mode is enabled.
 - **Desktop, Mobile, Remote Protocol & i18n Parity**:
   - Add `silentByDefault?: boolean` to Desktop `Schedule` (`src/renderer/features/operations/live-types.ts`), Mobile `MobileScheduleSummary` (`apps/mobile/src/features/flows/flowStore.ts`), and `CachedScheduleSkeleton` (`packages/remote-protocol/src/workspace-cache.ts`).
-  - Add localized copy (`desktop.operations.silentWhenNoUpdate`, `mobile.flows.silentWhenNoUpdate`) in `@tidehand/i18n` (`en` and `zh-CN`).
+  - Add localized copy (`desktop.operations.silentWhenNoUpdate`, `mobile.flows.scheduleSilentWhenNoUpdate`, `mobile.flows.scheduleSilentWhenNoUpdateDesc`) in `@tidehand/i18n` (`en` and `zh-CN`).
   - Render a quiet-when-unchanged toggle for `mode === 'bot'` schedules in Desktop `ScheduleEditor.tsx` and Mobile `ScheduleEditorModal.tsx`, hydrated from existing rules and forwarded on save (`schedules.save` / `remote.scheduleSave`).
 
 ### 2. Non-Archiving Presentation UI Tools Across Runtime & Harnesses

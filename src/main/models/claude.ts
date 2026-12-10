@@ -15,7 +15,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
-import { collectExposedPresentationToolNames, isPresentationUiToolName } from '../policy/rich-output-prompt';
+import { collectPresentationToolContext, isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { createNativeClaudeClient, type ClaudeControlClient } from './claude-native-client';
@@ -537,7 +537,8 @@ export function createClaude(
             ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
           ];
           const allowedToolsSet = new Set(allowedTools);
-          const presentationExposedNames = collectExposedPresentationToolNames(bridge);
+          const { exposedPresentationNames: presentationExposedNames, exposedToolCallNames: toolCallExposedNames } =
+            collectPresentationToolContext(bridge);
           let text = '';
           let lastArchivedText = '';
           let needsParagraphBreakAfterUiTool = false;
@@ -657,15 +658,25 @@ export function createClaude(
               return;
             }
             if (event.type === 'tool_boundary') {
-              const boundaryNames = Array.isArray(event.toolNames)
-                ? event.toolNames.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-                : typeof event.toolName === 'string' && event.toolName.trim().length > 0
-                  ? [event.toolName]
-                  : [];
+              const boundaryUses: Array<{ name: string; input?: Data }> = Array.isArray(event.toolUses)
+                ? event.toolUses
+                    .map((item) => record(item))
+                    .map((item) => ({
+                      name: str(item.name) ?? '',
+                      input: Object.keys(record(item.input)).length > 0 ? record(item.input) : undefined,
+                    }))
+                    .filter((item) => item.name.trim().length > 0)
+                : Array.isArray(event.toolNames)
+                  ? event.toolNames
+                      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+                      .map((name) => ({ name }))
+                  : typeof event.toolName === 'string' && event.toolName.trim().length > 0
+                    ? [{ name: event.toolName }]
+                    : [];
               if (
-                boundaryNames.length > 0 &&
-                boundaryNames.every((toolName) =>
-                  isPresentationUiToolName(toolName, undefined, presentationExposedNames),
+                boundaryUses.length > 0 &&
+                boundaryUses.every((entry) =>
+                  isPresentationUiToolName(entry.name, entry.input, presentationExposedNames, toolCallExposedNames),
                 )
               ) {
                 if (text.trim().length > 0) {
@@ -720,7 +731,7 @@ export function createClaude(
               input.accepted();
               let chunk = event.text;
               if (needsParagraphBreakAfterUiTool && chunk.length > 0) {
-                if (text.length > 0 && !/\s$/u.test(text) && !/^\s/u.test(chunk)) {
+                if (text.length > 0 && !text.endsWith('\n') && !chunk.startsWith('\n')) {
                   chunk = `\n\n${chunk}`;
                 }
                 needsParagraphBreakAfterUiTool = false;

@@ -1,4 +1,4 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import {
   isAutoCreateScheduleSession,
   type ScheduleDeliveryMode,
@@ -24,6 +24,8 @@ export function ScheduleDeliverySection(props: {
   sessionsError?: string;
   boundSessionConfirmedUnavailable: boolean;
   canRetryLoad: boolean;
+  silentByDefault?: boolean;
+  onChangeSilentByDefault?: (next: boolean) => void;
   onChangeDeliveryMode: (next: ScheduleDeliveryMode) => void;
   onSelectSessionId: (next: string) => void;
   onRetryLoad: () => void;
@@ -40,6 +42,8 @@ export function ScheduleDeliverySection(props: {
     sessionsError,
     boundSessionConfirmedUnavailable,
     canRetryLoad,
+    silentByDefault,
+    onChangeSilentByDefault,
     onChangeDeliveryMode,
     onSelectSessionId,
     onRetryLoad,
@@ -208,6 +212,27 @@ export function ScheduleDeliverySection(props: {
           ) : null}
         </View>
       ) : null}
+
+      {onChangeSilentByDefault ? (
+        <View
+          testID="scheduleEditor.silentWhenNoUpdateCard"
+          style={[styles.silentCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+              {tMobile(language, 'mobile.flows.scheduleSilentWhenNoUpdate')}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+              {tMobile(language, 'mobile.flows.scheduleSilentWhenNoUpdateDesc')}
+            </Text>
+          </View>
+          <Switch
+            value={silentByDefault === true}
+            onValueChange={onChangeSilentByDefault}
+            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -252,5 +277,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+  },
+  silentCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

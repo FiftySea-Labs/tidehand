@@ -373,7 +373,6 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
             modelStep = 'working';
             stepHasToolUse = true;
-            turnStreamed = false;
             needsTurnParagraphBreak = false;
             const now = Date.now();
             if (now - lastToolStreamAt >= 5_000) {
@@ -457,14 +456,22 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         if (Array.isArray(content)) {
           let sawToolUse = false;
           const toolUseNames: string[] = [];
+          const toolUses: Array<{ name: string; input?: Data }> = [];
           const alreadyStreamedThisTurn = turnStreamed;
           let emittedInThisMessage = false;
           for (const block of content) {
             const b = record(block);
-            if (b.type === 'tool_use') {
+            if (b.type === 'tool_use' || b.type === 'server_tool_use' || b.type === 'mcp_tool_use') {
               sawToolUse = true;
               const toolName = str(b.name);
-              if (toolName) toolUseNames.push(toolName);
+              if (toolName) {
+                toolUseNames.push(toolName);
+                const rawToolInput = record(b.input);
+                toolUses.push({
+                  name: toolName,
+                  ...(Object.keys(rawToolInput).length > 0 ? { input: rawToolInput } : {}),
+                });
+              }
             }
             if (!alreadyStreamedThisTurn && b.type === 'text' && typeof b.text === 'string' && b.text) {
               let chunk = b.text;
@@ -489,7 +496,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             needsTurnParagraphBreak = false;
             client.notify?.({
               type: 'tool_boundary',
-              ...(toolUseNames.length > 0 ? { toolNames: toolUseNames } : {}),
+              ...(toolUseNames.length > 0 ? { toolNames: toolUseNames, toolUses } : {}),
             });
           } else if (emittedInThisMessage) {
             // Prepare for any subsequent non-tool assistant message in the same turn.

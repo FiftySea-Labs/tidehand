@@ -334,6 +334,7 @@ test('Schedules IA (AC-7): offline workspace cache persists sessionId and lastOu
         targetId: 'bot-1',
         sessionId: 'sess-9',
         instruction: 'SECRET_PROMPT_BODY_DO_NOT_CACHE',
+        silentByDefault: true,
         lastOutcome: 'failed',
       }),
     ],
@@ -347,6 +348,7 @@ test('Schedules IA (AC-7): offline workspace cache persists sessionId and lastOu
   const cached = patch.schedules?.[0];
   assert.ok(cached);
   assert.equal(cached.sessionId, 'sess-9');
+  assert.equal(cached.silentByDefault, true);
   assert.equal(cached.lastOutcome, 'failed');
   assert.equal('instruction' in cached, false);
 
@@ -364,6 +366,7 @@ test('Schedules IA (AC-7): offline workspace cache persists sessionId and lastOu
     inboxSnapshot: null,
   });
   assert.equal(hydrated.schedules[0]?.sessionId, 'sess-9');
+  assert.equal(hydrated.schedules[0]?.silentByDefault, true);
   assert.equal(hydrated.schedules[0]?.lastOutcome, 'failed');
 });
 

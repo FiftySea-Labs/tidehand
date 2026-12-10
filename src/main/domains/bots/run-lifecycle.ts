@@ -84,6 +84,16 @@ import {
   type SessionSyncWatermark,
 } from './types';
 
+export type OnProactiveSettle = (
+  run: Run,
+  options?: { hasDeliverableAttachments?: boolean },
+) => {
+  suppressChatMessage?: boolean;
+  deferredToBriefing?: boolean;
+  feedbackBlock?: ProactiveFeedbackUiBlock;
+  urgent?: boolean;
+};
+
 export interface BotRunLifecycleDeps {
   store: Store;
   memory: (botId: string) => MemorySnapshot;
@@ -98,15 +108,7 @@ export interface BotRunLifecycleDeps {
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
-  onProactiveSettle?: (
-    run: Run,
-    options?: { hasDeliverableAttachments?: boolean },
-  ) => {
-    suppressChatMessage?: boolean;
-    deferredToBriefing?: boolean;
-    feedbackBlock?: ProactiveFeedbackUiBlock;
-    urgent?: boolean;
-  };
+  onProactiveSettle?: OnProactiveSettle;
   getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   turnContextSessions?: TurnContextSessionStore;
 }
