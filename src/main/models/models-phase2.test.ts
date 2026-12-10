@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { REMOTE_DENIED_DESKTOP_ACTIONS } from '../../../packages/remote-protocol/src/allowlist';
-import type { Item, Store } from '../../shared/host';
+import { HostError, type Item, type Store } from '../../shared/host';
 import {
   ALL_TOOL_RUNTIME_IDS,
   compareSemver,
@@ -19,7 +19,11 @@ import { createModels } from './index';
 import { darwinArm64Assets, darwinX64Assets, type RuntimeAsset } from './runtimes/assets';
 import type { RuntimeManager } from './runtimes/manager';
 import { MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './runtimes/probe';
-import { createRuntimeUpdateService } from './runtimes/update-service';
+import {
+  computeGitHubDynamicExpandedLimit,
+  createRuntimeUpdateService,
+  GITHUB_DYNAMIC_EXPANSION_MULTIPLIER,
+} from './runtimes/update-service';
 import type { Secrets } from './types';
 
 function createMemoryStore(): Store {
@@ -675,6 +679,225 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
         assert.equal(await untrustedService.resolveLatestManagedAsset('opencode'), undefined);
       } finally {
         untrustedService.close();
+      }
+    }
+  });
+
+  it('scales GitHub dynamic expandedLimit for growing releases, clamps to 1 GiB, and rejects >512 MiB assets', async () => {
+    const store = createMemoryStore();
+    const { manager } = createFakeManaged({});
+    const agySha = 'a'.repeat(64);
+
+    assert.equal(
+      computeGitHubDynamicExpandedLimit(93_174_706, 260_000_000),
+      Math.ceil(93_174_706 * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER),
+    );
+    assert.ok(computeGitHubDynamicExpandedLimit(93_174_706, 260_000_000) > 269_566_160);
+    assert.equal(computeGitHubDynamicExpandedLimit(400_000_000, 260_000_000), 1024 * 1024 * 1024);
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-github-expanded-limit-test',
+      managed: manager,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('google-antigravity/antigravity-cli/releases/latest')) {
+          return Response.json({
+            tag_name: '1.5.28',
+            html_url: 'https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.28',
+            assets: [
+              {
+                name: 'agy_cli_mac_arm64.tar.gz',
+                browser_download_url:
+                  'https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.28/agy_cli_mac_arm64.tar.gz',
+                size: 93_174_706,
+                digest: `sha256:${agySha}`,
+              },
+            ],
+          });
+        }
+        if (url.includes('openai/codex/releases/latest')) {
+          return Response.json({
+            tag_name: 'rust-v0.199.0',
+            html_url: 'https://github.com/openai/codex/releases/tag/rust-v0.199.0',
+            assets: [
+              {
+                name: 'codex-package-aarch64-apple-darwin.tar.gz',
+                browser_download_url:
+                  'https://github.com/openai/codex/releases/download/rust-v0.199.0/codex-package-aarch64-apple-darwin.tar.gz',
+                size: 600 * 1024 * 1024, // Exceeds 512 MiB MAX_DYNAMIC_DOWNLOAD_BYTES ceiling.
+                digest: `sha256:${agySha}`,
+              },
+            ],
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch,
+      platform: 'darwin',
+      arch: 'arm64',
+      startScheduler: false,
+      probeLocalTool: async () => ({}),
+    });
+
+    try {
+      const agyLatest = await service.resolveLatestManagedAsset('antigravity');
+      assert.ok(agyLatest);
+      assert.equal(agyLatest.version, '1.5.28');
+      assert.equal(agyLatest.downloadBytes, 93_174_706);
+      assert.equal(agyLatest.expandedLimit, Math.ceil(93_174_706 * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER));
+      assert.ok(agyLatest.expandedLimit > 269_566_160);
+
+      // Oversized GitHub asset (>512 MiB) is rejected from dynamic resolution.
+      const codexLatest = await service.resolveLatestManagedAsset('codex');
+      assert.equal(codexLatest, undefined);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('updateRuntime falls back to pinned baseline on first install failure but surfaces errors on upgrades and cancellations', async () => {
+    const agySha = '9'.repeat(64);
+    const fetchMock = (async () =>
+      Response.json({
+        tag_name: '1.5.28',
+        html_url: 'https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.28',
+        assets: [
+          {
+            name: 'agy_cli_mac_arm64.tar.gz',
+            browser_download_url:
+              'https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.28/agy_cli_mac_arm64.tar.gz',
+            size: 93_174_706,
+            digest: `sha256:${agySha}`,
+          },
+        ],
+      })) as unknown as typeof fetch;
+
+    // 1. Missing managed install + dynamic verification failure -> automatic fallback to pinned baseline.
+    {
+      const store = createMemoryStore();
+      const restored: ManagedRuntime[] = [];
+      let active: { path: string; version: string } | undefined;
+      const manager = {
+        status: () => ({ kind: 'antigravity', phase: active ? ('ready' as const) : ('idle' as const) }),
+        ensure: async () => ({ path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' }),
+        executable: async () => '/managed/antigravity',
+        activeDownloadCount: () => 0,
+        invalidate: () => {},
+        readActiveManaged: async () => active,
+        installSpecificAsset: async () => {
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+            stage: 'unpack',
+            reason: 'expanded_limit_exceeded',
+          });
+        },
+        restorePinned: async (kind: ManagedRuntime) => {
+          restored.push(kind);
+          active = { path: '/managed/antigravity/1.5.18/antigravity', version: '1.5.18' };
+          return { path: active.path, source: 'managed' as const, version: '1.5.18' };
+        },
+        close: async () => {},
+      } as unknown as RuntimeManager;
+
+      const service = createRuntimeUpdateService({
+        store,
+        dataRoot: '/tmp/tidehand-fallback-test-1',
+        managed: manager,
+        fetchImpl: fetchMock,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        const snap = await service.updateRuntime('antigravity', 'latest');
+        assert.deepEqual(restored, ['antigravity']);
+        assert.equal(snap.source, 'managed');
+        assert.equal(snap.installedVersion, '1.5.18');
+      } finally {
+        service.close();
+      }
+    }
+
+    // 2. Missing managed install + explicit cancellation -> does NOT fall back to pinned.
+    {
+      const store = createMemoryStore();
+      const restored: ManagedRuntime[] = [];
+      const manager = {
+        status: () => ({ kind: 'antigravity', phase: 'idle' as const }),
+        ensure: async () => ({ path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' }),
+        executable: async () => '/managed/antigravity',
+        activeDownloadCount: () => 0,
+        invalidate: () => {},
+        readActiveManaged: async () => undefined,
+        installSpecificAsset: async () => {
+          throw new HostError('MODEL_RUNTIME_CANCELLED');
+        },
+        restorePinned: async (kind: ManagedRuntime) => {
+          restored.push(kind);
+          return { path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' };
+        },
+        close: async () => {},
+      } as unknown as RuntimeManager;
+
+      const service = createRuntimeUpdateService({
+        store,
+        dataRoot: '/tmp/tidehand-fallback-test-2',
+        managed: manager,
+        fetchImpl: fetchMock,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        await assert.rejects(service.updateRuntime('antigravity', 'latest'), { code: 'MODEL_RUNTIME_CANCELLED' });
+        assert.deepEqual(restored, []);
+      } finally {
+        service.close();
+      }
+    }
+
+    // 3. Existing managed install + upgrade verification failure -> surfaces error without silently downgrading.
+    {
+      const store = createMemoryStore();
+      const restored: ManagedRuntime[] = [];
+      const manager = {
+        status: () => ({ kind: 'antigravity', phase: 'ready' as const, source: 'managed' as const, version: '1.5.20' }),
+        ensure: async () => ({ path: '/managed/antigravity', source: 'managed' as const, version: '1.5.20' }),
+        executable: async () => '/managed/antigravity',
+        activeDownloadCount: () => 0,
+        invalidate: () => {},
+        readActiveManaged: async () => ({ path: '/managed/antigravity/1.5.20/antigravity', version: '1.5.20' }),
+        installSpecificAsset: async () => {
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+            stage: 'unpack',
+            reason: 'expanded_limit_exceeded',
+          });
+        },
+        restorePinned: async (kind: ManagedRuntime) => {
+          restored.push(kind);
+          return { path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' };
+        },
+        close: async () => {},
+      } as unknown as RuntimeManager;
+
+      const service = createRuntimeUpdateService({
+        store,
+        dataRoot: '/tmp/tidehand-fallback-test-3',
+        managed: manager,
+        fetchImpl: fetchMock,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        await assert.rejects(service.updateRuntime('antigravity', 'latest'), {
+          code: 'MODEL_RUNTIME_VERIFICATION_FAILED',
+        });
+        assert.deepEqual(restored, []);
+      } finally {
+        service.close();
       }
     }
   });

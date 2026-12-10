@@ -16,6 +16,8 @@ export function resolveArchiveFormat(asset: Pick<RuntimeAsset, 'archiveFormat' |
   return 'raw';
 }
 
+type EntryValidationError = 'expanded_limit_exceeded' | 'archive_entry_invalid';
+
 function validateEntryPath(
   rawPath: string,
   size: number,
@@ -23,9 +25,9 @@ function validateEntryPath(
   seen: Set<string>,
   state: { total: number },
   signal: AbortSignal,
-): boolean {
+): EntryValidationError | null {
   const path = rawPath.replace(/\/+$/u, '');
-  if (!path) return true;
+  if (!path) return null;
   const segments = path.split('/');
   state.total += size;
   if (
@@ -35,13 +37,34 @@ function validateEntryPath(
     !asset.roots.includes(segments[0]) ||
     segments.some((part) => !part || part === '.' || part === '..') ||
     seen.has(path.toLowerCase()) ||
-    seen.size >= 2_000 ||
-    state.total > asset.expandedLimit
+    seen.size >= 2_000
   ) {
-    return false;
+    return 'archive_entry_invalid';
+  }
+  if (state.total > asset.expandedLimit) {
+    return 'expanded_limit_exceeded';
   }
   seen.add(path.toLowerCase());
-  return true;
+  return null;
+}
+
+function verificationErrorForValidation(
+  reason: EntryValidationError,
+  state: { total: number },
+  asset: RuntimeAsset,
+): HostError {
+  if (reason === 'expanded_limit_exceeded') {
+    return new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+      stage: 'unpack',
+      reason,
+      expandedBytes: state.total,
+      expandedLimit: asset.expandedLimit,
+    });
+  }
+  return new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+    stage: 'unpack',
+    reason,
+  });
 }
 
 async function unpackZipRuntime(file: string, destination: string, asset: RuntimeAsset, signal: AbortSignal) {
@@ -70,15 +93,23 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
     for (const line of stdout.split(/\r?\n/u)) {
       if (!line.trim()) continue;
       const tab = line.indexOf('\t');
-      if (tab < 0) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      if (tab < 0) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'zip_entry_parse_failed' });
+      }
       const size = Number(line.slice(0, tab));
       const entryPath = line.slice(tab + 1).replace(/\\/gu, '/');
-      if (!Number.isFinite(size) || !validateEntryPath(entryPath, size, asset, seen, state, signal)) {
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      if (!Number.isFinite(size)) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'zip_entry_parse_failed' });
+      }
+      const validationError = validateEntryPath(entryPath, size, asset, seen, state, signal);
+      if (validationError) {
+        throw verificationErrorForValidation(validationError, state, asset);
       }
     }
     signal.throwIfAborted();
-    if (!seen.has(asset.entry.toLowerCase())) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    if (!seen.has(asset.entry.toLowerCase())) {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'archive_entry_missing' });
+    }
     await execute(
       'powershell',
       [
@@ -110,20 +141,26 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
     }
     // Reject symlinks and any unexpected entry mode fail-closed.
     if (trimmed.startsWith('l')) {
-      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'zip_symlink_rejected' });
     }
     const match = trimmed.match(/^[d-][rwxstST-]{9}\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/u);
     if (!match) {
-      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'zip_entry_parse_failed' });
     }
     const size = Number(match[1]);
     const entryPath = match[2];
-    if (!Number.isFinite(size) || !validateEntryPath(entryPath, size, asset, seen, state, signal)) {
-      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    if (!Number.isFinite(size)) {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'zip_entry_parse_failed' });
+    }
+    const validationError = validateEntryPath(entryPath, size, asset, seen, state, signal);
+    if (validationError) {
+      throw verificationErrorForValidation(validationError, state, asset);
     }
   }
   signal.throwIfAborted();
-  if (!seen.has(asset.entry.toLowerCase())) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (!seen.has(asset.entry.toLowerCase())) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'archive_entry_missing' });
+  }
   await execute('unzip', ['-q', '-o', file, '-d', destination], { signal, timeout: 60_000 });
   signal.throwIfAborted();
 }
@@ -144,21 +181,31 @@ export async function unpackRuntime(file: string, destination: string, asset: Ru
 
   const seen = new Set<string>();
   const state = { total: 0 };
-  let invalid = false;
+  let failureReason: EntryValidationError | 'tar_entry_type_rejected' | undefined;
   await list({
     file,
     strict: true,
     onReadEntry(entry) {
-      if (
-        (entry.type !== 'File' && entry.type !== 'Directory') ||
-        !validateEntryPath(entry.path, entry.size, asset, seen, state, signal)
-      ) {
-        invalid = true;
+      if (entry.type !== 'File' && entry.type !== 'Directory') {
+        failureReason ??= 'tar_entry_type_rejected';
+        return;
+      }
+      const validationError = validateEntryPath(entry.path, entry.size, asset, seen, state, signal);
+      if (validationError) {
+        failureReason ??= validationError;
       }
     },
   });
   signal.throwIfAborted();
-  if (invalid || !seen.has(asset.entry.toLowerCase())) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (failureReason) {
+    if (failureReason === 'tar_entry_type_rejected') {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: failureReason });
+    }
+    throw verificationErrorForValidation(failureReason, state, asset);
+  }
+  if (!seen.has(asset.entry.toLowerCase())) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'unpack', reason: 'archive_entry_missing' });
+  }
   await extract({ file, cwd: destination, strict: true, noChmod: true, preservePaths: false });
   signal.throwIfAborted();
 }

@@ -15,6 +15,11 @@ import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
 import { ModelSettingsHeader } from './ModelSectionTabs';
+import {
+  type FailedRuntimeAction,
+  resolveFailedActionToolName,
+  resolveRuntimeStatusKey,
+} from './model-runtimes-helpers';
 import { RuntimeProgress } from './RuntimePreparation';
 
 const WORKING_PHASES = new Set(['locating', 'downloading', 'verifying', 'installing']);
@@ -34,6 +39,7 @@ export function ModelRuntimes() {
   const [openMenuId, setOpenMenuId] = createSignal<ToolRuntimeId | undefined>();
   const [notice, setNotice] = createSignal('');
   const [liveRuntimes, setLiveRuntimes] = createSignal<Partial<Record<ManagedRuntime, RuntimeStatus>>>({});
+  const [lastFailedAction, setLastFailedAction] = createSignal<FailedRuntimeAction | undefined>();
 
   const unsubscribe = desktopBridge()?.subscribe((event) => {
     if (event.runtime) {
@@ -88,6 +94,10 @@ export function ModelRuntimes() {
     return undefined;
   }
 
+  function displayNameFor(id: ToolRuntimeId): string {
+    return tools().find((item) => item.id === id)?.displayName ?? id;
+  }
+
   async function checkUpdates(ids?: ToolRuntimeId[]) {
     setNotice('');
     setOpenMenuId(undefined);
@@ -95,8 +105,18 @@ export function ModelRuntimes() {
     else setChecking(true);
     try {
       await action.execute(async () => {
-        await invoke('models.runtimesInventory', { checkUpdates: true, force: true, ...(ids ? { ids } : {}) });
-        await query.refresh();
+        setLastFailedAction(undefined);
+        try {
+          await invoke('models.runtimesInventory', { checkUpdates: true, force: true, ...(ids ? { ids } : {}) });
+          await query.refresh();
+        } catch (err) {
+          setLastFailedAction({
+            kind: 'check',
+            ...(ids ? { ids } : {}),
+            ...(ids?.length === 1 ? { displayName: displayNameFor(ids[0]) } : {}),
+          });
+          throw err;
+        }
       });
     } finally {
       setChecking(false);
@@ -108,8 +128,10 @@ export function ModelRuntimes() {
     setNotice('');
     setOpenMenuId(undefined);
     setUpdatingId(id);
+    const displayName = displayNameFor(id);
     try {
       await action.execute(async () => {
+        setLastFailedAction(undefined);
         try {
           await invoke('models.updateRuntime', { id, mode });
         } catch (err) {
@@ -118,6 +140,7 @@ export function ModelRuntimes() {
             setNotice(t('desktop.settingsModels.runtimesUpdateUnverified'));
             return;
           }
+          setLastFailedAction({ kind: 'update', id, mode, displayName });
           throw err;
         }
         await query.refresh();
@@ -131,34 +154,88 @@ export function ModelRuntimes() {
     setNotice('');
     setOpenMenuId(undefined);
     await action.execute(async () => {
-      const res = await invoke<{
-        updated: ManagedRuntime[];
-        skipped: ManagedRuntime[];
-        failed: Array<{ id: ManagedRuntime; error: string }>;
-      }>('models.updateAllRuntimes', {});
-      if (res.failed.some((item) => item.error === 'MODEL_RUNTIME_UPDATE_UNVERIFIED')) {
-        setNotice(t('desktop.settingsModels.runtimesUpdateUnverified'));
+      setLastFailedAction(undefined);
+      try {
+        const res = await invoke<{
+          updated: ManagedRuntime[];
+          skipped: ManagedRuntime[];
+          failed: Array<{ id: ManagedRuntime; error: string }>;
+        }>('models.updateAllRuntimes', {});
+        if (res.failed.some((item) => item.error === 'MODEL_RUNTIME_UPDATE_UNVERIFIED')) {
+          setNotice(t('desktop.settingsModels.runtimesUpdateUnverified'));
+        }
+        await query.refresh();
+      } catch (err) {
+        setLastFailedAction({ kind: 'updateAll' });
+        throw err;
       }
-      await query.refresh();
     });
   }
 
   function updatePreferences(patch: { autoCheck?: boolean; autoUpdateManaged?: boolean }) {
     setNotice('');
-    void action.execute(
-      () => invoke('models.updateRuntimePreferences', patch),
-      () => query.refresh(),
-    );
+    void action.execute(async () => {
+      setLastFailedAction(undefined);
+      try {
+        await invoke('models.updateRuntimePreferences', patch);
+        await query.refresh();
+      } catch (err) {
+        setLastFailedAction({ kind: 'prefs', patch });
+        throw err;
+      }
+    });
   }
 
   function setSource(id: ManagedRuntime, preference: RuntimeSourcePreference) {
     setNotice('');
     setOpenMenuId(undefined);
-    void action.execute(
-      () => invoke('models.setRuntimeSource', { id, preference }),
-      () => query.refresh(),
-    );
+    const displayName = displayNameFor(id);
+    void action.execute(async () => {
+      setLastFailedAction(undefined);
+      try {
+        await invoke('models.setRuntimeSource', { id, preference });
+        await query.refresh();
+      } catch (err) {
+        setLastFailedAction({ kind: 'source', id, preference, displayName });
+        throw err;
+      }
+    });
   }
+
+  function retryLastError() {
+    if (query.error()) {
+      void query.refresh();
+      return;
+    }
+    const failed = lastFailedAction();
+    if (!failed) {
+      action.clearError();
+      void query.refresh();
+      return;
+    }
+    switch (failed.kind) {
+      case 'update':
+        void updateManaged(failed.id, failed.mode);
+        break;
+      case 'updateAll':
+        void updateAll();
+        break;
+      case 'check':
+        void checkUpdates(failed.ids);
+        break;
+      case 'source':
+        setSource(failed.id, failed.preference);
+        break;
+      case 'prefs':
+        updatePreferences(failed.patch);
+        break;
+    }
+  }
+
+  const errorPrefix = createMemo(() => {
+    const failedToolName = resolveFailedActionToolName(query.error(), action.error(), lastFailedAction());
+    return failedToolName ? t('desktop.settingsModels.runtimesActionErrorPrefix', { name: failedToolName }) : undefined;
+  });
 
   function copyCommand(tool: ToolRuntimeSnapshot) {
     if (!tool.upgradeCommand) return;
@@ -191,33 +268,34 @@ export function ModelRuntimes() {
   }
 
   function statusSummary(tool: ToolRuntimeSnapshot): { text: string; tone: 'muted' | 'accent' | 'danger' } {
-    if (checking() || checkingId() === tool.id || tool.checkStatus === 'checking') {
-      return { text: t('desktop.settingsModels.runtimesChecking'), tone: 'muted' };
+    const status = resolveRuntimeStatusKey(tool, {
+      checkingAll: checking(),
+      checkingId: checkingId(),
+      liveStatus: isManagedRuntime(tool.id) ? liveRuntimes()[tool.id] : undefined,
+    });
+    switch (status.kind) {
+      case 'checking':
+        return { text: t('desktop.settingsModels.runtimesChecking'), tone: status.tone };
+      case 'pending_apply':
+        return { text: t('desktop.settingsModels.runtimesPendingApply'), tone: status.tone };
+      case 'install_failed':
+        return { text: t('desktop.settingsModels.runtimesInstallFailed'), tone: status.tone };
+      case 'update_failed':
+        return { text: t('desktop.settingsModels.runtimesUpdateFailed'), tone: status.tone };
+      case 'update_available':
+        return {
+          text: t('desktop.settingsModels.runtimesUpdateAvailable', { version: status.version }),
+          tone: status.tone,
+        };
+      case 'check_failed':
+        return { text: t('desktop.settingsModels.runtimesCheckFailed'), tone: status.tone };
+      case 'up_to_date':
+        return { text: t('desktop.settingsModels.runtimesUpToDate'), tone: status.tone };
+      case 'not_checked':
+        return { text: t('desktop.settingsModels.runtimesNotChecked'), tone: status.tone };
+      case 'empty':
+        return { text: '', tone: status.tone };
     }
-    if (tool.phase === 'pending_apply') {
-      return { text: t('desktop.settingsModels.runtimesPendingApply'), tone: 'accent' };
-    }
-    if (tool.updateAvailable && tool.latestVersion) {
-      return {
-        text: t('desktop.settingsModels.runtimesUpdateAvailable', { version: tool.latestVersion }),
-        tone: 'accent',
-      };
-    }
-    if (tool.checkStatus === 'failed') {
-      return { text: t('desktop.settingsModels.runtimesCheckFailed'), tone: 'danger' };
-    }
-    if (tool.source === 'missing') {
-      return {
-        text: tool.latestVersion
-          ? t('desktop.settingsModels.runtimesUpdateAvailable', { version: tool.latestVersion })
-          : '',
-        tone: 'muted',
-      };
-    }
-    if (tool.checkStatus === 'checked' || tool.checkedAt) {
-      return { text: t('desktop.settingsModels.runtimesUpToDate'), tone: 'muted' };
-    }
-    return { text: t('desktop.settingsModels.runtimesNotChecked'), tone: 'muted' };
   }
 
   function renderToolRow(tool: ToolRuntimeSnapshot) {
@@ -397,7 +475,7 @@ export function ModelRuntimes() {
       />
 
       <Loading active={query.loading()} />
-      <ErrorNotice error={query.error() ?? action.error()} onRetry={query.refresh} />
+      <ErrorNotice error={query.error() ?? action.error()} prefix={errorPrefix()} onRetry={retryLastError} />
       <Show when={notice()}>
         <p class="muted runtime-notice" role="status">
           {notice()}

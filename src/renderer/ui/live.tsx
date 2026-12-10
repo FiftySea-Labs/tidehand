@@ -49,6 +49,7 @@ export function isOnModelSettingsRoute(
 export function ErrorNotice(props: {
   error?: unknown;
   detail?: RunErrorDetail | Data;
+  prefix?: string;
   onRetry?: () => void;
   showCode?: boolean;
 }) {
@@ -124,7 +125,9 @@ export function ErrorNotice(props: {
           <Icon name="alertCircle" size="xs" />
         </span>
         <div class="inline-feedback-body">
-          <span class="inline-feedback-message">{formatted().message}</span>
+          <span class="inline-feedback-message">
+            {props.prefix ? `${props.prefix}${formatted().message}` : formatted().message}
+          </span>
           <Show when={shouldShowRawCode()}>
             <code class="inline-feedback-code">
               {props.error instanceof HostFailure ? props.error.code : String(props.error)}
