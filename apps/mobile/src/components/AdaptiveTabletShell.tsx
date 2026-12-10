@@ -523,6 +523,9 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const handleOpenCreateRoster = useCallback(() => {
     setModalState((prev) => ({ ...prev, showCreateSheet: true }));
   }, []);
+  const handleOpenManageGroups = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showManageGroups: true }));
+  }, []);
   const handleOpenEntryActions = useCallback((entry: MobileRosterEntry) => {
     setModalState((prev) => ({ ...prev, actionEntry: entry }));
   }, []);
@@ -534,6 +537,9 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   }, []);
   const handleOpenCreateFlow = useCallback(() => {
     setModalState((prev) => ({ ...prev, showCreateFlow: true }));
+  }, []);
+  const handleOpenManageFlowGroups = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showManageFlowGroups: true }));
   }, []);
   const handleOpenScheduleEditor = useCallback((rule: MobileScheduleSummary | null, defaultMode?: 'bot' | 'flow') => {
     setModalState((prev) => ({
@@ -654,6 +660,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onOpenRunInputSheet={handleOpenRunInputSheet}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateFlow={handleOpenCreateFlow}
+                    onOpenManageFlowGroups={handleOpenManageFlowGroups}
                     onOpenFlowActions={handleOpenFlowActions}
                   />
                 ) : masterDomain === 'schedules' ? (
@@ -682,6 +689,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreate={handleOpenCreateRoster}
+                    onOpenManageGroups={handleOpenManageGroups}
                     onOpenEntryActions={handleOpenEntryActions}
                   />
                 )}
@@ -733,6 +741,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onOpenRunInputSheet={handleOpenRunInputSheet}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateFlow={handleOpenCreateFlow}
+                    onOpenManageFlowGroups={handleOpenManageFlowGroups}
                     onOpenFlowActions={handleOpenFlowActions}
                     onCloseDrawer={closeOverlayDrawer}
                   />
@@ -764,6 +773,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreate={handleOpenCreateRoster}
+                    onOpenManageGroups={handleOpenManageGroups}
                     onOpenEntryActions={handleOpenEntryActions}
                     onCloseDrawer={closeOverlayDrawer}
                   />

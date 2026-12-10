@@ -175,7 +175,13 @@ export function useSidebarDrag<TRoster extends DragRosterItemLike>(options: UseS
     if (waiting) return;
     const draggedId = draggingFlowId();
     if (!draggedId || draggedId === flowId) return;
-    if (!options.onReorderPins?.() || !options.isPinned('flow', draggedId) || !options.isPinned('flow', flowId)) return;
+    if (
+      !options.onReorderPins?.() ||
+      !options.pinOrder() ||
+      !options.isPinned('flow', draggedId) ||
+      !options.isPinned('flow', flowId)
+    )
+      return;
     e.preventDefault();
     setDropIndicator({
       key: `flow:${flowId}`,
@@ -198,7 +204,7 @@ export function useSidebarDrag<TRoster extends DragRosterItemLike>(options: UseS
     const draggedPinned = options.isPinned(dragged.kind, dragged.id);
     const targetPinned = options.isPinned(current.kind, current.id);
     if (draggedPinned !== targetPinned) return;
-    if (draggedPinned && !options.onReorderPins?.()) return;
+    if (draggedPinned && (!options.onReorderPins?.() || !options.pinOrder())) return;
     if (!draggedPinned && !options.onReorderItems?.() && !options.canManageGroups()) return;
     e.preventDefault();
     setDropIndicator({

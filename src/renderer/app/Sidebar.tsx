@@ -368,6 +368,7 @@ export function Sidebar(props: {
   function renderFlowRow(flow: () => EntityRow, waiting = false) {
     const key = () => `flow:${flow().id}`;
     const pinned = () => isPinned('flow', flow().id);
+    const canDragFlow = () => !waiting && (canManageFlowGroups() || (pinned() && Boolean(props.onReorderPins)));
     const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow().id;
     const canOpenMenu = () => Boolean(props.onTogglePin) || canManageFlowGroups();
     const att = () => attentionFor('flow', flow().id);
@@ -400,9 +401,9 @@ export function Sidebar(props: {
             'is-attention-row': waiting,
           },
         ]}
-        draggable={!waiting && (canManageFlowGroups() || (pinned() && Boolean(props.onReorderPins))) ? 'true' : 'false'}
+        draggable={canDragFlow() ? 'true' : 'false'}
         onDragStart={(e) => {
-          if (waiting) return;
+          if (!canDragFlow()) return;
           drag.setDraggingFlowId(flow().id);
           e.dataTransfer?.setData('text/plain', `flow:${flow().id}`);
         }}
@@ -475,6 +476,9 @@ export function Sidebar(props: {
   function renderRosterRow(item: () => UnifiedRosterItem, inAttention = false) {
     const key = () => `${item().kind}:${item().id}`;
     const pinned = () => isPinned(item().kind, item().id);
+    const canDragRoster = () =>
+      !inAttention &&
+      (canManageGroups() || Boolean(props.onReorderItems) || (pinned() && Boolean(props.onReorderPins)));
     const isSelected = () => {
       const current = item();
       return current.kind === 'bot' ? props.selectedBot === current.id : props.selectedGroupChat === current.id;
@@ -539,14 +543,9 @@ export function Sidebar(props: {
             'is-attention-row': inAttention,
           },
         ]}
-        draggable={
-          !inAttention &&
-          (canManageGroups() || Boolean(props.onReorderItems) || (pinned() && Boolean(props.onReorderPins)))
-            ? 'true'
-            : 'false'
-        }
+        draggable={canDragRoster() ? 'true' : 'false'}
         onDragStart={(e) => {
-          if (inAttention) return;
+          if (!canDragRoster()) return;
           const current = item();
           drag.setDraggingItem({ kind: current.kind, id: current.id });
           e.dataTransfer?.setData('text/plain', `${current.kind}:${current.id}`);

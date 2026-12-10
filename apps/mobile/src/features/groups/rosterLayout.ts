@@ -258,6 +258,8 @@ export function listOrderedPinnedRosterItems(
 ): MobilePinnedSortableItem[] {
   const byKey = new Map<string, MobileRosterEntry>();
   for (const entry of entries) {
+    if (entry.kind === 'bot' && entry.bot.archived) continue;
+    if (entry.kind === 'group' && entry.groupChat.archived) continue;
     byKey.set(`${entry.kind}:${entry.id}`, entry);
   }
   const out: MobilePinnedSortableItem[] = [];

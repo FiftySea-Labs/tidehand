@@ -331,7 +331,11 @@ test('listOrderedPinnedRosterItems, listOrderedPinnedFlowItems, and movePinnedIt
     itemOrder: [],
   };
   const roster = partitionMobileRoster({
-    bots: [makeBot({ id: 'b1', name: 'Bot One' }), makeBot({ id: 'b2', name: 'Bot Two' })],
+    bots: [
+      makeBot({ id: 'b1', name: 'Bot One' }),
+      makeBot({ id: 'b2', name: 'Bot Two' }),
+      makeBot({ id: 'b-arch', name: 'Archived Bot', archived: true }),
+    ],
     groupChats: [
       {
         id: 'g1',
@@ -344,10 +348,16 @@ test('listOrderedPinnedRosterItems, listOrderedPinnedFlowItems, and movePinnedIt
       },
     ],
     botGroups: [],
-    sidebarPrefs,
+    sidebarPrefs: {
+      ...sidebarPrefs,
+      pins: [...sidebarPrefs.pins, { kind: 'bot', id: 'b-arch' }],
+    },
   });
 
-  const pinnedRoster = listOrderedPinnedRosterItems(roster.allEntries, sidebarPrefs);
+  const pinnedRoster = listOrderedPinnedRosterItems(roster.allEntries, {
+    ...sidebarPrefs,
+    pins: [...sidebarPrefs.pins, { kind: 'bot', id: 'b-arch' }],
+  });
   assert.deepEqual(
     pinnedRoster.map((item) => `${item.kind}:${item.id}`),
     ['bot:b1', 'group:g1'],

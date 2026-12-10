@@ -73,6 +73,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   onOpenRunInputSheet: (flow: MobileFlowSummary) => void;
   onOpenSearch: () => void;
   onOpenCreateFlow: () => void;
+  onOpenManageFlowGroups: () => void;
   onOpenFlowActions?: (flow: MobileFlowSummary) => void;
   onCloseDrawer?: () => void;
 }) {
@@ -83,6 +84,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     onOpenRunInputSheet,
     onOpenSearch,
     onOpenCreateFlow,
+    onOpenManageFlowGroups,
     onOpenFlowActions,
     onCloseDrawer,
   } = props;
@@ -474,7 +476,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           ) : null}
           {allowCreateFlow || pinnedActiveFlowCount > 1 ? (
             <Pressable
-              onPress={onOpenCreateFlow}
+              onPress={allowCreateFlow ? onOpenCreateFlow : onOpenManageFlowGroups}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(

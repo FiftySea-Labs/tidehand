@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileFlowGroup, MobileFlowSummary } from '../features/flows/flowStore';
 import type { MobileBotGroup, MobileSidebarItemRef, MobileSidebarPrefs } from '../features/groups/groupChatStore';
@@ -510,14 +510,22 @@ export function ManageGroupsAndSortModal(props: {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!props.visible) {
+      setErrorText(null);
+    }
+  }, [props.visible]);
 
   const sortMode = props.sidebarPrefs?.sortMode === 'manual' ? 'manual' : 'recent';
   const pinnedItems = props.pinnedItems ?? [];
   const regularEntries = props.regularEntries ?? [];
 
   async function run(task: () => Promise<void>) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setErrorText(null);
     try {
@@ -525,6 +533,7 @@ export function ManageGroupsAndSortModal(props: {
     } catch (err) {
       setErrorText(formatRemoteErrorMessage(err, props.language));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -981,9 +990,10 @@ export function FlowsCreateActionSheet(props: {
   const { theme } = useMobileTheme();
   const dividerStyle = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border };
   const canCreateFlow = props.canCreateFlow ?? true;
+  const canImportFlow = canCreateFlow && props.ownerAccess && Boolean(props.onImportFlow);
   const canManageGroups = props.ownerAccess && props.supportsFlowGroups;
   const showManageOrSort = (canManageGroups || Boolean(props.canSortPinned)) && Boolean(props.onManageFlowGroups);
-  const hasCreateRows = canCreateFlow || Boolean(props.ownerAccess && props.onImportFlow);
+  const hasCreateRows = canCreateFlow || canImportFlow;
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
@@ -1027,7 +1037,7 @@ export function FlowsCreateActionSheet(props: {
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
         </Pressable>
       ) : null}
-      {props.ownerAccess && props.onImportFlow ? (
+      {canImportFlow ? (
         <Pressable
           testID="flows.createMenu.importFile"
           onPress={() => {

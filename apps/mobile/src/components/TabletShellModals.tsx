@@ -47,6 +47,7 @@ export interface TabletShellModalState {
   showCreateBot: boolean;
   showCreateGroupChat: boolean;
   showManageGroups: boolean;
+  showManageFlowGroups: boolean;
   actionEntry: MobileRosterEntry | null;
   actionFlow: MobileFlowSummary | null;
   runSheetFlow: MobileFlowSummary | null;
@@ -63,6 +64,7 @@ export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
   showCreateBot: false,
   showCreateGroupChat: false,
   showManageGroups: false,
+  showManageFlowGroups: false,
   actionEntry: null,
   actionFlow: null,
   runSheetFlow: null,
@@ -153,7 +155,6 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
   const createMenuTransitionRef = useRef(createModalTransitionController());
   const flowCreateTransitionRef = useRef(createModalTransitionController());
   const [showFlowEditorModal, setShowFlowEditorModal] = useState(false);
-  const [showManageFlowGroups, setShowManageFlowGroups] = useState(false);
   const [flowImportResult, setFlowImportResult] = useState<MobileFlowImportResultState | null>(null);
   useEffect(() => {
     const controller = createMenuTransitionRef.current;
@@ -376,7 +377,9 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onCreateFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => setShowFlowEditorModal(true))}
         onImportFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => void handleImportFlowFile())}
         onManageFlowGroups={() =>
-          flowCreateTransitionRef.current.scheduleAfterDismiss(() => setShowManageFlowGroups(true))
+          flowCreateTransitionRef.current.scheduleAfterDismiss(() =>
+            setState((prev) => ({ ...prev, showManageFlowGroups: true })),
+          )
         }
         onClose={() => setState((prev) => ({ ...prev, showCreateFlow: false }))}
         onDismiss={() => flowCreateTransitionRef.current.notifyDismissed()}
@@ -393,9 +396,9 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       />
 
       <ManageGroupsAndSortModal
-        visible={showManageFlowGroups}
+        visible={state.showManageFlowGroups}
         language={language}
-        ownerAccess={ownerAccess}
+        ownerAccess={ownerAccess && hostCapabilities.has('flow-groups-v1')}
         scope="flows"
         botGroups={flowGroups}
         sidebarPrefs={sidebarPrefs}
@@ -407,7 +410,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onReorderGroups={reorderFlowGroups}
         onDeleteGroup={deleteFlowGroup}
         onReorderPins={reorderSidebarPins}
-        onClose={() => setShowManageFlowGroups(false)}
+        onClose={() => setState((prev) => ({ ...prev, showManageFlowGroups: false }))}
       />
 
       <FlowImportResultModal

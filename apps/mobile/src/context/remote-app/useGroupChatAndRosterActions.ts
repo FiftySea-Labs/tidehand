@@ -127,8 +127,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
 
   const reorderSidebarPins = useCallback(
     async (pins: MobileSidebarItemRef[]) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
+      const rpc = requireOnlineHandle(getActiveRpc());
       const next = await rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.reorder', { pins });
       if (next) setSidebarPrefs(next);
     },

@@ -716,7 +716,11 @@ export default function FlowsTab() {
                         // Best-effort haptic feedback
                       });
                     }
-                    setShowCreateMenu(true);
+                    if (allowCreateFlow) {
+                      setShowCreateMenu(true);
+                    } else {
+                      setShowManageFlowGroups(true);
+                    }
                   }}
                   hitSlop={6}
                   accessibilityLabel={tMobile(
@@ -808,7 +812,7 @@ export default function FlowsTab() {
       <ManageGroupsAndSortModal
         visible={showManageFlowGroups}
         language={language}
-        ownerAccess={ownerAccess}
+        ownerAccess={ownerAccess && hostCapabilities.has('flow-groups-v1')}
         scope="flows"
         botGroups={safeFlowGroups}
         sidebarPrefs={sidebarPrefs}
