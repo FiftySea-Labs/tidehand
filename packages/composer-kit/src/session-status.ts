@@ -15,6 +15,8 @@ export interface ConversationRuntimeSummary {
   queuedCount: number;
   pendingAttentionCount: number;
   unreadDone: boolean;
+  /** True whenever the latest assistant/bot reply is newer than the caller's read cursor, even while another run is active. */
+  hasUnreadMessage?: boolean;
   contextPercent?: number;
   planMode?: boolean;
   pinned?: boolean;

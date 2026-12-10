@@ -99,16 +99,15 @@ function resolveNonOwnerPolicy(store: Store, principalId: string): PrincipalAclP
   return createRemoteAclStore(store).resolvePolicy(principalId);
 }
 
-function resolveSessionReadCursor(
+export function resolveSessionReadCursor(
   sess: { lastReadAt?: number; readByPrincipal?: Record<string, number> },
   principalId: string,
 ): number {
-  const byPrincipal = sess.readByPrincipal?.[principalId];
-  if (typeof byPrincipal === 'number') return byPrincipal;
-  if (principalId === OWNER_PRINCIPAL_ID && typeof sess.lastReadAt === 'number') {
-    return sess.lastReadAt;
+  if (principalId === OWNER_PRINCIPAL_ID) {
+    return Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0);
   }
-  return 0;
+  const byPrincipal = sess.readByPrincipal?.[principalId];
+  return typeof byPrincipal === 'number' ? byPrincipal : 0;
 }
 
 /**

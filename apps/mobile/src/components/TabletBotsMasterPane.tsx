@@ -29,6 +29,7 @@ import {
 } from '../features/groups/mobileListPresentation';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
+import { findPreferredUnreadSessionId } from '../features/inbox/unreadSyncHelpers';
 import {
   canCreateBotOnHost,
   canGlobalSearchOnHost,
@@ -391,7 +392,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
                   // Best-effort haptics.
                 });
               }
-              onSelectGroup(gc.id, item.attention?.sessionId);
+              onSelectGroup(
+                gc.id,
+                item.attention?.sessionId ??
+                  findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'group', gc.id),
+              );
             }}
             onLongPress={() => onOpenEntryActions(item.entry)}
             style={({ pressed }) => [
@@ -448,7 +453,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             if (Platform.OS === 'ios') {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             }
-            onSelectBot(bot.id, item.attention?.sessionId);
+            onSelectBot(
+              bot.id,
+              item.attention?.sessionId ??
+                findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'bot', bot.id),
+            );
           }}
           onLongPress={() => onOpenEntryActions(item.entry)}
           style={({ pressed }) => [
@@ -503,6 +512,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       onSelectGroup,
       theme,
       toggleBotGroupCollapsed,
+      unifiedInbox?.unreadConversations,
     ],
   );
 

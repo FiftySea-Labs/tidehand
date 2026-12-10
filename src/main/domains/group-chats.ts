@@ -29,7 +29,7 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { listEnrichedGroupChats, resolveCallerPrincipalId } from './entity-list-enrichment';
+import { listEnrichedGroupChats, resolveCallerPrincipalId, resolveSessionReadCursor } from './entity-list-enrichment';
 import { selectLatestGroupRoundMemberRuns } from './inbox-group-and-flow-failures';
 import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
@@ -1226,18 +1226,15 @@ export function createGroupChats(
             const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
             pendingAttentionCount += Math.max(mapped, waitingFallback);
           }
-          const principalLastReadAt =
-            callerPrincipalId === OWNER_PRINCIPAL_ID
-              ? Math.max(s.lastReadAt ?? 0, s.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
-              : (s.readByPrincipal?.[callerPrincipalId] ?? 0);
+          const principalLastReadAt = resolveSessionReadCursor(s, callerPrincipalId);
           const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
             (r) =>
               (r.status === 'failed' || r.status === 'interrupted') &&
               (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
           );
           const hasRecentError = Boolean(recentFailedRun);
-          const unreadDone =
-            !isRunning && typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
+          const hasUnreadMessage = typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
+          const unreadDone = !isRunning && hasUnreadMessage;
           const runtimeSummary: ConversationRuntimeSummary = {
             state: resolveConversationRuntimeState({
               pendingAttentionCount,
@@ -1248,6 +1245,7 @@ export function createGroupChats(
             queuedCount,
             pendingAttentionCount,
             unreadDone,
+            hasUnreadMessage,
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
           };
@@ -1300,17 +1298,17 @@ export function createGroupChats(
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
       const callerPrincipalId = resolveOriginPrincipal(resolveOriginData(input.origin, {}));
-      return stripInternalGroupSessionFields(
-        store.transaction(() => {
-          const session = getGroupSession(groupChatId, groupSessionId);
-          const watermark = Math.max(Date.now(), session.lastBotMessageAt ?? 0);
-          return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-            ...session,
-            ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
-            readByPrincipal: { ...(session.readByPrincipal ?? {}), [callerPrincipalId]: watermark },
-          });
-        }),
-      );
+      const updated = store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        const watermark = Math.max(Date.now(), session.lastBotMessageAt ?? 0);
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+          readByPrincipal: { ...(session.readByPrincipal ?? {}), [callerPrincipalId]: watermark },
+        });
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.sessions.archive': (input) => {

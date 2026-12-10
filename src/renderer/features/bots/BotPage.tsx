@@ -643,7 +643,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       );
       return {
         sid: selected(),
-        unread: Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage,
+        unread:
+          Boolean(cur?.runtimeSummary?.hasUnreadMessage) ||
+          Boolean(cur?.runtimeSummary?.unreadDone) ||
+          hasUnreadMessage,
       };
     },
     ({ sid, unread }) => {

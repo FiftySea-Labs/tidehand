@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { RemoteProtocolError, type RemoteRpcClient, type WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import {
@@ -26,6 +26,11 @@ import type {
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
+import {
+  applyOptimisticSessionReadToInbox,
+  computeNextEntityUnreadCountAfterRead,
+} from '../../features/inbox/unreadSyncHelpers';
+import { useAttentionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
 export interface GroupChatAndRosterActionDeps {
@@ -606,28 +611,75 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
     [getActiveRpc, setGroupSessionsByChat],
   );
 
+  const markGroupReadInFlightRef = useRef<Set<string>>(new Set());
+
   const markGroupSessionRead = useCallback(
     async (groupChatId: string, groupSessionId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) return;
-      await rpc.invoke('groupChats.sessions.markRead', { groupChatId, groupSessionId }).catch(() => {});
-      setGroupSessionsByChat((prev) => ({
-        ...prev,
-        [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
-          s.id === groupSessionId && s.runtimeSummary?.unreadDone
-            ? {
-                ...s,
-                runtimeSummary: {
-                  ...s.runtimeSummary,
-                  unreadDone: false,
-                  state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
-                },
-              }
-            : s,
-        ),
-      }));
+      const inFlightKey = `${groupChatId}:${groupSessionId}`;
+      if (markGroupReadInFlightRef.current.has(inFlightKey)) return;
+      markGroupReadInFlightRef.current.add(inFlightKey);
+      const capturedHostId = activeHostRef.current?.hostId;
+      try {
+        await rpc.invoke('groupChats.sessions.markRead', { groupChatId, groupSessionId });
+        if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
+        setGroupSessionsByChat((prev) => ({
+          ...prev,
+          [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
+            s.id === groupSessionId && (s.runtimeSummary?.unreadDone || s.runtimeSummary?.hasUnreadMessage)
+              ? {
+                  ...s,
+                  runtimeSummary: {
+                    ...s.runtimeSummary,
+                    unreadDone: false,
+                    hasUnreadMessage: false,
+                    state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
+                  },
+                }
+              : s,
+          ),
+        }));
+        const attentionState = useAttentionStore.getState();
+        const activeHostId = activeHostRef.current?.hostId;
+        const currentInbox = activeHostId
+          ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
+          : attentionState.unifiedInbox;
+        const { snapshot: nextInbox, changed: inboxChanged } = applyOptimisticSessionReadToInbox({
+          snapshot: currentInbox,
+          entityKind: 'group',
+          entityId: groupChatId,
+          sessionId: groupSessionId,
+        });
+        if (inboxChanged && activeHostId) {
+          attentionState.syncUnifiedInbox(activeHostId, nextInbox, activeHostId);
+        }
+        const entitySessions = groupSessionsByChatRef.current[groupChatId];
+        setGroupChats((prev) => {
+          let changed = false;
+          const next = prev.map((gc) => {
+            if (gc.id !== groupChatId) return gc;
+            const nextUnread = computeNextEntityUnreadCountAfterRead({
+              entityKind: 'group',
+              entityId: groupChatId,
+              sessionId: groupSessionId,
+              currentUnreadCount: gc.unreadCount,
+              nextInboxSnapshot: nextInbox,
+              entitySessions,
+            });
+            if ((gc.unreadCount ?? 0) === nextUnread) return gc;
+            changed = true;
+            return { ...gc, unreadCount: nextUnread };
+          });
+          return changed ? next : prev;
+        });
+      } catch {
+        // Preserve local unread state on transient RPC failure so reconnect or focus retries cleanly.
+      } finally {
+        markGroupReadInFlightRef.current.delete(inFlightKey);
+      }
     },
-    [getActiveRpc, setGroupSessionsByChat],
+    [activeHostRef, getActiveRpc, groupSessionsByChatRef, setGroupChats, setGroupSessionsByChat],
   );
 
   const archiveGroupSession = useCallback(

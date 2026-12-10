@@ -53,6 +53,7 @@ import type { MobileModelReadinessSummary } from '../../src/features/onboarding/
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
 import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
+import { findPreferredUnreadSessionId } from '../../src/features/inbox/unreadSyncHelpers';
 import {
   formatMobileListTime,
   indexActiveEntityRuns,
@@ -395,13 +396,15 @@ export default function BotsTab() {
           // Best-effort haptics.
         });
       }
-      if (sessionId) {
-        router.push(`/bots/${encodeURIComponent(botId)}?sessionId=${encodeURIComponent(sessionId)}` as Href);
+      const targetSessionId =
+        sessionId ?? findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'bot', botId);
+      if (targetSessionId) {
+        router.push(`/bots/${encodeURIComponent(botId)}?sessionId=${encodeURIComponent(targetSessionId)}` as Href);
         return;
       }
       router.push(`/bots/${encodeURIComponent(botId)}`);
     },
-    [router],
+    [router, unifiedInbox?.unreadConversations],
   );
 
   const handlePressGroup = useCallback(
@@ -411,13 +414,15 @@ export default function BotsTab() {
           // Best-effort haptics.
         });
       }
-      if (sessionId) {
-        router.push(`/groups/${encodeURIComponent(groupId)}?sessionId=${encodeURIComponent(sessionId)}` as Href);
+      const targetSessionId =
+        sessionId ?? findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'group', groupId);
+      if (targetSessionId) {
+        router.push(`/groups/${encodeURIComponent(groupId)}?sessionId=${encodeURIComponent(targetSessionId)}` as Href);
         return;
       }
       router.push(`/groups/${encodeURIComponent(groupId)}` as Href);
     },
-    [router],
+    [router, unifiedInbox?.unreadConversations],
   );
 
   const flatRows = useMemo<RosterFlatRow[]>(() => {

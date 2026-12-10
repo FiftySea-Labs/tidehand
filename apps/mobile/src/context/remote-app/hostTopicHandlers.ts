@@ -1,5 +1,10 @@
 import type React from 'react';
-import type { EffectiveAclView, RemoteRpcClient, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import type {
+  EffectiveAclView,
+  RemoteRpcClient,
+  UnifiedInboxSnapshot,
+  WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
   createBotChatController,
@@ -11,6 +16,7 @@ import type {
 } from '../../features/bots/botChatStore';
 import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurnRecovery';
 import { toCacheableGroupMessages } from '../../features/cache/workspaceCacheBridge';
+import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import type {
   createFlowController,
   MobileFlowGroup,
@@ -25,7 +31,7 @@ import type {
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
-import { makeSessionUsageKey, useRunStreamStore } from '../../stores/remoteStores';
+import { makeSessionUsageKey, useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
@@ -46,7 +52,7 @@ export interface HostTopicEventContext {
   modelCatalogCache?: HostAccessRevisionCache<MobileModelCatalog>;
   setEffectiveAcl: (v: EffectiveAclView | null) => void;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
-  setBots: (v: MobileBotSummary[]) => void;
+  setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
   setFlows: (v: MobileFlowSummary[]) => void;
   setSchedules: (v: MobileScheduleSummary[]) => void;
   setAttentions: (v: MobileAttentionItem[]) => void;
@@ -54,7 +60,7 @@ export interface HostTopicEventContext {
   setBotGroups: (v: MobileBotGroup[]) => void;
   setFlowGroups: (v: MobileFlowGroup[]) => void;
   setSidebarPrefs: (v: MobileSidebarPrefs | null) => void;
-  setGroupChats: (v: MobileGroupChat[]) => void;
+  setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
   setProjectedGroupSessions: (groupChatId: string, incoming: MobileGroupSession[]) => void;
   setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
@@ -130,6 +136,31 @@ export function handleHostStatusTopicEvent(
   }
 
   return false;
+}
+
+export function handleInboxChangedTopicEvent(
+  ctx: Pick<HostTopicEventContext, 'hostId' | 'rpc' | 'activeHostRef' | 'setBots' | 'setGroupChats'>,
+  ev: { topic: string; type: string },
+): boolean {
+  if (ev.topic !== 'attention:inbox' || ev.type !== 'inbox.changed') return false;
+  if (ctx.rpc.hasNegotiatedCapability('unified-inbox-v1')) {
+    void ctx.rpc
+      .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true })
+      .then((snap) => {
+        if (!snap) return;
+        const activeId = ctx.activeHostRef.current?.hostId;
+        useAttentionStore.getState().syncUnifiedInbox(ctx.hostId, snap, activeId);
+        applyInboxUnreadToRosterSetters({
+          targetHostId: ctx.hostId,
+          activeHostId: activeId,
+          snapshot: snap,
+          setBots: ctx.setBots,
+          setGroupChats: ctx.setGroupChats,
+        });
+      })
+      .catch(() => {});
+  }
+  return true;
 }
 
 export function handleGroupSessionsChangedTopicEvent(

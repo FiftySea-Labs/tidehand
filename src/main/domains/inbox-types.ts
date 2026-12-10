@@ -21,6 +21,52 @@ export function clipInboxText(value: unknown, max = 260): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
+/**
+ * Builds a per-session read cursor lookup map for the requesting principal across active BOTs.
+ */
+export function buildBotSessionReadCursorMap(
+  sessions: ReadonlyArray<{
+    id: string;
+    botId: string;
+    archived?: boolean;
+    lastReadAt?: number;
+    readByPrincipal?: Record<string, number>;
+  }>,
+  activeBotIds: ReadonlySet<string>,
+  principalId: string,
+  ownerPrincipalId: string,
+): Map<string, number> {
+  const isOwner = principalId === ownerPrincipalId;
+  const cursors = new Map<string, number>();
+  for (const sess of sessions) {
+    if (sess.archived || !activeBotIds.has(sess.botId)) continue;
+    const cursor = isOwner
+      ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[ownerPrincipalId] ?? 0)
+      : (sess.readByPrincipal?.[principalId] ?? 0);
+    if (cursor > 0) cursors.set(sess.id, cursor);
+  }
+  return cursors;
+}
+
+/**
+ * Returns true when a pure informational proactive reminder (no executable proposal actions)
+ * has already been read by the caller principal in its parent BOT session.
+ */
+export function isReadPureProactiveFeedbackBlock(
+  block: { actions?: unknown; createdAt?: unknown },
+  msgCreatedAt: number | undefined,
+  sessionReadAt: number,
+): boolean {
+  if (Array.isArray(block.actions) && block.actions.length > 0) return false;
+  const msgAt =
+    typeof msgCreatedAt === 'number' && msgCreatedAt > 0
+      ? msgCreatedAt
+      : typeof block.createdAt === 'number' && block.createdAt > 0
+        ? block.createdAt
+        : 0;
+  return sessionReadAt > 0 && msgAt > 0 && msgAt <= sessionReadAt;
+}
+
 export type InboxWatcherRow = Item & {
   botId: string;
   name?: string;
@@ -47,6 +93,8 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'skill_learning_suggestions',
   'follow_ups',
   'pending_briefings',
+  'messages',
+  'proactive_feedback_stats',
   'bot_sessions',
   'group_sessions',
   'bots',

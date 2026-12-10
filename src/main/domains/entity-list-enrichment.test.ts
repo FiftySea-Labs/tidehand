@@ -386,4 +386,20 @@ describe('entity-list-enrichment & group/flow inbox failures', () => {
     assert.equal(sw?.group, 'decide');
     assert.equal(sw?.entity.kind, 'flow');
   });
+
+  it('uses Math.max(lastReadAt, readByPrincipal[owner]) when computing owner unread counts', () => {
+    const store = createMemoryStore();
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-owner-max',
+      version: 1,
+      botId: 'bot-1',
+      purpose: 'chat',
+      lastAssistantMessageAt: 5_000,
+      lastReadAt: 6_000,
+      readByPrincipal: { [OWNER_PRINCIPAL_ID]: 3_000 },
+      updatedAt: 5_000,
+    });
+    const bots = enrichBotsList(store, [{ id: 'bot-1', updatedAt: 1_000 }], OWNER_PRINCIPAL_ID);
+    assert.equal(bots[0]?.unreadCount, 0);
+  });
 });

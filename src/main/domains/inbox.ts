@@ -285,12 +285,31 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     return collectSnapshot({ principalId, includeResolved: false }).counts;
   }
 
+  function computeNonOwnerReadDigest(): string {
+    const parts: string[] = [];
+    const appendTable = (prefix: 'b' | 'g', table: string) => {
+      for (const row of store.list<Item & { readByPrincipal?: Record<string, number> }>(table)) {
+        const map = row.readByPrincipal;
+        if (!map || typeof map !== 'object') continue;
+        for (const [pid, ts] of Object.entries(map)) {
+          if (pid === OWNER_PRINCIPAL_ID || typeof ts !== 'number') continue;
+          parts.push(`${prefix}:${row.id}:${pid}=${ts}`);
+        }
+      }
+    };
+    appendTable('b', STORE_TABLES.bot_sessions);
+    appendTable('g', STORE_TABLES.group_sessions);
+    if (parts.length > 1) parts.sort();
+    return parts.join('|');
+  }
+
   function notifyChanged(): UnifiedInboxCounts {
     const snapshot = collectSnapshot({ principalId: OWNER_PRINCIPAL_ID, includeResolved: false });
     const currentIds = new Set(snapshot.items.map((item) => item.id));
     const fingerprintParts = snapshot.items.map((i) => `${i.id}@${i.fingerprint}`);
     const unreadParts = snapshot.unreadConversations.map((u) => `${u.id}@${u.lastMessageAt}`);
-    const hash = `${fingerprintParts.join('|')}#${unreadParts.join('|')}`;
+    const nonOwnerReadDigest = computeNonOwnerReadDigest();
+    const hash = `${fingerprintParts.join('|')}#${unreadParts.join('|')}#${nonOwnerReadDigest}`;
 
     const isFirstPrime = lastOwnerIds === null;
     const prevIds = lastOwnerIds ?? new Set<string>();
@@ -306,7 +325,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
     }
 
-    const mutated = hash !== lastOwnerHash;
+    const mutated = hash !== lastOwnerHash || revision !== lastNotifiedRevision;
     lastOwnerIds = currentIds;
     lastOwnerHash = hash;
 

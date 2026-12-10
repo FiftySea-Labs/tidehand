@@ -255,14 +255,43 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
 
     const listUnread = (await h.domains.handlers['conversations.list']({
       botId: b1.id,
-    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean } }>;
+    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean; hasUnreadMessage?: boolean } }>;
     assert.equal(listUnread.find((s) => s.id === sess.id)?.runtimeSummary?.state, 'unread_done');
+    assert.equal(listUnread.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, true);
+
+    // Even when a new run starts while an earlier assistant reply is unread, hasUnreadMessage stays true
+    // so Desktop/Mobile can still mark the viewed session read while state remains 'running'.
+    const secondSent = (await h.domains.handlers['conversations.send']({
+      botId: b1.id,
+      sessionId: sess.id,
+      requestId: 'req-status-2',
+      text: 'follow up while unread',
+    })) as { runId: string };
+    const listRunningUnread = (await h.domains.handlers['conversations.list']({
+      botId: b1.id,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean; hasUnreadMessage?: boolean } }>;
+    const rowRunningUnread = listRunningUnread.find((s) => s.id === sess.id);
+    assert.equal(rowRunningUnread?.runtimeSummary?.state, 'running');
+    assert.equal(rowRunningUnread?.runtimeSummary?.unreadDone, false);
+    assert.equal(rowRunningUnread?.runtimeSummary?.hasUnreadMessage, true);
 
     await h.domains.handlers['conversations.markRead']({ botId: b1.id, sessionId: sess.id });
+    const listRunningRead = (await h.domains.handlers['conversations.list']({
+      botId: b1.id,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean; hasUnreadMessage?: boolean } }>;
+    assert.equal(listRunningRead.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, false);
+
+    // Settle the second run and clear unread so subsequent assertions observe idle state.
+    const secondRun = h.store.get<Run>('runs', secondSent.runId)!;
+    h.store.put<Run>('runs', { ...secondRun, status: 'succeeded', text: 'Done 2!', endedAt: Date.now() });
+    h.domains.settle(h.store.get<Run>('runs', secondSent.runId)!, undefined);
+    await h.domains.handlers['conversations.markRead']({ botId: b1.id, sessionId: sess.id });
+
     const listIdle = (await h.domains.handlers['conversations.list']({
       botId: b1.id,
-    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean } }>;
+    })) as Array<{ id: string; runtimeSummary?: { state: string; unreadDone: boolean; hasUnreadMessage?: boolean } }>;
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.state, 'idle');
+    assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, false);
 
     // Group chat session pin / rename / archive / restore / delete
     const gc = (await h.domains.handlers['groupChats.save']({

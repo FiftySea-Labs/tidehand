@@ -25,8 +25,11 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
+import type { MobileBotSummary } from '../../features/bots/botChatStore';
 import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
 import { normalizeMobileFlowList, type MobileFlowSummary } from '../../features/flows/flowStore';
+import type { MobileGroupChat } from '../../features/groups/groupChatStore';
+import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
@@ -35,10 +38,12 @@ export interface GovernanceAndInboxDeps {
   resolveHostRpc: (targetHostId?: string) => { rpc: RemoteRpcClient; resolvedHostId: string } | null;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
+  setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
+  setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
 }
 
 export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
-  const { getActiveRpc, resolveHostRpc, activeHostRef, setFlows } = deps;
+  const { getActiveRpc, resolveHostRpc, activeHostRef, setFlows, setBots, setGroupChats } = deps;
   const quietHoursVersionByHostRef = useRef<Map<string, number>>(new Map());
 
   const getPushPreferences = useCallback(async (): Promise<{
@@ -231,6 +236,13 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           const activeHostIdForSync =
             activeHostRef.current?.hostId ?? (resolvedHostId === DEMO_HOST_ID ? DEMO_HOST_ID : undefined);
           useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostIdForSync);
+          applyInboxUnreadToRosterSetters({
+            targetHostId: resolvedHostId,
+            activeHostId: activeHostIdForSync,
+            snapshot: snap,
+            setBots,
+            setGroupChats,
+          });
           return snap;
         } catch {
           return null;
@@ -244,7 +256,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       const flowNames = new Map(flowState.flows.map((f) => [f.id, f.name]));
       return buildLegacyInboxSnapshot({ attentions: rawAttentions, botNames, flowNames });
     },
-    [activeHostRef, resolveHostRpc],
+    [activeHostRef, resolveHostRpc, setBots, setGroupChats],
   );
 
   const dismissInboxItems = useCallback(

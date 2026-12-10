@@ -888,10 +888,9 @@ export function createBots(
           const hasRecentError =
             Boolean(latestRun && latestRun.status === 'failed') &&
             (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
-          const unreadDone =
-            !isRunning &&
-            typeof row.lastAssistantMessageAt === 'number' &&
-            row.lastAssistantMessageAt > principalLastReadAt;
+          const hasUnreadMessage =
+            typeof row.lastAssistantMessageAt === 'number' && row.lastAssistantMessageAt > principalLastReadAt;
+          const unreadDone = !isRunning && hasUnreadMessage;
           const state = resolveConversationRuntimeState({
             pendingAttentionCount,
             hasRecentError,
@@ -903,6 +902,7 @@ export function createBots(
             queuedCount,
             pendingAttentionCount,
             unreadDone,
+            hasUnreadMessage,
             ...(row.planMode ? { planMode: true } : {}),
             ...(row.pinned ? { pinned: true } : {}),
             ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
