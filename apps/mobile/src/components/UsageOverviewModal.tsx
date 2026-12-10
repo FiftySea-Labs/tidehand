@@ -91,6 +91,8 @@ function quotaErrorMessage(code: string | undefined, lang: MobileLanguage): stri
       return tMobile(lang, 'mobile.bots.quotaRuntimeUnavailable');
     case 'MODEL_RATE_LIMITED':
       return tMobile(lang, 'mobile.bots.quotaRateLimited');
+    case 'MODEL_QUOTA_TIMEOUT':
+      return tMobile(lang, 'mobile.bots.quotaRefreshTimedOut');
     default:
       return tMobile(lang, 'mobile.bots.quotaRefreshFailed');
   }

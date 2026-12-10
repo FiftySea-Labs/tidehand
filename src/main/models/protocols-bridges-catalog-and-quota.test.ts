@@ -26,6 +26,7 @@ import { createPi } from './pi';
 import { piProxy } from './pi-proxy';
 import { ChildProcesses } from './process';
 import {
+  createExternalQuotaRuntime,
   parseClaudeOAuthUsage,
   parseCommandCodeCredits,
   parseDeepSeekBalance,
@@ -35,6 +36,7 @@ import {
   parseXaiSuperGrokBilling,
   parseZhipuCodingQuota,
   readExternalConnectionQuota,
+  XAI_SUPERGROK_CLIENT_HEADERS,
 } from './quota-providers';
 import type { Connection, Kind, Runtime } from './types';
 import { PI_TOOL_CAPABLE_PROTOCOLS } from './web-search-native';
@@ -811,4 +813,134 @@ test('CR remediation: env-var blocklist, TOML root credential store, bridge coal
     () => endpoint('https://api.example.com/v1', 'models/../../admin' as `models/${string}`, { apiKey: 'k' }),
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_MODEL_DESTINATION',
   );
+});
+
+test('xAI billing quota sends Grok CLI auth headers, parses Unified Billing/on-demand payloads, classifies HTTP errors, and retries OAuth 401 once with forceRefresh', async () => {
+  const now = 1_800_000_000_000;
+
+  // 1. Unified Billing & on-demand quota parsing variants
+  const onDemandQuota = parseXaiSuperGrokBilling(
+    {
+      onDemandUsed: { val: 250 },
+      onDemandCap: { val: 1000 },
+      billingPeriod: { type: 'USAGE_PERIOD_TYPE_MONTHLY', endAt: now + 86_400_000 },
+    },
+    now,
+  );
+  assert.equal(onDemandQuota?.windows[0]?.remaining, 75);
+  assert.equal(onDemandQuota?.windows[0]?.minutes, 43_200);
+
+  const unifiedCreditQuota = parseXaiSuperGrokBilling(
+    {
+      isUnifiedBillingUser: true,
+      prepaidBalance: { val: 500 },
+    },
+    now,
+  );
+  assert.equal(unifiedCreditQuota?.windows[0]?.remaining, 100);
+  assert.equal(unifiedCreditQuota?.credits, true);
+  assert.equal(unifiedCreditQuota?.blocked, false);
+
+  const unifiedEmptyQuota = parseXaiSuperGrokBilling(
+    {
+      isUnifiedBillingUser: true,
+      prepaidBalance: { val: 0 },
+    },
+    now,
+  );
+  assert.equal(unifiedEmptyQuota?.windows[0]?.remaining, 0);
+  assert.equal(unifiedEmptyQuota?.blocked, true);
+
+  // 2. xAI OAuth sends XAI_SUPERGROK_CLIENT_HEADERS (including x-xai-token-auth)
+  let capturedHeaders: Record<string, string> | undefined;
+  const xaiConn = makeConn({
+    presetId: 'xai-api',
+    authMode: 'oauth',
+    baseUrl: 'https://api.x.ai/v1',
+  });
+  const liveXai = await readExternalConnectionQuota(xaiConn, { apiKey: 'xai-token-1' }, async (_url, init) => {
+    capturedHeaders = init?.headers as Record<string, string>;
+    return new Response(
+      JSON.stringify({
+        creditUsagePercent: 18,
+        currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', endTime: now + 86_400_000 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  });
+  assert.equal(capturedHeaders?.authorization, 'Bearer xai-token-1');
+  assert.equal(capturedHeaders?.['x-xai-token-auth'], XAI_SUPERGROK_CLIENT_HEADERS['x-xai-token-auth']);
+  assert.equal(capturedHeaders?.['x-grok-client-identifier'], XAI_SUPERGROK_CLIENT_HEADERS['x-grok-client-identifier']);
+  assert.equal(capturedHeaders?.['user-agent'], XAI_SUPERGROK_CLIENT_HEADERS['user-agent']);
+  assert.equal(liveXai?.windows[0]?.remaining, 82);
+
+  // 3. HTTP status & timeout classification
+  await assert.rejects(
+    () => readExternalConnectionQuota(xaiConn, { apiKey: 'expired' }, async () => new Response('{}', { status: 401 })),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_AUTH_REQUIRED',
+  );
+  await assert.rejects(
+    () => readExternalConnectionQuota(xaiConn, { apiKey: 'rate' }, async () => new Response('{}', { status: 429 })),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_RATE_LIMITED',
+  );
+  await assert.rejects(
+    () =>
+      readExternalConnectionQuota(xaiConn, { apiKey: 'slow' }, async () => {
+        const timeoutErr = new Error('timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_QUOTA_TIMEOUT',
+  );
+
+  // 4. createExternalQuotaRuntime retries OAuth 401 once with forceRefresh=true
+  const resolveCalls: Array<{ forceRefresh?: boolean }> = [];
+  const fetchAuthHeaders: string[] = [];
+  const dummyRuntime: Runtime = {
+    tools: false,
+    run: async () => ({ text: '', steps: [], artifacts: [] }),
+  };
+  const externalRuntime = createExternalQuotaRuntime(
+    dummyRuntime,
+    async (_conn, opts) => {
+      resolveCalls.push({ forceRefresh: opts?.forceRefresh });
+      return { apiKey: opts?.forceRefresh ? 'xai-fresh-token' : 'xai-stale-token' };
+    },
+    undefined,
+    async (_url, init) => {
+      const auth = (init?.headers as Record<string, string>)?.authorization ?? '';
+      fetchAuthHeaders.push(auth);
+      if (auth === 'Bearer xai-stale-token') {
+        return new Response('{"error":"expired"}', { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({
+          creditUsagePercent: 10,
+          currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', endTime: now + 86_400_000 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  );
+  const retriedQuota = await externalRuntime.quota!(xaiConn);
+  assert.equal(retriedQuota.windows[0]?.remaining, 90);
+  assert.deepEqual(resolveCalls, [{ forceRefresh: undefined }, { forceRefresh: true }]);
+  assert.deepEqual(fetchAuthHeaders, ['Bearer xai-stale-token', 'Bearer xai-fresh-token']);
+
+  // When refreshed token is unchanged, surface MODEL_AUTH_REQUIRED without looping.
+  let sameTokenAttempts = 0;
+  const stuckRuntime = createExternalQuotaRuntime(
+    dummyRuntime,
+    async () => ({ apiKey: 'same-expired-token' }),
+    undefined,
+    async () => {
+      sameTokenAttempts += 1;
+      return new Response('{"error":"expired"}', { status: 401 });
+    },
+  );
+  await assert.rejects(
+    () => stuckRuntime.quota!(xaiConn),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_AUTH_REQUIRED',
+  );
+  assert.equal(sameTokenAttempts, 1);
 });

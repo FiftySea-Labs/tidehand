@@ -25,6 +25,8 @@ export function QuotaStrip(props: {
         return t('desktop.usage.cliRuntimeUnavailable');
       case 'MODEL_RATE_LIMITED':
         return t('desktop.usage.rateLimitedTryAgainShortly');
+      case 'MODEL_QUOTA_TIMEOUT':
+        return t('desktop.usage.quotaRefreshTimedOut');
       default:
         return t('desktop.usage.quotaRefreshFailedTryAgain');
     }

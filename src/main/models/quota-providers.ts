@@ -17,10 +17,12 @@
 import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
+import { createLogger } from '../diagnostics/logger';
 import { COPILOT_CLIENT_HEADERS } from './network';
 import { getModelNetworkFetch } from './proxy-env';
 import type { Connection, Credentials, Runtime } from './types';
 
+const log = createLogger('models:quota', { stream: 'runtime' });
 const QUOTA_TIMEOUT_MS = 6_000;
 
 export const OPENROUTER_CREDITS_URL = 'https://openrouter.ai/api/v1/credits';
@@ -28,6 +30,11 @@ export const KIMI_CODE_USAGES_URL = 'https://api.kimi.com/coding/v1/usages';
 export const OPENCODE_GO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
 export const CLAUDE_OAUTH_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 export const XAI_SUPERGROK_BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
+export const XAI_SUPERGROK_CLIENT_HEADERS = {
+  'x-xai-token-auth': 'xai-grok-cli',
+  'x-grok-client-identifier': 'grok-shell',
+  'user-agent': 'xai-grok-cli',
+} as const;
 export const COPILOT_INTERNAL_USER_URL = 'https://api.github.com/copilot_internal/user';
 export const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
 export const ZHIPU_CODING_QUOTA_URL = 'https://open.bigmodel.cn/api/monitor/usage/quota/limit';
@@ -251,8 +258,16 @@ export function parseClaudeOAuthUsage(payload: unknown, observedAt = Date.now())
   };
 }
 
+function readNestedAmount(value: unknown): number | undefined {
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    return toFiniteNumber(rec.val ?? rec.amount ?? rec.cents ?? rec.value);
+  }
+  return toFiniteNumber(value);
+}
+
 /**
- * Parses xAI SuperGrok `/v1/billing?format=credits` weekly allowance payload.
+ * Parses xAI SuperGrok `/v1/billing?format=credits` allowance and Unified Billing payloads.
  */
 export function parseXaiSuperGrokBilling(payload: unknown, observedAt = Date.now()): RouteQuota | null {
   if (!payload || typeof payload !== 'object') return null;
@@ -260,31 +275,69 @@ export function parseXaiSuperGrokBilling(payload: unknown, observedAt = Date.now
   const currentPeriod =
     root.currentPeriod && typeof root.currentPeriod === 'object'
       ? (root.currentPeriod as Record<string, unknown>)
-      : undefined;
+      : root.billingPeriod && typeof root.billingPeriod === 'object'
+        ? (root.billingPeriod as Record<string, unknown>)
+        : undefined;
   const resetsAt = parseEpochMs(
     currentPeriod?.endTime ?? currentPeriod?.endAt ?? root.billingPeriodEnd ?? root.resetsAt,
   );
-  const rawUsedPct = toFiniteNumber(root.creditUsagePercent ?? currentPeriod?.creditUsagePercent);
-  let usedPct = rawUsedPct;
+  const prepaidVal = readNestedAmount(root.prepaidBalance) ?? toFiniteNumber(root.prepaidBalanceCents);
+  const hasCredits = prepaidVal !== undefined && prepaidVal > 0;
+  const periodType = typeof currentPeriod?.type === 'string' ? currentPeriod.type.toUpperCase() : '';
+  const windowMinutes = periodType.includes('MONTHLY') ? 43_200 : 10_080;
+
+  let usedPct = toFiniteNumber(root.creditUsagePercent ?? currentPeriod?.creditUsagePercent);
+  if (usedPct === undefined) {
+    const onDemandUsed = readNestedAmount(root.onDemandUsed ?? currentPeriod?.onDemandUsed);
+    const onDemandCap = readNestedAmount(root.onDemandCap ?? currentPeriod?.onDemandCap);
+    if (onDemandUsed !== undefined && onDemandCap !== undefined && onDemandCap > 0) {
+      usedPct = (Math.max(0, onDemandUsed) / onDemandCap) * 100;
+    }
+  }
+  if (usedPct === undefined) {
+    const creditsUsed = readNestedAmount(
+      root.creditsUsed ?? root.usedCredits ?? currentPeriod?.creditsUsed ?? currentPeriod?.usedCredits,
+    );
+    const creditsLimit = readNestedAmount(
+      root.creditsLimit ??
+        root.totalCredits ??
+        root.monthlyCreditLimit ??
+        currentPeriod?.creditsLimit ??
+        currentPeriod?.totalCredits,
+    );
+    if (creditsUsed !== undefined && creditsLimit !== undefined && creditsLimit > 0) {
+      usedPct = (Math.max(0, creditsUsed) / creditsLimit) * 100;
+    }
+  }
   if (
     usedPct === undefined &&
-    currentPeriod?.type === 'USAGE_PERIOD_TYPE_WEEKLY' &&
+    periodType === 'USAGE_PERIOD_TYPE_WEEKLY' &&
     resetsAt !== undefined &&
     resetsAt > observedAt &&
     !('creditUsagePercent' in root) &&
+    currentPeriod &&
     !('creditUsagePercent' in currentPeriod)
   ) {
     usedPct = 0;
   }
+  if (usedPct === undefined && root.isUnifiedBillingUser === true) {
+    if (prepaidVal !== undefined) {
+      return {
+        windows: [{ remaining: hasCredits ? 100 : 0, ...(resetsAt ? { resetsAt } : {}) }],
+        observedAt,
+        credits: hasCredits,
+        blocked: !hasCredits,
+        ...(!hasCredits ? { accountBlocked: true } : {}),
+      };
+    }
+    if (resetsAt !== undefined && resetsAt > observedAt) {
+      usedPct = 0;
+    }
+  }
   if (usedPct === undefined) return null;
   const remaining = clampPct(100 - usedPct);
-  const prepaidVal =
-    root.prepaidBalance && typeof root.prepaidBalance === 'object'
-      ? toFiniteNumber((root.prepaidBalance as Record<string, unknown>).val)
-      : toFiniteNumber(root.prepaidBalanceCents);
-  const hasCredits = prepaidVal !== undefined && prepaidVal > 0;
   return {
-    windows: [{ remaining, minutes: 10_080, ...(resetsAt ? { resetsAt } : {}) }],
+    windows: [{ remaining, minutes: windowMinutes, ...(resetsAt ? { resetsAt } : {}) }],
     observedAt,
     credits: hasCredits,
     blocked: remaining <= 0 && !hasCredits,
@@ -495,6 +548,78 @@ export function parseCommandCodeCredits(payload: unknown, observedAt = Date.now(
   };
 }
 
+function isAbortOrTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = 'name' in error ? String((error as { name?: unknown }).name) : '';
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+async function fetchAndParseExternalQuota(
+  activeFetch: typeof fetch,
+  provider: string,
+  url: string,
+  headers: Record<string, string>,
+  parse: (payload: unknown) => RouteQuota | null,
+): Promise<RouteQuota | null> {
+  let res: Response;
+  try {
+    res = await activeFetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers,
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (isAbortOrTimeoutError(error)) {
+      log.warn('External quota request timed out', {
+        provider,
+        timeoutMs: QUOTA_TIMEOUT_MS,
+      });
+      throw new HostError('MODEL_QUOTA_TIMEOUT');
+    }
+    log.warn('External quota request failed', {
+      provider,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
+    throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+  }
+
+  if (!res.ok) {
+    log.warn('External quota endpoint returned non-OK status', {
+      provider,
+      httpStatus: res.status,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new HostError('MODEL_AUTH_REQUIRED');
+    }
+    if (res.status === 429) {
+      throw new HostError('MODEL_RATE_LIMITED');
+    }
+    throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+  }
+
+  let payload: unknown;
+  try {
+    payload = await res.json();
+  } catch {
+    log.warn('External quota endpoint returned invalid JSON', { provider });
+    throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+  }
+
+  const parsed = parse(payload);
+  if (!parsed) {
+    const topLevelKeys =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? Object.keys(payload as Record<string, unknown>).slice(0, 12)
+        : [];
+    log.warn('External quota payload did not match expected schema', {
+      provider,
+      topLevelKeys,
+    });
+  }
+  return parsed;
+}
+
 export async function readExternalConnectionQuota(
   connection: Connection,
   credentials: Credentials,
@@ -511,27 +636,25 @@ export async function readExternalConnectionQuota(
   if (preset === 'openrouter') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://openrouter.ai') return null;
-    const res = await activeFetch(OPENROUTER_CREDITS_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseOpenRouterCredits(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'openrouter',
+      OPENROUTER_CREDITS_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseOpenRouterCredits,
+    );
   }
 
   if (preset === 'moonshot-kimi-code' || preset === 'kimi' || preset === 'kimi-coding') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://api.kimi.com') return null;
-    const res = await activeFetch(KIMI_CODE_USAGES_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseKimiCodeUsage(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'kimi-coding',
+      KIMI_CODE_USAGES_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseKimiCodeUsage,
+    );
   }
 
   if (connection.kind === 'opencode' || preset === 'opencode-go' || preset === 'opencode') {
@@ -543,27 +666,29 @@ export async function readExternalConnectionQuota(
     }
     if (baseOrigin && baseOrigin !== 'https://opencode.ai') return null;
     if (!token) return null;
-    const res = await activeFetch(OPENCODE_GO_USAGE_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseOpenCodeGoUsage(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'opencode-go',
+      OPENCODE_GO_USAGE_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseOpenCodeGoUsage,
+    );
   }
 
   if (preset === 'xai-api' && connection.authMode === 'oauth') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://api.x.ai') return null;
-    const res = await activeFetch(XAI_SUPERGROK_BILLING_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseXaiSuperGrokBilling(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'xai-api',
+      XAI_SUPERGROK_BILLING_URL,
+      {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        ...XAI_SUPERGROK_CLIENT_HEADERS,
+      },
+      parseXaiSuperGrokBilling,
+    );
   }
 
   if (preset === 'github-copilot' || preset === 'github-copilot-enterprise') {
@@ -585,31 +710,29 @@ export async function readExternalConnectionQuota(
         return null;
       }
     }
-    const res = await activeFetch(copilotUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: {
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      preset,
+      copilotUrl,
+      {
         authorization: `token ${token}`,
         accept: 'application/json',
         ...COPILOT_CLIENT_HEADERS,
       },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseGitHubCopilotQuota(await res.json());
+      parseGitHubCopilotQuota,
+    );
   }
 
   if (preset === 'deepseek') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://api.deepseek.com') return null;
-    const res = await activeFetch(DEEPSEEK_BALANCE_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseDeepSeekBalance(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'deepseek',
+      DEEPSEEK_BALANCE_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseDeepSeekBalance,
+    );
   }
 
   if (preset === 'zhipu-coding-plan-cn' || preset === 'zai-coding-plan-global') {
@@ -620,14 +743,13 @@ export async function readExternalConnectionQuota(
         : ZHIPU_CODING_QUOTA_URL;
     if (baseOrigin && baseOrigin !== 'https://open.bigmodel.cn' && baseOrigin !== 'https://api.z.ai') return null;
     // Zhipu / Z.AI Coding Plan quota endpoint authenticates with a bare API key header.
-    const res = await activeFetch(url, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: token, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseZhipuCodingQuota(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      preset,
+      url,
+      { authorization: token, accept: 'application/json' },
+      parseZhipuCodingQuota,
+    );
   }
 
   if (
@@ -644,40 +766,37 @@ export async function readExternalConnectionQuota(
           : 'https://token-plan-cn.xiaomimimo.com';
     const effectiveOrigin = baseOrigin && MIMO_TOKEN_PLAN_ORIGINS.has(baseOrigin) ? baseOrigin : defaultOrigin;
     if (baseOrigin && !MIMO_TOKEN_PLAN_ORIGINS.has(baseOrigin)) return null;
-    const res = await activeFetch(`${effectiveOrigin}/v1/platform/token_plan`, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseMimoTokenPlanQuota(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      preset,
+      `${effectiveOrigin}/v1/platform/token_plan`,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseMimoTokenPlanQuota,
+    );
   }
 
   if (preset === 'stepfun-plan-cn') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://api.stepfun.com') return null;
-    const res = await activeFetch(STEPFUN_PLAN_USAGE_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseStepFunPlanQuota(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'stepfun-plan-cn',
+      STEPFUN_PLAN_USAGE_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseStepFunPlanQuota,
+    );
   }
 
   if (preset === 'command-code') {
     if (!token) return null;
     if (baseOrigin && baseOrigin !== 'https://api.commandcode.ai') return null;
-    const res = await activeFetch(COMMAND_CODE_CREDITS_URL, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseCommandCodeCredits(await res.json());
+    return fetchAndParseExternalQuota(
+      activeFetch,
+      'command-code',
+      COMMAND_CODE_CREDITS_URL,
+      { authorization: `Bearer ${token}`, accept: 'application/json' },
+      parseCommandCodeCredits,
+    );
   }
 
   return null;
@@ -685,8 +804,9 @@ export async function readExternalConnectionQuota(
 
 export function createExternalQuotaRuntime(
   nativeRuntime: Runtime,
-  resolveCredentials: (connection: Connection) => Promise<Credentials>,
+  resolveCredentials: (connection: Connection, options?: { forceRefresh?: boolean }) => Promise<Credentials>,
   resolveRawOAuthToken?: (secretId: string) => Promise<string | undefined>,
+  fetchFn?: typeof fetch,
 ): Runtime {
   return {
     tools: false,
@@ -696,7 +816,26 @@ export function createExternalQuotaRuntime(
       const rawToken =
         isCopilot && conn.secretId && resolveRawOAuthToken ? await resolveRawOAuthToken(conn.secretId) : undefined;
       const creds = rawToken ? { apiKey: rawToken } : await resolveCredentials(conn);
-      const resolved = await readExternalConnectionQuota(conn, creds);
+      let resolved: RouteQuota | null;
+      try {
+        resolved = await readExternalConnectionQuota(conn, creds, fetchFn);
+      } catch (error) {
+        if (
+          !rawToken &&
+          conn.authMode === 'oauth' &&
+          error instanceof HostError &&
+          error.code === 'MODEL_AUTH_REQUIRED'
+        ) {
+          const refreshed = await resolveCredentials(conn, { forceRefresh: true });
+          if (refreshed.apiKey?.trim() && refreshed.apiKey.trim() !== creds.apiKey?.trim()) {
+            resolved = await readExternalConnectionQuota(conn, refreshed, fetchFn);
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
       if (!resolved) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
       return resolved;
     },

@@ -740,7 +740,10 @@ test('Antigravity quota via official agy -p /usage: zero private HTTP, hot-path 
       fakeUsageCli,
       `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
-if (process.argv.includes('-p') && process.argv.includes('/usage')) {
+if (
+  (process.argv[2] === 'usage' && process.argv.includes('--json')) ||
+  (process.argv.includes('-p') && process.argv.includes('/usage'))
+) {
   appendFileSync(${JSON.stringify(cliCountFile)}, '1\\n');
   process.stdout.write(JSON.stringify({
     status: 'SUCCESS',

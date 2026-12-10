@@ -829,7 +829,11 @@ export function modelSettings(
       } else if (connection.kind !== 'antigravity' && supportsConnectionQuota(connection)) {
         const externalRuntime = createExternalQuotaRuntime(
           nativeRuntime,
-          (conn) => credentialsFor(secrets, conn, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc }),
+          (conn, opts) =>
+            credentialsFor(secrets, conn, extras?.oauth, {
+              chatGptSiwc: extras?.chatGptSiwc,
+              forceRefresh: opts?.forceRefresh,
+            }),
           extras?.oauth ? (secretId) => extras.oauth.resolveRawAccessToken(secretId) : undefined,
         );
         await refreshAccountQuota(store, connection, externalRuntime, { force });

@@ -170,6 +170,7 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.provider2': '按供应商',
   'desktop.usage.quotaNotReported': '未上报额度',
   'desktop.usage.quotaRefreshFailedTryAgain': '额度刷新失败，请稍后重试',
+  'desktop.usage.quotaRefreshTimedOut': '额度刷新超时，请检查网络或代理',
   'desktop.usage.rateLimitedTryAgainShortly': '触发限流，请稍后再试',
   'desktop.usage.reason': '推理',
   'desktop.usage.reasoning': '推理',

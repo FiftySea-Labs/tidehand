@@ -1,11 +1,14 @@
 /**
- * Controlled quota reader for Google Antigravity via the official CLI headless
- * command `antigravity -p /usage --output-format json --print-timeout 15s`.
+ * Controlled quota reader for Google Antigravity via the official CLI
+ * `antigravity usage --json` subcommand (with automatic legacy fallback to
+ * `antigravity -p /usage --output-format json --print-timeout 15s` on CLI < 1.5.22).
  *
  * Security & anti-ban guardrails:
  * - Strictly invokes only the official Antigravity CLI binary; never calls
  *   private HTTP endpoints (`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`)
  *   or custom Google OAuth refresh flows.
+ * - Resolves OS/Electron proxy settings via `buildModelProxyEnv` so Finder-launched
+ *   desktop builds inherit system proxies consistently with other model runtimes.
  * - Enforces strict multi-account isolation so an isolated `subscription`
  *   profile never falls back to the host's global macOS Keychain account.
  * - Deduplicates concurrent probes per profile (single-flight), suppresses
@@ -19,15 +22,21 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import { createLogger } from '../diagnostics/logger';
 import {
   ANTIGRAVITY_TOKEN_FILE,
   linkMacKeychainsForEphemeralHome,
   type antigravityProfiles,
 } from './antigravity-profile';
 import { processEnv, terminate, type ChildProcesses } from './process';
+import { buildModelProxyEnv } from './proxy-env';
 import { record, str, type Connection } from './types';
 
+const log = createLogger('models:antigravity-quota', { stream: 'runtime' });
+
 export const ANTIGRAVITY_WSL_ENV_VALUE = 'TideHand';
+export const ANTIGRAVITY_PROXY_TARGET_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+export const ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS = ['usage', '--json'] as const;
 export const ANTIGRAVITY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '15s'] as const;
 
 export const ANTIGRAVITY_QUOTA_TIMEOUT_MS = 18_000;
@@ -40,22 +49,10 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const AUTH_REQUIRED_RE =
   /\b(?:authentication required|please visit the url to log in|you are not logged into antigravity|not signed in|unauthenticated)\b/iu;
 const RATE_LIMIT_RE = /\b(?:resource_exhausted|429|rate[ _-]?limit|too many requests)\b/iu;
+const UNSUPPORTED_USAGE_SUBCOMMAND_RE =
+  /\b(?:unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?)\b/iu;
 // Strip ANSI CSI and OSC escape sequences from plain-text CLI outputs.
 const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/gu;
-const PROXY_ENV_KEYS = [
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
-  'http_proxy',
-  'https_proxy',
-  'all_proxy',
-  'no_proxy',
-  'SSL_CERT_FILE',
-  'NODE_EXTRA_CA_CERTS',
-  'USER',
-  'LOGNAME',
-] as const;
 
 export type AntigravityProfiles = ReturnType<typeof antigravityProfiles>;
 
@@ -448,13 +445,14 @@ export async function resolveAntigravityQuotaTarget(
   };
 }
 
-function inheritedNetworkEnv(): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
-  for (const key of PROXY_ENV_KEYS) {
-    const value = process.env[key];
-    if (value) out[key] = value;
-  }
-  return out;
+function sanitizeStderrHint(raw: string): string | undefined {
+  const cleaned = stripAnsi(raw)
+    .replace(/https?:\/\/\S+/giu, '[redacted-url]')
+    .replace(/\b(?:Bearer|ya29\.[A-Za-z0-9._-]+|[A-Za-z0-9_-]{32,})\b/gu, '[redacted]')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 160 ? `${cleaned.slice(0, 159)}…` : cleaned;
 }
 
 export interface AntigravityQuotaReaderOptions {
@@ -463,6 +461,8 @@ export interface AntigravityQuotaReaderOptions {
   resolveBinary: (connection: Connection, signal?: AbortSignal) => Promise<string>;
   localHome?: string;
   timeoutMs?: number;
+  /** Override proxy environment resolution (for deterministic unit tests). */
+  buildProxyEnv?: typeof buildModelProxyEnv;
   /** Override host home directory used when symlinking macOS Keychains (for deterministic unit tests). */
   hostHomeDir?: string;
   /** Override platform check for macOS Keychain symlinking (for deterministic unit tests). */
@@ -474,11 +474,142 @@ export interface AntigravityQuotaReaderOptions {
  */
 export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOptions) {
   const timeoutMs = options.timeoutMs ?? ANTIGRAVITY_QUOTA_TIMEOUT_MS;
+  const resolveProxyEnv = options.buildProxyEnv ?? buildModelProxyEnv;
   const inFlight = new Map<string, Promise<RouteQuota>>();
   const activeChildren = new Set<ChildProcessWithoutNullStreams>();
+  const legacyPrintFallbackBinaries = new Set<string>();
+
+  async function runCliCommand(
+    binary: string,
+    args: readonly string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    mode: AntigravityQuotaTarget['mode'],
+    allowLegacyFallback: boolean,
+  ): Promise<{ quota?: RouteQuota; unsupportedSubcommand?: boolean }> {
+    const startedAt = Date.now();
+    return await new Promise<{ quota?: RouteQuota; unsupportedSubcommand?: boolean }>((resolveStep, rejectStep) => {
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        child = options.processes.start(binary, [...args], cwd, env);
+      } catch (error) {
+        rejectStep(error);
+        return;
+      }
+
+      activeChildren.add(child);
+      child.stdin.end();
+
+      let settled = false;
+      let authRequired = false;
+      let timedOut = false;
+      let stdout = '';
+      let stderr = '';
+
+      const finish = (err?: unknown, result?: { quota?: RouteQuota; unsupportedSubcommand?: boolean }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        activeChildren.delete(child);
+        if (err) rejectStep(err);
+        else if (result) resolveStep(result);
+        else rejectStep(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminate(child);
+        log.warn('Antigravity quota probe timed out', {
+          mode,
+          command: args[0],
+          timeoutMs,
+          durationMs: Date.now() - startedAt,
+          stderrHint: sanitizeStderrHint(stderr),
+        });
+        finish(new HostError('MODEL_QUOTA_TIMEOUT'));
+      }, timeoutMs);
+      timer.unref?.();
+
+      child.stdout.on('data', (chunk: Buffer | string) => {
+        if (stdout.length >= MAX_STDOUT_BYTES) return;
+        stdout += chunk.toString('utf8').slice(0, MAX_STDOUT_BYTES - stdout.length);
+      });
+
+      child.stderr.on('data', (chunk: Buffer | string) => {
+        if (stderr.length < MAX_STDERR_BYTES) {
+          stderr += chunk.toString('utf8').slice(0, MAX_STDERR_BYTES - stderr.length);
+        }
+        if (!authRequired && AUTH_REQUIRED_RE.test(stderr)) {
+          authRequired = true;
+          terminate(child);
+        }
+      });
+
+      child.once('error', () => {
+        log.warn('Antigravity quota CLI binary failed to spawn', {
+          mode,
+          command: args[0],
+        });
+        finish(new HostError('MODEL_RUNTIME_MISSING'));
+      });
+
+      child.once('close', (code) => {
+        if (settled) return;
+        const durationMs = Date.now() - startedAt;
+        if (authRequired || AUTH_REQUIRED_RE.test(stderr)) {
+          log.warn('Antigravity quota probe requires sign-in', {
+            mode,
+            command: args[0],
+            exitCode: code,
+            durationMs,
+          });
+          finish(new HostError('MODEL_AUTH_REQUIRED'));
+          return;
+        }
+        if (timedOut) {
+          finish(new HostError('MODEL_QUOTA_TIMEOUT'));
+          return;
+        }
+        const parsed = parseAntigravityUsageOutput(stdout);
+        if (parsed) {
+          finish(undefined, { quota: parsed });
+          return;
+        }
+        if (code !== 0 && RATE_LIMIT_RE.test(stderr)) {
+          log.warn('Antigravity quota probe rate-limited', {
+            mode,
+            command: args[0],
+            exitCode: code,
+            durationMs,
+          });
+          finish(new HostError('MODEL_RATE_LIMITED'));
+          return;
+        }
+        if (allowLegacyFallback && code !== 0 && UNSUPPORTED_USAGE_SUBCOMMAND_RE.test(`${stderr}\n${stdout}`)) {
+          log.warn('Antigravity CLI does not support `usage` subcommand; falling back to `-p /usage`', {
+            mode,
+            exitCode: code,
+            durationMs,
+          });
+          finish(undefined, { unsupportedSubcommand: true });
+          return;
+        }
+        log.warn('Antigravity quota probe returned unusable output', {
+          mode,
+          command: args[0],
+          exitCode: code,
+          durationMs,
+          stdoutBytes: stdout.length,
+          stderrHint: sanitizeStderrHint(stderr),
+        });
+        finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+      });
+    });
+  }
 
   async function executeProbe(connection: Connection, target: AntigravityQuotaTarget): Promise<RouteQuota> {
     const binary = await options.resolveBinary(connection);
+    const proxyEnv = await resolveProxyEnv({ targetUrl: ANTIGRAVITY_PROXY_TARGET_URL });
     const scratchDir = await mkdtemp(join(tmpdir(), 'tidehand-agy-quota-'));
     const cwd = join(scratchDir, 'work');
     const noopBin = join(scratchDir, 'noop-bin');
@@ -493,7 +624,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
 
       let homeDir: string;
       const extraEnv: NodeJS.ProcessEnv = {
-        ...inheritedNetworkEnv(),
+        ...proxyEnv,
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
       };
 
@@ -528,82 +659,17 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
         delete env.WSL_DISTRO_NAME;
       }
 
-      return await new Promise<RouteQuota>((resolveQuota, rejectQuota) => {
-        let child: ChildProcessWithoutNullStreams;
-        try {
-          child = options.processes.start(binary, [...ANTIGRAVITY_QUOTA_ARGS], cwd, env);
-        } catch (error) {
-          rejectQuota(error);
-          return;
+      if (!legacyPrintFallbackBinaries.has(binary)) {
+        const primary = await runCliCommand(binary, ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS, cwd, env, target.mode, true);
+        if (primary.quota) return primary.quota;
+        if (primary.unsupportedSubcommand) {
+          legacyPrintFallbackBinaries.add(binary);
         }
+      }
 
-        activeChildren.add(child);
-        child.stdin.end();
-
-        let settled = false;
-        let authRequired = false;
-        let timedOut = false;
-        let stdout = '';
-        let stderr = '';
-
-        const finish = (err?: unknown, quota?: RouteQuota) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          activeChildren.delete(child);
-          if (err) rejectQuota(err);
-          else if (quota) resolveQuota(quota);
-          else rejectQuota(new HostError('MODEL_QUOTA_UNAVAILABLE'));
-        };
-
-        const timer = setTimeout(() => {
-          timedOut = true;
-          terminate(child);
-          finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
-        }, timeoutMs);
-        timer.unref?.();
-
-        child.stdout.on('data', (chunk: Buffer | string) => {
-          if (stdout.length >= MAX_STDOUT_BYTES) return;
-          stdout += chunk.toString('utf8').slice(0, MAX_STDOUT_BYTES - stdout.length);
-        });
-
-        child.stderr.on('data', (chunk: Buffer | string) => {
-          if (stderr.length < MAX_STDERR_BYTES) {
-            stderr += chunk.toString('utf8').slice(0, MAX_STDERR_BYTES - stderr.length);
-          }
-          if (!authRequired && AUTH_REQUIRED_RE.test(stderr)) {
-            authRequired = true;
-            terminate(child);
-          }
-        });
-
-        child.once('error', () => {
-          finish(new HostError('MODEL_RUNTIME_MISSING'));
-        });
-
-        child.once('close', (code) => {
-          if (settled) return;
-          if (authRequired || AUTH_REQUIRED_RE.test(stderr)) {
-            finish(new HostError('MODEL_AUTH_REQUIRED'));
-            return;
-          }
-          if (timedOut) {
-            finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
-            return;
-          }
-          const parsed = parseAntigravityUsageOutput(stdout);
-          if (parsed) {
-            finish(undefined, parsed);
-            return;
-          }
-          if (code !== 0 && RATE_LIMIT_RE.test(stderr)) {
-            finish(new HostError('MODEL_RATE_LIMITED'));
-            return;
-          }
-          finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
-        });
-      });
+      const fallback = await runCliCommand(binary, ANTIGRAVITY_QUOTA_ARGS, cwd, env, target.mode, false);
+      if (fallback.quota) return fallback.quota;
+      throw new HostError('MODEL_QUOTA_UNAVAILABLE');
     } finally {
       await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
     }

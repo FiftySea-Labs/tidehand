@@ -448,6 +448,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.quotaSignInExpired': '登录已失效，请在电脑端续登',
   'mobile.bots.quotaRuntimeUnavailable': '电脑端 CLI 运行时不可用',
   'mobile.bots.quotaRateLimited': '触发限流，请稍后再试',
+  'mobile.bots.quotaRefreshTimedOut': '额度刷新超时，请检查电脑网络或代理',
   'mobile.bots.quotaRefreshFailed': '额度获取失败，请点击刷新重试',
   'mobile.bots.quotaUpdatedJustNow': '刚刚更新',
   'mobile.bots.quotaUpdatedMinutesAgo': '{mins} 分钟前更新',
