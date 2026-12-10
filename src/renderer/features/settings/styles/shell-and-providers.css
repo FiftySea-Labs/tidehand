@@ -659,6 +659,16 @@
   justify-content: space-between;
   gap: 8px 12px;
 }
+.provider-quota-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.provider-quota-updated {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 .provider-login-bar {
   display: flex;
   flex-wrap: wrap;

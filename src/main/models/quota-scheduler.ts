@@ -4,6 +4,8 @@
  * Design guardrails:
  * - Warm-up on host startup is delayed and non-blocking, respecting per-connection
  *   auto-refresh TTLs, single-flight deduplication, and exponential failure backoff.
+ * - Background startup & periodic sweeps restrict targets to authenticated
+ *   (`authStatus === 'passed'`) connections so failed-auth entries are not polled.
  * - Settled model runs schedule a debounced, non-blocking refresh for the used
  *   connection so external HTTP providers (xAI, DeepSeek, OpenRouter, Kimi, etc.),
  *   Claude OAuth, and Antigravity stay fresh after actual usage without delaying dispatch.
@@ -12,8 +14,8 @@
  */
 
 import type { Run, Store } from '../../shared/host';
-import { supportsAccountFingerprintDedupe } from '../../shared/runtime-descriptors';
 import { supportsConnectionQuota } from './quota-providers';
+import { selectQuotaCandidates } from './quota-targets';
 import { readQuotaSnapshot, TABLE } from './routes';
 import type { Connection } from './types';
 
@@ -74,92 +76,6 @@ async function runBounded<T>(
   await Promise.all(workers);
 }
 
-interface EligibleQuotaTarget {
-  connectionId: string;
-  harness: Connection['kind'];
-  stale: boolean;
-  windowCount: number;
-}
-
-function listEligibleQuotaTargets(
-  store: Store,
-  reportsQuotaFor: (connection: Connection) => boolean,
-  now: number,
-): EligibleQuotaTarget[] {
-  const connections = store
-    .list<Connection>(TABLE.connection)
-    .filter((c) => !c.removed && !c.pendingLogin && c.enabled && !c.disconnected);
-
-  type Candidate = {
-    conn: Connection;
-    target: EligibleQuotaTarget;
-    score: number;
-    observedAt: number;
-  };
-
-  const candidates: Candidate[] = [];
-  for (const conn of connections) {
-    if (!reportsQuotaFor(conn)) continue;
-    const snap = readQuotaSnapshot(store, conn, now);
-    if (
-      supportsAccountFingerprintDedupe(conn.kind) &&
-      !conn.accountFingerprint &&
-      conn.authStatus !== 'passed' &&
-      !snap.quota
-    ) {
-      continue;
-    }
-    const windowCount = snap.quota?.windows.length ?? 0;
-    const score =
-      (conn.authStatus === 'passed' ? 1000 : 0) +
-      (!snap.stale && windowCount > 0 ? 200 : windowCount > 0 ? 100 : 0) +
-      (snap.quota?.observedAt ? 10 : 0);
-    candidates.push({
-      conn,
-      score,
-      observedAt: snap.quota?.observedAt ?? 0,
-      target: {
-        connectionId: conn.id,
-        harness: conn.kind,
-        stale: snap.stale,
-        windowCount,
-      },
-    });
-  }
-
-  const bestByFingerprint = new Map<string, Candidate>();
-  for (const cand of candidates) {
-    if (supportsAccountFingerprintDedupe(cand.conn.kind) && cand.conn.accountFingerprint) {
-      const key = `${cand.conn.kind}:${cand.conn.accountFingerprint}`;
-      const prev = bestByFingerprint.get(key);
-      if (
-        !prev ||
-        cand.score > prev.score ||
-        (cand.score === prev.score && cand.observedAt > prev.observedAt) ||
-        (cand.score === prev.score &&
-          cand.observedAt === prev.observedAt &&
-          (cand.conn.createdAt ?? 0) > (prev.conn.createdAt ?? 0))
-      ) {
-        bestByFingerprint.set(key, cand);
-      }
-    }
-  }
-
-  const emitted = new Set<string>();
-  const result: EligibleQuotaTarget[] = [];
-  for (const cand of candidates) {
-    if (supportsAccountFingerprintDedupe(cand.conn.kind) && cand.conn.accountFingerprint) {
-      const key = `${cand.conn.kind}:${cand.conn.accountFingerprint}`;
-      if (emitted.has(key)) continue;
-      emitted.add(key);
-      result.push(bestByFingerprint.get(key)!.target);
-      continue;
-    }
-    result.push(cand.target);
-  }
-  return result;
-}
-
 export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOptions) {
   const { store, refreshConnectionQuota } = options;
   const reportsQuotaFor = options.reportsQuotaFor ?? supportsConnectionQuota;
@@ -187,6 +103,7 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
   async function refreshEligible(opts?: {
     force?: boolean;
     includeAntigravity?: boolean;
+    requireAuthPassed?: boolean;
     reason?: QuotaRefreshReason;
     concurrency?: number;
   }): Promise<Map<string, QuotaRefreshErrorEntry>> {
@@ -194,13 +111,16 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
     if (closed) return errors;
     const force = opts?.force === true;
     const includeAntigravity = opts?.includeAntigravity !== false;
+    const requireAuthPassed = opts?.requireAuthPassed === true;
     const concurrency = opts?.concurrency ?? startupConcurrency;
 
-    const current = listEligibleQuotaTargets(store, reportsQuotaFor, now());
-    const targets = current.filter((item) => {
-      if (!includeAntigravity && item.harness === 'antigravity') return false;
+    const candidates = selectQuotaCandidates(store, reportsQuotaFor, now(), {
+      requireAuthPassed,
+    });
+    const targets = candidates.filter(({ connection, snapshot }) => {
+      if (!includeAntigravity && connection.kind === 'antigravity') return false;
       if (force) return true;
-      return item.stale || item.windowCount === 0;
+      return snapshot.stale || (snapshot.quota?.windows.length ?? 0) === 0;
     });
     if (targets.length === 0) return errors;
 
@@ -210,12 +130,12 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
       count: targets.length,
     });
 
-    await runBounded(targets, concurrency, async (item) => {
+    await runBounded(targets, concurrency, async ({ connection }) => {
       if (closed) return;
       try {
-        await refreshConnectionQuota(item.connectionId, force);
+        await refreshConnectionQuota(connection.id, force);
       } catch (reason) {
-        errors.set(item.connectionId, extractRefreshError(reason));
+        errors.set(connection.id, extractRefreshError(reason));
       }
     });
     return errors;
@@ -267,6 +187,7 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
       void refreshEligible({
         force: false,
         includeAntigravity: true,
+        requireAuthPassed: true,
         reason: 'startup',
         concurrency: startupConcurrency,
       }).catch(() => {});
@@ -279,6 +200,7 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
       void refreshEligible({
         force: false,
         includeAntigravity: false,
+        requireAuthPassed: true,
         reason: 'periodic',
         concurrency: periodicConcurrency,
       }).catch(() => {});

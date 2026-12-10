@@ -67,8 +67,11 @@ export function UsageSettings(props: { desktop?: boolean }) {
   const [actionMessage, setActionMessage] = createSignal('');
   const [dailyBudgetInput, setDailyBudgetInput] = createSignal('');
   const [monthlyBudgetInput, setMonthlyBudgetInput] = createSignal('');
+  let quotaReqSeq = 0;
+  let quotaRefreshInFlight = false;
   let lastQuotaRefreshAttemptAt = 0;
   let lastQuotaHostKey = '';
+  let latestQuotasRef: UsageQuotaConnectionView[] = [];
   let budgetHydrated = false;
 
   const selectedDay = () => (range().startsWith('day:') ? range().slice(4) : null);
@@ -99,38 +102,66 @@ export function UsageSettings(props: { desktop?: boolean }) {
   };
 
   async function refreshQuotas(options?: { force?: boolean }) {
-    if (!props.desktop || quotaRefreshing()) return;
+    if (!props.desktop || quotaRefreshInFlight) return;
     const force = options?.force !== false;
+    const seq = ++quotaReqSeq;
+    const prevObservedByConn = new Map(latestQuotasRef.map((item) => [item.connectionId, item.observedAt]));
+    quotaRefreshInFlight = true;
     setQuotaRefreshing(true);
     lastQuotaRefreshAttemptAt = Date.now();
     try {
       const raw = await invoke<unknown>('usage.quotas', force ? { forceRefresh: true } : { refreshIfStale: true });
+      if (seq !== quotaReqSeq) return;
       const updated = extractQuotaConnections(raw);
-      const nextErrors: Record<string, string> = {};
+      let anySnapshotChanged = false;
       if (updated) {
+        latestQuotasRef = updated;
         setLiveQuotas(updated);
         for (const item of updated) {
-          if (item.refreshError) nextErrors[item.connectionId] = item.refreshError;
+          if (item.observedAt !== prevObservedByConn.get(item.connectionId)) {
+            anySnapshotChanged = true;
+          }
         }
+        setQuotaErrors((prevErrors) => {
+          const nextErrors: Record<string, string> = {};
+          for (const item of updated) {
+            if (item.refreshError) {
+              nextErrors[item.connectionId] = item.refreshError;
+            } else if (!force && item.observedAt === prevObservedByConn.get(item.connectionId)) {
+              const prior = prevErrors[item.connectionId];
+              if (prior) nextErrors[item.connectionId] = prior;
+            }
+          }
+          return nextErrors;
+        });
       }
-      setQuotaErrors(nextErrors);
-      dashboard.refresh();
+      if (force || anySnapshotChanged) {
+        dashboard.refresh();
+      }
     } catch {
+      if (seq !== quotaReqSeq) return;
       if (force) setQuotaErrors({ __all__: 'MODEL_QUOTA_UNAVAILABLE' });
     } finally {
-      setQuotaRefreshing(false);
+      if (seq === quotaReqSeq) {
+        quotaRefreshInFlight = false;
+        setQuotaRefreshing(false);
+      }
     }
   }
 
   const displayedQuotas = () => liveQuotas() ?? dashboard.data()?.quotas ?? [];
 
-  // Reset host-scoped quota overrides when switching between local and remote hosts.
+  // Reset host-scoped quota overrides and invalidate in-flight probes when switching hosts.
   createEffect(
     () => remote.activeHost()?.hostId ?? 'local',
     (hostKey) => {
       if (hostKey !== lastQuotaHostKey) {
         lastQuotaHostKey = hostKey;
+        quotaReqSeq += 1;
+        quotaRefreshInFlight = false;
         lastQuotaRefreshAttemptAt = 0;
+        latestQuotasRef = [];
+        setQuotaRefreshing(false);
         setLiveQuotas(undefined);
         setQuotaErrors({});
       }
@@ -141,7 +172,8 @@ export function UsageSettings(props: { desktop?: boolean }) {
   createEffect(
     () => dashboard.data()?.quotas,
     (quotas) => {
-      if (quotas && !quotaRefreshing()) {
+      if (quotas && !quotaRefreshInFlight) {
+        latestQuotasRef = quotas;
         setLiveQuotas(quotas);
       }
     },
@@ -152,7 +184,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
   createEffect(
     () => (props.desktop ? dashboard.data()?.quotas : undefined),
     (quotas) => {
-      if (!quotas || quotaRefreshing()) return;
+      if (!quotas || quotaRefreshInFlight) return;
       const needsRefresh = quotas.some((item) => item.reportsQuota && (item.stale || item.windows.length === 0));
       if (!needsRefresh) return;
       if (Date.now() - lastQuotaRefreshAttemptAt < QUOTA_AUTO_REFRESH_MIN_GAP_MS) return;
@@ -160,19 +192,16 @@ export function UsageSettings(props: { desktop?: boolean }) {
     },
   );
 
-  // Keep visible Usage page fresh without polling while hidden/backgrounded.
+  // Keep visible Usage page fresh on a strict 5m cadence without polling while hidden.
   createEffect(
     () => Boolean(props.desktop),
     (enabled) => {
       if (!enabled || typeof window === 'undefined' || typeof document === 'undefined') return;
       const refreshWhenDue = () => {
-        if (document.hidden || quotaRefreshing()) return;
-        const current = displayedQuotas();
-        const hasQuotaAccounts = current.some((item) => item.reportsQuota);
-        if (!hasQuotaAccounts) return;
-        const due = Date.now() - lastQuotaRefreshAttemptAt >= QUOTA_AUTO_REFRESH_INTERVAL_MS;
-        const hasStale = current.some((item) => item.reportsQuota && (item.stale || item.windows.length === 0));
-        if (due || (hasStale && Date.now() - lastQuotaRefreshAttemptAt >= QUOTA_AUTO_REFRESH_MIN_GAP_MS)) {
+        if (document.hidden || quotaRefreshInFlight) return;
+        const current = latestQuotasRef;
+        if (!current.some((item) => item.reportsQuota)) return;
+        if (Date.now() - lastQuotaRefreshAttemptAt >= QUOTA_AUTO_REFRESH_INTERVAL_MS) {
           void refreshQuotas({ force: false });
         }
       };

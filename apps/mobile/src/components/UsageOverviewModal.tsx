@@ -9,6 +9,7 @@ import type {
 } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tapSettingsHaptic } from '../features/settings/components/SettingsPrimitives';
+import { createMobileQuotaController, type MobileQuotaController } from '../features/usage/quotaRefreshState';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -43,9 +44,6 @@ function rangeLabel(range: UsageRangeKey, lang: MobileLanguage): string {
   if (range === '30d') return tMobile(lang, 'mobile.bots.30d');
   return tMobile(lang, 'mobile.inbox.all');
 }
-
-const QUOTA_AUTO_REFRESH_MIN_GAP_MS = 60_000;
-const QUOTA_FOREGROUND_REFRESH_MS = 5 * 60_000;
 
 function formatQuotaUpdatedAt(observedAt: number | undefined, now: number, lang: MobileLanguage): string {
   if (!observedAt || !Number.isFinite(observedAt)) return '';
@@ -132,11 +130,28 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
   const [quotaErrorText, setQuotaErrorText] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
-  const quotaReqSeqRef = useRef(0);
   const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
   const lastRefreshSignalRef = useRef<number>(props.refreshSignal ?? 0);
-  const lastQuotaAutoRefreshAtRef = useRef<number>(0);
-  const hasLoadedQuotasRef = useRef(false);
+  const lastQuotaHostKeyRef = useRef<string | undefined>(props.hostKey);
+  const lastQuotaRefreshSignalRef = useRef<number>(props.refreshSignal ?? 0);
+  const prevQuotaOnlineRef = useRef<boolean | undefined>(props.isOnline);
+  const onLoadQuotasRef = useRef(props.onLoadQuotas);
+  onLoadQuotasRef.current = props.onLoadQuotas;
+  const languageRef = useRef(props.language);
+  languageRef.current = props.language;
+
+  const quotaControllerRef = useRef<MobileQuotaController | null>(null);
+  if (!quotaControllerRef.current) {
+    quotaControllerRef.current = createMobileQuotaController({
+      fetchQuotas: (request) => onLoadQuotasRef.current(request),
+      formatError: (err) => formatRemoteErrorMessage(err, languageRef.current),
+      onChange: (snap) => {
+        setQuotas(snap.quotas);
+        setQuotaRefreshing(snap.refreshing);
+        setQuotaErrorText(snap.errorText);
+      },
+    });
+  }
 
   const loadStats = useCallback(
     async (activeRange: UsageRangeKey) => {
@@ -158,90 +173,60 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
     [props.language, props.onLoadBreakdown, props.onLoadSummary],
   );
 
-  const loadQuotas = useCallback(
-    async (mode: 'cache' | 'ifStale' | 'force') => {
-      const seq = ++quotaReqSeqRef.current;
-      const isActiveProbe = mode === 'force' || mode === 'ifStale';
-      if (isActiveProbe) {
-        setQuotaRefreshing(true);
-        lastQuotaAutoRefreshAtRef.current = Date.now();
-      }
-      if (mode === 'force') {
-        setQuotaErrorText(null);
-      }
-      try {
-        const request: MobileUsageQuotasRequest =
-          mode === 'force'
-            ? { forceRefresh: true }
-            : mode === 'ifStale'
-              ? { refreshIfStale: true }
-              : { forceRefresh: false };
-        const qt = await props.onLoadQuotas(request);
-        if (quotaReqSeqRef.current !== seq) return;
-        hasLoadedQuotasRef.current = true;
-        setQuotas(qt);
-        setQuotaErrorText(null);
-
-        // After a fast cache read, automatically trigger a throttled host refresh
-        // when any quota-reporting owner account has missing or stale windows.
-        if (
-          mode === 'cache' &&
-          qt?.scope === 'owner' &&
-          qt.connections.some((c) => c.reportsQuota !== false && (c.stale || c.windows.length === 0)) &&
-          Date.now() - lastQuotaAutoRefreshAtRef.current >= QUOTA_AUTO_REFRESH_MIN_GAP_MS
-        ) {
-          void loadQuotas('ifStale');
-        }
-      } catch (err) {
-        if (quotaReqSeqRef.current !== seq) return;
-        if (mode === 'force') {
-          setQuotaErrorText(formatRemoteErrorMessage(err, props.language));
-        }
-      } finally {
-        if (quotaReqSeqRef.current === seq && isActiveProbe) {
-          setQuotaRefreshing(false);
-        }
-      }
-    },
-    [props.language, props.onLoadQuotas],
-  );
-
-  // Reload usage stats whenever active/host/online/range/manual refresh changes.
+  // Stats lifecycle: reloads summary + breakdown on range/host/online/manual refresh changes.
   useEffect(() => {
     const hostChanged = lastHostKeyRef.current !== props.hostKey;
     lastHostKeyRef.current = props.hostKey;
 
     const currentSignal = props.refreshSignal ?? 0;
-    const isManualRefresh = currentSignal > lastRefreshSignalRef.current;
     lastRefreshSignalRef.current = currentSignal;
 
     if (!props.active || hostChanged) {
       reqSeqRef.current += 1;
-      quotaReqSeqRef.current += 1;
-      lastQuotaAutoRefreshAtRef.current = 0;
-      hasLoadedQuotasRef.current = false;
       setSummary(null);
       setBreakdown({ model: [], executor: [] });
-      setQuotas(null);
       setErrorText(null);
-      setQuotaErrorText(null);
-      setQuotaRefreshing(false);
       if (!props.active) return;
     }
     if (props.isOnline === false) {
       setLoading(false);
-      setQuotaRefreshing(false);
       return;
     }
     void loadStats(range);
-    if (isManualRefresh) {
-      void loadQuotas('force');
-    } else if (hostChanged || !hasLoadedQuotasRef.current) {
-      void loadQuotas('cache');
-    }
-  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, range, loadStats, loadQuotas]);
+  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, range, loadStats]);
 
-  // Refresh stale quotas silently when the app returns to foreground while on Usage.
+  // Quotas lifecycle: completely decoupled from `range` so switching time windows never
+  // interrupts or stalls in-flight quota probes, and reconnecting reloads fresh quotas.
+  useEffect(() => {
+    const controller = quotaControllerRef.current!;
+    const hostChanged = lastQuotaHostKeyRef.current !== props.hostKey;
+    lastQuotaHostKeyRef.current = props.hostKey;
+
+    const currentSignal = props.refreshSignal ?? 0;
+    const isManualRefresh = currentSignal > lastQuotaRefreshSignalRef.current;
+    lastQuotaRefreshSignalRef.current = currentSignal;
+
+    const wasOffline = prevQuotaOnlineRef.current === false && props.isOnline !== false;
+    prevQuotaOnlineRef.current = props.isOnline;
+
+    if (!props.active || hostChanged) {
+      controller.reset();
+      if (!props.active) return;
+    }
+    if (props.isOnline === false) {
+      controller.onOffline();
+      return;
+    }
+    if (isManualRefresh) {
+      void controller.load('force');
+    } else if (wasOffline) {
+      void controller.onReconnect();
+    } else if (hostChanged || !controller.hasLoaded()) {
+      void controller.load('cache');
+    }
+  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal]);
+
+  // Refresh stale owner quotas silently when the app returns to foreground while on Usage.
   useEffect(() => {
     if (!props.active || props.isOnline === false) return;
     let prevState = AppState.currentState;
@@ -249,11 +234,10 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
       const resumed = prevState !== 'active' && nextState === 'active';
       prevState = nextState;
       if (!resumed) return;
-      if (Date.now() - lastQuotaAutoRefreshAtRef.current < QUOTA_FOREGROUND_REFRESH_MS) return;
-      void loadQuotas('ifStale');
+      void quotaControllerRef.current?.onForegroundResume();
     });
     return () => sub.remove();
-  }, [props.active, props.isOnline, loadQuotas]);
+  }, [props.active, props.isOnline]);
 
   const now = Date.now();
   const latestQuotaObservedAt =
@@ -444,7 +428,7 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                   hitSlop={8}
                   onPress={() => {
                     tapSettingsHaptic();
-                    void loadQuotas('force');
+                    void quotaControllerRef.current?.load('force');
                   }}
                   style={({ pressed }) => [
                     styles.quotaRefreshBtn,
@@ -501,62 +485,67 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                               : tMobile(props.language, 'mobile.bots.quotaNotReported'))}
                       </Text>
                     ) : (
-                      conn.windows.map((win, idx) => {
-                        const resetText = formatQuotaResetIn(win.resetsAt, now, props.language);
-                        const pacePct =
-                          typeof win.paceRemainingPercent === 'number' && Number.isFinite(win.paceRemainingPercent)
-                            ? Math.max(2, Math.min(98, win.paceRemainingPercent))
-                            : null;
-                        return (
-                          <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
-                            <View style={styles.rowBetween}>
-                              <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
-                              <View style={styles.quotaWinRight}>
-                                {resetText ? (
-                                  <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}>
-                                    {resetText}
+                      <>
+                        {conn.windows.map((win, idx) => {
+                          const resetText = formatQuotaResetIn(win.resetsAt, now, props.language);
+                          const pacePct =
+                            typeof win.paceRemainingPercent === 'number' && Number.isFinite(win.paceRemainingPercent)
+                              ? Math.max(2, Math.min(98, win.paceRemainingPercent))
+                              : null;
+                          return (
+                            <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
+                              <View style={styles.rowBetween}>
+                                <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
+                                <View style={styles.quotaWinRight}>
+                                  {resetText ? (
+                                    <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}>
+                                      {resetText}
+                                    </Text>
+                                  ) : null}
+                                  <Text
+                                    style={[
+                                      styles.tabularText,
+                                      { color: theme.colors.text, fontSize: 12, fontWeight: '600' },
+                                    ]}
+                                  >
+                                    {Math.round(win.remaining)}%
                                   </Text>
-                                ) : null}
-                                <Text
-                                  style={[
-                                    styles.tabularText,
-                                    { color: theme.colors.text, fontSize: 12, fontWeight: '600' },
-                                  ]}
-                                >
-                                  {Math.round(win.remaining)}%
-                                </Text>
+                                </View>
                               </View>
-                            </View>
-                            <View
-                              style={[styles.barTrack, styles.quotaBarTrack, { backgroundColor: theme.colors.quiet }]}
-                            >
                               <View
-                                style={[
-                                  styles.barFill,
-                                  {
-                                    backgroundColor:
-                                      win.remaining <= 15
-                                        ? theme.colors.danger
-                                        : win.remaining <= 35
-                                          ? theme.colors.warning
-                                          : theme.colors.accent,
-                                    width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
-                                  },
-                                ]}
-                              />
-                              {pacePct !== null ? (
+                                style={[styles.barTrack, styles.quotaBarTrack, { backgroundColor: theme.colors.quiet }]}
+                              >
                                 <View
-                                  pointerEvents="none"
                                   style={[
-                                    styles.quotaPaceMarker,
-                                    { left: `${pacePct}%`, backgroundColor: theme.colors.text },
+                                    styles.barFill,
+                                    {
+                                      backgroundColor:
+                                        win.remaining <= 15
+                                          ? theme.colors.danger
+                                          : win.remaining <= 35
+                                            ? theme.colors.warning
+                                            : theme.colors.accent,
+                                      width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
+                                    },
                                   ]}
                                 />
-                              ) : null}
+                                {pacePct !== null ? (
+                                  <View
+                                    pointerEvents="none"
+                                    style={[
+                                      styles.quotaPaceMarker,
+                                      { left: `${pacePct}%`, backgroundColor: theme.colors.text },
+                                    ]}
+                                  />
+                                ) : null}
+                              </View>
                             </View>
-                          </View>
-                        );
-                      })
+                          );
+                        })}
+                        {connErr ? (
+                          <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{connErr}</Text>
+                        ) : null}
+                      </>
                     )}
                   </View>
                 );

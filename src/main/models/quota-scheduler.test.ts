@@ -228,9 +228,19 @@ test('QuotaRefreshScheduler warms up on start, excludes Antigravity from periodi
       baseUrl: 'https://api.deepseek.com',
     });
     const codex = makeConnection({ id: 'c-codex', name: 'OpenAI · Codex', kind: 'codex', authMode: 'local' });
+    const failedAuth = makeConnection({
+      id: 'c-xai-failed',
+      name: 'xAI Failed',
+      kind: 'pi',
+      presetId: 'xai-api',
+      authMode: 'oauth',
+      authStatus: 'failed',
+      baseUrl: 'https://api.x.ai/v1',
+    });
     store.put(TABLE.connection, agy);
     store.put(TABLE.connection, deepseek);
     store.put(TABLE.connection, codex);
+    store.put(TABLE.connection, failedAuth);
 
     // Seed fresh Codex quota so post-run Codex skip is exercised.
     writeQuota(store, codex, {
@@ -252,7 +262,8 @@ test('QuotaRefreshScheduler warms up on start, excludes Antigravity from periodi
     });
 
     scheduler.start();
-    // Wait for startup warm-up to run once (includes Antigravity and DeepSeek, skips fresh Codex).
+    // Wait for startup warm-up to run once (includes authenticated Antigravity and DeepSeek,
+    // skips fresh Codex and authStatus='failed' connections).
     await new Promise((resolve) => setTimeout(resolve, 40));
     const startupIds = calls.map((c) => c.id).sort();
     assert.deepEqual(startupIds, ['c-agy', 'c-ds']);

@@ -223,4 +223,35 @@ describe('UsageSettings account quota auto-refresh & stale display', () => {
     expect(quotaCalls[0]?.input).toEqual({ refreshIfStale: true });
     expect(view.container.textContent).toContain('100%');
   });
+
+  it('surfaces inline error message alongside preserved historical windows when refresh fails', async () => {
+    const now = Date.now();
+    const staleWithWindow: UsageQuotaConnectionView[] = [
+      {
+        connectionId: 'c-codex',
+        connectionName: 'OpenAI · Codex',
+        harness: 'codex',
+        reportsQuota: true,
+        observedAt: now - 2 * 3_600_000,
+        stale: true,
+        blocked: false,
+        windows: [
+          { label: '7d', remaining: 47, minutes: 10_080, resetsAt: now + 3 * 86_400_000, paceRemainingPercent: 43 },
+        ],
+      },
+    ];
+
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeDashboard(staleWithWindow),
+        'usage.quotas': () => staleWithWindow.map((item) => ({ ...item, refreshError: 'MODEL_AUTH_REQUIRED' })),
+      },
+    });
+    unmount = view.unmount;
+
+    await flushUi(5);
+
+    expect(view.container.textContent).toContain('47%');
+    expect(view.container.textContent).toContain('Sign-in expired');
+  });
 });

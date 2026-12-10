@@ -170,11 +170,23 @@
   min-width: 0;
 }
 
+.usage-quota-windows-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
 .usage-quota-windows {
   display: flex;
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.usage-quota-inline-error {
+  font-size: 11.5px;
+  line-height: 1.35;
 }
 
 .usage-quota-window {

@@ -165,45 +165,23 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     'usage.quotas': async (input) => {
       const force = input.forceRefresh === true;
       const refreshIfStale = !force && input.refreshIfStale === true;
-      const current = queryUsageQuotas(store, reportsQuotaFor);
-      if ((force || refreshIfStale) && options.refreshConnectionQuota) {
-        const targets = current.filter((item) => {
-          if (!item.reportsQuota) return false;
-          if (force) return true;
-          return item.stale === true || item.windows.length === 0;
-        });
-        if (targets.length === 0) return current;
-        const settled = await Promise.allSettled(
-          targets.map((item) => options.refreshConnectionQuota!(item.connectionId, force)),
-        );
-        const errorByConnection = new Map<string, string>();
-        settled.forEach((result, idx) => {
-          if (result.status === 'rejected') {
-            const reason = result.reason;
-            const details =
-              reason && typeof reason === 'object' && 'details' in reason
-                ? (reason as { details?: Record<string, unknown> }).details
-                : undefined;
-            // Passive `refreshIfStale` skips connections currently in failure backoff without
-            // surfacing transient throttle errors as hard UI failures.
-            if (refreshIfStale && details?.backoff === true) return;
-            const code =
-              reason &&
-              typeof reason === 'object' &&
-              'code' in reason &&
-              typeof (reason as { code?: unknown }).code === 'string'
-                ? (reason as { code: string }).code
-                : 'MODEL_QUOTA_UNAVAILABLE';
-            errorByConnection.set(targets[idx]!.connectionId, code);
-          }
+      if ((force || refreshIfStale) && quotaScheduler) {
+        const errors = await quotaScheduler.refreshEligible({
+          force,
+          includeAntigravity: true,
+          requireAuthPassed: false,
+          reason: force ? 'manual' : 'usage_view',
         });
         cachedTraySummary = undefined;
         return queryUsageQuotas(store, reportsQuotaFor).map((item) => {
-          const refreshError = errorByConnection.get(item.connectionId);
-          return refreshError ? { ...item, refreshError } : item;
+          const entry = errors.get(item.connectionId);
+          // Passive `refreshIfStale` skips connections currently in failure backoff without
+          // surfacing transient throttle errors as hard UI failures.
+          if (!entry || (refreshIfStale && entry.backoff)) return item;
+          return { ...item, refreshError: entry.code };
         });
       }
-      return current;
+      return queryUsageQuotas(store, reportsQuotaFor);
     },
     'usage.pricingStatus': () => getPricingStatus(),
     'usage.refreshPricing': async () => {

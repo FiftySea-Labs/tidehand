@@ -17,7 +17,7 @@ import {
 } from '../../../shared/runtime-descriptors';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -51,6 +51,7 @@ export function ProviderDetail(props: {
 }) {
   const { t, language } = usePreferences();
   const { formatError } = useI18n();
+  const remote = useRemoteContext();
   const [tab, setTab] = createSignal<'account' | 'catalogue'>('account');
   const [feedback, setFeedback] = createSignal('');
   const [testingConn, setTestingConn] = createSignal(false);
@@ -74,7 +75,9 @@ export function ProviderDetail(props: {
       return {
         id: conn.id,
         epoch: conn.identityEpoch,
-        eligible: Boolean(conn.reportsQuota && conn.enabled && !conn.disconnected && conn.authStatus === 'passed'),
+        eligible: Boolean(
+          !remote.isRemote() && conn.reportsQuota && conn.enabled && !conn.disconnected && conn.authStatus === 'passed',
+        ),
         needsRefresh: Boolean(!conn.quota || conn.quotaStale || conn.quota.windows.length === 0),
       };
     },
@@ -541,10 +544,12 @@ export function ProviderDetail(props: {
           >
             <div class="provider-section">
               <div class="provider-section-head">
-                <div class="usage-section-title">
+                <div class="provider-quota-title">
                   <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
                   <Show when={props.connection.quota?.observedAt}>
-                    {(ts) => <span class="muted usage-quota-meta">{formatQuotaUpdatedAt(ts(), Date.now(), t)}</span>}
+                    {(ts) => (
+                      <span class="muted provider-quota-updated">{formatQuotaUpdatedAt(ts(), Date.now(), t)}</span>
+                    )}
                   </Show>
                 </div>
                 <Show when={props.connection.reportsQuota && props.connection.authStatus === 'passed'}>
