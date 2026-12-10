@@ -3,7 +3,7 @@ import type { UsageQuotaConnectionView } from '../../../../shared/usage';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
-import { formatResetIn } from '../usage-format';
+import { formatQuotaAge, formatQuotaUpdatedAt, formatResetIn } from '../usage-format';
 
 export function QuotaStrip(props: {
   quotas: UsageQuotaConnectionView[];
@@ -30,18 +30,38 @@ export function QuotaStrip(props: {
     }
   }
 
+  const latestObservedAt = () => {
+    let latest: number | undefined;
+    for (const item of props.quotas) {
+      if (item.observedAt && (!latest || item.observedAt > latest)) latest = item.observedAt;
+    }
+    return latest;
+  };
+
   return (
     <Show when={props.quotas.length > 0}>
       <section class="usage-section usage-quota-section" aria-label={t('desktop.usage.accountQuotas')}>
         <header class="usage-section-head">
-          <h3>{t('desktop.usage.accountQuotas')}</h3>
+          <div class="usage-section-title">
+            <h3>{t('desktop.usage.accountQuotas')}</h3>
+            <Show
+              when={props.refreshing}
+              fallback={
+                <Show when={latestObservedAt()}>
+                  {(ts) => <span class="usage-quota-meta">{formatQuotaUpdatedAt(ts(), now(), t)}</span>}
+                </Show>
+              }
+            >
+              <span class="usage-quota-meta">{t('desktop.usage.refreshingQuotas')}</span>
+            </Show>
+          </div>
           <div class="usage-section-actions">
             <a class="text-link usage-subtle-link" href={href('settings/models')}>
               {t('desktop.usage.manageProviders')}
             </a>
             <button
               type="button"
-              class="icon-button outlined"
+              class={`icon-button outlined${props.refreshing ? ' usage-refresh-spinning' : ''}`}
               disabled={props.refreshing}
               aria-label={t('desktop.usage.refreshQuotas')}
               title={t('desktop.usage.refreshQuotas')}
@@ -60,6 +80,9 @@ export function QuotaStrip(props: {
                   <Show when={item.accountLabel}>
                     <span class="muted">{item.accountLabel}</span>
                   </Show>
+                  <Show when={item.stale && item.observedAt && item.windows.length > 0}>
+                    <span class="usage-quota-age">{formatQuotaAge(item.observedAt, now(), t)}</span>
+                  </Show>
                   <Show when={item.blocked}>
                     <span class="usage-badge danger">{t('desktop.usage.limitReached')}</span>
                   </Show>
@@ -75,9 +98,11 @@ export function QuotaStrip(props: {
                       }
                     >
                       {errorLabel(props.errors?.[item.connectionId] ?? props.errors?.__all__ ?? item.refreshError) ??
-                        (item.reportsQuota
-                          ? t('desktop.usage.clickRefreshToReadLive')
-                          : t('desktop.usage.quotaNotReported'))}
+                        (props.refreshing && item.reportsQuota
+                          ? t('desktop.usage.refreshingQuotas')
+                          : item.reportsQuota
+                            ? t('desktop.usage.clickRefreshToReadLive')
+                            : t('desktop.usage.quotaNotReported'))}
                     </span>
                   }
                 >

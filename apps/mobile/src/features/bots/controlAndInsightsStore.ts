@@ -258,6 +258,13 @@ export function normalizeUsageBreakdownRows(raw: unknown): MobileUsageBreakdownR
   return out;
 }
 
+export type MobileUsageQuotasRequest =
+  | boolean
+  | {
+      forceRefresh?: boolean;
+      refreshIfStale?: boolean;
+    };
+
 export type MobileUsageQuotasResult =
   | {
       scope: 'owner';
@@ -265,9 +272,14 @@ export type MobileUsageQuotasResult =
         connectionId: string;
         connectionName: string;
         harness: string;
+        providerKey?: string;
         accountLabel?: string;
         reportsQuota?: boolean;
+        observedAt?: number;
+        stale?: boolean;
         blocked?: boolean;
+        credits?: boolean;
+        refreshError?: string;
         windows: Array<{
           label: string;
           remaining: number;

@@ -36,6 +36,19 @@ import './usage.css';
 
 type PresetRange = 'today' | '7d' | '30d' | 'all';
 
+const QUOTA_AUTO_REFRESH_INTERVAL_MS = 5 * 60_000;
+const QUOTA_AUTO_REFRESH_CHECK_MS = 60_000;
+const QUOTA_AUTO_REFRESH_MIN_GAP_MS = 60_000;
+
+function extractQuotaConnections(raw: unknown): UsageQuotaConnectionView[] | undefined {
+  if (Array.isArray(raw)) return raw as UsageQuotaConnectionView[];
+  if (raw && typeof raw === 'object' && 'connections' in raw) {
+    const conns = (raw as { connections?: unknown }).connections;
+    if (Array.isArray(conns)) return conns as UsageQuotaConnectionView[];
+  }
+  return undefined;
+}
+
 export function UsageSettings(props: { desktop?: boolean }) {
   const { language, t } = usePreferences();
   const remote = useRemoteContext();
@@ -48,12 +61,14 @@ export function UsageSettings(props: { desktop?: boolean }) {
   const [runLimit, setRunLimit] = createSignal(20);
   const [quotaRefreshing, setQuotaRefreshing] = createSignal(false);
   const [quotaErrors, setQuotaErrors] = createSignal<Record<string, string>>({});
+  const [liveQuotas, setLiveQuotas] = createSignal<UsageQuotaConnectionView[] | undefined>();
   const [pricingSyncing, setPricingSyncing] = createSignal(false);
   const [exporting, setExporting] = createSignal(false);
   const [actionMessage, setActionMessage] = createSignal('');
   const [dailyBudgetInput, setDailyBudgetInput] = createSignal('');
   const [monthlyBudgetInput, setMonthlyBudgetInput] = createSignal('');
-  let autoQuotaRefreshed = false;
+  let lastQuotaRefreshAttemptAt = 0;
+  let lastQuotaHostKey = '';
   let budgetHydrated = false;
 
   const selectedDay = () => (range().startsWith('day:') ? range().slice(4) : null);
@@ -74,7 +89,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
           }
         : undefined,
     true,
-    { scopes: ['usage', 'runs'], debounceMs: 2_500 },
+    { scopes: ['usage', 'runs', 'model_connection_quota'], debounceMs: 2_500 },
   );
 
   const handleDaySelect = (day: string) => {
@@ -83,13 +98,17 @@ export function UsageSettings(props: { desktop?: boolean }) {
     else setRange(`day:${day}`);
   };
 
-  async function refreshQuotas() {
-    if (quotaRefreshing()) return;
+  async function refreshQuotas(options?: { force?: boolean }) {
+    if (!props.desktop || quotaRefreshing()) return;
+    const force = options?.force !== false;
     setQuotaRefreshing(true);
+    lastQuotaRefreshAttemptAt = Date.now();
     try {
-      const updated = await invoke<UsageQuotaConnectionView[]>('usage.quotas', { forceRefresh: true });
+      const raw = await invoke<unknown>('usage.quotas', force ? { forceRefresh: true } : { refreshIfStale: true });
+      const updated = extractQuotaConnections(raw);
       const nextErrors: Record<string, string> = {};
-      if (Array.isArray(updated)) {
+      if (updated) {
+        setLiveQuotas(updated);
         for (const item of updated) {
           if (item.refreshError) nextErrors[item.connectionId] = item.refreshError;
         }
@@ -97,21 +116,72 @@ export function UsageSettings(props: { desktop?: boolean }) {
       setQuotaErrors(nextErrors);
       dashboard.refresh();
     } catch {
-      setQuotaErrors({ __all__: 'MODEL_QUOTA_UNAVAILABLE' });
+      if (force) setQuotaErrors({ __all__: 'MODEL_QUOTA_UNAVAILABLE' });
     } finally {
       setQuotaRefreshing(false);
     }
   }
 
-  // Automatically fetch live subscription quota once when opening Usage if no snapshot is cached yet.
+  const displayedQuotas = () => liveQuotas() ?? dashboard.data()?.quotas ?? [];
+
+  // Reset host-scoped quota overrides when switching between local and remote hosts.
   createEffect(
-    () => (props.desktop && !remote.isRemote() ? dashboard.data()?.quotas : undefined),
-    (quotas) => {
-      if (!quotas || autoQuotaRefreshed || remote.isRemote()) return;
-      autoQuotaRefreshed = true;
-      if (quotas.some((item) => item.reportsQuota && item.windows.length === 0)) {
-        void refreshQuotas();
+    () => remote.activeHost()?.hostId ?? 'local',
+    (hostKey) => {
+      if (hostKey !== lastQuotaHostKey) {
+        lastQuotaHostKey = hostKey;
+        lastQuotaRefreshAttemptAt = 0;
+        setLiveQuotas(undefined);
+        setQuotaErrors({});
       }
+    },
+  );
+
+  // Sync liveQuotas when dashboard delivers a newer snapshot.
+  createEffect(
+    () => dashboard.data()?.quotas,
+    (quotas) => {
+      if (quotas && !quotaRefreshing()) {
+        setLiveQuotas(quotas);
+      }
+    },
+  );
+
+  // Automatically refresh missing or stale subscription/balance quotas when opening Usage
+  // (works for both local host and connected remote Mac host).
+  createEffect(
+    () => (props.desktop ? dashboard.data()?.quotas : undefined),
+    (quotas) => {
+      if (!quotas || quotaRefreshing()) return;
+      const needsRefresh = quotas.some((item) => item.reportsQuota && (item.stale || item.windows.length === 0));
+      if (!needsRefresh) return;
+      if (Date.now() - lastQuotaRefreshAttemptAt < QUOTA_AUTO_REFRESH_MIN_GAP_MS) return;
+      void refreshQuotas({ force: false });
+    },
+  );
+
+  // Keep visible Usage page fresh without polling while hidden/backgrounded.
+  createEffect(
+    () => Boolean(props.desktop),
+    (enabled) => {
+      if (!enabled || typeof window === 'undefined' || typeof document === 'undefined') return;
+      const refreshWhenDue = () => {
+        if (document.hidden || quotaRefreshing()) return;
+        const current = displayedQuotas();
+        const hasQuotaAccounts = current.some((item) => item.reportsQuota);
+        if (!hasQuotaAccounts) return;
+        const due = Date.now() - lastQuotaRefreshAttemptAt >= QUOTA_AUTO_REFRESH_INTERVAL_MS;
+        const hasStale = current.some((item) => item.reportsQuota && (item.stale || item.windows.length === 0));
+        if (due || (hasStale && Date.now() - lastQuotaRefreshAttemptAt >= QUOTA_AUTO_REFRESH_MIN_GAP_MS)) {
+          void refreshQuotas({ force: false });
+        }
+      };
+      const timer = window.setInterval(refreshWhenDue, QUOTA_AUTO_REFRESH_CHECK_MS);
+      document.addEventListener('visibilitychange', refreshWhenDue);
+      return () => {
+        window.clearInterval(timer);
+        document.removeEventListener('visibilitychange', refreshWhenDue);
+      };
     },
   );
 
@@ -227,7 +297,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
               disabled={dashboard.loading()}
               aria-label={t('desktop.usage.refreshUsage')}
               title={t('desktop.usage.refreshUsage')}
-              onClick={() => dashboard.refresh()}
+              onClick={() => {
+                dashboard.refresh();
+                void refreshQuotas({ force: false });
+              }}
             >
               <Icon name="refresh" />
             </button>
@@ -312,10 +385,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
           {(data) => (
             <>
               <QuotaStrip
-                quotas={data().quotas}
+                quotas={displayedQuotas()}
                 errors={quotaErrors()}
                 refreshing={quotaRefreshing()}
-                onRefresh={() => void refreshQuotas()}
+                onRefresh={() => void refreshQuotas({ force: true })}
               />
 
               <Show when={data().budgetStatus.dailyState !== 'ok' || data().budgetStatus.monthlyState !== 'ok'}>

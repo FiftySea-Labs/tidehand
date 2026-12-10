@@ -465,11 +465,58 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
   };
 }
 
+export const QUOTA_DEFAULT_CACHE_TTL_MS = 5 * 60_000;
+
+export interface StoredQuotaSnapshot {
+  quota?: RouteQuota;
+  stale: boolean;
+  ttlMs: number;
+}
+
+export function quotaCacheTtlMs(connection: Pick<Connection, 'kind'>): number {
+  return connection.kind === 'antigravity' ? ANTIGRAVITY_QUOTA_CACHE_TTL_MS : QUOTA_DEFAULT_CACHE_TTL_MS;
+}
+
+/**
+ * Reads the persisted quota snapshot for UI display without discarding stale entries.
+ * Windows whose `resetsAt` has already passed are stripped while preserving `observedAt`
+ * and flagging `stale: true` so surfaces can show the last valid reading while refreshing.
+ */
+export function readQuotaSnapshot(store: Store, connection: Connection, now = Date.now()): StoredQuotaSnapshot {
+  const ttlMs = quotaCacheTtlMs(connection);
+  if (connection.kind === 'antigravity' && connection.authMode === 'api-key') {
+    return { quota: undefined, stale: false, ttlMs };
+  }
+  const row = store.get(TABLE.quota, destination(connection));
+  const raw = row?.quota as RouteQuota | undefined;
+  if (!raw) return { quota: undefined, stale: true, ttlMs };
+  const crossedReset = raw.windows.some(
+    (window) => window.resetsAt && raw.observedAt < window.resetsAt && window.resetsAt <= now,
+  );
+  const expired = now - raw.observedAt > ttlMs;
+  const activeWindows = raw.windows.filter((window) => !window.resetsAt || window.resetsAt > now);
+  const stillBlocked =
+    raw.accountBlocked === true
+      ? true
+      : activeWindows.length > 0
+        ? Boolean(raw.blocked && activeWindows.some((window) => window.remaining <= 0))
+        : false;
+  return {
+    quota: {
+      ...raw,
+      windows: activeWindows,
+      blocked: stillBlocked,
+    },
+    stale: expired || crossedReset,
+    ttlMs,
+  };
+}
+
 export function readQuota(store: Store, connection: Connection, now = Date.now()): RouteQuota | undefined {
   if (connection.kind === 'antigravity' && connection.authMode === 'api-key') return undefined;
   const row = store.get(TABLE.quota, destination(connection));
   const quota = row?.quota as RouteQuota | undefined;
-  const ttlMs = connection.kind === 'antigravity' ? ANTIGRAVITY_QUOTA_CACHE_TTL_MS : 5 * 60_000;
+  const ttlMs = quotaCacheTtlMs(connection);
   if (!quota || now - quota.observedAt <= ttlMs) return quota;
   const blocked = quota.windows.filter((window) => window.remaining === 0 && window.resetsAt && window.resetsAt > now);
   return blocked.length && !quota.credits ? { ...quota, windows: blocked, blocked: false } : undefined;

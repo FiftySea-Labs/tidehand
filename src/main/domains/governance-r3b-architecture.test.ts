@@ -95,7 +95,7 @@ test('R3b.1: allowlist derives 100% from REMOTE_ACTION_CONTRACTS with bit-for-bi
   assert.equal(REMOTE_WRITE_ACTIONS.length, 34);
   assert.equal(Object.keys(REMOTE_CAPABILITY_ACTIONS).length, 174);
   assert.equal(COALESCABLE_READ_ACTIONS.size, 33);
-  assert.equal(Object.keys(REMOTE_ACTION_TIMEOUT_MS).length, 23);
+  assert.equal(Object.keys(REMOTE_ACTION_TIMEOUT_MS).length, 24);
 
   for (const [action, contract] of Object.entries(REMOTE_ACTION_CONTRACTS)) {
     assert.equal(REMOTE_READ_ACTION_SET.has(action), contract.access === 'remote_read');

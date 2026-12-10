@@ -81,6 +81,29 @@ export function formatResetIn(resetsAt: number | undefined, now: number, t: Desk
   return t('desktop.usage.resetsInDH', { days, remH });
 }
 
+export function formatQuotaUpdatedAt(observedAt: number | undefined, now: number, t: DesktopTranslate): string {
+  if (!observedAt || !Number.isFinite(observedAt)) return '';
+  const diffMs = Math.max(0, now - observedAt);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return t('desktop.usage.quotaUpdatedJustNow');
+  if (mins < 60) return t('desktop.usage.quotaUpdatedMinutesAgo', { mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t('desktop.usage.quotaUpdatedHoursAgo', { hours });
+  const days = Math.floor(hours / 24);
+  return t('desktop.usage.quotaUpdatedDaysAgo', { days });
+}
+
+export function formatQuotaAge(observedAt: number | undefined, now: number, t: DesktopTranslate): string {
+  if (!observedAt || !Number.isFinite(observedAt)) return '';
+  const diffMs = Math.max(0, now - observedAt);
+  const mins = Math.max(1, Math.floor(diffMs / 60_000));
+  if (mins < 60) return t('desktop.usage.quotaAgeMinutes', { mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t('desktop.usage.quotaAgeHours', { hours });
+  const days = Math.floor(hours / 24);
+  return t('desktop.usage.quotaAgeDays', { days });
+}
+
 export function chartColorVar(colorIndex: number): string {
   if (colorIndex >= 1 && colorIndex <= 6) return `var(--chart-${colorIndex})`;
   return 'var(--muted)';

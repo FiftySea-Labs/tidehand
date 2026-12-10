@@ -12,6 +12,7 @@ import {
   type MobileSkillDetail,
   type MobileSkillSummary,
   type MobileUsageBreakdownRow,
+  type MobileUsageQuotasRequest,
   type MobileUsageQuotasResult,
   type MobileUsageSummary,
   type MobileWorkspaceTreeEntry,
@@ -259,10 +260,17 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const getUsageQuotas = useCallback(
-    async (forceRefresh = false): Promise<MobileUsageQuotasResult | null> => {
+    async (options: MobileUsageQuotasRequest = false): Promise<MobileUsageQuotasResult | null> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileUsageQuotasResult>('usage.quotas', { forceRefresh });
+      const payload =
+        typeof options === 'boolean'
+          ? { forceRefresh: options }
+          : {
+              forceRefresh: options.forceRefresh === true,
+              ...(options.refreshIfStale ? { refreshIfStale: true } : {}),
+            };
+      return rpc.invoke<MobileUsageQuotasResult>('usage.quotas', payload);
     },
     [getActiveRpc],
   );

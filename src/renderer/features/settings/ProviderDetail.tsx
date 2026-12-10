@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
 import {
@@ -28,6 +28,7 @@ import { ChatGptConnect } from '../onboarding/ChatGptConnect';
 import { OAuthConnect } from './OAuthConnect';
 import { presetLabel } from './ProviderEndpointForm';
 import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
+import { formatQuotaUpdatedAt } from '../usage/usage-format';
 import { strategyLabel } from './route-labels';
 import type { ModelConnection, ModelDirectory } from './model-types';
 
@@ -64,7 +65,35 @@ export function ProviderDetail(props: {
   let menuRef: HTMLDivElement | undefined;
   let renewTimer: ReturnType<typeof setTimeout> | undefined;
   let renewGen = 0;
+  const autoQuotaRefreshedAt = new Map<string, number>();
   const action = createHostAction();
+
+  createEffect(
+    () => {
+      const conn = props.connection;
+      return {
+        id: conn.id,
+        epoch: conn.identityEpoch,
+        eligible: Boolean(conn.reportsQuota && conn.enabled && !conn.disconnected && conn.authStatus === 'passed'),
+        needsRefresh: Boolean(!conn.quota || conn.quotaStale || conn.quota.windows.length === 0),
+      };
+    },
+    (state) => {
+      if (!state.eligible || !state.needsRefresh) return;
+      const key = `${state.id}:${state.epoch}`;
+      const now = Date.now();
+      const prev = autoQuotaRefreshedAt.get(key) ?? 0;
+      if (now - prev < 60_000) return;
+      autoQuotaRefreshedAt.set(key, now);
+      void invoke('models.refreshQuota', { connectionId: state.id, force: false })
+        .then(() => {
+          refreshHostViews();
+        })
+        .catch(() => {
+          // Best-effort passive refresh; manual Refresh button surfaces explicit errors.
+        });
+    },
+  );
 
   function stopRenewPolling() {
     renewGen++;
@@ -512,7 +541,12 @@ export function ProviderDetail(props: {
           >
             <div class="provider-section">
               <div class="provider-section-head">
-                <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
+                <div class="usage-section-title">
+                  <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
+                  <Show when={props.connection.quota?.observedAt}>
+                    {(ts) => <span class="muted usage-quota-meta">{formatQuotaUpdatedAt(ts(), Date.now(), t)}</span>}
+                  </Show>
+                </div>
                 <Show when={props.connection.reportsQuota && props.connection.authStatus === 'passed'}>
                   <Action
                     icon="refresh"

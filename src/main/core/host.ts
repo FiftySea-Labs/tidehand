@@ -170,6 +170,7 @@ export type CoreHostAdapters = {
     onSyncCrashReporter?: (payload: CrashReporterSyncPayload) => void;
   };
   autoSyncModelCatalog?: boolean;
+  autoRefreshAccountQuotas?: boolean;
 };
 
 const UNSUPPORTED_PERMISSIONS: MacPermissionsSnapshot = {
@@ -405,6 +406,7 @@ export function createCoreHost(
   const usage = createUsageService(store, {
     root,
     autoSyncCatalog: adapters.autoSyncModelCatalog,
+    autoRefreshQuotas: adapters.autoRefreshAccountQuotas ?? adapters.autoSyncModelCatalog,
     refreshConnectionQuota: async (connectionId, force = true) => {
       await models.handlers['models.refreshQuota']?.({ connectionId, force });
     },
