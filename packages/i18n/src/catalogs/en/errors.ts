@@ -112,6 +112,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_UPSTREAM_TEMPORARY': 'The model provider is temporarily unavailable. Retry in a moment.',
   'errors.host.MODEL_AUTH_REQUIRED': 'Check the credentials in model settings.',
   'errors.host.MODEL_QUOTA_EXHAUSTED': 'The selected sources are out of quota. Try again after the next reset.',
+  'errors.host.MODEL_QUOTA_TIMEOUT': 'Quota refresh timed out. Check your network or proxy settings and try again.',
   'errors.host.MODEL_RATE_LIMITED': 'This source hit a rate limit. Retry later or switch to another source.',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
     'OpenCode Zen free usage limit reached. Wait for reset, add an OpenCode API key in Models & Providers, or switch to another provider.',

@@ -461,6 +461,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.quotaSignInExpired': 'Sign-in expired — renew on Mac',
   'mobile.bots.quotaRuntimeUnavailable': 'CLI runtime unavailable on Mac',
   'mobile.bots.quotaRateLimited': 'Rate limited — try again shortly',
+  'mobile.bots.quotaRefreshTimedOut': 'Quota refresh timed out — check Mac network or proxy',
   'mobile.bots.quotaRefreshFailed': 'Quota refresh failed — tap refresh to retry',
   'mobile.bots.quotaUpdatedJustNow': 'Updated just now',
   'mobile.bots.quotaUpdatedMinutesAgo': 'Updated {mins}m ago',

@@ -174,6 +174,7 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.provider2': 'Provider',
   'desktop.usage.quotaNotReported': 'Quota not reported',
   'desktop.usage.quotaRefreshFailedTryAgain': 'Quota refresh failed — try again',
+  'desktop.usage.quotaRefreshTimedOut': 'Quota refresh timed out — check network or proxy',
   'desktop.usage.rateLimitedTryAgainShortly': 'Rate limited — try again shortly',
   'desktop.usage.reason': 'Reason',
   'desktop.usage.reasoning': 'Reasoning',

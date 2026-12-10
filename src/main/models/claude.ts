@@ -347,18 +347,52 @@ export function createClaude(
       const configDir = await profiles.prepare(connection);
       const token = await readClaudeOAuthAccessToken(configDir, connection.authMode === 'local');
       if (!token) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
-      const res = await getModelNetworkFetch()(CLAUDE_OAUTH_USAGE_URL, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'anthropic-beta': 'oauth-2025-04-20',
-          accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(6_000),
-      });
-      if (!res.ok) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
-      const parsed = parseClaudeOAuthUsage(await res.json());
+      let res: Response;
+      try {
+        res = await getModelNetworkFetch()(CLAUDE_OAUTH_USAGE_URL, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'anthropic-beta': 'oauth-2025-04-20',
+            accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6_000),
+        });
+      } catch (error) {
+        const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
+        if (name === 'TimeoutError' || name === 'AbortError') {
+          log.warn('Claude OAuth quota request timed out');
+          throw new HostError('MODEL_QUOTA_TIMEOUT');
+        }
+        log.warn('Claude OAuth quota request failed', { error: name || 'unknown' });
+        throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      }
+      if (!res.ok) {
+        const rawAuthHeader = res.headers.get('www-authenticate')?.trim();
+        const authHint = rawAuthHeader ? redactText(rawAuthHeader, { maxLength: 160 }) : undefined;
+        void res.body?.cancel();
+        log.warn('Claude OAuth quota endpoint returned non-OK status', {
+          httpStatus: res.status,
+          ...(authHint ? { authHint } : {}),
+        });
+        if (res.status === 401 || res.status === 403) throw new HostError('MODEL_AUTH_REQUIRED');
+        if (res.status === 429) throw new HostError('MODEL_RATE_LIMITED');
+        throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      }
+      let payload: unknown;
+      try {
+        payload = await res.json();
+      } catch (error) {
+        const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
+        if (name === 'TimeoutError' || name === 'AbortError') {
+          log.warn('Claude OAuth quota response body timed out');
+          throw new HostError('MODEL_QUOTA_TIMEOUT');
+        }
+        log.warn('Claude OAuth quota endpoint returned invalid JSON');
+        throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      }
+      const parsed = parseClaudeOAuthUsage(payload);
       if (!parsed) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
       return parsed;
     },

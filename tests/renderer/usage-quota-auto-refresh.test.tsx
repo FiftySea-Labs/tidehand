@@ -254,4 +254,28 @@ describe('UsageSettings account quota auto-refresh & stale display', () => {
     expect(view.container.textContent).toContain('47%');
     expect(view.container.textContent).toContain('Sign-in expired');
   });
+
+  it('renders dedicated timeout guidance for MODEL_QUOTA_TIMEOUT errors', async () => {
+    const emptyQuota: UsageQuotaConnectionView[] = [
+      {
+        connectionId: 'c-agy',
+        connectionName: 'Google · Antigravity',
+        harness: 'antigravity',
+        reportsQuota: true,
+        windows: [],
+      },
+    ];
+
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeDashboard(emptyQuota),
+        'usage.quotas': () => emptyQuota.map((item) => ({ ...item, refreshError: 'MODEL_QUOTA_TIMEOUT' })),
+      },
+    });
+    unmount = view.unmount;
+
+    await flushUi(5);
+
+    expect(view.container.textContent).toContain('Quota refresh timed out');
+  });
 });

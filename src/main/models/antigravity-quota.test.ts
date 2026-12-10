@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, ANTIGRAVITY_TOKEN_FILE } from './antigravity-profile';
 import {
+  ANTIGRAVITY_PROXY_TARGET_URL,
   ANTIGRAVITY_QUOTA_ARGS,
+  ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS,
   ANTIGRAVITY_WSL_ENV_VALUE,
   createAntigravityQuotaReader,
   parseAntigravityUsageOutput,
   parseAntigravityUsageText,
   resolveAntigravityQuotaTarget,
+  sanitizeAntigravityStderrHint,
   stripAnsi,
 } from './antigravity-quota';
 import { ChildProcesses } from './process';
@@ -275,7 +278,7 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
       .map((line) => JSON.parse(line));
     assert.equal(logLines.length, 2, 'Single-flight must coalesce 3 concurrent subA reads into 1 subprocess');
     for (const entry of logLines) {
-      assert.deepEqual(entry.args, [...ANTIGRAVITY_QUOTA_ARGS]);
+      assert.deepEqual(entry.args, [...ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS]);
       assert.equal(entry.wsl, ANTIGRAVITY_WSL_ENV_VALUE);
       assert.equal(entry.noUpdate, 'true');
       assert.match(entry.firstPathDir, /noop-bin$/);
@@ -341,7 +344,7 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
     });
     await assert.rejects(
       timeoutReader.read(subA),
-      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'MODEL_QUOTA_UNAVAILABLE',
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'MODEL_QUOTA_TIMEOUT',
     );
     timeoutReader.close();
     authReader.close();
@@ -350,4 +353,196 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
     await processes.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('createAntigravityQuotaReader injects resolved system proxy env and falls back to legacy `-p /usage` on older CLI', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-agy-quota-proxy-'));
+  const processes = new ChildProcesses();
+  const profileRoot = join(dir, 'profiles');
+  const localHome = join(dir, 'local-gemini');
+  const callsLog = join(dir, 'calls.log');
+
+  try {
+    const profiles = antigravityProfiles(profileRoot, localHome);
+    const sub: Connection = {
+      id: 'sub-proxy',
+      profileId: '44444444-4444-4444-8444-444444444444',
+      version: 1,
+      name: 'Antigravity Legacy CLI',
+      kind: 'antigravity',
+      authMode: 'subscription',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const tokenDir = join(profileRoot, sub.profileId!, ANTIGRAVITY_APP_DATA);
+    await mkdir(tokenDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(tokenDir, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'legacy@example.com' }), {
+      mode: 0o600,
+    });
+
+    const legacyCli = await createFakeUsageCli(
+      dir,
+      `
+      import { appendFileSync } from 'node:fs';
+      const args = process.argv.slice(2);
+      appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({
+        args,
+        httpsProxy: process.env.HTTPS_PROXY,
+        httpProxy: process.env.HTTP_PROXY,
+        noProxy: process.env.NO_PROXY,
+      }) + '\\n');
+      if (args[0] === 'usage') {
+        process.stderr.write('Error: unexpected argument "usage".\\nPrompts are read only from -p/--print, -i/--prompt-interactive, or stdin.\\n');
+        process.exit(2);
+      }
+      process.stdout.write(JSON.stringify({
+        status: 'SUCCESS',
+        command: {
+          name: 'usage',
+          data: {
+            groups: [{
+              name: 'Gemini Models',
+              buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.77, reset_time: '2026-12-12T12:00:00Z' }],
+            }],
+          },
+        },
+      }));
+    `,
+    );
+
+    let capturedTargetUrl: string | undefined;
+    const reader = createAntigravityQuotaReader({
+      processes,
+      profiles,
+      resolveBinary: async () => legacyCli,
+      localHome,
+      timeoutMs: 5_000,
+      buildProxyEnv: async (opts) => {
+        capturedTargetUrl = opts?.targetUrl;
+        return {
+          HTTPS_PROXY: 'http://127.0.0.1:7897',
+          https_proxy: 'http://127.0.0.1:7897',
+          HTTP_PROXY: 'http://127.0.0.1:7897',
+          http_proxy: 'http://127.0.0.1:7897',
+          NO_PROXY: 'localhost,127.0.0.1,::1',
+          no_proxy: 'localhost,127.0.0.1,::1',
+        };
+      },
+    });
+
+    // First read probes `usage --json`, detects 1.5.18 unsupported subcommand, and retries `-p /usage`.
+    const first = await reader.read(sub);
+    assert.equal(capturedTargetUrl, ANTIGRAVITY_PROXY_TARGET_URL);
+    assert.equal(first.windows[0]?.remaining, 77);
+
+    // Second read uses cached legacy fallback for the same binary (single spawn).
+    const second = await reader.read(sub);
+    assert.equal(second.windows[0]?.remaining, 77);
+
+    // Upgrading the same binary path in-place invalidates the fallback fingerprint and resumes `usage --json`.
+    await writeFile(
+      legacyCli,
+      `#!/usr/bin/env node
+      import { appendFileSync } from 'node:fs';
+      const args = process.argv.slice(2);
+      appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({
+        args,
+        httpsProxy: process.env.HTTPS_PROXY,
+        httpProxy: process.env.HTTP_PROXY,
+        noProxy: process.env.NO_PROXY,
+      }) + '\\n');
+      process.stdout.write(JSON.stringify({
+        status: 'SUCCESS',
+        command: {
+          name: 'usage',
+          data: {
+            groups: [{
+              name: 'Gemini Models',
+              buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.88, reset_time: '2026-12-12T12:00:00Z' }],
+            }],
+          },
+        },
+      }));
+    `,
+      { mode: 0o700 },
+    );
+    const futureTime = new Date(Date.now() + 60_000);
+    await utimes(legacyCli, futureTime, futureTime);
+
+    const third = await reader.read(sub);
+    assert.equal(third.windows[0]?.remaining, 88);
+
+    const calls = (await readFile(callsLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[0].args, [...ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS]);
+    assert.deepEqual(calls[1].args, [...ANTIGRAVITY_QUOTA_ARGS]);
+    assert.deepEqual(calls[2].args, [...ANTIGRAVITY_QUOTA_ARGS]);
+    assert.deepEqual(calls[3].args, [...ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS]);
+    for (const call of calls) {
+      assert.equal(call.httpsProxy, 'http://127.0.0.1:7897');
+      assert.equal(call.httpProxy, 'http://127.0.0.1:7897');
+      assert.equal(call.noProxy, 'localhost,127.0.0.1,::1');
+    }
+
+    // Stdout JSON auth & rate-limit envelopes are classified even when stderr is empty.
+    const stdoutAuthCli = await createFakeUsageCli(
+      join(dir, 'stdout-auth'),
+      `process.stdout.write(JSON.stringify({ status: 'ERROR', response: 'Authentication required' })); process.exit(1);`,
+    ).catch(async () => {
+      await mkdir(join(dir, 'stdout-auth'), { recursive: true });
+      return createFakeUsageCli(
+        join(dir, 'stdout-auth'),
+        `process.stdout.write(JSON.stringify({ status: 'ERROR', response: 'Authentication required' })); process.exit(1);`,
+      );
+    });
+    const stdoutAuthReader = createAntigravityQuotaReader({
+      processes,
+      profiles,
+      resolveBinary: async () => stdoutAuthCli,
+      localHome,
+      timeoutMs: 5_000,
+    });
+    await assert.rejects(
+      stdoutAuthReader.read(sub),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'MODEL_AUTH_REQUIRED',
+    );
+    stdoutAuthReader.close();
+
+    await mkdir(join(dir, 'stdout-rl'), { recursive: true });
+    const stdoutRateLimitCli = await createFakeUsageCli(
+      join(dir, 'stdout-rl'),
+      `process.stdout.write(JSON.stringify({ status: 'ERROR', response: 'RESOURCE_EXHAUSTED' })); process.exit(1);`,
+    );
+    const stdoutRateLimitReader = createAntigravityQuotaReader({
+      processes,
+      profiles,
+      resolveBinary: async () => stdoutRateLimitCli,
+      localHome,
+      timeoutMs: 5_000,
+    });
+    await assert.rejects(
+      stdoutRateLimitReader.read(sub),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'MODEL_RATE_LIMITED',
+    );
+    stdoutRateLimitReader.close();
+    reader.close();
+  } finally {
+    await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeAntigravityStderrHint redacts Bearer JWTs, emails, local home paths, and URLs via unified redactText', () => {
+  const sample = `Error for alice@example.com in ${join(homedir(), '.gemini')} visiting https://accounts.google.com/o/oauth2/auth?token=abc: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c`;
+  const hint = sanitizeAntigravityStderrHint(sample) ?? '';
+  assert.equal(hint.includes('eyJhbGci'), false, 'JWT must be redacted');
+  assert.equal(hint.includes('alice@example.com'), false, 'email must be redacted');
+  assert.equal(hint.includes(homedir()), false, 'home directory path must be redacted');
+  assert.equal(hint.includes('accounts.google.com'), false, 'URL must be redacted');
 });
