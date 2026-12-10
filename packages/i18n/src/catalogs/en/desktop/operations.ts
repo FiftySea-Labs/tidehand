@@ -18,6 +18,7 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.cache': 'Cache',
   'desktop.operations.calendar': 'Calendar',
   'desktop.operations.catchUpWhenReadOnly': 'Catch up when read-only',
+  'desktop.operations.silentWhenNoUpdate': 'Stay silent when nothing changed',
   'desktop.operations.checkTheRecordedOutcomeBefore': 'Check the recorded outcome before running again.',
   'desktop.operations.childRunCountCompact': '{count} child runs',
   'desktop.operations.childRuns': 'Child runs',

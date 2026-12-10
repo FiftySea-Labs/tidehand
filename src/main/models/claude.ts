@@ -15,6 +15,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
+import { collectExposedPresentationToolNames, isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { createNativeClaudeClient, type ClaudeControlClient } from './claude-native-client';
@@ -536,8 +537,10 @@ export function createClaude(
             ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
           ];
           const allowedToolsSet = new Set(allowedTools);
+          const presentationExposedNames = collectExposedPresentationToolNames(bridge);
           let text = '';
           let lastArchivedText = '';
+          let needsParagraphBreakAfterUiTool = false;
           let handle: string | undefined;
           let lastStepContextTokens: number | undefined;
           let claudeUsageSeq = 0;
@@ -654,7 +657,24 @@ export function createClaude(
               return;
             }
             if (event.type === 'tool_boundary') {
-              archiveClaudeInterim();
+              const boundaryNames = Array.isArray(event.toolNames)
+                ? event.toolNames.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+                : typeof event.toolName === 'string' && event.toolName.trim().length > 0
+                  ? [event.toolName]
+                  : [];
+              if (
+                boundaryNames.length > 0 &&
+                boundaryNames.every((toolName) =>
+                  isPresentationUiToolName(toolName, undefined, presentationExposedNames),
+                )
+              ) {
+                if (text.trim().length > 0) {
+                  needsParagraphBreakAfterUiTool = true;
+                }
+              } else {
+                needsParagraphBreakAfterUiTool = false;
+                archiveClaudeInterim();
+              }
               return;
             }
             if (event.type === 'activity') {
@@ -698,8 +718,15 @@ export function createClaude(
             if (event.type === 'session') handle = str(event.id);
             if (event.type === 'delta' && typeof event.text === 'string') {
               input.accepted();
-              text += event.text;
-              input.delta(event.text);
+              let chunk = event.text;
+              if (needsParagraphBreakAfterUiTool && chunk.length > 0) {
+                if (text.length > 0 && !/\s$/u.test(text) && !/^\s/u.test(chunk)) {
+                  chunk = `\n\n${chunk}`;
+                }
+                needsParagraphBreakAfterUiTool = false;
+              }
+              text += chunk;
+              input.delta(chunk);
             }
             if (event.type === 'reasoning' && typeof event.text === 'string') {
               input.accepted();

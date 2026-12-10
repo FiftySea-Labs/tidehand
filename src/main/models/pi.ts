@@ -5,6 +5,7 @@ import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
+import { isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
 import { isMagpiePreset, parseMagpieCatalogItems, probeMagpieHello } from './magpie';
@@ -763,7 +764,13 @@ export function createPi(
             }
             if (event.type === 'tool_execution_start') {
               finalTurnHasToolCall = true;
-              if (text.trim().length > 0) {
+              const startedToolName = str(event.toolName);
+              const startedToolArgs = record(event.args);
+              if (isPresentationUiToolName(startedToolName, startedToolArgs)) {
+                if (text.trim().length > 0) {
+                  needsParagraphBreak = true;
+                }
+              } else if (text.trim().length > 0) {
                 lastArchivedText = text;
                 text = '';
                 needsParagraphBreak = false;

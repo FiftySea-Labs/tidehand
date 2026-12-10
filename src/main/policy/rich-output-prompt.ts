@@ -5,6 +5,77 @@ import type { PromptMessage, ToolDefinition } from '../../shared/host';
  */
 export const BUILTIN_UI_TOOL_NAMES = new Set(['render_html_preview', 'render_interactive_card']);
 
+const PRESENTATION_TOOL_NAMESPACE_PREFIXES = [
+  'presentation.',
+  'mcp__tidehand__',
+  'mcp_tidehand_',
+  'mcp_tidehand.',
+  'tidehand:',
+  'tidehand__',
+  'tidehand/',
+  'tidehand.',
+] as const;
+
+function stripPresentationToolNamespace(raw: string): string {
+  const trimmed = raw.trim();
+  for (const prefix of PRESENTATION_TOOL_NAMESPACE_PREFIXES) {
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Collects the harness-exposed aliases (e.g. `tidehand_12`) corresponding to TideHand's
+ * built-in presentation UI tools from a controlled MCP tool bridge.
+ */
+export function collectExposedPresentationToolNames(
+  bridge?: { exposedNameFor?: (originalName: string) => string | undefined } | null,
+): ReadonlySet<string> {
+  const exposed = new Set<string>();
+  if (!bridge?.exposedNameFor) return exposed;
+  for (const canonical of BUILTIN_UI_TOOL_NAMES) {
+    const alias = bridge.exposedNameFor(canonical);
+    if (typeof alias === 'string' && alias.trim()) {
+      exposed.add(alias.trim());
+    }
+  }
+  return exposed;
+}
+
+/**
+ * Returns `true` when `rawName` (and optional tool arguments for `tool_call` wrappers)
+ * targets a built-in inline presentation UI tool (`render_interactive_card` or
+ * `render_html_preview`). Presentation tools decorate the final response rather than
+ * acting as intermediate research/mutation steps, so invoking them must NOT fold
+ * preceding final-answer prose into `stepNotes`.
+ */
+export function isPresentationUiToolName(
+  rawName: string | undefined,
+  input?: Record<string, unknown>,
+  exposedPresentationNames?: ReadonlySet<string>,
+): boolean {
+  if (!rawName || typeof rawName !== 'string') return false;
+  const trimmed = rawName.trim();
+  if (!trimmed) return false;
+  const stripped = stripPresentationToolNamespace(trimmed);
+  if (BUILTIN_UI_TOOL_NAMES.has(trimmed) || BUILTIN_UI_TOOL_NAMES.has(stripped)) {
+    return true;
+  }
+  if (
+    exposedPresentationNames &&
+    exposedPresentationNames.size > 0 &&
+    (exposedPresentationNames.has(trimmed) || exposedPresentationNames.has(stripped))
+  ) {
+    return true;
+  }
+  if (stripped === 'tool_call' && input && typeof input.name === 'string' && input.name.trim()) {
+    return isPresentationUiToolName(input.name, undefined, exposedPresentationNames);
+  }
+  return false;
+}
+
 /**
  * Compact, high-signal capability guidance injected into interactive BOT chat system prompts.
  * Intentionally kept under 180 tokens to minimize per-turn context overhead while ensuring models

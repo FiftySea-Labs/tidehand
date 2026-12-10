@@ -84,9 +84,14 @@ export function applyOpenLoopUpdates(
   return pruneOpenLoops(updated, nowMs);
 }
 
+export interface SettleProactiveRunOptions {
+  hasDeliverableAttachments?: boolean;
+}
+
 export function settleProactiveRun(
   deps: SettlementDeps,
   run: Run,
+  options?: SettleProactiveRunOptions,
 ): {
   suppressChatMessage?: boolean;
   deferredToBriefing?: boolean;
@@ -480,8 +485,14 @@ export function settleProactiveRun(
     return { suppressChatMessage: true, deferredToBriefing: true };
   }
 
+  const hasSubstantiveScheduleOutput =
+    isSchedule &&
+    (Boolean(run.text?.trim()) || Boolean(run.uiBlocks?.length) || options?.hasDeliverableAttachments === true);
+
   // Silent suppression: explicit noUpdate, OR silentByDefault without explicit proactive_emit_feedback.
-  if (noUpdate || (silentByDefault && !staged)) {
+  // For scheduled BOT runs, substantive reports / cards / attachments deliver normally unless the BOT
+  // explicitly opted into silence (`schedule_report_no_update`, `proactive_stay_silent`, or `[[no-update]]`).
+  if (noUpdate || (silentByDefault && !staged && !hasSubstantiveScheduleOutput)) {
     const reason =
       typeof run.result?.noUpdateReason === 'string'
         ? run.result.noUpdateReason

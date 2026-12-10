@@ -20,6 +20,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
+import { isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
 import {
   buildCodexDeveloperInstructions,
@@ -586,9 +587,12 @@ export function createCodex(
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
-              archiveCodexInterim();
               const requestedName = str(params.tool);
               const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
+              const toolArgs = record(params.arguments);
+              if (!isPresentationUiToolName(target?.name ?? requestedName, toolArgs)) {
+                archiveCodexInterim();
+              }
               if (!target) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
@@ -703,7 +707,12 @@ export function createCodex(
                 itemType !== 'reasoning' &&
                 itemType !== 'userMessage'
               ) {
-                archiveCodexInterim();
+                const rawToolName = str(rawItem.tool) ?? str(rawItem.name);
+                const mappedTool = rawToolName ? toolByExposedName.get(rawToolName) : undefined;
+                const rawToolArgs = record(rawItem.arguments ?? rawItem.input);
+                if (!isPresentationUiToolName(mappedTool?.name ?? rawToolName, rawToolArgs)) {
+                  archiveCodexInterim();
+                }
               }
               if (itemType === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);

@@ -98,7 +98,10 @@ export interface BotRunLifecycleDeps {
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
-  onProactiveSettle?: (run: Run) => {
+  onProactiveSettle?: (
+    run: Run,
+    options?: { hasDeliverableAttachments?: boolean },
+  ) => {
     suppressChatMessage?: boolean;
     deferredToBriefing?: boolean;
     feedbackBlock?: ProactiveFeedbackUiBlock;
@@ -526,6 +529,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       openItemText: openItem?.text,
       handoffNotes: handoffNotes.map((message) => message.text),
       scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
+      scheduleSilentByDefault: run.request.trigger === 'schedule' && input.silentByDefault === true,
       userProfileText: frozenProfileText,
       participantDisplayName,
       frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
@@ -943,7 +947,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const isInternalProactiveReflection =
       run.request.trigger === 'proactive' &&
       (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture');
-    const proactiveOutcome = onProactiveSettle?.(run);
+    const proactiveOutcome = onProactiveSettle?.(run, {
+      hasDeliverableAttachments: stagedAttachments.length > 0,
+    });
     if (isInternalProactiveReflection || (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage)) {
       if (run.status === 'succeeded') {
         store.put<Run>('runs', {

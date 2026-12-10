@@ -531,7 +531,7 @@ export async function executeScheduleTool(
       ...(mode === 'flow' ? { input: validatedInput ?? {} } : {}),
       enabled,
       catchUp: input.catchUp === true && timing.frequency === 'once',
-      ...(input.silentByDefault !== undefined ? { silentByDefault: input.silentByDefault } : {}),
+      ...(mode === 'bot' && input.silentByDefault === true ? { silentByDefault: true } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
@@ -705,6 +705,9 @@ export async function executeScheduleTool(
           timeZone: mergedTiming.timeZone,
           nextRuns: nextRuns.map((item) => item.local),
           ...(input.instruction !== undefined ? { instruction: input.instruction.slice(0, 400) } : {}),
+          ...(existing.mode === 'bot' && input.silentByDefault !== undefined
+            ? { silentByDefault: input.silentByDefault }
+            : {}),
           ...(existing.mode === 'flow' && input.input !== undefined ? { input: nextFlowInput } : {}),
         },
         updateApproval.options,
@@ -737,7 +740,9 @@ export async function executeScheduleTool(
       enabled: latest.enabled,
       catchUp: (input.catchUp ?? latest.catchUp) === true && mergedTiming.frequency === 'once',
       historyScope: input.historyScope ?? latest.historyScope ?? 'recent',
-      ...(latest.silentByDefault !== undefined ? { silentByDefault: latest.silentByDefault } : {}),
+      ...(latest.mode === 'bot' && (input.silentByDefault ?? latest.silentByDefault) === true
+        ? { silentByDefault: true }
+        : {}),
       ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...mergedTiming,

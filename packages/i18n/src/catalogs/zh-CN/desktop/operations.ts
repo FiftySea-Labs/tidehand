@@ -18,6 +18,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.cache': '缓存',
   'desktop.operations.calendar': '日历',
   'desktop.operations.catchUpWhenReadOnly': '只读时补跑',
+  'desktop.operations.silentWhenNoUpdate': '无变化时保持静默',
   'desktop.operations.checkTheRecordedOutcomeBefore': '再次运行前请核实已记录的结果。',
   'desktop.operations.childRunCountCompact': '{count} 个子运行',
   'desktop.operations.childRuns': '子运行',

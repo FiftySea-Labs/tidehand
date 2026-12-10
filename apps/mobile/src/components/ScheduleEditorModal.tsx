@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
@@ -97,6 +97,7 @@ export function ScheduleEditorModal(props: {
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
   const [catchUp, setCatchUp] = useState(false);
+  const [silentByDefault, setSilentByDefault] = useState(false);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [subView, setSubView] = useState<'form' | 'model'>('form');
@@ -181,6 +182,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
       setTimeZone(props.rule.timeZone ?? tz);
       setCatchUp(props.rule.catchUp === true);
+      setSilentByDefault(props.rule.silentByDefault === true);
       setModelOverride(props.rule.modelOverride);
       const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
       setFlowInputs({
@@ -218,6 +220,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
       setCatchUp(false);
+      setSilentByDefault(false);
       setModelOverride(undefined);
       const defFlow = defMode === 'flow' ? creatableFlows.find((f) => f.id === defTarget) : undefined;
       setFlowInputs(buildInitialFlowInputValues(defFlow?.inputFields ?? []));
@@ -526,6 +529,7 @@ export function ScheduleEditorModal(props: {
               instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
               sessionId: resolvedDelivery.sessionId,
               ...(resolvedDelivery.autoCreateSession ? { autoCreateSession: true } : {}),
+              silentByDefault,
             }
           : { input: preparedFlowInput }),
         ...timingPayload,
@@ -984,6 +988,29 @@ export function ScheduleEditorModal(props: {
               onChangeCronExpr={setCronExpr}
               onChangeCatchUp={setCatchUp}
             />
+
+            {mode === 'bot' ? (
+              <View
+                style={[
+                  styles.readonlyTargetCard,
+                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                ]}
+              >
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                    {tMobile(props.language, 'mobile.flows.scheduleSilentWhenNoUpdate')}
+                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                    {tMobile(props.language, 'mobile.flows.scheduleSilentWhenNoUpdateDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  value={silentByDefault}
+                  onValueChange={setSilentByDefault}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                />
+              </View>
+            ) : null}
 
             {/* Optional per-schedule model override */}
             <Pressable

@@ -282,6 +282,8 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.scheduleDirConfigureOnMac': '请在 Mac 端选择目录',
   'mobile.flows.scheduleCatchUp': '错过后顺延补跑',
   'mobile.flows.scheduleCatchUpDesc': '若到点时 Mac 处于离线或休眠状态，恢复在线后补跑一次。',
+  'mobile.flows.scheduleSilentWhenNoUpdate': '无变化时保持静默',
+  'mobile.flows.scheduleSilentWhenNoUpdateDesc': '没有实质发现时保持静默不打扰；有正式汇报或卡片时仍正常发送。',
   'mobile.flows.scheduleModelOverride': '模型覆盖',
   'mobile.flows.scheduleReadinessReady': '后台定时运行已就绪',
   'mobile.flows.scheduleReadinessBlockedTitle': '后台定时运行将被拦截',

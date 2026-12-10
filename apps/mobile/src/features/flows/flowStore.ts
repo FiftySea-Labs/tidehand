@@ -210,6 +210,7 @@ export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
   timeZone?: string;
   enabled: boolean;
   catchUp?: boolean;
+  silentByDefault?: boolean;
   modelOverride?: Record<string, unknown>;
   nextAt?: number;
   lastOutcome?: string;

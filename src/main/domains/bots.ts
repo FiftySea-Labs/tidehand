@@ -126,7 +126,10 @@ export function createBots(
     onPreCompaction?: (botId: string) => void;
     onSessionCompacted?: (botId: string, sessionId: string) => void;
     onSessionBoundary?: (botId: string) => void;
-    onProactiveSettle?: (run: Run) => {
+    onProactiveSettle?: (
+      run: Run,
+      options?: { hasDeliverableAttachments?: boolean },
+    ) => {
       suppressChatMessage?: boolean;
       deferredToBriefing?: boolean;
       feedbackBlock?: ProactiveFeedbackUiBlock;

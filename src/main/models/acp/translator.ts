@@ -1,4 +1,5 @@
 import type { Data } from '../../../shared/host';
+import { collectExposedPresentationToolNames, isPresentationUiToolName } from '../../policy/rich-output-prompt';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { classifyNativeToolEffect, type RuntimeObservationEvent } from '../runtime-events';
 import { record, RunError, str } from '../types';
@@ -109,10 +110,12 @@ type TrackedToolCall = {
 export class AcpUpdateTranslator {
   private readonly splitter = new LeadingThoughtSplitter();
   private readonly activeTools = new Map<string, TrackedToolCall>();
+  private readonly presentationExposedNames: ReadonlySet<string>;
   private lastFailureSignature?: string;
   private consecutiveFailures = 0;
   private text = '';
   private lastArchivedText = '';
+  private needsParagraphBreak = false;
   private usage?: Data;
   private toolCallsCount = 0;
 
@@ -122,7 +125,21 @@ export class AcpUpdateTranslator {
       extractLeadingThoughts?: boolean;
       bridge?: AcpToolBridge;
     } = {},
-  ) {}
+  ) {
+    this.presentationExposedNames = collectExposedPresentationToolNames(options.bridge);
+  }
+
+  private emitAnswerDelta(rawChunk: string): void {
+    let chunk = rawChunk;
+    if (this.needsParagraphBreak && chunk.length > 0) {
+      if (this.text.length > 0 && !/\s$/u.test(this.text) && !/^\s/u.test(chunk)) {
+        chunk = `\n\n${chunk}`;
+      }
+      this.needsParagraphBreak = false;
+    }
+    this.text += chunk;
+    this.callbacks.onDelta(chunk);
+  }
 
   get accumulatedText(): string {
     return this.text.trim().length > 0 ? this.text : this.lastArchivedText;
@@ -159,12 +176,10 @@ export class AcpUpdateTranslator {
         const split = this.splitter.push(delta);
         if (split.thought) this.callbacks.onReasoningDelta(split.thought);
         if (split.answer) {
-          this.text += split.answer;
-          this.callbacks.onDelta(split.answer);
+          this.emitAnswerDelta(split.answer);
         }
       } else {
-        this.text += delta;
-        this.callbacks.onDelta(delta);
+        this.emitAnswerDelta(delta);
       }
       return;
     }
@@ -179,11 +194,6 @@ export class AcpUpdateTranslator {
     }
 
     if (kind === 'tool_call') {
-      if (this.text.trim().length > 0) {
-        this.lastArchivedText = this.text;
-        this.text = '';
-        this.callbacks.onToolCallStart?.();
-      }
       this.toolCallsCount += 1;
       const toolCallId = nonEmptyStr(update.toolCallId) ?? `call-${this.toolCallsCount}`;
       const machineName = nonEmptyStr(update.name);
@@ -194,6 +204,20 @@ export class AcpUpdateTranslator {
       const exposedNames = this.options.bridge?.exposedNames;
       const structuredServer = str(rawInput.ServerName) ?? str(rawInput.serverName);
       const structuredTool = str(rawInput.ToolName) ?? str(rawInput.toolName) ?? str(rawInput.name);
+      const isPresentationTool =
+        isPresentationUiToolName(machineName ?? title, rawInput, this.presentationExposedNames) ||
+        isPresentationUiToolName(displayTitle, rawInput, this.presentationExposedNames) ||
+        isPresentationUiToolName(structuredTool, rawInput, this.presentationExposedNames);
+      if (isPresentationTool) {
+        if (this.text.trim().length > 0) {
+          this.needsParagraphBreak = true;
+        }
+      } else if (this.text.trim().length > 0) {
+        this.lastArchivedText = this.text;
+        this.text = '';
+        this.needsParagraphBreak = false;
+        this.callbacks.onToolCallStart?.();
+      }
       // Fail closed: never trust arbitrary `tidehand_*` prefixes or `rawInput.ServerName`
       // without verifying against this run's authoritative `bridge.exposedNames` allowlist.
       const isBridged = Boolean(

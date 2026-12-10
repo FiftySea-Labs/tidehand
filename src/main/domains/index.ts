@@ -261,7 +261,7 @@ export function createDomains(
       onSessionBoundary: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'session_boundary');
       },
-      onProactiveSettle: (run) => proactive?.settleRun(run) ?? {},
+      onProactiveSettle: (run, settleOptions) => proactive?.settleRun(run, settleOptions) ?? {},
       onBotDeleted: (botId) => {
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);

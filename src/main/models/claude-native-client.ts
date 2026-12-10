@@ -359,7 +359,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           return;
         }
         if (event.type === 'content_block_start') {
-          const blockType = str(record(event.content_block).type);
+          const contentBlock = record(event.content_block);
+          const blockType = str(contentBlock.type);
+          const blockName = str(contentBlock.name);
           if (blockType === 'text') {
             modelStep = 'reply';
             return;
@@ -378,7 +380,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
               lastToolStreamAt = now;
               client.notify?.({ type: 'activity', source: 'claude_tool_stream' });
             }
-            client.notify?.({ type: 'tool_boundary' });
+            client.notify?.({ type: 'tool_boundary', ...(blockName ? { toolName: blockName } : {}) });
             return;
           }
         }
@@ -454,11 +456,16 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         const content = assistantMessage.content;
         if (Array.isArray(content)) {
           let sawToolUse = false;
+          const toolUseNames: string[] = [];
           const alreadyStreamedThisTurn = turnStreamed;
           let emittedInThisMessage = false;
           for (const block of content) {
             const b = record(block);
-            if (b.type === 'tool_use') sawToolUse = true;
+            if (b.type === 'tool_use') {
+              sawToolUse = true;
+              const toolName = str(b.name);
+              if (toolName) toolUseNames.push(toolName);
+            }
             if (!alreadyStreamedThisTurn && b.type === 'text' && typeof b.text === 'string' && b.text) {
               let chunk = b.text;
               if (
@@ -480,7 +487,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           if (sawToolUse) {
             turnStreamed = false;
             needsTurnParagraphBreak = false;
-            client.notify?.({ type: 'tool_boundary' });
+            client.notify?.({
+              type: 'tool_boundary',
+              ...(toolUseNames.length > 0 ? { toolNames: toolUseNames } : {}),
+            });
           } else if (emittedInThisMessage) {
             // Prepare for any subsequent non-tool assistant message in the same turn.
             if (streamedText.length > 0 && !/\s$/u.test(streamedText)) {
