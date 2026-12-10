@@ -22,6 +22,7 @@ import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import {
   applyOptimisticSessionReadToInbox,
   computeNextEntityUnreadCountAfterRead,
+  extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import type { MobileLanguage } from '../../i18n';
@@ -227,34 +228,47 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       markReadInFlightRef.current.add(inFlightKey);
       const capturedHostId = activeHostRef.current?.hostId;
       try {
-        await ctrl.markConversationRead(botId, sessionId);
+        const updatedSession = await ctrl.markConversationRead(botId, sessionId);
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
-        setConversationsByBot((prev) => ({
-          ...prev,
-          [botId]: (prev[botId] ?? []).map((c) =>
-            c.id === sessionId && (c.runtimeSummary?.unreadDone || c.runtimeSummary?.hasUnreadMessage)
-              ? {
-                  ...c,
-                  runtimeSummary: {
-                    ...c.runtimeSummary,
-                    unreadDone: false,
-                    hasUnreadMessage: false,
-                    state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
-                  },
-                }
-              : c,
-          ),
-        }));
         const attentionState = useAttentionStore.getState();
         const activeHostId = activeHostRef.current?.hostId;
         const currentInbox = activeHostId
           ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
+        const currentSession = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
+        const readWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          currentInbox?.generatedAt,
+          currentSession?.lastAssistantMessageAt,
+          currentSession?.lastReadAt,
+        );
+        setConversationsByBot((prev) => ({
+          ...prev,
+          [botId]: (prev[botId] ?? []).map((c) =>
+            c.id === sessionId
+              ? {
+                  ...c,
+                  lastReadAt: Math.max(c.lastReadAt ?? 0, readWatermark),
+                  ...(c.runtimeSummary
+                    ? {
+                        runtimeSummary: {
+                          ...c.runtimeSummary,
+                          unreadDone: false,
+                          hasUnreadMessage: false,
+                          state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
+                        },
+                      }
+                    : {}),
+                }
+              : c,
+          ),
+        }));
         const { snapshot: nextInbox, changed: inboxChanged } = applyOptimisticSessionReadToInbox({
           snapshot: currentInbox,
           entityKind: 'bot',
           entityId: botId,
           sessionId,
+          readAtMs: readWatermark,
         });
         if (inboxChanged && activeHostId) {
           attentionState.syncUnifiedInbox(activeHostId, nextInbox, activeHostId);

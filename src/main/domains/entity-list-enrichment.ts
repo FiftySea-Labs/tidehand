@@ -111,6 +111,37 @@ export function resolveSessionReadCursor(
 }
 
 /**
+ * Computes a strictly monotonic read watermark so NTP clock rollbacks never move
+ * a principal's persisted read cursor backward.
+ */
+export function computeMonotonicReadWatermark(
+  sess: { lastReadAt?: number; readByPrincipal?: Record<string, number> },
+  principalId: string,
+  latestReplyAt: number | undefined,
+  nowMs: number = Date.now(),
+): number {
+  return Math.max(nowMs, latestReplyAt ?? 0, resolveSessionReadCursor(sess, principalId));
+}
+
+/**
+ * Returns a new session object with the caller principal's monotonic read cursor applied
+ * (updating legacy `lastReadAt` only for the host owner principal).
+ */
+export function withSessionReadCursor<T extends { lastReadAt?: number; readByPrincipal?: Record<string, number> }>(
+  sess: T,
+  principalId: string,
+  latestReplyAt: number | undefined,
+  nowMs: number = Date.now(),
+): T {
+  const watermark = computeMonotonicReadWatermark(sess, principalId, latestReplyAt, nowMs);
+  return {
+    ...sess,
+    ...(principalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+    readByPrincipal: { ...(sess.readByPrincipal ?? {}), [principalId]: watermark },
+  };
+}
+
+/**
  * Counts unread chat sessions for a single BOT under strict M18 principal/session ACL rules.
  */
 export function countUnreadForBotPrincipal(

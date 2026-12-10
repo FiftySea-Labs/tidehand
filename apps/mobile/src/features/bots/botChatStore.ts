@@ -55,6 +55,8 @@ export interface MobileConversationItem {
   purposeRef?: string;
   version?: number;
   updatedAt?: number;
+  lastAssistantMessageAt?: number;
+  lastReadAt?: number;
   archived?: boolean;
   pinned?: boolean;
   planMode?: boolean;
@@ -1104,8 +1106,14 @@ export function createBotChatController(
       });
     },
 
-    async markConversationRead(botId: string, sessionId: string): Promise<void> {
-      await client.invoke('conversations.markRead', { botId, sessionId });
+    async markConversationRead(
+      botId: string,
+      sessionId: string,
+    ): Promise<{ lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined> {
+      return client.invoke<{ lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined>(
+        'conversations.markRead',
+        { botId, sessionId },
+      );
     },
 
     async setConversationPlanMode(

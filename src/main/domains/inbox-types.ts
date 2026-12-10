@@ -22,9 +22,10 @@ export function clipInboxText(value: unknown, max = 260): string {
 }
 
 /**
- * Builds a per-session read cursor lookup map for the requesting principal across active BOTs.
+ * Collects active (non-archived) BOT session IDs and their per-session read cursors
+ * for the requesting principal across active BOTs.
  */
-export function buildBotSessionReadCursorMap(
+export function collectActiveBotSessionReadState(
   sessions: ReadonlyArray<{
     id: string;
     botId: string;
@@ -35,17 +36,19 @@ export function buildBotSessionReadCursorMap(
   activeBotIds: ReadonlySet<string>,
   principalId: string,
   ownerPrincipalId: string,
-): Map<string, number> {
+): { activeSessionIds: Set<string>; readCursorBySessionId: Map<string, number> } {
   const isOwner = principalId === ownerPrincipalId;
-  const cursors = new Map<string, number>();
+  const activeSessionIds = new Set<string>();
+  const readCursorBySessionId = new Map<string, number>();
   for (const sess of sessions) {
     if (sess.archived || !activeBotIds.has(sess.botId)) continue;
+    activeSessionIds.add(sess.id);
     const cursor = isOwner
       ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[ownerPrincipalId] ?? 0)
       : (sess.readByPrincipal?.[principalId] ?? 0);
-    if (cursor > 0) cursors.set(sess.id, cursor);
+    if (cursor > 0) readCursorBySessionId.set(sess.id, cursor);
   }
-  return cursors;
+  return { activeSessionIds, readCursorBySessionId };
 }
 
 /**

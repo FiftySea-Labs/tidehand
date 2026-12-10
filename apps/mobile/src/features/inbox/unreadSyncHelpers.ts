@@ -25,7 +25,10 @@ export function shouldAutoMarkSessionRead(
     | undefined,
 ): boolean {
   if (!session) return false;
-  if (session.runtimeSummary?.hasUnreadMessage || session.runtimeSummary?.unreadDone) {
+  if (typeof session.runtimeSummary?.hasUnreadMessage === 'boolean') {
+    return session.runtimeSummary.hasUnreadMessage;
+  }
+  if (session.runtimeSummary?.unreadDone) {
     return true;
   }
   const latestReplyAt =
@@ -38,6 +41,42 @@ export function shouldAutoMarkSessionRead(
     return typeof session.lastReadAt !== 'number' || latestReplyAt > session.lastReadAt;
   }
   return false;
+}
+
+/**
+ * Extracts a clock-skew-safe read watermark from a host `markRead` session response,
+ * combining the host's persisted `lastReadAt` / `readByPrincipal` timestamps with
+ * fallback watermarks (e.g. `snapshot.generatedAt`, latest message timestamp, and local clock).
+ */
+export function extractAuthoritativeReadWatermark(
+  hostSession:
+    | {
+        lastReadAt?: number;
+        readByPrincipal?: Record<string, number>;
+      }
+    | null
+    | undefined,
+  ...fallbacks: Array<number | undefined>
+): number {
+  let maxTs = Date.now();
+  if (hostSession && typeof hostSession === 'object') {
+    if (typeof hostSession.lastReadAt === 'number' && Number.isFinite(hostSession.lastReadAt)) {
+      maxTs = Math.max(maxTs, hostSession.lastReadAt);
+    }
+    if (hostSession.readByPrincipal && typeof hostSession.readByPrincipal === 'object') {
+      for (const ts of Object.values(hostSession.readByPrincipal)) {
+        if (typeof ts === 'number' && Number.isFinite(ts)) {
+          maxTs = Math.max(maxTs, ts);
+        }
+      }
+    }
+  }
+  for (const fb of fallbacks) {
+    if (typeof fb === 'number' && Number.isFinite(fb)) {
+      maxTs = Math.max(maxTs, fb);
+    }
+  }
+  return maxTs;
 }
 
 /**

@@ -293,6 +293,25 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.state, 'idle');
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, false);
 
+    // markRead must remain strictly monotonic even if existing read cursor is ahead of wall clock (NTP rollback).
+    const futureCursor = Date.now() + 60_000;
+    const rawSess = h.store.get<{
+      id: string;
+      version: number;
+      lastReadAt?: number;
+      readByPrincipal?: Record<string, number>;
+    }>('bot_sessions', sess.id)!;
+    h.store.put('bot_sessions', {
+      ...rawSess,
+      lastReadAt: futureCursor,
+      readByPrincipal: { ...(rawSess.readByPrincipal ?? {}), owner: futureCursor },
+    });
+    const monotonicRes = (await h.domains.handlers['conversations.markRead']({
+      botId: b1.id,
+      sessionId: sess.id,
+    })) as { lastReadAt?: number };
+    assert.ok((monotonicRes.lastReadAt ?? 0) >= futureCursor);
+
     // Group chat session pin / rename / archive / restore / delete
     const gc = (await h.domains.handlers['groupChats.save']({
       name: '产研群',

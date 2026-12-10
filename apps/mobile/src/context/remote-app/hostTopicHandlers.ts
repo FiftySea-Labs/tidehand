@@ -138,18 +138,23 @@ export function handleHostStatusTopicEvent(
   return false;
 }
 
+const inboxFetchSeqByHost = new Map<string, number>();
+
 export function handleInboxChangedTopicEvent(
   ctx: Pick<HostTopicEventContext, 'hostId' | 'rpc' | 'activeHostRef' | 'setBots' | 'setGroupChats'>,
   ev: { topic: string; type: string },
 ): boolean {
   if (ev.topic !== 'attention:inbox' || ev.type !== 'inbox.changed') return false;
   if (ctx.rpc.hasNegotiatedCapability('unified-inbox-v1')) {
+    const seq = (inboxFetchSeqByHost.get(ctx.hostId) ?? 0) + 1;
+    inboxFetchSeqByHost.set(ctx.hostId, seq);
     void ctx.rpc
       .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true })
       .then((snap) => {
-        if (!snap) return;
+        if (!snap || inboxFetchSeqByHost.get(ctx.hostId) !== seq) return;
         const activeId = ctx.activeHostRef.current?.hostId;
         useAttentionStore.getState().syncUnifiedInbox(ctx.hostId, snap, activeId);
+        if (useAttentionStore.getState().unifiedInboxByHost[ctx.hostId] !== snap) return;
         applyInboxUnreadToRosterSetters({
           targetHostId: ctx.hostId,
           activeHostId: activeId,

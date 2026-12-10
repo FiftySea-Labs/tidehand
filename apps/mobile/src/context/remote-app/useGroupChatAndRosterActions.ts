@@ -29,6 +29,7 @@ import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import {
   applyOptimisticSessionReadToInbox,
   computeNextEntityUnreadCountAfterRead,
+  extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
 import { useAttentionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
@@ -622,34 +623,49 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       markGroupReadInFlightRef.current.add(inFlightKey);
       const capturedHostId = activeHostRef.current?.hostId;
       try {
-        await rpc.invoke('groupChats.sessions.markRead', { groupChatId, groupSessionId });
+        const updatedSession = await rpc.invoke<
+          { lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined
+        >('groupChats.sessions.markRead', { groupChatId, groupSessionId });
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
-        setGroupSessionsByChat((prev) => ({
-          ...prev,
-          [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
-            s.id === groupSessionId && (s.runtimeSummary?.unreadDone || s.runtimeSummary?.hasUnreadMessage)
-              ? {
-                  ...s,
-                  runtimeSummary: {
-                    ...s.runtimeSummary,
-                    unreadDone: false,
-                    hasUnreadMessage: false,
-                    state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
-                  },
-                }
-              : s,
-          ),
-        }));
         const attentionState = useAttentionStore.getState();
         const activeHostId = activeHostRef.current?.hostId;
         const currentInbox = activeHostId
           ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
+        const currentSession = (groupSessionsByChatRef.current[groupChatId] ?? []).find((s) => s.id === groupSessionId);
+        const readWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          currentInbox?.generatedAt,
+          currentSession?.lastBotMessageAt,
+          currentSession?.lastReadAt,
+        );
+        setGroupSessionsByChat((prev) => ({
+          ...prev,
+          [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
+            s.id === groupSessionId
+              ? {
+                  ...s,
+                  lastReadAt: Math.max(s.lastReadAt ?? 0, readWatermark),
+                  ...(s.runtimeSummary
+                    ? {
+                        runtimeSummary: {
+                          ...s.runtimeSummary,
+                          unreadDone: false,
+                          hasUnreadMessage: false,
+                          state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
+                        },
+                      }
+                    : {}),
+                }
+              : s,
+          ),
+        }));
         const { snapshot: nextInbox, changed: inboxChanged } = applyOptimisticSessionReadToInbox({
           snapshot: currentInbox,
           entityKind: 'group',
           entityId: groupChatId,
           sessionId: groupSessionId,
+          readAtMs: readWatermark,
         });
         if (inboxChanged && activeHostId) {
           attentionState.syncUnifiedInbox(activeHostId, nextInbox, activeHostId);

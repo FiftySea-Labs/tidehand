@@ -236,13 +236,15 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           const activeHostIdForSync =
             activeHostRef.current?.hostId ?? (resolvedHostId === DEMO_HOST_ID ? DEMO_HOST_ID : undefined);
           useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostIdForSync);
-          applyInboxUnreadToRosterSetters({
-            targetHostId: resolvedHostId,
-            activeHostId: activeHostIdForSync,
-            snapshot: snap,
-            setBots,
-            setGroupChats,
-          });
+          if (useAttentionStore.getState().unifiedInboxByHost[resolvedHostId] === snap) {
+            applyInboxUnreadToRosterSetters({
+              targetHostId: resolvedHostId,
+              activeHostId: activeHostIdForSync,
+              snapshot: snap,
+              setBots,
+              setGroupChats,
+            });
+          }
           return snap;
         } catch {
           return null;

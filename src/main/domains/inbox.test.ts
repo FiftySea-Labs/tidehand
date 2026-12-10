@@ -1226,6 +1226,23 @@ test('pure informational proactive_feedback clears once session is read while pr
       true,
     );
     assert.equal(after.unreadConversations.length, 0);
+
+    // Archiving the read session must NOT resurrect the cleared pure reminder in Unified Inbox.
+    store.put('bot_sessions', {
+      ...sess,
+      lastReadAt: now,
+      readByPrincipal: { [OWNER_PRINCIPAL_ID]: now },
+      archived: true,
+    });
+    const afterArchive = inbox.collectSnapshot();
+    assert.equal(
+      afterArchive.items.some((i) => i.ref === 'm-pure:blk-pure'),
+      false,
+    );
+    assert.equal(
+      afterArchive.items.some((i) => i.ref === 'm-prop:blk-prop'),
+      false,
+    );
   } finally {
     cleanup();
   }

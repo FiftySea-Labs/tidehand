@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { UnifiedInboxItem, UnifiedInboxSnapshot, UnreadConversationItem } from '@tidehand/remote-protocol';
 import { areBotConversationsEqual, areGroupSessionsEqual } from '../../context/remote-app/helpers';
+import { useAttentionStore } from '../../stores/remoteStores';
 import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatStore';
 import type { MobileGroupChat, MobileGroupSession } from '../groups/groupChatStore';
 import {
   applyOptimisticSessionReadToInbox,
   computeNextEntityUnreadCountAfterRead,
+  extractAuthoritativeReadWatermark,
   findPreferredUnreadSessionId,
   reconcileRosterUnreadFromInbox,
   shouldAutoMarkSessionRead,
@@ -70,9 +72,71 @@ test('shouldAutoMarkSessionRead handles unreadDone, running-session hasUnreadMes
   assert.equal(shouldAutoMarkSessionRead({ runtimeSummary: { unreadDone: true, hasUnreadMessage: true } }), true);
   // Active run sets unreadDone=false, but hasUnreadMessage=true must still trigger markRead.
   assert.equal(shouldAutoMarkSessionRead({ runtimeSummary: { unreadDone: false, hasUnreadMessage: true } }), true);
+  // Explicit host boolean `hasUnreadMessage: false` MUST NOT fall through to legacy `lastReadAt` comparison
+  // (protects both staying-in-session repeat reads and non-owner M18 members whose read cursor is not in `lastReadAt`).
+  assert.equal(
+    shouldAutoMarkSessionRead({
+      lastAssistantMessageAt: 5_000,
+      lastReadAt: 3_000,
+      runtimeSummary: { unreadDone: false, hasUnreadMessage: false },
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoMarkSessionRead({
+      lastAssistantMessageAt: 5_000,
+      lastReadAt: undefined,
+      runtimeSummary: { unreadDone: false, hasUnreadMessage: false },
+    }),
+    false,
+  );
   // Legacy host fallback without runtimeSummary.
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 4_000 }), true);
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 5_000 }), false);
+});
+
+test('extractAuthoritativeReadWatermark absorbs host clock ahead of mobile clock', () => {
+  const futureHostTs = Date.now() + 120_000;
+  assert.equal(extractAuthoritativeReadWatermark({ lastReadAt: futureHostTs }, futureHostTs - 5_000), futureHostTs);
+  assert.equal(
+    extractAuthoritativeReadWatermark({ readByPrincipal: { 'principal-a': futureHostTs + 500 } }),
+    futureHostTs + 500,
+  );
+});
+
+test('useAttentionStore.syncUnifiedInbox rejects stale lower-revision snapshots unless forced on reconnect', () => {
+  useAttentionStore.getState().clearAllUnifiedInbox();
+  try {
+    const rev11: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 11,
+      generatedAt: 10_000,
+      counts: { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: 0 },
+      items: [],
+      unreadConversations: [],
+      resolved: [],
+    };
+    const staleRev10: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 10,
+      generatedAt: 9_500,
+      counts: { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: 1 },
+      items: [],
+      unreadConversations: [makeUnread()],
+      resolved: [],
+    };
+    useAttentionStore.getState().syncUnifiedInbox('host-1', rev11, 'host-1');
+    useAttentionStore.getState().syncUnifiedInbox('host-1', staleRev10, 'host-1');
+    assert.equal(useAttentionStore.getState().unifiedInboxByHost['host-1']?.revision, 11);
+    assert.equal(useAttentionStore.getState().unifiedInbox?.unreadConversations.length, 0);
+
+    // Forced hydration (e.g. after host restart resetting revision to 1) replaces cleanly.
+    const restartedRev1: UnifiedInboxSnapshot = { ...staleRev10, revision: 1, generatedAt: 12_000 };
+    useAttentionStore.getState().syncUnifiedInbox('host-1', restartedRev1, 'host-1', { force: true });
+    assert.equal(useAttentionStore.getState().unifiedInboxByHost['host-1']?.revision, 1);
+  } finally {
+    useAttentionStore.getState().clearAllUnifiedInbox();
+  }
 });
 
 test('findPreferredUnreadSessionId returns the newest unread session for a BOT or Group Chat', () => {

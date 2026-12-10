@@ -49,6 +49,8 @@ export interface MobileGroupSession {
   groupChatId: string;
   title: string;
   updatedAt?: number;
+  lastBotMessageAt?: number;
+  lastReadAt?: number;
   pinned?: boolean;
   archived?: boolean;
   runtimeSummary?: ConversationRuntimeSummary;

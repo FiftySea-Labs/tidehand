@@ -38,9 +38,9 @@ import {
   extractRunGuardrailSignals,
 } from './inbox-group-and-flow-failures';
 import {
-  buildBotSessionReadCursorMap,
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
+  collectActiveBotSessionReadState,
   isReadPureProactiveFeedbackBlock,
   type InboxProactiveConfigRow as ProactiveConfigRow,
   type InboxSourceContext,
@@ -823,8 +823,9 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Pure informational proactive reminders clear once read; proposal-backed cards stay until acted on or dismissed.
-    const sessionReadCursorById = buildBotSessionReadCursorMap(
+    // Pure informational proactive reminders clear once read; archived sessions are excluded;
+    // proposal-backed cards in active sessions stay until acted on or dismissed.
+    const { activeSessionIds, readCursorBySessionId } = collectActiveBotSessionReadState(
       ctx.store.list<BotSessionRow>('bot_sessions'),
       ctx.activeBotIds,
       ctx.principalId,
@@ -838,8 +839,8 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       .slice(0, 120);
 
     for (const msg of recentMsgs) {
-      if (!ctx.activeBotIds.has(msg.botId)) continue;
-      const sessionReadAt = sessionReadCursorById.get(msg.sessionId) ?? 0;
+      if (!ctx.activeBotIds.has(msg.botId) || !activeSessionIds.has(msg.sessionId)) continue;
+      const sessionReadAt = readCursorBySessionId.get(msg.sessionId) ?? 0;
       for (const rawBlock of msg.uiBlocks ?? []) {
         const block = rawBlock as Partial<ProactiveFeedbackUiBlock> | undefined;
         if (block?.kind !== 'proactive_feedback' || block.feedbackState !== 'active' || !block.id) continue;

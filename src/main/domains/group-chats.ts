@@ -29,7 +29,7 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { listEnrichedGroupChats, resolveCallerPrincipalId, resolveSessionReadCursor } from './entity-list-enrichment';
+import * as entityEnrichment from './entity-list-enrichment';
 import { selectLatestGroupRoundMemberRuns } from './inbox-group-and-flow-failures';
 import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
@@ -861,7 +861,11 @@ export function createGroupChats(
 
   const handlers: Handlers = {
     'groupChats.list': (input) =>
-      listEnrichedGroupChats<GroupChat>(store, input.includeArchived === true, resolveCallerPrincipalId(input)),
+      entityEnrichment.listEnrichedGroupChats<GroupChat>(
+        store,
+        input.includeArchived === true,
+        entityEnrichment.resolveCallerPrincipalId(input),
+      ),
 
     'groupChats.get': (input) => getGroupChat(text(input.groupChatId ?? input.id, 'groupChatId', 200)),
 
@@ -1226,7 +1230,7 @@ export function createGroupChats(
             const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
             pendingAttentionCount += Math.max(mapped, waitingFallback);
           }
-          const principalLastReadAt = resolveSessionReadCursor(s, callerPrincipalId);
+          const principalLastReadAt = entityEnrichment.resolveSessionReadCursor(s, callerPrincipalId);
           const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
             (r) =>
               (r.status === 'failed' || r.status === 'interrupted') &&
@@ -1300,12 +1304,10 @@ export function createGroupChats(
       const callerPrincipalId = resolveOriginPrincipal(resolveOriginData(input.origin, {}));
       const updated = store.transaction(() => {
         const session = getGroupSession(groupChatId, groupSessionId);
-        const watermark = Math.max(Date.now(), session.lastBotMessageAt ?? 0);
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
-          readByPrincipal: { ...(session.readByPrincipal ?? {}), [callerPrincipalId]: watermark },
-        });
+        return store.put<GroupSession>(
+          GROUP_SESSIONS_TABLE,
+          entityEnrichment.withSessionReadCursor(session, callerPrincipalId, session.lastBotMessageAt),
+        );
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
       return stripInternalGroupSessionFields(updated);

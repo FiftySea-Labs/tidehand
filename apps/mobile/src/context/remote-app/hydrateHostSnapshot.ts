@@ -125,9 +125,9 @@ export async function fetchHostSnapshotOrLegacy(params: {
       attList = attCtrl ? attCtrl.hydrate(snapshot.attentions) : snapshot.attentions;
     }
     if (snapshot.inboxSnapshot && typeof snapshot.inboxSnapshot === 'object') {
-      useAttentionStore.getState().syncUnifiedInbox(hostId, snapshot.inboxSnapshot, activeHostId());
+      useAttentionStore.getState().syncUnifiedInbox(hostId, snapshot.inboxSnapshot, activeHostId(), { force: true });
     } else {
-      useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostId());
+      useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostId(), { force: true });
     }
     if (Array.isArray(snapshot.activeEntityRuns)) {
       useRunStreamStore.getState().setActiveEntityRuns(snapshot.activeEntityRuns);
