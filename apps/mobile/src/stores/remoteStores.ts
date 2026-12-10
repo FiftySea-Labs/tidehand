@@ -688,7 +688,12 @@ export interface AttentionStoreState {
   unifiedInbox: UnifiedInboxSnapshot | null;
   unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>;
   syncAttentions: (attentions: MobileAttentionItem[], allPendingAttentions: RemoteCrossHostAttentionItem[]) => void;
-  syncUnifiedInbox: (hostId: string, snapshot: UnifiedInboxSnapshot | null, activeHostId?: string) => void;
+  syncUnifiedInbox: (
+    hostId: string,
+    snapshot: UnifiedInboxSnapshot | null,
+    activeHostId?: string,
+    options?: { force?: boolean },
+  ) => void;
   setActiveHostUnifiedInbox: (activeHostId: string | null) => void;
   clearAllUnifiedInbox: () => void;
 }
@@ -734,8 +739,20 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
       }
       return { attentions, allPendingAttentions, pendingAttentionCount };
     }),
-  syncUnifiedInbox: (hostId, snapshot, activeHostId) =>
+  syncUnifiedInbox: (hostId, snapshot, activeHostId, options) =>
     set((state) => {
+      if (snapshot && !options?.force) {
+        const prev = state.unifiedInboxByHost[hostId];
+        if (
+          prev &&
+          typeof prev.revision === 'number' &&
+          typeof snapshot.revision === 'number' &&
+          snapshot.revision < prev.revision &&
+          snapshot.generatedAt <= prev.generatedAt
+        ) {
+          return state;
+        }
+      }
       const nextByHost = { ...state.unifiedInboxByHost };
       if (snapshot) nextByHost[hostId] = snapshot;
       else delete nextByHost[hostId];

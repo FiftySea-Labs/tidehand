@@ -13,7 +13,6 @@ import {
   type RelayEnvironment,
   type RemoteRpcClient,
   type RemoteTopic,
-  type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
@@ -40,7 +39,6 @@ import {
   isRunStatusActive,
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
-  useAttentionStore,
   useChatStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
@@ -117,6 +115,7 @@ import { useRemoteStoreSync } from './remote-app/useRemoteStoreSync';
 import {
   handleGroupSessionsChangedTopicEvent,
   handleHostStatusTopicEvent,
+  handleInboxChangedTopicEvent,
   handleRunUsageTopicEvent,
   handleSettledRunTargetRefresh,
   type HostTopicEventContext,
@@ -657,19 +656,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       };
 
       rpc.onTopicEvent((ev) => {
-        if (ev.topic === 'attention:inbox' && ev.type === 'inbox.changed') {
-          if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
-            void rpc
-              .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true })
-              .then((snap) => {
-                if (snap) {
-                  useAttentionStore.getState().syncUnifiedInbox(hostId, snap, activeHostRef.current?.hostId);
-                }
-              })
-              .catch(() => {});
-          }
-          return;
-        }
+        if (handleInboxChangedTopicEvent(topicCtx, ev)) return;
         if (activeHostRef.current?.hostId !== hostId) return;
         if (handleHostStatusTopicEvent(topicCtx, ev)) return;
         if (ev.topic.startsWith('bot:') && ev.type === 'sessions.changed') {
@@ -1299,6 +1286,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     resolveHostRpc,
     activeHostRef,
     setFlows,
+    setBots,
+    setGroupChats,
   });
 
   const botMemoryAndFollowUpActions = useBotMemoryAndFollowUpActions({

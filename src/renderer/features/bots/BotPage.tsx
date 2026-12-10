@@ -641,9 +641,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const hasUnreadMessage = Boolean(
         cur?.lastAssistantMessageAt && (!cur.lastReadAt || cur.lastAssistantMessageAt > cur.lastReadAt),
       );
+      const unread =
+        typeof cur?.runtimeSummary?.hasUnreadMessage === 'boolean'
+          ? cur.runtimeSummary.hasUnreadMessage
+          : Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage;
       return {
         sid: selected(),
-        unread: Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage,
+        unread,
       };
     },
     ({ sid, unread }) => {

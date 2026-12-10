@@ -19,11 +19,17 @@ import {
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
+import {
+  applyOptimisticSessionReadToInbox,
+  computeNextEntityUnreadCountAfterRead,
+  extractAuthoritativeReadWatermark,
+} from '../../features/inbox/unreadSyncHelpers';
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import type { MobileLanguage } from '../../i18n';
 import {
   appendOptimisticSteeredMessage,
   isRunStatusActive,
+  useAttentionStore,
   useFlowStore,
   useRosterStore,
   useRunStreamStore,
@@ -84,6 +90,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     setQueuedBySession,
   } = deps;
   const inFlightBotConvListRef = useRef<Map<string, InFlightBotConversationLoad>>(new Map());
+  const markReadInFlightRef = useRef<Set<string>>(new Set());
 
   const listBotConversations = useCallback(
     (botId: string): Promise<MobileConversationItem[]> => {
@@ -216,24 +223,82 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     async (botId: string, sessionId: string) => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return;
-      await ctrl.markConversationRead(botId, sessionId).catch(() => {});
-      setConversationsByBot((prev) => ({
-        ...prev,
-        [botId]: (prev[botId] ?? []).map((c) =>
-          c.id === sessionId && c.runtimeSummary?.unreadDone
-            ? {
-                ...c,
-                runtimeSummary: {
-                  ...c.runtimeSummary,
-                  unreadDone: false,
-                  state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
-                },
-              }
-            : c,
-        ),
-      }));
+      const inFlightKey = `${botId}:${sessionId}`;
+      if (markReadInFlightRef.current.has(inFlightKey)) return;
+      markReadInFlightRef.current.add(inFlightKey);
+      const capturedHostId = activeHostRef.current?.hostId;
+      try {
+        const updatedSession = await ctrl.markConversationRead(botId, sessionId);
+        if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
+        const attentionState = useAttentionStore.getState();
+        const activeHostId = activeHostRef.current?.hostId;
+        const currentInbox = activeHostId
+          ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
+          : attentionState.unifiedInbox;
+        const currentSession = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
+        const readWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          currentInbox?.generatedAt,
+          currentSession?.lastAssistantMessageAt,
+          currentSession?.lastReadAt,
+        );
+        setConversationsByBot((prev) => ({
+          ...prev,
+          [botId]: (prev[botId] ?? []).map((c) =>
+            c.id === sessionId
+              ? {
+                  ...c,
+                  lastReadAt: Math.max(c.lastReadAt ?? 0, readWatermark),
+                  ...(c.runtimeSummary
+                    ? {
+                        runtimeSummary: {
+                          ...c.runtimeSummary,
+                          unreadDone: false,
+                          hasUnreadMessage: false,
+                          state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
+                        },
+                      }
+                    : {}),
+                }
+              : c,
+          ),
+        }));
+        const { snapshot: nextInbox, changed: inboxChanged } = applyOptimisticSessionReadToInbox({
+          snapshot: currentInbox,
+          entityKind: 'bot',
+          entityId: botId,
+          sessionId,
+          readAtMs: readWatermark,
+        });
+        if (inboxChanged && activeHostId) {
+          attentionState.syncUnifiedInbox(activeHostId, nextInbox, activeHostId);
+        }
+        const entitySessions = conversationsByBotRef.current[botId];
+        setBots((prev) => {
+          let changed = false;
+          const next = prev.map((bot) => {
+            if (bot.id !== botId) return bot;
+            const nextUnread = computeNextEntityUnreadCountAfterRead({
+              entityKind: 'bot',
+              entityId: botId,
+              sessionId,
+              currentUnreadCount: bot.unreadCount,
+              nextInboxSnapshot: nextInbox,
+              entitySessions,
+            });
+            if ((bot.unreadCount ?? 0) === nextUnread) return bot;
+            changed = true;
+            return { ...bot, unreadCount: nextUnread };
+          });
+          return changed ? next : prev;
+        });
+      } catch {
+        // Preserve local unread state on transient RPC failure so reconnect or focus retries cleanly.
+      } finally {
+        markReadInFlightRef.current.delete(inFlightKey);
+      }
     },
-    [chatCtrlRef, setConversationsByBot],
+    [activeHostRef, chatCtrlRef, conversationsByBotRef, setBots, setConversationsByBot],
   );
 
   const setConversationPlanMode = useCallback(

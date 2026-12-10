@@ -28,6 +28,7 @@ import {
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { clearSessionLocationGrantsForHost } from '../../features/location/locationPreferences';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
@@ -545,9 +546,17 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
             poolRef.current?.updateHostAttentions(hostId, delta.attentions);
           }
           if (delta.inboxSnapshot && typeof delta.inboxSnapshot === 'object') {
-            useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeHostRef.current?.hostId);
+            const activeId = activeHostRef.current?.hostId;
+            useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeId, { force: true });
+            applyInboxUnreadToRosterSetters({
+              targetHostId: hostId,
+              activeHostId: activeId,
+              snapshot: delta.inboxSnapshot,
+              setBots,
+              setGroupChats,
+            });
           } else if (delta.inboxSnapshot === null) {
-            useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
+            useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId, { force: true });
           }
           if (Array.isArray(delta.activeEntityRuns)) {
             useRunStreamStore.getState().setActiveEntityRuns(delta.activeEntityRuns);

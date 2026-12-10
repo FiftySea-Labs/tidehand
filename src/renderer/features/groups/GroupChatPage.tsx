@@ -234,7 +234,12 @@ export function GroupChatPage(props: {
     () => {
       const sid = selectedSessionId();
       const activeSession = (sessions.data() ?? []).find((s) => s.id === sid);
-      return { sid, unread: activeSession?.runtimeSummary?.unreadDone ?? false };
+      return {
+        sid,
+        unread:
+          Boolean(activeSession?.runtimeSummary?.hasUnreadMessage) ||
+          Boolean(activeSession?.runtimeSummary?.unreadDone),
+      };
     },
     ({ sid, unread }) => {
       if (!sid || !unread) return;

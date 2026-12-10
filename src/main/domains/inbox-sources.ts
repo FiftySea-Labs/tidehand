@@ -40,6 +40,8 @@ import {
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
+  collectActiveBotSessionReadState,
+  isReadPureProactiveFeedbackBlock,
   type InboxProactiveConfigRow as ProactiveConfigRow,
   type InboxSourceContext,
   type InboxSourceProvider,
@@ -821,7 +823,14 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Active proactive_feedback UI blocks from recent messages (last 7 days)
+    // Pure informational proactive reminders clear once read; archived sessions are excluded;
+    // proposal-backed cards in active sessions stay until acted on or dismissed.
+    const { activeSessionIds, readCursorBySessionId } = collectActiveBotSessionReadState(
+      ctx.store.list<BotSessionRow>('bot_sessions'),
+      ctx.activeBotIds,
+      ctx.principalId,
+      OWNER_PRINCIPAL_ID,
+    );
     const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
     const recentMsgs = ctx.store
       .list<MessageRow>('messages')
@@ -830,10 +839,12 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       .slice(0, 120);
 
     for (const msg of recentMsgs) {
-      if (!ctx.activeBotIds.has(msg.botId)) continue;
+      if (!ctx.activeBotIds.has(msg.botId) || !activeSessionIds.has(msg.sessionId)) continue;
+      const sessionReadAt = readCursorBySessionId.get(msg.sessionId) ?? 0;
       for (const rawBlock of msg.uiBlocks ?? []) {
         const block = rawBlock as Partial<ProactiveFeedbackUiBlock> | undefined;
         if (block?.kind !== 'proactive_feedback' || block.feedbackState !== 'active' || !block.id) continue;
+        if (isReadPureProactiveFeedbackBlock(block, msg.createdAt, sessionReadAt)) continue;
         const botName = ctx.botNames.get(msg.botId) ?? msg.botId;
         const at = msg.createdAt ?? ctx.nowMs;
         items.push({

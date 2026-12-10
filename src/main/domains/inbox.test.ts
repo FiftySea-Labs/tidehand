@@ -14,6 +14,7 @@ import {
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { translateForMain } from '@tidehand/i18n/main';
+import type { Item } from '../../shared/host';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import {
   canAccessGroupSession,
@@ -1134,6 +1135,162 @@ test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to 
       (tZh as (key: string, params?: Record<string, string | number>) => string)(k, p),
     );
     assert.ok(zhTitle.startsWith('切换模型供应商 · MiniMax (CN) · MiniMax-'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('pure informational proactive_feedback clears once session is read while proposal-backed items stay', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('bots', { id: 'b1', version: 1, name: 'WatcherBot', updatedAt: now });
+    store.put('bot_sessions', {
+      id: 's1',
+      version: 1,
+      botId: 'b1',
+      purpose: 'chat',
+      title: 'Main',
+      lastAssistantMessageAt: now - 5_000,
+      lastReadAt: now - 60_000,
+      updatedAt: now - 5_000,
+    });
+    store.put('messages', {
+      id: 'm-pure',
+      botId: 'b1',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'All checks passed.',
+      createdAt: now - 10_000,
+      uiBlocks: [
+        {
+          id: 'blk-pure',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b1',
+          sourceLabel: 'Morning check',
+          dataSources: [],
+          actions: [],
+          feedbackState: 'active',
+          createdAt: now - 10_000,
+        },
+      ],
+    });
+    store.put('messages', {
+      id: 'm-prop',
+      botId: 'b1',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Found an outdated dependency.',
+      createdAt: now - 8_000,
+      uiBlocks: [
+        {
+          id: 'blk-prop',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b1',
+          sourceLabel: 'Dependency alert',
+          dataSources: [],
+          actions: [{ id: 'act-1', label: 'Update now', prompt: 'Update the package' }],
+          feedbackState: 'active',
+          createdAt: now - 8_000,
+        },
+      ],
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const before = inbox.collectSnapshot();
+    assert.ok(before.items.some((i) => i.ref === 'm-pure:blk-pure'));
+    assert.ok(before.items.some((i) => i.ref === 'm-prop:blk-prop'));
+    assert.equal(before.unreadConversations.length, 1);
+
+    // Advance owner's read cursor past both messages (simulating conversations.markRead).
+    const sess = store.get<Item & { lastReadAt?: number; readByPrincipal?: Record<string, number> }>(
+      'bot_sessions',
+      's1',
+    )!;
+    store.put('bot_sessions', {
+      ...sess,
+      lastReadAt: now,
+      readByPrincipal: { [OWNER_PRINCIPAL_ID]: now },
+    });
+
+    const after = inbox.collectSnapshot();
+    // Pure informational reminder clears on read; proposal-backed card remains for explicit user decision.
+    assert.equal(
+      after.items.some((i) => i.ref === 'm-pure:blk-pure'),
+      false,
+    );
+    assert.equal(
+      after.items.some((i) => i.ref === 'm-prop:blk-prop'),
+      true,
+    );
+    assert.equal(after.unreadConversations.length, 0);
+
+    // Archiving the read session must NOT resurrect the cleared pure reminder in Unified Inbox.
+    store.put('bot_sessions', {
+      ...sess,
+      lastReadAt: now,
+      readByPrincipal: { [OWNER_PRINCIPAL_ID]: now },
+      archived: true,
+    });
+    const afterArchive = inbox.collectSnapshot();
+    assert.equal(
+      afterArchive.items.some((i) => i.ref === 'm-pure:blk-pure'),
+      false,
+    );
+    assert.equal(
+      afterArchive.items.some((i) => i.ref === 'm-prop:blk-prop'),
+      false,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('notifyChanged emits invalidation on non-owner read cursor advances without leaking owner diff IDs', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('bots', { id: 'b1', version: 1, name: 'SharedBot', updatedAt: now });
+    store.put('bot_sessions', {
+      id: 's-shared',
+      version: 1,
+      botId: 'b1',
+      purpose: 'chat',
+      title: 'Shared',
+      visibility: 'shared',
+      lastAssistantMessageAt: now - 2_000,
+      lastReadAt: now,
+      readByPrincipal: { [OWNER_PRINCIPAL_ID]: now },
+      updatedAt: now - 2_000,
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const events: Array<{ revision: number; changedIds: readonly string[]; removedIds: readonly string[] }> = [];
+    inbox.subscribe({
+      onChanged: (ev) => events.push(ev),
+    });
+
+    // Prime baseline.
+    inbox.notifyChanged();
+    assert.equal(events.length, 0);
+
+    // Non-owner device marks shared session read (owner snapshot is unchanged).
+    const sess = store.get<Item & { readByPrincipal?: Record<string, number> }>('bot_sessions', 's-shared')!;
+    store.put('bot_sessions', {
+      ...sess,
+      readByPrincipal: { ...(sess.readByPrincipal ?? {}), 'principal-guest': now },
+    });
+
+    inbox.notifyChanged();
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0]?.changedIds, []);
+    assert.deepEqual(events[0]?.removedIds, []);
+
+    // Calling notifyChanged again with no further mutation does not re-emit.
+    inbox.notifyChanged();
+    assert.equal(events.length, 1);
   } finally {
     cleanup();
   }

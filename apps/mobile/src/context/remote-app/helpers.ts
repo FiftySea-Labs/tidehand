@@ -84,6 +84,25 @@ export function credToProfile(cred: PairedHostCredential, order: number): HostPo
   };
 }
 
+function areRuntimeSummariesEqual(
+  a: MobileConversationItem['runtimeSummary'],
+  b: MobileConversationItem['runtimeSummary'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.state === b.state &&
+    a.queuedCount === b.queuedCount &&
+    a.pendingAttentionCount === b.pendingAttentionCount &&
+    a.unreadDone === b.unreadDone &&
+    a.hasUnreadMessage === b.hasUnreadMessage &&
+    a.contextPercent === b.contextPercent &&
+    a.planMode === b.planMode &&
+    a.pinned === b.pinned &&
+    a.lastError === b.lastError
+  );
+}
+
 export function areBotConversationsEqual(
   existing: readonly MobileConversationItem[] | undefined,
   incoming: readonly MobileConversationItem[],
@@ -98,7 +117,10 @@ export function areBotConversationsEqual(
           row.title === incoming[idx]?.title &&
           row.updatedAt === incoming[idx]?.updatedAt &&
           row.version === incoming[idx]?.version &&
-          row.archived === incoming[idx]?.archived,
+          row.archived === incoming[idx]?.archived &&
+          row.pinned === incoming[idx]?.pinned &&
+          row.planMode === incoming[idx]?.planMode &&
+          areRuntimeSummariesEqual(row.runtimeSummary, incoming[idx]?.runtimeSummary),
       ),
   );
 }
@@ -115,7 +137,10 @@ export function areGroupSessionsEqual(
           row.id === incoming[idx]?.id &&
           row.groupChatId === incoming[idx]?.groupChatId &&
           row.title === incoming[idx]?.title &&
-          row.updatedAt === incoming[idx]?.updatedAt,
+          row.updatedAt === incoming[idx]?.updatedAt &&
+          row.archived === incoming[idx]?.archived &&
+          row.pinned === incoming[idx]?.pinned &&
+          areRuntimeSummariesEqual(row.runtimeSummary, incoming[idx]?.runtimeSummary),
       ),
   );
 }

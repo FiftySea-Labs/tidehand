@@ -99,16 +99,46 @@ function resolveNonOwnerPolicy(store: Store, principalId: string): PrincipalAclP
   return createRemoteAclStore(store).resolvePolicy(principalId);
 }
 
-function resolveSessionReadCursor(
+export function resolveSessionReadCursor(
   sess: { lastReadAt?: number; readByPrincipal?: Record<string, number> },
   principalId: string,
 ): number {
-  const byPrincipal = sess.readByPrincipal?.[principalId];
-  if (typeof byPrincipal === 'number') return byPrincipal;
-  if (principalId === OWNER_PRINCIPAL_ID && typeof sess.lastReadAt === 'number') {
-    return sess.lastReadAt;
+  if (principalId === OWNER_PRINCIPAL_ID) {
+    return Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0);
   }
-  return 0;
+  const byPrincipal = sess.readByPrincipal?.[principalId];
+  return typeof byPrincipal === 'number' ? byPrincipal : 0;
+}
+
+/**
+ * Computes a strictly monotonic read watermark so NTP clock rollbacks never move
+ * a principal's persisted read cursor backward.
+ */
+export function computeMonotonicReadWatermark(
+  sess: { lastReadAt?: number; readByPrincipal?: Record<string, number> },
+  principalId: string,
+  latestReplyAt: number | undefined,
+  nowMs: number = Date.now(),
+): number {
+  return Math.max(nowMs, latestReplyAt ?? 0, resolveSessionReadCursor(sess, principalId));
+}
+
+/**
+ * Returns a new session object with the caller principal's monotonic read cursor applied
+ * (updating legacy `lastReadAt` only for the host owner principal).
+ */
+export function withSessionReadCursor<T extends { lastReadAt?: number; readByPrincipal?: Record<string, number> }>(
+  sess: T,
+  principalId: string,
+  latestReplyAt: number | undefined,
+  nowMs: number = Date.now(),
+): T {
+  const watermark = computeMonotonicReadWatermark(sess, principalId, latestReplyAt, nowMs);
+  return {
+    ...sess,
+    ...(principalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+    readByPrincipal: { ...(sess.readByPrincipal ?? {}), [principalId]: watermark },
+  };
 }
 
 /**

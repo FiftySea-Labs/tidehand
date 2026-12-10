@@ -80,6 +80,7 @@ import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachme
 import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
 import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
 import { useBotChatSlashAndSend } from '../../../src/features/bots/useBotChatSlashAndSend';
+import { shouldAutoMarkSessionRead } from '../../../src/features/inbox/unreadSyncHelpers';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -460,11 +461,11 @@ export default function BotChatScreen() {
     fetchCatalog: getMentionCatalog,
   });
 
-  // Automatically clear unread-done status dot when opening/viewing a completed conversation.
+  const shouldMarkActiveRead = shouldAutoMarkSessionRead(activeConversation);
   useEffect(() => {
-    if (!botId || !resolvedSessionId || !activeConversation?.runtimeSummary?.unreadDone) return;
-    void markConversationRead(botId, resolvedSessionId);
-  }, [botId, resolvedSessionId, activeConversation?.runtimeSummary?.unreadDone, markConversationRead]);
+    if (isFocused && connectionState.kind === 'online' && botId && resolvedSessionId && shouldMarkActiveRead)
+      void markConversationRead(botId, resolvedSessionId);
+  }, [botId, connectionState.kind, isFocused, markConversationRead, resolvedSessionId, shouldMarkActiveRead]);
 
   // Preload archived conversations when opening the session switcher sheet so the Archived tab is populated.
   useEffect(() => {

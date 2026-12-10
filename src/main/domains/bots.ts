@@ -19,7 +19,13 @@ import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { setEphemeralRunClientContext } from './device-location-tool';
-import { countUnreadForBotPrincipal, enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
+import {
+  countUnreadForBotPrincipal,
+  enrichBotsList,
+  resolveCallerPrincipalId,
+  resolveSessionReadCursor,
+  withSessionReadCursor,
+} from './entity-list-enrichment';
 import {
   canAccessBotMemory,
   canCallerMutateBotMemory,
@@ -588,17 +594,6 @@ export function createBots(
 
   const ensureNoActiveRunForSession = (sessionId: string) => ensureNoActiveRunForBotSession(store, sessionId);
 
-  const countUnreadForBot = (botId: string): number => {
-    let unread = 0;
-    for (const sess of store.list<Session>('bot_sessions')) {
-      if (sess.botId !== botId || sess.archived || sess.purpose !== 'chat') continue;
-      if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
-        unread += 1;
-      }
-    }
-    return unread;
-  };
-
   const turnContextSessions = createTurnContextSessionStore({ store });
   const deletionDeps = {
     store,
@@ -881,17 +876,13 @@ export function createBots(
             pendingAttentionCount += Math.max(mapped, waitingFallback);
           }
           const latestRun = sRuns[0];
-          const principalLastReadAt =
-            callerPrincipalId === OWNER_PRINCIPAL_ID
-              ? Math.max(row.lastReadAt ?? 0, row.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
-              : (row.readByPrincipal?.[callerPrincipalId] ?? 0);
+          const principalLastReadAt = resolveSessionReadCursor(row, callerPrincipalId);
           const hasRecentError =
             Boolean(latestRun && latestRun.status === 'failed') &&
             (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
-          const unreadDone =
-            !isRunning &&
-            typeof row.lastAssistantMessageAt === 'number' &&
-            row.lastAssistantMessageAt > principalLastReadAt;
+          const hasUnreadMessage =
+            typeof row.lastAssistantMessageAt === 'number' && row.lastAssistantMessageAt > principalLastReadAt;
+          const unreadDone = !isRunning && hasUnreadMessage;
           const state = resolveConversationRuntimeState({
             pendingAttentionCount,
             hasRecentError,
@@ -903,6 +894,7 @@ export function createBots(
             queuedCount,
             pendingAttentionCount,
             unreadDone,
+            hasUnreadMessage,
             ...(row.planMode ? { planMode: true } : {}),
             ...(row.pinned ? { pinned: true } : {}),
             ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
@@ -968,17 +960,10 @@ export function createBots(
             ? origin.principalId.trim()
             : OWNER_PRINCIPAL_ID;
         const session = getSession(botId, sessionId);
-        const now = Date.now();
-        const watermark = Math.max(now, session.lastAssistantMessageAt ?? 0);
-        const readByPrincipal = {
-          ...(session.readByPrincipal ?? {}),
-          [callerPrincipalId]: watermark,
-        };
-        return store.put<Session>('bot_sessions', {
-          ...session,
-          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
-          readByPrincipal,
-        });
+        return store.put<Session>(
+          'bot_sessions',
+          withSessionReadCursor(session, callerPrincipalId, session.lastAssistantMessageAt),
+        );
       }),
     'conversations.archive': (input) => {
       const updated = changeSession(input, () => ({ archived: true, pinned: false }));
