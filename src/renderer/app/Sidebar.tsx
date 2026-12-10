@@ -1,6 +1,6 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { compareEntityAttention, type EntityAttentionEntry } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
 import type { FlowGroup } from '../features/flows/live-types';
@@ -21,6 +21,7 @@ import {
   resolveFlowRowSubtitle,
 } from './sidebar-presentation';
 import { useAttentionGraceSettle } from './useAttentionGraceSettle';
+import { useSidebarDrag } from './useSidebarDrag';
 import '../features/groups/groups.css';
 
 type EntityRow = {
@@ -116,6 +117,7 @@ export function Sidebar(props: {
   onTogglePin?: (kind: 'bot' | 'group' | 'flow', id: string) => void;
   onSetSortMode?: (mode: SidebarSortMode) => void;
   onReorderItems?: (itemOrder: SidebarItemRef[]) => void;
+  onReorderPins?: (pins: SidebarItemRef[]) => void;
   onAssignGroup?: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => void;
   onReorderGroups?: (orderedIds: string[]) => void;
   onCreateGroup?: () => void;
@@ -169,19 +171,6 @@ export function Sidebar(props: {
     x: number;
     y: number;
   }>();
-
-  // Drag-and-drop state (frozen while dragging to avoid visual jitter).
-  const [draggingItem, setDraggingItem] = createSignal<{ kind: 'bot' | 'group'; id: string }>();
-  const [draggingFlowId, setDraggingFlowId] = createSignal<string>();
-  const [draggingGroupId, setDraggingGroupId] = createSignal<string>();
-  const [draggingFlowGroupId, setDraggingFlowGroupId] = createSignal<string>();
-  const [dropTargetGroupId, setDropTargetGroupId] = createSignal<string | '__ungrouped__'>();
-  const [dropBeforeKey, setDropBeforeKey] = createSignal<string>();
-  let hoverExpandTimer: ReturnType<typeof setTimeout> | undefined;
-
-  onCleanup(() => {
-    if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
-  });
 
   const [attentionHovered, setAttentionHovered] = createSignal(false);
   const { effectiveMap: effectiveAttentionMap, isSettledGrace } = useAttentionGraceSettle(
@@ -243,7 +232,7 @@ export function Sidebar(props: {
     return [...botItems, ...chatItems];
   });
 
-  function sortItems(items: UnifiedRosterItem[]): UnifiedRosterItem[] {
+  function sortItems(items: readonly UnifiedRosterItem[]): UnifiedRosterItem[] {
     const list = [...items];
     if (sortMode() === 'manual') {
       const ranks = manualRank();
@@ -356,41 +345,30 @@ export function Sidebar(props: {
     });
   }
 
-  function clearDrag() {
-    setDraggingItem(undefined);
-    setDraggingFlowId(undefined);
-    setDraggingGroupId(undefined);
-    setDraggingFlowGroupId(undefined);
-    setDropTargetGroupId(undefined);
-    setDropBeforeKey(undefined);
-    if (hoverExpandTimer) {
-      clearTimeout(hoverExpandTimer);
-      hoverExpandTimer = undefined;
-    }
-  }
-
-  function handleDropOntoFlowGroup(targetGroupId: string | null) {
-    const flowId = draggingFlowId();
-    const draggedGrp = draggingFlowGroupId();
-    clearDrag();
-    if (flowId && canManageFlowGroups()) {
-      props.onAssignFlowGroup?.(flowId, targetGroupId);
-      return;
-    }
-    if (draggedGrp && targetGroupId && draggedGrp !== targetGroupId && props.onReorderFlowGroups) {
-      const ids = flowGroups()
-        .map((g) => g.id)
-        .filter((id) => id !== draggedGrp);
-      const targetIdx = ids.indexOf(targetGroupId);
-      if (targetIdx >= 0) {
-        ids.splice(targetIdx, 0, draggedGrp);
-        props.onReorderFlowGroups(ids);
-      }
-    }
-  }
+  const drag = useSidebarDrag({
+    isPinned,
+    pinOrder: () => props.pinOrder,
+    sortMode,
+    allRosterItems,
+    sortItems,
+    botGroups,
+    flowGroups,
+    canManageGroups,
+    canManageFlowGroups,
+    toggleCollapsed,
+    onReorderPins: () => props.onReorderPins,
+    onReorderItems: () => props.onReorderItems,
+    onSetSortMode: () => props.onSetSortMode,
+    onAssignGroup: () => props.onAssignGroup,
+    onReorderGroups: () => props.onReorderGroups,
+    onAssignFlowGroup: () => props.onAssignFlowGroup,
+    onReorderFlowGroups: () => props.onReorderFlowGroups,
+  });
 
   function renderFlowRow(flow: () => EntityRow, waiting = false) {
     const key = () => `flow:${flow().id}`;
+    const pinned = () => isPinned('flow', flow().id);
+    const canDragFlow = () => !waiting && (canManageFlowGroups() || (pinned() && Boolean(props.onReorderPins)));
     const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow().id;
     const canOpenMenu = () => Boolean(props.onTogglePin) || canManageFlowGroups();
     const att = () => attentionFor('flow', flow().id);
@@ -415,19 +393,24 @@ export function Sidebar(props: {
         class={[
           'sidebar-row-wrap',
           {
-            'is-dragging': draggingFlowId() === flow().id,
+            'is-dragging': drag.draggingFlowId() === flow().id,
+            'is-drop-before': drag.dropIndicator()?.key === key() && drag.dropIndicator()?.placement === 'before',
+            'is-drop-after': drag.dropIndicator()?.key === key() && drag.dropIndicator()?.placement === 'after',
             'is-menu-open': isMenuOpen(),
             'is-settled-grace': settled(),
             'is-attention-row': waiting,
           },
         ]}
-        draggable={!waiting && canManageFlowGroups() ? 'true' : 'false'}
+        draggable={canDragFlow() ? 'true' : 'false'}
         onDragStart={(e) => {
-          if (waiting) return;
-          setDraggingFlowId(flow().id);
+          if (!canDragFlow()) return;
+          drag.setDraggingFlowId(flow().id);
           e.dataTransfer?.setData('text/plain', `flow:${flow().id}`);
         }}
-        onDragEnd={clearDrag}
+        onDragOver={(e) => drag.onFlowDragOver(e, flow().id, waiting)}
+        onDragLeave={(e) => drag.onRowDragLeave(e, key())}
+        onDrop={(e) => drag.onFlowDrop(e, flow().id, waiting)}
+        onDragEnd={drag.clearDrag}
         onContextMenu={(e) => {
           const current = flow();
           if (canOpenMenu()) openRowMenu(e, { kind: 'flow', id: current.id, groupId: current.groupId });
@@ -490,56 +473,12 @@ export function Sidebar(props: {
     );
   }
 
-  function handleDropOntoGroup(targetGroupId: string | null) {
-    const item = draggingItem();
-    const draggedGrp = draggingGroupId();
-    clearDrag();
-    if (item && canManageGroups()) {
-      props.onAssignGroup?.(item, targetGroupId);
-      return;
-    }
-    if (draggedGrp && targetGroupId && draggedGrp !== targetGroupId && props.onReorderGroups) {
-      const ids = botGroups()
-        .map((g) => g.id)
-        .filter((id) => id !== draggedGrp);
-      const targetIdx = ids.indexOf(targetGroupId);
-      if (targetIdx >= 0) {
-        ids.splice(targetIdx, 0, draggedGrp);
-        props.onReorderGroups(ids);
-      }
-    }
-  }
-
-  function handleDropBeforeItem(target: UnifiedRosterItem) {
-    const dragged = draggingItem();
-    clearDrag();
-    if (!dragged) return;
-    if (dragged.kind === target.kind && dragged.id === target.id) return;
-
-    const currentItems = allRosterItems();
-    const draggedEntry = currentItems.find((i) => i.kind === dragged.kind && i.id === dragged.id);
-    if (canManageGroups() && draggedEntry && (draggedEntry.groupId ?? null) !== (target.groupId ?? null)) {
-      props.onAssignGroup?.(dragged, target.groupId ?? null);
-    }
-
-    if (props.onReorderItems) {
-      const ordered = sortItems(currentItems).map((i): SidebarItemRef => ({ kind: i.kind, id: i.id }));
-      const filtered = ordered.filter((r) => !(r.kind === dragged.kind && r.id === dragged.id));
-      const idx = filtered.findIndex((r) => r.kind === target.kind && r.id === target.id);
-      if (idx >= 0) {
-        filtered.splice(idx, 0, { kind: dragged.kind, id: dragged.id });
-      } else {
-        filtered.push({ kind: dragged.kind, id: dragged.id });
-      }
-      props.onReorderItems(filtered);
-      if (sortMode() !== 'manual') {
-        props.onSetSortMode?.('manual');
-      }
-    }
-  }
-
   function renderRosterRow(item: () => UnifiedRosterItem, inAttention = false) {
     const key = () => `${item().kind}:${item().id}`;
+    const pinned = () => isPinned(item().kind, item().id);
+    const canDragRoster = () =>
+      !inAttention &&
+      (canManageGroups() || Boolean(props.onReorderItems) || (pinned() && Boolean(props.onReorderPins)));
     const isSelected = () => {
       const current = item();
       return current.kind === 'bot' ? props.selectedBot === current.id : props.selectedGroupChat === current.id;
@@ -596,34 +535,25 @@ export function Sidebar(props: {
         class={[
           'sidebar-row-wrap',
           {
-            'is-dragging': draggingItem()?.kind === item().kind && draggingItem()?.id === item().id,
-            'is-drop-before': dropBeforeKey() === key(),
+            'is-dragging': drag.draggingItem()?.kind === item().kind && drag.draggingItem()?.id === item().id,
+            'is-drop-before': drag.dropIndicator()?.key === key() && drag.dropIndicator()?.placement === 'before',
+            'is-drop-after': drag.dropIndicator()?.key === key() && drag.dropIndicator()?.placement === 'after',
             'is-menu-open': isMenuOpen(),
             'is-settled-grace': settled(),
             'is-attention-row': inAttention,
           },
         ]}
-        draggable={!inAttention && (canManageGroups() || props.onReorderItems) ? 'true' : 'false'}
+        draggable={canDragRoster() ? 'true' : 'false'}
         onDragStart={(e) => {
-          if (inAttention) return;
+          if (!canDragRoster()) return;
           const current = item();
-          setDraggingItem({ kind: current.kind, id: current.id });
+          drag.setDraggingItem({ kind: current.kind, id: current.id });
           e.dataTransfer?.setData('text/plain', `${current.kind}:${current.id}`);
         }}
-        onDragOver={(e) => {
-          if (inAttention || !draggingItem()) return;
-          e.preventDefault();
-          setDropBeforeKey(key());
-        }}
-        onDragLeave={() => {
-          if (dropBeforeKey() === key()) setDropBeforeKey(undefined);
-        }}
-        onDrop={(e) => {
-          if (inAttention) return;
-          e.preventDefault();
-          handleDropBeforeItem(item());
-        }}
-        onDragEnd={clearDrag}
+        onDragOver={(e) => drag.onRosterDragOver(e, item(), inAttention)}
+        onDragLeave={(e) => drag.onRowDragLeave(e, key())}
+        onDrop={(e) => drag.onRosterDrop(e, item(), inAttention)}
+        onDragEnd={drag.clearDrag}
         onContextMenu={(e) => {
           if (props.onTogglePin || canManageGroups()) openRowMenu(e, item());
         }}
@@ -848,35 +778,33 @@ export function Sidebar(props: {
                     return (
                       <div class="sidebar-folder-section" data-flow-group-id={section().group.id}>
                         <div
-                          class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === collapseKey() }]}
+                          class={[
+                            'sidebar-folder-header',
+                            { 'is-drop-target': drag.dropTargetGroupId() === collapseKey() },
+                          ]}
                           draggable={canManageFlowGroups() && props.onReorderFlowGroups ? 'true' : 'false'}
                           onDragStart={(e) => {
-                            setDraggingFlowGroupId(section().group.id);
+                            drag.setDraggingFlowGroupId(section().group.id);
                             e.dataTransfer?.setData('text/plain', `flow-folder:${section().group.id}`);
                           }}
                           onDragOver={(e) => {
-                            if (!draggingFlowId() && !draggingFlowGroupId()) return;
+                            if ((!drag.draggingFlowId() || !canManageFlowGroups()) && !drag.draggingFlowGroupId())
+                              return;
                             e.preventDefault();
-                            setDropTargetGroupId(collapseKey());
-                            if (isCollapsed() && draggingFlowId() && !hoverExpandTimer) {
-                              hoverExpandTimer = setTimeout(() => {
-                                hoverExpandTimer = undefined;
-                                toggleCollapsed(collapseKey());
-                              }, 400);
+                            drag.setDropTargetGroupId(collapseKey());
+                            if (isCollapsed() && drag.draggingFlowId()) {
+                              drag.scheduleHoverExpand(collapseKey());
                             }
                           }}
                           onDragLeave={() => {
-                            if (dropTargetGroupId() === collapseKey()) setDropTargetGroupId(undefined);
-                            if (hoverExpandTimer) {
-                              clearTimeout(hoverExpandTimer);
-                              hoverExpandTimer = undefined;
-                            }
+                            if (drag.dropTargetGroupId() === collapseKey()) drag.setDropTargetGroupId(undefined);
+                            drag.clearHoverExpandTimer();
                           }}
                           onDrop={(e) => {
                             e.preventDefault();
-                            handleDropOntoFlowGroup(section().group.id);
+                            drag.handleDropOntoFlowGroup(section().group.id);
                           }}
-                          onDragEnd={clearDrag}
+                          onDragEnd={drag.clearDrag}
                         >
                           <button
                             type="button"
@@ -924,18 +852,21 @@ export function Sidebar(props: {
                 <Show when={ungroupedFlows().length > 0}>
                   <div class="sidebar-folder-section" data-flow-group-id="__ungrouped_flows__">
                     <div
-                      class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === '__ungrouped__' }]}
+                      class={[
+                        'sidebar-folder-header',
+                        { 'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__' },
+                      ]}
                       onDragOver={(e) => {
-                        if (!draggingFlowId()) return;
+                        if (!drag.draggingFlowId() || !canManageFlowGroups()) return;
                         e.preventDefault();
-                        setDropTargetGroupId('__ungrouped__');
+                        drag.setDropTargetGroupId('__ungrouped__');
                       }}
                       onDragLeave={() => {
-                        if (dropTargetGroupId() === '__ungrouped__') setDropTargetGroupId(undefined);
+                        if (drag.dropTargetGroupId() === '__ungrouped__') drag.setDropTargetGroupId(undefined);
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        handleDropOntoFlowGroup(null);
+                        drag.handleDropOntoFlowGroup(null);
                       }}
                     >
                       <button
@@ -1034,36 +965,30 @@ export function Sidebar(props: {
                       <div
                         class={[
                           'sidebar-folder-header',
-                          { 'is-drop-target': dropTargetGroupId() === section().group.id },
+                          { 'is-drop-target': drag.dropTargetGroupId() === section().group.id },
                         ]}
                         draggable={canManageGroups() && props.onReorderGroups ? 'true' : 'false'}
                         onDragStart={(e) => {
-                          setDraggingGroupId(section().group.id);
+                          drag.setDraggingGroupId(section().group.id);
                           e.dataTransfer?.setData('text/plain', `folder:${section().group.id}`);
                         }}
                         onDragOver={(e) => {
-                          if (!draggingItem() && !draggingGroupId()) return;
+                          if ((!drag.draggingItem() || !canManageGroups()) && !drag.draggingGroupId()) return;
                           e.preventDefault();
-                          setDropTargetGroupId(section().group.id);
-                          if (isCollapsed() && draggingItem() && !hoverExpandTimer) {
-                            hoverExpandTimer = setTimeout(() => {
-                              hoverExpandTimer = undefined;
-                              toggleCollapsed(section().group.id);
-                            }, 400);
+                          drag.setDropTargetGroupId(section().group.id);
+                          if (isCollapsed() && drag.draggingItem()) {
+                            drag.scheduleHoverExpand(section().group.id);
                           }
                         }}
                         onDragLeave={() => {
-                          if (dropTargetGroupId() === section().group.id) setDropTargetGroupId(undefined);
-                          if (hoverExpandTimer) {
-                            clearTimeout(hoverExpandTimer);
-                            hoverExpandTimer = undefined;
-                          }
+                          if (drag.dropTargetGroupId() === section().group.id) drag.setDropTargetGroupId(undefined);
+                          drag.clearHoverExpandTimer();
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          handleDropOntoGroup(section().group.id);
+                          drag.handleDropOntoGroup(section().group.id);
                         }}
-                        onDragEnd={clearDrag}
+                        onDragEnd={drag.clearDrag}
                       >
                         <button
                           type="button"
@@ -1112,18 +1037,21 @@ export function Sidebar(props: {
               <Show when={ungroupedItems().length > 0}>
                 <div class="sidebar-folder-section" data-group-id="__ungrouped__">
                   <div
-                    class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === '__ungrouped__' }]}
+                    class={[
+                      'sidebar-folder-header',
+                      { 'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__' },
+                    ]}
                     onDragOver={(e) => {
-                      if (!draggingItem()) return;
+                      if (!drag.draggingItem() || !canManageGroups()) return;
                       e.preventDefault();
-                      setDropTargetGroupId('__ungrouped__');
+                      drag.setDropTargetGroupId('__ungrouped__');
                     }}
                     onDragLeave={() => {
-                      if (dropTargetGroupId() === '__ungrouped__') setDropTargetGroupId(undefined);
+                      if (drag.dropTargetGroupId() === '__ungrouped__') drag.setDropTargetGroupId(undefined);
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
-                      handleDropOntoGroup(null);
+                      drag.handleDropOntoGroup(null);
                     }}
                   >
                     <button

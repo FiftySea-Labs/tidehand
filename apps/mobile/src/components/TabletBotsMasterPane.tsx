@@ -100,6 +100,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   onOpenHostSwitcher: () => void;
   onOpenSearch: () => void;
   onOpenCreate: () => void;
+  onOpenManageGroups: () => void;
   onOpenEntryActions: (entry: MobileRosterEntry) => void;
   onCloseDrawer?: () => void;
 }) {
@@ -111,6 +112,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     onOpenHostSwitcher,
     onOpenSearch,
     onOpenCreate,
+    onOpenManageGroups,
     onOpenEntryActions,
     onCloseDrawer,
   } = props;
@@ -548,20 +550,22 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
               <Reicon name="search" color={theme.colors.textSecondary} size={17} />
             </Pressable>
           ) : null}
-          {showPlusAction ? (
-            <Pressable
-              onPress={onOpenCreate}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'mobile.bots.newBot')}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                { backgroundColor: pressed ? theme.colors.selected : 'transparent' },
-              ]}
-            >
-              <Reicon name="plus" color={theme.colors.textSecondary} size={18} />
-            </Pressable>
-          ) : null}
+          <Pressable
+            onPress={showPlusAction ? onOpenCreate : onOpenManageGroups}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, showPlusAction ? 'mobile.bots.newBot' : 'mobile.bots.sortOptions')}
+            style={({ pressed }) => [
+              styles.iconBtn,
+              { backgroundColor: pressed ? theme.colors.selected : 'transparent' },
+            ]}
+          >
+            <Reicon
+              name={showPlusAction ? 'plus' : 'sliders'}
+              color={theme.colors.textSecondary}
+              size={showPlusAction ? 18 : 16}
+            />
+          </Pressable>
           {onCloseDrawer ? (
             <Pressable
               onPress={onCloseDrawer}

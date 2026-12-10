@@ -60,7 +60,11 @@ import {
   resolveMobileBotSubtitle,
   resolveMobileGroupAvatarState,
 } from '../../src/features/groups/mobileListPresentation';
-import { partitionMobileRoster, type MobileRosterEntry } from '../../src/features/groups/rosterLayout';
+import {
+  listOrderedPinnedRosterItems,
+  partitionMobileRoster,
+  type MobileRosterEntry,
+} from '../../src/features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
 import {
@@ -198,6 +202,7 @@ export default function BotsTab() {
     deleteBotGroup,
     setSidebarSortMode,
     reorderSidebarItems,
+    reorderSidebarPins,
     createGroupChat,
     createBot,
     restoreBot,
@@ -361,6 +366,10 @@ export default function BotsTab() {
         ownerAccess,
       }),
     [attentionMap, bots, groupChats, botGroups, sidebarPrefs, ownerAccess],
+  );
+  const pinnedRosterItems = useMemo(
+    () => listOrderedPinnedRosterItems(roster.allEntries, sidebarPrefs),
+    [roster.allEntries, sidebarPrefs],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -1135,6 +1144,7 @@ export default function BotsTab() {
         ownerAccess={ownerAccess}
         botGroups={botGroups}
         sidebarPrefs={sidebarPrefs}
+        pinnedItems={pinnedRosterItems}
         regularEntries={roster.regularEntries}
         onCreateGroup={async (name) => {
           await createBotGroup(name);
@@ -1144,6 +1154,7 @@ export default function BotsTab() {
         onDeleteGroup={deleteBotGroup}
         onSetSortMode={setSidebarSortMode}
         onReorderItems={reorderSidebarItems}
+        onReorderPins={reorderSidebarPins}
         onClose={() => setShowManageGroups(false)}
       />
 

@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileFlowGroup, MobileFlowSummary } from '../features/flows/flowStore';
 import type { MobileBotGroup, MobileSidebarItemRef, MobileSidebarPrefs } from '../features/groups/groupChatStore';
-import { moveRosterItemInOrder, type MobileRosterEntry } from '../features/groups/rosterLayout';
+import {
+  movePinnedItemInOrder,
+  moveRosterItemInOrder,
+  type MobilePinnedSortableItem,
+  type MobileRosterEntry,
+} from '../features/groups/rosterLayout';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
@@ -488,6 +493,7 @@ export function ManageGroupsAndSortModal(props: {
   scope?: 'bots' | 'flows';
   botGroups: readonly { id: string; version: number; name: string; order: number }[];
   sidebarPrefs?: MobileSidebarPrefs | null;
+  pinnedItems?: readonly MobilePinnedSortableItem[];
   regularEntries?: readonly MobileRosterEntry[];
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (id: string, name: string, expectedVersion: number) => Promise<void>;
@@ -495,6 +501,7 @@ export function ManageGroupsAndSortModal(props: {
   onDeleteGroup: (id: string, expectedVersion: number) => Promise<void>;
   onSetSortMode?: (mode: 'recent' | 'manual') => Promise<void>;
   onReorderItems?: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
+  onReorderPins?: (pins: MobileSidebarItemRef[]) => Promise<void>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -503,13 +510,22 @@ export function ManageGroupsAndSortModal(props: {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!props.visible) {
+      setErrorText(null);
+    }
+  }, [props.visible]);
+
   const sortMode = props.sidebarPrefs?.sortMode === 'manual' ? 'manual' : 'recent';
+  const pinnedItems = props.pinnedItems ?? [];
   const regularEntries = props.regularEntries ?? [];
 
   async function run(task: () => Promise<void>) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setErrorText(null);
     try {
@@ -517,6 +533,7 @@ export function ManageGroupsAndSortModal(props: {
     } catch (err) {
       setErrorText(formatRemoteErrorMessage(err, props.language));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -541,12 +558,21 @@ export function ManageGroupsAndSortModal(props: {
     void run(() => props.onReorderItems!(nextOrder));
   }
 
+  function shiftPinnedItem(item: MobilePinnedSortableItem, direction: 'up' | 'down') {
+    if (!props.onReorderPins) return;
+    const allPins = props.sidebarPrefs?.pins ?? [];
+    const visiblePins = pinnedItems.map((entry): MobileSidebarItemRef => ({ kind: entry.kind, id: entry.id }));
+    const nextPins = movePinnedItemInOrder(allPins, visiblePins, { kind: item.kind, id: item.id }, direction);
+    if (!nextPins) return;
+    void run(() => props.onReorderPins!(nextPins));
+  }
+
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {isFlowScope
-            ? tMobile(props.language, 'mobile.flows.manageFlowGroups')
+            ? tMobile(props.language, props.ownerAccess ? 'mobile.flows.manageFlowGroups' : 'mobile.bots.pinnedOrder')
             : tMobile(props.language, 'mobile.bots.groupsSorting')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
@@ -561,6 +587,53 @@ export function ManageGroupsAndSortModal(props: {
       ) : null}
 
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 520 }}>
+        {/* Pinned item order (both BOT/Group Chat and Flow scopes; synced per principal via sidebarPrefs.reorder) */}
+        {pinnedItems.length > 1 && props.onReorderPins ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.bots.pinnedOrder')}
+            </Text>
+            <View
+              style={[styles.subList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+            >
+              {pinnedItems.map((item, idx) => (
+                <View
+                  key={`pin:${item.kind}:${item.id}`}
+                  style={[
+                    styles.subRow,
+                    {
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <View style={styles.tinyActions}>
+                    <Pressable
+                      disabled={busy || idx === 0}
+                      onPress={() => shiftPinnedItem(item, 'up')}
+                      style={[styles.tinyBtn, { opacity: idx === 0 ? 0.3 : 1 }]}
+                      hitSlop={6}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>↑</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={busy || idx === pinnedItems.length - 1}
+                      onPress={() => shiftPinnedItem(item, 'down')}
+                      style={[styles.tinyBtn, { opacity: idx === pinnedItems.length - 1 ? 0.3 : 1 }]}
+                      hitSlop={6}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>↓</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
         {/* Sort mode switcher (BOT scope only; synced per principal via sidebarPrefs.setSortMode) */}
         {!isFlowScope && props.onSetSortMode ? (
           <View style={{ gap: 8 }}>
@@ -904,6 +977,8 @@ export function FlowsCreateActionSheet(props: {
   visible: boolean;
   language: MobileLanguage;
   ownerAccess: boolean;
+  canCreateFlow?: boolean;
+  canSortPinned?: boolean;
   supportsFlowGroups: boolean;
   onCreateFlow: () => void;
   onGuidedCreate?: () => void;
@@ -914,6 +989,11 @@ export function FlowsCreateActionSheet(props: {
 }) {
   const { theme } = useMobileTheme();
   const dividerStyle = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border };
+  const canCreateFlow = props.canCreateFlow ?? true;
+  const canImportFlow = canCreateFlow && props.ownerAccess && Boolean(props.onImportFlow);
+  const canManageGroups = props.ownerAccess && props.supportsFlowGroups;
+  const showManageOrSort = (canManageGroups || Boolean(props.canSortPinned)) && Boolean(props.onManageFlowGroups);
+  const hasCreateRows = canCreateFlow || canImportFlow;
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
@@ -921,23 +1001,25 @@ export function FlowsCreateActionSheet(props: {
       onDismiss={props.onDismiss}
       maxHeightRatio={0.85}
     >
-      <Pressable
-        testID="flows.createMenu.newFlow"
-        onPress={() => {
-          props.onClose();
-          props.onCreateFlow();
-        }}
-        style={styles.row}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <Reicon name="plus" color={theme.colors.accent} size={17} boxSize={20} />
-          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.newFlow')}
-          </Text>
-        </View>
-        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-      </Pressable>
-      {props.onGuidedCreate ? (
+      {canCreateFlow ? (
+        <Pressable
+          testID="flows.createMenu.newFlow"
+          onPress={() => {
+            props.onClose();
+            props.onCreateFlow();
+          }}
+          style={styles.row}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Reicon name="plus" color={theme.colors.accent} size={17} boxSize={20} />
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.flows.newFlow')}
+            </Text>
+          </View>
+          <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+        </Pressable>
+      ) : null}
+      {canCreateFlow && props.onGuidedCreate ? (
         <Pressable
           testID="flows.createMenu.guided"
           onPress={() => {
@@ -955,14 +1037,14 @@ export function FlowsCreateActionSheet(props: {
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
         </Pressable>
       ) : null}
-      {props.ownerAccess && props.onImportFlow ? (
+      {canImportFlow ? (
         <Pressable
           testID="flows.createMenu.importFile"
           onPress={() => {
             props.onClose();
             props.onImportFlow?.();
           }}
-          style={[styles.row, dividerStyle]}
+          style={[styles.row, canCreateFlow ? dividerStyle : undefined]}
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="download" color={theme.colors.textSecondary} size={17} boxSize={20} />
@@ -978,19 +1060,19 @@ export function FlowsCreateActionSheet(props: {
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
         </Pressable>
       ) : null}
-      {props.ownerAccess && props.supportsFlowGroups && props.onManageFlowGroups ? (
+      {showManageOrSort ? (
         <Pressable
           testID="flows.createMenu.manageGroups"
           onPress={() => {
             props.onClose();
             props.onManageFlowGroups?.();
           }}
-          style={[styles.row, dividerStyle]}
+          style={[styles.row, hasCreateRows ? dividerStyle : undefined]}
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="sliders" color={theme.colors.textSecondary} size={17} boxSize={20} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.flows.manageFlowGroups')}
+              {tMobile(props.language, canManageGroups ? 'mobile.flows.manageFlowGroups' : 'mobile.bots.pinnedOrder')}
             </Text>
           </View>
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />

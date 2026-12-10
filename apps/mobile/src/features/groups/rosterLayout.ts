@@ -241,3 +241,94 @@ export function moveRosterItemInOrder(
   next.splice(swapIdx, 0, moved!);
   return next;
 }
+
+export interface MobilePinnedSortableItem {
+  kind: 'bot' | 'group' | 'flow';
+  id: string;
+  name: string;
+}
+
+/**
+ * Lists all active pinned BOTs and Group Chats ordered by `sidebarPrefs.pins` rank
+ * (including items temporarily promoted to Needs Attention so users can always sort all pins).
+ */
+export function listOrderedPinnedRosterItems(
+  entries: readonly MobileRosterEntry[],
+  sidebarPrefs?: MobileSidebarPrefs | null,
+): MobilePinnedSortableItem[] {
+  const byKey = new Map<string, MobileRosterEntry>();
+  for (const entry of entries) {
+    if (entry.kind === 'bot' && entry.bot.archived) continue;
+    if (entry.kind === 'group' && entry.groupChat.archived) continue;
+    byKey.set(`${entry.kind}:${entry.id}`, entry);
+  }
+  const out: MobilePinnedSortableItem[] = [];
+  const seen = new Set<string>();
+  for (const ref of sidebarPrefs?.pins ?? []) {
+    if (ref.kind !== 'bot' && ref.kind !== 'group') continue;
+    const key = `${ref.kind}:${ref.id}`;
+    if (seen.has(key)) continue;
+    const found = byKey.get(key);
+    if (!found) continue;
+    seen.add(key);
+    out.push({
+      kind: found.kind,
+      id: found.id,
+      name: found.kind === 'bot' ? found.bot.name : found.groupChat.name,
+    });
+  }
+  return out;
+}
+
+/**
+ * Lists all active pinned Flows ordered by `sidebarPrefs.pins` rank
+ * (including Flows temporarily promoted to Needs Attention).
+ */
+export function listOrderedPinnedFlowItems(
+  flows: readonly MobileFlowSummary[],
+  sidebarPrefs?: MobileSidebarPrefs | null,
+): MobilePinnedSortableItem[] {
+  const byId = new Map<string, MobileFlowSummary>();
+  for (const flow of flows) {
+    if (!flow.archived) byId.set(flow.id, flow);
+  }
+  const out: MobilePinnedSortableItem[] = [];
+  const seen = new Set<string>();
+  for (const ref of sidebarPrefs?.pins ?? []) {
+    if (ref.kind !== 'flow' || seen.has(ref.id)) continue;
+    const found = byId.get(ref.id);
+    if (!found) continue;
+    seen.add(ref.id);
+    out.push({ kind: 'flow', id: found.id, name: found.name });
+  }
+  return out;
+}
+
+/**
+ * Moves a pinned item up or down by one slot among the visible pinned items of the active tab,
+ * while strictly preserving all other-scope pins and hidden/archived pins in `allPins`.
+ * Returns `null` when no move is possible.
+ */
+export function movePinnedItemInOrder(
+  allPins: readonly MobileSidebarItemRef[],
+  visiblePins: readonly MobileSidebarItemRef[],
+  target: MobileSidebarItemRef,
+  direction: 'up' | 'down',
+): MobileSidebarItemRef[] | null {
+  const visIdx = visiblePins.findIndex((item) => item.kind === target.kind && item.id === target.id);
+  if (visIdx < 0) return null;
+  const neighborIdx = direction === 'up' ? visIdx - 1 : visIdx + 1;
+  if (neighborIdx < 0 || neighborIdx >= visiblePins.length) return null;
+  const neighbor = visiblePins[neighborIdx]!;
+
+  const draggedIdx = allPins.findIndex((item) => item.kind === target.kind && item.id === target.id);
+  const targetIdx = allPins.findIndex((item) => item.kind === neighbor.kind && item.id === neighbor.id);
+  if (draggedIdx < 0 || targetIdx < 0) return null;
+
+  const next = allPins.filter((item) => !(item.kind === target.kind && item.id === target.id));
+  const nextNeighborIdx = next.findIndex((item) => item.kind === neighbor.kind && item.id === neighbor.id);
+  if (nextNeighborIdx < 0) return null;
+  const insertIdx = direction === 'up' ? nextNeighborIdx : nextNeighborIdx + 1;
+  next.splice(insertIdx, 0, allPins[draggedIdx]!);
+  return next;
+}

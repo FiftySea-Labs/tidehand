@@ -125,6 +125,15 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
     [getActiveRpc, setSidebarPrefs],
   );
 
+  const reorderSidebarPins = useCallback(
+    async (pins: MobileSidebarItemRef[]) => {
+      const rpc = requireOnlineHandle(getActiveRpc());
+      const next = await rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.reorder', { pins });
+      if (next) setSidebarPrefs(next);
+    },
+    [getActiveRpc, setSidebarPrefs],
+  );
+
   const assignBotGroup = useCallback(
     async (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => {
       const rpc = getActiveRpc();
@@ -695,6 +704,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       toggleSidebarPin,
       setSidebarSortMode,
       reorderSidebarItems,
+      reorderSidebarPins,
       assignBotGroup,
       createBotGroup,
       renameBotGroup,
@@ -730,6 +740,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       toggleSidebarPin,
       setSidebarSortMode,
       reorderSidebarItems,
+      reorderSidebarPins,
       assignBotGroup,
       createBotGroup,
       renameBotGroup,

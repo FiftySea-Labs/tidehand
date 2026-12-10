@@ -202,6 +202,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
     'Permanently delete group chat "{name}" and its history? Member BOTs stay intact.',
   'mobile.bots.pinToTop': 'Pin to top',
   'mobile.bots.pinned': 'Pinned',
+  'mobile.bots.pinnedOrder': 'Pinned order',
   'mobile.bots.queuedMessageUpdated': 'Queued message updated',
   'mobile.bots.quoteReply': 'Quote reply',
   'mobile.bots.quoting': 'Quoting: ',
