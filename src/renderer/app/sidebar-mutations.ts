@@ -37,6 +37,15 @@ export function createSidebarMutations(options: SidebarMutationsOptions) {
       .catch(() => {});
   }
 
+  function reorderSidebarPins(pins: SidebarItemRef[]) {
+    if (!options.desktop) return;
+    void invoke('sidebarPrefs.reorder', { pins })
+      .then(() => {
+        options.refreshSidebarPrefs();
+      })
+      .catch(() => {});
+  }
+
   function assignSidebarGroup(ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) {
     if (!options.desktop) return;
     void invoke('botGroups.assign', { ref, groupId })
@@ -95,6 +104,7 @@ export function createSidebarMutations(options: SidebarMutationsOptions) {
     toggleSidebarPin,
     setSidebarSortMode,
     reorderSidebarItems,
+    reorderSidebarPins,
     assignSidebarGroup,
     reorderBotGroups,
     deleteBotGroup,

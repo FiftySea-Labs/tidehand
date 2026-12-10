@@ -308,6 +308,7 @@ export interface RemoteAppContextValue {
   deleteFlowGroup: (groupId: string, expectedVersion?: number) => Promise<void>;
   setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
   reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
+  reorderSidebarPins: (pins: MobileSidebarItemRef[]) => Promise<void>;
   loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
   sendGroupMessage: (
     groupChatId: string,

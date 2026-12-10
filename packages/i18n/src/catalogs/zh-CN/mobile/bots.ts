@@ -199,6 +199,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.permanentlyDeleteGroupChatAnd': '确定永久删除群聊「{name}」及其群聊历史？成员助手不会被删除。',
   'mobile.bots.pinToTop': '置顶',
   'mobile.bots.pinned': '置顶',
+  'mobile.bots.pinnedOrder': '置顶排序',
   'mobile.bots.queuedMessageUpdated': '已更新排队消息',
   'mobile.bots.quoteReply': '引用回复',
   'mobile.bots.quoting': '引用：',

@@ -135,6 +135,10 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     }
     return set;
   }, [sidebarPrefs]);
+  const pinnedActiveFlowCount = useMemo(
+    () => activeFlows.filter((f) => pinnedFlowIds.has(f.id)).length,
+    [activeFlows, pinnedFlowIds],
+  );
   const scheduleCountByFlow = useMemo(() => {
     const map = new Map<string, number>();
     for (const rule of Array.isArray(schedules) ? schedules : []) {
@@ -468,18 +472,25 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
               <Reicon name="search" color={theme.colors.textSecondary} size={17} />
             </Pressable>
           ) : null}
-          {allowCreateFlow ? (
+          {allowCreateFlow || pinnedActiveFlowCount > 1 ? (
             <Pressable
               onPress={onOpenCreateFlow}
               hitSlop={6}
               accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'mobile.flows.newFlow')}
+              accessibilityLabel={tMobile(
+                language,
+                allowCreateFlow ? 'mobile.flows.newFlow' : 'mobile.bots.pinnedOrder',
+              )}
               style={({ pressed }) => [
                 styles.iconBtn,
                 { backgroundColor: pressed ? theme.colors.selected : 'transparent' },
               ]}
             >
-              <Reicon name="plus" color={theme.colors.textSecondary} size={18} />
+              <Reicon
+                name={allowCreateFlow ? 'plus' : 'sliders'}
+                color={theme.colors.textSecondary}
+                size={allowCreateFlow ? 18 : 16}
+              />
             </Pressable>
           ) : null}
           {onCloseDrawer ? (

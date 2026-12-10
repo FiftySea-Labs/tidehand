@@ -289,6 +289,7 @@ export function App() {
     toggleSidebarPin,
     setSidebarSortMode,
     reorderSidebarItems,
+    reorderSidebarPins,
     assignSidebarGroup,
     reorderBotGroups,
     deleteBotGroup,
@@ -838,6 +839,7 @@ export function App() {
             onTogglePin={desktop ? toggleSidebarPin : undefined}
             onSetSortMode={desktop ? setSidebarSortMode : undefined}
             onReorderItems={desktop ? reorderSidebarItems : undefined}
+            onReorderPins={desktop ? reorderSidebarPins : undefined}
             onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
             onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
             onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}

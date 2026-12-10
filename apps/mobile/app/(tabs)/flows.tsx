@@ -47,7 +47,7 @@ import {
   resolveMobileFlowAvatarState,
   resolveMobileFlowSubtitle,
 } from '../../src/features/groups/mobileListPresentation';
-import { partitionMobileFlows } from '../../src/features/groups/rosterLayout';
+import { listOrderedPinnedFlowItems, partitionMobileFlows } from '../../src/features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
@@ -129,6 +129,7 @@ export default function FlowsTab() {
     uploadAttachment,
     refreshWorkspace,
     toggleSidebarPin,
+    reorderSidebarPins,
     assignFlowGroup,
     createFlowGroup,
     renameFlowGroup,
@@ -219,6 +220,10 @@ export default function FlowsTab() {
     }
     return set;
   }, [sidebarPrefs]);
+  const pinnedFlowItems = useMemo(
+    () => listOrderedPinnedFlowItems(activeFlows, sidebarPrefs),
+    [activeFlows, sidebarPrefs],
+  );
 
   const attentionMap = useMemo(
     () =>
@@ -703,7 +708,7 @@ export default function FlowsTab() {
                   <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
                 </Pressable>
               ) : null}
-              {allowCreateFlow ? (
+              {allowCreateFlow || pinnedFlowItems.length > 1 ? (
                 <Pressable
                   onPress={() => {
                     if (Platform.OS === 'ios') {
@@ -714,7 +719,10 @@ export default function FlowsTab() {
                     setShowCreateMenu(true);
                   }}
                   hitSlop={6}
-                  accessibilityLabel={tMobile(language, 'mobile.flows.newFlow')}
+                  accessibilityLabel={tMobile(
+                    language,
+                    allowCreateFlow ? 'mobile.flows.newFlow' : 'mobile.bots.pinnedOrder',
+                  )}
                   testID="flows.headerCreateButton"
                   style={({ pressed }) => [
                     styles.iconActionBtn,
@@ -724,7 +732,12 @@ export default function FlowsTab() {
                     },
                   ]}
                 >
-                  <Reicon name="plus" color={theme.colors.text} size={17} boxSize={20} />
+                  <Reicon
+                    name={allowCreateFlow ? 'plus' : 'sliders'}
+                    color={theme.colors.text}
+                    size={allowCreateFlow ? 17 : 16}
+                    boxSize={20}
+                  />
                 </Pressable>
               ) : null}
             </View>
@@ -779,6 +792,8 @@ export default function FlowsTab() {
         visible={showCreateMenu}
         language={language}
         ownerAccess={ownerAccess}
+        canCreateFlow={allowCreateFlow}
+        canSortPinned={pinnedFlowItems.length > 1}
         supportsFlowGroups={hostCapabilities.has('flow-groups-v1')}
         onCreateFlow={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateFlow(true))}
         onGuidedCreate={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowGuidedCreate(true))}
@@ -796,12 +811,15 @@ export default function FlowsTab() {
         ownerAccess={ownerAccess}
         scope="flows"
         botGroups={safeFlowGroups}
+        sidebarPrefs={sidebarPrefs}
+        pinnedItems={pinnedFlowItems}
         onCreateGroup={async (name) => {
           await createFlowGroup(name);
         }}
         onRenameGroup={renameFlowGroup}
         onReorderGroups={reorderFlowGroups}
         onDeleteGroup={deleteFlowGroup}
+        onReorderPins={reorderSidebarPins}
         onClose={() => setShowManageFlowGroups(false)}
       />
 

@@ -12,7 +12,13 @@ import {
   resolveMobileFlowSubtitle,
 } from './mobileListPresentation';
 import { useRunStreamStore } from '../../stores/remoteStores';
-import { partitionMobileFlows, partitionMobileRoster } from './rosterLayout';
+import {
+  listOrderedPinnedFlowItems,
+  listOrderedPinnedRosterItems,
+  movePinnedItemInOrder,
+  partitionMobileFlows,
+  partitionMobileRoster,
+} from './rosterLayout';
 
 function makeBot(overrides: Partial<MobileBotSummary> & { id: string; name: string }): MobileBotSummary {
   return {
@@ -308,5 +314,94 @@ test('activeEntityRuns clears on run settlement / flow overview reconciliation a
       hostOnline: true,
     }),
     'idle',
+  );
+});
+
+test('listOrderedPinnedRosterItems, listOrderedPinnedFlowItems, and movePinnedItemInOrder preserve cross-scope pins', () => {
+  const sidebarPrefs: MobileSidebarPrefs = {
+    id: 'owner',
+    version: 3,
+    sortMode: 'recent',
+    pins: [
+      { kind: 'bot', id: 'b1' },
+      { kind: 'flow', id: 'f1' },
+      { kind: 'group', id: 'g1' },
+      { kind: 'flow', id: 'f2' },
+    ],
+    itemOrder: [],
+  };
+  const roster = partitionMobileRoster({
+    bots: [makeBot({ id: 'b1', name: 'Bot One' }), makeBot({ id: 'b2', name: 'Bot Two' })],
+    groupChats: [
+      {
+        id: 'g1',
+        version: 1,
+        name: 'Team Room',
+        memberBotIds: ['b1'],
+        leadBotId: 'b1',
+        defaultResponder: 'lead',
+        updatedAt: 1000,
+      },
+    ],
+    botGroups: [],
+    sidebarPrefs,
+  });
+
+  const pinnedRoster = listOrderedPinnedRosterItems(roster.allEntries, sidebarPrefs);
+  assert.deepEqual(
+    pinnedRoster.map((item) => `${item.kind}:${item.id}`),
+    ['bot:b1', 'group:g1'],
+  );
+
+  // Moving b1 down below g1 keeps flow pins f1 and f2 intact.
+  const nextBotPins = movePinnedItemInOrder(
+    sidebarPrefs.pins,
+    pinnedRoster.map((item) => ({ kind: item.kind, id: item.id })),
+    { kind: 'bot', id: 'b1' },
+    'down',
+  );
+  assert.deepEqual(nextBotPins, [
+    { kind: 'flow', id: 'f1' },
+    { kind: 'group', id: 'g1' },
+    { kind: 'bot', id: 'b1' },
+    { kind: 'flow', id: 'f2' },
+  ]);
+
+  const pinnedFlows = listOrderedPinnedFlowItems(
+    [
+      makeFlow({ id: 'f1', name: 'Flow One' }),
+      makeFlow({ id: 'f2', name: 'Flow Two' }),
+      makeFlow({ id: 'f3', name: 'Archived Flow', archived: true }),
+    ],
+    sidebarPrefs,
+  );
+  assert.deepEqual(
+    pinnedFlows.map((item) => item.id),
+    ['f1', 'f2'],
+  );
+
+  // Moving f2 up above f1 keeps bot/group pins intact.
+  const nextFlowPins = movePinnedItemInOrder(
+    sidebarPrefs.pins,
+    pinnedFlows.map((item) => ({ kind: item.kind, id: item.id })),
+    { kind: 'flow', id: 'f2' },
+    'up',
+  );
+  assert.deepEqual(nextFlowPins, [
+    { kind: 'bot', id: 'b1' },
+    { kind: 'flow', id: 'f2' },
+    { kind: 'flow', id: 'f1' },
+    { kind: 'group', id: 'g1' },
+  ]);
+
+  // Moving first item up returns null no-op.
+  assert.equal(
+    movePinnedItemInOrder(
+      sidebarPrefs.pins,
+      pinnedFlows.map((item) => ({ kind: item.kind, id: item.id })),
+      { kind: 'flow', id: 'f1' },
+      'up',
+    ),
+    null,
   );
 });

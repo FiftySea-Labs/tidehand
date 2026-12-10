@@ -4,9 +4,15 @@ import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
-import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
+import {
+  listOrderedPinnedFlowItems,
+  listOrderedPinnedRosterItems,
+  partitionMobileRoster,
+  type MobileRosterEntry,
+} from '../features/groups/rosterLayout';
 import {
   canCreateBotOnHost,
+  canManageFlowsOnHost,
   canSelectFlowModel,
   formatRemoteErrorMessage,
   isOwnerAcl,
@@ -131,6 +137,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
     toggleSidebarPin,
     setSidebarSortMode,
     reorderSidebarItems,
+    reorderSidebarPins,
     searchGlobal,
     listModels,
     uploadAttachment,
@@ -176,6 +183,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
+  const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
   const roster = useMemo(
     () =>
@@ -188,8 +196,16 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       }),
     [botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
   );
+  const pinnedRosterItems = useMemo(
+    () => listOrderedPinnedRosterItems(roster.allEntries, sidebarPrefs),
+    [roster.allEntries, sidebarPrefs],
+  );
   const activeBots = useMemo(() => bots.filter((b) => !b.archived), [bots]);
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const pinnedFlowItems = useMemo(
+    () => listOrderedPinnedFlowItems(activeFlows, sidebarPrefs),
+    [activeFlows, sidebarPrefs],
+  );
   const scheduleDefaultTarget = useMemo<{ mode: 'bot' | 'flow'; targetId: string } | undefined>(() => {
     if (state.editingSchedule) return undefined;
     if (state.scheduleDefaultMode === 'bot' && activeBots[0]) {
@@ -311,6 +327,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         ownerAccess={ownerAccess}
         botGroups={botGroups}
         sidebarPrefs={sidebarPrefs}
+        pinnedItems={pinnedRosterItems}
         regularEntries={roster.regularEntries}
         onCreateGroup={async (name) => {
           await createBotGroup(name);
@@ -320,6 +337,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onDeleteGroup={deleteBotGroup}
         onSetSortMode={setSidebarSortMode}
         onReorderItems={reorderSidebarItems}
+        onReorderPins={reorderSidebarPins}
         onClose={() => setState((prev) => ({ ...prev, showManageGroups: false }))}
       />
 
@@ -352,6 +370,8 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         visible={state.showCreateFlow}
         language={language}
         ownerAccess={ownerAccess}
+        canCreateFlow={allowCreateFlow}
+        canSortPinned={pinnedFlowItems.length > 1}
         supportsFlowGroups={hostCapabilities.has('flow-groups-v1')}
         onCreateFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => setShowFlowEditorModal(true))}
         onImportFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => void handleImportFlowFile())}
@@ -378,12 +398,15 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         ownerAccess={ownerAccess}
         scope="flows"
         botGroups={flowGroups}
+        sidebarPrefs={sidebarPrefs}
+        pinnedItems={pinnedFlowItems}
         onCreateGroup={async (name) => {
           await createFlowGroup(name);
         }}
         onRenameGroup={renameFlowGroup}
         onReorderGroups={reorderFlowGroups}
         onDeleteGroup={deleteFlowGroup}
+        onReorderPins={reorderSidebarPins}
         onClose={() => setShowManageFlowGroups(false)}
       />
 

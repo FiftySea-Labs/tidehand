@@ -199,6 +199,22 @@ test('P0-A: BOT groups CRUD, unified BOT + GroupChat assignment, safe delete & l
   equal(toggledOwner.pins[0]?.kind, 'group');
   equal(toggledOwner.pins[0]?.id, gc.id);
 
+  // Reordering pins persists mixed bot/group/flow order without altering sortMode or itemOrder.
+  const reorderedPins = await invoke<SidebarPreferences>('sidebarPrefs.reorder', {
+    pins: [
+      { kind: 'bot', id: 'legacy-bot-1' },
+      { kind: 'flow', id: 'flow-1' },
+      { kind: 'group', id: gc.id },
+    ],
+  });
+  deepEqual(reorderedPins.pins, [
+    { kind: 'bot', id: 'legacy-bot-1' },
+    { kind: 'flow', id: 'flow-1' },
+    { kind: 'group', id: gc.id },
+  ]);
+  equal(reorderedPins.sortMode, 'recent');
+  deepEqual(reorderedPins.itemOrder, []);
+
   const familyPrefs = await invoke<SidebarPreferences>('sidebarPrefs.get', {
     origin: { principalId: 'member:mom' },
   });
