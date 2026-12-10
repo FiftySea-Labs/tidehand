@@ -93,6 +93,7 @@ export function optionalTimingFields(rule: Partial<ScheduleRuleRecord>): Data {
     ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
     ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
     ...(rule.catchUp ? { catchUp: true } : {}),
+    ...(rule.silentByDefault ? { silentByDefault: true } : {}),
   };
 }
 

@@ -84,9 +84,14 @@ export function applyOpenLoopUpdates(
   return pruneOpenLoops(updated, nowMs);
 }
 
+export interface SettleProactiveRunOptions {
+  hasDeliverableAttachments?: boolean;
+}
+
 export function settleProactiveRun(
   deps: SettlementDeps,
   run: Run,
+  options?: SettleProactiveRunOptions,
 ): {
   suppressChatMessage?: boolean;
   deferredToBriefing?: boolean;
@@ -480,8 +485,14 @@ export function settleProactiveRun(
     return { suppressChatMessage: true, deferredToBriefing: true };
   }
 
+  const hasSubstantiveScheduleOutput =
+    isSchedule &&
+    (Boolean(run.text?.trim()) || Boolean(run.uiBlocks?.length) || options?.hasDeliverableAttachments === true);
+
   // Silent suppression: explicit noUpdate, OR silentByDefault without explicit proactive_emit_feedback.
-  if (noUpdate || (silentByDefault && !staged)) {
+  // For scheduled BOT runs, substantive reports / cards / attachments deliver normally unless the BOT
+  // explicitly opted into silence (`schedule_report_no_update`, `proactive_stay_silent`, or `[[no-update]]`).
+  if (noUpdate || (silentByDefault && !staged && !hasSubstantiveScheduleOutput)) {
     const reason =
       typeof run.result?.noUpdateReason === 'string'
         ? run.result.noUpdateReason
@@ -511,6 +522,14 @@ export function settleProactiveRun(
   // Quiet Hours gate: defer non-urgent reach-out to briefing.
   if (isInQuietHours(nowMs, qh) && !(qh.allowUrgent && urgent)) {
     const deliverAfterMs = nextQuietWindowEndMs(nowMs, qh);
+    const trimmedRunText = run.text.trim().slice(0, 1500);
+    const fallbackQuietSummary =
+      trimmedRunText ||
+      (run.uiBlocks?.length
+        ? `${sourceLabel} (${run.uiBlocks.length} interactive card${run.uiBlocks.length === 1 ? '' : 's'})`
+        : options?.hasDeliverableAttachments
+          ? `${sourceLabel} (attachment ready)`
+          : sourceLabel);
     deferToBriefing({
       botId,
       sessionId,
@@ -518,7 +537,7 @@ export function settleProactiveRun(
       sourceKey: staged?.sourceKey ?? `${triggerKind}:${botId}`,
       sourceLabel: staged?.sourceLabel ?? sourceLabel,
       title: staged?.title ?? sourceLabel,
-      summary: staged?.summary ?? run.text.trim().slice(0, 1500),
+      summary: staged?.summary ?? fallbackQuietSummary,
       dataSources: staged?.dataSources ?? toolsUsed.slice(0, 6),
       actions: staged?.actions,
       deliverAfterMs,

@@ -25,6 +25,7 @@ import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
+import { isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
 import { listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
@@ -812,9 +813,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         },
         archiveInterimText,
         recordStep(step) {
-          if (step.status === 'running') {
-            archiveInterimText();
-          }
+          if (step.status === 'running' && !isPresentationUiToolName(step.name)) archiveInterimText();
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
@@ -902,7 +901,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         callTool(attemptId, callId, name, input, options) {
           if (signal.aborted || options?.signal?.aborted || paused || ending)
             throw new HostError('EXECUTION_CANCELLED');
-          archiveInterimText();
+          if (!isPresentationUiToolName(name, input)) archiveInterimText();
           validateRule(run.request, run.id);
           try {
             domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });

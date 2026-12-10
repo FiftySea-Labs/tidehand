@@ -20,6 +20,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
+import { isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
 import {
   buildCodexDeveloperInstructions,
@@ -586,9 +587,12 @@ export function createCodex(
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
-              archiveCodexInterim();
               const requestedName = str(params.tool);
               const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
+              const toolArgs = record(params.arguments);
+              if (!isPresentationUiToolName(target?.name ?? requestedName, toolArgs)) {
+                archiveCodexInterim();
+              }
               if (!target) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
@@ -657,20 +661,26 @@ export function createCodex(
               const rawItemId = str(params.itemId) ?? str(record(params.item).id);
               if (isStaleRetryItem(rawItemId)) return;
               input.accepted({ threadId, turnId });
-              const hadPriorText = currentSegmentOrder.some((id) => (itemBuffers.get(id)?.length ?? 0) > 0);
-              const isNewBucket = !rawItemId ? !activeFallbackItemId : !itemBuffers.has(rawItemId);
-              const prevBucketText =
-                hadPriorText && isNewBucket
-                  ? (itemBuffers.get(currentSegmentOrder[currentSegmentOrder.length - 1]!) ?? '')
-                  : '';
               const bucketId = ensureAnswerBucket(rawItemId);
+              const existingBucketText = itemBuffers.get(bucketId) ?? '';
+              let prevBucketText = '';
+              if (existingBucketText.length === 0) {
+                const bucketIdx = currentSegmentOrder.indexOf(bucketId);
+                for (let i = bucketIdx - 1; i >= 0; i -= 1) {
+                  const candidateText = itemBuffers.get(currentSegmentOrder[i]!) ?? '';
+                  if (candidateText.length > 0) {
+                    prevBucketText = candidateText;
+                    break;
+                  }
+                }
+              }
               const needsBreak =
-                isNewBucket &&
+                existingBucketText.length === 0 &&
                 prevBucketText.length > 0 &&
-                !/\s$/u.test(prevBucketText) &&
+                !prevBucketText.endsWith('\n') &&
                 params.delta.length > 0 &&
-                !/^\s/u.test(params.delta);
-              itemBuffers.set(bucketId, (itemBuffers.get(bucketId) ?? '') + params.delta);
+                !params.delta.startsWith('\n');
+              itemBuffers.set(bucketId, existingBucketText + params.delta);
               input.delta(needsBreak ? `\n\n${params.delta}` : params.delta);
             }
             if (
@@ -703,7 +713,12 @@ export function createCodex(
                 itemType !== 'reasoning' &&
                 itemType !== 'userMessage'
               ) {
-                archiveCodexInterim();
+                const rawToolName = str(rawItem.tool) ?? str(rawItem.name);
+                const mappedTool = rawToolName ? toolByExposedName.get(rawToolName) : undefined;
+                const rawToolArgs = record(rawItem.arguments ?? rawItem.input);
+                if (!isPresentationUiToolName(mappedTool?.name ?? rawToolName, rawToolArgs)) {
+                  archiveCodexInterim();
+                }
               }
               if (itemType === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);

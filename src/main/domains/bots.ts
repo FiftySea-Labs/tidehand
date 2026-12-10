@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { normalizeAvatarTone, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { normalizeMobileClientContext, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
+import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
@@ -83,7 +83,12 @@ import {
   previewBotConversationRewind,
   resolveCallerOriginAndPolicy,
 } from './bots/conversation-ops';
-import { createBotRunLifecycle, isInternalProactiveReflectionRun, resolveBotRunSessionId } from './bots/run-lifecycle';
+import {
+  createBotRunLifecycle,
+  isInternalProactiveReflectionRun,
+  resolveBotRunSessionId,
+  type OnProactiveSettle,
+} from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
 import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
@@ -126,12 +131,7 @@ export function createBots(
     onPreCompaction?: (botId: string) => void;
     onSessionCompacted?: (botId: string, sessionId: string) => void;
     onSessionBoundary?: (botId: string) => void;
-    onProactiveSettle?: (run: Run) => {
-      suppressChatMessage?: boolean;
-      deferredToBriefing?: boolean;
-      feedbackBlock?: ProactiveFeedbackUiBlock;
-      urgent?: boolean;
-    };
+    onProactiveSettle?: OnProactiveSettle;
     onBotDeleted?: (botId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     now?: () => number;

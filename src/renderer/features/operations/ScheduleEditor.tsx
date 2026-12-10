@@ -73,6 +73,7 @@ export function ScheduleEditor(props: {
   );
   const [enabled, setEnabled] = createSignal(props.existing?.enabled ?? true);
   const [catchUp, setCatchUp] = createSignal(props.existing?.catchUp ?? false);
+  const [silentByDefault, setSilentByDefault] = createSignal(props.existing?.silentByDefault === true);
   const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(props.existing?.modelOverride);
   const [preview, setPreview] = createSignal<number[]>();
   const previewAction = createHostAction();
@@ -300,6 +301,7 @@ export function ScheduleEditor(props: {
           ...timeData(),
           input: mode() === 'flow' ? gatherInputs(selectedFlow()?.inputFields ?? [], values()) : undefined,
           catchUp: frequency() === 'once' && catchUp(),
+          ...(mode() === 'bot' ? { silentByDefault: silentByDefault() } : {}),
           modelOverride: modelOverride(),
         })
       }
@@ -564,6 +566,13 @@ export function ScheduleEditor(props: {
       <ScheduleReadinessBanner target={owner()} active={enabled()} />
       <Show when={frequency() === 'once'}>
         <CheckField label={t('desktop.operations.catchUpWhenReadOnly')} checked={catchUp()} onChange={setCatchUp} />
+      </Show>
+      <Show when={mode() === 'bot'}>
+        <CheckField
+          label={t('desktop.operations.silentWhenNoUpdate')}
+          checked={silentByDefault()}
+          onChange={setSilentByDefault}
+        />
       </Show>
       <ModelPicker
         label={t('desktop.base.modelOverride')}

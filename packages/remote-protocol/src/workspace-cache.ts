@@ -142,6 +142,7 @@ export interface CachedScheduleSkeleton {
   cronExpr?: string;
   timeZone?: string;
   enabled: boolean;
+  silentByDefault?: boolean;
   nextAt?: number;
   humanLabel?: string;
   lastOutcome?: string;
@@ -430,6 +431,7 @@ function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): Cached
       ...(s.cronExpr ? { cronExpr: s.cronExpr.slice(0, 80) } : {}),
       ...(s.timeZone ? { timeZone: s.timeZone.slice(0, 64) } : {}),
       enabled: Boolean(s.enabled),
+      ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
       ...(typeof s.nextAt === 'number' ? { nextAt: s.nextAt } : {}),
       ...(s.humanLabel ? { humanLabel: s.humanLabel.slice(0, 120) } : {}),
       ...(s.lastOutcome ? { lastOutcome: s.lastOutcome.slice(0, 60) } : {}),

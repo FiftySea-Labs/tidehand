@@ -286,6 +286,9 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.scheduleDirConfigureOnMac': 'Configure directory on Mac',
   'mobile.flows.scheduleCatchUp': 'Catch up if missed',
   'mobile.flows.scheduleCatchUpDesc': 'Run once when your Mac wakes up if the scheduled time was missed.',
+  'mobile.flows.scheduleSilentWhenNoUpdate': 'Stay silent when nothing changed',
+  'mobile.flows.scheduleSilentWhenNoUpdateDesc':
+    'Skip posting when there are no meaningful updates; substantive reports still deliver.',
   'mobile.flows.scheduleModelOverride': 'Model override',
   'mobile.flows.scheduleReadinessReady': 'Ready for unattended runs',
   'mobile.flows.scheduleReadinessBlockedTitle': 'Will be blocked when running unattended',

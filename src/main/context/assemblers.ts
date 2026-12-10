@@ -35,6 +35,7 @@ export interface AssembleBotSystemContextInput {
   handoffNotes?: readonly string[];
   recentDelegationLines?: readonly string[];
   scheduleRichOutputPrompt?: string;
+  scheduleSilentByDefault?: boolean;
   userProfileText?: string;
   participantDisplayName?: string;
   frozenMemoryBlock?: string;
@@ -156,6 +157,15 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
   } else if (isSchedule) {
     if (input.scheduleRichOutputPrompt) {
       stable.push(promptBlock('cap:schedule_output', 'capability', input.scheduleRichOutputPrompt));
+    }
+    if (input.scheduleSilentByDefault && trigger === 'schedule') {
+      stable.push(
+        promptBlock(
+          'cap:schedule_silent',
+          'capability',
+          'Quiet-when-unchanged schedule: when there are no meaningful changes or actionable findings, call schedule_report_no_update (or proactive_stay_silent) instead of posting a status-only reply. When there are real findings, write your report or interactive card normally.',
+        ),
+      );
     }
     if (snapshot.byId.bot_collab?.ready) {
       stable.push(

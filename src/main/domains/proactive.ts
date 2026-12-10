@@ -515,7 +515,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     });
   }
 
-  function settleRun(run: Run) {
+  function settleRun(run: Run, options?: { hasDeliverableAttachments?: boolean }) {
     return settleProactiveRun(
       {
         store,
@@ -531,6 +531,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         deferToBriefing,
       },
       run,
+      options,
     );
   }
 

@@ -23,6 +23,7 @@ export interface Schedule {
   enabled: boolean;
   nextAt?: number;
   catchUp?: boolean;
+  silentByDefault?: boolean;
   modelOverride?: ModelSelection;
 }
 

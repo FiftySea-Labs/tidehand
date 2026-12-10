@@ -97,6 +97,7 @@ export function ScheduleEditorModal(props: {
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
   const [catchUp, setCatchUp] = useState(false);
+  const [silentByDefault, setSilentByDefault] = useState(false);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [subView, setSubView] = useState<'form' | 'model'>('form');
@@ -181,6 +182,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
       setTimeZone(props.rule.timeZone ?? tz);
       setCatchUp(props.rule.catchUp === true);
+      setSilentByDefault(props.rule.silentByDefault === true);
       setModelOverride(props.rule.modelOverride);
       const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
       setFlowInputs({
@@ -218,6 +220,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
       setCatchUp(false);
+      setSilentByDefault(false);
       setModelOverride(undefined);
       const defFlow = defMode === 'flow' ? creatableFlows.find((f) => f.id === defTarget) : undefined;
       setFlowInputs(buildInitialFlowInputValues(defFlow?.inputFields ?? []));
@@ -526,6 +529,7 @@ export function ScheduleEditorModal(props: {
               instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
               sessionId: resolvedDelivery.sessionId,
               ...(resolvedDelivery.autoCreateSession ? { autoCreateSession: true } : {}),
+              silentByDefault,
             }
           : { input: preparedFlowInput }),
         ...timingPayload,
@@ -868,6 +872,8 @@ export function ScheduleEditorModal(props: {
                     sessionsError={targetSessionsError}
                     boundSessionConfirmedUnavailable={boundSessionConfirmedUnavailable}
                     canRetryLoad={Boolean(onLoadBotSessions)}
+                    silentByDefault={silentByDefault}
+                    onChangeSilentByDefault={setSilentByDefault}
                     onChangeDeliveryMode={(dm) => {
                       setDeliveryMode(dm);
                       if (

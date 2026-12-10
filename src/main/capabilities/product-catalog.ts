@@ -65,7 +65,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Use schedule_create for reminders and recurring checks; use create_flow for reusable parameterized multi-step DAG pipelines.',
     detail:
-      'Schedules (schedule_create) run recurring checks, reminders, or digests on a BOT or Flow, with unattended readiness checks, one-shot catchUp, per-schedule model overrides, and merged occurrence/trial history across Desktop and Mobile. Flows (create_flow / update_flow) define reusable parameterized multi-step DAGs with parallel branches, loop back-edges, zero-token deterministic conditionExpr gates and pre-run guards, per-Flow model/MCP/Skills/notification controls, typed answerSpec outputs, and visual run traces inspectable from both Flow Runs and global Run History.',
+      'Schedules (schedule_create / schedule_update) run recurring checks, reminders, or digests on a BOT or Flow, with unattended readiness checks, quiet-when-unchanged (silentByDefault) controls, one-shot catchUp, per-schedule model overrides, and merged occurrence/trial history across Desktop and Mobile. Flows (create_flow / update_flow) define reusable parameterized multi-step DAGs with parallel branches, loop back-edges, zero-token deterministic conditionExpr gates and pre-run guards, per-Flow model/MCP/Skills/notification controls, typed answerSpec outputs, and visual run traces inspectable from both Flow Runs and global Run History.',
   },
   {
     key: 'vault-and-mcp',

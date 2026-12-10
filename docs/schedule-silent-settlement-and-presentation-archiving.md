@@ -1,0 +1,72 @@
+# Scheduled `silentByDefault` Settlement & Non-Archiving Presentation UI Tools
+
+## Background
+
+Production forensics on desktop `v0.1.10` uncovered two compounding execution-delivery defects affecting scheduled BOT runs and rich interactive reports:
+
+1. **Scheduled BOT runs with `silentByDefault: true` unconditionally swallowed full reports and cards (`settlement.ts`, `run-lifecycle.ts`, `assemblers.ts`, `schedule-tools.ts`, Desktop & Mobile schedule editors)**:
+   - `settleProactiveRun()` in `src/main/domains/proactive/settlement.ts` shared a single suppression gate (`if (noUpdate || (silentByDefault && !staged))`) across `heartbeat`, `watcher`, `webhook`, and `schedule` runs.
+   - While heartbeats (`proactive/helpers.ts`) and watchers (`watchers.ts`) explicitly instruct the model to call `proactive_emit_feedback` to reach out, scheduled BOT runs (`run-lifecycle.ts` + `assembleBotSystemContext()`) never passed `silentByDefault` into the system prompt and instead injected `BOT_SCHEDULE_RICH_OUTPUT_PROMPT` plus `schedule_report_no_update`.
+   - Consequently, any scheduled BOT rule created with `silentByDefault: true` (a natural choice given `schedule_create`'s description _"When true, stay silent if nothing meaningful changed instead of posting noise"_) wrote a full Markdown report and/or called `render_interactive_card`, did not call `proactive_emit_feedback`, and had its entire output silently dropped as `result.noUpdate = true` with zero chat messages and zero notifications—whereas manual `schedule_trial` runs bypassed `settleProactiveRun()` and delivered normally.
+   - Compounding the issue, `schedule_update`, `schedule_list`/`schedule_get`, and the Desktop/Mobile schedule editors neither displayed nor allowed toggling `silentByDefault`.
+
+2. **Presentation UI tools (`render_interactive_card`, `render_html_preview`) folded preceding final-answer prose into `stepNotes` (`runs.ts`, `pi.ts`, `codex.ts`, `claude-native-client.ts`, `claude.ts`, `acp/translator.ts`)**:
+   - TideHand archives pre-tool working narration into collapsible `stepNotes` (capped at `MAX_STEP_NOTE_CHARS = 4,000`) whenever a tool call begins so the main response body presents only the clean final answer.
+   - However, when a BOT writes a complete final Markdown report and then calls `render_interactive_card` or `render_html_preview` to attach a decision card or visual preview, treating presentation tools like working tools cleared `run.text` and archived the entire report into `stepNotes` (truncating anything beyond 4,000 chars). If the model then emitted a brief closing sentence (e.g., _"Selection card attached above."_), the main chat message contained only that closing line while the actual report was hidden inside the collapsed execution rail.
+
+## Requirements & Contracts
+
+### 1. Scheduled `silentByDefault` Settlement, Prompting & Cross-Platform Manageability
+
+- **Settlement semantics (`src/main/domains/proactive/settlement.ts`, `src/main/domains/bots/run-lifecycle.ts`)**:
+  - Explicit silence (`run.result?.noUpdate === true` from `schedule_report_no_update`, `proactive_stay_silent`, or bare `[[no-update]]`) continues to unconditionally suppress chat delivery and notifications for all triggers.
+  - Extend `settleProactiveRun(deps, run, options?)` and `onProactiveSettle(run, options?)` with an optional `{ hasDeliverableAttachments?: boolean }` hint supplied by `run-lifecycle.ts` from `consumeRunDeliverableAttachments()`.
+  - For `trigger === 'schedule'` with `silentByDefault === true` and no staged `proactive_emit_feedback`:
+    - Check whether the run produced substantive user-facing output (`Boolean(run.text?.trim()) || Boolean(run.uiBlocks?.length) || options?.hasDeliverableAttachments === true`).
+    - When substantive output IS present, do **not** suppress delivery: record `outcome: 'emitted'` in `proactive_audit_logs` and let `run-lifecycle.ts` persist the assistant message, UI blocks, attachments, unread state, and notifications normally.
+    - When NO substantive output is present (e.g., empty text, zero UI blocks, zero deliverable attachments), suppress cleanly (`outcome: 'silent'`, `suppressChatMessage: true` -> `result.noUpdate = true`).
+  - Keep strict `silentByDefault && !staged` suppression unchanged for `heartbeat`, `watcher`, and `webhook` triggers so background proactive reflections and watchers never leak unprompted status chatter.
+- **Prompt guidance (`src/main/domains/bots/run-lifecycle.ts`, `src/main/context/assemblers.ts`)**:
+  - Pass `scheduleSilentByDefault: run.request.trigger === 'schedule' && run.request.input?.silentByDefault === true` into `assembleBotSystemContext()`.
+  - When `scheduleSilentByDefault` is `true`, include a concise `cap:schedule_silent` capability block instructing the BOT to stay quiet by calling `schedule_report_no_update` (or `proactive_stay_silent`) whenever nothing meaningful changed, and otherwise write its normal report / interactive card directly.
+- **Schedule tools (`src/main/domains/schedule-tool-specs.ts`, `src/main/domains/schedule-tools.ts`, `src/main/domains/schedule-tool-helpers.ts`)**:
+  - Clarify `schedule_create.silentByDefault` description to explicitly reflect quiet-when-unchanged semantics (`schedule_report_no_update` / `proactive_stay_silent` when nothing changed; normal reports still deliver).
+  - Add optional `silentByDefault: z.boolean().optional()` to `scheduleUpdateSchema`, updating the rule when provided (clearing the flag when `false`) and preserving `latest.silentByDefault` when omitted.
+  - Surface `silentByDefault: true` in `optionalTimingFields()` (used by `summarizeRule()` and `schedule_get`) so BOTs and users can inspect whether quiet-when-unchanged mode is enabled.
+- **Desktop, Mobile, Remote Protocol & i18n Parity**:
+  - Add `silentByDefault?: boolean` to Desktop `Schedule` (`src/renderer/features/operations/live-types.ts`), Mobile `MobileScheduleSummary` (`apps/mobile/src/features/flows/flowStore.ts`), and `CachedScheduleSkeleton` (`packages/remote-protocol/src/workspace-cache.ts`).
+  - Add localized copy (`desktop.operations.silentWhenNoUpdate`, `mobile.flows.scheduleSilentWhenNoUpdate`, `mobile.flows.scheduleSilentWhenNoUpdateDesc`) in `@tidehand/i18n` (`en` and `zh-CN`).
+  - Render a quiet-when-unchanged toggle for `mode === 'bot'` schedules in Desktop `ScheduleEditor.tsx` and Mobile `ScheduleEditorModal.tsx`, hydrated from existing rules and forwarded on save (`schedules.save` / `remote.scheduleSave`).
+
+### 2. Non-Archiving Presentation UI Tools Across Runtime & Harnesses
+
+- **Single shared predicate (`src/main/policy/rich-output-prompt.ts`)**:
+  - Export `isPresentationUiToolName(rawName, input?, exposedPresentationNames?)` backed by `BUILTIN_UI_TOOL_NAMES` (`render_html_preview`, `render_interactive_card`).
+  - Recognizes:
+    - Direct canonical names (`render_interactive_card`, `render_html_preview`) and domain-prefixed forms (`presentation.render_interactive_card`, `presentation.render_html_preview`).
+    - Deferred wrapper invocations (`tool_call` whose `input.name` resolves to a presentation UI tool).
+    - Harness-bridged exposed names (`mcp__tidehand__<name>`, `mcp_tidehand_<name>`, `tidehand:<name>`, `tidehand__<name>`, `tidehand/<name>`, `tidehand.<name>`, or exact exposed aliases like `tidehand_N` resolved via `bridge.exposedNameFor(...)`).
+- **Runtime gating (`src/main/runtime/runs.ts`)**:
+  - In `recordStep(step)` (`step.status === 'running'`) and `callTool(attemptId, callId, name, input, options)`, skip `archiveInterimText()` when `isPresentationUiToolName(...)` is `true`.
+- **Cross-harness parity (`pi.ts`, `codex.ts`, `claude-native-client.ts`, `claude.ts`, `acp/translator.ts`, `acp/driver.ts`)**:
+  - **Pi (`src/main/models/pi.ts`)**: On `tool_execution_start`, inspect `event.toolName` and `event.args`; if it is a presentation UI tool, keep `text` intact and set `needsParagraphBreak = text.trim().length > 0` instead of clearing `text` and calling `input.archiveInterimText?.()`.
+  - **Codex (`src/main/models/codex.ts`)**: On `item/tool/call` and `item/started`, resolve the target tool name before calling `archiveCodexInterim()`; skip archiving when it is a presentation UI tool so `finalizeText()` preserves and paragraph-joins preceding and trailing `agentMessage` segments cleanly.
+  - **Claude (`src/main/models/claude-native-client.ts`, `src/main/models/claude.ts`)**: Carry `toolName` (and/or `toolNames`) on `tool_boundary` events; skip `archiveClaudeInterim()` when every tool in the boundary resolves to a presentation UI tool, and preserve paragraph spacing (`\n\n`) before any subsequent assistant text.
+  - **ACP (`src/main/models/acp/translator.ts`)**: Inspect resolved `tool_call` names against `BUILTIN_UI_TOOL_NAMES` and `bridge.exposedNameFor(...)`; skip clearing `this.text` and calling `onToolCallStart` for presentation UI tools while inserting a `\n\n` break before subsequent `agent_message_chunk` text.
+- **Unchanged behavior for regular tools**: Any non-presentation tool (`web_fetch`, `read_file`, `write_file`, `browser_*`, MCP tools, etc.) continues to archive preceding working narration into `stepNotes` identically.
+
+## Failure Handling & Impact
+
+- **Backward compatible**: Existing scheduled rules already persisted with `silentByDefault: true` immediately begin delivering substantive reports and interactive cards without requiring manual migration, while explicit `schedule_report_no_update` / `proactive_stay_silent` / `[[no-update]]` and empty runs remain silent.
+- **Proactive safety preserved**: Heartbeats, watchers, and webhooks keep strict `silentByDefault && !staged` gating so background check-ins do not regress into noisy chat posts.
+- **No truncation of full reports**: Reports written before `render_interactive_card` or `render_html_preview` remain in `run.text` (never sliced to `MAX_STEP_NOTE_CHARS = 4,000` or hidden inside `stepNotes`).
+
+## Acceptance Criteria
+
+1. A scheduled BOT run (`trigger: 'schedule'`) with `silentByDefault: true` that produces Markdown prose, an interactive card (`uiBlocks`), or a deliverable attachment—without calling `proactive_emit_feedback` or `schedule_report_no_update`—delivers the message to the bound conversation, records `outcome: 'emitted'`, and does NOT set `result.noUpdate = true`.
+2. The same scheduled BOT run (`silentByDefault: true`) still settles silently (`result.noUpdate = true`, `outcome: 'silent'`, zero chat messages) when it explicitly calls `schedule_report_no_update` / `proactive_stay_silent`, outputs bare `[[no-update]]`, or emits no substantive output at all.
+3. Heartbeat (`proactive`) and watcher runs with `silentByDefault: true` continue to suppress plain prose unless `proactive_emit_feedback` is called.
+4. `assembleBotSystemContext()` injects explicit quiet-when-unchanged schedule guidance when `trigger === 'schedule' && scheduleSilentByDefault === true`.
+5. `schedule_update` supports updating/clearing `silentByDefault` (preserving existing value when omitted), `schedule_list`/`schedule_get` surface `silentByDefault: true`, and Desktop `ScheduleEditor` / Mobile `ScheduleEditorModal` / `@tidehand/i18n` expose the toggle for BOT schedules.
+6. Invoking `render_interactive_card` or `render_html_preview` after writing a report preserves the report in `run.text` (zero spurious `stepNotes` entry, no 4,000-char truncation) and cleanly paragraph-separates any trailing closing text across `runs.ts`, Pi, Codex, Claude, and ACP, while regular tools still archive pre-tool narration into `stepNotes`.
+7. System Skills (`resources/system-skills/` + monotonic `_versions/*.md`), `src/main/capabilities/product-catalog.ts`, targeted unit tests, `pnpm typecheck`, `pnpm lint`, `pnpm check:i18n`, and `pnpm check:system-skills` all pass.

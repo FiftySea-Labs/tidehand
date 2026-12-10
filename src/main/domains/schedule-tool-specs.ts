@@ -35,7 +35,9 @@ export const scheduleCreateSchema = z.strictObject({
   silentByDefault: z
     .boolean()
     .optional()
-    .describe('When true, stay silent if nothing meaningful changed instead of posting noise.'),
+    .describe(
+      'BOT schedules only: when true, guides the run to stay quiet via schedule_report_no_update when nothing changed while still delivering substantive reports/cards.',
+    ),
   urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
   enabled: z.boolean().optional(),
 });
@@ -90,6 +92,12 @@ export const scheduleUpdateSchema = z.strictObject({
   cronExpr: z.string().trim().min(1).max(120).optional(),
   timeZone: z.string().trim().min(1).max(100).optional(),
   catchUp: z.boolean().optional(),
+  silentByDefault: z
+    .boolean()
+    .optional()
+    .describe(
+      'BOT schedules only: toggle quiet-when-unchanged guidance (omit to preserve existing setting, false to disable).',
+    ),
 });
 
 export const scheduleSetEnabledSchema = z.strictObject({
