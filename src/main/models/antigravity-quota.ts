@@ -17,12 +17,13 @@
  */
 
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { createLogger } from '../diagnostics/logger';
+import { redactText } from '../diagnostics/redact';
 import {
   ANTIGRAVITY_TOKEN_FILE,
   linkMacKeychainsForEphemeralHome,
@@ -49,8 +50,7 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const AUTH_REQUIRED_RE =
   /\b(?:authentication required|please visit the url to log in|you are not logged into antigravity|not signed in|unauthenticated)\b/iu;
 const RATE_LIMIT_RE = /\b(?:resource_exhausted|429|rate[ _-]?limit|too many requests)\b/iu;
-const UNSUPPORTED_USAGE_SUBCOMMAND_RE =
-  /\b(?:unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?)\b/iu;
+const UNSUPPORTED_USAGE_SUBCOMMAND_RE = /\b(?:unexpected argument|unknown (?:sub)?command)[:\s]+["']?usage\b/iu;
 // Strip ANSI CSI and OSC escape sequences from plain-text CLI outputs.
 const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/gu;
 
@@ -211,7 +211,7 @@ function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuot
 }
 
 /**
- * Parses plain-text or TSV output from `agy -p /usage` (including ANSI-colored output).
+ * Parses plain-text or TSV output from `antigravity usage` / `-p /usage` (including ANSI-colored output).
  * Expected TSV format: `<group>\t<bucketName>\t<pct>%\t<isoResetTime?>`
  */
 export function parseAntigravityUsageText(rawText: string, observedAt = Date.now()): RouteQuota | null {
@@ -314,8 +314,8 @@ function tryParseJsonPayload(raw: string): Record<string, unknown> | null {
 }
 
 /**
- * Parses output from `antigravity -p /usage --output-format json` (primary) with
- * automatic fallback to `response` text or raw TSV/plain-text output.
+ * Parses output from `antigravity usage --json` (or legacy `-p /usage --output-format json`)
+ * with automatic fallback to `response` text or raw TSV/plain-text output.
  */
 export function parseAntigravityUsageOutput(stdout: string, observedAt = Date.now()): RouteQuota | null {
   const json = tryParseJsonPayload(stdout);
@@ -393,7 +393,7 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 /**
- * Resolves how `agy -p /usage` should locate credentials for a connection while
+ * Resolves how `antigravity usage --json` should locate credentials for a connection while
  * guaranteeing zero cross-account leakage onto the global Keychain.
  */
 export async function resolveAntigravityQuotaTarget(
@@ -445,14 +445,22 @@ export async function resolveAntigravityQuotaTarget(
   };
 }
 
-function sanitizeStderrHint(raw: string): string | undefined {
-  const cleaned = stripAnsi(raw)
+export function sanitizeAntigravityStderrHint(raw: string): string | undefined {
+  const stripped = stripAnsi(raw)
     .replace(/https?:\/\/\S+/giu, '[redacted-url]')
-    .replace(/\b(?:Bearer|ya29\.[A-Za-z0-9._-]+|[A-Za-z0-9_-]{32,})\b/gu, '[redacted]')
     .replace(/\s+/gu, ' ')
     .trim();
-  if (!cleaned) return undefined;
-  return cleaned.length > 160 ? `${cleaned.slice(0, 159)}…` : cleaned;
+  if (!stripped) return undefined;
+  return redactText(stripped, { maxLength: 160 });
+}
+
+async function resolveBinaryFingerprint(binary: string): Promise<string> {
+  try {
+    const info = await stat(binary);
+    return `${binary}:${info.mtimeMs}:${info.size}`;
+  } catch {
+    return binary;
+  }
 }
 
 export interface AntigravityQuotaReaderOptions {
@@ -477,7 +485,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
   const resolveProxyEnv = options.buildProxyEnv ?? buildModelProxyEnv;
   const inFlight = new Map<string, Promise<RouteQuota>>();
   const activeChildren = new Set<ChildProcessWithoutNullStreams>();
-  const legacyPrintFallbackBinaries = new Set<string>();
+  const legacyPrintFallbackFingerprints = new Map<string, string>();
 
   async function runCliCommand(
     binary: string,
@@ -524,7 +532,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
           command: args[0],
           timeoutMs,
           durationMs: Date.now() - startedAt,
-          stderrHint: sanitizeStderrHint(stderr),
+          stderrHint: sanitizeAntigravityStderrHint(stderr),
         });
         finish(new HostError('MODEL_QUOTA_TIMEOUT'));
       }, timeoutMs);
@@ -575,7 +583,18 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
           finish(undefined, { quota: parsed });
           return;
         }
-        if (code !== 0 && RATE_LIMIT_RE.test(stderr)) {
+        const combinedOutput = `${stderr}\n${stdout}`;
+        if (AUTH_REQUIRED_RE.test(combinedOutput)) {
+          log.warn('Antigravity quota probe requires sign-in', {
+            mode,
+            command: args[0],
+            exitCode: code,
+            durationMs,
+          });
+          finish(new HostError('MODEL_AUTH_REQUIRED'));
+          return;
+        }
+        if (RATE_LIMIT_RE.test(combinedOutput)) {
           log.warn('Antigravity quota probe rate-limited', {
             mode,
             command: args[0],
@@ -585,7 +604,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
           finish(new HostError('MODEL_RATE_LIMITED'));
           return;
         }
-        if (allowLegacyFallback && code !== 0 && UNSUPPORTED_USAGE_SUBCOMMAND_RE.test(`${stderr}\n${stdout}`)) {
+        if (allowLegacyFallback && code !== 0 && UNSUPPORTED_USAGE_SUBCOMMAND_RE.test(combinedOutput)) {
           log.warn('Antigravity CLI does not support `usage` subcommand; falling back to `-p /usage`', {
             mode,
             exitCode: code,
@@ -600,7 +619,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
           exitCode: code,
           durationMs,
           stdoutBytes: stdout.length,
-          stderrHint: sanitizeStderrHint(stderr),
+          stderrHint: sanitizeAntigravityStderrHint(stderr),
         });
         finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
       });
@@ -609,6 +628,7 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
 
   async function executeProbe(connection: Connection, target: AntigravityQuotaTarget): Promise<RouteQuota> {
     const binary = await options.resolveBinary(connection);
+    const binaryFingerprint = await resolveBinaryFingerprint(binary);
     const proxyEnv = await resolveProxyEnv({ targetUrl: ANTIGRAVITY_PROXY_TARGET_URL });
     const scratchDir = await mkdtemp(join(tmpdir(), 'tidehand-agy-quota-'));
     const cwd = join(scratchDir, 'work');
@@ -659,11 +679,15 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
         delete env.WSL_DISTRO_NAME;
       }
 
-      if (!legacyPrintFallbackBinaries.has(binary)) {
+      const useLegacyDirectly = legacyPrintFallbackFingerprints.get(binary) === binaryFingerprint;
+      if (!useLegacyDirectly) {
         const primary = await runCliCommand(binary, ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS, cwd, env, target.mode, true);
-        if (primary.quota) return primary.quota;
+        if (primary.quota) {
+          legacyPrintFallbackFingerprints.delete(binary);
+          return primary.quota;
+        }
         if (primary.unsupportedSubcommand) {
-          legacyPrintFallbackBinaries.add(binary);
+          legacyPrintFallbackFingerprints.set(binary, binaryFingerprint);
         }
       }
 

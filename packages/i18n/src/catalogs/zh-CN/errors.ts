@@ -99,6 +99,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_UPSTREAM_TEMPORARY': '模型供应商暂时不可用，请稍后重试。',
   'errors.host.MODEL_AUTH_REQUIRED': '请在模型设置中检查凭据。',
   'errors.host.MODEL_QUOTA_EXHAUSTED': '可用来源的额度均已用完，请在额度重置后重试。',
+  'errors.host.MODEL_QUOTA_TIMEOUT': '额度刷新超时，请检查网络或代理设置后重试。',
   'errors.host.MODEL_RATE_LIMITED': '该来源已触发限流，请稍后重试或切换其他来源。',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
     'OpenCode Zen 免费额度已达上限。请等待重置、在「模型与供应商」中填入 OpenCode API Key 升级，或切换其他供应商。',

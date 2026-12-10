@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Data } from '../../shared/host';
 import { modelProtocols, providerPreset, providerPresets } from '../../shared/provider-presets';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
@@ -851,7 +852,31 @@ test('xAI billing quota sends Grok CLI auth headers, parses Unified Billing/on-d
   assert.equal(unifiedEmptyQuota?.windows[0]?.remaining, 0);
   assert.equal(unifiedEmptyQuota?.blocked, true);
 
-  // 2. xAI OAuth sends XAI_SUPERGROK_CLIENT_HEADERS (including x-xai-token-auth)
+  // Proto3 empty `{}` zero-value objects must never be misclassified as 100% remaining or unparseable.
+  const unifiedProtoZeroBalance = parseXaiSuperGrokBilling(
+    {
+      isUnifiedBillingUser: true,
+      prepaidBalance: {},
+      billingPeriod: { endAt: now + 86_400_000 },
+    },
+    now,
+  );
+  assert.equal(unifiedProtoZeroBalance?.windows[0]?.remaining, 0);
+  assert.equal(unifiedProtoZeroBalance?.credits, false);
+  assert.equal(unifiedProtoZeroBalance?.blocked, true);
+
+  const onDemandProtoZeroUsed = parseXaiSuperGrokBilling(
+    {
+      onDemandUsed: {},
+      onDemandCap: { val: 1000 },
+      billingPeriod: { type: 'USAGE_PERIOD_TYPE_MONTHLY', endAt: now + 86_400_000 },
+    },
+    now,
+  );
+  assert.equal(onDemandProtoZeroUsed?.windows[0]?.remaining, 100);
+  assert.equal(onDemandProtoZeroUsed?.blocked, false);
+
+  // 2. xAI OAuth sends XAI_SUPERGROK_CLIENT_HEADERS (including x-xai-token-auth & x-grok-client-version)
   let capturedHeaders: Record<string, string> | undefined;
   const xaiConn = makeConn({
     presetId: 'xai-api',
@@ -871,10 +896,11 @@ test('xAI billing quota sends Grok CLI auth headers, parses Unified Billing/on-d
   assert.equal(capturedHeaders?.authorization, 'Bearer xai-token-1');
   assert.equal(capturedHeaders?.['x-xai-token-auth'], XAI_SUPERGROK_CLIENT_HEADERS['x-xai-token-auth']);
   assert.equal(capturedHeaders?.['x-grok-client-identifier'], XAI_SUPERGROK_CLIENT_HEADERS['x-grok-client-identifier']);
+  assert.equal(capturedHeaders?.['x-grok-client-version'], XAI_SUPERGROK_CLIENT_HEADERS['x-grok-client-version']);
   assert.equal(capturedHeaders?.['user-agent'], XAI_SUPERGROK_CLIENT_HEADERS['user-agent']);
   assert.equal(liveXai?.windows[0]?.remaining, 82);
 
-  // 3. HTTP status & timeout classification
+  // 3. HTTP status & timeout classification (including body-read timeouts)
   await assert.rejects(
     () => readExternalConnectionQuota(xaiConn, { apiKey: 'expired' }, async () => new Response('{}', { status: 401 })),
     (err: unknown) => err instanceof HostError && err.code === 'MODEL_AUTH_REQUIRED',
@@ -892,6 +918,26 @@ test('xAI billing quota sends Grok CLI auth headers, parses Unified Billing/on-d
       }),
     (err: unknown) => err instanceof HostError && err.code === 'MODEL_QUOTA_TIMEOUT',
   );
+  await assert.rejects(
+    () =>
+      readExternalConnectionQuota(xaiConn, { apiKey: 'slow-body' }, async () => {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          async json() {
+            const bodyTimeout = new Error('body timed out');
+            bodyTimeout.name = 'TimeoutError';
+            throw bodyTimeout;
+          },
+        } as unknown as Response;
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_QUOTA_TIMEOUT',
+  );
+
+  // Global host error mapping covers ProviderDetail `models.refreshQuota` timeouts in both locales.
+  assert.match(formatHostError({ code: 'MODEL_QUOTA_TIMEOUT' }, 'en').message, /timed out/iu);
+  assert.match(formatHostError({ code: 'MODEL_QUOTA_TIMEOUT' }, 'zh-CN').message, /超时/u);
 
   // 4. createExternalQuotaRuntime retries OAuth 401 once with forceRefresh=true
   const resolveCalls: Array<{ forceRefresh?: boolean }> = [];

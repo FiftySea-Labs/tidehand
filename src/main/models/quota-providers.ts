@@ -8,8 +8,8 @@
  * - Antigravity anti-ban guardrail: TideHand must NEVER call private HTTP quota
  *   endpoints (`cloudcode-pa.googleapis.com` / `daily-cloudcode-pa.googleapis.com`)
  *   or custom OAuth token refresh APIs for Antigravity. Antigravity subscription
- *   quotas are collected exclusively through the official CLI `-p /usage` command
- *   in `antigravity-quota.ts`.
+ *   quotas are collected exclusively through the official CLI `usage --json` command
+ *   (with legacy `-p /usage` fallback) in `antigravity-quota.ts`.
  * - Short timeouts (6s), strict HTTPS validation, and graceful degradation ensure
  *   unreachable endpoints or missing credentials never disrupt model execution.
  */
@@ -18,6 +18,7 @@ import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
 import { createLogger } from '../diagnostics/logger';
+import { redactText } from '../diagnostics/redact';
 import { COPILOT_CLIENT_HEADERS } from './network';
 import { getModelNetworkFetch } from './proxy-env';
 import type { Connection, Credentials, Runtime } from './types';
@@ -33,6 +34,7 @@ export const XAI_SUPERGROK_BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/bil
 export const XAI_SUPERGROK_CLIENT_HEADERS = {
   'x-xai-token-auth': 'xai-grok-cli',
   'x-grok-client-identifier': 'grok-shell',
+  'x-grok-client-version': '1.0.106',
   'user-agent': 'xai-grok-cli',
 } as const;
 export const COPILOT_INTERNAL_USER_URL = 'https://api.github.com/copilot_internal/user';
@@ -259,8 +261,10 @@ export function parseClaudeOAuthUsage(payload: unknown, observedAt = Date.now())
 }
 
 function readNestedAmount(value: unknown): number | undefined {
-  if (value && typeof value === 'object') {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;
+    // Proto3 JSON omits zero-valued fields, serializing zero amounts as empty `{}`.
+    if (Object.keys(rec).length === 0) return 0;
     return toFiniteNumber(rec.val ?? rec.amount ?? rec.cents ?? rec.value);
   }
   return toFiniteNumber(value);
@@ -330,7 +334,12 @@ export function parseXaiSuperGrokBilling(payload: unknown, observedAt = Date.now
         ...(!hasCredits ? { accountBlocked: true } : {}),
       };
     }
-    if (resetsAt !== undefined && resetsAt > observedAt) {
+    if (
+      resetsAt !== undefined &&
+      resetsAt > observedAt &&
+      !('prepaidBalance' in root) &&
+      !('prepaidBalanceCents' in root)
+    ) {
       usedPct = 0;
     }
   }
@@ -585,9 +594,13 @@ async function fetchAndParseExternalQuota(
   }
 
   if (!res.ok) {
+    const rawAuthHeader = res.headers.get('www-authenticate')?.trim();
+    const authHint = rawAuthHeader ? redactText(rawAuthHeader, { maxLength: 160 }) : undefined;
+    void res.body?.cancel();
     log.warn('External quota endpoint returned non-OK status', {
       provider,
       httpStatus: res.status,
+      ...(authHint ? { authHint } : {}),
     });
     if (res.status === 401 || res.status === 403) {
       throw new HostError('MODEL_AUTH_REQUIRED');
@@ -601,7 +614,14 @@ async function fetchAndParseExternalQuota(
   let payload: unknown;
   try {
     payload = await res.json();
-  } catch {
+  } catch (error) {
+    if (isAbortOrTimeoutError(error)) {
+      log.warn('External quota response body timed out', {
+        provider,
+        timeoutMs: QUOTA_TIMEOUT_MS,
+      });
+      throw new HostError('MODEL_QUOTA_TIMEOUT');
+    }
     log.warn('External quota endpoint returned invalid JSON', { provider });
     throw new HostError('MODEL_QUOTA_UNAVAILABLE');
   }

@@ -30,32 +30,35 @@ Production forensics on desktop `v0.1.10` (and verified present on `main` includ
   - Replace `inheritedNetworkEnv()` with `await resolveProxyEnv({ targetUrl: ANTIGRAVITY_PROXY_TARGET_URL })` (`https://accounts.google.com/o/oauth2/v2/auth`), defaulting to `buildModelProxyEnv` from `./proxy-env` and accepting an optional `buildProxyEnv` override in `AntigravityQuotaReaderOptions` for deterministic unit tests.
 - **Primary official `usage --json` subcommand with safe legacy fallback**:
   - Export `ANTIGRAVITY_USAGE_SUBCOMMAND_ARGS = ['usage', '--json'] as const` as the primary invocation and retain `ANTIGRAVITY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '15s'] as const` as the legacy fallback.
-  - When `usage --json` exits non-zero with an unrecognized-subcommand error (matching `/\b(?:unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?)\b/iu`, e.g. Antigravity CLI `1.5.18`), record the binary path in an in-memory fallback set and retry immediately with `ANTIGRAVITY_QUOTA_ARGS`.
+  - When `usage --json` exits non-zero with an unrecognized-subcommand error (matching `/\b(?:unexpected argument|unknown (?:sub)?command)[:\s]+["']?usage\b/iu`, e.g. Antigravity CLI `1.5.18`), record a `stat()` fingerprint (`${binary}:${mtimeMs}:${size}`) in an in-memory fallback cache so in-place binary upgrades immediately invalidate the fallback, and retry immediately with `ANTIGRAVITY_QUOTA_ARGS`.
   - Never fall back on `MODEL_AUTH_REQUIRED`, `MODEL_RATE_LIMITED`, `MODEL_RUNTIME_MISSING`, or `MODEL_QUOTA_TIMEOUT`.
-- **Timeout code & sanitized diagnostics**:
+- **Timeout code, stdout/stderr error parity & unified redaction**:
   - Throw `HostError('MODEL_QUOTA_TIMEOUT')` when the subprocess exceeds `timeoutMs`.
-  - Log sanitized warnings via `createLogger('models:antigravity-quota', { stream: 'runtime' })` (never logging tokens, cookies, or OAuth URLs) recording `mode`, `command`, `exitCode`, `timedOut`, `durationMs`, and a redacted/truncated error hint.
+  - On `close`, when JSON/text parsing yields `null`, inspect `${stderr}\n${stdout}` for `AUTH_REQUIRED_RE` (`MODEL_AUTH_REQUIRED`) and `RATE_LIMIT_RE` (`MODEL_RATE_LIMITED`) so JSON error envelopes printed to `stdout` are classified accurately.
+  - Log sanitized warnings via `createLogger('models:antigravity-quota', { stream: 'runtime' })` using TideHand's unified `redactText(..., { maxLength: 160 })` (after stripping ANSI and URLs) so Bearer/JWT tokens, emails, home paths, and registered secrets are never written to logs.
 
 ### 2. xAI & External Quota Providers (`src/main/models/quota-providers.ts`, `src/main/models/settings.ts`, `src/main/models/claude.ts`)
 
 - **xAI Grok CLI billing headers**:
-  - Export `XAI_SUPERGROK_CLIENT_HEADERS` containing `x-xai-token-auth: xai-grok-cli`, `x-grok-client-identifier: grok-shell`, and `user-agent: xai-grok-cli`, sent alongside `authorization: Bearer <token>` and `accept: application/json` to `XAI_SUPERGROK_BILLING_URL` (`https://cli-chat-proxy.grok.com/v1/billing?format=credits`).
-- **Unified Billing & on-demand quota parsing (`parseXaiSuperGrokBilling`)**:
+  - Export `XAI_SUPERGROK_CLIENT_HEADERS` containing `x-xai-token-auth: xai-grok-cli`, `x-grok-client-identifier: grok-shell`, `x-grok-client-version: 1.0.106`, and `user-agent: xai-grok-cli`, sent alongside `authorization: Bearer <token>` and `accept: application/json` to `XAI_SUPERGROK_BILLING_URL` (`https://cli-chat-proxy.grok.com/v1/billing?format=credits`).
+- **Unified Billing & proto3 zero-object parsing (`parseXaiSuperGrokBilling`)**:
   - Preserve existing `creditUsagePercent` and proto3 0% `USAGE_PERIOD_TYPE_WEEKLY` handling.
+  - Treat explicit proto3 empty amount objects `{}` (zero-valued nested protobuf messages such as `prepaidBalance: {}` or `onDemandUsed: {}`) as `0` in `readNestedAmount()` so exhausted balances report `0%` / `blocked: true` and unused on-demand caps report `100%` remaining.
   - Support `billingPeriod` (`endTime` / `endAt`) alongside `currentPeriod` for `resetsAt`.
   - When `creditUsagePercent` is omitted, derive `usedPct` from `onDemandUsed` / `onDemandCap` (supporting `{ val }` objects or numeric values) or `creditsUsed` / `creditsLimit` (`usedCredits` / `totalCredits` / `monthlyCreditLimit`).
-  - When `isUnifiedBillingUser === true` and no percentage window is present, fall back to prepaid balance availability (`prepaidBalance.val` / `prepaidBalanceCents`) so unified-billing accounts with active credits report `{ remaining: 100, credits: true, blocked: false }` instead of failing.
-- **Typed HTTP error classification, timeout mapping, and OAuth 401 single retry**:
+  - When `isUnifiedBillingUser === true` and no percentage window is present, fall back to prepaid balance availability (`prepaidBalance` / `prepaidBalanceCents`); only apply the active-period 0% fallback when neither `prepaidBalance` nor `prepaidBalanceCents` is present in the payload.
+- **Typed HTTP error classification, body cancellation, timeout mapping, and OAuth 401 single retry**:
   - In `readExternalConnectionQuota()`:
-    - Map HTTP `401` / `403` to `HostError('MODEL_AUTH_REQUIRED')`, HTTP `429` to `HostError('MODEL_RATE_LIMITED')`, and `TimeoutError` / `AbortError` to `HostError('MODEL_QUOTA_TIMEOUT')`.
-    - Log sanitized warnings via `createLogger('models:quota', { stream: 'runtime' })` on non-OK HTTP responses (recording `provider`, `httpStatus`, and sanitized auth/error hint without secrets), timeouts, and unrecognized 200 JSON payloads (`provider`, `topLevelKeys`).
+    - On non-OK HTTP responses, extract a sanitized hint from `www-authenticate` via `redactText(..., { maxLength: 160 })`, cancel `res.body` to release pooled sockets, log `{ provider, httpStatus, authHint }`, and map `401`/`403` → `MODEL_AUTH_REQUIRED`, `429` → `MODEL_RATE_LIMITED`, other non-2xx → `MODEL_QUOTA_UNAVAILABLE`.
+    - Classify `TimeoutError` / `AbortError` during both `fetch()` and `res.json()` body reads as `HostError('MODEL_QUOTA_TIMEOUT')`.
+    - Log sanitized warnings via `createLogger('models:quota', { stream: 'runtime' })` on timeouts, invalid JSON, and unrecognized 200 JSON payloads (`provider`, `topLevelKeys`).
   - Extend `createExternalQuotaRuntime`'s `resolveCredentials` signature to accept `(connection: Connection, options?: { forceRefresh?: boolean }) => Promise<Credentials>` and wire `forceRefresh` through `credentialsFor(...)` in `src/main/models/settings.ts`.
   - When an `authMode === 'oauth'` external connection (excluding raw-token Copilot probes) fails with `MODEL_AUTH_REQUIRED`, retry once with `resolveCredentials(conn, { forceRefresh: true })`; if the token is unchanged or the retry still fails with `MODEL_AUTH_REQUIRED`, propagate `MODEL_AUTH_REQUIRED`.
-  - Apply matching `401/403` → `MODEL_AUTH_REQUIRED`, `429` → `MODEL_RATE_LIMITED`, timeout → `MODEL_QUOTA_TIMEOUT`, and sanitized warning logs in `src/main/models/claude.ts`'s OAuth quota reader.
+  - Apply matching `www-authenticate` redacted logging, `res.body?.cancel()`, `res.json()` timeout/JSON `try/catch`, `401/403` → `MODEL_AUTH_REQUIRED`, `429` → `MODEL_RATE_LIMITED`, and timeout → `MODEL_QUOTA_TIMEOUT` in `src/main/models/claude.ts`.
 
-### 3. Desktop & Mobile Error Copy Parity (`QuotaStrip.tsx`, `UsageOverviewModal.tsx`, `@tidehand/i18n`)
+### 3. Desktop, Mobile & Global Host Error Copy Parity (`QuotaStrip.tsx`, `UsageOverviewModal.tsx`, `@tidehand/i18n`)
 
-- Add `desktop.usage.quotaRefreshTimedOut` (`Quota refresh timed out — check network or proxy` / `额度刷新超时，请检查网络或代理`) and `mobile.bots.quotaRefreshTimedOut` (`Quota refresh timed out — check Mac network or proxy` / `额度刷新超时，请检查电脑网络或代理`) to `@tidehand/i18n` (`en` and `zh-CN`).
+- Add `desktop.usage.quotaRefreshTimedOut` (`Quota refresh timed out — check network or proxy` / `额度刷新超时，请检查网络或代理`), `mobile.bots.quotaRefreshTimedOut` (`Quota refresh timed out — check Mac network or proxy` / `额度刷新超时，请检查电脑网络或代理`), and `errors.host.MODEL_QUOTA_TIMEOUT` (for `ProviderDetail.tsx` and global `formatHostError` callers) to `@tidehand/i18n` (`en` and `zh-CN`).
 - Map `MODEL_QUOTA_TIMEOUT` in both Desktop `src/renderer/features/usage/charts/QuotaStrip.tsx` and Mobile `apps/mobile/src/components/UsageOverviewModal.tsx`.
 
 ## Failure Handling & Impact
