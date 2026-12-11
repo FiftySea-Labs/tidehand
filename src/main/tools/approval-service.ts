@@ -125,12 +125,13 @@ export function captureApprovalSecuritySnapshot(
   const kind = run.request.executor.kind;
   if (kind !== 'bot' && kind !== 'flow') return undefined;
   const entity = readExecutorRecord(store, run.request.executor);
+  const runPolicy = resolveRunPolicy(run);
   const effectivePolicy = resolveEffectiveExecutorPolicy(kind, entity?.permissionPolicy, run.request.origin);
   const trustedOwnerFlow =
     kind === 'flow' &&
     isTrustedOwnerBypass(effectivePolicy, {
       isGroupChannel: isExternalGroupChannel(run),
-      nonOwnerRun: isNonOwnerRun(run, resolveRunPolicy(run)),
+      nonOwnerRun: isNonOwnerRun(run, runPolicy),
       isNativeGroupChat: isNativeGroupChatRun(run),
     });
   return {
@@ -143,7 +144,7 @@ export function captureApprovalSecuritySnapshot(
     allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
     workspacePath: entity?.workspacePath ?? '',
     planMode: readRunPlanMode(store, run),
-    aclSecurityDigest: principalSecurityDigest(resolveRunPolicy(run)),
+    aclSecurityDigest: principalSecurityDigest(runPolicy),
   };
 }
 

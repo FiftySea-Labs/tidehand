@@ -21,10 +21,14 @@ export function isOwnerPolicy(policy: PrincipalAclPolicy): boolean {
   return policy.id === OWNER_PRINCIPAL_ID && policy.preset === 'owner';
 }
 
-function sortedActiveGrants(grants: Record<string, string> | undefined): Array<[string, string]> {
+function sortedEffectiveGrants<T extends string>(
+  grants: Record<string, string> | undefined,
+  defaultMode: T,
+  validModes: ReadonlySet<T>,
+): Array<[string, string]> {
   if (!grants) return [];
   return Object.entries(grants)
-    .filter(([, mode]) => mode !== 'none')
+    .filter(([, mode]) => validModes.has(mode as T) && mode !== defaultMode)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -46,23 +50,24 @@ function normalizeQuotaForDigest(quota: PrincipalAclPolicy['quota'] | undefined)
  */
 export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined): string | undefined {
   if (!policy) return undefined;
-  const defaultGroupMode: GroupGrantMode = isOwnerPolicy(policy) ? 'chat_shared' : 'none';
+  const effectiveGroupDefaultMode: GroupGrantMode =
+    policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none');
   const canonical = {
     id: policy.id,
     preset: policy.preset,
     bots: {
       defaultMode: policy.bots.defaultMode,
-      grants: sortedActiveGrants(policy.bots.grants),
+      grants: sortedEffectiveGrants(policy.bots.grants, policy.bots.defaultMode, VALID_BOT_MODES),
       canCreateDedicatedBot: policy.bots.canCreateDedicatedBot === true,
       maxDedicatedBots: policy.bots.maxDedicatedBots ?? null,
     },
     groups: {
-      defaultMode: policy.groups?.defaultMode ?? defaultGroupMode,
-      grants: sortedActiveGrants(policy.groups?.grants),
+      defaultMode: effectiveGroupDefaultMode,
+      grants: sortedEffectiveGrants(policy.groups?.grants, effectiveGroupDefaultMode, VALID_GROUP_MODES),
     },
     flows: {
       defaultMode: policy.flows.defaultMode,
-      grants: sortedActiveGrants(policy.flows.grants),
+      grants: sortedEffectiveGrants(policy.flows.grants, policy.flows.defaultMode, VALID_FLOW_MODES),
       canToggleSchedules: policy.flows.canToggleSchedules === true,
     },
     capabilities: {

@@ -29,9 +29,9 @@ Production forensics on TideHand Desktop `v0.1.11` (`darwin-arm64`) uncovered wh
 - When `policy` is defined, compute a deterministic SHA-256 hex digest strictly over authorization-effective fields:
   - `id`: `policy.id`
   - `preset`: `policy.preset`
-  - `bots`: `{ defaultMode, grants (sorted entries excluding 'none'), canCreateDedicatedBot, maxDedicatedBots: policy.bots.maxDedicatedBots ?? null }`
-  - `groups`: `{ defaultMode: policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none'), grants (sorted entries excluding 'none') }`
-  - `flows`: `{ defaultMode, grants (sorted entries excluding 'none'), canToggleSchedules }`
+  - `bots`: `{ defaultMode, grants (sorted valid entries whose mode differs from bots.defaultMode), canCreateDedicatedBot, maxDedicatedBots: policy.bots.maxDedicatedBots ?? null }`
+  - `groups`: `{ defaultMode: policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none'), grants (sorted valid entries whose mode differs from effective groups.defaultMode) }`
+  - `flows`: `{ defaultMode, grants (sorted valid entries whose mode differs from flows.defaultMode), canToggleSchedules }`
   - `capabilities`: explicit 8-field allowlist (`approvalAuthority`, `workspaceBrowseAndDiff`, `workspaceApplyUndo`, `artifactDownload`, `attachmentUpload`, `canSelectBotModel`, `memoryAccess`, `allowHostMcpAndCua`)
   - `quota`: normalized to `null` when absent or all three caps (`dailyTokenLimit`, `monthlyUsdSoftCap`, `monthlyUsdHardCap`) are unset; otherwise `{ dailyTokenLimit: ... ?? null, monthlyUsdSoftCap: ... ?? null, monthlyUsdHardCap: ... ?? null }`
 - Explicitly **exclude** non-authorization metadata: `version`, `displayName`, `notifications`, `createdAt`, and `updatedAt`.
