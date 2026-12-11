@@ -886,3 +886,142 @@ test('createRuntimeManager prefers latest verified upstream asset on first insta
   assert.equal(res3.version, '1.9.0');
   assert.equal(fetchPinnedCalls, 0);
 });
+
+test('runtime verification failures attach safe structured stage/reason details and survive manager propagation', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-verify-details-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  // Build a valid tar.gz containing a 64 KiB file, then enforce a smaller expandedLimit.
+  await mkdir(join(dir, 'antigravity-src'), { recursive: true });
+  const payload = Buffer.alloc(64 * 1024, 0x41);
+  await writeFile(join(dir, 'antigravity-src', 'antigravity'), payload, { mode: 0o755 });
+  const archivePath = join(dir, 'agy.tar.gz');
+  await create({ gzip: true, cwd: join(dir, 'antigravity-src'), file: archivePath }, ['antigravity']);
+  const archiveBytes = await readFile(archivePath);
+
+  const tightAsset: RuntimeAsset = {
+    version: '1.5.28',
+    url: 'https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.28/agy_cli_mac_arm64.tar.gz',
+    downloadBytes: archiveBytes.length,
+    expandedLimit: 32 * 1024,
+    sha256: createHash('sha256').update(archiveBytes).digest('hex'),
+    roots: ['antigravity'],
+    entry: 'antigravity',
+    executables: {},
+  };
+
+  await assert.rejects(
+    unpackRuntime(archivePath, join(dir, 'out-tight'), tightAsset, new AbortController().signal),
+    (err: unknown) => {
+      assert.ok(err instanceof HostError);
+      assert.equal(err.code, 'MODEL_RUNTIME_VERIFICATION_FAILED');
+      assert.equal(err.details?.stage, 'unpack');
+      assert.equal(err.details?.reason, 'expanded_limit_exceeded');
+      assert.equal(err.details?.expandedBytes, 64 * 1024);
+      assert.equal(err.details?.expandedLimit, 32 * 1024);
+      return true;
+    },
+  );
+
+  // Manager preserves structured safe details (plus runtime & version) on installSpecificAsset failure.
+  const processes = new ChildProcesses();
+  const mgr = createRuntimeManager({
+    root: join(dir, 'managed-root'),
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { antigravity: tightAsset },
+    fetchAsset: async () => new Response(archiveBytes),
+    probeRuntime: async (_kind, exe) => {
+      await readFile(exe);
+      return '1.5.28';
+    },
+  });
+  t.after(() => mgr.close());
+
+  await assert.rejects(mgr.installSpecificAsset('antigravity', tightAsset), (err: unknown) => {
+    assert.ok(err instanceof HostError);
+    assert.equal(err.code, 'MODEL_RUNTIME_VERIFICATION_FAILED');
+    assert.equal(err.details?.runtime, 'antigravity');
+    assert.equal(err.details?.version, '1.5.28');
+    assert.equal(err.details?.stage, 'unpack');
+    assert.equal(err.details?.reason, 'expanded_limit_exceeded');
+    assert.equal(err.details?.expandedBytes, 64 * 1024);
+    assert.equal(err.details?.expandedLimit, 32 * 1024);
+    return true;
+  });
+
+  // Download SHA-256 mismatch also reports structured stage + reason.
+  await assert.rejects(
+    downloadRuntime(
+      { ...tightAsset, sha256: '0'.repeat(64) },
+      join(dir, 'bad-hash.tar.gz'),
+      async () => new Response(archiveBytes),
+      new AbortController().signal,
+      () => {},
+    ),
+    (err: unknown) => {
+      assert.ok(err instanceof HostError);
+      assert.equal(err.code, 'MODEL_RUNTIME_VERIFICATION_FAILED');
+      assert.equal(err.details?.stage, 'download');
+      assert.equal(err.details?.reason, 'sha256_mismatch');
+      return true;
+    },
+  );
+
+  // installSpecificAsset classifies ENOSPC/EDQUOT during extraction/verification as MODEL_RUNTIME_DISK_FULL,
+  // and prepare() short-circuits MODEL_RUNTIME_DISK_FULL without falling back to the pinned baseline.
+  const enospcAsset: RuntimeAsset = { ...tightAsset, expandedLimit: 256 * 1024 };
+  const enospc = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  const diskFullMgr = createRuntimeManager({
+    root: join(dir, 'managed-disk-full'),
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { antigravity: { ...enospcAsset, version: '1.5.18' } },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => enospcAsset,
+    fetchAsset: async () => new Response(archiveBytes),
+    probeRuntime: async (_kind, exe) => {
+      await readFile(exe);
+      throw enospc;
+    },
+  });
+  t.after(() => diskFullMgr.close());
+
+  await assert.rejects(diskFullMgr.installSpecificAsset('antigravity', enospcAsset), {
+    code: 'MODEL_RUNTIME_DISK_FULL',
+  });
+
+  let pinnedFetchCount = 0;
+  const prepareDiskFullMgr = createRuntimeManager({
+    root: join(dir, 'managed-prepare-disk-full'),
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: {
+      antigravity: { ...enospcAsset, version: '1.5.18', url: 'https://github.com/example/pinned.tar.gz' },
+    },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => enospcAsset,
+    fetchAsset: async (url) => {
+      if (url.includes('pinned.tar.gz')) pinnedFetchCount += 1;
+      return new Response(archiveBytes);
+    },
+    probeRuntime: async (_kind, exe) => {
+      await readFile(exe);
+      throw enospc;
+    },
+  });
+  t.after(() => prepareDiskFullMgr.close());
+
+  await assert.rejects(prepareDiskFullMgr.ensure('antigravity'), { code: 'MODEL_RUNTIME_DISK_FULL' });
+  assert.equal(pinnedFetchCount, 0);
+});

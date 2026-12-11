@@ -8,6 +8,7 @@ import {
   type RuntimeSourcePreference,
   type RuntimeStatus,
 } from '../../../shared/model-runtimes';
+import { createLogger } from '../../diagnostics/logger';
 import { type ChildProcesses, executablePath } from '../process';
 import { resolveManagedRuntimeAssets, resolveManagedRuntimeFallbacks, type RuntimeAsset } from './assets';
 import type { RuntimeFetch } from './download';
@@ -43,6 +44,40 @@ type ActiveRecord = {
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/u;
 const SAFE_DIR_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const log = createLogger('models:runtimes', { stream: 'runtime' });
+
+const SAFE_RUNTIME_ERROR_DETAIL_KEYS = [
+  'stage',
+  'reason',
+  'expandedBytes',
+  'expandedLimit',
+  'declaredBytes',
+  'expectedBytes',
+  'receivedBytes',
+  'sizeLimit',
+] as const;
+
+function buildSafeRuntimeErrorDetails(kind: ManagedRuntime, error: unknown, version?: string): Record<string, unknown> {
+  const details: Record<string, unknown> = { runtime: kind };
+  if (version) details.version = version;
+  if (error instanceof HostError && error.details) {
+    for (const key of SAFE_RUNTIME_ERROR_DETAIL_KEYS) {
+      if (error.details[key] !== undefined) {
+        details[key] = error.details[key];
+      }
+    }
+  }
+  return details;
+}
+
+function classifyRuntimeSetupErrorCode(error: unknown, cancelled: boolean): string {
+  if (cancelled) return 'MODEL_RUNTIME_CANCELLED';
+  if (error instanceof HostError) return error.code;
+  if (error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))) {
+    return 'MODEL_RUNTIME_DISK_FULL';
+  }
+  return 'MODEL_RUNTIME_SETUP_FAILED';
+}
 
 function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -319,8 +354,18 @@ export function createRuntimeManager(options: Options) {
         if (latestAsset) {
           try {
             return await installSingleCandidate(latestAsset);
-          } catch {
+          } catch (error) {
             signal.throwIfAborted();
+            const code = classifyRuntimeSetupErrorCode(error, false);
+            const safeDetails = buildSafeRuntimeErrorDetails(kind, error, latestAsset.version);
+            if (code === 'MODEL_RUNTIME_DISK_FULL') {
+              throw new HostError('MODEL_RUNTIME_DISK_FULL', safeDetails);
+            }
+            log.warn('Dynamic runtime install failed during preparation; falling back to pinned baseline', {
+              code,
+              ...safeDetails,
+              pinnedVersion: asset.version,
+            });
           }
         }
         return installSingleCandidate(asset);
@@ -389,14 +434,13 @@ export function createRuntimeManager(options: Options) {
       publish(kind, { phase: 'ready', source: 'managed', version: asset.version });
       return prepared;
     } catch (error) {
-      const code =
-        combined.aborted || shutdown.signal.aborted
-          ? 'MODEL_RUNTIME_CANCELLED'
-          : error instanceof HostError
-            ? error.code
-            : 'MODEL_RUNTIME_SETUP_FAILED';
+      const code = classifyRuntimeSetupErrorCode(error, combined.aborted || shutdown.signal.aborted);
+      const safeDetails = buildSafeRuntimeErrorDetails(kind, error, asset.version);
+      if (code !== 'MODEL_RUNTIME_CANCELLED') {
+        log.warn('Managed runtime install failed', { code, ...safeDetails });
+      }
       publish(kind, code === 'MODEL_RUNTIME_CANCELLED' ? { phase: 'idle' } : { phase: 'failed', error: code });
-      throw new HostError(code);
+      throw new HostError(code, safeDetails);
     }
   }
 
@@ -417,16 +461,13 @@ export function createRuntimeManager(options: Options) {
           return result;
         })
         .catch((error: unknown) => {
-          const code =
-            controller.signal.aborted || shutdown.signal.aborted
-              ? 'MODEL_RUNTIME_CANCELLED'
-              : error instanceof HostError
-                ? error.code
-                : error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))
-                  ? 'MODEL_RUNTIME_DISK_FULL'
-                  : 'MODEL_RUNTIME_SETUP_FAILED';
+          const code = classifyRuntimeSetupErrorCode(error, controller.signal.aborted || shutdown.signal.aborted);
+          const safeDetails = buildSafeRuntimeErrorDetails(kind, error, target?.[kind]?.version);
+          if (code !== 'MODEL_RUNTIME_CANCELLED') {
+            log.warn('Managed runtime preparation failed', { code, ...safeDetails });
+          }
           publish(kind, code === 'MODEL_RUNTIME_CANCELLED' ? { phase: 'idle' } : { phase: 'failed', error: code });
-          throw new HostError(code);
+          throw new HostError(code, safeDetails);
         })
         .finally(() => {
           if (tasks.get(kind) === task) tasks.delete(kind);

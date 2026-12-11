@@ -25,9 +25,11 @@ export async function fileDigest(file: string) {
 
 async function regularExecutable(file: string) {
   const info = await lstat(file);
-  if (!info.isFile()) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (!info.isFile()) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'verify', reason: 'not_regular_file' });
+  }
   if (process.platform !== 'win32' && (info.mode & 0o022) !== 0) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'verify', reason: 'unsafe_permissions' });
   }
   await access(file, constants.X_OK);
 }
@@ -86,8 +88,9 @@ async function verifyNative(executable: string, signal: AbortSignal, team?: stri
     await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
     if (team) {
       const { stderr } = await execute('/usr/bin/codesign', ['-dv', '--verbose=2', executable], options);
-      if (!stderr.split('\n').includes('TeamIdentifier=' + team))
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      if (!stderr.split('\n').includes('TeamIdentifier=' + team)) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'verify', reason: 'team_id_mismatch' });
+      }
     }
   }
 }
@@ -103,7 +106,12 @@ async function verifyCodexLayout(executable: string, asset: RuntimeAsset, strict
     required.map(async ([path, hash]) => {
       const file = join(root, path);
       await regularExecutable(file);
-      if ((await fileDigest(file)) !== hash) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      if ((await fileDigest(file)) !== hash) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+          stage: 'verify',
+          reason: 'codex_bundle_hash_mismatch',
+        });
+      }
     }),
   );
 }

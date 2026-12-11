@@ -467,6 +467,9 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.runtimesMoreActions': '更多运行时操作',
   'desktop.settingsModels.runtimesUpdateUnverified':
     '上游最新版本暂未提供可校验的完整性摘要，请通过本机命令升级或等待下次应用更新。',
+  'desktop.settingsModels.runtimesInstallFailed': '安装失败',
+  'desktop.settingsModels.runtimesUpdateFailed': '更新失败',
+  'desktop.settingsModels.runtimesActionErrorPrefix': '{name}：',
   'desktop.settingsModels.testConnection': '测试连接',
   'desktop.settingsModels.testingConnection': '测试中…',
   'desktop.settingsModels.connectionOkLatency': '连接正常 · {ms} ms',

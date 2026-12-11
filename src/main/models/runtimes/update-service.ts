@@ -20,6 +20,7 @@ import {
   type ToolRuntimeSnapshot,
   type ToolRuntimeSource,
 } from '../../../shared/model-runtimes';
+import { createLogger } from '../../diagnostics/logger';
 import { pinnedCuaDriverAsset, resolveInstalledCuaDriver } from '../../integrations/cua-driver-lock';
 import { DEEPSEEK_HARNESS_MIN_NODE_VERSION, discoverLocalNodeExecutable } from '../acp';
 import { mergePathEnv } from '../process';
@@ -31,6 +32,7 @@ import { localCandidates, loginPaths, MIN_SUPPORTED_RUNTIME_VERSIONS, parseRunti
 import { TOOL_METADATA } from './tool-metadata';
 
 const execute = promisify(execFile);
+const log = createLogger('models:runtimes', { stream: 'runtime' });
 
 const PREFS_RECORD_ID = 'runtime-update-preferences';
 const SOURCES_RECORD_ID = 'runtime-source-preferences';
@@ -111,6 +113,24 @@ function parseNpmIntegrity(raw: unknown): string | undefined {
 
 const MAX_DYNAMIC_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_DYNAMIC_EXPANDED_BYTES = 1024 * 1024 * 1024;
+export const GITHUB_DYNAMIC_EXPANSION_MULTIPLIER = 4.5;
+
+/**
+ * Scales the archive expansion ceiling for GitHub-hosted dynamic runtime releases
+ * (whose API reports compressed `size` without `unpackedSize`) while preserving the
+ * hard `MAX_DYNAMIC_EXPANDED_BYTES` zip-bomb cap.
+ */
+export function computeGitHubDynamicExpandedLimit(downloadBytes: number, pinnedExpandedLimit?: number): number {
+  const safeDownloadBytes = Number.isFinite(downloadBytes) && downloadBytes > 0 ? downloadBytes : 250_000_000;
+  const baseFloor =
+    typeof pinnedExpandedLimit === 'number' && Number.isFinite(pinnedExpandedLimit) && pinnedExpandedLimit > 0
+      ? pinnedExpandedLimit
+      : 280_000_000;
+  return Math.min(
+    MAX_DYNAMIC_EXPANDED_BYTES,
+    Math.max(baseFloor, Math.ceil(safeDownloadBytes * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER)),
+  );
+}
 
 function isTrustedNpmTarballUrl(raw: unknown, expectedPackage?: string): raw is string {
   if (typeof raw !== 'string') return false;
@@ -541,12 +561,19 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       if (targetAssetName && Array.isArray(data.assets)) {
         const matched = data.assets.find((item) => item.name === targetAssetName);
         const sha256 = parseSha256Digest(matched?.digest);
-        if (matched?.browser_download_url && sha256) {
+        const reportedSize =
+          typeof matched?.size === 'number' && Number.isFinite(matched.size) ? matched.size : undefined;
+        const sizeWithinBounds =
+          reportedSize !== undefined && reportedSize > 0 && reportedSize <= MAX_DYNAMIC_DOWNLOAD_BYTES;
+        if (matched?.browser_download_url && sha256 && sizeWithinBounds) {
+          const pinnedForId = isManagedRuntime(id) ? pinnedAssets?.[id] : undefined;
+          const downloadBytes = reportedSize;
           dynamicAsset = {
             version: latestVersion,
             url: matched.browser_download_url,
             sha256,
-            downloadBytes: typeof matched.size === 'number' && matched.size > 0 ? matched.size : 250_000_000,
+            downloadBytes,
+            expandedLimit: computeGitHubDynamicExpandedLimit(downloadBytes, pinnedForId?.expandedLimit),
           };
         }
       }
@@ -888,6 +915,8 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const cleanUrl = dynamic.url.split(/[?#]/u)[0]?.toLowerCase() ?? '';
     const isNpmTarball = cleanUrl.endsWith('.tgz') || cleanUrl.endsWith('.tar.gz');
     const overrideRawToNpm = pinned.archiveFormat === 'raw' && isNpmTarball;
+    const expandedLimit =
+      dynamic.expandedLimit ?? computeGitHubDynamicExpandedLimit(dynamic.downloadBytes, pinned.expandedLimit);
     return {
       ...pinned,
       ...(overrideRawToNpm
@@ -903,7 +932,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       ...(dynamic.integrity ? { integrity: dynamic.integrity } : {}),
       downloadBytes: dynamic.downloadBytes,
       ...(dynamic.maxDownloadBytes ? { maxDownloadBytes: dynamic.maxDownloadBytes } : {}),
-      ...(dynamic.expandedLimit ? { expandedLimit: dynamic.expandedLimit } : {}),
+      expandedLimit,
       // Dynamic upstream releases are verified by archive digest (SHA-256 or SHA-512 SRI)
       // + codesign/TeamID + live protocol handshake.
       executables: {},
@@ -990,16 +1019,39 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const upstream = upstreamCache.get(id);
     const dynamic = upstream?.dynamicAsset;
     const dynamicRuntimeAsset = dynamic ? buildDynamicRuntimeAsset(pinned, dynamic) : undefined;
+    const existingManaged = await options.managed.readActiveManaged(id);
     if (dynamicRuntimeAsset && compareSemver(pinned.version, dynamicRuntimeAsset.version) === -1) {
-      await options.managed.installSpecificAsset(id, dynamicRuntimeAsset);
-      await inspectSingleLocal(id, true);
-      options.onChanged?.();
-      return buildSnapshot(id);
+      try {
+        await options.managed.installSpecificAsset(id, dynamicRuntimeAsset);
+        await inspectSingleLocal(id, true);
+        options.onChanged?.();
+        return buildSnapshot(id);
+      } catch (error) {
+        // Mirror manager.ts latest-first initial install semantics: when no managed
+        // copy is installed yet and the dynamic release fails verification/download,
+        // automatically fall back to the pinned baseline instead of blocking setup.
+        const code = error instanceof HostError ? error.code : undefined;
+        const shouldFallbackToPinned =
+          !existingManaged && code !== 'MODEL_RUNTIME_CANCELLED' && code !== 'MODEL_RUNTIME_DISK_FULL';
+        if (!shouldFallbackToPinned) throw error;
+        log.warn('Dynamic runtime install failed on first install; falling back to pinned baseline', {
+          runtime: id,
+          dynamicVersion: dynamicRuntimeAsset.version,
+          pinnedVersion: pinned.version,
+          errorCode: code ?? 'UNKNOWN',
+          ...(error instanceof HostError && typeof error.details?.reason === 'string'
+            ? { reason: error.details.reason }
+            : {}),
+        });
+        await options.managed.restorePinned(id);
+        await inspectSingleLocal(id, true);
+        options.onChanged?.();
+        return buildSnapshot(id);
+      }
     }
 
     // Install or upgrade to the pinned manifest release when managed copy is missing or older.
-    const activeManaged = await options.managed.readActiveManaged(id);
-    if (!activeManaged || compareSemver(activeManaged.version, pinned.version) === -1) {
+    if (!existingManaged || compareSemver(existingManaged.version, pinned.version) === -1) {
       await options.managed.restorePinned(id);
       await inspectSingleLocal(id, true);
       options.onChanged?.();
@@ -1007,7 +1059,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     }
 
     // Already on pinned version and upstream has no verified downloadable digest.
-    if (upstream?.latestVersion && compareSemver(activeManaged.version, upstream.latestVersion) === -1) {
+    if (upstream?.latestVersion && compareSemver(existingManaged.version, upstream.latestVersion) === -1) {
       throw new HostError('MODEL_RUNTIME_UPDATE_UNVERIFIED');
     }
 

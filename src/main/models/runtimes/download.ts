@@ -53,24 +53,24 @@ export async function downloadRuntime(
   const hasSha256 = asset.sha256.length > 0;
   const expectedSha256 = hasSha256 && SHA256_HEX_RE.test(asset.sha256) ? asset.sha256.toLowerCase() : undefined;
   if (hasSha256 && !expectedSha256) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'invalid_sha256_manifest' });
   }
   const hasIntegrity = asset.integrity !== undefined;
   const expectedSri = parseSriIntegrity(asset.integrity);
   if (hasIntegrity && !expectedSri) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'invalid_sri_manifest' });
   }
   if (!expectedSha256 && !expectedSri) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'missing_digest_manifest' });
   }
   const hasMaxDownloadBytes = asset.maxDownloadBytes !== undefined;
   const boundedMode = hasMaxDownloadBytes && Number.isFinite(asset.maxDownloadBytes) && asset.maxDownloadBytes! > 0;
   if (hasMaxDownloadBytes && !boundedMode) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'invalid_size_limit' });
   }
   const sizeLimit = boundedMode ? asset.maxDownloadBytes! : asset.downloadBytes;
   if (!Number.isFinite(sizeLimit) || sizeLimit <= 0) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'invalid_size_limit' });
   }
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -89,16 +89,29 @@ export async function downloadRuntime(
       const declared = declaredRaw !== null && /^\d+$/u.test(declaredRaw.trim()) ? Number(declaredRaw.trim()) : null;
       if (declaredRaw !== null && declared === null) {
         await response.body.cancel();
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+          stage: 'download',
+          reason: 'invalid_content_length',
+        });
       }
       if (boundedMode) {
         if (declared !== null && (declared <= 0 || declared > sizeLimit)) {
           await response.body.cancel();
-          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+            stage: 'download',
+            reason: 'content_length_exceeded',
+            declaredBytes: declared,
+            sizeLimit,
+          });
         }
       } else if (declared !== null && declared !== asset.downloadBytes) {
         await response.body.cancel();
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+          stage: 'download',
+          reason: 'content_length_mismatch',
+          declaredBytes: declared,
+          expectedBytes: asset.downloadBytes,
+        });
       }
       const progressTotal = declared ?? asset.downloadBytes;
       const reader = response.body.getReader();
@@ -113,7 +126,14 @@ export async function downloadRuntime(
             const { done, value } = await reader.read();
             if (done) break;
             size += value.byteLength;
-            if (size > sizeLimit) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            if (size > sizeLimit) {
+              throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+                stage: 'download',
+                reason: 'download_size_exceeded',
+                receivedBytes: size,
+                sizeLimit,
+              });
+            }
             sha256Hash?.update(value);
             sriHash?.update(value);
             await output.writeFile(value);
@@ -127,16 +147,26 @@ export async function downloadRuntime(
       }
       if (boundedMode) {
         if (size <= 0 || (declared !== null && size !== declared)) {
-          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+            stage: 'download',
+            reason: 'download_size_mismatch',
+            receivedBytes: size,
+            ...(declared !== null ? { declaredBytes: declared } : {}),
+          });
         }
       } else if (size !== asset.downloadBytes) {
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+          stage: 'download',
+          reason: 'download_size_mismatch',
+          receivedBytes: size,
+          expectedBytes: asset.downloadBytes,
+        });
       }
       if (expectedSha256 && sha256Hash!.digest('hex') !== expectedSha256) {
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'sha256_mismatch' });
       }
       if (expectedSri && sriHash!.digest('base64') !== expectedSri.digest) {
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'download', reason: 'sri_mismatch' });
       }
       return;
     } catch (error) {

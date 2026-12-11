@@ -30,7 +30,10 @@ async function ensureAdHocSignatureIfNeeded(
   }
   const expectedHash = asset.executables[asset.entry];
   if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', {
+      stage: 'install',
+      reason: 'resign_precheck_hash_mismatch',
+    });
   }
   const options = { timeout: 15_000, signal, env: { PATH: '/usr/bin:/bin' } };
   try {
@@ -54,7 +57,7 @@ async function ensureAdHocSignatureIfNeeded(
     await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
   } catch {
     signal.throwIfAborted();
-    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { stage: 'install', reason: 'ad_hoc_resign_failed' });
   }
   const resignedDigest = await fileDigest(executable);
   return {
