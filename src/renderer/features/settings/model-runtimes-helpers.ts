@@ -35,11 +35,14 @@ export function resolveRuntimeStatusKey(
   if (options.checkingAll || options.checkingId === tool.id || tool.checkStatus === 'checking') {
     return { kind: 'checking', tone: 'muted' };
   }
-  const effectivePhase = options.liveStatus?.phase ?? tool.phase;
-  if (effectivePhase === 'pending_apply') {
+  const livePhase = options.liveStatus?.phase;
+  const liveWorking =
+    livePhase === 'locating' || livePhase === 'downloading' || livePhase === 'verifying' || livePhase === 'installing';
+  if (!liveWorking && tool.phase === 'pending_apply') {
     return { kind: 'pending_apply', tone: 'accent' };
   }
-  if (effectivePhase === 'failed') {
+  const effectivePhase = livePhase ?? tool.phase;
+  if (effectivePhase === 'failed' && (tool.source === 'missing' || tool.source === 'managed')) {
     return tool.source === 'missing'
       ? { kind: 'install_failed', tone: 'danger' }
       : { kind: 'update_failed', tone: 'danger' };

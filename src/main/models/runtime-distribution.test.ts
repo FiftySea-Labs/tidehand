@@ -969,4 +969,59 @@ test('runtime verification failures attach safe structured stage/reason details 
       return true;
     },
   );
+
+  // installSpecificAsset classifies ENOSPC/EDQUOT during extraction/verification as MODEL_RUNTIME_DISK_FULL,
+  // and prepare() short-circuits MODEL_RUNTIME_DISK_FULL without falling back to the pinned baseline.
+  const enospcAsset: RuntimeAsset = { ...tightAsset, expandedLimit: 256 * 1024 };
+  const enospc = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  const diskFullMgr = createRuntimeManager({
+    root: join(dir, 'managed-disk-full'),
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { antigravity: { ...enospcAsset, version: '1.5.18' } },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => enospcAsset,
+    fetchAsset: async () => new Response(archiveBytes),
+    probeRuntime: async (_kind, exe) => {
+      await readFile(exe);
+      throw enospc;
+    },
+  });
+  t.after(() => diskFullMgr.close());
+
+  await assert.rejects(diskFullMgr.installSpecificAsset('antigravity', enospcAsset), {
+    code: 'MODEL_RUNTIME_DISK_FULL',
+  });
+
+  let pinnedFetchCount = 0;
+  const prepareDiskFullMgr = createRuntimeManager({
+    root: join(dir, 'managed-prepare-disk-full'),
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: {
+      antigravity: { ...enospcAsset, version: '1.5.18', url: 'https://github.com/example/pinned.tar.gz' },
+    },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => enospcAsset,
+    fetchAsset: async (url) => {
+      if (url.includes('pinned.tar.gz')) pinnedFetchCount += 1;
+      return new Response(archiveBytes);
+    },
+    probeRuntime: async (_kind, exe) => {
+      await readFile(exe);
+      throw enospc;
+    },
+  });
+  t.after(() => prepareDiskFullMgr.close());
+
+  await assert.rejects(prepareDiskFullMgr.ensure('antigravity'), { code: 'MODEL_RUNTIME_DISK_FULL' });
+  assert.equal(pinnedFetchCount, 0);
 });

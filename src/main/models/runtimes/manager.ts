@@ -70,6 +70,15 @@ function buildSafeRuntimeErrorDetails(kind: ManagedRuntime, error: unknown, vers
   return details;
 }
 
+function classifyRuntimeSetupErrorCode(error: unknown, cancelled: boolean): string {
+  if (cancelled) return 'MODEL_RUNTIME_CANCELLED';
+  if (error instanceof HostError) return error.code;
+  if (error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))) {
+    return 'MODEL_RUNTIME_DISK_FULL';
+  }
+  return 'MODEL_RUNTIME_SETUP_FAILED';
+}
+
 function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return (
@@ -345,8 +354,18 @@ export function createRuntimeManager(options: Options) {
         if (latestAsset) {
           try {
             return await installSingleCandidate(latestAsset);
-          } catch {
+          } catch (error) {
             signal.throwIfAborted();
+            const code = classifyRuntimeSetupErrorCode(error, false);
+            const safeDetails = buildSafeRuntimeErrorDetails(kind, error, latestAsset.version);
+            if (code === 'MODEL_RUNTIME_DISK_FULL') {
+              throw new HostError('MODEL_RUNTIME_DISK_FULL', safeDetails);
+            }
+            log.warn('Dynamic runtime install failed during preparation; falling back to pinned baseline', {
+              code,
+              ...safeDetails,
+              pinnedVersion: asset.version,
+            });
           }
         }
         return installSingleCandidate(asset);
@@ -415,12 +434,7 @@ export function createRuntimeManager(options: Options) {
       publish(kind, { phase: 'ready', source: 'managed', version: asset.version });
       return prepared;
     } catch (error) {
-      const code =
-        combined.aborted || shutdown.signal.aborted
-          ? 'MODEL_RUNTIME_CANCELLED'
-          : error instanceof HostError
-            ? error.code
-            : 'MODEL_RUNTIME_SETUP_FAILED';
+      const code = classifyRuntimeSetupErrorCode(error, combined.aborted || shutdown.signal.aborted);
       const safeDetails = buildSafeRuntimeErrorDetails(kind, error, asset.version);
       if (code !== 'MODEL_RUNTIME_CANCELLED') {
         log.warn('Managed runtime install failed', { code, ...safeDetails });
@@ -447,14 +461,7 @@ export function createRuntimeManager(options: Options) {
           return result;
         })
         .catch((error: unknown) => {
-          const code =
-            controller.signal.aborted || shutdown.signal.aborted
-              ? 'MODEL_RUNTIME_CANCELLED'
-              : error instanceof HostError
-                ? error.code
-                : error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))
-                  ? 'MODEL_RUNTIME_DISK_FULL'
-                  : 'MODEL_RUNTIME_SETUP_FAILED';
+          const code = classifyRuntimeSetupErrorCode(error, controller.signal.aborted || shutdown.signal.aborted);
           const safeDetails = buildSafeRuntimeErrorDetails(kind, error, target?.[kind]?.version);
           if (code !== 'MODEL_RUNTIME_CANCELLED') {
             log.warn('Managed runtime preparation failed', { code, ...safeDetails });

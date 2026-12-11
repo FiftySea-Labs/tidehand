@@ -46,6 +46,43 @@ describe('model-runtimes-helpers', () => {
     assert.deepEqual(retrying, { kind: 'update_available', version: '1.5.28', tone: 'muted' });
   });
 
+  it('preserves pending_apply over stale ready/failed liveStatus and hides managed failure when switched to local or override', () => {
+    const pendingOverFailed = resolveRuntimeStatusKey(
+      makeSnapshot({ source: 'managed', installedVersion: '1.5.18', updateAvailable: true, phase: 'pending_apply' }),
+      {
+        checkingAll: false,
+        liveStatus: { kind: 'antigravity', phase: 'failed', error: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+      },
+    );
+    assert.deepEqual(pendingOverFailed, { kind: 'pending_apply', tone: 'accent' });
+
+    const pendingOverReady = resolveRuntimeStatusKey(
+      makeSnapshot({ source: 'managed', installedVersion: '1.5.18', updateAvailable: true, phase: 'pending_apply' }),
+      {
+        checkingAll: false,
+        liveStatus: { kind: 'antigravity', phase: 'ready', source: 'managed', version: '1.5.18' },
+      },
+    );
+    assert.deepEqual(pendingOverReady, { kind: 'pending_apply', tone: 'accent' });
+
+    const localSourceWithStaleFailure = resolveRuntimeStatusKey(
+      makeSnapshot({ source: 'local', installedVersion: '1.5.28', updateAvailable: false, phase: 'idle' }),
+      {
+        checkingAll: false,
+        liveStatus: { kind: 'antigravity', phase: 'failed', error: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+      },
+    );
+    assert.deepEqual(localSourceWithStaleFailure, { kind: 'up_to_date', tone: 'muted' });
+
+    const overrideSourceWithStaleFailure = resolveRuntimeStatusKey(
+      makeSnapshot({ source: 'override', installedVersion: '1.5.28', updateAvailable: false, phase: 'failed' }),
+      {
+        checkingAll: false,
+      },
+    );
+    assert.deepEqual(overrideSourceWithStaleFailure, { kind: 'up_to_date', tone: 'muted' });
+  });
+
   it('attributes action errors to the failing runtime name without affecting query errors', () => {
     const failed = {
       kind: 'update' as const,

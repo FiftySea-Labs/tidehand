@@ -27,7 +27,7 @@ Production forensics on TideHand Desktop `v0.1.11` (`darwin-arm64`) uncovered wh
   - Computes `Math.min(MAX_DYNAMIC_EXPANDED_BYTES, Math.max(pinnedExpandedLimit ?? 280_000_000, Math.ceil(downloadBytes * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER)))`.
   - Preserves the hard `MAX_DYNAMIC_EXPANDED_BYTES` (`1 GiB`) zip-bomb ceiling while providing sufficient headroom for native binary growth (~2.5x–3.5x typical Mach-O/ELF/PE archive expansion).
 - In `fetchUpstreamFor()` (`upstream.kind === 'github-latest'`):
-  - Reject dynamic assets whose reported `size` is invalid (`<= 0`) or exceeds `MAX_DYNAMIC_DOWNLOAD_BYTES` (`512 MiB`) so oversized untrusted metadata is never accepted.
+  - Fail closed on missing, non-numeric, non-positive (`<= 0`), or oversized (`> MAX_DYNAMIC_DOWNLOAD_BYTES`, `512 MiB`) reported `size` so invalid or oversized metadata is never accepted for dynamic downloads.
   - Attach the computed `expandedLimit` to `dynamicAsset`.
 - In `buildDynamicRuntimeAsset(pinned, dynamic)`:
   - Apply `computeGitHubDynamicExpandedLimit(dynamic.downloadBytes, pinned.expandedLimit)` as a defensive floor whenever `dynamic.expandedLimit` is omitted, ensuring no dynamic release can inherit an undersized pinned ceiling.
@@ -40,6 +40,9 @@ Production forensics on TideHand Desktop `v0.1.11` (`darwin-arm64`) uncovered wh
     - Log a structured warning to `createLogger('models:runtimes', { stream: 'runtime' })` containing `runtime`, `dynamicVersion`, `pinnedVersion`, `errorCode`, and `reason`.
     - Fall back automatically to `await options.managed.restorePinned(id)`, refresh local inspection, emit `onChanged`, and return the ready snapshot.
   - If `existingManaged` already exists (explicit upgrade of an installed managed runtime), preserve strict error propagation rather than silently downgrading or masking an upgrade failure.
+- In `manager.ts`:
+  - Share a single `classifyRuntimeSetupErrorCode()` helper between `installSpecificAsset()` and `start()` so `ENOSPC`/`EDQUOT` failures during extraction or finalization consistently map to `MODEL_RUNTIME_DISK_FULL` instead of falling through to `MODEL_RUNTIME_SETUP_FAILED`.
+  - In `prepare()`, mirror `updateRuntime()` by short-circuiting `MODEL_RUNTIME_DISK_FULL` without falling back to pinned and logging a structured `models:runtimes` warning whenever a dynamic first-install candidate fails and falls back to the pinned baseline.
 
 ### 3. Structured Verification Failure Diagnostics & Logging (`download.ts`, `archive.ts`, `install.ts`, `probe.ts`, `manager.ts`)
 
@@ -60,7 +63,7 @@ Production forensics on TideHand Desktop `v0.1.11` (`darwin-arm64`) uncovered wh
   - Record the last failed user action (`update` with `{ id, mode, displayName }`, `updateAll`, `check`, `source`, or `prefs`) and clear it when a new action starts or succeeds.
   - Attribute `action.error()` in the top `ErrorNotice` using the localized prefix (`{name}: ` / `{name}：`) whenever the failed action targeted a specific runtime.
   - Wire `ErrorNotice`'s `onRetry` to retry `query.refresh()` for query errors and to re-execute the exact failed action (`updateManaged`, `updateAll`, `checkUpdates`, `setSource`, or `updatePreferences`) for action errors.
-  - Surface failed managed runtime state quietly in `statusSummary(tool)` (`Install failed` / `安装失败` when `source === 'missing'`, `Update failed` / `更新失败` otherwise, tone `danger`) whenever `live?.phase === 'failed' || tool.phase === 'failed'` so the offending engine row is unmistakable at a glance.
+  - Surface failed managed runtime state quietly in `statusSummary(tool)` (`Install failed` / `安装失败` when `source === 'missing'`, `Update failed` / `更新失败` otherwise, tone `danger`) whenever `tool.source` is `'missing'` or `'managed'` and the effective phase is `'failed'`, while preserving `tool.phase === 'pending_apply'` whenever no live install/update phase is actively running so stale `liveRuntimes` states never mask pending updates or leak onto local/override sources.
 - Add matching `en` and `zh-CN` strings in `packages/i18n/src/catalogs/{en,zh-CN}/desktop/settingsModels.ts`:
   - `desktop.settingsModels.runtimesInstallFailed`
   - `desktop.settingsModels.runtimesUpdateFailed`

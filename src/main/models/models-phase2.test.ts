@@ -693,6 +693,10 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       Math.ceil(93_174_706 * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER),
     );
     assert.ok(computeGitHubDynamicExpandedLimit(93_174_706, 260_000_000) > 269_566_160);
+    assert.equal(
+      computeGitHubDynamicExpandedLimit(99_916_397, 280_000_000),
+      Math.ceil(99_916_397 * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER),
+    );
     assert.equal(computeGitHubDynamicExpandedLimit(400_000_000, 260_000_000), 1024 * 1024 * 1024);
 
     const service = createRuntimeUpdateService({
@@ -731,6 +735,21 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
             ],
           });
         }
+        if (url.includes('earendil-works/pi/releases/latest')) {
+          return Response.json({
+            tag_name: 'v1.9.1',
+            html_url: 'https://github.com/earendil-works/pi/releases/tag/v1.9.1',
+            assets: [
+              {
+                name: 'pi-darwin-arm64.tar.gz',
+                browser_download_url:
+                  'https://github.com/earendil-works/pi/releases/download/v1.9.1/pi-darwin-arm64.tar.gz',
+                size: 0, // Invalid zero size must fail closed.
+                digest: `sha256:${agySha}`,
+              },
+            ],
+          });
+        }
         return new Response('not found', { status: 404 });
       }) as unknown as typeof fetch,
       platform: 'darwin',
@@ -747,11 +766,45 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       assert.equal(agyLatest.expandedLimit, Math.ceil(93_174_706 * GITHUB_DYNAMIC_EXPANSION_MULTIPLIER));
       assert.ok(agyLatest.expandedLimit > 269_566_160);
 
-      // Oversized GitHub asset (>512 MiB) is rejected from dynamic resolution.
+      // Oversized GitHub asset (>512 MiB) and invalid zero/missing/negative size assets are rejected fail-closed.
       const codexLatest = await service.resolveLatestManagedAsset('codex');
       assert.equal(codexLatest, undefined);
+      const piLatest = await service.resolveLatestManagedAsset('pi');
+      assert.equal(piLatest, undefined);
     } finally {
       service.close();
+    }
+
+    // Missing or negative GitHub asset sizes are also rejected fail-closed.
+    for (const badSize of [undefined, -100, '93174706' as unknown as number]) {
+      const invalidSizeService = createRuntimeUpdateService({
+        store: createMemoryStore(),
+        dataRoot: '/tmp/tidehand-github-bad-size-test',
+        managed: manager,
+        fetchImpl: (async () =>
+          Response.json({
+            tag_name: '1.5.29',
+            html_url: 'https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.29',
+            assets: [
+              {
+                name: 'agy_cli_mac_arm64.tar.gz',
+                browser_download_url:
+                  'https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_arm64.tar.gz',
+                ...(badSize !== undefined ? { size: badSize } : {}),
+                digest: `sha256:${agySha}`,
+              },
+            ],
+          })) as unknown as typeof fetch,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        assert.equal(await invalidSizeService.resolveLatestManagedAsset('antigravity'), undefined);
+      } finally {
+        invalidSizeService.close();
+      }
     }
   });
 
@@ -895,6 +948,45 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
         await assert.rejects(service.updateRuntime('antigravity', 'latest'), {
           code: 'MODEL_RUNTIME_VERIFICATION_FAILED',
         });
+        assert.deepEqual(restored, []);
+      } finally {
+        service.close();
+      }
+    }
+
+    // 4. Missing managed install + disk full -> does NOT fall back to pinned.
+    {
+      const store = createMemoryStore();
+      const restored: ManagedRuntime[] = [];
+      const manager = {
+        status: () => ({ kind: 'antigravity', phase: 'failed' as const, error: 'MODEL_RUNTIME_DISK_FULL' }),
+        ensure: async () => ({ path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' }),
+        executable: async () => '/managed/antigravity',
+        activeDownloadCount: () => 0,
+        invalidate: () => {},
+        readActiveManaged: async () => undefined,
+        installSpecificAsset: async () => {
+          throw new HostError('MODEL_RUNTIME_DISK_FULL');
+        },
+        restorePinned: async (kind: ManagedRuntime) => {
+          restored.push(kind);
+          return { path: '/managed/antigravity', source: 'managed' as const, version: '1.5.18' };
+        },
+        close: async () => {},
+      } as unknown as RuntimeManager;
+
+      const service = createRuntimeUpdateService({
+        store,
+        dataRoot: '/tmp/tidehand-fallback-test-4',
+        managed: manager,
+        fetchImpl: fetchMock,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        await assert.rejects(service.updateRuntime('antigravity', 'latest'), { code: 'MODEL_RUNTIME_DISK_FULL' });
         assert.deepEqual(restored, []);
       } finally {
         service.close();

@@ -564,10 +564,10 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         const reportedSize =
           typeof matched?.size === 'number' && Number.isFinite(matched.size) ? matched.size : undefined;
         const sizeWithinBounds =
-          reportedSize === undefined || (reportedSize > 0 && reportedSize <= MAX_DYNAMIC_DOWNLOAD_BYTES);
+          reportedSize !== undefined && reportedSize > 0 && reportedSize <= MAX_DYNAMIC_DOWNLOAD_BYTES;
         if (matched?.browser_download_url && sha256 && sizeWithinBounds) {
           const pinnedForId = isManagedRuntime(id) ? pinnedAssets?.[id] : undefined;
-          const downloadBytes = reportedSize ?? 250_000_000;
+          const downloadBytes = reportedSize;
           dynamicAsset = {
             version: latestVersion,
             url: matched.browser_download_url,
