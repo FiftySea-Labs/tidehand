@@ -19,7 +19,7 @@ import {
   isTrustedOwnerBypass,
   permissionPolicyRank,
 } from '../../policy/trusted-policy';
-import type { PrincipalAclPolicy } from '../../remote/acl';
+import { principalSecurityDigest, type PrincipalAclPolicy } from '../../remote/acl';
 import { digest } from '../common';
 import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
 import type { createMcp, McpServerRecord } from '../mcp';
@@ -69,7 +69,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
 
   function coreGrantStamp(run: Run) {
     const policy = resolveRunPolicy(run);
-    return digest([policy ? [policy.id, policy.version] : null]);
+    return digest([principalSecurityDigest(policy) ?? null]);
   }
 
   function nonMcpGrantsSnapshot(run: Run): Record<string, string> {
@@ -151,7 +151,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     const currentSnapshot = nonMcpGrantsSnapshot(run);
     for (const [grantId, prevDigest] of Object.entries(prevSnapshot)) {
       if (currentSnapshot[grantId] !== prevDigest) {
-        throw new HostError('TOOL_GRANT_CHANGED', details);
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'non_mcp_grant_changed' });
       }
     }
   }
@@ -211,31 +211,35 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     const details = { toolName: targetName };
 
     if (targetName === RUN_SHELL_SPEC.name) {
-      if (stamped?.shellAllowed === true && !current.shellAllowed) throw new HostError('TOOL_GRANT_CHANGED', details);
+      if (stamped?.shellAllowed === true && !current.shellAllowed) {
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'shell_disabled' });
+      }
       return;
     }
     if (isAnyBrowserToolName(targetName)) {
       if (stamped?.browserEnabled === true && !current.browserEnabled) {
-        throw new HostError('TOOL_GRANT_CHANGED', details);
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'browser_disabled' });
       }
       if (stamped?.browserProfileDigest && current.browserProfileDigest !== stamped.browserProfileDigest) {
-        throw new HostError('TOOL_GRANT_CHANGED', details);
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'browser_profile_changed' });
       }
       return;
     }
     if (isComputerToolName(targetName)) {
       if (stamped?.computerUseAllowed === true && !current.computerUseAllowed) {
-        throw new HostError('TOOL_GRANT_CHANGED', details);
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'computer_use_disabled' });
       }
       return;
     }
     if (SSH_TOOL_NAMES.has(targetName)) {
-      if (stamped?.sshAllowed === true && !current.sshAllowed) throw new HostError('TOOL_GRANT_CHANGED', details);
+      if (stamped?.sshAllowed === true && !current.sshAllowed) {
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'ssh_disabled' });
+      }
       return;
     }
     if (ANDROID_TOOL_NAMES.has(targetName)) {
       if (stamped?.androidAllowed === true && !current.androidAllowed) {
-        throw new HostError('TOOL_GRANT_CHANGED', details);
+        throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'android_disabled' });
       }
     }
   }
@@ -331,13 +335,13 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     const serverId = mappedServerId ?? mcp.find(targetName)?.server.id;
     const details = { toolName: targetName };
     if (!serverId || !serverStamps || typeof serverStamps[serverId] !== 'string') {
-      throw new HostError('TOOL_GRANT_CHANGED', details);
+      throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'mcp_server_unregistered' });
     }
     const trackedToolNames = Object.entries(toolServerMap ?? {})
       .filter(([, id]) => id === serverId)
       .map(([name]) => name);
     if (mcpServerSecurityStamp(run, serverId, trackedToolNames) !== serverStamps[serverId]) {
-      throw new HostError('TOOL_GRANT_CHANGED', details);
+      throw new HostError('TOOL_GRANT_CHANGED', { ...details, reason: 'mcp_server_grant_changed' });
     }
   }
 
@@ -372,7 +376,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     const targetInput = resolveTargetToolInput(prepared, context?.toolName, context?.input);
     const grantDetails = targetName ? { toolName: targetName } : undefined;
     if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) {
-      throw new HostError('TOOL_GRANT_CHANGED', grantDetails);
+      throw new HostError('TOOL_GRANT_CHANGED', { ...grantDetails, reason: 'principal_acl_changed' });
     }
     validateNonMcpGrantsPrepared(run, prepared, grantDetails);
     validateGlobalPolicyStamps(run, prepared, targetName, grantDetails, targetInput);

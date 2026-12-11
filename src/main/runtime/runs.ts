@@ -844,15 +844,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             },
           );
           if (step.status === 'failed' || step.status === 'unknown') {
-            runLog.warn(
-              `Tool step ${step.status}: ${step.name}`,
-              { stepId: step.id, label: step.label, error: step.error },
-              {
-                runId: run.id,
-                toolCallId: step.id,
-                errRef: step.error ? buildErrorRef(step.error, 'tool') : undefined,
-              },
-            );
+            const stepLogData = step.errorDetail
+              ? { stepId: step.id, label: step.label, error: step.error, errorDetail: step.errorDetail }
+              : { stepId: step.id, label: step.label, error: step.error };
+            runLog.warn(`Tool step ${step.status}: ${step.name}`, stepLogData, {
+              runId: run.id,
+              toolCallId: step.id,
+              errRef: step.error ? buildErrorRef(step.error, 'tool') : undefined,
+            });
           } else if (step.status === 'running') {
             runLog.debug(
               `Tool step started: ${step.name}`,
