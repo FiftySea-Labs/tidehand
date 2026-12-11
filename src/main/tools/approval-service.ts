@@ -32,7 +32,7 @@ import {
   permissionPolicyRank,
   resolveEffectiveExecutorPolicy,
 } from '../policy/trusted-policy';
-import type { PrincipalAclPolicy } from '../remote/acl';
+import { principalSecurityDigest, type PrincipalAclPolicy } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createToolReceiptWriter } from './receipts';
 import type { ToolApprovalOptions } from './types';
@@ -103,7 +103,7 @@ export interface ApprovalSecuritySnapshot {
   allowWorkspaceWrite: boolean;
   workspacePath: string;
   planMode: boolean;
-  aclVersion: number | undefined;
+  aclSecurityDigest: string | undefined;
 }
 
 function readExecutorRecord(store: Store, executor: ObjectRef): ExecutorRecordLike | undefined {
@@ -125,12 +125,13 @@ export function captureApprovalSecuritySnapshot(
   const kind = run.request.executor.kind;
   if (kind !== 'bot' && kind !== 'flow') return undefined;
   const entity = readExecutorRecord(store, run.request.executor);
+  const runPolicy = resolveRunPolicy(run);
   const effectivePolicy = resolveEffectiveExecutorPolicy(kind, entity?.permissionPolicy, run.request.origin);
   const trustedOwnerFlow =
     kind === 'flow' &&
     isTrustedOwnerBypass(effectivePolicy, {
       isGroupChannel: isExternalGroupChannel(run),
-      nonOwnerRun: isNonOwnerRun(run, resolveRunPolicy(run)),
+      nonOwnerRun: isNonOwnerRun(run, runPolicy),
       isNativeGroupChat: isNativeGroupChatRun(run),
     });
   return {
@@ -143,7 +144,7 @@ export function captureApprovalSecuritySnapshot(
     allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
     workspacePath: entity?.workspacePath ?? '',
     planMode: readRunPlanMode(store, run),
-    aclVersion: resolveRunPolicy(run)?.version,
+    aclSecurityDigest: principalSecurityDigest(runPolicy),
   };
 }
 
@@ -164,7 +165,7 @@ export function hasPolicyTightenedSince(
   if (snapshot.allowWorkspaceWrite && !current.allowWorkspaceWrite) return true;
   if (snapshot.workspacePath !== current.workspacePath) return true;
   if (!snapshot.planMode && current.planMode) return true;
-  if (snapshot.aclVersion !== current.aclVersion) return true;
+  if (snapshot.aclSecurityDigest !== current.aclSecurityDigest) return true;
   return false;
 }
 

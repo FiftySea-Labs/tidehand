@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BotGrantMode, EffectiveAclView, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import {
@@ -18,6 +19,70 @@ import {
 
 export function isOwnerPolicy(policy: PrincipalAclPolicy): boolean {
   return policy.id === OWNER_PRINCIPAL_ID && policy.preset === 'owner';
+}
+
+function sortedEffectiveGrants<T extends string>(
+  grants: Record<string, string> | undefined,
+  defaultMode: T,
+  validModes: ReadonlySet<T>,
+): Array<[string, string]> {
+  if (!grants) return [];
+  return Object.entries(grants)
+    .filter(([, mode]) => validModes.has(mode as T) && mode !== defaultMode)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function normalizeQuotaForDigest(quota: PrincipalAclPolicy['quota'] | undefined) {
+  if (!quota) return null;
+  const dailyTokenLimit = quota.dailyTokenLimit ?? null;
+  const monthlyUsdSoftCap = quota.monthlyUsdSoftCap ?? null;
+  const monthlyUsdHardCap = quota.monthlyUsdHardCap ?? null;
+  if (dailyTokenLimit === null && monthlyUsdSoftCap === null && monthlyUsdHardCap === null) {
+    return null;
+  }
+  return { dailyTokenLimit, monthlyUsdSoftCap, monthlyUsdHardCap };
+}
+
+/**
+ * Computes a deterministic SHA-256 digest over only the authorization-effective
+ * fields of a PrincipalAclPolicy, excluding cosmetic metadata (`version`,
+ * `displayName`, `notifications`, `createdAt`, `updatedAt`).
+ */
+export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined): string | undefined {
+  if (!policy) return undefined;
+  const effectiveGroupDefaultMode: GroupGrantMode =
+    policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none');
+  const canonical = {
+    id: policy.id,
+    preset: policy.preset,
+    bots: {
+      defaultMode: policy.bots.defaultMode,
+      grants: sortedEffectiveGrants(policy.bots.grants, policy.bots.defaultMode, VALID_BOT_MODES),
+      canCreateDedicatedBot: policy.bots.canCreateDedicatedBot === true,
+      maxDedicatedBots: policy.bots.maxDedicatedBots ?? null,
+    },
+    groups: {
+      defaultMode: effectiveGroupDefaultMode,
+      grants: sortedEffectiveGrants(policy.groups?.grants, effectiveGroupDefaultMode, VALID_GROUP_MODES),
+    },
+    flows: {
+      defaultMode: policy.flows.defaultMode,
+      grants: sortedEffectiveGrants(policy.flows.grants, policy.flows.defaultMode, VALID_FLOW_MODES),
+      canToggleSchedules: policy.flows.canToggleSchedules === true,
+    },
+    capabilities: {
+      approvalAuthority: policy.capabilities.approvalAuthority,
+      workspaceBrowseAndDiff: policy.capabilities.workspaceBrowseAndDiff === true,
+      workspaceApplyUndo: policy.capabilities.workspaceApplyUndo === true,
+      artifactDownload: policy.capabilities.artifactDownload === true,
+      attachmentUpload: policy.capabilities.attachmentUpload === true,
+      canSelectBotModel: policy.capabilities.canSelectBotModel === true,
+      memoryAccess: policy.capabilities.memoryAccess,
+      allowHostMcpAndCua: policy.capabilities.allowHostMcpAndCua === true,
+    },
+    quota: normalizeQuotaForDigest(policy.quota),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
 export function getBotGrantMode(policy: PrincipalAclPolicy, botId: string): BotGrantMode {
