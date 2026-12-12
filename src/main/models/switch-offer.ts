@@ -39,9 +39,17 @@ export type SwitchOfferInput = {
   /**
    * Allow offering a manual switch-once candidate even when the route enables `autoFallback`.
    * Used for mid-turn read-only failures (`MODEL_OUTPUT_TRUNCATED`, `MODEL_CONTENT_FILTERED`,
-   * `MODEL_TOOL_LOOP_DETECTED`, etc.) where automatic silent fallback cannot run after `accepted`.
+   * `MODEL_TOOL_LOOP_DETECTED`, etc.) when automatic silent fallback cannot intervene.
    */
   allowWhenAutoFallback?: boolean;
+  /** Specific reason automatic mid-turn fallback did not intervene when `autoFallback` is enabled. */
+  autoFallbackBlockedReason?: SwitchOffer['autoFallbackBlockedReason'];
+  /** Candidate keys already attempted earlier in this run so switch offers only suggest untried backups. */
+  attemptedKeys?: ReadonlySet<string>;
+  /** Currently reserved destination for the active attempt so concurrency-1 same-connection backups remain eligible. */
+  reservedDestination?: string;
+  /** Connections already rejected earlier in this run (e.g. auth/offline failures). */
+  rejectedConnections?: ReadonlySet<string>;
 };
 
 const ACCOUNT_LEVEL_ERRORS = new Set([
@@ -72,6 +80,10 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     needsTools,
     hasImages,
     allowWhenAutoFallback,
+    autoFallbackBlockedReason,
+    attemptedKeys,
+    reservedDestination,
+    rejectedConnections: extraRejectedConnections,
   } = input;
   if (run && !canRetryWithSwitchOffer(run)) {
     return undefined;
@@ -85,8 +97,8 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     return undefined;
   }
 
-  const excluded = new Set<string>([failedCandidate.key]);
-  const rejectedConnections = new Set<string>();
+  const excluded = new Set<string>([failedCandidate.key, ...(attemptedKeys ?? [])]);
+  const rejectedConnections = new Set<string>(extraRejectedConnections ?? []);
   if (ACCOUNT_LEVEL_ERRORS.has(failureCode) || failureCode.startsWith('MODEL_RUNTIME_')) {
     rejectedConnections.add(failedConnection.id);
   }
@@ -100,6 +112,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     reservations: false,
     excluded,
     rejectedConnections,
+    ...(reservedDestination ? { reservedDestination } : {}),
     preferredKind: failedConnection.kind,
   });
 
@@ -155,6 +168,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     fromLabel: fromLabel || undefined,
     reason: failureCode,
     ...(snapshot.autoFallback ? { autoFallbackEnabled: true } : {}),
+    ...(snapshot.autoFallback && autoFallbackBlockedReason ? { autoFallbackBlockedReason } : {}),
     candidate: candidates[0],
     alternatives: candidates.slice(1),
   };

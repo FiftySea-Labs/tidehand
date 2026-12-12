@@ -12,6 +12,7 @@ import {
   type SwitchOffer,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
+import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
   applyCliWorkspaceInstructionDedupe,
@@ -19,6 +20,7 @@ import {
   computeHandoffCharBudget,
   extractDispatchCutoffDetails,
   isDeterministicReadOnlySafeCutoffCode,
+  isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
   pickDispatchDiagnosticDetails,
   rememberSessionHandoffApproval,
@@ -92,6 +94,19 @@ export {
   rememberSessionHandoffApproval,
   resolveRuntimeSystemSegments,
 };
+
+const NON_SILENT_REPLAY_TOOLS = new Set(['ask_user', 'request_user_location', 'attach_file', 'browser_evaluate']);
+
+function resolveLogicalToolName(name: string, input: Data): string {
+  if (name !== 'tool_call') return name;
+  const nested =
+    typeof input.name === 'string' && input.name.trim()
+      ? input.name.trim()
+      : typeof input.tool === 'string' && input.tool.trim()
+        ? input.tool.trim()
+        : undefined;
+  return nested ?? name;
+}
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -376,6 +391,7 @@ export async function dispatch(
     failedConnection: Connection,
     failureCode: string,
     allowWhenAutoFallback = false,
+    autoFallbackBlockedReason?: SwitchOffer['autoFallbackBlockedReason'],
   ) =>
     computeSwitchOffer(store, {
       run,
@@ -388,7 +404,21 @@ export async function dispatch(
       needsTools,
       hasImages: prepared.metadata?.hasImages === true,
       ...(allowWhenAutoFallback ? { allowWhenAutoFallback: true } : {}),
+      ...(autoFallbackBlockedReason ? { autoFallbackBlockedReason } : {}),
+      ...(attempted.size > 0 ? { attemptedKeys: attempted } : {}),
+      ...(reservedDestination ? { reservedDestination } : {}),
+      ...(rejectedConnections.size > 0 ? { rejectedConnections } : {}),
     });
+  const MAX_MID_TURN_FALLBACKS = 2;
+  let midTurnFallbackCount = 0;
+  let pendingMidTurnFallback:
+    | {
+        code: string;
+        details: Data | undefined;
+        failedCandidate: Candidate;
+        failedConnection: Connection;
+      }
+    | undefined;
   let reservedDestination: string | undefined;
   let retry: typeof snapshot | undefined;
   const retried = new Set<string>();
@@ -452,7 +482,14 @@ export async function dispatch(
         : snapshot);
     retry = undefined;
     const candidate = next.candidates.find((item) => item.key === next.picked);
-    if (!candidate?.connection || !candidate.model) break;
+    if (!candidate?.connection || !candidate.model) {
+      if (pendingMidTurnFallback) {
+        const failed = pendingMidTurnFallback;
+        pendingMidTurnFallback = undefined;
+        throw new HostError(failed.code, failed.details);
+      }
+      break;
+    }
     const { connection, model } = candidate;
     if (overflowCandidateKey && overflowCandidateKey !== candidate.key) {
       if ((model.contextWindow ?? 0) > (overflowCandidateWindow ?? 0)) {
@@ -539,6 +576,19 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
+      if (pendingMidTurnFallback) {
+        // Fail-closed double guard: concurrent routing drift after `peek` must never silently prompt
+        // or park an unattended run; surface the original mid-turn failure with a handoff_policy offer.
+        const failed = pendingMidTurnFallback;
+        pendingMidTurnFallback = undefined;
+        attempted.delete(candidate.key);
+        const driftOffer =
+          selection.kind === 'direct'
+            ? undefined
+            : makeSwitchOffer(failed.failedCandidate, failed.failedConnection, failed.code, true, 'handoff_policy');
+        const combined = { ...(failed.details ?? {}), ...(driftOffer ? { switchOffer: driftOffer } : {}) };
+        throw new HostError(failed.code, Object.keys(combined).length > 0 ? combined : undefined);
+      }
       if (
         run.request.trigger === 'memory_review' ||
         run.request.trigger === 'memory_curation' ||
@@ -582,6 +632,7 @@ export async function dispatch(
     }
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
+    pendingMidTurnFallback = undefined;
     const wantOwned =
       !forceFreshSession &&
       !!preferred?.handle &&
@@ -721,6 +772,7 @@ export async function dispatch(
       : undefined;
     let effect = false;
     let output = false;
+    let nonReplayableActivity = false;
     let activeSteerHandler: ((message: PromptMessage) => Promise<boolean>) | undefined;
     const requestedMaxOutput =
       typeof prepared.metadata?.maxOutputTokens === 'number' && prepared.metadata.maxOutputTokens > 0
@@ -845,7 +897,12 @@ export async function dispatch(
           attemptGuards.noteActivity('ui_block');
           execution.recordUiBlock?.(block);
         },
-        stageGeneratedImage: execution.stageGeneratedImage,
+        stageGeneratedImage: execution.stageGeneratedImage
+          ? (imageInput) => {
+              nonReplayableActivity = true;
+              return execution.stageGeneratedImage!(imageInput);
+            }
+          : undefined,
         spillToolOutput: execution.spillToolOutput,
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
@@ -865,14 +922,25 @@ export async function dispatch(
             throw new HostError('MODEL_TOOL_DENIED');
           }
           const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
+          const logicalToolName = resolveLogicalToolName(name, input);
+          const marksNonReplayable = effectClass === 'ephemeral_ui' || NON_SILENT_REPLAY_TOOLS.has(logicalToolName);
           effect = true;
           attemptGuards.onToolStart(callId, name, input, effectClass);
           try {
             const toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
+            if (marksNonReplayable) nonReplayableActivity = true;
             return attemptGuards.onToolFinish(callId, toolResult, false);
           } catch (toolErr) {
-            attemptGuards.onToolFinish(callId, toolErr instanceof Error ? toolErr.message : String(toolErr), true, {
-              unexecuted: isProvenPreExecutionToolError(toolErr),
+            const unexecuted = isProvenPreExecutionToolError(toolErr);
+            if (marksNonReplayable && !unexecuted) nonReplayableActivity = true;
+            const guardErrorOutput =
+              toolErr instanceof HostError
+                ? formatToolErrorText(toolErr)
+                : toolErr instanceof Error
+                  ? toolErr.message
+                  : String(toolErr);
+            attemptGuards.onToolFinish(callId, guardErrorOutput, true, {
+              unexecuted,
             });
             throw toolErr;
           }
@@ -887,6 +955,7 @@ export async function dispatch(
                 'Unattended run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
             };
           }
+          nonReplayableActivity = true;
           const releaseGuard = attemptGuards.holdForInteraction();
           try {
             return await execution.ask('input', details, askOptions);
@@ -896,6 +965,7 @@ export async function dispatch(
         },
         async askApproval(details: Data, askOptions?: { signal?: AbortSignal }) {
           if (execution.approveNativeTool) {
+            if (!executionProfile.failClosedOnApproval) nonReplayableActivity = true;
             const releaseGuard = attemptGuards.holdForInteraction();
             try {
               return await execution.approveNativeTool(
@@ -912,6 +982,7 @@ export async function dispatch(
           if (executionProfile.failClosedOnApproval) {
             return { decision: 'deny', unattended: true };
           }
+          nonReplayableActivity = true;
           const releaseGuard = attemptGuards.holdForInteraction();
           try {
             return await execution.ask('approval', details, askOptions);
@@ -1122,11 +1193,97 @@ export async function dispatch(
         effectSummary.inFlightNonReadOnlyCount > 0 ||
         (resolveRuntimeHarnessKind(connection) === 'acp' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
-      const offerSwitch = () =>
-        selection.kind === 'direct' ? undefined : makeSwitchOffer(candidate, connection, effectiveCode, true);
+      const offerSwitch = (blockedReason?: SwitchOffer['autoFallbackBlockedReason']) =>
+        selection.kind === 'direct'
+          ? undefined
+          : makeSwitchOffer(candidate, connection, effectiveCode, true, blockedReason);
+      const evaluateMidTurnAutoFallback = ():
+        | { kind: 'continue' }
+        | { kind: 'blocked'; reason: NonNullable<SwitchOffer['autoFallbackBlockedReason']> }
+        | { kind: 'none' } => {
+        if (
+          !snapshot.autoFallback ||
+          selection.kind === 'direct' ||
+          requiresVerification ||
+          !isMidTurnAutoFallbackEligibleCode(effectiveCode)
+        ) {
+          return { kind: 'none' };
+        }
+        if (output) return { kind: 'blocked', reason: 'mid_turn_output' };
+        if (nonReplayableActivity) return { kind: 'none' };
+        if (midTurnFallbackCount >= MAX_MID_TURN_FALLBACKS) {
+          return { kind: 'blocked', reason: 'fallback_limit' };
+        }
+        const peek = resolve(store, selection, {
+          ...baseOptions,
+          ...resolveAvailabilityOptions(),
+          approved,
+          initialDestination,
+          reservedDestination,
+          permitted,
+          excluded: attempted,
+          rejectedConnections,
+          preferredKind: connection.kind,
+          preferredAccount: connection.id,
+          reservations: false,
+        });
+        const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
+        if (!nextCandidate?.connection || !nextCandidate.model) {
+          const hasHandoffCandidate = peek.candidates.some(
+            (item) =>
+              item.connection &&
+              item.model &&
+              !attempted.has(item.key) &&
+              !rejectedConnections.has(item.connectionId) &&
+              item.status === 'needs_handoff' &&
+              !item.retryAt,
+          );
+          return hasHandoffCandidate ? { kind: 'blocked', reason: 'handoff_policy' } : { kind: 'none' };
+        }
+        const nextIdentity = destination(nextCandidate.connection);
+        const nextSameProvider = Boolean(
+          handoffPolicy !== 'strict_always_ask' &&
+            providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
+        );
+        const nextRouteTrusted = Boolean(
+          handoffPolicy === 'trust_configured_routes' && snapshot.route && !snapshot.route.automatic,
+        );
+        const nextRequiresHandoff =
+          nextCandidate.status === 'needs_handoff' ||
+          (nextCandidate.connection.id !== connection.id &&
+            !approved.has(nextIdentity) &&
+            !nextSameProvider &&
+            !nextRouteTrusted);
+        if (nextRequiresHandoff) {
+          return { kind: 'blocked', reason: 'handoff_policy' };
+        }
+        return nextCandidate.status === 'eligible' ? { kind: 'continue' } : { kind: 'none' };
+      };
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
-          switchOffer = offerSwitch();
+          const fallbackDecision = evaluateMidTurnAutoFallback();
+          if (fallbackDecision.kind === 'continue') {
+            midTurnFallbackCount += 1;
+            lastFailedCandidate = candidate;
+            terminalCode = effectiveCode;
+            lastErrorDetails = Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails;
+            pendingMidTurnFallback = {
+              code: effectiveCode,
+              details: lastErrorDetails,
+              failedCandidate: candidate,
+              failedConnection: connection,
+            };
+            execution.phase(attemptId, 'terminal', {
+              code: effectiveCode,
+              accepted,
+              output,
+              effect,
+              midTurnFallback: true,
+              ...extraDetails,
+            });
+            continue;
+          }
+          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
@@ -1143,7 +1300,28 @@ export async function dispatch(
           !requiresVerification &&
           (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' || effectiveCode === 'MODEL_CONTENT_FILTERED')
         ) {
-          switchOffer = offerSwitch();
+          const fallbackDecision = evaluateMidTurnAutoFallback();
+          if (fallbackDecision.kind === 'continue') {
+            midTurnFallbackCount += 1;
+            lastFailedCandidate = candidate;
+            terminalCode = effectiveCode;
+            lastErrorDetails = effectiveDiagDetails;
+            pendingMidTurnFallback = {
+              code: effectiveCode,
+              details: effectiveDiagDetails,
+              failedCandidate: candidate,
+              failedConnection: connection,
+            };
+            execution.phase(attemptId, 'terminal', {
+              code: effectiveCode,
+              accepted,
+              output,
+              effect,
+              midTurnFallback: true,
+            });
+            continue;
+          }
+          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
         }
         const observedLimit =
           effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;

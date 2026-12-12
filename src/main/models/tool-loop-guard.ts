@@ -17,7 +17,10 @@ const EVIDENCE_CAPTURE_LIMIT = 4_000;
 const EVIDENCE_MAX_DEPTH = 6;
 const EVIDENCE_MAX_ENTRIES = 50;
 const DEFAULT_CONTRACT_CONSECUTIVE_LIMIT = 3;
-const CONTRACT_ERROR_MAX_OUTPUT_LENGTH = 600;
+const DEFAULT_CONTRACT_PROGRESS_LIMIT = 6;
+const CONTRACT_ERROR_MAX_OUTPUT_LENGTH = 1_200;
+const CONTRACT_SIGNATURE_MAX_CHARS = 180;
+const MAX_TRACKED_CONTRACT_SIGNATURES = 32;
 
 export type ToolContractErrorCategory =
   | 'missing_required_field'
@@ -64,6 +67,96 @@ export function classifyToolContractError(output: string): ToolContractErrorCate
     if (matcher.pattern.test(output)) return matcher.category;
   }
   return null;
+}
+
+/**
+ * Extracts a deterministic signature for a contract validation error so `ToolLoopGuard`
+ * can distinguish a model repeating or oscillating on the same broken field from a model
+ * actively fixing distinct schema violations across consecutive turns.
+ */
+export function extractContractErrorSignature(output: string): string {
+  const trimmed = output.trim();
+  if (!trimmed) return 'empty';
+
+  // Parse structured ToolErrorPayload JSON when available (e.g. Pi/Codex/ACP tool error responses).
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        field?: unknown;
+        reason?: unknown;
+        issues?: unknown;
+        message?: unknown;
+      };
+      if (Array.isArray(parsed.issues) && parsed.issues.length > 0) {
+        const paths = parsed.issues
+          .map((item) =>
+            item && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string'
+              ? (item as { path: string }).path.toLowerCase()
+              : '',
+          )
+          .filter(Boolean);
+        if (paths.length > 0) {
+          return `fields:${[...new Set(paths)].sort().join(',')}`.slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
+        }
+      }
+      if (typeof parsed.field === 'string' && parsed.field) {
+        const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+        return `field:${parsed.field.toLowerCase()}|${reason}`.slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
+      }
+    } catch {
+      // Fall through to text-based extraction.
+    }
+  }
+
+  // Extract any listed secondary invalid fields before stripping trailing allowed/received-keys hints.
+  const fieldPaths = new Set<string>();
+  const otherFieldsMatch = /Other invalid field\(s\):\s*([^.\n]+)/i.exec(trimmed);
+  if (otherFieldsMatch?.[1]) {
+    for (const part of otherFieldsMatch[1].split(',')) {
+      const candidatePath = part.trim();
+      if (candidatePath && /^[a-zA-Z0-9_$.[\]-]+$/.test(candidatePath)) {
+        fieldPaths.add(candidatePath.toLowerCase());
+      }
+    }
+  }
+  const additionalMatch = /Additional (?:schema )?issues:\s*([^.\n]+)/i.exec(trimmed);
+  if (additionalMatch?.[1]) {
+    for (const part of additionalMatch[1].split(';')) {
+      const colonIdx = part.indexOf(':');
+      if (colonIdx > 0) {
+        const candidatePath = part.slice(0, colonIdx).trim();
+        if (candidatePath && /^[a-zA-Z0-9_$.[\]-]+$/.test(candidatePath)) {
+          fieldPaths.add(candidatePath.toLowerCase());
+        }
+      }
+    }
+  }
+
+  // Strip trailing allowed-keys / received-keys hints that remain constant across edits.
+  const withoutKeyHints = trimmed
+    .replace(
+      /\s+(?:Allowed keys|Expected top-level keys|Received keys|Missing required field\(s\)|Other invalid field\(s\))[\s\S]*$/i,
+      '',
+    )
+    .trim();
+
+  const primaryAtMatch = /\b(?:at|for field|field)\s+"([^"]+)"(?::\s*([^.;\n]+))?/i.exec(withoutKeyHints);
+  if (primaryAtMatch?.[1]) {
+    fieldPaths.add(primaryAtMatch[1].toLowerCase());
+  }
+  if (fieldPaths.size > 1) {
+    return `fields:${[...fieldPaths].sort().join(',')}`.slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
+  }
+  if (primaryAtMatch?.[1]) {
+    const reason = (primaryAtMatch[2] ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return `field:${primaryAtMatch[1].toLowerCase()}|${reason}`.slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
+  }
+  const pathPrefixMatch = /^([a-zA-Z0-9_$.[\]-]+):\s*([^.;\n]+)/.exec(withoutKeyHints);
+  if (pathPrefixMatch?.[1]) {
+    const reason = (pathPrefixMatch[2] ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return `field:${pathPrefixMatch[1].toLowerCase()}|${reason}`.slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
+  }
+  return withoutKeyHints.toLowerCase().replace(/\s+/g, ' ').slice(0, CONTRACT_SIGNATURE_MAX_CHARS);
 }
 
 const LOOP_GUARD_EXEMPT_TOOL_NAMES = new Set(['wait', 'sleep', 'write_stdin', 'get_bot_task', 'TaskOutput']);
@@ -116,6 +209,7 @@ export interface ToolLoopGuardOptions {
   stableReadDistinctLimit?: number;
   stableReadMinRepeats?: number;
   contractConsecutiveLimit?: number;
+  contractProgressLimit?: number;
   pacedIntervalMs?: number;
   burstRepeatGapMs?: number;
   finalConsecutiveLimit?: number;
@@ -138,6 +232,20 @@ export type ToolLoopGuardVerdict =
       final: boolean;
     };
 
+interface ContractStreakState {
+  broadStreak: number;
+  stalledStreak: number;
+  seenCallFingerprints: Set<string>;
+  seenErrorSignatures: Set<string>;
+}
+
+interface ActiveBatchContractEntry {
+  readonly priorStalledStreak: number;
+  readonly callFingerprints: Set<string>;
+  readonly errorSignatures: Set<string>;
+  hadStall: boolean;
+}
+
 /**
  * Tier-1 deterministic tool loop detector covering identical consecutive streaks,
  * ping-pong alternation, small-set rotations, long-window stable read spinning,
@@ -153,6 +261,7 @@ export class ToolLoopGuard {
   readonly stableReadDistinctLimit: number;
   readonly stableReadMinRepeats: number;
   readonly contractConsecutiveLimit: number;
+  readonly contractProgressLimit: number;
   readonly pacedIntervalMs: number;
   readonly burstRepeatGapMs: number | undefined;
   readonly finalConsecutiveLimit: number;
@@ -180,12 +289,12 @@ export class ToolLoopGuard {
   private lastStartByCall = new Map<string, number>();
 
   private lastContractKey: string | null = null;
-  private contractStreak = 0;
+  private singleContractStreak: ContractStreakState | null = null;
 
   private activeContractBatchId: string | null = null;
   private activeContractKeys = new Set<string>();
-  private previousContractKeys = new Set<string>();
-  private contractStreakByKey = new Map<string, number>();
+  private activeBatchContractData = new Map<string, ActiveBatchContractEntry>();
+  private contractStreaksByKey = new Map<string, ContractStreakState>();
 
   constructor(options: ToolLoopGuardOptions = {}) {
     this.consecutiveLimit = options.consecutiveLimit ?? DEFAULT_CONSECUTIVE_LIMIT;
@@ -197,6 +306,11 @@ export class ToolLoopGuard {
     this.stableReadDistinctLimit = options.stableReadDistinctLimit ?? STABLE_READ_DISTINCT_LIMIT;
     this.stableReadMinRepeats = options.stableReadMinRepeats ?? STABLE_READ_MIN_REPEATS;
     this.contractConsecutiveLimit = options.contractConsecutiveLimit ?? DEFAULT_CONTRACT_CONSECUTIVE_LIMIT;
+    this.contractProgressLimit =
+      options.contractProgressLimit ??
+      (Number.isFinite(this.contractConsecutiveLimit)
+        ? Math.max(this.contractConsecutiveLimit * 2, DEFAULT_CONTRACT_PROGRESS_LIMIT)
+        : Number.POSITIVE_INFINITY);
     this.pacedIntervalMs = options.pacedIntervalMs ?? DEFAULT_PACED_INTERVAL_MS;
     this.burstRepeatGapMs = options.burstRepeatGapMs;
     this.finalConsecutiveLimit = options.finalConsecutiveLimit ?? DEFAULT_FINAL_CONSECUTIVE_LIMIT;
@@ -320,20 +434,67 @@ export class ToolLoopGuard {
     const contractCategory = isError && output !== null ? classifyToolContractError(output) : null;
     if (toolResultBatchId !== undefined) {
       this.beginContractBatch(toolResultBatchId);
-      if (contractCategory !== null) {
+      if (contractCategory !== null && output !== null) {
         const contractKey = `${toolUse.name}\n${contractCategory}`;
+        const errorSignature = extractContractErrorSignature(output);
+        let streak = this.contractStreaksByKey.get(contractKey);
         if (!this.activeContractKeys.has(contractKey)) {
           this.activeContractKeys.add(contractKey);
-          const streak = this.previousContractKeys.has(contractKey)
-            ? (this.contractStreakByKey.get(contractKey) ?? 0) + 1
-            : 1;
-          this.contractStreakByKey.set(contractKey, streak);
-          if (streak >= this.contractConsecutiveLimit) {
+          const isNewStreak = !streak;
+          if (!streak) {
+            streak = {
+              broadStreak: 0,
+              stalledStreak: 0,
+              seenCallFingerprints: new Set(),
+              seenErrorSignatures: new Set(),
+            };
+            this.contractStreaksByKey.set(contractKey, streak);
+          }
+          const priorStalled = streak.stalledStreak;
+          const isStalled =
+            !isNewStreak &&
+            (streak.seenCallFingerprints.has(callFingerprint) || streak.seenErrorSignatures.has(errorSignature));
+          streak.broadStreak += 1;
+          streak.stalledStreak = isNewStreak ? 1 : isStalled ? priorStalled + 1 : 1;
+          this.activeBatchContractData.set(contractKey, {
+            priorStalledStreak: priorStalled,
+            callFingerprints: new Set([callFingerprint]),
+            errorSignatures: new Set([errorSignature]),
+            hadStall: isStalled,
+          });
+        } else if (streak) {
+          const batchEntry = this.activeBatchContractData.get(contractKey);
+          if (batchEntry) {
+            if (batchEntry.callFingerprints.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+              batchEntry.callFingerprints.add(callFingerprint);
+            }
+            if (batchEntry.errorSignatures.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+              batchEntry.errorSignatures.add(errorSignature);
+            }
+            if (
+              !batchEntry.hadStall &&
+              streak.broadStreak > 1 &&
+              (streak.seenCallFingerprints.has(callFingerprint) || streak.seenErrorSignatures.has(errorSignature))
+            ) {
+              batchEntry.hadStall = true;
+              streak.stalledStreak = batchEntry.priorStalledStreak + 1;
+            }
+          }
+        }
+        const activeStreak = this.contractStreaksByKey.get(contractKey);
+        if (activeStreak) {
+          const tripCount =
+            activeStreak.stalledStreak >= this.contractConsecutiveLimit
+              ? activeStreak.stalledStreak
+              : activeStreak.broadStreak >= this.contractProgressLimit
+                ? activeStreak.broadStreak
+                : 0;
+          if (tripCount > 0) {
             return suspect(
               {
                 kind: 'hard',
                 reason: 'contract',
-                count: streak,
+                count: tripCount,
                 toolName: toolUse.name,
                 contractCategory,
                 ...(contractCategory === 'invalid_tool_arguments' ? { repeatedInvalidArgs: true as const } : {}),
@@ -346,16 +507,42 @@ export class ToolLoopGuard {
       }
     } else {
       this.resetContractBatchState();
-      if (contractCategory !== null) {
+      if (contractCategory !== null && output !== null) {
         const contractKey = `${toolUse.name}\n${contractCategory}`;
-        this.contractStreak = contractKey === this.lastContractKey ? this.contractStreak + 1 : 1;
-        this.lastContractKey = contractKey;
-        if (this.contractStreak >= this.contractConsecutiveLimit) {
+        const errorSignature = extractContractErrorSignature(output);
+        if (contractKey !== this.lastContractKey || !this.singleContractStreak) {
+          this.lastContractKey = contractKey;
+          this.singleContractStreak = {
+            broadStreak: 1,
+            stalledStreak: 1,
+            seenCallFingerprints: new Set([callFingerprint]),
+            seenErrorSignatures: new Set([errorSignature]),
+          };
+        } else {
+          const state = this.singleContractStreak;
+          const isStalled =
+            state.seenCallFingerprints.has(callFingerprint) || state.seenErrorSignatures.has(errorSignature);
+          state.broadStreak += 1;
+          state.stalledStreak = isStalled ? state.stalledStreak + 1 : 1;
+          if (state.seenCallFingerprints.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+            state.seenCallFingerprints.add(callFingerprint);
+          }
+          if (state.seenErrorSignatures.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+            state.seenErrorSignatures.add(errorSignature);
+          }
+        }
+        const tripCount =
+          this.singleContractStreak.stalledStreak >= this.contractConsecutiveLimit
+            ? this.singleContractStreak.stalledStreak
+            : this.singleContractStreak.broadStreak >= this.contractProgressLimit
+              ? this.singleContractStreak.broadStreak
+              : 0;
+        if (tripCount > 0) {
           return suspect(
             {
               kind: 'hard',
               reason: 'contract',
-              count: this.contractStreak,
+              count: tripCount,
               toolName: toolUse.name,
               contractCategory,
               ...(contractCategory === 'invalid_tool_arguments' ? { repeatedInvalidArgs: true as const } : {}),
@@ -366,7 +553,7 @@ export class ToolLoopGuard {
         }
       } else {
         this.lastContractKey = null;
-        this.contractStreak = 0;
+        this.singleContractStreak = null;
       }
     }
 
@@ -476,7 +663,7 @@ export class ToolLoopGuard {
     this.stableReadWindow = [];
     this.lastStartByCall.clear();
     this.lastContractKey = null;
-    this.contractStreak = 0;
+    this.singleContractStreak = null;
     this.resetContractBatchState();
   }
 
@@ -530,20 +717,36 @@ export class ToolLoopGuard {
   private beginContractBatch(batchId: string): void {
     if (this.activeContractBatchId === batchId) return;
     this.lastContractKey = null;
-    this.contractStreak = 0;
-    this.previousContractKeys = this.activeContractKeys;
-    this.activeContractKeys = new Set<string>();
-    for (const key of this.contractStreakByKey.keys()) {
-      if (!this.previousContractKeys.has(key)) this.contractStreakByKey.delete(key);
+    this.singleContractStreak = null;
+    for (const [key, streak] of this.contractStreaksByKey.entries()) {
+      if (!this.activeContractKeys.has(key)) {
+        this.contractStreaksByKey.delete(key);
+        continue;
+      }
+      const batchEntry = this.activeBatchContractData.get(key);
+      if (batchEntry) {
+        for (const fp of batchEntry.callFingerprints) {
+          if (streak.seenCallFingerprints.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+            streak.seenCallFingerprints.add(fp);
+          }
+        }
+        for (const sig of batchEntry.errorSignatures) {
+          if (streak.seenErrorSignatures.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
+            streak.seenErrorSignatures.add(sig);
+          }
+        }
+      }
     }
+    this.activeContractKeys = new Set<string>();
+    this.activeBatchContractData = new Map<string, ActiveBatchContractEntry>();
     this.activeContractBatchId = batchId;
   }
 
   private resetContractBatchState(): void {
     this.activeContractBatchId = null;
     this.activeContractKeys = new Set<string>();
-    this.previousContractKeys = new Set<string>();
-    this.contractStreakByKey = new Map<string, number>();
+    this.activeBatchContractData = new Map<string, ActiveBatchContractEntry>();
+    this.contractStreaksByKey = new Map<string, ContractStreakState>();
   }
 }
 

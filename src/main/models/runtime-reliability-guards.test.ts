@@ -34,7 +34,7 @@ function makeRouteStore(dir: string) {
       name: cid,
       kind: 'pi',
       protocol: proto,
-      baseUrl: 'https://example.invalid',
+      baseUrl: `https://${cid}.example.invalid`,
       enabled: true,
       acceptTasks: true,
       identityEpoch: 1,

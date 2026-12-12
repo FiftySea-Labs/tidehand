@@ -4,6 +4,9 @@ import { digest, object } from './common';
 const MAX_TOOL_SCHEMA_DEPTH = 32;
 const MAX_ARRAY_VALIDATION_ITEMS = 2_000;
 const MAX_VALIDATION_STEPS = 10_000;
+const MAX_COLLECTED_VIOLATIONS = 8;
+const MAX_HINT_ADDITIONAL_ISSUES = 5;
+const MAX_HINT_CHARS = 320;
 
 type ValidationBudget = { remaining: number };
 
@@ -57,14 +60,100 @@ function isMultipleOf(value: number, divisor: number): boolean {
   return Math.abs(quotient - Math.round(quotient)) <= 1e-9;
 }
 
-type ValidationFailure = { path: string; reason: string };
+type ValidationIssue = { path: string; reason: string };
+
+type ValidationObjectScope = {
+  path: string;
+  requiredKeys: string[];
+  missingRequired: string[];
+  allowedKeys: string[];
+  receivedKeys: string[];
+};
+
+type ValidationFailure = {
+  path: string;
+  reason: string;
+  issues?: ValidationIssue[];
+  scope?: ValidationObjectScope;
+};
+
+function parentScopePathOf(issuePath: string): string {
+  if (!issuePath) return '';
+  const withoutTrailingIndex = issuePath.replace(/\[\d+\]$/u, '');
+  const lastDot = withoutTrailingIndex.lastIndexOf('.');
+  return lastDot > 0 ? withoutTrailingIndex.slice(0, lastDot) : '';
+}
+
+function adoptScope(tracker: ValidationFailure, incoming: ValidationObjectScope): void {
+  if (!tracker.scope) {
+    tracker.scope = incoming;
+    return;
+  }
+  if (tracker.scope.path === incoming.path) {
+    tracker.scope = {
+      path: tracker.scope.path,
+      requiredKeys: [...new Set([...tracker.scope.requiredKeys, ...incoming.requiredKeys])],
+      missingRequired: [...new Set([...tracker.scope.missingRequired, ...incoming.missingRequired])],
+      allowedKeys: [...new Set([...tracker.scope.allowedKeys, ...incoming.allowedKeys])].slice(0, 20),
+      receivedKeys: tracker.scope.receivedKeys,
+    };
+    return;
+  }
+  const primaryParent = parentScopePathOf(tracker.path);
+  const currentMatchesPrimary = tracker.scope.path === primaryParent;
+  const incomingMatchesPrimary = incoming.path === primaryParent;
+  if (incomingMatchesPrimary && !currentMatchesPrimary) {
+    tracker.scope = incoming;
+  } else if (!currentMatchesPrimary && !incomingMatchesPrimary && incoming.path.length > tracker.scope.path.length) {
+    tracker.scope = incoming;
+  }
+}
 
 function fail(tracker: ValidationFailure | undefined, path: string, reason: string): false {
-  if (tracker && !tracker.reason) {
-    tracker.path = path;
-    tracker.reason = reason;
+  if (tracker) {
+    if (!tracker.reason) {
+      tracker.path = path;
+      tracker.reason = reason;
+    }
+    if (!tracker.issues) tracker.issues = [];
+    if (
+      tracker.issues.length < MAX_COLLECTED_VIOLATIONS &&
+      !tracker.issues.some((item) => item.path === path && item.reason === reason)
+    ) {
+      tracker.issues.push({ path, reason });
+    }
   }
   return false;
+}
+
+function recordObjectScope(tracker: ValidationFailure | undefined, path: string, schema: Data, input: Data): void {
+  if (!tracker) return;
+  const requiredKeys = Array.isArray(schema.required)
+    ? schema.required.filter((k): k is string => typeof k === 'string')
+    : [];
+  const allowedKeys =
+    schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+      ? Object.keys(schema.properties as Data).slice(0, 20)
+      : [];
+  if (requiredKeys.length === 0 && allowedKeys.length === 0) return;
+  const missingRequired = requiredKeys.filter((k) => !Object.hasOwn(input, k));
+  const receivedKeys = Object.keys(input).slice(0, 20);
+  adoptScope(tracker, { path, requiredKeys, missingRequired, allowedKeys, receivedKeys });
+}
+
+function mergeValidationFailure(target: ValidationFailure, source: ValidationFailure, fallbackPath: string): void {
+  const issues =
+    source.issues && source.issues.length > 0
+      ? source.issues
+      : source.reason
+        ? [{ path: source.path || fallbackPath, reason: source.reason }]
+        : [];
+  for (const issue of issues) {
+    fail(target, issue.path || fallbackPath, issue.reason);
+  }
+  if (source.scope) {
+    adoptScope(target, source.scope);
+  }
 }
 
 function childPath(base: string, segment: string): string {
@@ -250,17 +339,17 @@ function scoreUnionBranch(
   return score;
 }
 
-function reportBestUnionFailure(
+function diagnoseUnionFailure(
   value: unknown,
   branches: readonly unknown[],
-  branchFailures: ReadonlyArray<{ branch: unknown; failure: ValidationFailure }>,
   root: Data,
-  activeRefs: ReadonlySet<string>,
+  depth: number,
+  activeRefs: Set<string>,
   path: string,
   tracker: ValidationFailure | undefined,
   fallbackReason: string,
 ): false {
-  if (!tracker || tracker.reason) {
+  if (!tracker || (tracker.issues?.length ?? 0) >= MAX_COLLECTED_VIOLATIONS) {
     return fail(tracker, path, fallbackReason);
   }
 
@@ -269,19 +358,35 @@ function reportBestUnionFailure(
     return fail(tracker, discriminatorMismatch.path, discriminatorMismatch.reason);
   }
 
+  // Score candidate branches before running multi-issue diagnostics so non-matching
+  // branches never burn the main validation step budget.
+  const scored = branches
+    .map((branch, idx) => ({ branch, idx, score: scoreUnionBranch(value, branch, root, activeRefs) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  if (scored.length === 0) {
+    return fail(tracker, path, fallbackReason);
+  }
+
+  const topScore = scored[0]!.score;
+  const contenders = scored.filter((entry) => entry.score === topScore).slice(0, 2);
   let best: { score: number; pathLen: number; failure: ValidationFailure } | undefined;
-  for (const { branch, failure } of branchFailures) {
-    if (!failure.reason) continue;
-    const score = scoreUnionBranch(value, branch, root, activeRefs);
-    const pathLen = failure.path.length;
+  for (const { branch, score } of contenders) {
+    const branchTracker: ValidationFailure = { path: '', reason: '' };
+    const diagBudget: ValidationBudget = { remaining: MAX_VALIDATION_STEPS };
+    validateNode(value, branch, root, depth + 1, activeRefs, path, branchTracker, diagBudget);
+    if (!branchTracker.reason) continue;
+    const pathLen = branchTracker.path.length;
     if (!best || score > best.score || (score === best.score && pathLen > best.pathLen)) {
-      best = { score, pathLen, failure };
+      best = { score, pathLen, failure: branchTracker };
     }
   }
 
   // Never report a negative-score branch's required/child error (all variants rejected the shape).
   if (best && (best.score > 0 || (best.score >= 0 && best.failure.path.length > path.length))) {
-    return fail(tracker, best.failure.path || path, best.failure.reason);
+    mergeValidationFailure(tracker, best.failure, path);
+    return false;
   }
   return fail(tracker, path, fallbackReason);
 }
@@ -338,28 +443,33 @@ function validateNode(
 
   // Combinators: allOf / anyOf / oneOf / not / if-then-else.
   if (Array.isArray(schema.allOf)) {
+    const collectAll = Boolean(tracker);
+    let allOfValid = true;
     for (const branch of schema.allOf) {
-      if (!validateNode(value, branch, root, depth + 1, activeRefs, path, tracker, budget)) return false;
+      if (!validateNode(value, branch, root, depth + 1, activeRefs, path, tracker, budget)) {
+        allOfValid = false;
+        if (!collectAll || (tracker?.issues?.length ?? 0) >= MAX_COLLECTED_VIOLATIONS) return false;
+      }
     }
+    if (!allOfValid) return false;
   }
   if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    const captureDiagnostics = Boolean(tracker && !tracker.reason);
-    const branchFailures: Array<{ branch: unknown; failure: ValidationFailure }> = [];
+    // Pass 1: pure boolean fast-fail matching without multi-issue collection so non-matching
+    // branches short-circuit immediately and cannot exhaust the shared step budget.
     let matched = false;
     for (const branch of schema.anyOf) {
-      const branchTracker: ValidationFailure | undefined = captureDiagnostics ? { path: '', reason: '' } : undefined;
-      if (validateNode(value, branch, root, depth + 1, activeRefs, path, branchTracker, budget)) {
+      if (validateNode(value, branch, root, depth + 1, activeRefs, path, undefined, budget)) {
         matched = true;
         break;
       }
-      if (branchTracker) branchFailures.push({ branch, failure: branchTracker });
     }
     if (!matched) {
-      return reportBestUnionFailure(
+      // Pass 2: collect rich multi-issue diagnostics only for the winning branch.
+      return diagnoseUnionFailure(
         value,
         schema.anyOf,
-        branchFailures,
         root,
+        depth,
         activeRefs,
         path,
         tracker,
@@ -368,23 +478,18 @@ function validateNode(
     }
   }
   if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-    const captureDiagnostics = Boolean(tracker && !tracker.reason);
-    const branchFailures: Array<{ branch: unknown; failure: ValidationFailure }> = [];
     let matches = 0;
     for (const branch of schema.oneOf) {
-      const branchTracker: ValidationFailure | undefined = captureDiagnostics ? { path: '', reason: '' } : undefined;
-      if (validateNode(value, branch, root, depth + 1, activeRefs, path, branchTracker, budget)) {
+      if (validateNode(value, branch, root, depth + 1, activeRefs, path, undefined, budget)) {
         matches++;
-      } else if (branchTracker) {
-        branchFailures.push({ branch, failure: branchTracker });
       }
     }
     if (matches === 0) {
-      return reportBestUnionFailure(
+      return diagnoseUnionFailure(
         value,
         schema.oneOf,
-        branchFailures,
         root,
+        depth,
         activeRefs,
         path,
         tracker,
@@ -425,16 +530,35 @@ function validateNode(
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const input = value as Data;
     const keys = Object.keys(input);
+    const collectAll = Boolean(tracker);
+    let objectValid = true;
+    const reachedCap = () => (tracker?.issues?.length ?? 0) >= MAX_COLLECTED_VIOLATIONS;
+
     if (typeof schema.minProperties === 'number' && keys.length < schema.minProperties) {
-      return fail(tracker, path, `Expected at least ${schema.minProperties} properties`);
+      fail(tracker, path, `Expected at least ${schema.minProperties} properties`);
+      objectValid = false;
+      if (!collectAll || reachedCap()) {
+        recordObjectScope(tracker, path, schema, input);
+        return false;
+      }
     }
     if (typeof schema.maxProperties === 'number' && keys.length > schema.maxProperties) {
-      return fail(tracker, path, `Expected at most ${schema.maxProperties} properties`);
+      fail(tracker, path, `Expected at most ${schema.maxProperties} properties`);
+      objectValid = false;
+      if (!collectAll || reachedCap()) {
+        recordObjectScope(tracker, path, schema, input);
+        return false;
+      }
     }
     if (Array.isArray(schema.required)) {
       for (const reqKey of schema.required) {
         if (typeof reqKey !== 'string' || !Object.hasOwn(input, reqKey)) {
-          return fail(tracker, childPath(path, String(reqKey)), `Missing required property "${String(reqKey)}"`);
+          fail(tracker, childPath(path, String(reqKey)), `Missing required property "${String(reqKey)}"`);
+          objectValid = false;
+          if (!collectAll || reachedCap()) {
+            recordObjectScope(tracker, path, schema, input);
+            return false;
+          }
         }
       }
     }
@@ -452,31 +576,45 @@ function validateNode(
     for (const [key, item] of Object.entries(input)) {
       const nextPath = childPath(path, key);
       if (schema.propertyNames !== undefined) {
-        if (!validateNode(key, schema.propertyNames, root, depth + 1, activeRefs, nextPath, tracker, budget))
-          return false;
+        if (!validateNode(key, schema.propertyNames, root, depth + 1, activeRefs, nextPath, tracker, budget)) {
+          objectValid = false;
+          if (!collectAll || reachedCap()) break;
+        }
       }
       let matchedProperty = false;
       if (props && Object.hasOwn(props, key)) {
         matchedProperty = true;
-        if (!validateNode(item, props[key], root, depth + 1, activeRefs, nextPath, tracker, budget)) return false;
+        if (!validateNode(item, props[key], root, depth + 1, activeRefs, nextPath, tracker, budget)) {
+          objectValid = false;
+          if (!collectAll || reachedCap()) break;
+        }
       }
       if (patternProps) {
         for (const [pattern, patternSchema] of patternProps) {
           try {
             if (new RegExp(pattern, 'u').test(key)) {
               matchedProperty = true;
-              if (!validateNode(item, patternSchema, root, depth + 1, activeRefs, nextPath, tracker, budget))
-                return false;
+              if (!validateNode(item, patternSchema, root, depth + 1, activeRefs, nextPath, tracker, budget)) {
+                objectValid = false;
+                if (!collectAll || reachedCap()) break;
+              }
             }
           } catch {
             // Skip invalid regex patterns from upstream servers.
           }
         }
+        if (!objectValid && (!collectAll || reachedCap())) break;
       }
       if (!matchedProperty && schema.additionalProperties !== undefined) {
-        if (!validateNode(item, schema.additionalProperties, root, depth + 1, activeRefs, nextPath, tracker, budget))
-          return false;
+        if (!validateNode(item, schema.additionalProperties, root, depth + 1, activeRefs, nextPath, tracker, budget)) {
+          objectValid = false;
+          if (!collectAll || reachedCap()) break;
+        }
       }
+    }
+    if (!objectValid) {
+      recordObjectScope(tracker, path, schema, input);
+      return false;
     }
   }
 
@@ -835,26 +973,56 @@ export function validateToolArguments(value: unknown, shape: unknown): void {
   const root = shape as Data;
   const tracker: ValidationFailure = { path: '', reason: '' };
   if (!validateNode(input, root, root, 0, new Set(), '', tracker)) {
-    const requiredKeys = Array.isArray(root.required)
-      ? root.required.filter((k): k is string => typeof k === 'string')
-      : [];
-    const allowedKeys =
-      root.properties && typeof root.properties === 'object' && !Array.isArray(root.properties)
+    const scope = tracker.scope;
+    const scopePath = scope?.path ?? '';
+    const requiredKeys = scope
+      ? scope.requiredKeys
+      : Array.isArray(root.required)
+        ? root.required.filter((k): k is string => typeof k === 'string')
+        : [];
+    const allowedKeys = scope
+      ? scope.allowedKeys
+      : root.properties && typeof root.properties === 'object' && !Array.isArray(root.properties)
         ? Object.keys(root.properties as Data).slice(0, 20)
         : [];
-    const receivedKeys = Object.keys(input).slice(0, 20);
-    const missingRequired = requiredKeys.filter((k) => !Object.hasOwn(input, k));
+    const receivedKeys = scope ? scope.receivedKeys : Object.keys(input).slice(0, 20);
+    const missingRequired = scope ? scope.missingRequired : requiredKeys.filter((k) => !Object.hasOwn(input, k));
+    const structuredIssues = (tracker.issues ?? []).map((item) => ({
+      path: item.path || 'arguments',
+      message: item.reason,
+    }));
+    const scopeSuffix = scopePath ? ` at "${scopePath}"` : '';
     const hintParts: string[] = [];
-    if (missingRequired.length > 0) hintParts.push(`Missing required field(s): ${missingRequired.join(', ')}.`);
-    if (allowedKeys.length > 0) hintParts.push(`Expected top-level keys: ${allowedKeys.join(', ')}.`);
-    if (receivedKeys.length > 0) hintParts.push(`Received keys: ${receivedKeys.join(', ')}.`);
+    if (missingRequired.length > 0) {
+      hintParts.push(`Missing required field(s)${scopeSuffix}: ${missingRequired.join(', ')}.`);
+    }
+    if (allowedKeys.length > 0) {
+      hintParts.push(
+        scopePath
+          ? `Allowed keys at "${scopePath}": ${allowedKeys.join(', ')}.`
+          : `Expected top-level keys: ${allowedKeys.join(', ')}.`,
+      );
+    }
+    if (structuredIssues.length > 1) {
+      const extraPaths = structuredIssues
+        .slice(1, 1 + MAX_HINT_ADDITIONAL_ISSUES)
+        .map((item) => item.path)
+        .join(', ');
+      hintParts.push(`Other invalid field(s): ${extraPaths}.`);
+    }
+    if (receivedKeys.length > 0) {
+      hintParts.push(`Received keys${scopeSuffix}: ${receivedKeys.join(', ')}.`);
+    }
+    const rawHint = hintParts.join(' ');
+    const hint = rawHint.length > MAX_HINT_CHARS ? `${rawHint.slice(0, MAX_HINT_CHARS - 1)}…` : rawHint;
     throw new HostError('MCP_INVALID_TOOL_INPUT', {
       field: tracker.path || 'arguments',
       ...(tracker.reason ? { reason: tracker.reason } : {}),
+      ...(structuredIssues.length > 1 ? { issues: structuredIssues } : {}),
       ...(requiredKeys.length > 0 ? { requiredKeys } : {}),
       ...(allowedKeys.length > 0 ? { allowedKeys } : {}),
       receivedKeys,
-      ...(hintParts.length > 0 ? { hint: hintParts.join(' ') } : {}),
+      ...(hint ? { hint } : {}),
     });
   }
 }

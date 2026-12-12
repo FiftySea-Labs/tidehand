@@ -34,16 +34,25 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
     );
   }
 
+  const leadMessage = (current: NonNullable<ReturnType<typeof offer>>) => {
+    if (!current.autoFallbackEnabled) {
+      return t('desktop.operations.autoFallbackIsOffNext', { routeName: current.routeName });
+    }
+    if (current.autoFallbackBlockedReason === 'handoff_policy') {
+      return t('desktop.operations.handoffPolicyBlockedAutoFallbackNext', { routeName: current.routeName });
+    }
+    if (current.autoFallbackBlockedReason === 'mid_turn_output') {
+      return t('desktop.operations.midTurnOutputBlockedAutoFallbackNext', { routeName: current.routeName });
+    }
+    return t('desktop.operations.midTurnAutoFallbackNext', { routeName: current.routeName });
+  };
+
   return (
     <Show when={offer()}>
       {(current) => (
         <div class="switch-offer-banner" role="region" aria-label={t('desktop.operations.oneTimeSwitchSuggestion')}>
           <div class="switch-offer-copy">
-            <span class="switch-offer-lead">
-              {current().autoFallbackEnabled
-                ? t('desktop.operations.midTurnAutoFallbackNext', { routeName: current().routeName })
-                : t('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
-            </span>
+            <span class="switch-offer-lead">{leadMessage(current())}</span>
             <strong class="switch-offer-target">
               {current().candidate.modelName} · {current().candidate.connectionName}
             </strong>

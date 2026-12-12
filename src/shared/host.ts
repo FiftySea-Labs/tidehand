@@ -393,6 +393,8 @@ export type SwitchOffer = {
   reason?: string;
   /** True when the route has `autoFallback` enabled and the offer was produced for a mid-turn read-only failure. */
   autoFallbackEnabled?: boolean;
+  /** Specific reason automatic mid-turn fallback did not intervene when `autoFallbackEnabled` is true. */
+  autoFallbackBlockedReason?: 'handoff_policy' | 'mid_turn_output' | 'fallback_limit';
   candidate: SwitchOfferCandidate;
   alternatives?: SwitchOfferCandidate[];
 };
