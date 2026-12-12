@@ -289,6 +289,9 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           enabled,
           tailscaleDetected: prev.overlay?.tailscaleDetected ?? false,
           tailscaleDnsName: prev.overlay?.tailscaleDnsName,
+          easyTierDetected: prev.overlay?.easyTierDetected ?? false,
+          publicIpv6Enabled: prev.overlay?.publicIpv6Enabled ?? false,
+          publicIpv6Endpoints: enabled ? (prev.overlay?.publicIpv6Endpoints ?? []) : [],
           endpoints: enabled ? (prev.overlay?.customEndpoints ?? []) : [],
           customEndpoints: prev.overlay?.customEndpoints ?? [],
         },
@@ -300,6 +303,36 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       () =>
         invoke('remote.setDirectAccess', {
           allowOverlayDirect: enabled,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function togglePublicIpv6Direct(enabled: boolean) {
+    setDirectFeedback(undefined);
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, allowPublicIpv6Direct: enabled },
+        overlay: {
+          enabled: prev.settings.allowOverlayDirect !== false,
+          tailscaleDetected: prev.overlay?.tailscaleDetected ?? false,
+          tailscaleDnsName: prev.overlay?.tailscaleDnsName,
+          easyTierDetected: prev.overlay?.easyTierDetected ?? false,
+          publicIpv6Enabled: enabled,
+          publicIpv6Endpoints: enabled ? (prev.overlay?.publicIpv6Endpoints ?? ['[240e:db0:preview::1]:49218']) : [],
+          endpoints: prev.overlay?.endpoints ?? [],
+          customEndpoints: prev.overlay?.customEndpoints ?? [],
+        },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setDirectAccess', {
+          allowPublicIpv6Direct: enabled,
           ...(version !== undefined ? { expectedVersion: version } : {}),
         }),
       () => refreshHostViews(),
@@ -673,6 +706,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     sendTestMobilePush,
     toggleCustomBlindPush,
     toggleOverlayDirect,
+    togglePublicIpv6Direct,
     saveCustomDirectEndpoints,
     probeCustomRelay,
     changeRelayEnv,

@@ -9,9 +9,23 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.appliesWhenYouReturnTo': 'Applies when you return to the home screen.',
   'mobile.settings.approvalsDelegatedToOwner': 'Approvals delegated to owner',
   'mobile.settings.autoNoGms': 'Auto (No GMS)',
+  'mobile.settings.checkConnectivity': 'Check network connectivity',
+  'mobile.settings.checkNetworkShort': 'Check network',
+  'mobile.settings.checkingConnectivity': 'Checking connectivity…',
   'mobile.settings.connectionSecurityDiagnostics': 'Connection security & diagnostics',
   'mobile.settings.copiedToClipboard': 'Copied to clipboard',
   'mobile.settings.copyDiagnostics': 'Copy diagnostics',
+  'mobile.settings.diagVerdictDirectOnly':
+    'Direct LAN/overlay is reachable, but the relay is blocked (check proxy or cross-border network).',
+  'mobile.settings.diagVerdictHealthy':
+    'Relay is reachable. If your host still shows offline, check that TideHand is running and awake on your computer.',
+  'mobile.settings.diagVerdictNetworkBlocked':
+    'Unable to reach external network services. Check Wi-Fi, cellular data, firewall, or proxy settings.',
+  'mobile.settings.diagVerdictOffline': 'No active network connection. Check Wi-Fi, cellular data, or Airplane Mode.',
+  'mobile.settings.diagVerdictProxyStall':
+    'Internet is reachable, but the relay timed out. Try switching proxy nodes, setting the relay domain to DIRECT, or toggling Wi-Fi/5G.',
+  'mobile.settings.diagVerdictWsBlocked':
+    'Relay HTTPS works, but WebSocket upgrade was blocked. Try another proxy mode or network.',
   'mobile.settings.dedicatedBotSlots': 'Dedicated BOT slots: {p0}',
   'mobile.settings.dedicatedMemory': 'Dedicated memory',
   'mobile.settings.defaultAlertsOnlyOnApprovals':

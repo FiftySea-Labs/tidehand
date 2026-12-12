@@ -38,6 +38,7 @@ export function RemoteHostTransportSection(props: {
   onChangePushNotificationLevel: (level: PushNotificationLevel) => void;
   onSendTestMobilePush: () => void;
   onToggleOverlayDirect: (enabled: boolean) => void;
+  onTogglePublicIpv6Direct: (enabled: boolean) => void;
   customDirectDraft: string;
   customDirectDirty: boolean;
   directFeedback?: FeedbackMessage;
@@ -274,13 +275,20 @@ export function RemoteHostTransportSection(props: {
       <div class="setting-row" data-testid="remote-overlay-direct-row">
         <SwitchField
           label={t('desktop.settingsRemote.virtualLanDirectTailscaleWireguard')}
-          description={
-            (props.current.overlay?.endpoints.length ?? 0) > 0
-              ? t('desktop.settingsRemote.ownerDevicesCanConnectDirectly', {
-                  endpoints0: props.current.overlay!.endpoints[0],
-                })
-              : t('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr')
-          }
+          description={(() => {
+            const detectedTags: string[] = [];
+            if (props.current.overlay?.tailscaleDetected) detectedTags.push('Tailscale');
+            if (props.current.overlay?.easyTierDetected) detectedTags.push('EasyTier');
+            if (props.current.lan.dualStackIpv6) detectedTags.push(t('desktop.settingsRemote.dualStackIpv6Badge'));
+            const statusPrefix = detectedTags.length > 0 ? `${detectedTags.join(' · ')} · ` : '';
+            const base =
+              (props.current.overlay?.endpoints.length ?? 0) > 0
+                ? t('desktop.settingsRemote.ownerDevicesCanConnectDirectly', {
+                    endpoints0: props.current.overlay!.endpoints[0],
+                  })
+                : t('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr');
+            return `${statusPrefix}${base}`;
+          })()}
           checked={props.current.settings.allowOverlayDirect !== false}
           disabled={props.pending}
           onChange={(checked) => props.onToggleOverlayDirect(checked)}
@@ -288,6 +296,22 @@ export function RemoteHostTransportSection(props: {
       </div>
 
       <Show when={props.current.settings.allowOverlayDirect !== false}>
+        <div class="setting-row" data-testid="remote-public-ipv6-direct-row">
+          <SwitchField
+            label={t('desktop.settingsRemote.publicIpv6Direct')}
+            description={
+              props.current.settings.allowPublicIpv6Direct &&
+              (props.current.overlay?.publicIpv6Endpoints?.length ?? 0) > 0
+                ? t('desktop.settingsRemote.publicIpv6DirectActive', {
+                    endpoint: props.current.overlay!.publicIpv6Endpoints![0],
+                  })
+                : t('desktop.settingsRemote.publicIpv6DirectDesc')
+            }
+            checked={props.current.settings.allowPublicIpv6Direct === true}
+            disabled={props.pending}
+            onChange={(checked) => props.onTogglePublicIpv6Direct(checked)}
+          />
+        </div>
         <div class="setting-row" data-testid="remote-custom-direct-row">
           <div class="setting-label">
             <span>{t('desktop.settingsRemote.customDirectEndpoints')}</span>

@@ -309,6 +309,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               onChangePushNotificationLevel={(next) => void actions.changePushNotificationLevel(next)}
               onSendTestMobilePush={() => void actions.sendTestMobilePush()}
               onToggleOverlayDirect={(checked) => void actions.toggleOverlayDirect(checked)}
+              onTogglePublicIpv6Direct={(checked) => void actions.togglePublicIpv6Direct(checked)}
               customDirectDraft={customDirectDraft()}
               customDirectDirty={customDirectDirty()}
               directFeedback={directFeedback()}

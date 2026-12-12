@@ -1,6 +1,7 @@
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import {
+  computeAdaptiveRelayTimeouts,
   isValidRemoteTopic,
   parsePairUri,
   RemoteProtocolError,
@@ -9,6 +10,7 @@ import {
   type ConnectionState,
   type EffectiveAclView,
   type MobileNetworkKind,
+  type RecoveryConnectContext,
   type RemoteTopic,
   type TransportMode,
   type WorkspaceFrameDocument,
@@ -646,7 +648,13 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const pool = createMultiHostPool<RemoteAttentionSummary>({
     workspaceCache: options.storage.workspaceCache,
     now,
-    async connectHost(profile: HostPoolProfile, mode: 'full' | 'presence', _reason, signal?: AbortSignal) {
+    async connectHost(
+      profile: HostPoolProfile,
+      mode: 'full' | 'presence',
+      _reason,
+      signal?: AbortSignal,
+      context?: RecoveryConnectContext,
+    ) {
       if (signal?.aborted) {
         throw new RemoteProtocolError('TRANSPORT_ABORTED');
       }
@@ -663,6 +671,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       const connectStartedAt = now();
       const isReconnect = connectedHostsSeen.has(profile.hostId);
       let session: ConnectedHostSession;
+      const adaptiveTimeouts = computeAdaptiveRelayTimeouts(context?.retryIndex ?? 0);
       try {
         session = await connectPairedHost({
           crypto,
@@ -674,7 +683,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           appVersion,
           capabilities: DESKTOP_REMOTE_CAPABILITY_LIST,
           lanTimeoutMs: options.lanTimeoutMs,
-          overallTimeoutMs: options.connectTimeoutMs ?? 15_000,
+          relayConnectTimeoutMs: options.connectTimeoutMs ?? adaptiveTimeouts.relayConnectTimeoutMs,
+          handshakeTimeoutMs: adaptiveTimeouts.handshakeTimeoutMs,
+          overallTimeoutMs: options.connectTimeoutMs ?? adaptiveTimeouts.overallTimeoutMs,
           signal,
           createSocket,
           onHostOfflineStandby: (standby) => pool.attachHostStandby(profile.hostId, standby),

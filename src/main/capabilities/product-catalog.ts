@@ -155,7 +155,9 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '1. On Mac, open Settings -> Remote & mobile (or call open_settings_link({ scope: "settings", page: "remote" })), enable phone remote access, and click Connect new phone.',
       '2. The pairing dialog shows both a QR code and an 8-character short pairing code (XXXX-XXXX). Scan the QR code or tap Enter pairing code on mobile (the input sheet auto-detects both 8-character short codes and full tidehand://pair links, with an optional custom relay or LAN address override).',
       '3. Verify the 6-digit confirmation code matches on both devices, then click Allow on Mac to issue an end-to-end encrypted Ed25519 device certificate.',
-      '4. Without a Mac nearby, mobile users can tap Explore Demo Mode on the unpaired screen to preview sample BOTs, Flows, approvals, and read-only settings offline without affecting paired host credentials.',
+      '4. For faster off-network owner access, TideHand hosts listen dual-stack (IPv4/IPv6), auto-discover Tailscale and EasyTier virtual LANs, support opt-in public IPv6 direct access (Android/Desktop direct, iOS via custom wss:// domain), and support custom self-hosted relays or wss:// tunnel endpoints.',
+      '5. If mobile struggles to reconnect on weak networks or behind a proxy, open Mobile Settings -> Diagnostics and tap Check network connectivity to run a read-only HTTPS/WSS/direct/DoH self-check with actionable guidance.',
+      '6. Without a Mac nearby, mobile users can tap Explore Demo Mode on the unpaired screen to preview sample BOTs, Flows, approvals, and read-only settings offline without affecting paired host credentials.',
     ].join('\n'),
   },
 ];

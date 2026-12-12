@@ -72,7 +72,10 @@ export interface ConnectPairedHostOptions {
   lanHeadStartMs?: number;
   overlayTimeoutMs?: number;
   overlayHeadStartMs?: number;
+  relayConnectTimeoutMs?: number;
   handshakeTimeoutMs?: number;
+  overallTimeoutMs?: number;
+  signal?: AbortSignal;
   forceLanOnly?: boolean;
   forceOverlayOnly?: boolean;
   createSocket?: WebSocketFactory;
@@ -125,7 +128,10 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
       lanHeadStartMs: options.lanHeadStartMs,
       overlayTimeoutMs: options.overlayTimeoutMs,
       overlayHeadStartMs: options.overlayHeadStartMs,
+      relayConnectTimeoutMs: options.relayConnectTimeoutMs,
       handshakeTimeoutMs: options.handshakeTimeoutMs,
+      overallTimeoutMs: options.overallTimeoutMs,
+      signal: options.signal,
       forceLanOnly: options.forceLanOnly,
       forceOverlayOnly: options.forceOverlayOnly,
       createSocket: options.createSocket,

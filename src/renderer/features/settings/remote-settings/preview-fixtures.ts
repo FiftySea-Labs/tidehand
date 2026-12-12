@@ -41,6 +41,7 @@ export function createPreviewState(): RemoteDesktopState {
       relayProxyMode: 'auto',
       pushDeliveryMode: 'auto',
       allowOverlayDirect: true,
+      allowPublicIpv6Direct: false,
       customDirectEndpoints: [],
       allowRemotePrivilegeElevation: true,
       hostName: 'Studio MacBook Pro',
@@ -53,6 +54,7 @@ export function createPreviewState(): RemoteDesktopState {
     },
     lan: {
       listening: true,
+      dualStackIpv6: true,
       port: 49218,
       addresses: ['192.168.1.24'],
       lanHint: '192.168.1.24:49218',
@@ -60,6 +62,9 @@ export function createPreviewState(): RemoteDesktopState {
     overlay: {
       enabled: true,
       tailscaleDetected: false,
+      easyTierDetected: false,
+      publicIpv6Enabled: false,
+      publicIpv6Endpoints: [],
       endpoints: [],
       customEndpoints: [],
     },

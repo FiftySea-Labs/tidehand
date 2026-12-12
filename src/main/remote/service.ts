@@ -96,6 +96,7 @@ export interface RemoteDesktopState {
   };
   lan: {
     listening: boolean;
+    dualStackIpv6?: boolean;
     port?: number;
     addresses: string[];
     lanHint?: string;
@@ -104,6 +105,9 @@ export interface RemoteDesktopState {
     enabled: boolean;
     tailscaleDetected: boolean;
     tailscaleDnsName?: string;
+    easyTierDetected: boolean;
+    publicIpv6Enabled: boolean;
+    publicIpv6Endpoints: string[];
     endpoints: string[];
     customEndpoints: string[];
   };
@@ -618,10 +622,16 @@ export function createRemoteService(options: RemoteServiceOptions) {
         devices,
         gateway: options.gateway,
         onLanPairSubmitted: (sub) => pairing.ingestSubmission(sub, 'lan'),
+        getKnownOverlayAddresses: () => overlayDiscovery.getKnownOverlayAddresses(),
         onConnectionChange: () => notifyChange(),
         dispatchWebhook: options.dispatchWebhook,
         now,
       });
+      if (settings.allowOverlayDirect !== false) {
+        // Warm Tailscale / EasyTier discovery cache in the background on cold start
+        // so early inbound overlay peers are classified accurately without blocking startup.
+        void overlayDiscovery.refresh(false);
+      }
     }
 
     // Strict zero-official-relay boundary: in `lan_only`, never dial any relay; in `custom`, ONLY dial `customRelayUrl`.
@@ -773,9 +783,11 @@ export function createRemoteService(options: RemoteServiceOptions) {
     });
 
     const overlayEnabled = settings.allowOverlayDirect !== false;
+    const publicIpv6Enabled = settings.allowPublicIpv6Direct === true;
     const overlaySnap = overlayDiscovery.getSnapshot({
       port: lanServer?.port,
       customEndpoints: settings.customDirectEndpoints,
+      allowPublicIpv6Direct: publicIpv6Enabled,
     });
 
     return {
@@ -787,6 +799,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       },
       lan: {
         listening: Boolean(lanServer),
+        dualStackIpv6: lanServer?.dualStackIpv6 ?? false,
         port: lanServer?.port,
         addresses: lanServer ? listLocalLanIpv4() : [],
         lanHint: lanServer?.lanHint,
@@ -795,6 +808,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
         enabled: overlayEnabled,
         tailscaleDetected: overlaySnap.tailscaleDetected,
         ...(overlaySnap.tailscaleDnsName ? { tailscaleDnsName: overlaySnap.tailscaleDnsName } : {}),
+        easyTierDetected: overlaySnap.easyTierDetected,
+        publicIpv6Enabled,
+        publicIpv6Endpoints: overlayEnabled && publicIpv6Enabled ? overlaySnap.publicIpv6Endpoints : [],
         endpoints: overlayEnabled ? overlaySnap.endpoints : [],
         customEndpoints: overlaySnap.customEndpoints,
       },
@@ -909,12 +925,22 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
 
     'remote.setDirectAccess': async (input) => {
-      const patch: { allowOverlayDirect?: boolean; customDirectEndpoints?: string[] } = {};
+      const patch: {
+        allowOverlayDirect?: boolean;
+        allowPublicIpv6Direct?: boolean;
+        customDirectEndpoints?: string[];
+      } = {};
       if (input.allowOverlayDirect !== undefined) {
         if (typeof input.allowOverlayDirect !== 'boolean') {
           throw new HostError('INVALID_INPUT', { field: 'allowOverlayDirect' });
         }
         patch.allowOverlayDirect = input.allowOverlayDirect;
+      }
+      if (input.allowPublicIpv6Direct !== undefined) {
+        if (typeof input.allowPublicIpv6Direct !== 'boolean') {
+          throw new HostError('INVALID_INPUT', { field: 'allowPublicIpv6Direct' });
+        }
+        patch.allowPublicIpv6Direct = input.allowPublicIpv6Direct;
       }
       if (input.customDirectEndpoints !== undefined) {
         if (!Array.isArray(input.customDirectEndpoints)) {
@@ -1346,6 +1372,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       return overlayDiscovery.getSnapshot({
         port: lanServer?.port,
         customEndpoints: settings.customDirectEndpoints,
+        allowPublicIpv6Direct: settings.allowPublicIpv6Direct === true,
       }).endpoints;
     },
     get relayClient() {

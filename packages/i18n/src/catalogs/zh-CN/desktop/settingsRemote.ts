@@ -233,7 +233,13 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.verifyCode': '核对码',
   'desktop.settingsRemote.viewLog': '查看日志',
   'desktop.settingsRemote.viewResults': '仅看结果',
-  'desktop.settingsRemote.virtualLanDirectTailscaleWireguard': '虚拟内网直连（Tailscale / WireGuard）',
+  'desktop.settingsRemote.dualStackIpv6Badge': 'IPv6 双栈监听',
+  'desktop.settingsRemote.publicIpv6Direct': '公网 IPv6 直连（可选）',
+  'desktop.settingsRemote.publicIpv6DirectActive':
+    '本人名下的 Android 或桌面端可尝试直连 {endpoint}（iOS 公网 IPv6 需配自定义 wss:// 域名，或使用 Tailscale / EasyTier）。',
+  'desktop.settingsRemote.publicIpv6DirectDesc':
+    '仅向本人设备下发本机公网 IPv6 地址（需路由器放行 IPv6 入站端口；iOS 请使用自定义 wss:// 域名或 Tailscale / EasyTier）。',
+  'desktop.settingsRemote.virtualLanDirectTailscaleWireguard': '虚拟内网直连（Tailscale / EasyTier / WireGuard）',
   'desktop.settingsRemote.waitingFirstDm': '等待首次私聊绑定',
   'desktop.settingsRemote.webhookUrlHttps': '助手 Webhook URL（HTTPS）',
   'desktop.settingsRemote.websocketLocal': '长连接 · 本机直连',

@@ -3,10 +3,12 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
+import * as Network from 'expo-network';
 import * as Sharing from 'expo-sharing';
 import {
   OFFICIAL_RELAY_URLS,
   resolveClientConnectionIndicator,
+  type MobileNetworkKind,
   type RelayEnvironment,
 } from '@tidehand/remote-protocol';
 import { mobileConnectionStatusLabel } from '../../../components/ConnectionDot';
@@ -17,6 +19,12 @@ import { useHostSessionStore } from '../../../stores/remoteStores';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../diagnostics/buildInfo';
 import { buildRedactedMobileDiagnostics } from '../../diagnostics/connectionDiagnostics';
+import {
+  runConnectivityProbe,
+  type ConnectivityVerdictCode,
+  type RedactedConnectivityProbeSummary,
+} from '../../diagnostics/connectivityProbe';
+import { resolveMobileEffectiveRelayUrl } from '../../testing/testEnvironment';
 import { getAclRoleLabel } from '../../security/aclPermissions';
 import {
   SettingsActionRow,
@@ -29,7 +37,7 @@ import {
  * Connection diagnostics summary, recent security events, redacted JSON export,
  * and non-production Relay environment switcher (`testEntryEnabled`).
  */
-export function DiagnosticsSectionContent() {
+export function DiagnosticsSectionContent(props?: { autoRunCheck?: boolean }) {
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const testEntryEnabled = useHostSessionStore((s) => s.testEntryEnabled);
@@ -46,14 +54,125 @@ export function DiagnosticsSectionContent() {
 
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const diagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const autoCheckedRef = useRef(false);
+  const [checkingConnectivity, setCheckingConnectivity] = useState(false);
+  const [connectivityResult, setConnectivityResult] = useState<RedactedConnectivityProbeSummary | null>(null);
   const [probingEnv, setProbingEnv] = useState(false);
   const [envProbeText, setEnvProbeText] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     return () => {
       if (diagTimerRef.current) clearTimeout(diagTimerRef.current);
+      probeAbortRef.current?.abort();
     };
   }, []);
+
+  async function resolveCurrentNetworkKind(): Promise<MobileNetworkKind> {
+    try {
+      const state = await Network.getNetworkStateAsync();
+      if (!state.isConnected) return 'none';
+      return state.type === Network.NetworkStateType.WIFI || state.type === Network.NetworkStateType.ETHERNET
+        ? 'wifi'
+        : 'cellular';
+    } catch {
+      return 'wifi';
+    }
+  }
+
+  function formatConnectivityVerdict(summary: RedactedConnectivityProbeSummary): {
+    tone: 'success' | 'danger';
+    text: string;
+  } {
+    const verdictKeyMap: Record<
+      ConnectivityVerdictCode,
+      | 'mobile.settings.diagVerdictOffline'
+      | 'mobile.settings.diagVerdictDirectOnly'
+      | 'mobile.settings.diagVerdictProxyStall'
+      | 'mobile.settings.diagVerdictNetworkBlocked'
+      | 'mobile.settings.diagVerdictWsBlocked'
+      | 'mobile.settings.diagVerdictHealthy'
+    > = {
+      network_offline: 'mobile.settings.diagVerdictOffline',
+      direct_ok_relay_blocked: 'mobile.settings.diagVerdictDirectOnly',
+      proxy_or_crossborder_stall: 'mobile.settings.diagVerdictProxyStall',
+      dns_or_network_blocked: 'mobile.settings.diagVerdictNetworkBlocked',
+      http_ok_ws_blocked: 'mobile.settings.diagVerdictWsBlocked',
+      relay_healthy: 'mobile.settings.diagVerdictHealthy',
+    };
+    const baseText = tMobile(language, verdictKeyMap[summary.verdict]);
+    const latencySuffix =
+      summary.verdict === 'relay_healthy' && summary.httpsLatencyMs !== undefined
+        ? ` · ${summary.httpsLatencyMs} ms`
+        : summary.verdict === 'direct_ok_relay_blocked' && summary.directLatencyMs !== undefined
+          ? ` · ${summary.directLatencyMs} ms`
+          : '';
+    return {
+      tone: summary.verdict === 'relay_healthy' || summary.verdict === 'direct_ok_relay_blocked' ? 'success' : 'danger',
+      text: `${baseText}${latencySuffix}`,
+    };
+  }
+
+  async function handleRunConnectivityCheck() {
+    if (checkingConnectivity) return;
+    probeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    probeAbortRef.current = ctrl;
+    setCheckingConnectivity(true);
+    try {
+      const networkKind = await resolveCurrentNetworkKind();
+      // Preserve strict zero-official-traffic isolation when paired in `lan_only` mode (`activeHost.relayUrl === ''`).
+      const targetRelayUrl = activeHost
+        ? activeHost.relayUrl
+          ? resolveMobileEffectiveRelayUrl(activeHost.relayUrl, testEntryEnabled, relayEnv)
+          : ''
+        : OFFICIAL_RELAY_URLS[relayEnv];
+      const activePoolProfile = activeHost
+        ? hostPoolEntries.find((entry) => entry.profile.hostId === activeHost.hostId)?.profile
+        : undefined;
+      const lanCandidates = [activePoolProfile?.dynamicLanHint, activePoolProfile?.lanHint, activeHost?.lanHint].filter(
+        (h): h is string => Boolean(h?.trim()),
+      );
+      const overlayCandidates = [
+        ...(activePoolProfile?.overlayHints ?? []),
+        ...(activeHost?.overlayHints ?? []),
+      ].filter((h): h is string => Boolean(h?.trim()));
+      const directHints =
+        networkKind === 'wifi' ? [...lanCandidates, ...overlayCandidates] : [...overlayCandidates, ...lanCandidates];
+
+      const summary = await runConnectivityProbe({
+        relayUrl: targetRelayUrl,
+        networkKind,
+        directHints,
+        isIos: Platform.OS === 'ios',
+        signal: ctrl.signal,
+      });
+      if (!ctrl.signal.aborted) {
+        setConnectivityResult(summary);
+      }
+    } catch {
+      if (!ctrl.signal.aborted) {
+        setConnectivityResult({
+          at: new Date().toISOString(),
+          verdict: 'dns_or_network_blocked',
+          networkKind: 'wifi',
+          httpsOk: false,
+        });
+      }
+    } finally {
+      if (probeAbortRef.current === ctrl) {
+        probeAbortRef.current = null;
+        setCheckingConnectivity(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (props?.autoRunCheck && !autoCheckedRef.current) {
+      autoCheckedRef.current = true;
+      void handleRunConnectivityCheck();
+    }
+  }, [props?.autoRunCheck]);
 
   function showTransientNotice(message: string) {
     setDiagNotice(message);
@@ -83,12 +202,15 @@ export function DiagnosticsSectionContent() {
     const configRuntime = Constants.expoConfig?.runtimeVersion;
     const runtimeVersion =
       updateSnapshot.runtimeVersion?.trim() || (typeof configRuntime === 'string' ? configRuntime : 'unknown');
+    const normalizedOtaUpdateId = updateSnapshot.isEmbeddedLaunch
+      ? 'embedded'
+      : (updateSnapshot.currentUpdateId ?? 'embedded');
     return buildRedactedMobileDiagnostics({
       appVersion: updateSnapshot.appVersion,
       buildNumber: updateSnapshot.buildNumber,
       gitCommit: updateSnapshot.gitCommit,
       runtimeVersion,
-      otaUpdateId: updateSnapshot.currentUpdateId,
+      otaUpdateId: normalizedOtaUpdateId,
       platform: Platform.OS,
       language,
       relayEnv,
@@ -98,6 +220,7 @@ export function DiagnosticsSectionContent() {
       effectiveAcl,
       pushStatus,
       events: securityEvents,
+      lastConnectivityProbe: connectivityResult,
     });
   }
 
@@ -140,8 +263,24 @@ export function DiagnosticsSectionContent() {
 
       <SettingsSection
         title={tMobile(language, 'mobile.settings.sectionDiagnosticsActions')}
-        messages={[diagNotice ? { text: diagNotice, tone: 'success' } : null]}
+        messages={[
+          connectivityResult ? formatConnectivityVerdict(connectivityResult) : null,
+          diagNotice ? { text: diagNotice, tone: 'success' } : null,
+        ]}
       >
+        <SettingsActionRow
+          icon="wifi"
+          title={
+            checkingConnectivity
+              ? tMobile(language, 'mobile.settings.checkingConnectivity')
+              : tMobile(language, 'mobile.settings.checkConnectivity')
+          }
+          tone="accent"
+          disabled={checkingConnectivity}
+          onPress={() => {
+            void handleRunConnectivityCheck();
+          }}
+        />
         <SettingsActionRow
           icon="copy"
           title={tMobile(language, 'mobile.settings.copyDiagnostics')}
