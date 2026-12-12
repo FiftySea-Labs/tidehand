@@ -38,6 +38,15 @@ export {
 } from './error-mapper';
 export { formatStatusLabel } from './status-format';
 export {
+  extractLatestThinkingSnippet,
+  formatLocalizedSystemNotice,
+  formatProactiveSourceHeading,
+  formatSemanticStepError,
+  formatSemanticStepLabel,
+  formatSemanticToolName,
+  type SystemNoticePayload,
+} from './execution-format';
+export {
   type ControlActionDomain,
   type ControlActionFormattable,
   type ControlActionGroupSummary,

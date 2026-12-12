@@ -368,6 +368,17 @@ export function AttentionCardView(props: {
                 </span>
               )}
             </Show>
+            <Show when={!isApproval() && !props.actionPending}>
+              <button
+                type="button"
+                class="inline-attention-close-btn"
+                aria-label={t('common.action.close')}
+                title={t('common.action.close')}
+                onClick={() => handleDeny()}
+              >
+                <Icon name="close" size="sm" />
+              </button>
+            </Show>
           </Show>
         </div>
       </div>

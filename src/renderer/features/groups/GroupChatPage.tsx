@@ -681,6 +681,12 @@ export function GroupChatPage(props: {
                               <A2uiCard
                                 block={block}
                                 scopeKey={msg.id}
+                                persistenceTarget={{
+                                  runId: msg.runId,
+                                  messageId: msg.id,
+                                  groupChatId: props.groupChat.id,
+                                  groupSessionId: selectedSessionId(),
+                                }}
                                 disabled={readOnly()}
                                 onAction={(act, summary, blockId) =>
                                   handleA2uiAction(msg.id, msg.runId, act, summary, blockId)

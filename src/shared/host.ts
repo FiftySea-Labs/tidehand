@@ -487,6 +487,7 @@ export type A2uiSurfaceBlock = {
     summary?: string;
     values?: Record<string, unknown>;
   };
+  dismissedAt?: number;
 };
 
 export type HtmlArtifactUiBlock = {

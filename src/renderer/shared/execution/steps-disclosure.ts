@@ -2,7 +2,8 @@ export type StepsDisclosureOverride = 'auto' | 'expanded' | 'collapsed';
 
 /**
  * Resolves whether the thinking & execution steps panel should currently be open.
- * Explicit user overrides always take precedence over live auto-expansion.
+ * Defaults to collapsed (`false`) in `'auto'` mode so active thinking streams inline
+ * inside the single collapsed row until the user explicitly expands the full rail.
  */
 export function resolveStepsOpenState(input: {
   userOverride: StepsDisclosureOverride;
@@ -10,7 +11,7 @@ export function resolveStepsOpenState(input: {
 }): boolean {
   if (input.userOverride === 'expanded') return true;
   if (input.userOverride === 'collapsed') return false;
-  return input.isLiveThinking;
+  return false;
 }
 
 /**

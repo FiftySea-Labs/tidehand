@@ -443,11 +443,56 @@
   border: 1px solid var(--line);
   box-shadow: var(--shadow-l3);
 }
+.a2ui-card.is-dismissed {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface-l2);
+  box-shadow: none;
+}
 .a2ui-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.a2ui-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.a2ui-close-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.a2ui-close-btn:hover,
+.a2ui-close-btn:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+.a2ui-restore-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.a2ui-restore-btn:hover,
+.a2ui-restore-btn:focus-visible {
+  background: var(--hover);
+  color: var(--text);
 }
 .a2ui-card-tag {
   display: inline-flex;

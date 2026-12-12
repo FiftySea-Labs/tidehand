@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
+import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
@@ -313,7 +314,11 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
             </View>
           ) : null}
           <RichMessageContent
-            text={msg.text}
+            text={formatLocalizedSystemNotice(
+              msg.text,
+              (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
+              language,
+            )}
             language={language}
             onResolveLocalImage={props.onResolveLocalImage}
             onSubmitA2ui={props.onSubmitA2ui}

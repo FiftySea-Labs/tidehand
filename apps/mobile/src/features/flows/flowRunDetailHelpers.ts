@@ -59,9 +59,14 @@ export function normalizeFlowHistorySteps(steps: MobileFlowRunRecord['steps']): 
   if (!Array.isArray(steps)) return [];
   return steps.map((s, idx) => ({
     id: s.id ?? `step-${idx}`,
+    ...(s.name ? { name: s.name } : {}),
     title: s.title?.trim() || s.label?.trim() || s.name?.trim() || `Step ${idx + 1}`,
     status: s.status ?? 'confirmed',
     summary: s.summary,
+    ...(s.error ? { error: s.error } : {}),
+    ...(typeof (s as { errorDetail?: unknown }).errorDetail === 'string'
+      ? { errorDetail: (s as { errorDetail?: string }).errorDetail }
+      : {}),
   }));
 }
 

@@ -42,6 +42,7 @@ import {
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
+import { AttentionCardHeader } from './attention-card/AttentionCardHeader';
 import { extractLegacyOptions, mapMobileAttentionIcon } from './attention-card/helpers';
 import { attentionCardStyles as styles } from './attention-card/styles';
 
@@ -806,60 +807,22 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       ]}
     >
       {/* Layer 1: Intent Header */}
-      <View style={[styles.headerRow, { borderBottomColor: theme.colors.border }]}>
-        <View style={styles.headerLeft}>
-          <View style={[styles.headerIconTile, { backgroundColor: theme.colors.quiet }]}>
-            <Reicon
-              name={isLocationRequest ? 'mapPin' : mapMobileAttentionIcon(presentation.icon, highRisk)}
-              color={
-                highRisk ? theme.colors.danger : isLocationRequest ? theme.colors.accent : theme.colors.textSecondary
-              }
-              size={15}
-              boxSize={18}
-            />
-          </View>
-          <View style={styles.headerHeading}>
-            <Text
-              style={{
-                color: theme.colors.text,
-                fontSize: theme.typography.base + 0.5,
-                fontWeight: '600',
-                lineHeight: 20,
-              }}
-              numberOfLines={2}
-            >
-              {headerTitle}
-            </Text>
-            {actorSubtitle ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 15 }} numberOfLines={1}>
-                {actorSubtitle}
-              </Text>
-            ) : null}
-          </View>
-        </View>
-        <View style={styles.headerRight}>
-          {highRisk ? (
-            <View style={styles.metaDotItem}>
-              <View style={[styles.statusDot, { backgroundColor: theme.colors.danger }]} />
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '500' }}>
-                {translateAny('attention.risk.high')}
-              </Text>
-            </View>
-          ) : !isInput && !isSwitchOffer && presentation.risk.level === 'medium' ? (
-            <View style={styles.metaDotItem}>
-              <View style={[styles.statusDot, { backgroundColor: theme.colors.warning }]} />
-              <Text style={{ color: theme.colors.warningFg, fontSize: 11.5, fontWeight: '500' }}>
-                {translateAny('attention.risk.medium')}
-              </Text>
-            </View>
-          ) : null}
-          {expiryText ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontVariant: ['tabular-nums'] }}>
-              {expiryText}
-            </Text>
-          ) : null}
-        </View>
-      </View>
+      <AttentionCardHeader
+        iconName={isLocationRequest ? 'mapPin' : mapMobileAttentionIcon(presentation.icon, highRisk)}
+        iconColor={
+          highRisk ? theme.colors.danger : isLocationRequest ? theme.colors.accent : theme.colors.textSecondary
+        }
+        headerTitle={headerTitle}
+        actorSubtitle={actorSubtitle || undefined}
+        highRisk={highRisk}
+        showMediumRisk={!isInput && !isSwitchOffer && presentation.risk.level === 'medium'}
+        highRiskLabel={translateAny('attention.risk.high')}
+        mediumRiskLabel={translateAny('attention.risk.medium')}
+        expiryText={expiryText || undefined}
+        canClose={item.status === 'pending' && isInput && !submitting}
+        language={language}
+        onClose={() => void handleApproval('deny')}
+      />
 
       <View style={styles.body}>
         {requestedByName ? (

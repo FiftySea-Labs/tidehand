@@ -166,25 +166,42 @@ export function applyRunEventToStream(
         : typeof payload.id === 'string' && payload.id.trim()
           ? payload.id.trim()
           : `step-${seq}`;
+    const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined;
     const title =
       typeof payload.label === 'string' && payload.label.trim()
         ? payload.label.trim()
         : typeof payload.title === 'string' && payload.title.trim()
           ? payload.title.trim()
-          : typeof payload.name === 'string' && payload.name.trim()
-            ? payload.name.trim()
-            : 'Step';
+          : (name ?? 'Step');
     const status =
       typeof payload.status === 'string' ? payload.status : type === 'tool_start' ? 'running' : 'confirmed';
-    const summary =
-      typeof payload.summary === 'string' && payload.summary.trim()
-        ? payload.summary.trim()
-        : typeof payload.error === 'string' && payload.error.trim()
-          ? payload.error.trim()
-          : undefined;
+    const summary = typeof payload.summary === 'string' && payload.summary.trim() ? payload.summary.trim() : undefined;
+    const isSucceededStatus = status === 'confirmed' || status === 'succeeded' || status === 'completed';
+    const error =
+      !isSucceededStatus && typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : undefined;
+    const errorDetail =
+      !isSucceededStatus && typeof payload.errorDetail === 'string' && payload.errorDetail.trim()
+        ? payload.errorDetail.trim()
+        : undefined;
     const idx = current.steps.findIndex((s) => s.id === stepId);
-    if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
-    else current.steps.push({ id: stepId, title, status, summary });
+    const prev = idx >= 0 ? current.steps[idx] : undefined;
+    const nextStep = {
+      id: stepId,
+      ...(name || prev?.name ? { name: name ?? prev?.name } : {}),
+      title,
+      status,
+      ...(summary !== undefined ? { summary } : prev?.summary !== undefined ? { summary: prev.summary } : {}),
+      ...(error !== undefined ? { error } : !isSucceededStatus && prev?.error ? { error: prev.error } : {}),
+      ...(errorDetail !== undefined
+        ? { errorDetail }
+        : !isSucceededStatus && prev?.errorDetail
+          ? { errorDetail: prev.errorDetail }
+          : {}),
+    };
+    if (idx >= 0) current.steps[idx] = nextStep;
+    else current.steps.push(nextStep);
   } else if (type === 'dag_steps' || type === 'run.dagSteps') {
     const nextStepResults = payload.stepResults;
     if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {

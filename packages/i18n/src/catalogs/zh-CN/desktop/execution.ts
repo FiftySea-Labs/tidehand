@@ -156,6 +156,8 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
   'desktop.execution.openFollowUpRun': '查看本次执行',
   'desktop.execution.openSession': '查看对话',
   'desktop.execution.startBackgroundBotTask': '启动后台助手任务',
+  'desktop.execution.formDismissed': '已关闭',
+  'desktop.execution.formRestore': '展开',
   'desktop.execution.submitted': '已提交',
   'desktop.execution.submitting': '正在提交…',
   'desktop.execution.svgPreview': 'SVG 预览',

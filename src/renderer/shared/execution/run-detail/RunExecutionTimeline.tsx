@@ -1,5 +1,4 @@
-import { formatCompactTokens } from '@tidehand/i18n';
-import type { DesktopTranslate } from '@tidehand/i18n/desktop';
+import { formatCompactTokens, formatSemanticStepError, formatSemanticStepLabel } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { FlowStepExecutionState, FlowStepKindShared } from '../../../../shared/flow-graph';
 import type { ChildRunSummary, Run, RunStep } from '../../../../shared/host';
@@ -42,55 +41,6 @@ function stepKindIcon(kind: FlowStepKindShared | undefined): IconName {
   }
 }
 
-function formatStepErrorCode(error: string | undefined, errorDetail: string | undefined, t: DesktopTranslate): string {
-  if (!error) return '';
-  let label = error;
-  switch (error) {
-    case 'INVALID_FIELD':
-      label = t('desktop.execution.invalidParameter');
-      break;
-    case 'FLOW_INPUT_REQUIRED':
-      label = t('desktop.execution.missingRequiredInput');
-      break;
-    case 'INVALID_FLOW_INPUT':
-      label = t('desktop.execution.invalidFlowInput');
-      break;
-    case 'MCP_INVALID_TOOL_INPUT':
-      label = t('domain.status.MCP_INVALID_TOOL_INPUT');
-      break;
-    case 'TOOL_APPROVAL_DENIED':
-      label = t('desktop.execution.approvalDeclined');
-      break;
-    case 'TOOL_PERMISSION_REQUIRED':
-      label = t('desktop.execution.permissionRequired');
-      break;
-    case 'RESOURCE_OUT_OF_SCOPE':
-      label = t('desktop.execution.pathOutsideAllowedScope');
-      break;
-    case 'SENSITIVE_PATH_BLOCKED':
-      label = t('desktop.execution.protectedPathBlocked');
-      break;
-    case 'WORKSPACE_NOT_BOUND':
-      label = t('desktop.execution.workspaceNotBound');
-      break;
-    case 'EDIT_TARGET_NOT_FOUND':
-      label = t('desktop.execution.targetTextNotFound');
-      break;
-    case 'INVALID_DIRECTORY':
-      label = t('desktop.execution.invalidDirectory');
-      break;
-    case 'OBJECT_CALL_CYCLE':
-      label = t('desktop.execution.callCycleBlocked');
-      break;
-    case 'OBJECT_CALL_DEPTH':
-      label = t('desktop.execution.maxCallDepthExceeded');
-      break;
-    default:
-      break;
-  }
-  return errorDetail && errorDetail !== label ? `${label} · ${errorDetail}` : label;
-}
-
 /**
  * Unified, progressive-disclosure execution timeline shared by standalone Run Detail
  * and Flow Runs. Merges declared Flow DAG steps (with per-step output, branch, cache,
@@ -112,7 +62,7 @@ export function RunExecutionTimeline(props: {
   onRunSoloStep?: (stepId: string) => void;
   flowArchived?: boolean;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [viewMode, setViewMode] = createSignal<'steps' | 'waterfall'>('steps');
   const [expandedKeys, setExpandedKeys] = createSignal<Record<string, boolean>>({});
   const [fullOutputKeys, setFullOutputKeys] = createSignal<Record<string, boolean>>({});
@@ -742,7 +692,7 @@ export function RunExecutionTimeline(props: {
                                     ]}
                                   />
                                   <span class="run-step-title">
-                                    {step().label || formatReadableToolName(step().name)}
+                                    {formatSemanticStepLabel(step(), language()) || formatReadableToolName(step().name)}
                                   </span>
                                   <Show when={step().summary && !expanded()}>
                                     <span class="run-step-param">{step().summary}</span>
@@ -787,7 +737,7 @@ export function RunExecutionTimeline(props: {
                                             onClick={() =>
                                               void copyText(
                                                 `${anchorKey()}:err`,
-                                                formatStepErrorCode(step().error, step().errorDetail, t),
+                                                formatSemanticStepError(step().error, step().errorDetail, language()),
                                               )
                                             }
                                           >
@@ -797,7 +747,7 @@ export function RunExecutionTimeline(props: {
                                           </button>
                                         </div>
                                         <pre class="run-code-mini is-danger">
-                                          {formatStepErrorCode(step().error, step().errorDetail, t)}
+                                          {formatSemanticStepError(step().error, step().errorDetail, language())}
                                         </pre>
                                       </div>
                                     </Show>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -9,6 +9,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { extractLatestThinkingSnippet, formatSemanticStepError, formatSemanticStepLabel } from '@tidehand/i18n';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -17,9 +18,12 @@ import { StreamingIndicator } from './StreamingIndicator';
 
 export interface RunActivityStep {
   id: string;
+  name?: string;
   title: string;
   status: string;
   summary?: string;
+  error?: string;
+  errorDetail?: string;
 }
 
 export interface RunActivityStepNote {
@@ -92,9 +96,49 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes, Math.max(0, props.stepOffset ?? 0));
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
-  const expanded = userOverride === 'expanded' ? true : userOverride === 'collapsed' ? false : isLiveThinking;
+  // Default to collapsed even while live thinking; active progress streams inline on the single row.
+  const expanded = userOverride === 'expanded' ? true : false;
   const chevronDeg = useSharedValue(expanded ? 90 : 0);
+  const tickerTranslateY = useSharedValue(0);
+  const tickerOpacity = useSharedValue(1);
   const prevRunIdRef = useRef<string | undefined>(props.runId);
+  const [tickerText, setTickerText] = useState('');
+  const lastSwapRef = useRef(0);
+
+  const runningStep = useMemo(() => props.steps.find((s) => s.status === 'running'), [props.steps]);
+  const rawTicker = useMemo(() => {
+    if (!props.active) return '';
+    const stepLabel = runningStep
+      ? formatSemanticStepLabel({ name: runningStep.name, title: runningStep.title }, props.language)
+      : undefined;
+    return extractLatestThinkingSnippet(trimmedReasoning, stepLabel);
+  }, [props.active, runningStep, props.language, trimmedReasoning]);
+
+  useEffect(() => {
+    if (!rawTicker) {
+      setTickerText('');
+      return;
+    }
+    if (rawTicker === tickerText) return;
+    const now = Date.now();
+    const delay = !tickerText || now - lastSwapRef.current >= 380 ? 0 : 380 - (now - lastSwapRef.current);
+    const timer = setTimeout(() => {
+      lastSwapRef.current = Date.now();
+      setTickerText(rawTicker);
+      if (!theme.reduceMotion) {
+        tickerTranslateY.value = 6;
+        tickerOpacity.value = 0;
+        tickerTranslateY.value = withTiming(0, { duration: MOBILE_MOTION.fast, easing: MOBILE_EASE_OUT });
+        tickerOpacity.value = withTiming(1, { duration: MOBILE_MOTION.fast, easing: MOBILE_EASE_OUT });
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [rawTicker, tickerText, theme.reduceMotion, tickerOpacity, tickerTranslateY]);
+
+  const tickerAnimStyle = useAnimatedStyle(() => ({
+    opacity: tickerOpacity.value,
+    transform: [{ translateY: tickerTranslateY.value }],
+  }));
 
   // Reset manual override only when switching away from a previous defined run ID.
   useEffect(() => {
@@ -172,6 +216,17 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
           ) : (
             <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500' }}>{summaryLabel}</Text>
           )}
+          {props.active && !expanded && tickerText ? (
+            <View style={[styles.tickerSlot, { borderLeftColor: theme.colors.border }]}>
+              <Animated.Text
+                style={[tickerAnimStyle, { color: theme.colors.muted, fontSize: 12 }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {tickerText}
+              </Animated.Text>
+            </View>
+          ) : null}
         </View>
       </Pressable>
 
@@ -238,7 +293,14 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
                   ]}
                 />
                 <View style={{ flex: 1 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>{step.title}</Text>
+                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                    {formatSemanticStepLabel({ name: step.name, title: step.title }, props.language)}
+                  </Text>
+                  {step.error && !done ? (
+                    <Text style={{ color: theme.colors.danger, fontSize: 12, marginTop: 2 }} numberOfLines={3}>
+                      {formatSemanticStepError(step.error, step.errorDetail, props.language)}
+                    </Text>
+                  ) : null}
                   {step.summary ? (
                     <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={3}>
                       {step.summary}
@@ -270,6 +332,13 @@ const styles = StyleSheet.create({
     gap: 6,
     flex: 1,
     minWidth: 0,
+  },
+  tickerSlot: {
+    flex: 1,
+    minWidth: 0,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 8,
+    overflow: 'hidden',
   },
   body: {
     borderLeftWidth: 1.5,

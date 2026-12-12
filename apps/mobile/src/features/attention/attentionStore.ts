@@ -46,6 +46,7 @@ export interface A2uiSurfaceActionInput {
   values?: Record<string, unknown>;
   payload?: Record<string, unknown>;
   summary?: string;
+  dismiss?: boolean;
   requestId?: string;
 }
 
@@ -694,7 +695,8 @@ export function createAttentionController(
 
     async submitA2uiAction(input: A2uiSurfaceActionInput) {
       const blockId = input.blockId ?? input.surfaceId ?? '';
-      const actionName = input.actionName ?? input.actionId ?? 'submit';
+      const isDismiss = typeof input.dismiss === 'boolean';
+      const actionName = isDismiss ? undefined : (input.actionName ?? input.actionId ?? 'submit');
       const values = input.values ?? input.payload;
       return client.invoke<{
         runId?: string;
@@ -707,7 +709,7 @@ export function createAttentionController(
         actionName?: string;
       }>('mcpApps.recordA2uiAction', {
         blockId,
-        actionName,
+        ...(actionName ? { actionName } : {}),
         ...(input.surfaceId ? { surfaceId: input.surfaceId } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
@@ -718,6 +720,7 @@ export function createAttentionController(
         ...(input.groupSessionId ? { groupSessionId: input.groupSessionId } : {}),
         ...(values ? { values, payload: values } : {}),
         ...(input.summary ? { summary: input.summary } : {}),
+        ...(isDismiss ? { dismiss: input.dismiss } : {}),
         requestId: input.requestId ?? makeId(),
       });
     },

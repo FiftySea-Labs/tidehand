@@ -1,3 +1,4 @@
+import { formatLocalizedSystemNotice } from '@tidehand/i18n';
 import {
   buildAssistantFoldSummary,
   isAssistantMessageCollapsible,
@@ -482,7 +483,7 @@ export function MessageItem(props: {
               <Show when={props.message.text.trim()}>
                 <div class="message-bubble">
                   <MarkdownContent
-                    text={props.message.text}
+                    text={formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language())}
                     scopeKey={props.message.id}
                     workspaceOwner={{ kind: 'bot', id: props.bot.id }}
                     disabled={props.archived || props.busy}
@@ -599,6 +600,12 @@ export function MessageItem(props: {
                   <A2uiCard
                     block={block}
                     scopeKey={props.message.id}
+                    persistenceTarget={{
+                      runId: props.message.runId,
+                      messageId: props.message.id,
+                      botId: props.bot.id,
+                      sessionId: props.sessionId,
+                    }}
                     disabled={props.archived || props.busy}
                     onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
                   />

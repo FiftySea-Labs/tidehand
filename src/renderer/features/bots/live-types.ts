@@ -132,6 +132,7 @@ export interface ConversationMessage {
   };
   delegation?: DelegationResultMeta;
   trigger?: MessageTriggerMeta;
+  systemNotice?: { code: string; params?: Record<string, string | number> };
 }
 
 export type ConversationPage = { items: ConversationMessage[]; nextBeforeSeq?: number };

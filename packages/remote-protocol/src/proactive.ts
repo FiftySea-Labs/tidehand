@@ -548,7 +548,7 @@ export function normalizeProactiveFeedbackBlock(raw: unknown): ProactiveFeedback
     dataSources,
     actions,
     feedbackState,
-    ...(typeof obj.actedActionId === 'string' && obj.actedActionId.trim()
+    ...(feedbackState === 'acted' && typeof obj.actedActionId === 'string' && obj.actedActionId.trim()
       ? { actedActionId: obj.actedActionId.trim() }
       : {}),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : Date.now(),

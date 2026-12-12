@@ -327,7 +327,13 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     return row;
   }
 
-  function appendSystemChatNotice(botId: string, sessionId: string, messageText: string, uiBlocks?: UiBlock[]): void {
+  function appendSystemChatNotice(
+    botId: string,
+    sessionId: string,
+    messageText: string,
+    uiBlocks?: UiBlock[],
+    systemNotice?: { code: string; params?: Record<string, string | number> },
+  ): void {
     store.transaction(() => {
       const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
       if (!session || session.botId !== botId) return;
@@ -342,6 +348,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         seq,
         createdAt: nowMs,
         trigger: { kind: 'proactive_notice' },
+        ...(systemNotice ? { systemNotice } : {}),
         ...(uiBlocks?.length ? { uiBlocks } : {}),
       });
       store.put<Session>(STORE_TABLES.bot_sessions, {
@@ -415,6 +422,14 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
             botId,
             session.id,
             `Initiative wakeups for today paused after reaching the daily token budget (${usedTokens.toLocaleString()} / ${cfg.dailyTokenBudget.toLocaleString()} tokens). Manual conversations remain unaffected and wakeups resume tomorrow.`,
+            undefined,
+            {
+              code: 'INITIATIVE_DAILY_BUDGET_PAUSED',
+              params: {
+                usedTokens: usedTokens.toLocaleString(),
+                budget: cfg.dailyTokenBudget.toLocaleString(),
+              },
+            },
           );
         }
       }
