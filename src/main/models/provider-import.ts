@@ -105,7 +105,11 @@ function parseRow(raw: unknown): Data[] {
   return [importedEndpoint(name, entry)];
 }
 
-export function createProviderImport(pickFile: () => Promise<string | undefined>, save: Handler) {
+export function createProviderImport(
+  pickFile: () => Promise<string | undefined>,
+  save: Handler,
+  refreshCatalog?: Handler,
+) {
   type Entry = { id: number; config?: Data; error?: string; sourceIndex?: number };
   let draft: { id: string; rows: Entry[]; expire: number } | undefined;
   let busy = false;
@@ -162,7 +166,30 @@ export function createProviderImport(pickFile: () => Promise<string | undefined>
         for (const row of rows) {
           try {
             const { apiKey, headers, ...config } = row.config!;
-            await save({ ...config, ...(apiKey ? { apiKey } : {}), ...(headers ? { headers } : {}) });
+            const saved = (await save({
+              ...config,
+              ...(apiKey ? { apiKey } : {}),
+              ...(headers ? { headers } : {}),
+            })) as { id?: string } | undefined;
+            if (refreshCatalog && saved?.id) {
+              try {
+                await new Promise<void>((resolve, reject) => {
+                  const timer = setTimeout(() => reject(new Error('IMPORT_CATALOG_TIMEOUT')), 6_000);
+                  timer.unref?.();
+                  Promise.resolve(refreshCatalog({ connectionId: saved.id }))
+                    .then(() => {
+                      clearTimeout(timer);
+                      resolve();
+                    })
+                    .catch((err) => {
+                      clearTimeout(timer);
+                      reject(err);
+                    });
+                });
+              } catch {
+                // Keep imported preset/configured models when initial live refresh fails or times out.
+              }
+            }
             results.push({ id: row.id, ok: true });
             row.config = undefined;
           } catch (error) {

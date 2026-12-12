@@ -352,9 +352,11 @@ export function createModels(
             name: item.name,
             contextWindow: item.contextWindow,
             maxOutput: item.maxOutput,
+            images: item.images,
             efforts: item.efforts,
             price: item.price,
             protocol: resolved.preset.protocol,
+            ...(item.endpoint ? { endpoint: item.endpoint } : {}),
           }));
         const saved = await settingsHandlers['models.saveConnection']({
           name: typeof input.name === 'string' && input.name.trim() ? input.name.trim() : resolved.preset.name,
@@ -367,9 +369,35 @@ export function createModels(
           configuredModels: presetModels.length > 0,
           models: presetModels,
         });
+        let latestConnection = saved;
+        const savedRecord = saved as { id?: string } | undefined;
+        if (savedRecord?.id) {
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error('IMPORT_CATALOG_TIMEOUT')), 6_000);
+              timer.unref?.();
+              Promise.resolve(settingsHandlers['models.refreshCatalog']({ connectionId: savedRecord.id }))
+                .then(() => {
+                  clearTimeout(timer);
+                  resolve();
+                })
+                .catch((err) => {
+                  clearTimeout(timer);
+                  reject(err);
+                });
+            });
+            const listed = (await settingsHandlers['models.list']({})) as
+              | { connections?: Array<{ id?: string }> }
+              | undefined;
+            const refreshed = listed?.connections?.find((item) => item?.id === savedRecord.id);
+            if (refreshed) latestConnection = refreshed;
+          } catch {
+            // Keep seeded preset models when initial live refresh fails or times out.
+          }
+        }
         coldStartProbe.invalidate();
         return {
-          connection: saved,
+          connection: latestConnection,
           envVar: resolved.rule.envVar,
           providerName: resolved.rule.providerName,
           maskedTail: resolved.maskedTail,

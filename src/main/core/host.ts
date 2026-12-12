@@ -871,14 +871,18 @@ export function createCoreHost(
     }
   });
 
-  const providerImport = createProviderImport(async () => {
-    if (!platform.showOpenDialog) return undefined;
-    const paths = await platform.showOpenDialog({
-      kind: 'file',
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-    });
-    return paths?.[0];
-  }, models.handlers['models.saveConnection']);
+  const providerImport = createProviderImport(
+    async () => {
+      if (!platform.showOpenDialog) return undefined;
+      const paths = await platform.showOpenDialog({
+        kind: 'file',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      return paths?.[0];
+    },
+    models.handlers['models.saveConnection'],
+    models.handlers['models.refreshCatalog'],
+  );
 
   const shutdownAbort = new AbortController();
   const scheduler = createScheduler(store, runtime, domains, Date.now, {

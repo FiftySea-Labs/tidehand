@@ -20,9 +20,9 @@ import {
 import type { IconName } from '../../ui/icons';
 
 const STROKE_ATTRS =
-  'viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  'width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 
-const FILL_ATTRS = 'viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true"';
+const FILL_ATTRS = 'width="13" height="13" viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true"';
 
 /** Maps 12-kind `FileVisualKind` to TideHand Desktop's Reicon `IconName`. */
 export function fileVisualToDesktopIcon(kind: FileVisualKind): IconName {

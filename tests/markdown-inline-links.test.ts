@@ -92,6 +92,7 @@ test('inline-icons registry covers every WebBrandKind, FileVisualKind, GithubLin
   for (const brand of WEB_BRAND_KINDS) {
     const svg = webBrandSvg(brand);
     assert.ok(svg.startsWith('<svg '), `missing svg for web brand ${brand}`);
+    assert.ok(svg.includes('width="13" height="13"'), `brand svg ${brand} must include intrinsic 13px bounds`);
     assert.equal(/https?:\/\//i.test(svg), false, `brand svg ${brand} must have zero external URLs`);
     assert.equal(/<script/i.test(svg), false, `brand svg ${brand} must not contain script`);
   }

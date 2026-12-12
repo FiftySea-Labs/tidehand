@@ -185,7 +185,7 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.quill': 'Quill',
   'desktop.base.quillPreview': 'Draft review',
   'desktop.base.quillRole': 'Writing',
-  'desktop.base.remote': 'Remote & mobile',
+  'desktop.base.remote': 'Remote Access',
   'desktop.base.request': 'Approval request',
   'desktop.base.researchPrompt': 'Can you organize the research notes by theme?',
   'desktop.base.researchReply': 'I’ve grouped the notes into interviews, open questions, and reference material.',

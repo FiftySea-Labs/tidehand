@@ -42,7 +42,7 @@ export const zhCNMobileCore = defineTranslation(enMobileCore, {
   'mobile.settings.highContrastState': '高对比增强：{state}',
   'mobile.settings.reduceMotionState': '减弱动效：{state}',
   'mobile.settings.diagnosticsSummary':
-    '• 本机客户端：{client}\n• 远端宿主：{host}\n• 身份角色：{role}\n• 当前链路：{route}\n• 主机指纹：{hostKey}\n• 本机设备 ID：{deviceId}\n• 完整操作审计请在 Mac「设置 → 远程与手机」查看',
+    '• 本机客户端：{client}\n• 远端宿主：{host}\n• 身份角色：{role}\n• 当前链路：{route}\n• 主机指纹：{hostKey}\n• 本机设备 ID：{deviceId}\n• 完整操作审计请在 Mac「设置 → 远程连接」查看',
   'mobile.settings.routeLanDirect': '局域网直连 (LAN)',
   'mobile.settings.routeOverlayDirect': '虚拟内网直连 (Overlay)',
   'mobile.settings.routeE2eeRelay': '端到端加密中继 (Relay)',
