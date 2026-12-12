@@ -40,6 +40,7 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
     - Otherwise, if `currentOrigin` is a valid `http:`/`https:` origin, set `browserAuthAlternateNavAfter: true` on the staged row.
   - Export `consumeRunGuardrailNotices()` returning the existing notices plus optional transient settlement hints (`browserAuthAlternateNavAfter`, `browserAuthExplicitHandoff`).
   - Export pure helper `shouldSuppressRecoveredBrowserAuth(params)`:
+
     ```ts
     export function shouldSuppressRecoveredBrowserAuth(params: {
       status: Run['status'];
@@ -50,6 +51,7 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
       explicitHandoff?: boolean;
     }): boolean
     ```
+
     Returns `true` **if and only if** all of the following hold:
     1. `params.browserAuth` is present.
     2. `params.status === 'succeeded'`.

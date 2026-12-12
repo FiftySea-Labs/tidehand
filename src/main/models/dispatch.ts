@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   HostError,
   type Data,
@@ -7,7 +6,6 @@ import {
   type Item,
   type PreparedRun,
   type PromptMessage,
-  type Run,
   type Store,
   type SwitchOffer,
 } from '../../shared/host';
@@ -20,7 +18,6 @@ import {
   computeHandoffCharBudget,
   extractDispatchCutoffDetails,
   isDeterministicReadOnlySafeCutoffCode,
-  isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
   pickDispatchDiagnosticDetails,
   rememberSessionHandoffApproval,
@@ -38,11 +35,21 @@ import {
   applyFallbackCompactionSummary,
   buildEmergencyOverflowMessages,
   estimatePromptPayloadTokens,
-  redactHandoffText,
   resolveFallbackCompactionSummary,
 } from './dispatch-overflow';
-import { buildModelHandoffApprovalDetails, classifyModelHandoffReason } from './dispatch-handoff';
-import { buildHandoffWorkingStateLedger } from './handoff-ledger';
+import {
+  buildBoundedHandoffMessages,
+  buildHandoffMessages,
+  buildHistorySince,
+  buildModelHandoffApprovalDetails,
+  classifyModelHandoffReason,
+  digest,
+  evaluateMidTurnAutoFallbackDecision,
+  NON_SILENT_REPLAY_TOOLS,
+  resolveLogicalToolName,
+  resolveMessageSequence,
+  resolvePromptCacheKey,
+} from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, roleRoute } from './role-routing';
@@ -61,7 +68,7 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
+import { computeHarnessSessionKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
 import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
 import {
@@ -89,64 +96,13 @@ import {
 
 export {
   applyCliWorkspaceInstructionDedupe,
+  buildEmergencyOverflowMessages,
   clearSessionHandoffApprovals,
   computeHandoffCharBudget,
   rememberSessionHandoffApproval,
+  resolvePromptCacheKey,
   resolveRuntimeSystemSegments,
 };
-
-const NON_SILENT_REPLAY_TOOLS = new Set(['ask_user', 'request_user_location', 'attach_file', 'browser_evaluate']);
-
-function resolveLogicalToolName(name: string, input: Data): string {
-  if (name !== 'tool_call') return name;
-  const nested =
-    typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim()
-      : typeof input.tool === 'string' && input.tool.trim()
-        ? input.tool.trim()
-        : undefined;
-  return nested ?? name;
-}
-
-function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-/**
- * Derives an opaque, <=64-char prompt cache routing key:
- * - Owned BOT / Group sessions reuse `th_<sessionDigest>` across turns.
- * - Flow runs derive a deterministic key per `(flowId, definitionVersion, capabilityFingerprint)`
- *   so DAG nodes within a run and consecutive runs share the same cacheable prefix routing affinity,
- *   while boolean `condition` sub-prompts receive a separate key to avoid prefix collisions.
- */
-export function resolvePromptCacheKey(
-  run: Run,
-  prepared: PreparedRun,
-  sessionId: string | undefined,
-): string | undefined {
-  if (
-    prepared.metadata?.warmCacheReuse === true &&
-    typeof prepared.metadata?.promptCacheKeyOverride === 'string' &&
-    prepared.metadata.promptCacheKeyOverride.trim()
-  ) {
-    return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
-  }
-  if (sessionId) return computeSessionPromptCacheKey(sessionId);
-  if (run.request.executor.kind === 'flow') {
-    const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
-    const defVersion =
-      typeof prepared.metadata?.definitionVersion === 'number' ? prepared.metadata.definitionVersion : 0;
-    if (prepared.metadata?.dagStepKind === 'condition') {
-      return `th_fcond_${digest([flowId, defVersion]).slice(0, 28)}`;
-    }
-    const capFp =
-      typeof prepared.metadata?.capabilityFingerprint === 'string' ? prepared.metadata.capabilityFingerprint : '';
-    return `th_flow_${digest([flowId, defVersion, capFp]).slice(0, 28)}`;
-  }
-  return undefined;
-}
-
-export { buildEmergencyOverflowMessages };
 
 export async function dispatch(
   store: Store,
@@ -208,108 +164,20 @@ export async function dispatch(
         allowMetadataExplicitSwitch),
   );
   const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
-  function handoffMessages(): PromptMessage[] {
-    const latestInput = prepared.messages.findLast((item) => item.role === 'user');
-    const system: PromptMessage[] =
-      run.request.executor.kind === 'flow'
-        ? prepared.messages.filter((item) => item.role === 'system')
-        : [
-            {
-              role: 'system',
-              content:
-                typeof prepared.metadata?.handoffSystem === 'string'
-                  ? prepared.metadata.handoffSystem
-                  : 'Work with the current user input.',
-            },
-          ];
-    return latestInput ? [...system, latestInput] : system;
-  }
-  function boundedHandoffMessages(targetContextWindow?: number): PromptMessage[] {
-    if (handoffPolicy === 'strict_always_ask' || run.request.executor.kind === 'flow') {
-      return handoffMessages();
-    }
-    const base = handoffMessages();
-    const system = base.filter((item) => item.role === 'system');
-    const latestInput = base.findLast((item) => item.role === 'user');
-    const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
-    let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
-    const ledgerBudget =
-      !isNonOwner && !isGroupChannel && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
-    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, rawSessionId, ledgerBudget) : undefined;
-    if (!prior.length && !ledger) return base;
-    const rawTurns: PromptMessage[] = [];
-    if (ledger) {
-      rawTurns.push({ role: 'user', content: ledger });
-      remaining -= ledger.length;
-    }
-    const kept: PromptMessage[] = [];
-    for (let i = prior.length - 1; i >= 0; i -= 1) {
-      const msg = prior[i]!;
-      const safeContent = redactHandoffText(msg.content);
-      if (safeContent.length > remaining && kept.length > 0) break;
-      const clipped = safeContent.length > remaining ? safeContent.slice(-remaining) : safeContent;
-      kept.unshift({ role: msg.role, content: clipped });
-      remaining -= clipped.length;
-      if (remaining <= 256) break;
-    }
-    rawTurns.push(...kept);
-    if (latestInput) rawTurns.push(latestInput);
-    // Coalesce consecutive same-role messages so strict alternating providers (Anthropic)
-    // never reject adjacent `role: 'user'` turns (e.g. `<working_state_ledger>` + user input).
-    const coalesced: PromptMessage[] = [];
-    for (const msg of rawTurns) {
-      const prev = coalesced[coalesced.length - 1];
-      if (prev && prev.role === msg.role) {
-        const mergedContent =
-          prev.content && msg.content ? `${prev.content}\n\n${msg.content}` : prev.content || msg.content;
-        const mergedParts =
-          prev.parts?.length || msg.parts?.length
-            ? [
-                ...(prev.parts ?? (prev.content ? [{ type: 'text' as const, text: prev.content }] : [])),
-                ...(msg.parts ?? (msg.content ? [{ type: 'text' as const, text: msg.content }] : [])),
-              ]
-            : undefined;
-        coalesced[coalesced.length - 1] = {
-          role: prev.role,
-          content: mergedContent,
-          ...(mergedParts ? { parts: mergedParts } : {}),
-        };
-      } else {
-        coalesced.push(msg);
-      }
-    }
-    return [...system, ...coalesced];
-  }
-  function sequenceOf(id: unknown): number | undefined {
-    if (!isOwned || typeof id !== 'string') return;
-    const message = store.get('messages', id);
-    return message?.sessionId === prepared.sessionRef && typeof message?.seq === 'number' ? message.seq : undefined;
-  }
-  function historySince(floor: number | undefined): PromptMessage[] {
-    const rawGroups = prepared.metadata?.historyIdGroups;
-    const legacyHistory = prepared.metadata?.historyIds;
-    const groups: string[][] | undefined = Array.isArray(rawGroups)
-      ? (rawGroups as unknown[]).map((entry) =>
-          Array.isArray(entry) ? entry.filter((v): v is string => typeof v === 'string') : [],
-        )
-      : Array.isArray(legacyHistory)
-        ? (legacyHistory as unknown[]).map((entry) => (typeof entry === 'string' ? [entry] : []))
-        : undefined;
-    if (floor === undefined || !groups) return handoffMessages();
-    const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    if (prior.length !== groups.length) return handoffMessages();
-    const current = handoffMessages();
-    const recent = prior.filter((_, index) => groups[index]!.some((id) => (sequenceOf(id) ?? -1) >= floor));
-    while (recent.length > 0 && recent[0]!.role !== 'user') {
-      recent.shift();
-    }
-    return [
-      ...current.filter((item) => item.role === 'system'),
-      ...recent,
-      ...current.filter((item) => item.role === 'user'),
-    ];
-  }
+  const handoffMessages = () => buildHandoffMessages(run, prepared);
+  const boundedHandoffMessages = (targetContextWindow?: number) =>
+    buildBoundedHandoffMessages({
+      store,
+      run,
+      prepared,
+      handoffPolicy,
+      nonOwnerOrigin,
+      isGroupChannel,
+      rawSessionId,
+      targetContextWindow,
+    });
+  const sequenceOf = (id: unknown) => resolveMessageSequence(store, isOwned, prepared.sessionRef, id);
+  const historySince = (floor: number | undefined) => buildHistorySince({ store, run, prepared, isOwned, floor });
   const needsTools = (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools === true;
   const history = prepared.metadata?.historyIds;
   const allowFreshRoute =
@@ -1197,68 +1065,28 @@ export async function dispatch(
         selection.kind === 'direct'
           ? undefined
           : makeSwitchOffer(candidate, connection, effectiveCode, true, blockedReason);
-      const evaluateMidTurnAutoFallback = ():
-        | { kind: 'continue' }
-        | { kind: 'blocked'; reason: NonNullable<SwitchOffer['autoFallbackBlockedReason']> }
-        | { kind: 'none' } => {
-        if (
-          !snapshot.autoFallback ||
-          selection.kind === 'direct' ||
-          requiresVerification ||
-          !isMidTurnAutoFallbackEligibleCode(effectiveCode)
-        ) {
-          return { kind: 'none' };
-        }
-        if (output) return { kind: 'blocked', reason: 'mid_turn_output' };
-        if (nonReplayableActivity) return { kind: 'none' };
-        if (midTurnFallbackCount >= MAX_MID_TURN_FALLBACKS) {
-          return { kind: 'blocked', reason: 'fallback_limit' };
-        }
-        const peek = resolve(store, selection, {
-          ...baseOptions,
-          ...resolveAvailabilityOptions(),
+      const evaluateMidTurnAutoFallback = () =>
+        evaluateMidTurnAutoFallbackDecision({
+          store,
+          selection,
+          snapshot,
+          baseOptions,
+          availabilityOptions: resolveAvailabilityOptions(),
           approved,
           initialDestination,
           reservedDestination,
           permitted,
-          excluded: attempted,
+          attempted,
           rejectedConnections,
-          preferredKind: connection.kind,
-          preferredAccount: connection.id,
-          reservations: false,
+          connection,
+          handoffPolicy,
+          effectiveCode,
+          requiresVerification,
+          output,
+          nonReplayableActivity,
+          midTurnFallbackCount,
+          maxMidTurnFallbacks: MAX_MID_TURN_FALLBACKS,
         });
-        const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
-        if (!nextCandidate?.connection || !nextCandidate.model) {
-          const hasHandoffCandidate = peek.candidates.some(
-            (item) =>
-              item.connection &&
-              item.model &&
-              !attempted.has(item.key) &&
-              !rejectedConnections.has(item.connectionId) &&
-              item.status === 'needs_handoff' &&
-              !item.retryAt,
-          );
-          return hasHandoffCandidate ? { kind: 'blocked', reason: 'handoff_policy' } : { kind: 'none' };
-        }
-        const nextIdentity = destination(nextCandidate.connection);
-        const nextSameProvider = Boolean(
-          handoffPolicy !== 'strict_always_ask' &&
-            providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
-        );
-        const nextRouteTrusted = Boolean(
-          handoffPolicy === 'trust_configured_routes' && snapshot.route && !snapshot.route.automatic,
-        );
-        const nextRequiresHandoff =
-          nextCandidate.status === 'needs_handoff' ||
-          (nextCandidate.connection.id !== connection.id &&
-            !approved.has(nextIdentity) &&
-            !nextSameProvider &&
-            !nextRouteTrusted);
-        if (nextRequiresHandoff) {
-          return { kind: 'blocked', reason: 'handoff_policy' };
-        }
-        return nextCandidate.status === 'eligible' ? { kind: 'continue' } : { kind: 'none' };
-      };
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
           const fallbackDecision = evaluateMidTurnAutoFallback();
