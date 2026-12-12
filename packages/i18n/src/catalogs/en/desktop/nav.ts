@@ -64,7 +64,7 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.notEditableOverRelayRemote': 'Not editable over relay/remote mode. Change this on the host computer.',
   'desktop.nav.offline': 'Offline',
   'desktop.nav.onTheHostComputerOpen':
-    'On the host computer, open Settings → Remote & Mobile → Pair device and copy the pairing link.',
+    'On the target computer, open Settings → Remote Access, click Pair new device, then click Copy link and paste it here.',
   'desktop.nav.openThisComputerAutomaticallyWhen': 'Open this computer automatically when TideHand launches',
   'desktop.nav.optionalSharedContextGoalsOr': 'Optional shared context, goals, or output format…',
   'desktop.nav.organize': 'Organize',

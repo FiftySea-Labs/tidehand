@@ -185,7 +185,7 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.quill': '羽笔',
   'desktop.base.quillPreview': '初稿审阅',
   'desktop.base.quillRole': '文稿写作',
-  'desktop.base.remote': '远程与手机',
+  'desktop.base.remote': '远程连接',
   'desktop.base.request': '授权请求',
   'desktop.base.researchPrompt': '能按主题整理一下研究笔记吗？',
   'desktop.base.researchReply': '我把笔记分成了访谈、待解决的问题和参考资料三类。',

@@ -907,7 +907,7 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
             createdAt: Date.now(),
             configuredModels: true,
             configStatus: 'passed',
-            catalogStatus: 'passed',
+            catalogStatus: 'unverified',
             authStatus: 'passed',
           };
 
@@ -926,23 +926,57 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
         }));
 
       let initialModels = presetModels;
-      if (initialModels.length === 0 && runtime.pi.catalog) {
+      let liveDiscovered = false;
+      if (runtime.pi.catalog) {
         try {
           const resolvedCreds = (await oauth.resolveCredentials(secretId)) ?? { apiKey: blob.access_token };
           const catalogTarget: Connection = resolvedCreds.baseUrl
             ? { ...connection, baseUrl: resolvedCreds.baseUrl }
             : connection;
-          const discovered = await runtime.pi.catalog(catalogTarget, resolvedCreds);
+          const discovered = await new Promise<ListedModel[]>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('OAUTH_INITIAL_CATALOG_TIMEOUT')), 8_000);
+            timer.unref?.();
+            Promise.resolve(runtime.pi.catalog!(catalogTarget, resolvedCreds))
+              .then((models) => {
+                clearTimeout(timer);
+                resolve(models);
+              })
+              .catch((err) => {
+                clearTimeout(timer);
+                reject(err);
+              });
+          });
           if (discovered.length > 0) {
-            initialModels = discovered;
+            const presetById = new Map(presetModels.map((item) => [item.modelId.toLowerCase(), item]));
+            initialModels = discovered.map((item) => {
+              const matched = presetById.get(item.modelId.toLowerCase());
+              if (!matched) return { ...item, protocol: item.protocol ?? protocol };
+              return {
+                ...matched,
+                ...item,
+                name: item.name && item.name !== item.modelId ? item.name : matched.name,
+                contextWindow: item.contextWindow ?? matched.contextWindow,
+                maxOutput: item.maxOutput ?? matched.maxOutput,
+                images: item.images ?? matched.images,
+                efforts: item.efforts ?? matched.efforts,
+                price: item.price ?? matched.price,
+                protocol: item.protocol ?? matched.protocol ?? protocol,
+                ...(item.endpoint || matched.endpoint ? { endpoint: item.endpoint ?? matched.endpoint } : {}),
+              };
+            });
+            liveDiscovered = true;
             if (resolvedCreds.baseUrl) connection.baseUrl = resolvedCreds.baseUrl;
           }
         } catch {
-          // Leave initialModels empty and surface failed catalogStatus below.
+          // Fall back cleanly to static preset models when initial live discovery fails or times out.
         }
       }
       if (initialModels.length === 0) {
         connection.catalogStatus = 'failed';
+      } else if (liveDiscovered) {
+        connection.catalogStatus = 'passed';
+      } else {
+        connection.catalogStatus = 'unverified';
       }
 
       try {
@@ -950,6 +984,10 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           store.put(TABLE.connection, connection);
           if (initialModels.length) {
             storeCatalog(connection, initialModels, fingerprint);
+            if (!liveDiscovered) {
+              const afterCatalog = store.get<Connection>(TABLE.connection, connection.id) ?? connection;
+              store.put(TABLE.connection, { ...afterCatalog, catalogStatus: 'unverified' });
+            }
           }
         });
       } catch (error) {

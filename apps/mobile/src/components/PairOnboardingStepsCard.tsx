@@ -44,7 +44,7 @@ const ONBOARDING_STEPS: readonly StepItem[] = [
 
 /**
  * Calm single-layer L2/L3 architectural onboarding stepper card mapping 1:1
- * to Mac Desktop Settings > Remote & Mobile pairing workflow.
+ * to Mac Desktop Settings > Remote Access pairing workflow.
  */
 export const PairOnboardingStepsCard = React.memo(function PairOnboardingStepsCard({
   language,

@@ -114,6 +114,7 @@ export function ProviderEndpointForm(props: {
   const [selected, setSelected] = createSignal(
     new Set(props.preset?.models.filter((item) => item.recommended).map((item) => item.modelId)),
   );
+  const [selectionTouched, setSelectionTouched] = createSignal(false);
   const [added, setAdded] = createSignal<Suggested[]>([]);
   const [query, setQuery] = createSignal('');
   const verify = createHostAction();
@@ -212,11 +213,23 @@ export function ProviderEndpointForm(props: {
       (models) => {
         if (draft !== baseUrl() || currentProtocol !== protocol() || step() !== 'models') return;
         setFound({ url: draft, protocol: currentProtocol, models });
-        if (!selected().size) {
-          if (isMagpie && models.length > 0) {
+        if (!selectionTouched() && models.length > 0) {
+          if (isMagpie) {
             setSelected(new Set(models.slice(0, 50).map((item) => item.modelId)));
-          } else if (models.length === 1) {
-            choose(models[0].modelId, true);
+          } else if (models.length <= 20) {
+            setSelected(new Set(models.map((item) => item.modelId)));
+          } else {
+            const presetRecommended = new Set(
+              (props.preset?.models ?? []).filter((item) => item.recommended).map((item) => item.modelId),
+            );
+            const matchedRecommended = models
+              .filter((item) => presetRecommended.has(item.modelId))
+              .map((item) => item.modelId);
+            setSelected(
+              new Set(
+                matchedRecommended.length > 0 ? matchedRecommended : models.slice(0, 6).map((item) => item.modelId),
+              ),
+            );
           }
         }
       },
@@ -224,6 +237,7 @@ export function ProviderEndpointForm(props: {
   }
 
   function choose(id: string, checked: boolean) {
+    setSelectionTouched(true);
     setSelected((current) => {
       const next = new Set(current);
       if (checked) next.add(id);
@@ -233,6 +247,7 @@ export function ProviderEndpointForm(props: {
   }
 
   function selectAllVisible(checked: boolean) {
+    setSelectionTouched(true);
     setSelected((current) => {
       const next = new Set(current);
       for (const item of visible()) {

@@ -384,3 +384,61 @@ test('mergeRemoteRunOverlay preserves unmatched stepNote textReset even when ite
   const mergedNext = mergeRemoteRunOverlay(caughtUpAuthoritative, afterNextDelta['run-reset']);
   assert.equal(mergedNext.text, 'Final post-tool reply. Next sentence.');
 });
+
+test('parseOverlayStep maps tool summary to step.summary without leaking it into step.error', () => {
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-tool',
+    type: 'run.step',
+    seq: 1,
+    payload: {
+      stepId: 'step-notion',
+      name: 'mcp__notion__notion-update-page',
+      label: 'Notion · notion-update-page',
+      status: 'running',
+      summary: '{"command":"insert_content","content":"Hello"}',
+    },
+  });
+  const runningStep = overlays['run-tool']?.steps?.[0];
+  assert.equal(runningStep?.summary, '{"command":"insert_content","content":"Hello"}');
+  assert.equal(runningStep?.error, undefined);
+
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-tool',
+    type: 'run.step',
+    seq: 2,
+    payload: {
+      stepId: 'step-notion',
+      name: 'mcp__notion__notion-update-page',
+      label: 'Notion · notion-update-page',
+      status: 'confirmed',
+      summary: '{"command":"insert_content","content":"Hello"}',
+      endedAt: 2_000,
+    },
+  });
+  const confirmedStep = overlays['run-tool']?.steps?.[0];
+  assert.equal(confirmedStep?.status, 'confirmed');
+  assert.equal(confirmedStep?.summary, '{"command":"insert_content","content":"Hello"}');
+  assert.equal(confirmedStep?.error, undefined);
+
+  // Explicit tool error is still preserved alongside errorDetail when failed.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-tool',
+    type: 'run.step',
+    seq: 3,
+    payload: {
+      stepId: 'step-fail',
+      name: 'schedule_create',
+      label: 'Create schedule',
+      status: 'failed',
+      summary: '{"frequency":"daily"}',
+      error: 'MISSING_SCHEDULE_INSTRUCTION',
+      errorDetail: 'instruction',
+    },
+  });
+  const failedStep = overlays['run-tool']?.steps?.[1];
+  assert.equal(failedStep?.status, 'failed');
+  assert.equal(failedStep?.summary, '{"frequency":"daily"}');
+  assert.equal(failedStep?.error, 'MISSING_SCHEDULE_INSTRUCTION');
+  assert.equal(failedStep?.errorDetail, 'instruction');
+});

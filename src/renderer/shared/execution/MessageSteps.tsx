@@ -367,7 +367,7 @@ export function MessageSteps(props: {
                               <Show when={step.summary}>
                                 <small class="muted">{step.summary}</small>
                               </Show>
-                              <Show when={step.error}>
+                              <Show when={step.error && step.status !== 'confirmed'}>
                                 <small class="step-error">{formatStepError(step.error, step.errorDetail, t)}</small>
                               </Show>
                             </span>

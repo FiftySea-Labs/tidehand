@@ -86,7 +86,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.pairPasteAction': 'Paste pairing link',
   'mobile.base.pairRejected': 'Pairing was declined on your Mac.',
   'mobile.base.pairScanAction': 'Scan QR code',
-  'mobile.base.pairScanGuide': 'Point camera at the QR code in Mac Settings → Remote & mobile',
+  'mobile.base.pairScanGuide': 'Point camera at the QR code in Mac Settings → Remote Access',
   'mobile.base.pairMultitaskingHint':
     'If Split View pauses the camera, switch to full screen or paste the pairing link below.',
   'mobile.base.pairTitle': 'Connect your Mac',

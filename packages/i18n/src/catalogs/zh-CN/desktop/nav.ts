@@ -65,7 +65,7 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.notEditableOverRelayRemote': '中继模式暂不支持修改，请在被控主机本机操作。',
   'desktop.nav.offline': '离线',
   'desktop.nav.onTheHostComputerOpen':
-    '在目标电脑打开「设置 → 远程连接 → 配对设备」，点击「复制配对链接」后粘贴到此处。',
+    '在目标电脑打开「设置 → 远程连接」，点击「连接新设备」，再点击「复制配对链接」粘贴到此处。',
   'desktop.nav.openThisComputerAutomaticallyWhen': '启动搭把手时自动默认进入这台电脑',
   'desktop.nav.optionalSharedContextGoalsOr': '可选：群目标、背景约定或输出规范…',
   'desktop.nav.organize': '整理',

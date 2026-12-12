@@ -51,7 +51,15 @@ function mergeStreamText(base: string | undefined, overlay: string | undefined):
 function upsertRunStep(existing: RunStep[], incoming: RunStep): RunStep[] {
   const index = existing.findIndex((item) => item.id === incoming.id);
   if (index >= 0) {
-    return existing.map((item, i) => (i === index ? { ...item, ...incoming } : item));
+    return existing.map((item, i) => {
+      if (i !== index) return item;
+      const merged: RunStep = { ...item, ...incoming };
+      if (incoming.status === 'confirmed' && !incoming.error) {
+        delete merged.error;
+        delete merged.errorDetail;
+      }
+      return merged;
+    });
   }
   return [...existing.slice(-79), incoming];
 }
@@ -139,12 +147,10 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
   const kind: RunStep['kind'] = payload.kind === 'child_run' ? 'child_run' : 'tool';
   const startedAt = typeof payload.startedAt === 'number' ? payload.startedAt : Date.now();
   const endedAt = typeof payload.endedAt === 'number' ? payload.endedAt : undefined;
-  const error =
-    typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error.trim()
-      : typeof payload.summary === 'string' && payload.summary.trim()
-        ? payload.summary.trim()
-        : undefined;
+  const summary = typeof payload.summary === 'string' && payload.summary.trim() ? payload.summary.trim() : undefined;
+  const error = typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : undefined;
+  const errorDetail =
+    typeof payload.errorDetail === 'string' && payload.errorDetail.trim() ? payload.errorDetail.trim() : undefined;
   return {
     id: rawId,
     kind,
@@ -153,7 +159,9 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
     status,
     startedAt,
     ...(endedAt !== undefined ? { endedAt } : {}),
+    ...(summary ? { summary } : {}),
     ...(error ? { error } : {}),
+    ...(errorDetail ? { errorDetail } : {}),
   };
 }
 
