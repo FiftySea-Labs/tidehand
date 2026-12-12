@@ -91,12 +91,17 @@ export function ScheduleEditor(props: {
   const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(props.existing?.modelOverride);
   const [preview, setPreview] = createSignal<number[]>();
   const previewAction = createHostAction();
-  const channelsQuery = createHostQuery<ChannelItem[]>('channels.list');
-  const pushableChannels = () =>
-    (channelsQuery.data() ?? []).filter((ch) => ch.enabled && Boolean(ch.ownerDmChatId || ch.hasOwnerDm));
+  const channelsQuery = createHostQuery<ChannelItem[] | { channels?: ChannelItem[] }>('channels.list');
+  const allChannels = (): ChannelItem[] => {
+    const raw = channelsQuery.data();
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === 'object' && Array.isArray(raw.channels)) return raw.channels;
+    return [];
+  };
+  const pushableChannels = () => allChannels().filter((ch) => ch.enabled && Boolean(ch.ownerDmChatId || ch.hasOwnerDm));
   const unavailableSelectedChannels = () => {
     const pushableSet = new Set(pushableChannels().map((ch) => ch.id));
-    const allById = new Map((channelsQuery.data() ?? []).map((ch) => [ch.id, ch]));
+    const allById = new Map(allChannels().map((ch) => [ch.id, ch]));
     return selectedChannelIds()
       .filter((id) => !pushableSet.has(id))
       .map((id) => {
@@ -182,9 +187,7 @@ export function ScheduleEditor(props: {
 
   const hasSelectedWeixinChannel = () =>
     channelDeliveryMode() === 'selected' &&
-    selectedChannelIds().some((id) =>
-      (channelsQuery.data() ?? []).some((ch) => ch.id === id && ch.platform === 'weixin'),
-    );
+    selectedChannelIds().some((id) => allChannels().some((ch) => ch.id === id && ch.platform === 'weixin'));
 
   createEffect(
     () => {
