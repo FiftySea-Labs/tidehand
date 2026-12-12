@@ -233,6 +233,7 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.verifyCode': '核对码',
   'desktop.settingsRemote.viewLog': '查看日志',
   'desktop.settingsRemote.viewResults': '仅看结果',
+  'desktop.settingsRemote.dualStackIpv6Badge': 'IPv6 双栈监听',
   'desktop.settingsRemote.publicIpv6Direct': '公网 IPv6 直连（可选）',
   'desktop.settingsRemote.publicIpv6DirectActive':
     '本人名下的 Android 或桌面端可尝试直连 {endpoint}（iOS 公网 IPv6 需配自定义 wss:// 域名，或使用 Tailscale / EasyTier）。',

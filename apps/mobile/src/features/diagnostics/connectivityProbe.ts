@@ -32,9 +32,12 @@ export interface ProbeSocketLike {
 }
 
 export interface RunConnectivityProbeOptions {
+  /** Target relay base URL. Pass empty string (`''`) in `lan_only` mode to strictly skip official relay and public DoH probes. */
   relayUrl: string;
   networkKind: MobileNetworkKind;
   directHint?: string;
+  /** Prioritized list of direct LAN / Overlay endpoints (probed alongside `directHint`). */
+  directHints?: readonly string[];
   isIos?: boolean;
   httpsTimeoutMs?: number;
   directTimeoutMs?: number;
@@ -212,13 +215,21 @@ async function probePublicDoh(
 function isExpectedUnauthenticatedWsRejection(info: { code?: number; reason?: string; message?: string }): boolean {
   if (info.code === 4401 || info.code === 1008 || info.code === 4410) return true;
   const combined = `${info.reason ?? ''} ${info.message ?? ''}`.toLowerCase();
-  // Unauthenticated `/v1/ws` probe receives HTTP 401/400 from the Relay (Apple URLSession reports NSURLErrorBadServerResponse -1011).
-  return (
-    combined.includes('401') ||
-    combined.includes('400') ||
-    combined.includes('unauthorized') ||
-    combined.includes('-1011')
-  );
+  // Explicitly reject proxy/firewall/gateway failure responses instead of treating them as healthy auth rejections.
+  if (
+    combined.includes('403') ||
+    combined.includes('502') ||
+    combined.includes('503') ||
+    combined.includes('504') ||
+    combined.includes('forbidden') ||
+    combined.includes('bad gateway') ||
+    combined.includes('service unavailable')
+  ) {
+    return false;
+  }
+  // Unauthenticated `/v1/ws` receives HTTP 401 from both Cloudflare and self-hosted TideHand relays.
+  // Platform note: iOS NSURLSession maps non-101 upgrade responses (including 401) to NSURLErrorBadServerResponse (-1011).
+  return combined.includes('401') || combined.includes('unauthorized') || combined.includes('-1011');
 }
 
 async function probeRelayWebSocketReachability(
@@ -228,6 +239,9 @@ async function probeRelayWebSocketReachability(
   now: () => number,
   outerSignal?: AbortSignal,
 ): Promise<{ ok: boolean; latencyMs: number }> {
+  if (outerSignal?.aborted) {
+    return { ok: false, latencyMs: 0 };
+  }
   let wsUrl: string;
   try {
     const parsed = new URL(relayUrl);
@@ -243,17 +257,26 @@ async function probeRelayWebSocketReachability(
   return new Promise<{ ok: boolean; latencyMs: number }>((resolve) => {
     let settled = false;
     let lastErrorMessage = '';
-    const ws = createSocket(wsUrl);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let ws: ProbeSocketLike | undefined;
 
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       outerSignal?.removeEventListener('abort', onOuterAbort);
-      try {
-        ws.close(1000, 'probe_done');
-      } catch {
-        // Ignore close errors during probe cleanup.
+      if (ws) {
+        ws.onopen = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close(1000, 'probe_done');
+        } catch {
+          // Ignore close errors during probe cleanup.
+        }
       }
       resolve({ ok, latencyMs: Math.max(0, Math.round(now() - startedAt)) });
     };
@@ -265,7 +288,14 @@ async function probeRelayWebSocketReachability(
     }
     outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
 
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    try {
+      ws = createSocket(wsUrl);
+    } catch {
+      finish(false);
+      return;
+    }
+
+    timer = setTimeout(() => finish(false), timeoutMs);
 
     ws.onopen = () => finish(true);
     ws.onerror = (ev) => {
@@ -312,6 +342,24 @@ export function classifyConnectivityVerdict(params: {
   return 'dns_or_network_blocked';
 }
 
+async function probeFirstReachableDirect(
+  candidates: readonly string[],
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  now: () => number,
+  outerSignal?: AbortSignal,
+): Promise<{ ok: boolean; latencyMs: number } | undefined> {
+  if (candidates.length === 0) return undefined;
+  let lastLatency = 0;
+  for (const hint of candidates.slice(0, 3)) {
+    if (outerSignal?.aborted) return { ok: false, latencyMs: lastLatency };
+    const res = await probeDirectHealth(hint, timeoutMs, fetchImpl, now, outerSignal);
+    lastLatency = res.latencyMs;
+    if (res.ok) return res;
+  }
+  return { ok: false, latencyMs: lastLatency };
+}
+
 /**
  * Executes a 4-step read-only, strictly redacted connectivity self-check without
  * sending any relay token, private key, or user conversation data.
@@ -333,54 +381,92 @@ export async function runConnectivityProbe(
     };
   }
 
-  let relayHostname = '';
-  try {
-    relayHostname = new URL(options.relayUrl).hostname;
-  } catch {
-    relayHostname = '';
+  const candidateList: string[] = [];
+  for (const raw of [...(options.directHints ?? []), ...(options.directHint ? [options.directHint] : [])]) {
+    const trimmed = raw.trim();
+    if (!trimmed || candidateList.includes(trimmed)) continue;
+    if (!options.isIos || isIosAtsSafeDirectEndpoint(trimmed)) {
+      candidateList.push(trimmed);
+    }
   }
 
-  const canProbeDirect = Boolean(
-    options.directHint && (!options.isIos || isIosAtsSafeDirectEndpoint(options.directHint)),
-  );
+  const trimmedRelayUrl = options.relayUrl.trim();
+  let relayHostname = '';
+  let relayUrlValid = false;
+  if (trimmedRelayUrl) {
+    try {
+      const parsed = new URL(trimmedRelayUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        relayHostname = parsed.hostname;
+        relayUrlValid = Boolean(relayHostname);
+      }
+    } catch {
+      relayUrlValid = false;
+    }
+  }
+
+  // Strict zero-official-traffic mode (`lan_only` / empty relayUrl) or malformed relay URL:
+  // probe direct candidates only without touching any external relay or public DoH server.
+  if (!trimmedRelayUrl || !relayUrlValid) {
+    const directRes = await probeFirstReachableDirect(
+      candidateList,
+      options.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS,
+      fetchImpl,
+      now,
+      options.signal,
+    );
+    const verdict = classifyConnectivityVerdict({
+      networkKind: options.networkKind,
+      httpsOk: false,
+      directOk: directRes?.ok,
+      dohReachable: false,
+    });
+    return {
+      at,
+      verdict,
+      networkKind: options.networkKind,
+      httpsOk: false,
+      ...(directRes ? { directOk: directRes.ok, directLatencyMs: directRes.latencyMs } : {}),
+    };
+  }
 
   const httpsPromise = probeHttpsHealth(
-    options.relayUrl,
+    trimmedRelayUrl,
     options.httpsTimeoutMs ?? DEFAULT_HTTPS_TIMEOUT_MS,
     fetchImpl,
     now,
     options.signal,
   );
-  const directPromise = canProbeDirect
-    ? probeDirectHealth(
-        options.directHint!,
-        options.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS,
-        fetchImpl,
-        now,
-        options.signal,
-      )
-    : Promise.resolve(undefined);
+  const directPromise = probeFirstReachableDirect(
+    candidateList,
+    options.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS,
+    fetchImpl,
+    now,
+    options.signal,
+  );
 
   const [httpsRes, directRes] = await Promise.all([httpsPromise, directPromise]);
 
   let wsRes: { ok: boolean; latencyMs: number } | undefined;
   let dohRes: { reachable: boolean; resolvedCount: number } | undefined;
 
-  if (httpsRes.ok) {
-    wsRes = await probeRelayWebSocketReachability(
-      options.relayUrl,
-      options.wsTimeoutMs ?? DEFAULT_WS_TIMEOUT_MS,
-      createSocket,
-      now,
-      options.signal,
-    );
-  } else {
-    dohRes = await probePublicDoh(
-      relayHostname,
-      options.dohTimeoutMs ?? DEFAULT_DOH_TIMEOUT_MS,
-      fetchImpl,
-      options.signal,
-    );
+  if (!options.signal?.aborted) {
+    if (httpsRes.ok) {
+      wsRes = await probeRelayWebSocketReachability(
+        trimmedRelayUrl,
+        options.wsTimeoutMs ?? DEFAULT_WS_TIMEOUT_MS,
+        createSocket,
+        now,
+        options.signal,
+      );
+    } else {
+      dohRes = await probePublicDoh(
+        relayHostname,
+        options.dohTimeoutMs ?? DEFAULT_DOH_TIMEOUT_MS,
+        fetchImpl,
+        options.signal,
+      );
+    }
   }
 
   const verdict = classifyConnectivityVerdict({

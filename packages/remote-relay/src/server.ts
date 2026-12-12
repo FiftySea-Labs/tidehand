@@ -936,11 +936,15 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
   let boundHost = requestedHost;
   const listenOnHost = (host: string, ipv6Only?: boolean) =>
     new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
+      const onError = (err: Error) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
       const onListening = () => {
-        server.off('error', reject);
+        server.off('error', onError);
         resolve();
       };
+      server.once('error', onError);
       if (ipv6Only !== undefined) {
         server.listen({ port: options.port ?? 0, host, ipv6Only }, onListening);
       } else {

@@ -176,3 +176,86 @@ test('AC-P1-6 & AC-P1-7: buildRedactedMobileDiagnostics includes lastConnectivit
   assert.equal(parsed.lastConnectivityProbe?.verdict, 'proxy_or_crossborder_stall');
   assert.equal(parsed.lastConnectivityProbe?.dohReachable, true);
 });
+
+test('CR regression: aborting between HTTPS and WSS probe never throws TDZ ReferenceError or leaks sockets', async () => {
+  const ac = new AbortController();
+  let createdSockets = 0;
+  let closedSockets = 0;
+
+  const fetchImpl = (async () => {
+    ac.abort();
+    return mockJsonResponse({ ok: true, protocolVersion: 1 }, 200);
+  }) as unknown as typeof fetch;
+
+  const createSocket = (_url: string): ProbeSocketLike => {
+    createdSockets++;
+    return {
+      onopen: null,
+      onerror: null,
+      onclose: null,
+      close() {
+        closedSockets++;
+      },
+    };
+  };
+
+  const summary = await runConnectivityProbe({
+    relayUrl: 'https://relay.tidehand.app',
+    networkKind: 'wifi',
+    signal: ac.signal,
+    fetchImpl,
+    createSocket,
+  });
+  assert.equal(createdSockets, 0);
+  assert.equal(closedSockets, 0);
+  assert.equal(summary.httpsOk, true);
+});
+
+test('CR regression: proxy 403/502 WS refusal is not misclassified as healthy, and lan_only skips external relay/DoH', async () => {
+  const healthyFetch = (async () => mockJsonResponse({ ok: true, protocolVersion: 1 }, 200)) as unknown as typeof fetch;
+
+  const proxy403Socket = (_url: string): ProbeSocketLike => {
+    const sock: ProbeSocketLike = { onopen: null, onerror: null, onclose: null, close() {} };
+    setTimeout(() => {
+      sock.onerror?.({ message: 'HTTP 403 Forbidden (NSURLErrorDomain error -1011.)' });
+      sock.onclose?.({ code: 1006, reason: '' });
+    }, 5);
+    return sock;
+  };
+  const blocked = await runConnectivityProbe({
+    relayUrl: 'https://relay.tidehand.app',
+    networkKind: 'wifi',
+    fetchImpl: healthyFetch,
+    createSocket: proxy403Socket,
+  });
+  assert.equal(blocked.verdict, 'http_ok_ws_blocked');
+  assert.equal(blocked.wsOk, false);
+
+  // Strict lan_only mode (empty relayUrl): probes direct Overlay/LAN only with zero official relay or DoH calls.
+  const seenUrls: string[] = [];
+  const lanOnlyFetch = (async (url: string) => {
+    const str = String(url);
+    seenUrls.push(str);
+    if (str.includes('10.126.126.1:49218/v1/health')) {
+      return mockJsonResponse({ ok: true }, 200);
+    }
+    throw new Error('unexpected external call');
+  }) as unknown as typeof fetch;
+
+  let socketCreated = false;
+  const lanOnlyRes = await runConnectivityProbe({
+    relayUrl: '',
+    networkKind: 'cellular',
+    directHints: ['[240e:3b4:1234::1]:49218', '10.126.126.1:49218'],
+    isIos: true,
+    fetchImpl: lanOnlyFetch,
+    createSocket: () => {
+      socketCreated = true;
+      return { onopen: null, onerror: null, onclose: null, close() {} };
+    },
+  });
+  assert.equal(lanOnlyRes.verdict, 'direct_ok_relay_blocked');
+  assert.equal(lanOnlyRes.directOk, true);
+  assert.equal(socketCreated, false);
+  assert.deepEqual(seenUrls, ['http://10.126.126.1:49218/v1/health']);
+});

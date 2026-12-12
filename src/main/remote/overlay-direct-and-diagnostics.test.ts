@@ -28,6 +28,7 @@ import {
   selectPublicIpv6Addresses,
   startHostLanServer,
 } from './index';
+import { selectRankedLanIpv4 } from './lan-server';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -407,9 +408,12 @@ describe('M18 overlay privacy gate & cellular overlay direct E2EE connection (AC
   });
 
   it('AC-P1-1..4: supports dual-stack IPv6 listen, EasyTier discovery, public IPv6 opt-in, and iOS ATS boundaries', async () => {
-    // 1. Public IPv6 classification and iOS ATS enforcement.
+    // 1. Public IPv6 classification and iOS ATS enforcement (including malformed & RFC 9637 rejection).
     assert.equal(isPublicGlobalIpv6('240e:3b4:1234::1'), true);
     assert.equal(isPublicGlobalIpv6('[2409:8a00:1234::5]'), true);
+    assert.equal(isPublicGlobalIpv6('240e:not-valid-ipv6'), false);
+    assert.equal(isPublicGlobalIpv6('3fff::1'), false);
+    assert.equal(isPublicGlobalIpv6('3fff:0fff::1'), false);
     assert.equal(isPublicGlobalIpv6('fe80::1%en0'), false);
     assert.equal(isPublicGlobalIpv6('fd7a:115c:a1e0::1'), false);
     assert.equal(isPublicGlobalIpv6('2001:db8::1'), false);
@@ -420,15 +424,60 @@ describe('M18 overlay privacy gate & cellular overlay direct E2EE connection (AC
     assert.equal(isIosAtsSafeDirectEndpoint('10.126.126.1:49218'), true);
     assert.equal(isIosAtsSafeDirectEndpoint('wss://home-ipv6.example.com'), true);
 
-    // 2. EasyTier JSON parsing accepts RFC 1918 / CGNAT and rejects Fake-IP / public IPv4.
+    // 2. EasyTier JSON parsing accepts RFC 1918 / CGNAT (including virtual_ip) and rejects Fake-IP / public IPv4.
     const etFlat = parseEasyTierNodeJson(JSON.stringify({ ipv4_addr: '10.126.126.1/24' }));
     assert.deepEqual(etFlat, { running: true, addresses: ['10.126.126.1'] });
     const etNested = parseEasyTierNodeJson(JSON.stringify({ node_info: { virtual_ipv4: '10.0.0.2' } }));
     assert.deepEqual(etNested, { running: true, addresses: ['10.0.0.2'] });
+    const etVirtualIp = parseEasyTierNodeJson(JSON.stringify({ virtual_ip: '10.144.144.8/24' }));
+    assert.deepEqual(etVirtualIp, { running: true, addresses: ['10.144.144.8'] });
     const etFakeIp = parseEasyTierNodeJson(JSON.stringify({ ipv4_addr: '198.18.0.1/16' }));
     assert.deepEqual(etFakeIp, { running: false, addresses: [] });
     const etPublic = parseEasyTierNodeJson(JSON.stringify({ ipv4_addr: '8.8.8.8/32' }));
     assert.deepEqual(etPublic, { running: false, addresses: [] });
+
+    // 2b. CR P0 regression: Linux `eth0` and Windows `Ethernet` physical NICs MUST NOT match EasyTier `et` regex.
+    const wiredPhysicalNics = {
+      eth0: [
+        {
+          address: '192.168.1.50',
+          netmask: '255.255.255.0',
+          family: 'IPv4' as const,
+          mac: '00:00:00:00:00:10',
+          internal: false,
+          cidr: '192.168.1.50/24',
+        },
+        {
+          address: '240e:3b4:1234::50',
+          netmask: 'ffff:ffff:ffff:ffff::',
+          family: 'IPv6' as const,
+          mac: '00:00:00:00:00:10',
+          internal: false,
+          cidr: '240e:3b4:1234::50/64',
+          scopeid: 0,
+        },
+      ],
+      Ethernet: [
+        {
+          address: '192.168.2.88',
+          netmask: '255.255.255.0',
+          family: 'IPv4' as const,
+          mac: '00:00:00:00:00:11',
+          internal: false,
+          cidr: '192.168.2.88/24',
+        },
+      ],
+    };
+    assert.deepEqual(selectRankedLanIpv4(wiredPhysicalNics), ['192.168.1.50', '192.168.2.88']);
+    assert.deepEqual(selectPublicIpv6Addresses(wiredPhysicalNics), ['[240e:3b4:1234::50]']);
+    const wiredOverlaySnap = buildOverlayDirectEndpoints({
+      port: 49218,
+      interfaces: wiredPhysicalNics,
+    });
+    assert.equal(wiredOverlaySnap.easyTierDetected, false);
+    assert.deepEqual(wiredOverlaySnap.easyTierAddresses, []);
+    assert.deepEqual(wiredOverlaySnap.endpoints, []);
+    assert.equal(classifyDirectPeerRoute('192.168.1.99', selectOverlayDirectAddresses(wiredPhysicalNics)), 'lan');
 
     // 3. Public IPv6 & EasyTier interface selection + opt-in gating.
     const fakeInterfaces = {

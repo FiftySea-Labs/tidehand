@@ -14,10 +14,12 @@ export const MAX_CUSTOM_DIRECT_ENDPOINTS = 8;
 export const MAX_PUBLIC_IPV6_ENDPOINTS = 2;
 const OVERLAY_CACHE_TTL_MS = 60_000;
 const OVERLAY_CLI_PROBE_TIMEOUT_MS = 1_500;
-const OVERLAY_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et|utun|tun|tap)/i;
-const EXPLICIT_MESH_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et)/i;
+// Matches EasyTier virtual NICs (`easytier*`, `et0`, `et-mesh`, `et_0`, `et`) without ever matching `eth0` or `Ethernet`.
+export const EASYTIER_IFACE_RE = /^(?:easytier|et(?=[0-9_-]|$))/i;
+const OVERLAY_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et(?=[0-9_-]|$)|utun|tun|tap)/i;
+const EXPLICIT_MESH_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et(?=[0-9_-]|$))/i;
 const VIRTUAL_IFACE_RE =
-  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et|feth)/i;
+  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et(?=[0-9_-]|$)|feth)/i;
 const VALID_HOSTNAME_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 export interface TailscaleStatusInfo {
@@ -84,6 +86,8 @@ export function classifyDirectPeerRoute(
   if (isTailscaleIpv4(cleaned) || isTailscaleIpv6(cleaned) || isPublicGlobalIpv6(cleaned)) {
     return 'overlay';
   }
+  // Heuristic: match virtual mesh RFC 1918 peers within the same /24 subnet as a known overlay interface.
+  // Used strictly for UI route classification (`'overlay'` vs `'lan'`); does not affect E2EE or M18 ACL enforcement.
   if (knownOverlayAddresses && knownOverlayAddresses.length > 0 && isPrivateRfc1918Ipv4(cleaned)) {
     for (const candidate of knownOverlayAddresses) {
       const normalized = normalizePeerIp(candidate);
@@ -334,6 +338,7 @@ export function parseEasyTierNodeJson(raw: string): EasyTierStatusInfo | null {
     if (!source) continue;
     pushCandidate(source.ipv4_addr);
     pushCandidate(source.virtual_ipv4);
+    pushCandidate(source.virtual_ip);
     pushCandidate(source.ipv4);
     if (typeof source.ipv4_addr === 'object' && source.ipv4_addr !== null && !Array.isArray(source.ipv4_addr)) {
       const addrObj = source.ipv4_addr as Record<string, unknown>;
@@ -443,7 +448,7 @@ export function buildOverlayDirectEndpoints(params: {
     }
   }
   for (const [ifaceName, entries] of Object.entries(ifaces)) {
-    if (!/^(?:easytier|et)/i.test(ifaceName)) continue;
+    if (!EASYTIER_IFACE_RE.test(ifaceName)) continue;
     for (const entry of entries ?? []) {
       if (entry.internal || entry.family !== 'IPv4') continue;
       const valid = extractSafeEasyTierIpv4(entry.address);

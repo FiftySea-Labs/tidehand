@@ -32,7 +32,7 @@ export function isTailscaleIpv6(address: string): boolean {
 /**
  * Returns true when `address` is a globally routable public IPv6 unicast address (`2000::/3`),
  * excluding loopback (`::1`), link-local (`fe80::/10`), ULA (`fc00::/7`), multicast (`ff00::/8`),
- * IPv4-mapped (`::ffff:0:0/96`), and RFC 3849 documentation (`2001:db8::/32`) ranges.
+ * IPv4-mapped (`::ffff:0:0/96`), RFC 3849 (`2001:db8::/32`), and RFC 9637 (`3fff::/20`) documentation ranges.
  */
 export function isPublicGlobalIpv6(address: string): boolean {
   const cleaned = address
@@ -42,15 +42,35 @@ export function isPublicGlobalIpv6(address: string): boolean {
     .toLowerCase();
   if (!cleaned?.includes(':') || cleaned.includes('.')) return false;
   if (cleaned === '::' || cleaned === '::1' || cleaned.startsWith('::')) return false;
-  const firstGroup = cleaned.split(':')[0] ?? '';
+
+  // Validate full RFC 4291 IPv6 syntax via WHATWG URL parser.
+  let canonical: string;
+  try {
+    const parsed = new URL(`http://[${cleaned}]/`);
+    canonical = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!canonical.includes(':') || canonical.startsWith('::')) return false;
+
+  const groups = canonical.split(':');
+  const firstGroup = groups[0] ?? '';
   if (!/^[0-9a-f]{1,4}$/.test(firstGroup)) return false;
   const firstHextet = Number.parseInt(firstGroup, 16);
   // Global Unicast Address space is 2000::/3 (first hextet 0x2000..0x3fff).
   if (firstHextet < 0x2000 || firstHextet > 0x3fff) return false;
   // Exclude RFC 3849 documentation prefix 2001:db8::/32.
   if (firstHextet === 0x2001) {
-    const secondGroup = cleaned.split(':')[1] ?? '';
+    const secondGroup = groups[1] ?? '';
     if (/^[0-9a-f]{1,4}$/.test(secondGroup) && Number.parseInt(secondGroup, 16) === 0x0db8) {
+      return false;
+    }
+  }
+  // Exclude RFC 9637 documentation prefix 3fff::/20 (3fff:0000::..3fff:0fff::).
+  if (firstHextet === 0x3fff) {
+    const secondGroup = groups[1] ?? '';
+    const secondHextet = secondGroup === '' ? 0 : Number.parseInt(secondGroup, 16);
+    if (!Number.isNaN(secondHextet) && secondHextet <= 0x0fff) {
       return false;
     }
   }

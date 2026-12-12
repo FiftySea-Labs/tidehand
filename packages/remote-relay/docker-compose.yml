@@ -26,7 +26,7 @@ services:
     volumes:
       - relay-data:/data
     environment:
-      TIDEHAND_RELAY_HOST: "0.0.0.0"
+      TIDEHAND_RELAY_HOST: "${TIDEHAND_RELAY_HOST:-0.0.0.0}"
       TIDEHAND_RELAY_PORT: "8443"
       TIDEHAND_RELAY_DATA_DIR: "/data"
 

@@ -627,6 +627,11 @@ export function createRemoteService(options: RemoteServiceOptions) {
         dispatchWebhook: options.dispatchWebhook,
         now,
       });
+      if (settings.allowOverlayDirect !== false) {
+        // Warm Tailscale / EasyTier discovery cache in the background on cold start
+        // so early inbound overlay peers are classified accurately without blocking startup.
+        void overlayDiscovery.refresh(false);
+      }
     }
 
     // Strict zero-official-relay boundary: in `lan_only`, never dial any relay; in `custom`, ONLY dial `customRelayUrl`.

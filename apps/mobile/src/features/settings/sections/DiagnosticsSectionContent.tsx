@@ -37,7 +37,7 @@ import {
  * Connection diagnostics summary, recent security events, redacted JSON export,
  * and non-production Relay environment switcher (`testEntryEnabled`).
  */
-export function DiagnosticsSectionContent() {
+export function DiagnosticsSectionContent(props?: { autoRunCheck?: boolean }) {
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const testEntryEnabled = useHostSessionStore((s) => s.testEntryEnabled);
@@ -55,6 +55,7 @@ export function DiagnosticsSectionContent() {
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const diagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const probeAbortRef = useRef<AbortController | null>(null);
+  const autoCheckedRef = useRef(false);
   const [checkingConnectivity, setCheckingConnectivity] = useState(false);
   const [connectivityResult, setConnectivityResult] = useState<RedactedConnectivityProbeSummary | null>(null);
   const [probingEnv, setProbingEnv] = useState(false);
@@ -120,20 +121,43 @@ export function DiagnosticsSectionContent() {
     setCheckingConnectivity(true);
     try {
       const networkKind = await resolveCurrentNetworkKind();
-      const targetRelayUrl = resolveMobileEffectiveRelayUrl(
-        activeHost?.relayUrl || OFFICIAL_RELAY_URLS[relayEnv],
-        testEntryEnabled,
-        relayEnv,
+      // Preserve strict zero-official-traffic isolation when paired in `lan_only` mode (`activeHost.relayUrl === ''`).
+      const targetRelayUrl = activeHost
+        ? activeHost.relayUrl
+          ? resolveMobileEffectiveRelayUrl(activeHost.relayUrl, testEntryEnabled, relayEnv)
+          : ''
+        : OFFICIAL_RELAY_URLS[relayEnv];
+      const activePoolProfile = activeHost
+        ? hostPoolEntries.find((entry) => entry.profile.hostId === activeHost.hostId)?.profile
+        : undefined;
+      const lanCandidates = [activePoolProfile?.dynamicLanHint, activePoolProfile?.lanHint, activeHost?.lanHint].filter(
+        (h): h is string => Boolean(h?.trim()),
       );
+      const overlayCandidates = [
+        ...(activePoolProfile?.overlayHints ?? []),
+        ...(activeHost?.overlayHints ?? []),
+      ].filter((h): h is string => Boolean(h?.trim()));
+      const directHints =
+        networkKind === 'wifi' ? [...lanCandidates, ...overlayCandidates] : [...overlayCandidates, ...lanCandidates];
+
       const summary = await runConnectivityProbe({
         relayUrl: targetRelayUrl,
         networkKind,
-        directHint: activeHost?.lanHint,
+        directHints,
         isIos: Platform.OS === 'ios',
         signal: ctrl.signal,
       });
       if (!ctrl.signal.aborted) {
         setConnectivityResult(summary);
+      }
+    } catch {
+      if (!ctrl.signal.aborted) {
+        setConnectivityResult({
+          at: new Date().toISOString(),
+          verdict: 'dns_or_network_blocked',
+          networkKind: 'wifi',
+          httpsOk: false,
+        });
       }
     } finally {
       if (probeAbortRef.current === ctrl) {
@@ -142,6 +166,13 @@ export function DiagnosticsSectionContent() {
       }
     }
   }
+
+  useEffect(() => {
+    if (props?.autoRunCheck && !autoCheckedRef.current) {
+      autoCheckedRef.current = true;
+      void handleRunConnectivityCheck();
+    }
+  }, [props?.autoRunCheck]);
 
   function showTransientNotice(message: string) {
     setDiagNotice(message);

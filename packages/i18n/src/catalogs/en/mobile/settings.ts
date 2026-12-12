@@ -10,6 +10,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.approvalsDelegatedToOwner': 'Approvals delegated to owner',
   'mobile.settings.autoNoGms': 'Auto (No GMS)',
   'mobile.settings.checkConnectivity': 'Check network connectivity',
+  'mobile.settings.checkNetworkShort': 'Check network',
   'mobile.settings.checkingConnectivity': 'Checking connectivity…',
   'mobile.settings.connectionSecurityDiagnostics': 'Connection security & diagnostics',
   'mobile.settings.copiedToClipboard': 'Copied to clipboard',

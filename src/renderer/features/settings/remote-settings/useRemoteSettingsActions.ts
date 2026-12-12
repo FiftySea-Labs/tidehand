@@ -321,7 +321,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           tailscaleDnsName: prev.overlay?.tailscaleDnsName,
           easyTierDetected: prev.overlay?.easyTierDetected ?? false,
           publicIpv6Enabled: enabled,
-          publicIpv6Endpoints: enabled ? (prev.overlay?.publicIpv6Endpoints ?? []) : [],
+          publicIpv6Endpoints: enabled ? (prev.overlay?.publicIpv6Endpoints ?? ['[240e:db0:preview::1]:49218']) : [],
           endpoints: prev.overlay?.endpoints ?? [],
           customEndpoints: prev.overlay?.customEndpoints ?? [],
         },

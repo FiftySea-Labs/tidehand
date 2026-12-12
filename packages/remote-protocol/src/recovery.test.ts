@@ -860,12 +860,18 @@ test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tier
 
   const seenContexts: RecoveryConnectContext[] = [];
   let abortFired = false;
+  let resolveSecondInFlight: (() => void) | undefined;
+  const secondInFlightReady = new Promise<void>((resolve) => {
+    resolveSecondInFlight = resolve;
+  });
+
   const ctrl = new ConnectionRecoveryController({
     connect: async (_reason, signal, ctx) => {
       if (ctx) seenContexts.push(ctx);
       if (seenContexts.length === 1) {
         throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
       }
+      resolveSecondInFlight?.();
       return await new Promise((_resolve, reject) => {
         signal?.addEventListener(
           'abort',
@@ -878,12 +884,15 @@ test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tier
       });
     },
     disconnect: () => {},
-    random: () => 0.5,
+    // Minimum jitter (0.8x of 1000ms = 800ms) so the scheduled retry advances cleanly to attempt 2 (`retryIndex: 1`).
+    random: () => 0,
   });
   ctrl.start();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(seenContexts.length, 1);
+  await secondInFlightReady;
+  assert.equal(seenContexts.length, 2);
   assert.deepEqual(seenContexts[0], { attempt: 1, retryIndex: 0 });
+  assert.deepEqual(seenContexts[1], { attempt: 2, retryIndex: 1 });
+  ctrl.cancelInFlightConnect('user_cancelled');
+  assert.equal(abortFired, true);
   ctrl.stop();
-  assert.equal(abortFired, false);
 });

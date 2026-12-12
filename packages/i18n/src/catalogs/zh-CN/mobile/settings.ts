@@ -11,6 +11,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.approvalsDelegatedToOwner': '审批委托主机管理员',
   'mobile.settings.autoNoGms': '自动（无 GMS 开启）',
   'mobile.settings.checkConnectivity': '检查网络连通性',
+  'mobile.settings.checkNetworkShort': '检查网络',
   'mobile.settings.checkingConnectivity': '正在检查网络连通性…',
   'mobile.settings.connectionSecurityDiagnostics': '连接安全与状态详情',
   'mobile.settings.copiedToClipboard': '已复制到剪贴板',

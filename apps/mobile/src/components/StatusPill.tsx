@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { resolveClientConnectionIndicator, type ConnectionState } from '@tidehand/remote-protocol';
 import { useShallow } from 'zustand/react/shallow';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
+
+const REPEATED_CONNECT_ERROR_REASONS = new Set([
+  'RELAY_CONNECT_TIMEOUT',
+  'RELAY_CONNECT_ERROR',
+  'CONNECT_TIMEOUT',
+  'HANDSHAKE_TIMEOUT',
+]);
 
 export function StatusPill(props: {
   state: ConnectionState;
@@ -14,6 +22,7 @@ export function StatusPill(props: {
   onRepair?: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const router = useRouter();
   const { state, language } = props;
   const { hydrationState, quietStartUntil } = useHostSessionStore(
     useShallow((s) => ({
@@ -91,6 +100,10 @@ export function StatusPill(props: {
   }
 
   const indicator = resolveClientConnectionIndicator(state);
+  const showDiagnosticsShortcut =
+    state.kind === 'reconnecting' &&
+    state.attempt >= 2 &&
+    (!state.reason || REPEATED_CONNECT_ERROR_REASONS.has(state.reason));
 
   return (
     <View
@@ -114,22 +127,44 @@ export function StatusPill(props: {
       >
         {label}
       </Text>
-      {actionLabel && onAction ? (
-        <Pressable onPress={onAction} hitSlop={8}>
-          <Text
-            style={[
-              styles.action,
-              {
-                color: theme.colors.accent,
-                fontSize: theme.typography.caption,
-                fontFamily: theme.typography.fontSemiBold,
-              },
-            ]}
+      <View style={styles.actions}>
+        {showDiagnosticsShortcut ? (
+          <Pressable
+            onPress={() => router.push('/settings/diagnostics?autocheck=1')}
+            hitSlop={8}
+            testID="status-pill-check-network"
           >
-            {actionLabel}
-          </Text>
-        </Pressable>
-      ) : null}
+            <Text
+              style={[
+                styles.action,
+                {
+                  color: theme.colors.textSecondary,
+                  fontSize: theme.typography.caption,
+                  fontFamily: theme.typography.fontMedium,
+                },
+              ]}
+            >
+              {tMobile(language, 'mobile.settings.checkNetworkShort')}
+            </Text>
+          </Pressable>
+        ) : null}
+        {actionLabel && onAction ? (
+          <Pressable onPress={onAction} hitSlop={8}>
+            <Text
+              style={[
+                styles.action,
+                {
+                  color: theme.colors.accent,
+                  fontSize: theme.typography.caption,
+                  fontFamily: theme.typography.fontSemiBold,
+                },
+              ]}
+            >
+              {actionLabel}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -144,6 +179,12 @@ const styles = StyleSheet.create({
   },
   label: {
     flex: 1,
+  },
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flexShrink: 0,
   },
   action: {
     flexShrink: 0,

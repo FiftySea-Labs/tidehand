@@ -275,13 +275,20 @@ export function RemoteHostTransportSection(props: {
       <div class="setting-row" data-testid="remote-overlay-direct-row">
         <SwitchField
           label={t('desktop.settingsRemote.virtualLanDirectTailscaleWireguard')}
-          description={
-            (props.current.overlay?.endpoints.length ?? 0) > 0
-              ? t('desktop.settingsRemote.ownerDevicesCanConnectDirectly', {
-                  endpoints0: props.current.overlay!.endpoints[0],
-                })
-              : t('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr')
-          }
+          description={(() => {
+            const detectedTags: string[] = [];
+            if (props.current.overlay?.tailscaleDetected) detectedTags.push('Tailscale');
+            if (props.current.overlay?.easyTierDetected) detectedTags.push('EasyTier');
+            if (props.current.lan.dualStackIpv6) detectedTags.push(t('desktop.settingsRemote.dualStackIpv6Badge'));
+            const statusPrefix = detectedTags.length > 0 ? `${detectedTags.join(' · ')} · ` : '';
+            const base =
+              (props.current.overlay?.endpoints.length ?? 0) > 0
+                ? t('desktop.settingsRemote.ownerDevicesCanConnectDirectly', {
+                    endpoints0: props.current.overlay!.endpoints[0],
+                  })
+                : t('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr');
+            return `${statusPrefix}${base}`;
+          })()}
           checked={props.current.settings.allowOverlayDirect !== false}
           disabled={props.pending}
           onChange={(checked) => props.onToggleOverlayDirect(checked)}

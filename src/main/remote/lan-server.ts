@@ -11,12 +11,15 @@ import {
 } from '@tidehand/remote-protocol';
 import { RelayHttpError, RelayPairingExchange, RelayPeerStore } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
+import { createLogger } from '../diagnostics/logger';
 import { handleLocalHttpWebhookRequest } from '../platform/webhook-http';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';
 import { classifyDirectPeerRoute } from './overlay-network';
 import { attachHostSessionRunner, type HostSessionRunner } from './session-runner';
+
+const lanServerLog = createLogger('remote:lan');
 
 const POLL_TOKEN_HEADER = 'x-tidehand-poll-token';
 const MAX_HTTP_BODY_BYTES = 64 * 1024;
@@ -123,7 +126,7 @@ export function wrapWsAsTransportLink(ws: WebSocket, mode: 'lan' | 'overlay' | '
 }
 
 const VIRTUAL_IFACE_RE =
-  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et|feth)/i;
+  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et(?=[0-9_-]|$)|feth)/i;
 
 function isPrivateLanIpv4(address: string): boolean {
   const parts = address.split('.').map(Number);
@@ -461,11 +464,15 @@ export async function startHostLanServer(options: LanServerOptions) {
 
   const listenOnTarget = (port: number, host: string, ipv6Only?: boolean) =>
     new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
+      const onError = (err: Error) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
       const onListening = () => {
-        server.off('error', reject);
+        server.off('error', onError);
         resolve();
       };
+      server.once('error', onError);
       if (ipv6Only !== undefined) {
         server.listen({ port, host, ipv6Only }, onListening);
       } else {
@@ -491,6 +498,10 @@ export async function startHostLanServer(options: LanServerOptions) {
       dualStackIpv6 = true;
     } catch (err) {
       if (!isIpv6UnavailableError(err)) throw err;
+      lanServerLog.info('lan_listen_ipv4_fallback', {
+        code: (err as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+        port,
+      });
       await listenOnTarget(port, '0.0.0.0');
       boundHost = '0.0.0.0';
       dualStackIpv6 = false;
@@ -537,7 +548,12 @@ export async function startHostLanServer(options: LanServerOptions) {
     }
   }
 
-  const hostForLocalUrl = boundHost === '0.0.0.0' || boundHost === '::' ? '127.0.0.1' : boundHost;
+  const hostForLocalUrl =
+    boundHost === '0.0.0.0' || boundHost === '::'
+      ? '127.0.0.1'
+      : boundHost.includes(':')
+        ? `[${boundHost}]`
+        : boundHost;
   const computeLanHints = (): string[] => {
     const addrs = listLocalLanIpv4();
     if (addrs.length > 0) return addrs.map((ip) => `${ip}:${boundPort}`);

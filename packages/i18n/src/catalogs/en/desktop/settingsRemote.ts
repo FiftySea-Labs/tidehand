@@ -243,6 +243,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.verifyCode': 'Verify code',
   'desktop.settingsRemote.viewLog': 'View log',
   'desktop.settingsRemote.viewResults': 'View results',
+  'desktop.settingsRemote.dualStackIpv6Badge': 'IPv6 dual-stack',
   'desktop.settingsRemote.publicIpv6Direct': 'Public IPv6 direct (opt-in)',
   'desktop.settingsRemote.publicIpv6DirectActive':
     'Owner devices on Android or Desktop can try {endpoint} directly (iOS requires a custom wss:// domain or Tailscale/EasyTier).',
