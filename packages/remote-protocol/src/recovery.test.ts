@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   APP_BACKGROUND_KEEP_MS,
+  computeAdaptiveRelayTimeouts,
   CONGESTED_MIN_BACKOFF_MS,
   ConnectionRecoveryController,
   DEFAULT_STABLE_ONLINE_RESET_MS,
@@ -17,6 +18,7 @@ import {
   WORKSPACE_CACHE_TTL_MS,
   WorkspaceFrameCache,
   type ConnectionState,
+  type RecoveryConnectContext,
 } from './index';
 
 function createMemoryKv() {
@@ -827,4 +829,61 @@ test('AC-M15-11: short-lived online drops and relay congestion closes (1013/4429
     }
     connectFailCtrl.stop();
   }
+});
+
+test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tiered deadlines per retry', async () => {
+  assert.deepEqual(computeAdaptiveRelayTimeouts(0), {
+    relayConnectTimeoutMs: 8_000,
+    handshakeTimeoutMs: 8_000,
+    overallTimeoutMs: 15_000,
+  });
+  assert.deepEqual(computeAdaptiveRelayTimeouts(1), {
+    relayConnectTimeoutMs: 12_000,
+    handshakeTimeoutMs: 10_000,
+    overallTimeoutMs: 20_000,
+  });
+  assert.deepEqual(computeAdaptiveRelayTimeouts(2), {
+    relayConnectTimeoutMs: 16_000,
+    handshakeTimeoutMs: 12_000,
+    overallTimeoutMs: 26_000,
+  });
+  assert.deepEqual(computeAdaptiveRelayTimeouts(9), {
+    relayConnectTimeoutMs: 16_000,
+    handshakeTimeoutMs: 12_000,
+    overallTimeoutMs: 26_000,
+  });
+  assert.deepEqual(computeAdaptiveRelayTimeouts(-1), {
+    relayConnectTimeoutMs: 8_000,
+    handshakeTimeoutMs: 8_000,
+    overallTimeoutMs: 15_000,
+  });
+
+  const seenContexts: RecoveryConnectContext[] = [];
+  let abortFired = false;
+  const ctrl = new ConnectionRecoveryController({
+    connect: async (_reason, signal, ctx) => {
+      if (ctx) seenContexts.push(ctx);
+      if (seenContexts.length === 1) {
+        throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
+      }
+      return await new Promise((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => {
+            abortFired = true;
+            reject(new RemoteProtocolError('TRANSPORT_ABORTED'));
+          },
+          { once: true },
+        );
+      });
+    },
+    disconnect: () => {},
+    random: () => 0.5,
+  });
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenContexts.length, 1);
+  assert.deepEqual(seenContexts[0], { attempt: 1, retryIndex: 0 });
+  ctrl.stop();
+  assert.equal(abortFired, false);
 });

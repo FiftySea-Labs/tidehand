@@ -2,6 +2,7 @@ import type { ConnectionState, EffectiveAclView, RelayEnvironment } from '@tideh
 import type { MobileLanguage } from '../../i18n';
 import type { PushRegistrationStatus } from '../notifications/pushRegistration';
 import { normalizeMobileCommit, UNKNOWN_MOBILE_COMMIT } from './buildInfo';
+import type { RedactedConnectivityProbeSummary } from './connectivityProbe';
 
 export interface MobileDiagnosticEvent {
   at: number;
@@ -34,6 +35,7 @@ export interface MobileDiagnosticReportInput {
   effectiveAcl: EffectiveAclView | null;
   pushStatus: PushRegistrationStatus | null;
   events: readonly MobileDiagnosticEvent[];
+  lastConnectivityProbe?: RedactedConnectivityProbeSummary | null;
   now?: Date;
 }
 
@@ -150,6 +152,7 @@ export function buildRedactedMobileDiagnostics(input: MobileDiagnosticReportInpu
       registered: Boolean(input.pushStatus?.registered),
       reason: input.pushStatus?.reason ?? 'ok',
     },
+    ...(input.lastConnectivityProbe ? { lastConnectivityProbe: input.lastConnectivityProbe } : {}),
     recentEvents: input.events.slice(0, 10).map((ev) => ({
       at: new Date(ev.at).toISOString(),
       hostId: ev.hostId,

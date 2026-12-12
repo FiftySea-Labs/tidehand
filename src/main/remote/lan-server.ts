@@ -51,6 +51,8 @@ export interface LanServerOptions {
     createdAt: number;
     expiresAt: number;
   }) => Promise<unknown>;
+  /** Optional provider returning active virtual overlay IPs (e.g. EasyTier / WireGuard) for inbound route classification. */
+  getKnownOverlayAddresses?: () => readonly string[];
   onConnectionChange?: () => void;
   dispatchWebhook?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   now?: () => number;
@@ -121,7 +123,7 @@ export function wrapWsAsTransportLink(ws: WebSocket, mode: 'lan' | 'overlay' | '
 }
 
 const VIRTUAL_IFACE_RE =
-  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|feth)/i;
+  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et|feth)/i;
 
 function isPrivateLanIpv4(address: string): boolean {
   const parts = address.split('.').map(Number);
@@ -349,6 +351,7 @@ export async function startHostLanServer(options: LanServerOptions) {
 
   function resolveDirectPeerRoute(req: IncomingMessage): 'lan' | 'overlay' {
     const rawSocketIp = (req.socket.remoteAddress ?? '').trim().replace(/^::ffff:/i, '');
+    const knownOverlay = options.getKnownOverlayAddresses?.();
     if (options.trustProxy && isTrustedProxyAddress(rawSocketIp, options.trustedProxyCidrs)) {
       const proto = req.headers['x-forwarded-proto'];
       const protoValue = Array.isArray(proto) ? proto[proto.length - 1] : proto;
@@ -359,9 +362,9 @@ export async function startHostLanServer(options: LanServerOptions) {
       if (forwardedIp !== rawSocketIp && !isPrivateLanIpv4(forwardedIp) && !isLoopbackHost(forwardedIp)) {
         return 'overlay';
       }
-      return classifyDirectPeerRoute(forwardedIp);
+      return classifyDirectPeerRoute(forwardedIp, knownOverlay);
     }
-    return classifyDirectPeerRoute(req.socket.remoteAddress);
+    return classifyDirectPeerRoute(req.socket.remoteAddress, knownOverlay);
   }
 
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -452,25 +455,57 @@ export async function startHostLanServer(options: LanServerOptions) {
     });
   });
 
-  const listenHost = options.host ?? '0.0.0.0';
-  const listenOnPort = (port: number) =>
+  const explicitHost = options.host;
+  let boundHost = explicitHost ?? '::';
+  let dualStackIpv6 = false;
+
+  const listenOnTarget = (port: number, host: string, ipv6Only?: boolean) =>
     new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, listenHost, () => {
+      const onListening = () => {
         server.off('error', reject);
         resolve();
-      });
+      };
+      if (ipv6Only !== undefined) {
+        server.listen({ port, host, ipv6Only }, onListening);
+      } else {
+        server.listen(port, host, onListening);
+      }
     });
 
+  const isIpv6UnavailableError = (err: unknown): boolean => {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT' || code === 'EINVAL';
+  };
+
+  const bindPort = async (port: number): Promise<void> => {
+    if (explicitHost !== undefined) {
+      await listenOnTarget(port, explicitHost, explicitHost === '::' ? false : undefined);
+      boundHost = explicitHost;
+      dualStackIpv6 = explicitHost === '::';
+      return;
+    }
+    try {
+      await listenOnTarget(port, '::', false);
+      boundHost = '::';
+      dualStackIpv6 = true;
+    } catch (err) {
+      if (!isIpv6UnavailableError(err)) throw err;
+      await listenOnTarget(port, '0.0.0.0');
+      boundHost = '0.0.0.0';
+      dualStackIpv6 = false;
+    }
+  };
+
   if (options.port !== undefined) {
-    await listenOnPort(options.port);
+    await bindPort(options.port);
   } else {
     try {
-      await listenOnPort(DEFAULT_PREFERRED_LAN_PORT);
+      await bindPort(DEFAULT_PREFERRED_LAN_PORT);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== 'EADDRINUSE' && code !== 'EACCES') throw err;
-      await listenOnPort(0);
+      await bindPort(0);
     }
   }
 
@@ -502,7 +537,7 @@ export async function startHostLanServer(options: LanServerOptions) {
     }
   }
 
-  const hostForLocalUrl = listenHost === '0.0.0.0' ? '127.0.0.1' : listenHost;
+  const hostForLocalUrl = boundHost === '0.0.0.0' || boundHost === '::' ? '127.0.0.1' : boundHost;
   const computeLanHints = (): string[] => {
     const addrs = listLocalLanIpv4();
     if (addrs.length > 0) return addrs.map((ip) => `${ip}:${boundPort}`);
@@ -511,6 +546,7 @@ export async function startHostLanServer(options: LanServerOptions) {
 
   return {
     port: boundPort,
+    dualStackIpv6,
     httpUrl: `http://${hostForLocalUrl}:${boundPort}`,
     wsUrl: `ws://${hostForLocalUrl}:${boundPort}/v1/lan`,
     get lanHint(): string {

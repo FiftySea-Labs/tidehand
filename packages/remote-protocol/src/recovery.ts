@@ -17,6 +17,40 @@ export const HOST_OFFLINE_BASE_BACKOFF_MS = 5_000;
 export const HOST_OFFLINE_MAX_BACKOFF_MS = 5 * 60_000;
 export const MAX_RETRY_AFTER_MS = 10 * 60 * 1000;
 
+export interface AdaptiveRelayTimeouts {
+  relayConnectTimeoutMs: number;
+  handshakeTimeoutMs: number;
+  overallTimeoutMs: number;
+}
+
+/**
+ * Computes tiered Relay connection deadlines based on the 0-indexed retry count.
+ * - Initial/foreground/network-change connect (`retryIndex === 0`) fails fast at 8s/15s;
+ * - Subsequent retries relax to 12s/20s and 16s/26s so high-latency or congested links can complete TLS+WS handshakes.
+ */
+export function computeAdaptiveRelayTimeouts(retryIndex: number): AdaptiveRelayTimeouts {
+  const normalized = Number.isFinite(retryIndex) ? Math.max(0, Math.floor(retryIndex)) : 0;
+  if (normalized === 0) {
+    return {
+      relayConnectTimeoutMs: 8_000,
+      handshakeTimeoutMs: 8_000,
+      overallTimeoutMs: 15_000,
+    };
+  }
+  if (normalized === 1) {
+    return {
+      relayConnectTimeoutMs: 12_000,
+      handshakeTimeoutMs: 10_000,
+      overallTimeoutMs: 20_000,
+    };
+  }
+  return {
+    relayConnectTimeoutMs: 16_000,
+    handshakeTimeoutMs: 12_000,
+    overallTimeoutMs: 26_000,
+  };
+}
+
 /**
  * Computes exponential backoff with +/-20% jitter to prevent thundering-herd
  * reconnect storms across desktop and mobile fleets after a relay restart.
@@ -52,10 +86,18 @@ export type ConnectionState =
     }
   | { kind: 'revoked' };
 
+export interface RecoveryConnectContext {
+  /** 1-indexed attempt number for this connection cycle (matches `connecting.attempt`). */
+  attempt: number;
+  /** 0-indexed retry count (`0` on initial/foreground/network-moved connect, `1+` on retries). */
+  retryIndex: number;
+}
+
 export interface RecoveryHooks {
   connect(
     reason: 'initial' | 'retry' | 'foreground' | 'network_moved',
     signal?: AbortSignal,
+    context?: RecoveryConnectContext,
   ): Promise<{ route: TransportMode }>;
   disconnect(reason: string): void;
   probeAlive?(timeoutMs: number): Promise<boolean>;
@@ -430,7 +472,10 @@ export class ConnectionRecoveryController {
     this.attempt++;
     this.setState({ kind: 'connecting', attempt: this.attempt });
     try {
-      const result = await this.hooks.connect(reason, abort.signal);
+      const result = await this.hooks.connect(reason, abort.signal, {
+        attempt: this.attempt,
+        retryIndex: Math.max(0, this.attempt - 1),
+      });
       if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) {
         // Only tear down transport if no newer connect epoch has taken over the active slot.
         if (epoch === this.connectEpoch) {

@@ -932,19 +932,45 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, matchedPeer));
   });
 
-  const listenHost = options.host ?? '127.0.0.1';
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(options.port ?? 0, listenHost, () => {
-      server.off('error', reject);
-      resolve();
+  const requestedHost = options.host ?? '127.0.0.1';
+  let boundHost = requestedHost;
+  const listenOnHost = (host: string, ipv6Only?: boolean) =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      const onListening = () => {
+        server.off('error', reject);
+        resolve();
+      };
+      if (ipv6Only !== undefined) {
+        server.listen({ port: options.port ?? 0, host, ipv6Only }, onListening);
+      } else {
+        server.listen(options.port ?? 0, host, onListening);
+      }
     });
-  });
+
+  if (requestedHost === '::') {
+    try {
+      await listenOnHost('::', false);
+      boundHost = '::';
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EADDRNOTAVAIL' && code !== 'EAFNOSUPPORT' && code !== 'EINVAL') throw err;
+      await listenOnHost('0.0.0.0');
+      boundHost = '0.0.0.0';
+    }
+  } else {
+    await listenOnHost(requestedHost);
+  }
 
   const boundPort = (server.address() as AddressInfo).port;
   const httpScheme = options.tls ? 'https' : 'http';
   const wsScheme = options.tls ? 'wss' : 'ws';
-  const hostForUrl = listenHost.includes(':') ? `[${listenHost}]` : listenHost;
+  const hostForUrl =
+    boundHost === '::' || boundHost === '0.0.0.0'
+      ? '127.0.0.1'
+      : boundHost.includes(':')
+        ? `[${boundHost}]`
+        : boundHost;
 
   let closing: Promise<void> | undefined;
 

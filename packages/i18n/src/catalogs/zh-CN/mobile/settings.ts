@@ -10,9 +10,18 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.appliesWhenYouReturnTo': '返回主屏幕后自动切换新图标。',
   'mobile.settings.approvalsDelegatedToOwner': '审批委托主机管理员',
   'mobile.settings.autoNoGms': '自动（无 GMS 开启）',
+  'mobile.settings.checkConnectivity': '检查网络连通性',
+  'mobile.settings.checkingConnectivity': '正在检查网络连通性…',
   'mobile.settings.connectionSecurityDiagnostics': '连接安全与状态详情',
   'mobile.settings.copiedToClipboard': '已复制到剪贴板',
   'mobile.settings.copyDiagnostics': '复制诊断',
+  'mobile.settings.diagVerdictDirectOnly': '局域网或虚拟内网直连正常，但中继服务无法访问（疑似代理或跨境链路异常）。',
+  'mobile.settings.diagVerdictHealthy': '中继链路正常；若仍显示离线，请检查电脑端 TideHand 是否运行或已休眠。',
+  'mobile.settings.diagVerdictNetworkBlocked': '当前网络无法访问外部服务，请检查防火墙、网络认证或代理设置。',
+  'mobile.settings.diagVerdictOffline': '当前手机无网络连接，请检查 Wi-Fi、蜂窝数据或飞行模式。',
+  'mobile.settings.diagVerdictProxyStall':
+    '手机基础网络正常，但访问中继超时（疑似代理节点卡死或跨境抖动）；建议切换代理节点、将中继域名设为直连（DIRECT）或切换 Wi-Fi/5G。',
+  'mobile.settings.diagVerdictWsBlocked': '中继 HTTPS 可达，但 WebSocket 连接被拦截；建议更换代理模式或切换网络。',
   'mobile.settings.dedicatedBotSlots': '专属助手额度剩余 {p0}',
   'mobile.settings.dedicatedMemory': '仅专属助手记忆',
   'mobile.settings.defaultAlertsOnlyOnApprovals':

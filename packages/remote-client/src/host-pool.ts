@@ -3,6 +3,7 @@ import {
   type ConnectionState,
   type MobileAppState,
   type MobileNetworkKind,
+  type RecoveryConnectContext,
   type TransportMode,
   type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
@@ -51,6 +52,7 @@ export interface MultiHostPoolOptions {
     mode: 'full' | 'presence',
     reason: 'initial' | 'retry' | 'foreground' | 'network_moved',
     signal?: AbortSignal,
+    context?: RecoveryConnectContext,
   ): Promise<HostPoolConnectionHandle>;
   onHostRevoked?(hostId: string): Promise<void>;
   onChange?(): void;
@@ -131,11 +133,11 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
     const controller = new ConnectionRecoveryController({
       now,
       monotonicNow: mono,
-      connect: async (reason, signal) => {
+      connect: async (reason, signal, context) => {
         clearStandby(profile.hostId, 'reconnecting');
         const latestProfile = profiles.get(profile.hostId) ?? profile;
         const mode: 'full' | 'presence' = latestProfile.hostId === activeHostId ? 'full' : 'presence';
-        const handle = await options.connectHost(latestProfile, mode, reason, signal);
+        const handle = await options.connectHost(latestProfile, mode, reason, signal, context);
         if (signal?.aborted) {
           handle.close('connect_aborted');
           throw new Error('TRANSPORT_ABORTED');

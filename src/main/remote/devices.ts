@@ -31,8 +31,10 @@ export interface RemoteSettingsRecord extends Item {
   /** Test-build only official relay target (`production` | `staging`). Ignored in release builds. */
   relayEnv?: RelayEnvironment;
   customRelayUrl?: string;
-  /** Allows owner devices to connect directly over virtual LAN / overlay networks such as Tailscale or WireGuard (M02 §11). */
+  /** Allows owner devices to connect directly over virtual LAN / overlay networks such as Tailscale, EasyTier, or WireGuard (M02 §11). */
   allowOverlayDirect?: boolean;
+  /** Opt-in flag allowing owner devices to attempt direct connections over discovered global unicast public IPv6 addresses (default false). */
+  allowPublicIpv6Direct?: boolean;
   /** Optional user-configured direct endpoints (e.g. Tailscale Serve `wss://...` or WireGuard `ip:port`, max 8). */
   customDirectEndpoints?: string[];
   /** Controls whether paired Owner devices may elevate BOT/Flow privileges remotely (`true` default). */
@@ -130,6 +132,7 @@ export function createRemoteDeviceStore(
         pushDeliveryMode: 'auto',
         pushNotificationLevel: 'needs_me',
         allowOverlayDirect: true,
+        allowPublicIpv6Direct: false,
         customDirectEndpoints: [],
         allowRemotePrivilegeElevation: true,
         updatedAt: 0,
@@ -141,6 +144,7 @@ export function createRemoteDeviceStore(
       pushDeliveryMode: stored.pushDeliveryMode ?? 'auto',
       pushNotificationLevel: stored.pushNotificationLevel ?? 'needs_me',
       allowOverlayDirect: stored.allowOverlayDirect ?? true,
+      allowPublicIpv6Direct: stored.allowPublicIpv6Direct ?? false,
       customDirectEndpoints: Array.isArray(stored.customDirectEndpoints) ? stored.customDirectEndpoints : [],
       allowRemotePrivilegeElevation: stored.allowRemotePrivilegeElevation ?? true,
     };
@@ -159,6 +163,7 @@ export function createRemoteDeviceStore(
         | 'relayEnv'
         | 'customRelayUrl'
         | 'allowOverlayDirect'
+        | 'allowPublicIpv6Direct'
         | 'customDirectEndpoints'
         | 'allowRemotePrivilegeElevation'
         | 'hostName'

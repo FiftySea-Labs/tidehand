@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Network from 'expo-network';
 import {
+  computeAdaptiveRelayTimeouts,
   isIosAtsSafeDirectEndpoint,
   RemoteProtocolError,
   type EffectiveAclView,
@@ -654,7 +655,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }
           syncPoolView();
         },
-        connectHost: async (profile, mode, _reason, signal) => {
+        connectHost: async (profile, mode, _reason, signal, context) => {
           if (poolRef.current !== pool || signal?.aborted) {
             throw new Error('TRANSPORT_ABORTED');
           }
@@ -666,6 +667,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           };
           const knownLanHints = lanHintsByHostRef.current.get(profile.hostId);
           const knownOverlayHints = overlayHintsByHostRef.current.get(profile.hostId);
+          const adaptiveTimeouts = computeAdaptiveRelayTimeouts(context?.retryIndex ?? 0);
 
           detachActiveHostConnection({
             hostId: profile.hostId,
@@ -687,6 +689,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               networkKind: networkKindRef.current,
               appVersion: '0.1.0',
               capabilities: MOBILE_REMOTE_CAPABILITIES,
+              relayConnectTimeoutMs: adaptiveTimeouts.relayConnectTimeoutMs,
+              handshakeTimeoutMs: adaptiveTimeouts.handshakeTimeoutMs,
+              overallTimeoutMs: adaptiveTimeouts.overallTimeoutMs,
+              signal,
               onRetryAfter: (delayMs) => {
                 pool.reportHostRetryAfter(profile.hostId, delayMs);
                 appendSecurityEvent(profile.hostId, 'relay', `rate_limited:${Math.ceil(delayMs / 1000)}s`);

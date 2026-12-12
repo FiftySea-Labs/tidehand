@@ -54,6 +54,8 @@ export interface ConnectPairedHostOptions {
   lanHeadStartMs?: number;
   overlayTimeoutMs?: number;
   overlayHeadStartMs?: number;
+  /** Optional WebSocket connect timeout override for the Relay leg (defaults to 8s in `createRelayTransportLink`). */
+  relayConnectTimeoutMs?: number;
   handshakeTimeoutMs?: number;
   /** Overall hard deadline covering transport selection, E2EE handshake, and session.hello (default 15s). */
   overallTimeoutMs?: number;
@@ -285,6 +287,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
             relayUrl: cred.relayUrl,
             relayToken: cred.relayToken!,
             hostId: cred.hostId,
+            connectTimeoutMs: options.relayConnectTimeoutMs,
             signal,
             createSocket: options.createSocket,
             onRetryAfter: options.onRetryAfter,

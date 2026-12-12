@@ -199,14 +199,43 @@ Self-hosted relays (`packages/remote-relay` and `services/relay-cf`) support the
 
 ---
 
-## Optional: Direct Connection Over Tailscale / WireGuard / Virtual LAN (Zero Relay Traffic)
+## Optional: Direct Connection Over Tailscale / EasyTier / WireGuard / Public IPv6 (Zero Relay Traffic)
 
-If both your Mac Host and your phone/second computer already belong to the same **Tailscale**, **Headscale**, **WireGuard**, or **ZeroTier** virtual LAN, TideHand can connect directly over your overlay network while still enforcing TideHand's inner `X25519 + Ed25519 + AES-256-GCM` end-to-end encryption:
+If both your Mac Host and your phone/second computer already belong to the same **Tailscale**, **Headscale**, **EasyTier**, **WireGuard**, or **ZeroTier** virtual LAN, TideHand can connect directly over your overlay network while still enforcing TideHand's inner `X25519 + Ed25519 + AES-256-GCM` end-to-end encryption:
 
-1. On your Mac Host, open **Settings → Remote & Mobile** and ensure **Virtual LAN direct (Tailscale / WireGuard)** is enabled (on by default for the Host Owner; never shared with non-owner family/guest ACL devices).
-2. TideHand automatically detects Tailscale MagicDNS (`*.ts.net`) and virtual LAN interfaces (`100.64.0.0/10`, `wg*`, `zt*`). You can also add custom direct endpoints (such as a Tailscale Serve `wss://<host>.ts.net` URL or WireGuard `ip:port`) in **Custom direct endpoints**.
-3. On iOS, Apple App Transport Security (ATS) treats raw `100.64.0.0/10` IP addresses as non-local, so TideHand iOS automatically prefers Tailscale MagicDNS (`*.ts.net`) or `wss://` endpoints.
-4. When paired in **LAN only** mode alongside Tailscale/WireGuard, off-network owner devices can still reach your Mac directly with **strictly zero relay server requests**.
+1. On your Mac Host, open **Settings → Remote & Mobile** and ensure **Virtual LAN direct (Tailscale / EasyTier / WireGuard)** is enabled (on by default for owner devices; never shared with non-owner family/guest ACL devices).
+2. TideHand automatically detects Tailscale MagicDNS (`*.ts.net`), **EasyTier** virtual RFC 1918 interfaces/CLI (`easytier-cli -o json node`), and virtual LAN interfaces (`100.64.0.0/10`, `wg*`, `zt*`, `easytier*`, Tailscale IPv6). The host direct listener binds dual-stack (`::`, falling back to `0.0.0.0` if IPv6 is disabled) so both IPv4 and IPv6 direct peers work on the same port.
+3. **iOS ATS behavior**: Apple App Transport Security treats raw `100.64.0.0/10` and raw public IPv6 addresses as non-local over plaintext `ws://`, whereas RFC 1918 addresses (such as **EasyTier** `10.x.x.x`), Tailscale MagicDNS (`*.ts.net`), Tailscale IPv6 ULA (`fd7a:115c:a1e0::/48`), and any `wss://` domain work cleanly on iOS.
+4. **Opt-in Public IPv6 direct**: In **Settings → Remote & Mobile**, owner devices can explicitly opt in to **Public IPv6 direct** if the home router permits inbound IPv6 to the host port. Android and Desktop clients dial public IPv6 directly; on iOS, pair public IPv6 with a `wss://` reverse proxy in **Custom direct endpoints**.
+5. When paired in **LAN only** mode alongside Tailscale/EasyTier/WireGuard, off-network owner devices can still reach your Mac directly with **strictly zero relay server requests**.
+
+---
+
+## Low-Latency Regional Self-Hosted Relay (Mainland China / Hong Kong Quick Start)
+
+If you primarily connect from Mainland China and want consistently low latency (15–55 ms) without cross-border jitter or local proxy conflicts:
+
+1. **Choose a lightweight VPS**:
+   - **Hong Kong (China-optimized BGP)**: typically no ICP filing required, ~25–55 ms to Mainland China.
+   - **Mainland China BGP**: ~10–30 ms domestic latency; binding a domain requires standard ICP filing for the server's domain.
+2. **Deploy in 1 minute with automatic HTTPS (Caddy)**:
+
+   ```bash
+   # Optional: set TIDEHAND_RELAY_IMAGE and CADDY_IMAGE to your preferred container registry mirror if Docker Hub is slow.
+   # Optional: set TIDEHAND_RELAY_HOST=:: to accept dual-stack IPv4/IPv6 directly when running without a reverse proxy.
+   RELAY_DOMAIN=relay.yourdomain.com docker compose --profile tls up -d
+   ```
+3. **Switch TideHand Desktop to your relay**: open **Settings → Remote & Mobile → Custom self-hosted relay**, enter `https://relay.yourdomain.com`, click **Probe**, and save. New QR codes and 8-character short pairing codes automatically propagate your custom relay URL to mobile devices.
+
+---
+
+## Advanced: Bring-Your-Own Reverse Proxy or Tunnel (`wss://` Custom Direct Endpoint)
+
+If you already operate your own **Cloudflare Tunnel (`cloudflared`)**, **frp**, **Caddy**, or **Nginx** reverse proxy on a personal domain, you do not need any TideHand plugin or sidecar binary:
+
+1. Point your tunnel or HTTPS reverse proxy upstream to your Mac Host's local direct listener (`http://127.0.0.1:49218`, or the port shown in **Settings → Remote & Mobile**).
+2. Add `wss://mac.yourdomain.com` under **Settings → Remote & Mobile → Custom direct endpoints**.
+3. TideHand automatically normalizes `https://` / `wss://` endpoints to `wss://<your-domain>/v1/lan` and enforces its mandatory inner `X25519 + Ed25519 + AES-256-GCM` handshake end to end.
 
 ---
 

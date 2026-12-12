@@ -24,6 +24,7 @@ export interface RemoteSettingsRecord {
   relayEnv?: RelayEnvironment;
   customRelayUrl?: string;
   allowOverlayDirect?: boolean;
+  allowPublicIpv6Direct?: boolean;
   customDirectEndpoints?: string[];
   allowRemotePrivilegeElevation?: boolean;
   hostName?: string;
@@ -68,6 +69,7 @@ export interface RemoteDesktopState {
   };
   lan: {
     listening: boolean;
+    dualStackIpv6?: boolean;
     port?: number;
     addresses: string[];
     lanHint?: string;
@@ -76,6 +78,9 @@ export interface RemoteDesktopState {
     enabled: boolean;
     tailscaleDetected: boolean;
     tailscaleDnsName?: string;
+    easyTierDetected?: boolean;
+    publicIpv6Enabled?: boolean;
+    publicIpv6Endpoints?: string[];
     endpoints: string[];
     customEndpoints: string[];
   };

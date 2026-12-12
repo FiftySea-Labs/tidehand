@@ -33,7 +33,7 @@ services:
   # Optional automatic HTTPS/WSS reverse proxy (Let's Encrypt):
   #   RELAY_DOMAIN=relay.example.com docker compose --profile tls up -d
   caddy:
-    image: caddy:2-alpine
+    image: "${CADDY_IMAGE:-caddy:2-alpine}"
     profiles: ["tls"]
     container_name: tidehand-relay-caddy
     restart: unless-stopped

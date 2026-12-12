@@ -4,16 +4,20 @@ import { homedir, networkInterfaces } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
   isPrivateRfc1918Ipv4,
+  isPublicGlobalIpv6,
   isTailscaleIpv4,
   isTailscaleIpv6,
   normalizeDirectEndpointHint,
 } from '@tidehand/remote-protocol';
 
 export const MAX_CUSTOM_DIRECT_ENDPOINTS = 8;
-const TAILSCALE_CACHE_TTL_MS = 60_000;
-const TAILSCALE_PROBE_TIMEOUT_MS = 1_500;
-const OVERLAY_IFACE_RE = /^(?:tailscale|wg|zt|utun|tun|tap)/i;
-const EXPLICIT_MESH_IFACE_RE = /^(?:tailscale|wg|zt)/i;
+export const MAX_PUBLIC_IPV6_ENDPOINTS = 2;
+const OVERLAY_CACHE_TTL_MS = 60_000;
+const OVERLAY_CLI_PROBE_TIMEOUT_MS = 1_500;
+const OVERLAY_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et|utun|tun|tap)/i;
+const EXPLICIT_MESH_IFACE_RE = /^(?:tailscale|wg|zt|easytier|et)/i;
+const VIRTUAL_IFACE_RE =
+  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|easytier|et|feth)/i;
 const VALID_HOSTNAME_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 export interface TailscaleStatusInfo {
@@ -23,9 +27,18 @@ export interface TailscaleStatusInfo {
   httpsEnabled: boolean;
 }
 
+export interface EasyTierStatusInfo {
+  running: boolean;
+  addresses: string[];
+}
+
 export interface OverlayDirectSnapshot {
   tailscaleDetected: boolean;
   tailscaleDnsName?: string;
+  easyTierDetected: boolean;
+  easyTierAddresses: string[];
+  publicIpv6Enabled: boolean;
+  publicIpv6Endpoints: string[];
   detectedEndpoints: string[];
   customEndpoints: string[];
   endpoints: string[];
@@ -40,18 +53,77 @@ function isLinkLocalIpv4(address: string): boolean {
   return address.startsWith('169.254.');
 }
 
+function normalizePeerIp(rawAddress: string): string {
+  return rawAddress
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/^::ffff:/i, '')
+    .split('%')[0]!
+    .toLowerCase();
+}
+
+function sameIpv4Slash24(a: string, b: string): boolean {
+  const pa = a.split('.');
+  const pb = b.split('.');
+  return pa.length === 4 && pb.length === 4 && pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2];
+}
+
 /**
  * Classifies an incoming `/v1/lan` peer remote IP as `'overlay'` when it originates
  * from Tailscale / CGNAT virtual space (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`),
- * and `'lan'` otherwise.
+ * a known virtual mesh subnet (e.g. EasyTier / WireGuard), or a global unicast public IPv6
+ * address (`2000::/3`), and `'lan'` otherwise.
  */
-export function classifyDirectPeerRoute(remoteAddress?: string): 'lan' | 'overlay' {
+export function classifyDirectPeerRoute(
+  remoteAddress?: string,
+  knownOverlayAddresses?: readonly string[],
+): 'lan' | 'overlay' {
   if (!remoteAddress) return 'lan';
-  const cleaned = remoteAddress.trim().replace(/^::ffff:/i, '');
-  if (isTailscaleIpv4(cleaned) || isTailscaleIpv6(cleaned)) {
+  const cleaned = normalizePeerIp(remoteAddress);
+  if (!cleaned) return 'lan';
+  if (isTailscaleIpv4(cleaned) || isTailscaleIpv6(cleaned) || isPublicGlobalIpv6(cleaned)) {
     return 'overlay';
   }
+  if (knownOverlayAddresses && knownOverlayAddresses.length > 0 && isPrivateRfc1918Ipv4(cleaned)) {
+    for (const candidate of knownOverlayAddresses) {
+      const normalized = normalizePeerIp(candidate);
+      if (isPrivateRfc1918Ipv4(normalized) && sameIpv4Slash24(cleaned, normalized)) {
+        return 'overlay';
+      }
+    }
+  }
   return 'lan';
+}
+
+/**
+ * Discovers globally routable public IPv6 unicast addresses (`2000::/3`) on physical
+ * network interfaces, excluding virtual/VPN/TUN interfaces, link-local, ULA, and
+ * documentation prefixes. Returns bracketed IPv6 host strings (max 2).
+ */
+export function selectPublicIpv6Addresses(
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+): string[] {
+  const scored: Array<{ address: string; priority: number }> = [];
+  const seen = new Set<string>();
+
+  for (const [ifaceName, entries] of Object.entries(interfaces)) {
+    if (VIRTUAL_IFACE_RE.test(ifaceName)) continue;
+    const isPrimaryPhysical = /^(?:en0|en1|wlan0|wlp|eth0|enp)/i.test(ifaceName);
+
+    for (const entry of entries ?? []) {
+      if (entry.family !== 'IPv6' || entry.internal) continue;
+      const addr = entry.address.split('%')[0]!.trim().toLowerCase();
+      if (!isPublicGlobalIpv6(addr)) continue;
+      const bracketed = `[${addr}]`;
+      if (seen.has(bracketed)) continue;
+      seen.add(bracketed);
+      const priority = (isPrimaryPhysical ? 100 : 50) + (ifaceName.toLowerCase() === 'en0' ? 10 : 0);
+      scored.push({ address: bracketed, priority });
+    }
+  }
+
+  scored.sort((a, b) => b.priority - a.priority);
+  return scored.slice(0, MAX_PUBLIC_IPV6_ENDPOINTS).map((item) => item.address);
 }
 
 /**
@@ -204,7 +276,7 @@ export async function probeTailscaleStatus(
       executable,
       ['status', '--json'],
       {
-        timeout: TAILSCALE_PROBE_TIMEOUT_MS,
+        timeout: OVERLAY_CLI_PROBE_TIMEOUT_MS,
         maxBuffer: 512 * 1024,
         env: buildTailscaleCliEnv(),
         windowsHide: true,
@@ -215,6 +287,105 @@ export async function probeTailscaleStatus(
           return;
         }
         resolve(parseTailscaleStatusJson(stdout));
+      },
+    );
+  });
+}
+
+function extractSafeEasyTierIpv4(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().split('/')[0]?.trim() ?? '';
+  if (!cleaned || isLinkLocalIpv4(cleaned) || isBenchmarkFakeIp(cleaned)) return null;
+  if (isPrivateRfc1918Ipv4(cleaned) || isTailscaleIpv4(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Parses `easytier-cli -o json node` output into a minimal validated view.
+ * Accepts both flat (`ipv4_addr` / `virtual_ipv4`) and nested (`node_info`) JSON shapes
+ * while strictly rejecting Fake-IP (`198.18.0.0/15`), loopback, link-local, and public IPv4s.
+ */
+export function parseEasyTierNodeJson(raw: string): EasyTierStatusInfo | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const root = parsed as Record<string, unknown>;
+  const nested =
+    root.node_info && typeof root.node_info === 'object' && !Array.isArray(root.node_info)
+      ? (root.node_info as Record<string, unknown>)
+      : undefined;
+
+  const addresses: string[] = [];
+  const pushCandidate = (value: unknown) => {
+    const valid = extractSafeEasyTierIpv4(value);
+    if (valid && !addresses.includes(valid)) {
+      addresses.push(valid);
+    }
+  };
+
+  for (const source of [root, nested]) {
+    if (!source) continue;
+    pushCandidate(source.ipv4_addr);
+    pushCandidate(source.virtual_ipv4);
+    pushCandidate(source.ipv4);
+    if (typeof source.ipv4_addr === 'object' && source.ipv4_addr !== null && !Array.isArray(source.ipv4_addr)) {
+      const addrObj = source.ipv4_addr as Record<string, unknown>;
+      pushCandidate(addrObj.address);
+      pushCandidate(addrObj.addr);
+    }
+  }
+
+  return {
+    running: addresses.length > 0,
+    addresses,
+  };
+}
+
+/** Standard EasyTier CLI search locations for Finder-launched Electron apps without shell PATH. */
+export function listEasyTierCliCandidates(home = homedir()): string[] {
+  return [
+    '/opt/homebrew/bin/easytier-cli',
+    '/usr/local/bin/easytier-cli',
+    '/usr/bin/easytier-cli',
+    '/run/current-system/sw/bin/easytier-cli',
+    'C:\\Program Files\\EasyTier\\easytier-cli.exe',
+    'C:\\Program Files (x86)\\EasyTier\\easytier-cli.exe',
+    '/Applications/EasyTier.app/Contents/MacOS/easytier-cli',
+    join(home, 'Applications', 'EasyTier.app', 'Contents', 'MacOS', 'easytier-cli'),
+    join(home, '.local', 'bin', 'easytier-cli'),
+  ];
+}
+
+/** Probes local EasyTier CLI node status asynchronously with a strict short timeout. */
+export async function probeEasyTierStatus(
+  candidates: readonly string[] = listEasyTierCliCandidates(),
+): Promise<EasyTierStatusInfo | null> {
+  const executable = candidates.find((candidate) => existsSync(candidate));
+  if (!executable) return null;
+
+  return new Promise<EasyTierStatusInfo | null>((resolve) => {
+    execFile(
+      executable,
+      ['-o', 'json', 'node'],
+      {
+        timeout: OVERLAY_CLI_PROBE_TIMEOUT_MS,
+        maxBuffer: 512 * 1024,
+        env: buildTailscaleCliEnv(),
+        windowsHide: true,
+      },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(null);
+          return;
+        }
+        resolve(parseEasyTierNodeJson(stdout));
       },
     );
   });
@@ -237,18 +408,25 @@ export function normalizeCustomDirectEndpoints(rawList: unknown): string[] {
 
 /**
  * Builds the prioritized list of direct overlay endpoints for a listening LAN port:
- * 1. User-configured custom direct endpoints (e.g. `wss://mac.tail1234.ts.net`, WireGuard IP:port);
+ * 1. User-configured custom direct endpoints (e.g. `wss://mac.tail1234.ts.net`, custom reverse proxy, WireGuard IP:port);
  * 2. Tailscale MagicDNS `<dnsName>:<port>` (iOS ATS-safe via `*.ts.net`);
- * 3. Detected overlay interface addresses (`100.64.0.0/10`, `wg*`, `zt*`, Tailscale IPv6).
+ * 3. EasyTier RFC 1918 `<ip>:<port>` (iOS/Android/Desktop ATS-safe);
+ * 4. Detected overlay interface addresses (`100.64.0.0/10`, `wg*`, `zt*`, `easytier*`, Tailscale IPv6);
+ * 5. Opt-in global unicast public IPv6 `[<gua>]:<port>` when `allowPublicIpv6Direct` is explicitly enabled.
  */
 export function buildOverlayDirectEndpoints(params: {
   port?: number;
   customEndpoints?: readonly string[];
   tailscale?: TailscaleStatusInfo | null;
+  easyTier?: EasyTierStatusInfo | null;
+  allowPublicIpv6Direct?: boolean;
   interfaces?: ReturnType<typeof networkInterfaces>;
 }): OverlayDirectSnapshot {
   const customEndpoints = normalizeCustomDirectEndpoints(params.customEndpoints ?? []);
   const detectedEndpoints: string[] = [];
+  const easyTierAddresses: string[] = [];
+  const publicIpv6Enabled = params.allowPublicIpv6Direct === true;
+  const publicIpv6Endpoints: string[] = [];
 
   const pushDetected = (raw: string) => {
     const normalized = normalizeDirectEndpointHint(raw);
@@ -257,20 +435,49 @@ export function buildOverlayDirectEndpoints(params: {
     }
   };
 
+  const ifaces = params.interfaces ?? networkInterfaces();
+
+  if (params.easyTier?.running) {
+    for (const addr of params.easyTier.addresses) {
+      if (!easyTierAddresses.includes(addr)) easyTierAddresses.push(addr);
+    }
+  }
+  for (const [ifaceName, entries] of Object.entries(ifaces)) {
+    if (!/^(?:easytier|et)/i.test(ifaceName)) continue;
+    for (const entry of entries ?? []) {
+      if (entry.internal || entry.family !== 'IPv4') continue;
+      const valid = extractSafeEasyTierIpv4(entry.address);
+      if (valid && !easyTierAddresses.includes(valid)) {
+        easyTierAddresses.push(valid);
+      }
+    }
+  }
+
   if (params.port && params.port > 0) {
     if (params.tailscale?.running && params.tailscale.dnsName) {
       pushDetected(`${params.tailscale.dnsName}:${params.port}`);
     }
+    for (const addr of easyTierAddresses) {
+      pushDetected(`${addr}:${params.port}`);
+    }
     for (const addr of params.tailscale?.running ? params.tailscale.addresses : []) {
       pushDetected(`${addr}:${params.port}`);
     }
-    for (const addr of selectOverlayDirectAddresses(params.interfaces)) {
+    for (const addr of selectOverlayDirectAddresses(ifaces)) {
       pushDetected(`${addr}:${params.port}`);
+    }
+    if (publicIpv6Enabled) {
+      for (const addr of selectPublicIpv6Addresses(ifaces)) {
+        const normalized = normalizeDirectEndpointHint(`${addr}:${params.port}`);
+        if (normalized && !publicIpv6Endpoints.includes(normalized)) {
+          publicIpv6Endpoints.push(normalized);
+        }
+      }
     }
   }
 
   const endpoints: string[] = [];
-  for (const item of [...customEndpoints, ...detectedEndpoints]) {
+  for (const item of [...customEndpoints, ...detectedEndpoints, ...publicIpv6Endpoints]) {
     if (!endpoints.includes(item)) {
       endpoints.push(item);
       if (endpoints.length >= MAX_CUSTOM_DIRECT_ENDPOINTS) break;
@@ -289,6 +496,10 @@ export function buildOverlayDirectEndpoints(params: {
   return {
     tailscaleDetected,
     ...(params.tailscale?.running && params.tailscale.dnsName ? { tailscaleDnsName: params.tailscale.dnsName } : {}),
+    easyTierDetected: easyTierAddresses.length > 0,
+    easyTierAddresses,
+    publicIpv6Enabled,
+    publicIpv6Endpoints,
     detectedEndpoints,
     customEndpoints,
     endpoints,
@@ -297,21 +508,24 @@ export function buildOverlayDirectEndpoints(params: {
 
 /**
  * Lightweight cached overlay discovery helper for the desktop Host service.
- * Refreshes Tailscale MagicDNS status asynchronously in the background without
+ * Refreshes Tailscale and EasyTier status asynchronously in the background without
  * blocking Electron startup or session handshakes.
  */
 export function createOverlayDirectDiscovery(options?: {
   probeTailscale?: () => Promise<TailscaleStatusInfo | null>;
+  probeEasyTier?: () => Promise<EasyTierStatusInfo | null>;
   getInterfaces?: () => ReturnType<typeof networkInterfaces>;
   cacheTtlMs?: number;
   now?: () => number;
 }) {
   const now = options?.now ?? Date.now;
-  const cacheTtlMs = options?.cacheTtlMs ?? TAILSCALE_CACHE_TTL_MS;
-  const probe = options?.probeTailscale ?? (() => probeTailscaleStatus());
+  const cacheTtlMs = options?.cacheTtlMs ?? OVERLAY_CACHE_TTL_MS;
+  const probeTs = options?.probeTailscale ?? (() => probeTailscaleStatus());
+  const probeEt = options?.probeEasyTier ?? (() => probeEasyTierStatus());
   const getInterfaces = options?.getInterfaces ?? (() => networkInterfaces());
 
   let cachedTailscale: TailscaleStatusInfo | null = null;
+  let cachedEasyTier: EasyTierStatusInfo | null = null;
   let lastProbedAt = 0;
   let probeInFlight: Promise<TailscaleStatusInfo | null> | undefined;
 
@@ -320,15 +534,12 @@ export function createOverlayDirectDiscovery(options?: {
       return Promise.resolve(cachedTailscale);
     }
     if (probeInFlight) return probeInFlight;
-    probeInFlight = probe()
-      .then((info) => {
-        cachedTailscale = info;
+    probeInFlight = Promise.all([probeTs().catch(() => cachedTailscale), probeEt().catch(() => cachedEasyTier)])
+      .then(([tsInfo, etInfo]) => {
+        cachedTailscale = tsInfo;
+        cachedEasyTier = etInfo;
         lastProbedAt = now();
-        return info;
-      })
-      .catch(() => {
-        lastProbedAt = now();
-        return cachedTailscale;
+        return tsInfo;
       })
       .finally(() => {
         probeInFlight = undefined;
@@ -340,7 +551,18 @@ export function createOverlayDirectDiscovery(options?: {
     refresh(force = false): Promise<TailscaleStatusInfo | null> {
       return triggerRefresh(force);
     },
-    getSnapshot(params: { port?: number; customEndpoints?: readonly string[] }): OverlayDirectSnapshot {
+    getKnownOverlayAddresses(): string[] {
+      const out = new Set<string>();
+      for (const addr of cachedEasyTier?.addresses ?? []) out.add(addr);
+      for (const addr of cachedTailscale?.addresses ?? []) out.add(addr);
+      for (const addr of selectOverlayDirectAddresses(getInterfaces())) out.add(addr);
+      return [...out];
+    },
+    getSnapshot(params: {
+      port?: number;
+      customEndpoints?: readonly string[];
+      allowPublicIpv6Direct?: boolean;
+    }): OverlayDirectSnapshot {
       // Trigger a non-blocking refresh when cache is cold or stale.
       if (lastProbedAt === 0 || now() - lastProbedAt >= cacheTtlMs) {
         void triggerRefresh(false);
@@ -349,6 +571,8 @@ export function createOverlayDirectDiscovery(options?: {
         port: params.port,
         customEndpoints: params.customEndpoints,
         tailscale: cachedTailscale,
+        easyTier: cachedEasyTier,
+        allowPublicIpv6Direct: params.allowPublicIpv6Direct,
         interfaces: getInterfaces(),
       });
     },
