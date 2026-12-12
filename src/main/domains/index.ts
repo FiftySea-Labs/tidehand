@@ -143,6 +143,15 @@ export function createDomains(
     attachmentIds?: string[];
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
+  mirrorChannelScheduledPush?(params: {
+    botId: string;
+    channelId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    text: string;
+    runId: string;
+    trigger: import('@tidehand/remote-protocol').MessageTriggerMeta;
+  }): string | undefined;
   startFlowWithOrigin(input: Data, origin: Data): { runId: string };
   attachmentPath(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
   stageAttachmentBuffer(params: {
@@ -644,6 +653,7 @@ export function createDomains(
     ensureSession: bots.ensureSession,
     createChatSession: bots.createChatSession,
     submitChannelMessage: bots.submitChannelMessage,
+    mirrorChannelScheduledPush: bots.mirrorChannelScheduledPush,
     appendSteeredMessage: bots.appendSteeredMessage,
     resolveSteerContext(run, text) {
       return resolveRunContextMentions(run, text);

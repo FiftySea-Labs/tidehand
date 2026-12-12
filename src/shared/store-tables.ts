@@ -76,14 +76,20 @@ export type ChannelOutboundDeliveryRecord = Item & {
   id: string;
   kind?: 'inbound_reply' | 'delegation_wakeup' | 'schedule_push' | 'outbound_tool';
   channelId: string;
+  channelName?: string;
+  platform?: string;
   chatId?: string;
   runId?: string;
+  scheduleId?: string;
   inboundMessageId?: string;
   messageId?: string;
-  status?: 'sending' | 'sent';
+  mirroredMessageId?: string;
+  status?: 'sending' | 'sent' | 'failed';
+  errorCode?: string;
   claimOwner?: string;
   sentAt?: number;
   deliveredAt?: number;
+  failedAt?: number;
 };
 
 /**

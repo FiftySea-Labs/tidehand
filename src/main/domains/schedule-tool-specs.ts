@@ -35,10 +35,9 @@ export const scheduleCreateSchema = z.strictObject({
   silentByDefault: z
     .boolean()
     .optional()
-    .describe(
-      'BOT schedules only: when true, guides the run to stay quiet via schedule_report_no_update when nothing changed while still delivering substantive reports/cards.',
-    ),
-  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
+    .describe('BOT schedules: stay quiet via schedule_report_no_update if unchanged; real reports still deliver.'),
+  urgent: z.boolean().optional().describe('Urgent findings bypass Quiet Hours.'),
+  pushToChannelIds: z.array(z.string()).optional().describe('External IM channel IDs.'),
   enabled: z.boolean().optional(),
 });
 
@@ -98,6 +97,13 @@ export const scheduleUpdateSchema = z.strictObject({
     .describe(
       'BOT schedules only: toggle quiet-when-unchanged guidance (omit to preserve existing setting, false to disable).',
     ),
+  pushToChannelIds: z
+    .array(scheduleIdString)
+    .max(10)
+    .optional()
+    .describe(
+      'Replace external IM push channel IDs (from channel_list_targets). Pass [] to disable external IM pushes; omit to keep existing delivery setting.',
+    ),
 });
 
 export const scheduleSetEnabledSchema = z.strictObject({
@@ -116,7 +122,7 @@ export const scheduleRunNowSchema = z.strictObject({
 export const SCHEDULE_CREATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'schedule_create',
   domain: 'schedule',
-  description: 'Create scheduled trigger (bot or flow).',
+  description: 'Create schedule (bot/flow).',
   guidance:
     'Write a self-contained instruction naming tools/sources, steps, and output format; never refer to prior chat as "as before". Omit timeZone to use local host timezone.',
   schema: scheduleCreateSchema,

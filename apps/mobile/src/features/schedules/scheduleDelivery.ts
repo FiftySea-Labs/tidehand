@@ -99,7 +99,15 @@ export function buildVisibleDeliverySessions(params: {
     } else {
       const matchedAny = allTargetSessions.find((sess) => sess.id === trimmedSelected);
       if (matchedAny) {
-        options = [{ id: matchedAny.id, title: matchedAny.title, kind: 'archived_or_other' }, ...options];
+        const isActiveChannel = matchedAny.purpose === 'channel' && !matchedAny.archived;
+        options = [
+          {
+            id: matchedAny.id,
+            title: matchedAny.title,
+            kind: isActiveChannel ? 'active' : 'archived_or_other',
+          },
+          ...options,
+        ];
       } else {
         options = [
           {

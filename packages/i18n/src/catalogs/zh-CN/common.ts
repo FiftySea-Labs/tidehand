@@ -282,6 +282,8 @@ export const zhCNCommon = defineTranslation(enCommon, {
   // Automated assistant turn attribution (Desktop & Mobile)
   'common.trigger.schedule': '定时任务',
   'common.trigger.scheduleTrial': '试运行',
+  'common.trigger.schedulePush': '定时推送',
+  'common.trigger.scheduleInteractiveCardNote': '[含交互卡片，请在搭把手桌面端或手机端查看并操作]',
   'common.trigger.proactiveHeartbeat': '主动留心',
   'common.trigger.proactiveWatcher': '文件监听',
   'common.trigger.proactiveNotice': '系统提示',

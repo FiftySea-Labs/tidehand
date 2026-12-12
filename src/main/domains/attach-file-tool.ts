@@ -45,7 +45,7 @@ export const attachFileSchema = z.strictObject({
 export const ATTACH_FILE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'attach_file',
   domain: 'presentation',
-  description: 'Attach a generated report, CSV, PDF, image, or workspace file to this reply or Flow result.',
+  description: 'Attach a workspace file (report, CSV, PDF, image) to this reply.',
   guidance:
     'Use attach_file after generating a file in the workspace (reports, CSV, PDF, charts, exports) so it appears as a downloadable attachment card on desktop and mobile. Never attach credentials or sensitive files.',
   searchAlias: 'attach file deliver report csv pdf image download export artifact',

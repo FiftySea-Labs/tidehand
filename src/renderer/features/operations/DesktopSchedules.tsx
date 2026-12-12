@@ -510,6 +510,21 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                     <Show when={item.reason}>
                       <p class="muted">{item.reason}</p>
                     </Show>
+                    <Show when={item.channelDeliveries?.length}>
+                      <p class="muted">
+                        {(item.channelDeliveries ?? [])
+                          .map((delivery) => {
+                            const chName = delivery.channelName || delivery.platform || delivery.channelId;
+                            return delivery.status === 'failed'
+                              ? t('desktop.operations.channelDeliveryFailed', {
+                                  channel: chName,
+                                  code: delivery.errorCode || 'FAILED',
+                                })
+                              : t('desktop.operations.channelDeliverySent', { channel: chName });
+                          })
+                          .join(' · ')}
+                      </p>
+                    </Show>
                     <Show when={item.runId}>
                       <a class="text-link" href={href(`runs/${item.runId}`)}>
                         {t('desktop.base.runDetails')}

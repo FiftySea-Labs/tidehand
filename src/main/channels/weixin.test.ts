@@ -1794,6 +1794,7 @@ test('Phase 2: Remote channels.list is read-only under capabilities-manage-v1 an
     errorCode: 'WEIXIN_SESSION_EXPIRED',
     lastDeliveryError: 'WEIXIN_REPLY_WINDOW_EXPIRED',
     ownerBound: true,
+    hasOwnerDm: true,
     defaultBotId: 'bot_1',
     updatedAt: 1700000000000,
   });

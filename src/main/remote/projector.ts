@@ -1059,6 +1059,7 @@ function projectChannelSummary(entry: unknown): Record<string, unknown> {
       ? { lastDeliveryError: row.lastDeliveryError }
       : {}),
     ownerBound: Boolean(typeof row.ownerUserId === 'string' && row.ownerUserId.trim()),
+    hasOwnerDm: Boolean(typeof row.ownerDmChatId === 'string' && row.ownerDmChatId.trim()),
     ...(typeof row.defaultBotId === 'string' && row.defaultBotId ? { defaultBotId: row.defaultBotId } : {}),
     updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : 0,
   };

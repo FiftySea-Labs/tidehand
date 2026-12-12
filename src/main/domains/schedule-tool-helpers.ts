@@ -3,6 +3,7 @@
  * schedule tools (`schedule-tools.ts`).
  */
 
+import type { ScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import {
   type Data,
   HostError,
@@ -52,6 +53,7 @@ export type ScheduleRuleRecord = Item &
     catchUp?: boolean;
     silentByDefault?: boolean;
     urgent?: boolean;
+    channelDelivery?: ScheduleChannelDelivery;
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
@@ -138,6 +140,9 @@ export function formatOccurrenceWithRun(
     ...(occ.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
     ...(occ.reason ? { reason: occ.reason } : {}),
     ...(occ.runId ? { runId: occ.runId } : {}),
+    ...((!principalPolicy || isOwnerPolicy(principalPolicy)) && occ.channelDeliveries?.length
+      ? { channelDeliveries: occ.channelDeliveries }
+      : {}),
     ...(visibleRun
       ? {
           runStatus: visibleRun.status,
@@ -180,6 +185,9 @@ export function summarizeRule(
     time: rule.time,
     timeZone: rule.timeZone,
     ...optionalTimingFields(rule),
+    ...((!principalPolicy || isOwnerPolicy(principalPolicy)) && rule.channelDelivery
+      ? { channelDelivery: rule.channelDelivery }
+      : {}),
     ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt, nextLocal: rule.point?.nominalLocal } : {}),
     ...instructionPreview,
     ...(latestOccurrence ? { lastOccurrence: formatOccurrenceWithRun(store, latestOccurrence, principalPolicy) } : {}),

@@ -490,6 +490,7 @@ export interface MobileChannelSummary {
   errorCode?: string;
   lastDeliveryError?: string;
   ownerBound: boolean;
+  hasOwnerDm?: boolean;
   defaultBotId?: string;
   updatedAt: number;
 }

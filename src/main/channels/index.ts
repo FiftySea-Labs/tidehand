@@ -39,15 +39,18 @@ import {
   hasScheduledRunAncestor,
   resolveChannelExecutorDisplayName,
 } from './schedule-delivery-helpers';
-import type {
-  ChannelDriver,
-  ChannelGroupPolicy,
-  ChannelPlatform,
-  ChannelRecord,
-  ChannelStatus,
-  FeishuDomainKind,
-  InboundChannelAction,
-  InboundChannelMessage,
+import {
+  isChannelScheduleBroadcastEnabled,
+  resolveChannelSchedulePushConfig,
+  toPublicChannelRecord,
+  type ChannelDriver,
+  type ChannelGroupPolicy,
+  type ChannelPlatform,
+  type ChannelRecord,
+  type ChannelStatus,
+  type FeishuDomainKind,
+  type InboundChannelAction,
+  type InboundChannelMessage,
 } from './types';
 import {
   asWeixinIlinkError,
@@ -121,10 +124,7 @@ export function createChannels(
     return row;
   }
 
-  function publicView(row: ChannelRecord) {
-    const { secretRef: _secretRef, ...rest } = row;
-    return rest;
-  }
+  const publicView = toPublicChannelRecord;
 
   function updateStatus(
     channelId: string,
@@ -987,6 +987,7 @@ export function createChannels(
       getDriver: (channelId) => liveDrivers.get(channelId),
       redactForChannel,
       tracker: deliveryTracker,
+      mirrorToChannelSession: hooks.mirrorScheduledPushToChannelSession,
     });
   }
 
@@ -1067,17 +1068,17 @@ export function createChannels(
         input.groupBotOverrides === undefined
           ? (previous?.groupBotOverrides ?? {})
           : parseChannelGroupOverrides(input.groupBotOverrides);
-      const pushSchedules =
-        input.pushSchedules === undefined
-          ? (previous?.pushSchedules ?? true)
-          : bool(input.pushSchedules, 'pushSchedules');
+      const { pushSchedules, pushSchedulesScope } = resolveChannelSchedulePushConfig(
+        previous,
+        input.pushSchedules === undefined ? undefined : bool(input.pushSchedules, 'pushSchedules'),
+      );
       const pushScheduleApprovals =
         input.pushScheduleApprovals === undefined
           ? (previous?.pushScheduleApprovals ?? false)
           : bool(input.pushScheduleApprovals, 'pushScheduleApprovals');
       const pushFollowUps =
         input.pushFollowUps === undefined
-          ? (previous?.pushFollowUps ?? true)
+          ? (previous?.pushFollowUps ?? false)
           : bool(input.pushFollowUps, 'pushFollowUps');
 
       const replacingCredentials = Object.hasOwn(input, 'credentials') && input.credentials !== undefined;
@@ -1129,6 +1130,7 @@ export function createChannels(
           allowedUsers,
           groupPolicy,
           pushSchedules,
+          pushSchedulesScope,
           pushScheduleApprovals,
           pushFollowUps,
           feishuDomain,
@@ -1253,12 +1255,12 @@ export function createChannels(
         name,
         defaultBotId,
         groupPolicy,
-        pushSchedules: input.pushSchedules === undefined ? true : bool(input.pushSchedules, 'pushSchedules'),
+        pushSchedules: input.pushSchedules === undefined ? false : bool(input.pushSchedules, 'pushSchedules'),
         pushScheduleApprovals:
           input.pushScheduleApprovals === undefined
             ? false
             : bool(input.pushScheduleApprovals, 'pushScheduleApprovals'),
-        pushFollowUps: input.pushFollowUps === undefined ? true : bool(input.pushFollowUps, 'pushFollowUps'),
+        pushFollowUps: input.pushFollowUps === undefined ? false : bool(input.pushFollowUps, 'pushFollowUps'),
         domain,
       });
     },
@@ -1281,12 +1283,12 @@ export function createChannels(
         channelId,
         name,
         defaultBotId,
-        pushSchedules: input.pushSchedules === undefined ? true : bool(input.pushSchedules, 'pushSchedules'),
+        pushSchedules: input.pushSchedules === undefined ? false : bool(input.pushSchedules, 'pushSchedules'),
         pushScheduleApprovals:
           input.pushScheduleApprovals === undefined
             ? false
             : bool(input.pushScheduleApprovals, 'pushScheduleApprovals'),
-        pushFollowUps: input.pushFollowUps === undefined ? true : bool(input.pushFollowUps, 'pushFollowUps'),
+        pushFollowUps: input.pushFollowUps === undefined ? false : bool(input.pushFollowUps, 'pushFollowUps'),
         weixinQuoteCacheEnabled:
           input.weixinQuoteCacheEnabled === undefined
             ? true
@@ -1469,7 +1471,7 @@ export function createChannels(
             chatId: ch.ownerDmChatId,
             chatType: 'owner_dm',
             label: `${ch.name} · Owner DM`,
-            pushSchedules: ch.pushSchedules === true,
+            pushSchedules: isChannelScheduleBroadcastEnabled(ch),
           });
         }
         if (ch.groupBotOverrides && typeof ch.groupBotOverrides === 'object') {

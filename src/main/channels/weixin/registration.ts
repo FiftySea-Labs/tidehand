@@ -177,9 +177,9 @@ export class WeixinQrRegistrationManager {
           channelId: input.channelId,
           name: input.name,
           defaultBotId: input.defaultBotId,
-          pushSchedules: input.pushSchedules ?? true,
+          pushSchedules: input.pushSchedules ?? false,
           pushScheduleApprovals: input.pushScheduleApprovals ?? false,
-          pushFollowUps: input.pushFollowUps ?? true,
+          pushFollowUps: input.pushFollowUps ?? false,
           weixinQuoteCacheEnabled: input.weixinQuoteCacheEnabled ?? true,
         },
       };

@@ -1,3 +1,4 @@
+import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { object } from '../domains/common';
@@ -53,6 +54,16 @@ export interface ChannelRuntimeHooks {
   removeStagedAttachments?(params: { botId: string; attachmentIds: readonly string[] }): void;
   listRunAttachments?(runId: string): ChannelAttachmentRef[];
   readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
+  mirrorScheduledPushToChannelSession?(params: {
+    botId: string;
+    channelId: string;
+    chatId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    text: string;
+    runId: string;
+    trigger: MessageTriggerMeta;
+  }): string | undefined;
 }
 
 export interface ApprovalCardBinding extends Item {

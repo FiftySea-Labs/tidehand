@@ -86,8 +86,11 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
     },
     claim(params: {
       channelId: string;
+      channelName?: string;
+      platform?: string;
       chatId: string;
       runId: string;
+      scheduleId?: string;
       inboundMessageId?: string;
       kind?: ChannelOutboundDeliveryRecord['kind'];
       now?: number;
@@ -110,8 +113,11 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
           id: replyKey,
           kind,
           channelId: params.channelId,
+          ...(params.channelName ? { channelName: params.channelName } : {}),
+          ...(params.platform ? { platform: params.platform } : {}),
           chatId: params.chatId,
           runId: params.runId,
+          ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
           ...(params.inboundMessageId ? { inboundMessageId: params.inboundMessageId } : {}),
           status: 'sending',
           claimOwner: instanceId,
@@ -125,11 +131,28 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
       inFlightReplyKeys.delete(buildReplyDeliveryKey(runId, channelId));
       rollbackInboundReplyClaim(store, runId, channelId);
     },
-    markDelivered(params: {
+    markFailed(params: {
       channelId: string;
+      channelName?: string;
+      platform?: string;
       chatId: string;
       runId: string;
+      scheduleId?: string;
+      kind?: ChannelOutboundDeliveryRecord['kind'];
+      errorCode: string;
+    }): void {
+      inFlightReplyKeys.delete(buildReplyDeliveryKey(params.runId, params.channelId));
+      markOutboundDeliveryFailed(store, params);
+    },
+    markDelivered(params: {
+      channelId: string;
+      channelName?: string;
+      platform?: string;
+      chatId: string;
+      runId: string;
+      scheduleId?: string;
       inboundMessageId?: string;
+      mirroredMessageId?: string;
       kind?: ChannelOutboundDeliveryRecord['kind'];
     }): void {
       inFlightReplyKeys.delete(buildReplyDeliveryKey(params.runId, params.channelId));
@@ -216,13 +239,52 @@ export function rollbackInboundReplyClaim(store: Store, runId: string, channelId
   }
 }
 
+export function markOutboundDeliveryFailed(
+  store: Store,
+  params: {
+    channelId: string;
+    channelName?: string;
+    platform?: string;
+    chatId: string;
+    runId: string;
+    scheduleId?: string;
+    kind?: ChannelOutboundDeliveryRecord['kind'];
+    errorCode: string;
+  },
+): void {
+  const now = Date.now();
+  const replyKey = buildReplyDeliveryKey(params.runId, params.channelId);
+  try {
+    store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
+      id: replyKey,
+      kind: params.kind ?? 'schedule_push',
+      channelId: params.channelId,
+      ...(params.channelName ? { channelName: params.channelName } : {}),
+      ...(params.platform ? { platform: params.platform } : {}),
+      chatId: params.chatId,
+      runId: params.runId,
+      ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+      status: 'failed',
+      errorCode: params.errorCode,
+      sentAt: now,
+      failedAt: now,
+    });
+  } catch {
+    // Best-effort failure ledger recording.
+  }
+}
+
 export function markInboundReplyDelivered(
   store: Store,
   params: {
     channelId: string;
+    channelName?: string;
+    platform?: string;
     chatId: string;
     runId: string;
+    scheduleId?: string;
     inboundMessageId?: string;
+    mirroredMessageId?: string;
     kind?: ChannelOutboundDeliveryRecord['kind'];
   },
 ): void {
@@ -235,9 +297,13 @@ export function markInboundReplyDelivered(
         id: replyKey,
         kind,
         channelId: params.channelId,
+        ...(params.channelName ? { channelName: params.channelName } : {}),
+        ...(params.platform ? { platform: params.platform } : {}),
         chatId: params.chatId,
         runId: params.runId,
+        ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
         ...(params.inboundMessageId ? { inboundMessageId: params.inboundMessageId } : {}),
+        ...(params.mirroredMessageId ? { mirroredMessageId: params.mirroredMessageId } : {}),
         status: 'sent',
         sentAt: now,
         deliveredAt: now,

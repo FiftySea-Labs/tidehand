@@ -4,6 +4,7 @@ export type ChannelPlatform = 'feishu' | 'telegram' | 'slack' | 'discord' | 'din
 export type ChannelStatus = 'idle' | 'connecting' | 'connected' | 'offline' | 'conflict' | 'error';
 export type ChannelGroupPolicy = 'mention_only' | 'disabled';
 export type FeishuDomainKind = 'feishu' | 'lark';
+export type ChannelSchedulePushScope = 'explicit_only' | 'broadcast_default_bot';
 
 export interface ChannelBotIdentity {
   id: string;
@@ -26,6 +27,12 @@ export interface ChannelRecord extends Item {
   allowedUsers: string[];
   groupPolicy: ChannelGroupPolicy;
   pushSchedules: boolean;
+  /**
+   * Explicit opt-in scope for channel-wide schedule broadcasts.
+   * Legacy records without this field are treated as `'explicit_only'` so prior
+   * default-on channel toggles never silently broadcast unrelated schedules.
+   */
+  pushSchedulesScope?: ChannelSchedulePushScope;
   pushScheduleApprovals?: boolean;
   pushFollowUps: boolean;
   feishuDomain?: FeishuDomainKind;
@@ -36,6 +43,38 @@ export interface ChannelRecord extends Item {
   secretRef?: string;
   secretNames: string[];
   updatedAt: number;
+}
+
+export function isChannelScheduleBroadcastEnabled(
+  channel: Pick<ChannelRecord, 'pushSchedules' | 'pushSchedulesScope'> | undefined,
+): boolean {
+  return channel?.pushSchedules === true && channel.pushSchedulesScope === 'broadcast_default_bot';
+}
+
+export function toPublicChannelRecord(row: ChannelRecord): Omit<ChannelRecord, 'secretRef'> {
+  const { secretRef: _secretRef, ...rest } = row;
+  const broadcast = isChannelScheduleBroadcastEnabled(row);
+  return {
+    ...rest,
+    pushSchedules: broadcast,
+    pushSchedulesScope: broadcast ? 'broadcast_default_bot' : 'explicit_only',
+  };
+}
+
+export function resolveChannelSchedulePushConfig(
+  previous: Pick<ChannelRecord, 'pushSchedules' | 'pushSchedulesScope'> | undefined,
+  explicitPushSchedules: boolean | undefined,
+): { pushSchedules: boolean; pushSchedulesScope: ChannelSchedulePushScope } {
+  if (explicitPushSchedules === undefined) {
+    return {
+      pushSchedules: previous?.pushSchedules ?? false,
+      pushSchedulesScope: previous?.pushSchedulesScope ?? 'explicit_only',
+    };
+  }
+  return {
+    pushSchedules: explicitPushSchedules,
+    pushSchedulesScope: explicitPushSchedules ? 'broadcast_default_bot' : 'explicit_only',
+  };
 }
 
 export interface InboundChannelQuote {

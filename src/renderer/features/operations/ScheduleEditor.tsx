@@ -1,5 +1,10 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
-import { AUTO_CREATE_SCHEDULE_SESSION, isAutoCreateScheduleSession } from '@tidehand/remote-protocol';
+import {
+  AUTO_CREATE_SCHEDULE_SESSION,
+  isAutoCreateScheduleSession,
+  normalizeScheduleChannelDelivery,
+  type ScheduleChannelDelivery,
+} from '@tidehand/remote-protocol';
 import type { ModelSelection, ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman, type ScheduleFrequency } from '../../../shared/schedule-human';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
@@ -7,6 +12,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field } from '../../ui/components';
 import { CheckField, ErrorNotice, LiveForm, SelectField, timestamp } from '../../ui/live';
 import type { Bot, Conversation } from '../bots/live-types';
+import type { ChannelItem } from '../settings/capability-types';
 import { ModelPicker } from '../settings/ModelPicker';
 import { FlowInputFields, encodeInput, gatherInputs } from '../flows/FlowEditor';
 import type { Flow } from '../flows/live-types';
@@ -74,9 +80,18 @@ export function ScheduleEditor(props: {
   const [enabled, setEnabled] = createSignal(props.existing?.enabled ?? true);
   const [catchUp, setCatchUp] = createSignal(props.existing?.catchUp ?? false);
   const [silentByDefault, setSilentByDefault] = createSignal(props.existing?.silentByDefault === true);
+  const initialChannelDelivery = normalizeScheduleChannelDelivery(props.existing?.channelDelivery);
+  const [channelDeliveryMode, setChannelDeliveryMode] = createSignal<'none' | 'bound_channel' | 'selected'>(
+    initialChannelDelivery?.mode ?? 'none',
+  );
+  const [selectedChannelIds, setSelectedChannelIds] = createSignal<string[]>(
+    initialChannelDelivery?.mode === 'selected' ? initialChannelDelivery.channelIds : [],
+  );
   const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(props.existing?.modelOverride);
   const [preview, setPreview] = createSignal<number[]>();
   const previewAction = createHostAction();
+  const channelsQuery = createHostQuery<ChannelItem[]>('channels.list');
+  const pushableChannels = () => (channelsQuery.data() ?? []).filter((ch) => ch.enabled && Boolean(ch.ownerDmChatId));
 
   const botOwner = () => props.bots.find((bot) => refKey({ kind: 'bot', id: bot.id }) === ownerKey());
   const flowOwner = () => props.flows.find((flow) => refKey({ kind: 'flow', id: flow.id }) === ownerKey());
@@ -88,24 +103,54 @@ export function ScheduleEditor(props: {
   const sessions = createHostQuery<Conversation[]>('conversations.list', () =>
     mode() === 'bot' && botOwner() ? { botId: botOwner()!.id } : undefined,
   );
-  const activeChatSessions = () => {
-    const botId = targetId();
-    return (sessions.data() ?? []).filter(
-      (s) => (!s.botId || s.botId === botId) && !s.archived && (!s.purpose || s.purpose === 'chat'),
-    );
-  };
-  const sessionsLoaded = () => Array.isArray(sessions.data()) && !sessions.loading() && !sessions.error();
-  const isAutoCreateSelected = () => isAutoCreateScheduleSession(sessionId());
   const existingBoundSessionId = () =>
     props.existing && props.existing.mode === 'bot' && props.existing.targetId === targetId()
       ? (props.existing.sessionId ?? '')
       : '';
+  const activeChatSessions = () => {
+    const botId = targetId();
+    const preservedBoundId = existingBoundSessionId() || props.defaultSessionId || '';
+    return (sessions.data() ?? []).filter(
+      (s) =>
+        (!s.botId || s.botId === botId) &&
+        !s.archived &&
+        (!s.purpose || s.purpose === 'chat' || (s.purpose === 'channel' && s.id === preservedBoundId)),
+    );
+  };
+  const selectedSessionRecord = () => (sessions.data() ?? []).find((s) => s.id === sessionId());
+  const isSelectedSessionChannel = () =>
+    mode() === 'bot' && deliveryMode() === 'conversation' && selectedSessionRecord()?.purpose === 'channel';
+  const sessionsLoaded = () => Array.isArray(sessions.data()) && !sessions.loading() && !sessions.error();
+  const isAutoCreateSelected = () => isAutoCreateScheduleSession(sessionId());
   const boundSessionConfirmedUnavailable = () =>
     Boolean(
       existingBoundSessionId() &&
         sessionsLoaded() &&
         !activeChatSessions().some((session) => session.id === existingBoundSessionId()),
     );
+
+  function buildChannelDeliveryPayload(): ScheduleChannelDelivery {
+    if (channelDeliveryMode() === 'bound_channel' && isSelectedSessionChannel()) {
+      return { mode: 'bound_channel' };
+    }
+    if (channelDeliveryMode() === 'selected') {
+      const ids = selectedChannelIds().filter((id) => pushableChannels().some((ch) => ch.id === id));
+      if (ids.length > 0) return { mode: 'selected', channelIds: ids };
+    }
+    return { mode: 'none' };
+  }
+
+  function toggleExternalChannel(channelId: string, checked: boolean) {
+    const next = checked
+      ? Array.from(new Set([...selectedChannelIds(), channelId]))
+      : selectedChannelIds().filter((id) => id !== channelId);
+    setSelectedChannelIds(next);
+    setChannelDeliveryMode(next.length > 0 ? 'selected' : 'none');
+  }
+
+  const hasSelectedWeixinChannel = () =>
+    channelDeliveryMode() === 'selected' &&
+    selectedChannelIds().some((id) => pushableChannels().some((ch) => ch.id === id && ch.platform === 'weixin'));
 
   createEffect(
     () => {
@@ -302,6 +347,7 @@ export function ScheduleEditor(props: {
           input: mode() === 'flow' ? gatherInputs(selectedFlow()?.inputFields ?? [], values()) : undefined,
           catchUp: frequency() === 'once' && catchUp(),
           ...(mode() === 'bot' ? { silentByDefault: silentByDefault() } : {}),
+          channelDelivery: buildChannelDeliveryPayload(),
           modelOverride: modelOverride(),
         })
       }
@@ -573,6 +619,42 @@ export function ScheduleEditor(props: {
           checked={silentByDefault()}
           onChange={setSilentByDefault}
         />
+      </Show>
+      <Show when={pushableChannels().length > 0 || isSelectedSessionChannel()}>
+        <div class="schedule-external-delivery">
+          <span class="schedule-external-delivery-label">{t('desktop.operations.externalChannelPush')}</span>
+          <Show when={isSelectedSessionChannel()}>
+            <CheckField
+              label={t('desktop.operations.externalChannelBoundDm')}
+              checked={channelDeliveryMode() === 'bound_channel'}
+              onChange={(checked) => {
+                if (checked) {
+                  setChannelDeliveryMode('bound_channel');
+                  setSelectedChannelIds([]);
+                } else {
+                  setChannelDeliveryMode(selectedChannelIds().length > 0 ? 'selected' : 'none');
+                }
+              }}
+            />
+          </Show>
+          <Show when={channelDeliveryMode() !== 'bound_channel'}>
+            <For each={pushableChannels()}>
+              {(ch) => (
+                <CheckField
+                  label={ch.name}
+                  checked={channelDeliveryMode() === 'selected' && selectedChannelIds().includes(ch.id)}
+                  onChange={(checked) => toggleExternalChannel(ch.id, checked)}
+                />
+              )}
+            </For>
+            <Show when={selectedChannelIds().length === 0}>
+              <p class="muted schedule-external-delivery-note">{t('desktop.operations.externalChannelAppOnly')}</p>
+            </Show>
+          </Show>
+          <Show when={hasSelectedWeixinChannel()}>
+            <p class="muted schedule-external-delivery-note">{t('desktop.operations.externalChannelWeixinHint')}</p>
+          </Show>
+        </div>
       </Show>
       <ModelPicker
         label={t('desktop.base.modelOverride')}

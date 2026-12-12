@@ -1,3 +1,4 @@
+import type { ScheduleChannelDelivery, ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
 import type { Data, ModelSelection, ObjectRef } from '../../../shared/host';
 import type { ScheduleFrequency } from '../../../shared/schedule-human';
 
@@ -24,6 +25,7 @@ export interface Schedule {
   nextAt?: number;
   catchUp?: boolean;
   silentByDefault?: boolean;
+  channelDelivery?: ScheduleChannelDelivery;
   modelOverride?: ModelSelection;
 }
 
@@ -38,6 +40,7 @@ export interface Occurrence {
   reason?: string;
   runId?: string;
   runStatus?: string;
+  channelDeliveries?: ScheduleChannelDeliveryReceipt[];
 }
 
 export interface ScheduleListResult {

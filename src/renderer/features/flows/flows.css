@@ -791,6 +791,22 @@
   margin: 0;
   font-size: 12.5px;
 }
+.schedule-external-delivery {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.schedule-external-delivery-label {
+  font-weight: 500;
+  color: var(--text);
+}
+.schedule-external-delivery-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
 
 .entity-schedule-card + .entity-schedule-card {
   border-top: 1px solid var(--line);

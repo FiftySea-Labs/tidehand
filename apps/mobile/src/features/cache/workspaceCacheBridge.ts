@@ -167,6 +167,7 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       ...(s.timeZone ? { timeZone: s.timeZone } : {}),
       enabled: Boolean(s.enabled),
       ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
+      ...(s.channelDelivery ? { channelDelivery: s.channelDelivery } : {}),
       ...(typeof s.nextAt === 'number' ? { nextAt: s.nextAt } : {}),
       humanLabel: formatRemoteScheduleHuman(s, source.language),
       ...(s.lastOutcome ? { lastOutcome: s.lastOutcome } : {}),
@@ -289,6 +290,7 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     ...(s.timeZone ? { timeZone: s.timeZone } : {}),
     enabled: s.enabled,
     ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
+    ...(s.channelDelivery ? { channelDelivery: s.channelDelivery } : {}),
     nextAt: s.nextAt,
     lastOutcome: s.lastOutcome,
   }));

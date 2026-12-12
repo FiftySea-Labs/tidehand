@@ -38,6 +38,10 @@ import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 import { ScheduleDeliverySection } from './schedules/ScheduleDeliverySection';
+import {
+  ScheduleExternalDeliverySection,
+  useScheduleExternalDelivery,
+} from './schedules/ScheduleExternalDeliverySection';
 import { ScheduleTimingFields, type ScheduleFrequency } from './schedules/ScheduleTimingFields';
 
 const FREQUENCIES = [
@@ -79,7 +83,7 @@ export function ScheduleEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { listModels, uploadAttachment } = useRemoteActions();
+  const { listModels, listChannels, uploadAttachment } = useRemoteActions();
   const isEdit = Boolean(props.rule);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'bot' | 'flow'>('flow');
@@ -98,6 +102,7 @@ export function ScheduleEditorModal(props: {
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
   const [catchUp, setCatchUp] = useState(false);
   const [silentByDefault, setSilentByDefault] = useState(false);
+  const externalDelivery = useScheduleExternalDelivery(props.visible, listChannels);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [subView, setSubView] = useState<'form' | 'model'>('form');
@@ -183,6 +188,7 @@ export function ScheduleEditorModal(props: {
       setTimeZone(props.rule.timeZone ?? tz);
       setCatchUp(props.rule.catchUp === true);
       setSilentByDefault(props.rule.silentByDefault === true);
+      externalDelivery.hydrate(props.rule.channelDelivery);
       setModelOverride(props.rule.modelOverride);
       const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
       setFlowInputs({
@@ -218,6 +224,7 @@ export function ScheduleEditorModal(props: {
       setIntervalMinutes('120');
       setDate(new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
       setCronExpr('0 9 * * 1-5');
+      externalDelivery.reset();
       setTimeZone(tz);
       setCatchUp(false);
       setSilentByDefault(false);
@@ -515,6 +522,7 @@ export function ScheduleEditorModal(props: {
         sessionsLoaded: targetSessionsLoaded,
         hasSessionsError: Boolean(targetSessionsError),
       });
+      const channelDeliveryPayload = externalDelivery.toPayload(mode, deliveryMode);
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
         name: name.trim(),
@@ -524,6 +532,7 @@ export function ScheduleEditorModal(props: {
         enabled: props.rule ? props.rule.enabled : true,
         ...(frequency === 'once' ? { catchUp } : {}),
         ...(modelOverride ? { modelOverride } : {}),
+        channelDelivery: channelDeliveryPayload,
         ...(mode === 'bot'
           ? {
               instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
@@ -989,6 +998,15 @@ export function ScheduleEditorModal(props: {
               onChangeDate={setDate}
               onChangeCronExpr={setCronExpr}
               onChangeCatchUp={setCatchUp}
+            />
+
+            {/* Optional external IM push targets (progressive disclosure) */}
+            <ScheduleExternalDeliverySection
+              language={props.language}
+              availableChannels={externalDelivery.availableChannels}
+              mode={externalDelivery.mode}
+              selectedChannelIds={externalDelivery.selectedChannelIds}
+              onChange={externalDelivery.onChange}
             />
 
             {/* Optional per-schedule model override */}

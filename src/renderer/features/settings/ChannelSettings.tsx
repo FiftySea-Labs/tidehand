@@ -487,9 +487,9 @@ function ChannelEditorModal(props: {
   const [groupPolicy, setGroupPolicy] = createSignal<'mention_only' | 'disabled'>(
     props.channel?.groupPolicy ?? 'mention_only',
   );
-  const [pushSchedules, setPushSchedules] = createSignal(props.channel?.pushSchedules ?? true);
+  const [pushSchedules, setPushSchedules] = createSignal(props.channel?.pushSchedules ?? false);
   const [pushScheduleApprovals, setPushScheduleApprovals] = createSignal(props.channel?.pushScheduleApprovals ?? false);
-  const [pushFollowUps, setPushFollowUps] = createSignal(props.channel?.pushFollowUps ?? true);
+  const [pushFollowUps, setPushFollowUps] = createSignal(props.channel?.pushFollowUps ?? false);
   const [weixinQuoteCacheEnabled, setWeixinQuoteCacheEnabled] = createSignal(
     props.channel?.weixinQuoteCacheEnabled ?? true,
   );

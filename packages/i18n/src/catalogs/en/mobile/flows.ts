@@ -289,6 +289,11 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.scheduleSilentWhenNoUpdate': 'Stay silent when nothing changed',
   'mobile.flows.scheduleSilentWhenNoUpdateDesc':
     'Skip posting when there are no meaningful updates; substantive reports still deliver.',
+  'mobile.flows.externalChannelPush': 'External IM push',
+  'mobile.flows.externalChannelAppOnly': 'TideHand only',
+  'mobile.flows.externalChannelBoundDm': 'Bound channel chat',
+  'mobile.flows.externalChannelWeixinHint':
+    'Personal WeChat needs a recent message within ~24h to receive scheduled pushes.',
   'mobile.flows.scheduleModelOverride': 'Model override',
   'mobile.flows.scheduleReadinessReady': 'Ready for unattended runs',
   'mobile.flows.scheduleReadinessBlockedTitle': 'Will be blocked when running unattended',

@@ -13,6 +13,7 @@ import { Reicon, type ReiconName } from '../Reicon';
 const TRIGGER_KIND_I18N = {
   schedule: 'common.trigger.schedule',
   schedule_trial: 'common.trigger.scheduleTrial',
+  schedule_push: 'common.trigger.schedulePush',
   proactive_heartbeat: 'common.trigger.proactiveHeartbeat',
   proactive_watcher: 'common.trigger.proactiveWatcher',
   proactive_notice: 'common.trigger.proactiveNotice',
@@ -23,6 +24,7 @@ const TRIGGER_KIND_I18N = {
 const TRIGGER_KIND_ICON: Readonly<Record<MessageTriggerKind, ReiconName>> = {
   schedule: 'clock',
   schedule_trial: 'play',
+  schedule_push: 'clock',
   proactive_heartbeat: 'sparkles',
   proactive_watcher: 'folder',
   proactive_notice: 'sparkles',

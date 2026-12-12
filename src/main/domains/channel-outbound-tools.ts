@@ -10,9 +10,12 @@
  *   deliver autonomously ONLY to an owner DM whose channel explicitly enabled `pushSchedules`.
  */
 
+import { normalizeScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { z } from 'zod';
-import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
+import { parseChannelDmPurposeRef } from '../channels/schedule-delivery-helpers';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -94,6 +97,28 @@ export const CHANNEL_OUTBOUND_TOOL_SPECS: readonly BuiltinToolSpec[] = [
 
 export const CHANNEL_OUTBOUND_TOOL_NAMES = new Set(CHANNEL_OUTBOUND_TOOL_SPECS.map((spec) => spec.name));
 
+function isScheduleAuthorizedForChannel(store: Store, run: Run, channelId: string): boolean {
+  const scheduleId =
+    typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
+      ? run.request.origin.scheduleId.trim()
+      : undefined;
+  if (!scheduleId) return false;
+  const rule = store.get<Item & { channelDelivery?: unknown; sessionId?: string }>(STORE_TABLES.schedules, scheduleId);
+  if (!rule) return false;
+  const delivery = normalizeScheduleChannelDelivery(rule.channelDelivery);
+  if (delivery?.mode === 'selected') {
+    return delivery.channelIds.includes(channelId);
+  }
+  if (delivery?.mode === 'bound_channel') {
+    const sid = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : rule.sessionId;
+    if (!sid) return false;
+    const session = store.get<Item & { purpose?: string; purposeRef?: string }>(STORE_TABLES.bot_sessions, sid);
+    if (session?.purpose !== 'channel') return false;
+    return parseChannelDmPurposeRef(session.purposeRef)?.channelId === channelId;
+  }
+  return false;
+}
+
 export interface ExecuteChannelOutboundDeps {
   store: Store;
   execution: Execution;
@@ -163,11 +188,13 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
   const safeText = redactOutboundText(parsed.text);
 
   if (isUnattendedScheduleOrFlow) {
-    if (matched.chatType !== 'owner_dm' || !matched.pushSchedules) {
+    const scheduleExplicitlyAuthorized = isScheduleAuthorizedForChannel(deps.store, run, matched.channelId);
+    if (matched.chatType !== 'owner_dm' || (!matched.pushSchedules && !scheduleExplicitlyAuthorized)) {
       throw new HostError('CHANNEL_PUSH_NOT_PERMITTED', {
         channelId: matched.channelId,
         chatType: matched.chatType,
-        reason: 'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM with pushSchedules enabled.',
+        reason:
+          'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM explicitly authorized on the schedule or channel.',
       });
     }
   } else if (shouldRequireToolApproval({ approvalTier: CHANNEL_SEND_MESSAGE_SPEC.approvalTier, trustedAutoApprove })) {

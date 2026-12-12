@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { resolveScheduleAutoSessionTitle } from '@tidehand/remote-protocol';
+import {
+  normalizeScheduleChannelDelivery,
+  resolveScheduleAutoSessionTitle,
+  type ScheduleChannelDelivery,
+} from '@tidehand/remote-protocol';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
   HostError,
@@ -47,6 +51,7 @@ type Rule = Item &
     preRunGuard?: FlowPreRunGuard;
     silentByDefault?: boolean;
     urgent?: boolean;
+    channelDelivery?: ScheduleChannelDelivery;
     input?: Data;
     enabled: boolean;
     deleted?: boolean;
@@ -174,6 +179,37 @@ export function createScheduler(
           : input.silentByDefault === true
         : undefined;
     const urgent = input.urgent === undefined ? previous?.urgent : input.urgent === true;
+    const boundSession = sessionId
+      ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, sessionId)
+      : undefined;
+    const isBoundChannelSession = input.mode === 'bot' && boundSession?.purpose === 'channel';
+    const callerPrincipalId = resolveOriginPrincipalId(object(input.origin));
+    const isNonOwnerCaller = callerPrincipalId !== OWNER_PRINCIPAL_ID;
+    let channelDelivery: ScheduleChannelDelivery | undefined;
+    if (input.channelDelivery === null) {
+      channelDelivery = { mode: 'none' };
+    } else if (input.channelDelivery !== undefined) {
+      const normalized = normalizeScheduleChannelDelivery(input.channelDelivery);
+      if (!normalized) throw new HostError('INVALID_INPUT', { field: 'channelDelivery' });
+      channelDelivery = normalized;
+    } else if (previous) {
+      channelDelivery = previous.channelDelivery;
+    } else {
+      channelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
+    }
+    if (isNonOwnerCaller && channelDelivery && channelDelivery.mode !== 'none') {
+      throw new HostError('FORBIDDEN', { field: 'channelDelivery' });
+    }
+    if (channelDelivery?.mode === 'bound_channel' && !isBoundChannelSession) {
+      channelDelivery = { mode: 'none' };
+    }
+    if (channelDelivery?.mode === 'selected') {
+      const validIds = channelDelivery.channelIds.filter((channelId) => {
+        const ch = store.get<Item & { name?: string; status?: string }>(STORE_TABLES.channels, channelId);
+        return Boolean(ch && !(ch.status === 'idle' && ch.name === '__removed__'));
+      });
+      channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
+    }
     return {
       id,
       name,
@@ -193,6 +229,7 @@ export function createScheduler(
       ...(preRunGuard && preRunGuard.mode !== 'none' ? { preRunGuard } : {}),
       ...(silentByDefault ? { silentByDefault: true } : {}),
       ...(urgent ? { urgent: true } : {}),
+      ...(channelDelivery ? { channelDelivery } : {}),
       modelOverride: selection as ModelSelection | undefined,
       ...timing,
     };

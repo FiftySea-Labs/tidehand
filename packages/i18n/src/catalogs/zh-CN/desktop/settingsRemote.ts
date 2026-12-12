@@ -181,7 +181,7 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.pushBotFollowUps': '推送助手主动跟进',
   'desktop.settingsRemote.pushGatewayDidNotForward':
     '推送网关未成功转发至 APNs/FCM（原因：{reason}），请检查本机网络/代理或推送网关配置。',
-  'desktop.settingsRemote.pushScheduledRunSummaries': '推送定时结果',
+  'desktop.settingsRemote.pushScheduledRunSummaries': '广播默认助手的全部定时结果',
   'desktop.settingsRemote.qrCodeExpired': '二维码已过期',
   'desktop.settingsRemote.rePairing': '覆盖旧配对',
   'desktop.settingsRemote.reachableProtocolV118Ms': '连通正常 · 协议 v1 · 18 ms',
@@ -211,7 +211,8 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
     '所选助手绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
   'desktop.settingsRemote.selfHostedRelayUrl': '自建中继地址',
   'desktop.settingsRemote.sendInteractiveApprovalCardsWhen': '后台定时运行触发高危操作审批时，转发至管理员私聊确认。',
-  'desktop.settingsRemote.sendRedactedResultsToOwner': '绑定的助手定时执行完成时向管理员私聊发送脱敏摘要。',
+  'desktop.settingsRemote.sendRedactedResultsToOwner':
+    '默认关闭。推荐在单条定时任务中按需勾选外推渠道；开启后将自动广播默认助手的全部定时任务摘要。',
   'desktop.settingsRemote.sendTestPush': '发送测试推送',
   'desktop.settingsRemote.shareBots': '授权可访问的助手：',
   'desktop.settingsRemote.signingSecretOptional': '加签密钥 SEC…（可选）',
@@ -262,7 +263,7 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.weixinDmOnlyNote':
     '个人微信接口仅支持 1v1 私聊；如需群聊助手，请接入企业微信、飞书、Telegram、Slack 或 Discord。',
   'desktop.settingsRemote.weixinScheduleWindowHint':
-    '受个人微信回复时效限制，若长时间未对话定时推送可能无法送达，在微信发一句消息即可恢复。',
+    '默认关闭。推荐仅在需要的定时任务里勾选个人微信；受回复时效限制，约 24 小时内未对话时推送可能无法送达。',
   'desktop.settingsRemote.weixinQuoteCacheLabel': '引用回复上下文',
   'desktop.settingsRemote.weixinQuoteCacheDesc':
     '仅在本地保留最近 20 条已发回复（每条前 1000 字）用于还原微信引用上下文；关闭或解绑即刻清空。',

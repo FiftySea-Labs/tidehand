@@ -1,3 +1,4 @@
+import { normalizeScheduleChannelDelivery, type ScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { randomUUID } from 'node:crypto';
 import type { ControlActionSummaryMeta } from '@tidehand/i18n';
 import {
@@ -477,12 +478,50 @@ export async function executeScheduleTool(
       flowInput: validatedInput,
     });
 
+    const boundSessionRecord = sessionId
+      ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, sessionId)
+      : undefined;
+    const isBoundChannelSession = mode === 'bot' && boundSessionRecord?.purpose === 'channel';
+    let channelDelivery: ScheduleChannelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
+    let externalChannelLabels: string[] | undefined;
+    if (input.pushToChannelIds !== undefined) {
+      if (nonOwner || isExternalGroupChannel(run)) {
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          toolName: name,
+          reason: 'Configuring external IM channel delivery is only permitted in an owner 1:1 conversation.',
+        });
+      }
+      const normalized = normalizeScheduleChannelDelivery({ mode: 'selected', channelIds: input.pushToChannelIds });
+      if (normalized?.mode === 'selected') {
+        const validIds: string[] = [];
+        const labels: string[] = [];
+        for (const chId of normalized.channelIds) {
+          const ch = store.get<Item & { name?: string; status?: string; enabled?: boolean }>(
+            STORE_TABLES.channels,
+            chId,
+          );
+          if (!ch || (ch.status === 'idle' && ch.name === '__removed__')) {
+            throw new HostError('CHANNEL_NOT_FOUND', { channelId: chId });
+          }
+          validIds.push(ch.id);
+          labels.push(typeof ch.name === 'string' && ch.name.trim() ? ch.name.trim() : ch.id);
+        }
+        channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
+        if (labels.length > 0) externalChannelLabels = labels;
+      } else {
+        channelDelivery = { mode: 'none' };
+      }
+    } else if (isBoundChannelSession) {
+      externalChannelLabels = ['Current IM channel'];
+    }
+
     const nextRuns = enabled ? previewNextRuns(timing, 3, now) : [];
     const approvalPreview: Data = {
       name: input.name,
       mode,
       target: targetLabel,
       ...(sessionId ? { delivery: 'current_conversation' } : {}),
+      ...(externalChannelLabels ? { externalChannels: externalChannelLabels } : {}),
       frequency: timing.frequency,
       time: timing.time,
       timeZone: timing.timeZone,
@@ -533,6 +572,7 @@ export async function executeScheduleTool(
       catchUp: input.catchUp === true && timing.frequency === 'once',
       ...(mode === 'bot' && input.silentByDefault === true ? { silentByDefault: true } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+      channelDelivery,
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
       point,
@@ -576,6 +616,7 @@ export async function executeScheduleTool(
       mode: saved.mode,
       enabled: saved.enabled,
       boundToCurrentSession: Boolean(saved.sessionId),
+      channelDelivery: saved.channelDelivery,
       nextRuns: enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(readiness && !readiness.ready ? { readiness } : {}),
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
@@ -656,6 +697,42 @@ export async function executeScheduleTool(
       }
     }
 
+    let nextChannelDelivery = existing.channelDelivery;
+    let nextExternalChannelLabels: string[] | undefined;
+    if (input.pushToChannelIds !== undefined) {
+      if (nonOwner || isExternalGroupChannel(run)) {
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          toolName: name,
+          reason: 'Configuring external IM channel delivery is only permitted in an owner 1:1 conversation.',
+        });
+      }
+      const normalized = normalizeScheduleChannelDelivery({ mode: 'selected', channelIds: input.pushToChannelIds });
+      if (normalized?.mode === 'selected') {
+        const validIds: string[] = [];
+        const labels: string[] = [];
+        for (const chId of normalized.channelIds) {
+          const ch = store.get<Item & { name?: string; status?: string }>(STORE_TABLES.channels, chId);
+          if (!ch || (ch.status === 'idle' && ch.name === '__removed__')) {
+            throw new HostError('CHANNEL_NOT_FOUND', { channelId: chId });
+          }
+          validIds.push(ch.id);
+          labels.push(typeof ch.name === 'string' && ch.name.trim() ? ch.name.trim() : ch.id);
+        }
+        nextChannelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
+        nextExternalChannelLabels = labels;
+      } else {
+        nextChannelDelivery = { mode: 'none' };
+        nextExternalChannelLabels = [];
+      }
+    } else if (nextChannelDelivery?.mode === 'bound_channel') {
+      const boundSess = nextSessionId
+        ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, nextSessionId)
+        : undefined;
+      if (existing.mode !== 'bot' || boundSess?.purpose !== 'channel') {
+        nextChannelDelivery = { mode: 'none' };
+      }
+    }
+
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
     const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const highRiskScheduleTarget =
@@ -708,6 +785,7 @@ export async function executeScheduleTool(
           ...(existing.mode === 'bot' && input.silentByDefault !== undefined
             ? { silentByDefault: input.silentByDefault }
             : {}),
+          ...(nextExternalChannelLabels !== undefined ? { externalChannels: nextExternalChannelLabels } : {}),
           ...(existing.mode === 'flow' && input.input !== undefined ? { input: nextFlowInput } : {}),
         },
         updateApproval.options,
@@ -744,6 +822,7 @@ export async function executeScheduleTool(
         ? { silentByDefault: true }
         : {}),
       ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
+      ...(nextChannelDelivery ? { channelDelivery: nextChannelDelivery } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...mergedTiming,
       point,

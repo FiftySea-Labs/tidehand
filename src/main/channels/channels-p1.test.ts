@@ -522,6 +522,20 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     equal(runtime.getAttention(secondAttention.id)?.status, 'denied');
 
     // 5. F15 scheduled run push to owner DM with secret redaction & deduplication.
+    store.put('schedules', {
+      id: 'sched-1',
+      version: 1,
+      owner: { kind: 'bot', id: bot.id },
+      name: 'Release Daily',
+      mode: 'bot',
+      targetId: bot.id,
+      instruction: 'Daily summary',
+      channelDelivery: { mode: 'selected', channelIds: [saved.id] },
+      enabled: true,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'UTC',
+    });
     const beforePushCount = sentTexts.length;
     const scheduledRun: Run = {
       id: 'run-sched-1',

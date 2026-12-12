@@ -281,6 +281,9 @@ export const enCommon = defineMessages('common', {
   // Automated assistant turn attribution (Desktop & Mobile)
   'common.trigger.schedule': 'Scheduled',
   'common.trigger.scheduleTrial': 'Test run',
+  'common.trigger.schedulePush': 'Scheduled push',
+  'common.trigger.scheduleInteractiveCardNote':
+    '[Includes an interactive card — open TideHand Desktop or Mobile to respond.]',
   'common.trigger.proactiveHeartbeat': 'Initiative',
   'common.trigger.proactiveWatcher': 'File watcher',
   'common.trigger.proactiveNotice': 'System notice',

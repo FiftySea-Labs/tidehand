@@ -532,6 +532,22 @@ export function EntityAutomationSection(props: {
                                     {occ.nominalLocal.replace('T', ' ')}
                                     {occ.trigger === 'schedule_trial' ? ` · ${t('common.trigger.scheduleTrial')}` : ''}
                                   </span>
+                                  <Show when={occ.channelDeliveries?.length}>
+                                    <span class="muted">
+                                      {(occ.channelDeliveries ?? [])
+                                        .map((delivery) => {
+                                          const chName =
+                                            delivery.channelName || delivery.platform || delivery.channelId;
+                                          return delivery.status === 'failed'
+                                            ? t('desktop.operations.channelDeliveryFailed', {
+                                                channel: chName,
+                                                code: delivery.errorCode || 'FAILED',
+                                              })
+                                            : t('desktop.operations.channelDeliverySent', { channel: chName });
+                                        })
+                                        .join(' · ')}
+                                    </span>
+                                  </Show>
                                   <Show when={occ.runId}>
                                     <a class="text-link" href={href(`runs/${occ.runId}`)}>
                                       {t('desktop.operations.run')}

@@ -1,4 +1,5 @@
 import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
+import type { ScheduleChannelDelivery, ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
 import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import { enSharedCatalog, type SharedStaticKey } from '@tidehand/i18n/shared';
 import {
@@ -211,6 +212,7 @@ export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
   enabled: boolean;
   catchUp?: boolean;
   silentByDefault?: boolean;
+  channelDelivery?: ScheduleChannelDelivery;
   modelOverride?: Record<string, unknown>;
   nextAt?: number;
   lastOutcome?: string;
@@ -228,6 +230,7 @@ export interface MobileScheduleOccurrence {
   actualStartedAt?: number;
   reason?: string;
   runId?: string;
+  channelDeliveries?: ScheduleChannelDeliveryReceipt[];
   runStatus?: string;
 }
 

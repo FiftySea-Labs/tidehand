@@ -466,6 +466,15 @@ export function createCoreHost(
       readAttachmentBytes: domains.readAttachmentBytes
         ? (attachmentId, botId) => domains.readAttachmentBytes!(attachmentId, { kind: 'bot', id: botId })
         : undefined,
+      mirrorScheduledPushToChannelSession: domains.mirrorChannelScheduledPush
+        ? (params) => {
+            const mirroredId = domains.mirrorChannelScheduledPush!(params);
+            if (mirroredId) {
+              onChange({ scopes: ['messages', 'bot_sessions'] });
+            }
+            return mirroredId;
+          }
+        : undefined,
     },
     undefined,
     {

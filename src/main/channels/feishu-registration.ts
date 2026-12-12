@@ -335,9 +335,9 @@ export class FeishuQrRegistrationManager {
         name: input.name,
         defaultBotId: input.defaultBotId,
         groupPolicy: input.groupPolicy ?? 'mention_only',
-        pushSchedules: input.pushSchedules ?? true,
+        pushSchedules: input.pushSchedules ?? false,
         pushScheduleApprovals: input.pushScheduleApprovals ?? false,
-        pushFollowUps: input.pushFollowUps ?? true,
+        pushFollowUps: input.pushFollowUps ?? false,
       },
     };
     this.schedulePoll(runId, began.intervalSeconds * 1000);
