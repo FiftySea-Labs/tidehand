@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatInboxRunFailureMessage } from '@tidehand/i18n';
-import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import {
+  formatLocalizedInboxTitle,
+  resolveInboxItemKindLabelKey,
+  type UnifiedInboxItem,
+} from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -116,7 +120,7 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </Text>
           <Text style={{ color: theme.colors.muted, fontSize: 12 }}>·</Text>
           <Text style={[styles.kindLabel, { color: dotColor }]} numberOfLines={1}>
-            {tInbox(`inbox.kind.${item.kind}`)}
+            {tInbox(resolveInboxItemKindLabelKey(item))}
           </Text>
         </View>
         {item.entity.kind !== 'system' ? (

@@ -18,6 +18,8 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.kind.switch_offer': '模型切换',
   'inbox.kind.remote_pairing': '设备配对',
   'inbox.kind.mcp_auth_required': '应用授权',
+  'inbox.kind.browser_auth_required': '需浏览器登录',
+  'inbox.kind.unattended_blocked': '操作被拦截',
   'inbox.kind.failed_bot_turn': '对话失败',
   'inbox.kind.failed_flow_run': '流程异常',
   'inbox.kind.model_auth_issue': '模型配置',

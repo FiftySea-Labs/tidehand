@@ -320,4 +320,73 @@ describe('InboxPage', () => {
     await flushUi();
     expect(streamCard?.querySelector('pre.uinbox-tech-pre')?.textContent).toContain('43307 bytes forwarded');
   });
+
+  it('displays Browser sign-in kind label and Open browser action for BOT turns with browserAuthRequired', async () => {
+    const now = Date.now();
+    const openedProfiles: string[] = [];
+    const botAuthItem: UnifiedInboxItem = {
+      id: 'failed_bot_turn:sess-browser-auth',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: 'sess-browser-auth',
+      title: 'www.example.com requires sign-in (Default)',
+      summary: 'www.example.com requires sign-in (Default)',
+      createdAt: now - 1_000,
+      updatedAt: now - 1_000,
+      fingerprint: 'run:run-auth:succeeded:auth',
+      availability: 'all',
+      blocking: false,
+      entity: {
+        kind: 'bot',
+        id: 'bot-1',
+        name: 'Reading BOT',
+        sessionId: 'sess-browser-auth',
+        runId: 'run-auth',
+      },
+      batchActions: ['dismiss'],
+      payload: {
+        runId: 'run-auth',
+        botId: 'bot-1',
+        sessionId: 'sess-browser-auth',
+        status: 'succeeded',
+        browserAuthRequired: {
+          profileKey: 'default',
+          profileName: 'Default',
+          domain: 'www.example.com',
+        },
+      },
+    };
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 4,
+      generatedAt: now,
+      items: [botAuthItem],
+      unreadConversations: [],
+      resolved: [],
+      counts: { decide: 0, fix: 1, suggest: 0, actionable: 1, totalPending: 1, unread: 0 },
+    };
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Reading BOT', archived: false }],
+        'browser.openWindow': (input) => {
+          openedProfiles.push(String((input as { profileKey?: string }).profileKey ?? ''));
+          return { ok: true };
+        },
+      },
+    });
+    await flushUi(5);
+
+    const card = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_bot_turn:sess-browser-auth"]',
+    ) as HTMLElement | null;
+    expect(card).not.toBeNull();
+    expect(card!.querySelector('.uinbox-kind-tag')?.textContent).toBe('Browser sign-in');
+    const buttons = Array.from(card!.querySelectorAll('.uinbox-inline-actions button')) as HTMLButtonElement[];
+    const openBrowserBtn = buttons.find((btn) => btn.textContent?.includes('Open browser'));
+    expect(openBrowserBtn).toBeDefined();
+    openBrowserBtn!.click();
+    await flushUi();
+    expect(openedProfiles).toEqual(['default']);
+  });
 });

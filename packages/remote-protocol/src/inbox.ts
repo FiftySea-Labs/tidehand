@@ -236,6 +236,16 @@ export interface InboxChangedEventPayload {
   removedIds: string[];
 }
 
+export function resolveInboxItemKindLabelKey(
+  item: Pick<UnifiedInboxItem, 'kind'> & { payload?: Record<string, unknown> },
+): string {
+  if (item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') {
+    if (item.payload?.browserAuthRequired) return 'inbox.kind.browser_auth_required';
+    if (item.payload?.unattendedBlocked) return 'inbox.kind.unattended_blocked';
+  }
+  return `inbox.kind.${item.kind}`;
+}
+
 export function formatLocalizedInboxTitle(
   entry: { title: string; titleLocalized?: LocalizedText; titleTarget?: string },
   translate?: (key: string, params?: Record<string, string | number>) => string | undefined,

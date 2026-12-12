@@ -1,5 +1,9 @@
 import { formatInboxRunFailureMessage } from '@tidehand/i18n';
-import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import {
+  formatLocalizedInboxTitle,
+  resolveInboxItemKindLabelKey,
+  type UnifiedInboxItem,
+} from '@tidehand/remote-protocol';
 import { Show } from 'solid-js';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
@@ -111,7 +115,7 @@ export function InboxTriageCard(props: {
             ·
           </span>
           <span class="uinbox-kind-tag" data-group={props.item.group}>
-            {translate(`inbox.kind.${props.item.kind}`)}
+            {translate(resolveInboxItemKindLabelKey(props.item))}
           </span>
           <Show when={!props.leaving && props.item.updatedAt > 0}>
             <span class="uinbox-meta-sep" aria-hidden="true">

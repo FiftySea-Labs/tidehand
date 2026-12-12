@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   compareEntityAttention,
   deriveEntityAttentionMap,
+  resolveInboxItemKindLabelKey,
   stripMarkdownPreview,
   type UnifiedInboxItem,
   type UnifiedInboxSnapshot,
@@ -222,5 +223,49 @@ describe('deriveEntityAttentionMap', () => {
       'Ran run_shell on my_file.ts and bold',
     );
     assert.equal(stripMarkdownPreview('   \u200B  '), '');
+  });
+
+  it('classifies failed_bot_turn guardrail items as browser_auth / unattended_blocked with matching kind label keys', () => {
+    const botBrowserAuth = makeInboxItem({
+      id: 'failed_bot_turn:sess-auth',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      entity: { kind: 'bot', id: 'bot-auth', name: 'Reader', sessionId: 'sess-auth' },
+      payload: { browserAuthRequired: { profileKey: 'default', profileName: 'Default', domain: 'example.com' } },
+      title: 'example.com requires sign-in (Default)',
+    });
+    const botBlocked = makeInboxItem({
+      id: 'failed_bot_turn:sess-block',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      entity: { kind: 'bot', id: 'bot-block', name: 'Ops', sessionId: 'sess-block' },
+      payload: { unattendedBlocked: { toolName: 'run_shell', reason: 'UNATTENDED_APPROVAL_REQUIRED' } },
+      title: 'Blocked unattended action (run_shell)',
+    });
+    const botRealFailure = makeInboxItem({
+      id: 'failed_bot_turn:sess-fail',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      entity: { kind: 'bot', id: 'bot-fail', name: 'Helper', sessionId: 'sess-fail' },
+      payload: { error: 'MODEL_NETWORK_ERROR' },
+      title: 'Network error',
+    });
+
+    const map = deriveEntityAttentionMap({
+      inbox: makeSnapshot([botBrowserAuth, botBlocked, botRealFailure]),
+      nowMs: 10_000,
+    });
+    assert.equal(map.get('bot:bot-auth')?.chipKind, 'browser_auth');
+    assert.equal(map.get('bot:bot-block')?.chipKind, 'unattended_blocked');
+    assert.equal(map.get('bot:bot-fail')?.chipKind, 'failed');
+
+    assert.equal(resolveInboxItemKindLabelKey(botBrowserAuth), 'inbox.kind.browser_auth_required');
+    assert.equal(resolveInboxItemKindLabelKey(botBlocked), 'inbox.kind.unattended_blocked');
+    assert.equal(resolveInboxItemKindLabelKey(botRealFailure), 'inbox.kind.failed_bot_turn');
+    assert.equal(
+      resolveInboxItemKindLabelKey({ kind: 'failed_flow_run', payload: { browserAuthRequired: { domain: 'x.com' } } }),
+      'inbox.kind.browser_auth_required',
+    );
+    assert.equal(resolveInboxItemKindLabelKey({ kind: 'failed_bot_turn' }), 'inbox.kind.failed_bot_turn');
   });
 });

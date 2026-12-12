@@ -57,6 +57,7 @@ const EXEMPT_CODE_FILES = new Set([
   'src/main/domains/object-calls.ts',
   // Multilingual safety / intent heuristic regexes & bilingual issue report template
   'src/main/browser/safety.ts',
+  'src/main/policy/run-guardrails.ts',
   'src/main/runtime/plan-continuation.ts',
   'src/main/domains/group-mentions.ts',
   'src/main/diagnostics/bundle.ts',

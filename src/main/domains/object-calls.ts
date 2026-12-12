@@ -1025,12 +1025,17 @@ export function createCalls(
       typeof (childBrowserAuthRequired as Partial<RunBrowserAuthRequiredRecord>).profileName === 'string'
     ) {
       const browserAuth = childBrowserAuthRequired as RunBrowserAuthRequiredRecord;
-      recordRunBrowserAuthRequired(store, execution.run.id, {
-        profileKey: browserAuth.profileKey,
-        profileName: browserAuth.profileName,
-        ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
-        detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
-      });
+      recordRunBrowserAuthRequired(
+        store,
+        execution.run.id,
+        {
+          profileKey: browserAuth.profileKey,
+          profileName: browserAuth.profileName,
+          ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
+          detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
+        },
+        { explicitHandoff: true },
+      );
     }
     const row = store.get<Call>(table, key);
     if (row)

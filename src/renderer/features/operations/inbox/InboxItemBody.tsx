@@ -322,8 +322,9 @@ export function InboxItemBody(props: {
             <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
               {translate('inbox.action.dismiss')}
             </Action>
-            <Show when={isFlowFailure() && browserAuth()?.profileKey && !props.remoteActive}>
+            <Show when={Boolean(browserAuth()?.profileKey) && !props.remoteActive}>
               <Action
+                primary={!item().batchActions.includes('retry_run')}
                 disabled={props.busy}
                 onClick={() => props.handlers.onOpenBrowserProfile(browserAuth()!.profileKey!)}
               >

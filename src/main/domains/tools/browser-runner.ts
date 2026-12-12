@@ -27,9 +27,9 @@ import {
 } from '../../integrations/browser';
 import { recordRunDeliverableAttachment, resolveAuthorizedFileForExport } from '../attach-file-tool';
 import {
-  clearRunBrowserAuthForOrigin,
   extractDomainFromUrl,
   recordRunBrowserAuthRequired,
+  recordRunBrowserNonLoginProgress,
 } from '../../policy/run-guardrails';
 import { parseToolArguments, type BuiltinToolSpec } from '../tool-registry';
 import { isBrowserHandoffUnavailable } from '../../policy/run-origin';
@@ -124,11 +124,16 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
 
   if (name === BROWSER_HANDOFF_SPEC.name && unattended) {
     if (canStagePersistentBrowserAuth) {
-      recordRunBrowserAuthRequired(store, execution.run.id, {
-        profileKey: browserProfile.key,
-        profileName: browserProfile.name,
-        detectedAt: Date.now(),
-      });
+      recordRunBrowserAuthRequired(
+        store,
+        execution.run.id,
+        {
+          profileKey: browserProfile.key,
+          profileName: browserProfile.name,
+          detectedAt: Date.now(),
+        },
+        { explicitHandoff: true },
+      );
     }
     throw new HostError('BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED', {
       profileName: browserProfile.name,
@@ -357,9 +362,10 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
       (name === BROWSER_OPEN_SPEC.name ||
         name === 'browser_navigate' ||
         name === BROWSER_SNAPSHOT_SPEC.name ||
+        name === 'browser_read' ||
         name === BROWSER_EVALUATE_SPEC.name)
     ) {
-      clearRunBrowserAuthForOrigin(store, execution.run.id, resultUrl);
+      recordRunBrowserNonLoginProgress(store, execution.run.id, resultUrl);
     }
   }
 

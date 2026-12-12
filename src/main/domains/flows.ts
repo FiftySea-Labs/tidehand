@@ -40,7 +40,7 @@ import { isShellAllowed } from '../policy/shell-policy';
 import { resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
+import { resolveSettledGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';
@@ -1318,15 +1318,15 @@ export function createFlows(
       return;
     }
 
-    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
-    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const stepResults = prepared?.metadata?.stepResults;
     const inputDigest = computeFlowInputDigest(run.request.input ?? {});
     const noUpdateStage = store.get<Item & { reason?: string }>(STORE_TABLES.flow_no_update_stage, run.id);
     const quietMarker =
       prepared?.metadata?.silentWhenNoUpdate === true &&
       (isBareNoUpdateText(run.text) || prepared?.metadata?.dagNoUpdate === true);
-    const noUpdate = !hasGuardrailNotice && run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
+    const rawNoUpdateSignal = run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
+    const guardrailNotices = resolveSettledGuardrailNotices(store, run, rawNoUpdateSignal);
+    const noUpdate = !guardrailNotices.hasGuardrailNotice && rawNoUpdateSignal;
     const outputMode = prepared?.metadata?.outputMode as FlowOutputMode | undefined;
     const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[[{])/i.test(run.text);
     const structured = !noUpdate && wantsStructured ? extractStructuredJson(run.text) : undefined;

@@ -17,6 +17,8 @@ export const enInbox = defineMessages('inbox', {
   'inbox.kind.switch_offer': 'Model switch',
   'inbox.kind.remote_pairing': 'Device pairing',
   'inbox.kind.mcp_auth_required': 'App authorization',
+  'inbox.kind.browser_auth_required': 'Browser sign-in',
+  'inbox.kind.unattended_blocked': 'Action blocked',
   'inbox.kind.failed_bot_turn': 'Failed turn',
   'inbox.kind.failed_flow_run': 'Flow alert',
   'inbox.kind.model_auth_issue': 'Model setup',

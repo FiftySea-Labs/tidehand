@@ -22,7 +22,9 @@ import {
   clearRunBrowserAuthForOrigin,
   consumeRunGuardrailNotices,
   recordRunBrowserAuthRequired,
+  recordRunBrowserNonLoginProgress,
   recordRunUnattendedBlock,
+  shouldSuppressRecoveredBrowserAuth,
 } from '../policy/run-guardrails';
 import { TOOL_CALL_NAME } from './tool-registry';
 import { extractPreservedParentOrigin, isUnattendedFailClosedRun } from './trusted-policy';
@@ -805,6 +807,212 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
     await runtime.shutdown();
     store.close();
     server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('browserAuthRequired fallback suppression: suppresses bypassed candidate login walls while preserving genuine blockers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-guardrails-fallback-'));
+  const store = openWorkspace(dir);
+  try {
+    // 1. Candidate site hits login wall -> alternate non-login site read -> substantive final text without mentioning domain/login => suppress.
+    recordRunBrowserAuthRequired(store, 'run-bypassed', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://www.guwendao.net/user/login.aspx?from=%2Fsearch.aspx',
+      domain: 'www.guwendao.net',
+      detectedAt: 100,
+    });
+    recordRunBrowserNonLoginProgress(store, 'run-bypassed', 'https://zh.wikisource.org/wiki/foo');
+    const bypassed = consumeRunGuardrailNotices(store, 'run-bypassed');
+    assert.equal(bypassed.browserAuthAlternateNavAfter, true);
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: '《秋声赋》北宋·欧阳修。底本来自维基文库与识典古籍，已完成全文校对与赏析。',
+        hasNoUpdateSignal: false,
+        browserAuth: bypassed.browserAuthRequired,
+        alternateNavAfter: bypassed.browserAuthAlternateNavAfter,
+        explicitHandoff: bypassed.browserAuthExplicitHandoff,
+      }),
+      true,
+    );
+
+    // 2. Multi-site run reads another site after login wall, but final response mentions the blocked domain => MUST preserve.
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Site B summary is ready, but guwendao.net could not be checked today.',
+        hasNoUpdateSignal: false,
+        browserAuth: bypassed.browserAuthRequired,
+        alternateNavAfter: true,
+        explicitHandoff: false,
+      }),
+      false,
+    );
+
+    // 3. Multi-site run reads another site after login wall, but final response mentions a login blocker => MUST preserve.
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: '另外还有一个站点需要登录才能读取，请稍后处理。',
+        hasNoUpdateSignal: false,
+        browserAuth: bypassed.browserAuthRequired,
+        alternateNavAfter: true,
+        explicitHandoff: false,
+      }),
+      false,
+    );
+
+    // 4. Stopping at login wall without alternate non-login progress => MUST preserve.
+    recordRunBrowserAuthRequired(store, 'run-stopped', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://x.com/i/flow/login',
+      domain: 'x.com',
+      detectedAt: 200,
+    });
+    const stopped = consumeRunGuardrailNotices(store, 'run-stopped');
+    assert.equal(stopped.browserAuthAlternateNavAfter, undefined);
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Finished check with partial notes.',
+        hasNoUpdateSignal: false,
+        browserAuth: stopped.browserAuthRequired,
+        alternateNavAfter: stopped.browserAuthAlternateNavAfter,
+        explicitHandoff: stopped.browserAuthExplicitHandoff,
+      }),
+      false,
+    );
+
+    // 5. Explicit unattended browser_handoff refusal => MUST preserve even if alternate page read occurs later.
+    recordRunBrowserAuthRequired(
+      store,
+      'run-handoff',
+      {
+        profileKey: 'default',
+        profileName: 'Default',
+        url: 'https://x.com/i/flow/login',
+        domain: 'x.com',
+        detectedAt: 300,
+      },
+      { explicitHandoff: true },
+    );
+    recordRunBrowserNonLoginProgress(store, 'run-handoff', 'https://example.org/docs');
+    const handoff = consumeRunGuardrailNotices(store, 'run-handoff');
+    assert.equal(handoff.browserAuthExplicitHandoff, true);
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Summary from docs.',
+        hasNoUpdateSignal: false,
+        browserAuth: handoff.browserAuthRequired,
+        alternateNavAfter: handoff.browserAuthAlternateNavAfter,
+        explicitHandoff: handoff.browserAuthExplicitHandoff,
+      }),
+      false,
+    );
+
+    // 6. Quiet noUpdate run or failed run => MUST preserve.
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Checked.',
+        hasNoUpdateSignal: true,
+        browserAuth: bypassed.browserAuthRequired,
+        alternateNavAfter: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'failed',
+        text: 'Checked.',
+        hasNoUpdateSignal: false,
+        browserAuth: bypassed.browserAuthRequired,
+        alternateNavAfter: true,
+      }),
+      false,
+    );
+
+    // 7. A later login wall resets alternateNavAfter back to false.
+    recordRunBrowserAuthRequired(store, 'run-later-wall', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://a.example.com/login',
+      domain: 'a.example.com',
+      detectedAt: 400,
+    });
+    recordRunBrowserNonLoginProgress(store, 'run-later-wall', 'https://b.example.com/ok');
+    recordRunBrowserAuthRequired(store, 'run-later-wall', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://c.example.com/login',
+      domain: 'c.example.com',
+      detectedAt: 450,
+    });
+    const laterWall = consumeRunGuardrailNotices(store, 'run-later-wall');
+    assert.equal(laterWall.browserAuthRequired?.domain, 'c.example.com');
+    assert.equal(laterWall.browserAuthAlternateNavAfter, undefined);
+
+    // 8. Same-origin non-login navigation via recordRunBrowserNonLoginProgress clears browserAuthRequired immediately.
+    recordRunBrowserAuthRequired(store, 'run-same-origin', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://sso.example.com/login',
+      domain: 'sso.example.com',
+      detectedAt: 500,
+    });
+    recordRunBrowserNonLoginProgress(store, 'run-same-origin', 'https://sso.example.com/dashboard');
+    assert.deepEqual(consumeRunGuardrailNotices(store, 'run-same-origin'), {});
+
+    // 9. End-to-end BOT settlement: bypassed candidate login wall is suppressed at settle() time.
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+      root: dir,
+      browserProfileRoot: dir,
+    });
+    try {
+      const bot = (await domains.handlers['bots.save']!({
+        name: 'Classic Reader',
+        instructions: 'Share a verified classical essay',
+      })) as { id: string };
+      const sess = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Daily Reading' }) as {
+        id: string;
+      };
+      const botRun = runtime.runs.start({
+        requestId: 'req-bot-bypass',
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: sess.id },
+        input: { text: 'Daily classical essay' },
+      });
+      const prepared = await domains.prepare(botRun);
+      recordRunBrowserAuthRequired(store, botRun.id, {
+        profileKey: 'default',
+        profileName: 'Default',
+        url: 'https://www.guwendao.net/user/login.aspx?from=%2Fsearch.aspx',
+        domain: 'www.guwendao.net',
+        detectedAt: Date.now(),
+      });
+      recordRunBrowserNonLoginProgress(store, botRun.id, 'https://zh.wikisource.org/wiki/Essay');
+      domains.settle?.(
+        {
+          ...botRun,
+          status: 'succeeded',
+          text: 'Verified classical essay from Wikisource and Shidian Guji with full commentary.',
+        },
+        prepared,
+      );
+      const settledBotRun = store.get<Run>('runs', botRun.id);
+      assert.equal(settledBotRun?.result?.browserAuthRequired, undefined);
+    } finally {
+      await domains.close?.();
+      await runtime.shutdown();
+    }
+  } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
