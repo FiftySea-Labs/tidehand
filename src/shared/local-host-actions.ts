@@ -26,7 +26,12 @@ export const LOCAL_ALWAYS_PREFIXES = [
  * runs/workspace and must never silently query the local client Mac when
  * connected to a remote Host.
  */
-export const LOCAL_PREFIX_REMOTE_EXCLUSIONS: ReadonlySet<string> = new Set(['diagnostics.queryRunLogs']);
+export const LOCAL_PREFIX_REMOTE_EXCLUSIONS: ReadonlySet<string> = new Set([
+  'diagnostics.queryRunLogs',
+  'settings.getOverview',
+  'settings.getQuietHours',
+  'settings.setQuietHours',
+]);
 
 export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([
   'mcpApps.registerView',
@@ -37,7 +42,7 @@ export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([
   'apps.openMacAutomation',
   'apps.openMacPrivacy',
   'models.openProviderDocs',
-  // Local Host Remote & Mobile settings stay bound to this machine's Host server.
+  // Local Host Remote Access settings stay bound to this machine's Host server.
   'remote.getState',
   'remote.setEnabled',
   'remote.setHostName',
@@ -61,6 +66,7 @@ export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([
   'remote.renameDevice',
   'remote.disconnectAll',
   'remote.listAuditLogs',
+  'remote.listLocalAclTargets',
   'remote.listPrincipals',
   'remote.savePrincipal',
   'remote.deletePrincipal',

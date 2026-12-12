@@ -1,6 +1,7 @@
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { createSignal, For, Show } from 'solid-js';
 import { invoke, refreshHostViews } from '../../../app/host';
+import { setQueryCacheHostScope } from '../../../app/query-cache';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Empty } from '../../../ui/components';
 import { ConnectionDot, connectionStatusLabel } from '../../../ui/ConnectionDot';
@@ -206,11 +207,19 @@ export function RemoteClientHostsSection(props: {
                           if (nextId === 'local') {
                             // Escaping back to local bypasses shared pending locks so it is always immediately responsive.
                             void invoke('remoteClients.selectHost', { hostId: 'local' })
-                              .then(() => refreshHostViews())
+                              .then(() => {
+                                setQueryCacheHostScope('local');
+                                refreshHostViews();
+                              })
                               .catch(() => {});
                             return;
                           }
-                          props.executeAction(() => invoke('remoteClients.selectHost', { hostId: nextId }));
+                          props.executeAction(() =>
+                            invoke('remoteClients.selectHost', { hostId: nextId }).then((res) => {
+                              setQueryCacheHostScope(nextId);
+                              return res;
+                            }),
+                          );
                         }}
                       >
                         {isActive() ? t('desktop.settingsRemote.switchToThisMac') : t('desktop.settingsRemote.switch')}

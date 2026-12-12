@@ -541,21 +541,21 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           if (run) {
             const res = markA2uiBlockSubmitted(run.uiBlocks, blockId, submittedAction);
             if (res.updated) {
-              store.put<Run>('runs', { ...run, uiBlocks: res.nextBlocks });
+              store.put<Run>(STORE_TABLES.runs, { ...run, uiBlocks: res.nextBlocks });
               anyUpdated = true;
             }
           }
           if (message) {
             const res = markA2uiBlockSubmitted(message.uiBlocks, blockId, submittedAction);
             if (res.updated) {
-              store.put<MessageRecord>('messages', { ...message, uiBlocks: res.nextBlocks });
+              store.put<MessageRecord>(STORE_TABLES.messages, { ...message, uiBlocks: res.nextBlocks });
               anyUpdated = true;
             }
           }
           if (groupMessage) {
             const res = markA2uiBlockSubmitted(groupMessage.uiBlocks, blockId, submittedAction);
             if (res.updated) {
-              store.put<GroupMessageRecord>('group_messages', { ...groupMessage, uiBlocks: res.nextBlocks });
+              store.put<GroupMessageRecord>(STORE_TABLES.group_messages, { ...groupMessage, uiBlocks: res.nextBlocks });
               anyUpdated = true;
             }
           }

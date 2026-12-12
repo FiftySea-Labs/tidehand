@@ -234,6 +234,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.searchBotMemories': 'Search BOT memories…',
   'mobile.bots.searchBotMessages': 'Search BOT messages…',
   'mobile.bots.searchMessages': 'Search messages',
+  'mobile.bots.searchModels': 'Search models or routes…',
   'mobile.bots.searchable': 'searchable',
   'mobile.bots.searchable2': 'Searchable',
   'mobile.bots.sendReply': 'Send reply',

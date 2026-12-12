@@ -227,10 +227,11 @@ const entries = defineSettingsSearch([
   },
   {
     id: 'notifications.quietHours',
-    placeId: 'notifications',
+    placeId: 'permissions',
+    subTab: 'grants',
     anchorId: 'notifications.quietHours',
     titleKey: 'desktop.operations.quietHours',
-    sectionKey: 'desktop.base.notifications',
+    sectionKey: 'desktop.base.permissions',
     synonymKeys: ['desktop.search.synonyms.notifications'],
     isVisible: (ctx) => ctx.isDesktop,
   },

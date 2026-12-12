@@ -17,9 +17,8 @@ import { createExecutorDirectory } from './CapabilityTarget';
 export function InboundWebhooksSection() {
   const { t } = usePreferences();
   const remote = useRemoteContext();
-  const localOnly = () => (remote.isRemote() ? undefined : {});
-  const webhooks = createHostQuery<InboundWebhookView[]>('webhooks.list', localOnly, true);
-  const relayStatus = createHostQuery<WebhookRelayStatusView>('webhooks.getRelayStatus', localOnly, true);
+  const webhooks = createHostQuery<InboundWebhookView[]>('webhooks.list', () => ({}), true);
+  const relayStatus = createHostQuery<WebhookRelayStatusView>('webhooks.getRelayStatus', () => ({}), true);
   const targets = createExecutorDirectory();
 
   const [webhookModalOpen, setWebhookModalOpen] = createSignal(false);

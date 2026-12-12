@@ -177,7 +177,8 @@
   transition: opacity 140ms ease;
 }
 .sidebar-folder-header:hover .sidebar-folder-actions,
-.sidebar-folder-header:focus-within .sidebar-folder-actions {
+.sidebar-folder-header:focus-within .sidebar-folder-actions,
+.sidebar-folder-header.is-menu-open .sidebar-folder-actions {
   opacity: 1;
 }
 .sidebar-folder-action-btn {

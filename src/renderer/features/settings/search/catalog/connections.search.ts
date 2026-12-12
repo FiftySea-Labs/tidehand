@@ -61,11 +61,10 @@ const entries = defineSettingsSearch([
   },
   {
     id: 'permissions.remoteChatContent',
-    placeId: 'permissions',
-    subTab: 'grants',
-    anchorId: 'permissions.remoteChatContent',
+    placeId: 'general',
+    anchorId: 'general.remoteChatContent',
     titleKey: 'desktop.settingsGeneral.loadRemoteContentInChats',
-    sectionKey: 'desktop.base.permissions',
+    sectionKey: 'desktop.base.general',
     synonymKeys: ['desktop.search.synonyms.permissions'],
   },
   {

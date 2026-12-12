@@ -10,7 +10,7 @@ import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
 import type { ScheduleListResult } from '../operations/live-types';
 import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from './CapabilityTarget';
-import type { DesktopSettingsData } from './DesktopPreferences';
+import { HostQuietHoursSection, type DesktopSettingsData } from './DesktopPreferences';
 import { SystemPermissionsPanel } from './SystemPermissionsPanel';
 import type { Grant, McpServer } from './capability-types';
 import { useActiveSettingsTarget } from './search/anchor';
@@ -102,7 +102,7 @@ export function resolveGrantDisplay(
 }
 
 export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) {
-  const { t, language, setRemoteChatContentEnabled } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const activeSettingsTarget = useActiveSettingsTarget();
   const [activeTab, setActiveTab] = createSignal<'system' | 'grants'>(
@@ -148,10 +148,10 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
     },
   );
   const localOnly = () => (remote.isRemote() ? undefined : {});
-  const desktopSettings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
+  const desktopSettings = createHostQuery<DesktopSettingsData>('settings.get', localOnly, true);
   const privacyAction = createHostAction();
-  const grants = createHostQuery<Grant[]>('grants.list', localOnly);
-  const servers = createHostQuery<McpServer[]>('tools.list', localOnly, true);
+  const grants = createHostQuery<Grant[]>('grants.list', () => ({}));
+  const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
   const approvalRules = createHostQuery<ApprovalRuleRecord[]>('approvalRules.list', localOnly, true);
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
   const sshHosts = createHostQuery<SshHostsSnapshot>('ssh.listHosts', localOnly, true);
@@ -242,27 +242,6 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
       .join(' · ');
   }
 
-  function toggleRemoteChatContent(enabled: boolean) {
-    const current = desktopSettings.data();
-    if (!current) return;
-    void privacyAction.execute(
-      () =>
-        invoke('settings.updateBehavior', {
-          expectedVersion: current.version,
-          behavior: {
-            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
-            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
-            remoteChatContentEnabled: enabled,
-            sshEnabled: current.behavior?.sshEnabled ?? true,
-          },
-        }),
-      () => {
-        setRemoteChatContentEnabled(enabled);
-        desktopSettings.refresh();
-      },
-    );
-  }
-
   function toggleSshTools(enabled: boolean) {
     const current = desktopSettings.data();
     if (!current) return;
@@ -347,34 +326,25 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
       </Show>
 
       <Show when={activeTab() === 'grants' || remote.isRemote()}>
-        <Show when={desktopSettings.data()}>
+        <Show when={!remote.isRemote() ? desktopSettings.data() : undefined}>
           {(current) => (
             <div class="settings-rows">
               <h3>{t('desktop.settingsGeneral.privacyAndContent')}</h3>
               <ErrorNotice error={privacyAction.error()} />
-              <div class="setting-row" data-setting-target="permissions.remoteChatContent">
+              <div class="setting-row" data-setting-target="permissions.sshTools">
                 <SwitchField
-                  label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
-                  description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
-                  checked={current().behavior?.remoteChatContentEnabled ?? false}
+                  label={t('desktop.settingsGeneral.sshToolsLabel')}
+                  description={sshToolsDescription()}
+                  checked={current().behavior?.sshEnabled !== false}
                   disabled={privacyAction.pending()}
-                  onChange={(checked) => toggleRemoteChatContent(checked)}
+                  onChange={(checked) => toggleSshTools(checked)}
                 />
               </div>
-              <Show when={!remote.isRemote()}>
-                <div class="setting-row" data-setting-target="permissions.sshTools">
-                  <SwitchField
-                    label={t('desktop.settingsGeneral.sshToolsLabel')}
-                    description={sshToolsDescription()}
-                    checked={current().behavior?.sshEnabled !== false}
-                    disabled={privacyAction.pending()}
-                    onChange={(checked) => toggleSshTools(checked)}
-                  />
-                </div>
-              </Show>
             </div>
           )}
         </Show>
+
+        <HostQuietHoursSection desktop />
 
         <RemoteLockBox>
           <header class="settings-section-head settings-subsection-head">

@@ -68,6 +68,7 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
     expect(isClientLocalQueryAction('desktop.platformCapabilities')).toBe(true);
     expect(isClientLocalQueryAction('remote.getState')).toBe(true);
     expect(isClientLocalQueryAction('remote.listAuditLogs')).toBe(true);
+    expect(isClientLocalQueryAction('remote.listLocalAclTargets')).toBe(true);
     expect(isClientLocalQueryAction('appearance.get')).toBe(true);
     expect(isClientLocalQueryAction('settings.get')).toBe(true);
     expect(isClientLocalQueryAction('updates.getState')).toBe(true);
@@ -75,6 +76,11 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
 
     expect(isLocalAlwaysHostAction('diagnostics.queryRunLogs')).toBe(false);
     expect(isClientLocalQueryAction('diagnostics.queryRunLogs')).toBe(false);
+    expect(isLocalAlwaysHostAction('settings.getOverview')).toBe(false);
+    expect(isClientLocalQueryAction('settings.getOverview')).toBe(false);
+    expect(isLocalAlwaysHostAction('settings.getQuietHours')).toBe(false);
+    expect(isClientLocalQueryAction('settings.getQuietHours')).toBe(false);
+    expect(isLocalAlwaysHostAction('settings.setQuietHours')).toBe(false);
     expect(isClientLocalQueryAction('bots.list')).toBe(false);
     expect(isClientLocalQueryAction('flows.list')).toBe(false);
     expect(isClientLocalQueryAction('runs.list')).toBe(false);

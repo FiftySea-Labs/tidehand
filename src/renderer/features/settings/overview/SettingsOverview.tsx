@@ -359,7 +359,19 @@ export function SettingsOverview(props: { desktop?: boolean }) {
       </Show>
 
       <Loading active={Boolean(props.desktop && overviewQuery.loading() && !snapshot())} />
-      <ErrorNotice error={overviewQuery.error() ?? quickAction.error()} onRetry={overviewQuery.refresh} />
+      <Show
+        when={(() => {
+          const err = overviewQuery.error() as { code?: unknown; message?: unknown } | string | undefined;
+          if (!remote.isRemote() || !err) return false;
+          const raw = typeof err === 'string' ? err : `${String(err.code ?? '')} ${String(err.message ?? '')}`;
+          return /ACTION_NOT_ALLOWED|UNKNOWN_ACTION|CAPABILITY|REMOTE_HOST_ACTION_LOCAL_ONLY/i.test(raw);
+        })()}
+        fallback={<ErrorNotice error={overviewQuery.error() ?? quickAction.error()} onRetry={overviewQuery.refresh} />}
+      >
+        <div class="overview-remote-strip" role="status">
+          <span>{t('desktop.settingsOverview.legacyHostUnsupported')}</span>
+        </div>
+      </Show>
 
       <Show when={snapshot()}>
         {(snap) => (

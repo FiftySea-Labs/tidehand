@@ -31,6 +31,11 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import {
+  buildGroupedModelPickerRows,
+  ModelPickerSearchBar,
+  ModelPickerSectionHeader,
+} from './bot-modals/modelPickerHelpers';
 
 /**
  * Bottom-sheet modal for switching, filtering, pinning, creating, stopping,
@@ -706,20 +711,12 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
 
   const routes = activeCatalog?.routes ?? [];
   const models = activeCatalog?.models ?? [];
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const pickerRows = useMemo(() => {
-    const list: Array<
-      | { key: string; kind: 'route'; route: (typeof routes)[number] }
-      | { key: string; kind: 'model'; model: (typeof models)[number] }
-    > = [];
-    for (const route of routes) {
-      list.push({ key: `route-${route.id}`, kind: 'route', route });
-    }
-    for (const model of models) {
-      list.push({ key: `${model.connectionId}:${model.id}`, kind: 'model', model });
-    }
-    return list;
-  }, [models, routes]);
+  const pickerRows = useMemo(
+    () => buildGroupedModelPickerRows({ routes, models, searchQuery, language: props.language }),
+    [models, props.language, routes, searchQuery],
+  );
 
   return (
     <>
@@ -814,6 +811,8 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
         </View>
       </View>
 
+      <ModelPickerSearchBar value={searchQuery} onChangeText={setSearchQuery} language={props.language} />
+
       <FlatList
         data={pickerRows}
         keyExtractor={(item) => item.key}
@@ -858,6 +857,9 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
           </View>
         }
         renderItem={({ item, index: idx }) => {
+          if (item.kind === 'header') {
+            return <ModelPickerSectionHeader title={item.title} first={idx === 0} />;
+          }
           if (item.kind === 'route') {
             const route = item.route;
             const key = `route:${route.id}`;

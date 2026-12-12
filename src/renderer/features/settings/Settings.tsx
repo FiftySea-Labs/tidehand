@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
-import { href, settingsGroups, settingsItems, type SettingsPage } from '../../app/navigation';
+import { invoke, refreshHostViews } from '../../app/host';
+import { setQueryCacheHostScope } from '../../app/query-cache';
+import { href, settingsItems, type SettingsPage } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
@@ -177,7 +179,38 @@ export function Settings(props: {
             when={hasQuery()}
             fallback={
               <>
-                <div class="settings-nav-overview-slot">
+                <div
+                  class="settings-nav-group settings-nav-scope-host"
+                  role="group"
+                  aria-label={
+                    remote.isRemote()
+                      ? (remote.activeHost()?.hostName ?? t('desktop.settingsOverview.remoteBadge'))
+                      : t('desktop.base.settingsScopeThisHost')
+                  }
+                >
+                  <div class="settings-nav-group-label settings-nav-scope-head">
+                    <span class="settings-nav-scope-title">
+                      {remote.isRemote()
+                        ? (remote.activeHost()?.hostName ?? t('desktop.settingsOverview.remoteBadge'))
+                        : t('desktop.base.settingsScopeThisHost')}
+                    </span>
+                    <Show when={remote.isRemote() && props.desktop}>
+                      <button
+                        type="button"
+                        class="settings-nav-scope-escape"
+                        onClick={() => {
+                          void invoke('remoteClients.selectHost', { hostId: 'local' })
+                            .then(() => {
+                              setQueryCacheHostScope('local');
+                              refreshHostViews();
+                            })
+                            .catch(() => {});
+                        }}
+                      >
+                        {t('desktop.base.settingsSwitchToLocal')}
+                      </button>
+                    </Show>
+                  </div>
                   <a
                     class="nav-link"
                     href={href('settings/overview')}
@@ -186,33 +219,46 @@ export function Settings(props: {
                     <Icon name="compass" />
                     <span>{t('desktop.base.overview')}</span>
                   </a>
+                  <For each={settingsItems.filter((item) => item.scope === 'host')}>
+                    {(item) => (
+                      <a
+                        class="nav-link"
+                        href={href(`settings/${item.key}`)}
+                        aria-current={
+                          props.page === item.key ||
+                          ((props.page === 'routes' || props.page === 'runtimes') && item.key === 'models')
+                            ? 'page'
+                            : undefined
+                        }
+                      >
+                        <Icon name={item.icon} />
+                        <span>{t(`desktop.base.${item.key}`)}</span>
+                      </a>
+                    )}
+                  </For>
                 </div>
-                <For each={settingsGroups}>
-                  {(group) => (
-                    <div class="settings-nav-group" role="group" aria-label={t(group.labelKey)}>
-                      <div class="settings-nav-group-label" aria-hidden="true">
-                        {t(group.labelKey)}
-                      </div>
-                      <For each={settingsItems.filter((item) => item.group === group.key)}>
-                        {(item) => (
-                          <a
-                            class="nav-link"
-                            href={href(`settings/${item.key}`)}
-                            aria-current={
-                              props.page === item.key ||
-                              ((props.page === 'routes' || props.page === 'runtimes') && item.key === 'models')
-                                ? 'page'
-                                : undefined
-                            }
-                          >
-                            <Icon name={item.icon} />
-                            <span>{t(`desktop.base.${item.key}`)}</span>
-                          </a>
-                        )}
-                      </For>
-                    </div>
-                  )}
-                </For>
+
+                <div
+                  class="settings-nav-group settings-nav-scope-app"
+                  role="group"
+                  aria-label={t('desktop.base.settingsScopeThisApp')}
+                >
+                  <div class="settings-nav-group-label" aria-hidden="true">
+                    {t('desktop.base.settingsScopeThisApp')}
+                  </div>
+                  <For each={settingsItems.filter((item) => item.scope === 'app')}>
+                    {(item) => (
+                      <a
+                        class="nav-link"
+                        href={href(`settings/${item.key}`)}
+                        aria-current={props.page === item.key ? 'page' : undefined}
+                      >
+                        <Icon name={item.icon} />
+                        <span>{t(`desktop.base.${item.key}`)}</span>
+                      </a>
+                    )}
+                  </For>
+                </div>
               </>
             }
           >

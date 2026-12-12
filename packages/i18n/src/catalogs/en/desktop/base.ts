@@ -224,6 +224,13 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.settingsGroupConnections': 'Connections & security',
   'desktop.base.settingsGroupPreferences': 'Preferences',
   'desktop.base.settingsGroupSystem': 'System',
+  'desktop.base.settingsScopeThisHost': 'This Mac',
+  'desktop.base.settingsScopeThisApp': 'This App',
+  'desktop.base.settingsSwitchToLocal': 'Switch to this Mac',
+  'desktop.base.settingsRemoteDataLocked':
+    'Data folder, workspace backups, and portable packages can only be managed locally on the target computer.',
+  'desktop.base.settingsRemoteRuntimesLocked':
+    'CLI runtimes and tool binaries can only be installed or updated locally on the target computer.',
   'desktop.base.shortcuts': 'Shortcuts',
   'desktop.base.showDetails': 'Show details',
   'desktop.base.showExamples': 'Show examples',

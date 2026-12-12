@@ -1194,54 +1194,58 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             </AvatarPickerPopover>
           }
           mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
+          headerCenter={
+            <SessionPopover
+              triggerVariant="titlePill"
+              titleLabel={props.bot.name}
+              sessionTitle={session()?.title}
+              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
+              bot={props.bot}
+              sessions={sessions.data() ?? []}
+              selected={selected()}
+              draftSessionId={draft().trim() ? selected() : undefined}
+              canSplit={canSplit()}
+              secondarySessionId={splitActive() ? secondarySessionId() : undefined}
+              onSelect={selectSession}
+              onOpenSplit={openSplitSession}
+              onStopSession={(sid) => {
+                const sessionActiveRuns = (runs.data() ?? []).filter(
+                  (r) =>
+                    r.request.executor.kind === 'bot' &&
+                    r.request.executor.id === props.bot.id &&
+                    r.request.target.sessionId === sid &&
+                    activeRunStatuses.has(r.status),
+                );
+                const targetRun = sessionActiveRuns.find((r) => r.status !== 'queued') ?? sessionActiveRuns[0];
+                if (targetRun) {
+                  void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
+                }
+              }}
+              onCompactSession={(sid) => {
+                compactSession(undefined, sid);
+              }}
+              onExport={(sid) => exportSession(sid)}
+              onPromoteToFlow={() => {
+                setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
+                queueMicrotask(() => input?.focus());
+              }}
+            />
+          }
           actions={
-            <>
-              <IconButton
-                class={['outlined', { 'is-active': props.panel.open && rightRailMode() === 'side_question' }]
-                  .filter(Boolean)
-                  .join(' ')}
-                icon="help"
-                label={t('desktop.bots.sideQuestion')}
-                onClick={() => {
-                  if (props.panel.open && rightRailMode() === 'side_question') {
-                    props.panel.toggle();
-                  } else {
-                    openSideQuestion();
-                  }
-                }}
-              />
-              <SessionPopover
-                bot={props.bot}
-                sessions={sessions.data() ?? []}
-                selected={selected()}
-                draftSessionId={draft().trim() ? selected() : undefined}
-                canSplit={canSplit()}
-                secondarySessionId={splitActive() ? secondarySessionId() : undefined}
-                onSelect={selectSession}
-                onOpenSplit={openSplitSession}
-                onStopSession={(sid) => {
-                  const sessionActiveRuns = (runs.data() ?? []).filter(
-                    (r) =>
-                      r.request.executor.kind === 'bot' &&
-                      r.request.executor.id === props.bot.id &&
-                      r.request.target.sessionId === sid &&
-                      activeRunStatuses.has(r.status),
-                  );
-                  const targetRun = sessionActiveRuns.find((r) => r.status !== 'queued') ?? sessionActiveRuns[0];
-                  if (targetRun) {
-                    void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
-                  }
-                }}
-                onCompactSession={(sid) => {
-                  compactSession(undefined, sid);
-                }}
-                onExport={(sid) => exportSession(sid)}
-                onPromoteToFlow={() => {
-                  setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
-                  queueMicrotask(() => input?.focus());
-                }}
-              />
-            </>
+            <IconButton
+              class={['outlined', { 'is-active': props.panel.open && rightRailMode() === 'side_question' }]
+                .filter(Boolean)
+                .join(' ')}
+              icon="help"
+              label={t('desktop.bots.sideQuestion')}
+              onClick={() => {
+                if (props.panel.open && rightRailMode() === 'side_question') {
+                  props.panel.toggle();
+                } else {
+                  openSideQuestion();
+                }
+              }}
+            />
           }
           inspectorActions={
             <BotInspectorActions

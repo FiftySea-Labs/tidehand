@@ -21,6 +21,7 @@ import {
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer, type RelayServerHandle } from '@tidehand/remote-relay';
 import { HostError, type Data, type Handler, type Store, type WebhookPublicRelayStatus } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import {
   createRemoteAclStore,
@@ -205,7 +206,7 @@ function readOptionalVersion(input: Data): number | undefined {
 }
 
 /**
- * Desktop Remote & Mobile control plane (M06).
+ * Desktop Remote Access control plane (M06).
  *
  * Owns:
  * - Master kill switch (`enabled`) managing LAN server + outbound Relay client;
@@ -1310,6 +1311,38 @@ export function createRemoteService(options: RemoteServiceOptions) {
       const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? input.limit : 50;
       const deviceId = typeof input.deviceId === 'string' ? input.deviceId : undefined;
       return audit.list({ limit, deviceId });
+    },
+
+    'remote.listLocalAclTargets': () => {
+      type RawBot = { id: string; name: string; role?: string; archived?: boolean; permissionPolicy?: string };
+      type RawGroup = { id: string; name: string; archived?: boolean; memberBotIds?: string[] };
+      type RawFlow = { id: string; name: string; goal?: string; archived?: boolean };
+      const bots = options.store
+        .list<RawBot>(STORE_TABLES.bots)
+        .filter((item) => !item.archived)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          role: item.role ?? '',
+          permissionPolicy: item.permissionPolicy,
+        }));
+      const groupChats = options.store
+        .list<RawGroup>(STORE_TABLES.group_chats)
+        .filter((item) => !item.archived)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          memberBotIds: Array.isArray(item.memberBotIds) ? item.memberBotIds : [],
+        }));
+      const flows = options.store
+        .list<RawFlow>(STORE_TABLES.flows)
+        .filter((item) => !item.archived)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          goal: item.goal ?? '',
+        }));
+      return { bots, groupChats, flows };
     },
   };
 

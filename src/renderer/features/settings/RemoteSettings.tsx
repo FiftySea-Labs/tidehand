@@ -45,11 +45,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const auditQuery = props.desktop
     ? createHostQuery<RemoteAuditRow[]>('remote.listAuditLogs', () => ({ limit: 20 }), true)
     : undefined;
-  const botsQuery = props.desktop ? createHostQuery<AclBotOption[]>('bots.list', () => ({}), true) : undefined;
-  const groupChatsQuery = props.desktop
-    ? createHostQuery<AclGroupChatOption[]>('groupChats.list', () => ({}), true)
+  const localAclTargetsQuery = props.desktop
+    ? createHostQuery<{
+        bots: AclBotOption[];
+        groupChats: AclGroupChatOption[];
+        flows: AclFlowOption[];
+      }>('remote.listLocalAclTargets', () => ({}), true)
     : undefined;
-  const flowsQuery = props.desktop ? createHostQuery<AclFlowOption[]>('flows.list', () => ({}), true) : undefined;
   const remoteClientsQuery = props.desktop
     ? createHostQuery<RemoteClientsPublicState>('remoteClients.getState', () => ({}), true)
     : undefined;
@@ -65,9 +67,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const state = () => (props.desktop ? query?.data() : previewState());
   const clientState = () => (props.desktop ? remoteClientsQuery?.data() : previewClientState());
   const auditRows = () => (props.desktop ? (auditQuery?.data() ?? []) : createPreviewAuditRows());
-  const availableBots = () => (props.desktop ? (botsQuery?.data() ?? []) : PREVIEW_BOTS);
-  const availableGroupChats = () => (props.desktop ? (groupChatsQuery?.data() ?? []) : []);
-  const availableFlows = () => (props.desktop ? (flowsQuery?.data() ?? []) : PREVIEW_FLOWS);
+  const availableBots = () => (props.desktop ? (localAclTargetsQuery?.data()?.bots ?? []) : PREVIEW_BOTS);
+  const availableGroupChats = () => (props.desktop ? (localAclTargetsQuery?.data()?.groupChats ?? []) : []);
+  const availableFlows = () => (props.desktop ? (localAclTargetsQuery?.data()?.flows ?? []) : PREVIEW_FLOWS);
   const principalsById = createMemo(() => {
     const map = new Map<string, PrincipalAclPolicyView>();
     for (const p of state()?.principals ?? []) map.set(p.id, p);

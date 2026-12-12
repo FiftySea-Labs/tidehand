@@ -384,6 +384,8 @@ export function GroupCreateModal(props: {
  */
 export function GroupInspectorModal(props: {
   visible: boolean;
+  initialTab?: 'overview' | 'members' | 'sessions';
+  sessionsOnly?: boolean;
   language: MobileLanguage;
   groupChat: MobileGroupChat | undefined;
   allBots: readonly MobileBotSummary[];
@@ -422,10 +424,11 @@ export function GroupInspectorModal(props: {
 
   useEffect(() => {
     if (!props.visible || !props.groupChat) return;
+    setTab(props.sessionsOnly ? 'sessions' : (props.initialTab ?? 'overview'));
     setNameDraft(props.groupChat.name);
     setInstructionsDraft(props.groupChat.instructions ?? '');
     setErrorText(null);
-  }, [props.visible, props.groupChat]);
+  }, [props.visible, props.groupChat, props.initialTab, props.sessionsOnly]);
 
   const gc = props.groupChat;
   const botsById = useMemo(() => new Map(props.allBots.map((b) => [b.id, b])), [props.allBots]);
@@ -455,43 +458,45 @@ export function GroupInspectorModal(props: {
     <KeyboardAwareBottomSheet visible={props.visible && Boolean(gc)} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-          {gc?.name ?? ''}
+          {props.sessionsOnly ? tMobile(props.language, 'mobile.workspace.sessions') : (gc?.name ?? '')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
         </Pressable>
       </View>
 
-      <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-        <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-          {(
-            [
-              ['overview', tMobile(props.language, 'mobile.bots.overview')],
-              ['members', tMobile(props.language, 'mobile.bots.members', { count: memberBots.length })],
-              ['sessions', tMobile(props.language, 'mobile.workspace.sessions')],
-            ] as const
-          ).map(([key, label]) => {
-            const active = tab === key;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => setTab(key)}
-                style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-              >
-                <Text
-                  style={{
-                    color: active ? theme.colors.text : theme.colors.muted,
-                    fontSize: 12.5,
-                    fontWeight: active ? '600' : '500',
-                  }}
+      {!props.sessionsOnly ? (
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+            {(
+              [
+                ['overview', tMobile(props.language, 'mobile.bots.overview')],
+                ['members', tMobile(props.language, 'mobile.bots.members', { count: memberBots.length })],
+                ['sessions', tMobile(props.language, 'mobile.workspace.sessions')],
+              ] as const
+            ).map(([key, label]) => {
+              const active = tab === key;
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => setTab(key)}
+                  style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                 >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <Text
+                    style={{
+                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontSize: 12.5,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       {errorText ? (
         <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg, marginTop: 10 }]}>

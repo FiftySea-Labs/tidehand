@@ -17,12 +17,8 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const localOnly = () => (props.desktop && !remote.isRemote() ? {} : undefined);
-  const data = createHostQuery<DesktopSettingsData>('settings.get', () => (props.desktop ? {} : undefined), true);
-  const backupsQuery = createHostQuery<WorkspaceBackupInfo[]>(
-    'diagnostics.listBackups',
-    () => (props.desktop ? {} : undefined),
-    false,
-  );
+  const data = createHostQuery<DesktopSettingsData>('settings.get', localOnly, true);
+  const backupsQuery = createHostQuery<WorkspaceBackupInfo[]>('diagnostics.listBackups', localOnly, false);
   const botsList = createHostQuery<Array<{ id: string; name: string }>>('bots.list', localOnly, false);
   const flowsList = createHostQuery<Array<{ id: string; name: string }>>('flows.list', localOnly, false);
   const action = createHostAction();
@@ -108,169 +104,178 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
   return (
     <>
       <h2>{t('desktop.base.data')}</h2>
-      <Show when={props.desktop} fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}>
-        <Loading active={data.loading()} />
-        <ErrorNotice error={data.error() ?? action.error()} onRetry={data.refresh} />
-        <Show when={data.data()}>
-          {(settings) => (
-            <div class="settings-rows">
-              <h3>{t('desktop.base.localData')}</h3>
-              <div class="setting-row" data-setting-target="data.location">
-                <div class="setting-label">
-                  <span>{t('desktop.base.dataLocation')}</span>
-                  <small class="muted settings-path-value">{settings().dataPath}</small>
-                </div>
-                <div class="live-actions setting-inline-control">
-                  <Action disabled={action.pending()} onClick={() => revealFolder('data')}>
-                    {t('desktop.settingsGeneral.openInFinder')}
-                  </Action>
-                  <Action onClick={() => void copyPath(settings().dataPath)}>
-                    {copiedPath() === settings().dataPath
-                      ? t('common.action.copied')
-                      : t('desktop.settingsGeneral.copyPath')}
-                  </Action>
-                </div>
-              </div>
-              <Show when={settings().botWorkspacesRoot}>
-                {(workspacesRoot) => (
-                  <div class="setting-row" data-setting-target="data.botWorkspaces">
-                    <div class="setting-label">
-                      <span>{t('desktop.settingsGeneral.defaultBotWorkspaces')}</span>
-                      <small class="muted settings-path-value">{workspacesRoot()}</small>
-                    </div>
-                    <div class="live-actions setting-inline-control">
-                      <Action disabled={action.pending()} onClick={() => revealFolder('workspaces')}>
-                        {t('desktop.settingsGeneral.openInFinder')}
-                      </Action>
-                      <Action onClick={() => void copyPath(workspacesRoot())}>
-                        {copiedPath() === workspacesRoot()
-                          ? t('common.action.copied')
-                          : t('desktop.settingsGeneral.copyPath')}
-                      </Action>
-                    </div>
-                  </div>
-                )}
-              </Show>
-              <div class="setting-row">
-                <span>{t('desktop.base.schedules')}</span>
-                <span class="muted">
-                  {settings().recoveryPending
-                    ? t('desktop.settingsGeneral.waitingForAPreviousLocal')
-                    : settings().scheduleRunning
-                      ? t('domain.status.running')
-                      : t('desktop.base.paused')}
-                </span>
-              </div>
-
-              <h3 data-setting-target="data.portableZip">{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
-              <RemoteLockBox>
-                <div class="setting-row">
+      <Show
+        when={!remote.isRemote()}
+        fallback={
+          <RemoteLockBox>
+            <p class="muted">{t('desktop.base.settingsRemoteDataLocked')}</p>
+          </RemoteLockBox>
+        }
+      >
+        <Show when={props.desktop} fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}>
+          <Loading active={data.loading()} />
+          <ErrorNotice error={data.error() ?? action.error()} onRetry={data.refresh} />
+          <Show when={data.data()}>
+            {(settings) => (
+              <div class="settings-rows">
+                <h3>{t('desktop.base.localData')}</h3>
+                <div class="setting-row" data-setting-target="data.location">
                   <div class="setting-label">
-                    <span>{t('desktop.settingsGeneral.exportBotOrFlow')}</span>
-                    <small class="muted">{t('desktop.settingsGeneral.stripsLocalPathsModelIds')}</small>
+                    <span>{t('desktop.base.dataLocation')}</span>
+                    <small class="muted settings-path-value">{settings().dataPath}</small>
                   </div>
                   <div class="live-actions setting-inline-control">
-                    <SelectMenu
-                      variant="compact"
-                      align="end"
-                      class="setting-select portable-export-select"
-                      ariaLabel={t('desktop.settingsGeneral.selectBotOrFlowTo')}
-                      value={exportTarget()}
-                      options={[
-                        { value: '', label: t('desktop.settingsGeneral.chooseItem') },
-                        ...(botsList.data() ?? []).map((b) => ({ value: `bot:${b.id}`, label: `BOT · ${b.name}` })),
-                        ...(flowsList.data() ?? []).map((item) => ({
-                          value: `flow:${item.id}`,
-                          label: `Flow · ${item.name}`,
-                        })),
-                      ]}
-                      onChange={(next) => setExportTarget(next)}
-                    />
-                    <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
-                      {t('desktop.settingsGeneral.exportZip')}
+                    <Action disabled={action.pending()} onClick={() => revealFolder('data')}>
+                      {t('desktop.settingsGeneral.openInFinder')}
+                    </Action>
+                    <Action onClick={() => void copyPath(settings().dataPath)}>
+                      {copiedPath() === settings().dataPath
+                        ? t('common.action.copied')
+                        : t('desktop.settingsGeneral.copyPath')}
                     </Action>
                   </div>
                 </div>
-                <div class="setting-row">
-                  <span>{t('desktop.settingsGeneral.importZipPackage')}</span>
-                  <div class="live-actions setting-inline-control">
-                    <label class="action">
-                      {t('desktop.settingsGeneral.chooseZip')}
-                      <input
-                        type="file"
-                        accept=".zip,application/zip"
-                        class="sr-only"
-                        onChange={(e) => {
-                          handleImportZip(e.currentTarget.files?.[0]);
-                          e.currentTarget.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
-                </div>
-              </RemoteLockBox>
-              <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
-
-              <header
-                class="settings-section-head settings-subsection-head"
-                data-setting-target="data.workspaceBackups"
-              >
-                <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
-                <Action disabled={backupAction.pending()} onClick={createBackupNow}>
-                  {t('desktop.usage.createBackupNow')}
-                </Action>
-              </header>
-              <p class="muted backup-retention-hint">{t('desktop.usage.backupRetentionHint')}</p>
-              <ErrorNotice error={backupAction.error()} />
-              <Show when={restoreNotice()}>
-                <p class="muted" role="status">
-                  {restoreNotice()}
-                </p>
-              </Show>
-              <Show
-                when={(backupsQuery.data() ?? []).length > 0}
-                fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
-              >
-                <For each={showAllBackups() ? (backupsQuery.data() ?? []) : (backupsQuery.data() ?? []).slice(0, 8)}>
-                  {(item) => (
-                    <div class="setting-row">
-                      <span>
-                        {new Date(item.createdAt).toLocaleString()} ·{' '}
-                        {item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration')} ·{' '}
-                        {formatBytes(item.sqliteBytes)}
-                      </span>
-                      <div class="live-actions">
-                        <CommandButton
-                          action="diagnostics.restoreBackup"
-                          label={t('desktop.usage.restore')}
-                          confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
-                          onSuccess={() => {
-                            backupsQuery.refresh();
-                            setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
-                          }}
-                          input={() => ({ backupId: item.id })}
-                        />
-                        <Show when={item.kind === 'manual'}>
-                          <CommandButton
-                            action="diagnostics.deleteBackup"
-                            label={t('common.action.delete')}
-                            confirm={t('desktop.usage.deleteThisBackupConfirm')}
-                            onSuccess={() => backupsQuery.refresh()}
-                            input={() => ({ backupId: item.id })}
-                          />
-                        </Show>
+                <Show when={settings().botWorkspacesRoot}>
+                  {(workspacesRoot) => (
+                    <div class="setting-row" data-setting-target="data.botWorkspaces">
+                      <div class="setting-label">
+                        <span>{t('desktop.settingsGeneral.defaultBotWorkspaces')}</span>
+                        <small class="muted settings-path-value">{workspacesRoot()}</small>
+                      </div>
+                      <div class="live-actions setting-inline-control">
+                        <Action disabled={action.pending()} onClick={() => revealFolder('workspaces')}>
+                          {t('desktop.settingsGeneral.openInFinder')}
+                        </Action>
+                        <Action onClick={() => void copyPath(workspacesRoot())}>
+                          {copiedPath() === workspacesRoot()
+                            ? t('common.action.copied')
+                            : t('desktop.settingsGeneral.copyPath')}
+                        </Action>
                       </div>
                     </div>
                   )}
-                </For>
-                <Show when={!showAllBackups() && (backupsQuery.data()?.length ?? 0) > 8}>
-                  <button type="button" class="text-link backup-show-all-btn" onClick={() => setShowAllBackups(true)}>
-                    {t('desktop.usage.showAllBackups', { count: backupsQuery.data()?.length ?? 0 })}
-                  </button>
                 </Show>
-              </Show>
-            </div>
-          )}
+                <div class="setting-row">
+                  <span>{t('desktop.base.schedules')}</span>
+                  <span class="muted">
+                    {settings().recoveryPending
+                      ? t('desktop.settingsGeneral.waitingForAPreviousLocal')
+                      : settings().scheduleRunning
+                        ? t('domain.status.running')
+                        : t('desktop.base.paused')}
+                  </span>
+                </div>
+
+                <h3 data-setting-target="data.portableZip">{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
+                <RemoteLockBox>
+                  <div class="setting-row">
+                    <div class="setting-label">
+                      <span>{t('desktop.settingsGeneral.exportBotOrFlow')}</span>
+                      <small class="muted">{t('desktop.settingsGeneral.stripsLocalPathsModelIds')}</small>
+                    </div>
+                    <div class="live-actions setting-inline-control">
+                      <SelectMenu
+                        variant="compact"
+                        align="end"
+                        class="setting-select portable-export-select"
+                        ariaLabel={t('desktop.settingsGeneral.selectBotOrFlowTo')}
+                        value={exportTarget()}
+                        options={[
+                          { value: '', label: t('desktop.settingsGeneral.chooseItem') },
+                          ...(botsList.data() ?? []).map((b) => ({ value: `bot:${b.id}`, label: `BOT · ${b.name}` })),
+                          ...(flowsList.data() ?? []).map((item) => ({
+                            value: `flow:${item.id}`,
+                            label: `Flow · ${item.name}`,
+                          })),
+                        ]}
+                        onChange={(next) => setExportTarget(next)}
+                      />
+                      <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
+                        {t('desktop.settingsGeneral.exportZip')}
+                      </Action>
+                    </div>
+                  </div>
+                  <div class="setting-row">
+                    <span>{t('desktop.settingsGeneral.importZipPackage')}</span>
+                    <div class="live-actions setting-inline-control">
+                      <label class="action">
+                        {t('desktop.settingsGeneral.chooseZip')}
+                        <input
+                          type="file"
+                          accept=".zip,application/zip"
+                          class="sr-only"
+                          onChange={(e) => {
+                            handleImportZip(e.currentTarget.files?.[0]);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </RemoteLockBox>
+                <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
+
+                <header
+                  class="settings-section-head settings-subsection-head"
+                  data-setting-target="data.workspaceBackups"
+                >
+                  <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
+                  <Action disabled={backupAction.pending()} onClick={createBackupNow}>
+                    {t('desktop.usage.createBackupNow')}
+                  </Action>
+                </header>
+                <p class="muted backup-retention-hint">{t('desktop.usage.backupRetentionHint')}</p>
+                <ErrorNotice error={backupAction.error()} />
+                <Show when={restoreNotice()}>
+                  <p class="muted" role="status">
+                    {restoreNotice()}
+                  </p>
+                </Show>
+                <Show
+                  when={(backupsQuery.data() ?? []).length > 0}
+                  fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
+                >
+                  <For each={showAllBackups() ? (backupsQuery.data() ?? []) : (backupsQuery.data() ?? []).slice(0, 8)}>
+                    {(item) => (
+                      <div class="setting-row">
+                        <span>
+                          {new Date(item.createdAt).toLocaleString()} ·{' '}
+                          {item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration')} ·{' '}
+                          {formatBytes(item.sqliteBytes)}
+                        </span>
+                        <div class="live-actions">
+                          <CommandButton
+                            action="diagnostics.restoreBackup"
+                            label={t('desktop.usage.restore')}
+                            confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
+                            onSuccess={() => {
+                              backupsQuery.refresh();
+                              setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
+                            }}
+                            input={() => ({ backupId: item.id })}
+                          />
+                          <Show when={item.kind === 'manual'}>
+                            <CommandButton
+                              action="diagnostics.deleteBackup"
+                              label={t('common.action.delete')}
+                              confirm={t('desktop.usage.deleteThisBackupConfirm')}
+                              onSuccess={() => backupsQuery.refresh()}
+                              input={() => ({ backupId: item.id })}
+                            />
+                          </Show>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                  <Show when={!showAllBackups() && (backupsQuery.data()?.length ?? 0) > 8}>
+                    <button type="button" class="text-link backup-show-all-btn" onClick={() => setShowAllBackups(true)}>
+                      {t('desktop.usage.showAllBackups', { count: backupsQuery.data()?.length ?? 0 })}
+                    </button>
+                  </Show>
+                </Show>
+              </div>
+            )}
+          </Show>
         </Show>
       </Show>
     </>

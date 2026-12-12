@@ -25,6 +25,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'webhook-remote-v1',
   'memory-lifecycle-v1',
   'unified-inbox-v1',
+  'settings-overview-v1',
   'onboarding-v1',
   'device-oauth-v1',
   'schedule-auto-session-v1',

@@ -13,6 +13,7 @@ import { ChoiceGroup } from '../ui/components';
 import { Icon } from '../ui/icons';
 import { EntityActionMenu } from './EntityActionMenu';
 import { SidebarFooter } from './SidebarFooter';
+import { SidebarGroupMenu, type SidebarGroupMenuState } from './SidebarGroupMenu';
 import { href, type EntityKind } from './navigation';
 import {
   formatAttentionChipLabel,
@@ -171,6 +172,21 @@ export function Sidebar(props: {
     x: number;
     y: number;
   }>();
+
+  // Group header overflow (`…`) and context menu state for BOT & Flow folders.
+  const [groupMenu, setGroupMenu] = createSignal<SidebarGroupMenuState>();
+  const isGroupMenuOpen = (kind: SidebarGroupMenuState['kind'], id: string) =>
+    groupMenu()?.kind === kind && groupMenu()?.group.id === id;
+  function openGroupMenuFromClick(e: MouseEvent & { currentTarget: HTMLElement }, next: SidebarGroupMenuState) {
+    e.stopPropagation();
+    setContextMenu(undefined);
+    setGroupMenu(isGroupMenuOpen(next.kind, next.group.id) ? undefined : next);
+  }
+  function openGroupMenuFromContext(e: MouseEvent, next: SidebarGroupMenuState) {
+    e.preventDefault();
+    setContextMenu(undefined);
+    setGroupMenu(next);
+  }
 
   const [attentionHovered, setAttentionHovered] = createSignal(false);
   const { effectiveMap: effectiveAttentionMap, isSettledGrace } = useAttentionGraceSettle(
@@ -782,8 +798,19 @@ export function Sidebar(props: {
                         <div
                           class={[
                             'sidebar-folder-header',
-                            { 'is-drop-target': drag.dropTargetGroupId() === collapseKey() },
+                            {
+                              'is-drop-target': drag.dropTargetGroupId() === collapseKey(),
+                              'is-menu-open': isGroupMenuOpen('flow_group', section().group.id),
+                            },
                           ]}
+                          onContextMenu={(e) => {
+                            if (canManageFlowGroups())
+                              openGroupMenuFromContext(e, {
+                                kind: 'flow_group',
+                                group: section().group,
+                                anchorPoint: { x: e.clientX, y: e.clientY },
+                              });
+                          }}
                           draggable={canManageFlowGroups() && props.onReorderFlowGroups ? 'true' : 'false'}
                           onDragStart={(e) => {
                             drag.setDraggingFlowGroupId(section().group.id);
@@ -825,18 +852,19 @@ export function Sidebar(props: {
                               <button
                                 type="button"
                                 class="sidebar-folder-action-btn"
-                                title={t('desktop.nav.renameFlowGroup')}
-                                onClick={() => props.onRenameFlowGroup?.(section().group)}
+                                aria-haspopup="menu"
+                                aria-expanded={isGroupMenuOpen('flow_group', section().group.id) ? 'true' : 'false'}
+                                aria-label={t('common.action.moreActions')}
+                                title={t('common.action.moreActions')}
+                                onClick={(e) =>
+                                  openGroupMenuFromClick(e, {
+                                    kind: 'flow_group',
+                                    group: section().group,
+                                    anchorEl: e.currentTarget,
+                                  })
+                                }
                               >
-                                <Icon name="edit" size="xs" />
-                              </button>
-                              <button
-                                type="button"
-                                class="sidebar-folder-action-btn danger"
-                                title={t('desktop.nav.deleteGroup')}
-                                onClick={() => props.onDeleteFlowGroup?.(section().group)}
-                              >
-                                <Icon name="trash" size="xs" />
+                                <Icon name="more" size="sm" />
                               </button>
                             </div>
                           </Show>
@@ -967,8 +995,19 @@ export function Sidebar(props: {
                       <div
                         class={[
                           'sidebar-folder-header',
-                          { 'is-drop-target': drag.dropTargetGroupId() === section().group.id },
+                          {
+                            'is-drop-target': drag.dropTargetGroupId() === section().group.id,
+                            'is-menu-open': isGroupMenuOpen('bot_group', section().group.id),
+                          },
                         ]}
+                        onContextMenu={(e) => {
+                          if (canManageGroups())
+                            openGroupMenuFromContext(e, {
+                              kind: 'bot_group',
+                              group: section().group,
+                              anchorPoint: { x: e.clientX, y: e.clientY },
+                            });
+                        }}
                         draggable={canManageGroups() && props.onReorderGroups ? 'true' : 'false'}
                         onDragStart={(e) => {
                           drag.setDraggingGroupId(section().group.id);
@@ -1009,18 +1048,19 @@ export function Sidebar(props: {
                             <button
                               type="button"
                               class="sidebar-folder-action-btn"
-                              title={t('desktop.nav.renameGroup')}
-                              onClick={() => props.onRenameGroup?.(section().group)}
+                              aria-haspopup="menu"
+                              aria-expanded={isGroupMenuOpen('bot_group', section().group.id) ? 'true' : 'false'}
+                              aria-label={t('common.action.moreActions')}
+                              title={t('common.action.moreActions')}
+                              onClick={(e) =>
+                                openGroupMenuFromClick(e, {
+                                  kind: 'bot_group',
+                                  group: section().group,
+                                  anchorEl: e.currentTarget,
+                                })
+                              }
                             >
-                              <Icon name="edit" size="xs" />
-                            </button>
-                            <button
-                              type="button"
-                              class="sidebar-folder-action-btn danger"
-                              title={t('desktop.nav.deleteGroup')}
-                              onClick={() => props.onDeleteGroup?.(section().group)}
-                            >
-                              <Icon name="trash" size="xs" />
+                              <Icon name="more" size="sm" />
                             </button>
                           </div>
                         </Show>
@@ -1105,6 +1145,16 @@ export function Sidebar(props: {
           />
         )}
       </Show>
+
+      {/* Group header overflow (`…`) menu for BOT and Flow folders */}
+      <SidebarGroupMenu
+        menu={groupMenu()}
+        onClose={() => setGroupMenu(undefined)}
+        onRenameGroup={props.onRenameGroup}
+        onDeleteGroup={props.onDeleteGroup}
+        onRenameFlowGroup={props.onRenameFlowGroup}
+        onDeleteFlowGroup={props.onDeleteFlowGroup}
+      />
 
       <SidebarFooter
         page={props.page}
