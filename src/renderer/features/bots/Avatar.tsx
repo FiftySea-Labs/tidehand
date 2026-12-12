@@ -6,7 +6,6 @@ export function Avatar(props: {
   size?: EntityAvatarSize;
   state?: AvatarLiveState;
   alive?: boolean;
-  hideEyes?: boolean;
   class?: string;
 }) {
   return (
@@ -17,7 +16,6 @@ export function Avatar(props: {
       size={props.size ?? 'medium'}
       state={props.state}
       alive={props.alive}
-      hideEyes={props.hideEyes}
       class={props.class}
     />
   );

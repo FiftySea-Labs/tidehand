@@ -124,6 +124,23 @@ test('createRemoteConversationEtagCache negotiates transparent 304 for conversat
   assert.deepEqual(recMiss.needsFullPageFallback, { botId: 'bot-1', sessionId: 'sess-1', limit: 50 });
 });
 
+test('persistRemoteCacheSlice retains current BOT and Flow avatar choices on list refresh', async () => {
+  const cache = new WorkspaceFrameCache(createMemoryKv(), () => 1_760_000_000_000);
+  const bot = {
+    id: 'b',
+    name: 'Editor',
+    dedicatedPrincipalId: 'member:me',
+    avatar: { kind: 'preset', id: 'panda', tone: 'ink' },
+  };
+  const flow = { id: 'f', name: 'Calendar', avatar: { kind: 'emoji', version: 2, emoji: '📅', tone: 'cobalt' } };
+  await persistRemoteCacheSlice(cache, 'home', 'bots.list', {}, [bot]);
+  await persistRemoteCacheSlice(cache, 'home', 'flows.list', {}, [flow]);
+  const doc = await cache.read('home');
+  assert.deepEqual(doc?.bots[0]?.avatar, bot.avatar);
+  assert.equal(doc?.bots[0]?.dedicatedPrincipalId, bot.dedicatedPrincipalId);
+  assert.deepEqual(doc?.flows[0]?.avatar, flow.avatar);
+});
+
 test('persistRemoteCacheSlice saves conversations.list, conversations.openBot, conversations.page, and groupChats.messages.page', async () => {
   const workspaceCache = new WorkspaceFrameCache(createMemoryKv(), () => 1_760_000_000_000);
   await workspaceCache.saveSkeleton('host-a', {

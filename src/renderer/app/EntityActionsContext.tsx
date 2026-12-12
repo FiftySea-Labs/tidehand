@@ -46,10 +46,10 @@ export interface EntityActionsContextValue {
   openDeleteGroupChat: (groupChatId: string) => void;
 }
 
-const EntityActionsContext = createContext<EntityActionsContextValue>();
+const EntityActionsContext = createContext<EntityActionsContextValue | null>(null);
 
 export function useEntityActions(): EntityActionsContextValue | undefined {
-  return useContext(EntityActionsContext);
+  return useContext(EntityActionsContext) ?? undefined;
 }
 
 export function EntityActionsProvider(

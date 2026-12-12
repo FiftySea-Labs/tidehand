@@ -1,11 +1,12 @@
-import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeLocale } from '@tidehand/i18n';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { defaultBotFallbackRole, localizeBotTemplates, type LocalizedBotTemplate } from '../../../shared/bot-templates';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
+import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
+import { createAvatarDraft } from '../../shared/avatar/avatar-draft';
 import { AvatarPicker } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -24,13 +25,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const [name, setName] = createSignal(props.bot?.name ?? '');
   const [summary, setSummary] = createSignal(props.bot?.summary ?? '');
   const [role, setRole] = createSignal(props.bot?.role ?? '');
-  const [avatar, setAvatar] = createSignal<EntityAvatarConfig>(
-    resolveBotAvatar({
-      id: props.bot?.id ?? 'new-bot',
-      avatarColor: props.bot?.avatarColor,
-      avatar: props.bot?.avatar,
-    }),
-  );
+  const avatar = createAvatarDraft('bot', () => props.bot);
   const [workspacePath, setWorkspacePath] = createSignal(props.bot?.workspacePath ?? '');
   const [permissionPolicy, setPermissionPolicy] = createSignal<BotPermissionPolicy>(
     props.bot?.permissionPolicy ?? 'workspace_auto',
@@ -72,7 +67,6 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
     setName(tpl.name);
     setSummary(tpl.summary);
     setRole(tpl.role);
-    setAvatar(tpl.avatar);
     setStarterPrompts([...tpl.starterPrompts]);
   }
 
@@ -92,8 +86,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           name: name().trim(),
           summary: summary().trim(),
           role: effectiveRole,
-          avatarColor: avatar().tone,
-          avatar: avatar(),
+          ...(avatar.choice() ? { avatar: avatar.choice() } : {}),
           workspacePath: workspacePath().trim(),
           permissionPolicy: permissionPolicy(),
           ...(isElevating ? { confirmedHighRisk: true } : {}),
@@ -129,8 +122,9 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           entity="bot"
           entityId={props.bot?.id ?? (name().trim() || 'new-bot')}
           name={name().trim() || 'B'}
-          value={avatar()}
-          onChange={setAvatar}
+          value={avatar.value()}
+          disabled={!canEditBotAvatarForHost(remote.activeHost(), props.bot)}
+          onChange={avatar.select}
         />
       </div>
       <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />

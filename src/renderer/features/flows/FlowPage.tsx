@@ -496,23 +496,13 @@ export function FlowPage(props: {
             entityId={props.flow.id}
             name={props.flow.name}
             value={resolveFlowAvatar(props.flow)}
-            disabled={props.flow.archived}
+            disabled={props.flow.archived || quickAction.pending() || (remote.isRemote() && !remote.canManage())}
             onChange={(next: EntityAvatarConfig) => {
               void quickAction.execute(
                 () =>
                   invoke('flows.save', {
                     id: props.flow.id,
                     expectedVersion: props.flow.version,
-                    name: props.flow.name,
-                    goal: props.flow.goal,
-                    steps: props.flow.steps,
-                    edges: props.flow.edges,
-                    layout: props.flow.layout,
-                    executionMode: props.flow.executionMode,
-                    paused: props.flow.paused,
-                    inputFields: props.flow.inputFields,
-                    output: props.flow.output,
-                    completion: props.flow.completion,
                     avatar: next,
                   }),
                 () => {

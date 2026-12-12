@@ -5,8 +5,6 @@ import {
   isValidRemoteTopic,
   parsePairUri,
   RemoteProtocolError,
-  type CachedBotSkeleton,
-  type CachedFlowSkeleton,
   type ConnectionState,
   type EffectiveAclView,
   type MobileNetworkKind,
@@ -32,7 +30,12 @@ import {
   type WebSocketLike,
 } from '@tidehand/remote-client';
 import { DESKTOP_REMOTE_CAPABILITY_LIST } from './capabilities';
-import { createRemoteConversationEtagCache, invokeHostWithConversationCache } from './conversation-cache';
+import {
+  createRemoteConversationEtagCache,
+  invokeHostWithConversationCache,
+  toCachedBotSkeletons,
+  toCachedFlowSkeletons,
+} from './conversation-cache';
 import {
   computeHostPubKeyFingerprint,
   createMdnsLanBrowser,
@@ -484,34 +487,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       groupChats?: unknown;
     },
   ): Promise<void> {
-    const botSkeletons: CachedBotSkeleton[] = Array.isArray(bots)
-      ? (bots as Array<Record<string, unknown>>)
-          .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
-          .map((b) => ({
-            id: String(b.id),
-            name: String(b.name),
-            ...(typeof b.role === 'string' ? { role: b.role } : {}),
-            ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
-            ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
-            ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
-            ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
-          }))
-      : [];
-    const flowSkeletons: CachedFlowSkeleton[] = Array.isArray(flows)
-      ? (flows as Array<Record<string, unknown>>)
-          .filter((t) => typeof t.id === 'string' && typeof t.name === 'string')
-          .map((t) => ({
-            id: String(t.id),
-            name: String(t.name),
-            ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
-            ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
-            ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
-            ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
-          }))
-      : [];
     await options.storage.workspaceCache.saveSkeleton(hostId, {
-      bots: botSkeletons,
-      flows: flowSkeletons,
+      bots: toCachedBotSkeletons(bots),
+      flows: toCachedFlowSkeletons(flows),
       ...(Array.isArray(extras?.botGroups) ? { botGroups: extras.botGroups as never } : {}),
       ...(Array.isArray(extras?.flowGroups) ? { flowGroups: extras.flowGroups as never } : {}),
       ...(extras?.sidebarPrefs && typeof extras.sidebarPrefs === 'object'

@@ -1,3 +1,4 @@
+import { AvatarReference } from './avatar/AvatarReference';
 import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { getFileVisualKind, type TrackedDraftMention } from '@tidehand/composer-kit';
@@ -76,7 +77,11 @@ export const MobileComposerMentionStrip = React.memo(function MobileComposerMent
 
         return (
           <View key={`${item.kind}:${item.id}`} style={[styles.chip, { backgroundColor: bg, borderColor }]}>
-            <Reicon name={iconName} color={iconColor} size={12} boxSize={14} />
+            {item.kind === 'bot' || item.kind === 'flow' ? (
+              <AvatarReference kind={item.kind} id={item.id} size={14} />
+            ) : (
+              <Reicon name={iconName} color={iconColor} size={12} boxSize={14} />
+            )}
             <Text style={[styles.label, { color: fg }]} numberOfLines={1}>
               {item.displayText}
             </Text>

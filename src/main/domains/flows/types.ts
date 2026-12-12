@@ -161,6 +161,7 @@ export type ValidatedFlowDefinition = Pick<
   | 'executionMode'
   | 'paused'
   | 'formatVersion'
+  | 'avatar'
 >;
 
 export interface FlowRunHandoffLink {

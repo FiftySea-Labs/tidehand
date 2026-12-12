@@ -41,6 +41,7 @@ export interface Bot {
   name: string;
   role: string;
   summary?: string;
+  dedicatedPrincipalId?: string;
   avatarColor?: string;
   avatar?: EntityAvatarConfig;
   workspacePath?: string;

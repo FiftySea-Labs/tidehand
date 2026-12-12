@@ -1,22 +1,16 @@
 export {
-  type AvatarSvgPrimitive,
-  FLOW_SYMBOL_IDS,
-  FLOW_SYMBOLS,
-  type FlowSymbolDef,
-  type FlowSymbolId,
-  isFlowSymbolId,
-  isPixelShapeId,
-  isTidekinShapeId,
-  PIXEL_SHAPE_IDS,
-  PIXEL_SHAPES,
-  type PixelShapeDef,
-  type PixelShapeId,
-  TIDEKIN_SHAPE_IDS,
-  TIDEKIN_SHAPES,
-  type TidekinShapeDef,
-  type TidekinShapeId,
-} from './catalog';
+  groupedAvatarPresets,
+  shufflePreset,
+  avatarPreset,
+  avatarPresets,
+  type AvatarPreset,
+  isAvatarPreset,
+  presetAvatar,
+} from './presets';
+export { avatarFrame, type AvatarFrameOptions } from './artwork/frame';
+export type { AvatarLayer } from './artwork/vector';
 export {
+  allocateAvatarPreset,
   type AvatarEntityKind,
   type AvatarImageMimeType,
   type EntityAvatarConfig,
@@ -29,7 +23,6 @@ export {
   resolveDefaultBotAvatar,
   resolveDefaultFlowAvatar,
   resolveFlowAvatar,
-  type TidekinExpressionId,
 } from './schema';
 export {
   AVATAR_LIVE_STATES,

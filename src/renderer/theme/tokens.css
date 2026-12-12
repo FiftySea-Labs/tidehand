@@ -121,9 +121,6 @@
   --chart-6: #be3c5d;
   --chart-grid: rgba(24, 24, 24, 0.1);
   --chart-axis: #6a6a6a;
-  --avatar-ring-thinking: rgba(110, 78, 199, 0.34);
-  --avatar-ring-waiting: rgba(168, 98, 9, 0.34);
-  --avatar-ring-error: rgba(197, 45, 40, 0.36);
   --tone-coral-bg: #fae6e2;
   --tone-coral-fg: #c94630;
   --tone-coral-eye: #ffffff;
@@ -245,9 +242,6 @@
   --chart-6: #f486a5;
   --chart-grid: rgba(255, 255, 255, 0.1);
   --chart-axis: #a69f99;
-  --avatar-ring-thinking: rgba(184, 158, 255, 0.34);
-  --avatar-ring-waiting: rgba(242, 180, 88, 0.36);
-  --avatar-ring-error: rgba(255, 129, 122, 0.38);
   --tone-coral-bg: #36201c;
   --tone-coral-fg: #e86a53;
   --tone-coral-eye: #1c1b1a;

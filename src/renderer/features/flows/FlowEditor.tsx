@@ -1,9 +1,9 @@
-import { resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
 import type { AttachmentMeta, Data, ModelSelection } from '../../../shared/host';
 import { createHostQuery, HostFailure, invoke, requestId } from '../../app/host';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { useI18n, usePreferences } from '../../i18n/preferences';
+import { createAvatarDraft } from '../../shared/avatar/avatar-draft';
 import { AvatarPicker } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Field, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -289,12 +289,8 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
 
   const [name, setName] = createSignal(props.flow?.name ?? '');
   const [goal, setGoal] = createSignal(props.flow?.goal ?? '');
-  const [avatar, setAvatar] = createSignal<EntityAvatarConfig>(
-    resolveFlowAvatar({
-      id: props.flow?.id ?? 'new-flow',
-      avatar: props.flow?.avatar,
-    }),
-  );
+  const remote = useRemoteContext();
+  const avatar = createAvatarDraft('flow', () => props.flow);
   const [steps, setSteps] = createSignal(props.flow?.steps.map((step) => ({ ...step })) ?? [newStep()]);
   const [fields, setFields] = createSignal(
     props.flow?.inputFields.map((field) => ({
@@ -319,6 +315,20 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
   const [silentWhenNoUpdate, setSilentWhenNoUpdate] = createSignal(props.flow?.silentWhenNoUpdate ?? false);
   const [selection, setSelection] = createSignal<ModelSelection | undefined>(props.flow?.selection);
 
+  // Form updates replace the affected arrays. A portrait-only edit can skip field encoding entirely.
+  const definitionFields = () => [
+    name(),
+    goal(),
+    steps(),
+    fields(),
+    presets(),
+    output(),
+    outputMode(),
+    completion(),
+    silentWhenNoUpdate(),
+    selection(),
+  ];
+  const initialFields = untrack(definitionFields);
   const templates = createHostQuery<BuiltinFlowTemplate[]>('flows.templates', () => (!props.flow ? {} : undefined));
 
   function applyTemplate(tpl: BuiltinFlowTemplate) {
@@ -384,6 +394,13 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
   return (
     <LiveForm
       onSubmit={() => {
+        if (props.flow && avatar.choice() && definitionFields().every((field, i) => field === initialFields[i])) {
+          return invoke<Flow>('flows.save', {
+            id: props.flow.id,
+            expectedVersion: props.flow.version,
+            avatar: avatar.choice(),
+          });
+        }
         const builtFields = buildInputFields();
         const builtPresets = buildPresets(builtFields);
         return invoke<Flow>('flows.save', {
@@ -403,7 +420,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           completion: completion().trim(),
           silentWhenNoUpdate: silentWhenNoUpdate(),
           selection: selection(),
-          avatar: avatar(),
+          ...(avatar.choice() ? { avatar: avatar.choice() } : {}),
         });
       }}
       onSuccess={(result) => props.onSave(result as Flow)}
@@ -430,8 +447,9 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           entity="flow"
           entityId={props.flow?.id ?? (name().trim() || 'new-flow')}
           name={name().trim() || 'F'}
-          value={avatar()}
-          onChange={setAvatar}
+          value={avatar.value()}
+          disabled={props.flow?.archived || (remote.isRemote() && !remote.canManage())}
+          onChange={avatar.select}
         />
       </div>
 

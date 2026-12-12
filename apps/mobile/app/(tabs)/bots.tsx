@@ -1,3 +1,4 @@
+import { useAvatarList } from '../../src/components/avatar/AvatarVisibility';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -947,6 +948,8 @@ export default function BotsTab() {
     ],
   );
 
+  const avatarList = useAvatarList<RosterFlatRow>(renderItem);
+
   return (
     <SafeAreaView
       style={[styles.screen, { backgroundColor: theme.colors.background }]}
@@ -1071,7 +1074,7 @@ export default function BotsTab() {
           <FlatList
             data={flatRows}
             keyExtractor={flatRowKeyExtractor}
-            renderItem={renderItem}
+            {...avatarList}
             ListHeaderComponent={listHeader}
             contentContainerStyle={listContentContainerStyle}
             contentInsetAdjustmentBehavior="automatic"

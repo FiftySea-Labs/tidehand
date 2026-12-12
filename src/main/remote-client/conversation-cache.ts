@@ -1,3 +1,4 @@
+import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import {
   normalizeMessageTriggerMeta,
   RemoteProtocolError,
@@ -332,6 +333,39 @@ function extractGroupMessagesForCache(
  * Opportunistically persists remote read results into `WorkspaceFrameCache` for
  * offline read-only fallback and cold-start / host-switch SWR hydration.
  */
+export function toCachedBotSkeletons(raw: unknown): CachedBotSkeleton[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Array<Record<string, unknown>>)
+    .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
+    .map((b) => ({
+      id: String(b.id),
+      name: String(b.name),
+      ...(typeof b.role === 'string' ? { role: b.role } : {}),
+      ...(typeof b.dedicatedPrincipalId === 'string' ? { dedicatedPrincipalId: b.dedicatedPrincipalId } : {}),
+      ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
+      avatar: resolveBotAvatar({ id: String(b.id), avatar: b.avatar }),
+      ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
+      ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
+      ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
+    }));
+}
+
+export function toCachedFlowSkeletons(raw: unknown): CachedFlowSkeleton[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Array<Record<string, unknown>>)
+    .filter((t) => typeof t.id === 'string' && typeof t.name === 'string')
+    .map((t) => ({
+      id: String(t.id),
+      name: String(t.name),
+      ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
+      avatar: resolveFlowAvatar({ id: String(t.id), avatar: t.avatar }),
+      ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
+      ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
+      ...(typeof t.paused === 'boolean' ? { paused: t.paused } : {}),
+      ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
+    }));
+}
+
 export async function persistRemoteCacheSlice(
   workspaceCache: WorkspaceFrameCache,
   hostId: string,
@@ -343,34 +377,12 @@ export async function persistRemoteCacheSlice(
 ): Promise<void> {
   try {
     if (action === 'bots.list' && Array.isArray(result)) {
-      const bots: CachedBotSkeleton[] = (result as Array<Record<string, unknown>>)
-        .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
-        .map((b) => ({
-          id: String(b.id),
-          name: String(b.name),
-          ...(typeof b.role === 'string' ? { role: b.role } : {}),
-          ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
-          ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
-          ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
-          ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
-        }));
-      await workspaceCache.saveSkeleton(hostId, { bots });
+      await workspaceCache.saveSkeleton(hostId, { bots: toCachedBotSkeletons(result) });
       return;
     }
 
     if (action === 'flows.list' && Array.isArray(result)) {
-      const flows: CachedFlowSkeleton[] = (result as Array<Record<string, unknown>>)
-        .filter((t) => typeof t.id === 'string' && typeof t.name === 'string')
-        .map((t) => ({
-          id: String(t.id),
-          name: String(t.name),
-          ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
-          ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
-          ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
-          ...(typeof t.paused === 'boolean' ? { paused: t.paused } : {}),
-          ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
-        }));
-      await workspaceCache.saveSkeleton(hostId, { flows });
+      await workspaceCache.saveSkeleton(hostId, { flows: toCachedFlowSkeletons(result) });
       return;
     }
 

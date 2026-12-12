@@ -9,11 +9,9 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import {
   AVATAR_TONE_IDS,
-  FLOW_SYMBOL_IDS,
+  avatarPresets,
   normalizeEntityAvatarConfig,
-  PIXEL_SHAPE_IDS,
   resolveBotAvatar,
-  TIDEKIN_SHAPE_IDS,
   type AvatarToneId,
   type EntityAvatarConfig,
 } from '@tidehand/avatar-kit';
@@ -94,38 +92,27 @@ const avatarColorSchema = z.enum([
   'graphite',
 ]);
 const avatarToneSchema = z.enum(AVATAR_TONE_IDS as unknown as [AvatarToneId, ...AvatarToneId[]]);
-const tidekinShapeSchema = z.enum(TIDEKIN_SHAPE_IDS as unknown as [string, ...string[]]);
-const pixelShapeSchema = z.enum(PIXEL_SHAPE_IDS as unknown as [string, ...string[]]);
-const flowSymbolSchema = z.enum(FLOW_SYMBOL_IDS as unknown as [string, ...string[]]);
 
 const botAvatarConfigSchema = z.discriminatedUnion('kind', [
   z.strictObject({
-    kind: z.literal('tidekin'),
-    shape: tidekinShapeSchema,
-    tone: avatarToneSchema,
-    expression: z.enum(['calm', 'happy', 'curious']).optional(),
-  }),
-  z.strictObject({
-    kind: z.literal('pixel'),
-    shape: pixelShapeSchema,
-    tone: avatarToneSchema,
-  }),
-  z.strictObject({
-    kind: z.literal('symbol'),
-    symbol: flowSymbolSchema,
+    kind: z.literal('preset'),
+    id: z.enum(avatarPresets('bot').map((preset) => preset.id)),
     tone: avatarToneSchema,
   }),
   z.strictObject({
     kind: z.literal('emoji'),
+    version: z.literal(2),
     emoji: z.string().trim().min(1).max(16),
     tone: avatarToneSchema,
   }),
   z.strictObject({
     kind: z.literal('initials'),
+    version: z.literal(2),
     tone: avatarToneSchema,
   }),
   z.strictObject({
     kind: z.literal('image'),
+    version: z.literal(2),
     assetId: z.string().regex(/^[0-9a-f]{64}$/),
     mimeType: z.enum(['image/webp', 'image/png', 'image/jpeg']),
     tone: avatarToneSchema,
@@ -168,7 +155,9 @@ export const createBotSchema = z.strictObject({
     .describe('Legacy avatar color tone (coral, cobalt, sage, amber, violet, teal, rose, ink).'),
   avatar: botAvatarConfigSchema
     .optional()
-    .describe('Structured BOT avatar config (tidekin, pixel, symbol, emoji, initials, or image).'),
+    .describe(
+      'Choose a BOT preset by ID, or use a version 2 emoji, initials, or image. Omit for automatic assignment.',
+    ),
   groupId: z.string().trim().min(1).max(200).optional().describe('Optional existing BOT group ID from list_bots.'),
   selection: modelSelectionSchema
     .nullable()
@@ -239,7 +228,7 @@ export const updateBotSchema = z.strictObject({
   avatar: botAvatarConfigSchema
     .optional()
     .describe(
-      'Structured BOT avatar config (tidekin shape/tone/expression, pixel, symbol, emoji, initials, or existing image assetId). Mutually exclusive with avatarImagePath.',
+      'Choose a BOT preset by ID or a version 2 emoji, initials, or existing image assetId. Mutually exclusive with avatarImagePath.',
     ),
   avatarImagePath: z
     .string()
@@ -344,7 +333,7 @@ export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'update_bot',
   domain: 'flow_bot',
   description:
-    'Update an existing BOT (omit botId to update self): name, structured avatar (tidekin/pixel/symbol/emoji/initials or workspace avatarImagePath), summary, starter prompts, role/persona, model selection, group, browser profile, permissions, autoCompactThreshold, memoryReviewEnabled, memoryReviewCadence, or workspace AGENTS.md (with one-click Undo).',
+    'Update an existing BOT (omit botId to update self): name, structured avatar (preset, emoji, initials, image or workspace avatarImagePath), summary, starter prompts, role/persona, model selection, group, browser profile, permissions, autoCompactThreshold, memoryReviewEnabled, memoryReviewCadence, or workspace AGENTS.md (with one-click Undo).',
   guidance:
     'Call get_bot first to inspect current values and only pass fields that should change. Self avatar/name/summary/starterPrompts/compaction/memory-review edits and one-way permission tightening apply immediately with one-click Undo under workspace_auto/trusted; role edits, cross-bot edits, and permission widening require user confirmation.',
   searchAlias:
@@ -580,6 +569,7 @@ function importAvatarImageFromWorkspace(
     normalizeEntityAvatarConfig(
       {
         kind: 'image',
+        version: 2,
         assetId: uploaded.assetId,
         mimeType: uploaded.mimeType,
         tone,
@@ -587,6 +577,7 @@ function importAvatarImageFromWorkspace(
       'bot',
     ) ?? {
       kind: 'image',
+      version: 2,
       assetId: uploaded.assetId,
       mimeType: uploaded.mimeType,
       tone,

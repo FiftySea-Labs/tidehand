@@ -10,6 +10,8 @@ WORKDIR /build
 ARG ESBUILD_VERSION=0.28.2
 ARG WS_VERSION=8.23.0
 
+COPY packages/avatar-kit/package.json packages/avatar-kit/
+COPY packages/avatar-kit/src packages/avatar-kit/src
 COPY packages/i18n/package.json packages/i18n/
 COPY packages/i18n/src packages/i18n/src
 COPY packages/remote-protocol/package.json packages/remote-protocol/
@@ -25,6 +27,7 @@ RUN npm install --no-save --no-audit --no-fund "esbuild@${ESBUILD_VERSION}" && \
       --format=esm \
       --target=node22 \
       --external:ws \
+      --alias:@tidehand/avatar-kit=./packages/avatar-kit/src/index.ts \
       --alias:@tidehand/i18n=./packages/i18n/src/index.ts \
       --alias:@tidehand/i18n/schedule=./packages/i18n/src/schedule-format.ts \
       --alias:@tidehand/remote-protocol=./packages/remote-protocol/src/index.ts \

@@ -193,7 +193,6 @@ export function InlineAttentionCard(props: {
             layout: latestFlow.layout,
             executionMode: latestFlow.executionMode,
             paused: latestFlow.paused,
-            ...(latestFlow.avatar !== undefined ? { avatar: latestFlow.avatar } : {}),
             inputFields: latestFlow.inputFields,
             output: latestFlow.output,
             completion: latestFlow.completion,

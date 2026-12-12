@@ -1,3 +1,6 @@
+import { useHeaderActivity } from '../avatar/useHeaderActivity';
+import { MobileFlowAvatar } from '../EntityAvatar';
+import { resolveMobileFlowAvatarState } from '../../features/groups/mobileListPresentation';
 import { Pressable, Text, View } from 'react-native';
 import type { MobileFlowSummary } from '../../features/flows/flowStore';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
@@ -26,6 +29,7 @@ export function FlowDetailHeader(props: {
 }) {
   const { theme } = useMobileTheme();
   const { flow, language } = props;
+  const activity = useHeaderActivity('flow', flow?.id);
 
   return (
     <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
@@ -38,6 +42,13 @@ export function FlowDetailHeader(props: {
       >
         <Reicon name={props.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
       </Pressable>
+      {flow ? (
+        <MobileFlowAvatar
+          flow={flow}
+          size={32}
+          state={resolveMobileFlowAvatarState({ ...activity, flow, isStarting: props.submitting })}
+        />
+      ) : null}
       <View style={{ flex: 1, gap: 1 }}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
           {flow?.name ?? props.flowId ?? translateMobile(language, 'tabFlows')}

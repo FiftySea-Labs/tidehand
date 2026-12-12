@@ -440,13 +440,6 @@
   width: 14px;
   height: 14px;
   flex: none;
-  overflow: hidden;
-  border-radius: 999px;
-}
-.mention-chip-avatar .avatar {
-  width: 14px;
-  height: 14px;
-  min-width: 14px;
 }
 .mention-chip.is-file,
 .mention-chip.is-dir,

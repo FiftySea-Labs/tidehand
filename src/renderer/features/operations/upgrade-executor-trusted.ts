@@ -39,7 +39,6 @@ export async function upgradeExecutorToTrusted(target: ObjectRef, options?: { is
     layout: latestFlow.layout,
     executionMode: latestFlow.executionMode,
     paused: latestFlow.paused,
-    ...(latestFlow.avatar !== undefined ? { avatar: latestFlow.avatar } : {}),
     inputFields: latestFlow.inputFields,
     output: latestFlow.output,
     completion: latestFlow.completion,

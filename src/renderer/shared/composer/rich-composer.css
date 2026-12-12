@@ -98,6 +98,10 @@
   color: inherit;
 }
 
+.composer-inline-chip-icon > div {
+  display: contents;
+}
+
 .composer-inline-chip.is-file .composer-inline-chip-icon,
 .composer-inline-chip.is-dir .composer-inline-chip-icon,
 .composer-inline-chip.is-attachment .composer-inline-chip-icon {

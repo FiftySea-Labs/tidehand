@@ -1,3 +1,4 @@
+import { GroupHeaderAvatar } from '../../../src/components/avatar/GroupHeaderAvatar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
@@ -798,6 +799,7 @@ export default function GroupChatScreen() {
                 tintColor={theme.glass.tintStrong}
                 contentStyle={styles.titlePillContent}
               >
+                {groupChat ? <GroupHeaderAvatar groupChat={groupChat} members={memberBots} /> : null}
                 <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
                 <Text
                   style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}

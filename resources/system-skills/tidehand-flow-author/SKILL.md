@@ -14,6 +14,11 @@ Use this Skill when designing a new reusable Flow (`create_flow`) or editing an 
 - Use `create_flow` when the user wants a **reusable, parameterized, multi-step workflow** with visual DAG steps, typed inputs, deterministic branching, or structured outputs.
 - Always call `list_flows` / `get_flow` before creating a new Flow so you update existing Flows in place via `update_flow` instead of creating duplicates.
 
+## Flow appearance
+
+Desktop and Mobile offer 32 Flow badges in four groups. When asked about appearance, direct the user to the avatar in the Flow editor. Reset selects the sequence badge. Changing the avatar leaves the graph, version, and run history intact.
+Keep the current badge when editing other fields. Connected clients can receive a badge change without a new Flow version.
+
 ## Authoring Rules
 
 1. **Incremental visual graph edits**: use `update_flow` graph operations (`add_step`, `update_step`, `move_step`, `remove_step`, `connect`, `disconnect`, `tidy`) rather than rewriting the entire step list blindly.

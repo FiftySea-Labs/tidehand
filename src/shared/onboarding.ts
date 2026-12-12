@@ -241,12 +241,6 @@ export function buildHeuristicBlueprint(
     name,
     summary: prompt.slice(0, 140),
     role: t('onboarding.heuristic.botRole', { name, prompt }),
-    avatar: {
-      kind: 'tidekin',
-      shape: inferredKind === 'flow' ? 'pebble' : 'tide',
-      tone: inferredKind === 'flow' ? 'cobalt' : 'coral',
-      expression: 'calm',
-    },
     starterPrompts: [
       t('onboarding.heuristic.starter1'),
       t('onboarding.heuristic.starter2'),
@@ -330,7 +324,6 @@ export function blueprintFromBotTemplate(
       name: template.name,
       summary: template.summary,
       role: template.role,
-      avatar: template.avatar,
       starterPrompts: [...template.starterPrompts],
       permissionPolicy: template.permissionPolicy,
       allowShell: true,

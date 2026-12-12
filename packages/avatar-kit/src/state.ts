@@ -90,5 +90,5 @@ export function aggregateAvatarStates(states: readonly AvatarLiveState[]): Avata
 
 /** Whether a live avatar state warrants continuous animation on an active row. */
 export function isAnimatedAvatarState(state: AvatarLiveState): boolean {
-  return state === 'working' || state === 'thinking' || state === 'waiting';
+  return state === 'working' || state === 'thinking';
 }

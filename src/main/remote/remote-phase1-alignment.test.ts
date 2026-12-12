@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { presetAvatar } from '@tidehand/avatar-kit';
 import { HostError, type Data, type HostResponse } from '../../shared/host';
 import { createDomains } from '../domains';
 import { createRuntime } from '../runtime/runs';
@@ -253,8 +254,10 @@ test('AC-P1-1: M18 family dedicated BOT self-service enforces ask policy, quota,
       botId: bot1.id,
       expectedVersion: bot1.version,
       summary: 'Math & English helper',
+      avatar: presetAvatar('panda'),
     });
     assert.equal(editOk.ok, true);
+    assert.deepEqual((editOk.value as Data).avatar, presetAvatar('panda'));
 
     const editGroupBlocked = await ctx.gateway.dispatchInvoke(memberDevice, 'remote.botUpdate', {
       botId: bot1.id,
@@ -395,6 +398,78 @@ test('AC-P1-3: Owner end-to-end Flow template, Flow save, Schedule preview/save/
     });
     assert.equal(noConfirm.ok, false);
     assert.equal(noConfirm.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('older mobile editors can save BOTs and Flows without replacing their current avatars', async () => {
+  const ctx = setupPhase1Host();
+  try {
+    const invoke = (action: string, input: Data) => ctx.gateway.dispatchInvoke(ctx.ownerDevice, action, input);
+    const save = async (action: string, input: Data) => {
+      const result = await invoke(action, input);
+      assert.equal(result.ok, true, JSON.stringify(result));
+      return result.value as Data;
+    };
+    const created = await save('remote.botCreate', {
+      name: 'Mobile helper',
+      role: 'Assistant',
+      avatarColor: 'sage',
+      avatar: { kind: 'tidekin', shape: 'cat', expression: 'happy', tone: 'sage' },
+    });
+    assert.deepEqual(created.avatar, presetAvatar('breaker'));
+    const chosen = { kind: 'emoji', version: 2, emoji: '🌿', tone: 'teal' };
+    let bot = await save('remote.botUpdate', { botId: created.id, avatar: chosen });
+    for (const avatar of [
+      { kind: 'pixel', shape: 'px-cat', tone: 'ink' },
+      { kind: 'emoji', emoji: '🐈', tone: 'rose' },
+      { kind: 'initials', tone: 'coral' },
+      { kind: 'image', tone: 'ink', mimeType: 'image/webp', assetId: 'a'.repeat(64) },
+    ]) {
+      bot = await save('remote.botUpdate', {
+        botId: bot.id,
+        expectedVersion: bot.version,
+        name: avatar.kind,
+        avatarColor: 'ink',
+        avatar,
+      });
+      assert.equal(bot.name, avatar.kind);
+      assert.deepEqual(bot.avatar, chosen);
+      assert.equal(bot.avatarColor, 'teal');
+    }
+    const definition = {
+      name: 'Daily Digest',
+      goal: 'Summarize updates',
+      output: 'Summary',
+      completion: 'Done',
+      steps: [{ id: 's1', instruction: 'Summarize recent notes', kind: 'instruction', required: true }],
+    };
+    const legacy = { kind: 'symbol', symbol: 'clock', tone: 'sage' };
+    const flow = await save('remote.flowSave', { ...definition, avatar: legacy });
+    assert.deepEqual(flow.avatar, presetAvatar('sequence'));
+    const edited = await save('remote.flowSave', { id: flow.id, expectedVersion: flow.version, avatar: chosen });
+    const renamed = await save('remote.flowSave', {
+      ...definition,
+      id: flow.id,
+      expectedVersion: flow.version,
+      name: 'New name',
+      avatar: legacy,
+    });
+    assert.equal(renamed.name, 'New name');
+    assert.deepEqual(renamed.avatar, chosen);
+    assert.equal(edited.version, flow.version);
+    for (const avatar of [
+      legacy,
+      { kind: 'tidekin', shape: 'unknown', tone: 'ink' },
+      { ...chosen, version: 3 },
+      { ...chosen, emoji: 'invalid' },
+      { kind: 'preset', id: 'sequence', tone: 'coral' },
+    ]) {
+      const invalid = await invoke('remote.botUpdate', { botId: bot.id, avatar });
+      assert.equal(invalid.ok, false);
+      assert.equal(invalid.error.code, 'INVALID_FIELD');
+    }
   } finally {
     ctx.cleanup();
   }

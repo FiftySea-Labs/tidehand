@@ -13,7 +13,7 @@
  * - 30-day TTL auto-expiration, UTF-8 byte-size budgets, and atomic per-host wipe.
  */
 
-import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { UnifiedInboxSnapshot } from './inbox';
 import { sanitizeInboxSnapshotForCache } from './workspace-cache-inbox';
 export { sanitizeInboxSnapshotForCache };
@@ -298,7 +298,7 @@ function sanitizeBots(bots: readonly CachedBotSkeleton[]): CachedBotSkeleton[] {
       ...(b.workspaceLabel ? { workspaceLabel: b.workspaceLabel.slice(0, 80) } : {}),
       ...(typeof b.hasWorkspace === 'boolean' ? { hasWorkspace: b.hasWorkspace } : {}),
       ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
-      ...(b.avatar ? { avatar: b.avatar } : {}),
+      avatar: resolveBotAvatar(b),
       ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
       ...(typeof b.lastActivityAt === 'number' ? { lastActivityAt: b.lastActivityAt } : {}),
       ...(b.lastMessagePreview ? { lastMessagePreview: b.lastMessagePreview.slice(0, 140) } : {}),
@@ -394,7 +394,7 @@ function sanitizeFlows(flows: readonly CachedFlowSkeleton[]): CachedFlowSkeleton
       id: f.id,
       name: f.name.slice(0, 100),
       ...(f.goal ? { goal: f.goal.slice(0, 160) } : {}),
-      ...(f.avatar ? { avatar: f.avatar } : {}),
+      avatar: resolveFlowAvatar(f),
       ...(f.scheduleSummary ? { scheduleSummary: f.scheduleSummary.slice(0, 120) } : {}),
       ...(typeof f.updatedAt === 'number' ? { updatedAt: f.updatedAt } : {}),
       ...(typeof f.groupId === 'string' && f.groupId ? { groupId: f.groupId } : {}),

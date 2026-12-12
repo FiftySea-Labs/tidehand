@@ -26,6 +26,7 @@ on:
       - "v*.*.*"
   pull_request:
     paths:
+      - "packages/avatar-kit/**"
       - "packages/remote-relay/**"
       - "packages/remote-protocol/**"
       - ".github/workflows/publish-relay-docker.yml"

@@ -1,3 +1,4 @@
+import { AvatarReference } from './avatar/AvatarReference';
 import React, { useMemo } from 'react';
 import {
   StyleSheet,
@@ -102,7 +103,11 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
               },
             ]}
           >
-            <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+            {seg.mentionKind === 'bot' || seg.mentionKind === 'flow' ? (
+              <AvatarReference kind={seg.mentionKind} id={seg.id} size={14} />
+            ) : (
+              <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+            )}
             <Text
               numberOfLines={1}
               style={{

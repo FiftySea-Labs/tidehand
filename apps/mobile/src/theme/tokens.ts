@@ -167,12 +167,6 @@ export interface MobileTheme {
   glass: MobileGlassTokens;
   syntax: MobileSyntaxTokens;
   avatarTones: Readonly<Record<AvatarToneId, AvatarTonePalette>>;
-  avatarRings: {
-    thinking: string;
-    thinkingTrack: string;
-    waitingTrack: string;
-    errorTrack: string;
-  };
   typography: {
     base: number;
     heading: number;
@@ -519,20 +513,6 @@ export function resolveMobileTheme(options: {
     glass: MOBILE_GLASS_COLORS[scheme],
     syntax: MOBILE_SYNTAX_COLORS[scheme],
     avatarTones: AVATAR_TONE_PALETTES[scheme],
-    avatarRings:
-      scheme === 'dark'
-        ? {
-            thinking: '#b89eff',
-            thinkingTrack: 'rgba(184, 158, 255, 0.34)',
-            waitingTrack: 'rgba(242, 180, 88, 0.36)',
-            errorTrack: 'rgba(255, 129, 122, 0.38)',
-          }
-        : {
-            thinking: '#6e4ec7',
-            thinkingTrack: 'rgba(110, 78, 199, 0.34)',
-            waitingTrack: 'rgba(168, 98, 9, 0.34)',
-            errorTrack: 'rgba(197, 45, 40, 0.36)',
-          },
     typography: {
       ...fontScale,
       fontRegular: 'Geist-Regular',

@@ -5,17 +5,17 @@ import {
   AVATAR_TONE_PALETTES,
   aggregateAvatarStates,
   entityInitial,
-  FLOW_SYMBOL_IDS,
+  avatarPresets,
+  allocateAvatarPreset,
   isSingleGrapheme,
   normalizeAvatarTone,
   normalizeEntityAvatarConfig,
-  PIXEL_SHAPE_IDS,
+  presetAvatar,
   resolveBotAvatar,
   resolveDefaultBotAvatar,
   resolveDefaultFlowAvatar,
   resolveEntityAvatarState,
   resolveFlowAvatar,
-  TIDEKIN_SHAPE_IDS,
 } from './index';
 
 describe('@tidehand/avatar-kit', () => {
@@ -33,68 +33,72 @@ describe('@tidehand/avatar-kit', () => {
     assert.equal(normalizeAvatarTone(''), undefined);
   });
 
-  it('provides curated starter BOT defaults and deterministic hashes for custom BOTs', () => {
-    assert.deepEqual(resolveDefaultBotAvatar('harbor'), { kind: 'tidekin', shape: 'tide', tone: 'coral' });
-    assert.deepEqual(resolveDefaultBotAvatar('atlas'), { kind: 'tidekin', shape: 'owl', tone: 'cobalt' });
-    assert.deepEqual(resolveDefaultBotAvatar('quill'), { kind: 'tidekin', shape: 'sprout', tone: 'sage' });
-    assert.deepEqual(resolveDefaultBotAvatar('harbor', 'forest'), { kind: 'tidekin', shape: 'tide', tone: 'sage' });
-
-    const first = resolveDefaultBotAvatar('bot-custom-42');
-    const second = resolveDefaultBotAvatar('bot-custom-42');
-    assert.deepEqual(first, second);
-    assert.ok(TIDEKIN_SHAPE_IDS.includes(first.shape));
-    assert.ok(AVATAR_TONE_IDS.includes(first.tone));
+  it('keeps all 96 IDs unique and allocates unused presets before reusing one', () => {
+    const bots = avatarPresets('bot');
+    const flows = avatarPresets('flow');
+    assert.equal(bots.length, 64);
+    assert.equal(flows.length, 32);
+    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 96);
+    for (const kind of ['bot', 'flow'] as const) {
+      const rows: { avatar: ReturnType<typeof presetAvatar> }[] = [];
+      for (const preset of avatarPresets(kind)) {
+        const avatar = allocateAvatarPreset(kind, rows);
+        assert.deepEqual(avatar, presetAvatar(preset.id));
+        assert.deepEqual(normalizeEntityAvatarConfig(avatar, kind), avatar);
+        assert.throws(() => normalizeEntityAvatarConfig(avatar, kind === 'bot' ? 'flow' : 'bot'));
+        rows.push({ avatar });
+      }
+      rows.push(rows[0]!);
+      assert.deepEqual(allocateAvatarPreset(kind, rows), rows[1]!.avatar);
+    }
   });
 
-  it('infers Flow default symbols from workflow hints and stays deterministic', () => {
-    assert.equal(resolveDefaultFlowAvatar('f1', { hasSchedule: true }).symbol, 'clock');
-    assert.equal(resolveDefaultFlowAvatar('f2', { allowShell: true }).symbol, 'terminal');
-    assert.equal(resolveDefaultFlowAvatar('f3', { isDag: true }).symbol, 'workflow');
-    assert.equal(resolveDefaultFlowAvatar('f4', { allowWebSearch: true }).symbol, 'globe');
-
-    const a = resolveDefaultFlowAvatar('flow-xyz');
-    const b = resolveDefaultFlowAvatar('flow-xyz');
-    assert.deepEqual(a, b);
-    assert.ok(FLOW_SYMBOL_IDS.includes(a.symbol));
+  it('discards obsolete or invalid records, including unversioned custom images', () => {
+    const invalid = [
+      { kind: 'tidekin', shape: 'tide', tone: 'coral' },
+      { kind: 'pixel', shape: 'px-cat', tone: 'sage' },
+      { kind: 'symbol', symbol: 'terminal', tone: 'ink' },
+      { kind: 'emoji', emoji: '🧭', tone: 'amber' },
+      { kind: 'image', assetId: 'a'.repeat(64), mimeType: 'image/webp', tone: 'ink' },
+      { kind: 'initials', tone: 'sage' },
+      { kind: 'preset', id: 'unknown', tone: 'coral' },
+      { kind: 'image', version: 2, assetId: 'https://example.org/a.png', mimeType: 'image/png', tone: 'coral' },
+      { kind: 'emoji', version: 2, emoji: 'AB', tone: 'amber' },
+      { kind: 'initials', version: 3, tone: 'sage' },
+    ];
+    for (const avatar of invalid) {
+      assert.throws(() => normalizeEntityAvatarConfig(avatar, 'bot'), /INVALID_AVATAR/);
+      assert.throws(() => normalizeEntityAvatarConfig(avatar, 'flow'), /INVALID_AVATAR/);
+    }
+    for (const avatar of [null, undefined, ...invalid]) {
+      assert.deepEqual(resolveBotAvatar({ id: 'atlas', avatarColor: 'forest', avatar }), presetAvatar('breaker'));
+      assert.deepEqual(resolveFlowAvatar({ id: 'flow', avatar, allowShell: true }), presetAvatar('sequence'));
+    }
+    assert.deepEqual(resolveDefaultBotAvatar('quill', 'amber'), presetAvatar('breaker'));
+    assert.deepEqual(resolveDefaultFlowAvatar('id', { hasSchedule: true }), presetAvatar('sequence'));
+    assert.deepEqual(allocateAvatarPreset('bot', [{}]), presetAvatar('blue-whale'));
   });
 
-  it('validates single-grapheme emoji and rejects unsafe or mismatched entity configs', () => {
+  it('preserves new custom selections and derives preset tones from the catalog', () => {
     assert.equal(isSingleGrapheme('🧭'), true);
     assert.equal(isSingleGrapheme('👨‍💻'), true);
     assert.equal(isSingleGrapheme('A'), true);
     assert.equal(isSingleGrapheme('AB'), false);
     assert.equal(isSingleGrapheme(' 🧭 '), false);
     assert.equal(isSingleGrapheme(''), false);
-
-    assert.deepEqual(normalizeEntityAvatarConfig({ kind: 'pixel', shape: PIXEL_SHAPE_IDS[0], tone: 'slate' }, 'bot'), {
-      kind: 'pixel',
-      shape: 'px-cat',
-      tone: 'cobalt',
-    });
-
-    // Flows cannot adopt anthropomorphic BOT companion shapes.
-    assert.throws(() => normalizeEntityAvatarConfig({ kind: 'tidekin', shape: 'cat', tone: 'coral' }, 'flow'));
-    // Reject non-SHA256 image asset references (e.g. external URLs or data URIs).
-    assert.throws(() =>
-      normalizeEntityAvatarConfig(
-        { kind: 'image', assetId: 'https://evil.example/a.png', mimeType: 'image/webp', tone: 'coral' },
-        'bot',
-      ),
-    );
-
-    const validSha = 'a'.repeat(64);
-    assert.deepEqual(
-      normalizeEntityAvatarConfig({ kind: 'image', assetId: validSha, mimeType: 'image/webp', tone: 'ink' }, 'flow'),
-      { kind: 'image', assetId: validSha, mimeType: 'image/webp', tone: 'ink' },
-    );
-
-    // Resolver gracefully falls back when stored avatar is malformed.
-    const fallbackBot = resolveBotAvatar({ id: 'harbor', avatar: { kind: 'emoji', emoji: 'too-long', tone: 'coral' } });
-    assert.equal(fallbackBot.kind, 'tidekin');
-    const fallbackFlow = resolveFlowAvatar({ id: 'flow-1', allowShell: true });
-    assert.equal(fallbackFlow.kind, 'symbol');
-    assert.equal(fallbackFlow.symbol, 'terminal');
     assert.equal(entityInitial('搭把手'), '搭');
+    for (const avatar of [
+      { kind: 'image', version: 2, assetId: 'b'.repeat(64), mimeType: 'image/webp', tone: 'ink' },
+      { kind: 'initials', version: 2, tone: 'cobalt' },
+      { kind: 'emoji', version: 2, emoji: '🧭', tone: 'sage' },
+    ]) {
+      assert.deepEqual(resolveBotAvatar({ id: 'b', avatar }), avatar);
+      assert.deepEqual(resolveFlowAvatar({ id: 'f', avatar }), avatar);
+    }
+    assert.deepEqual(
+      normalizeEntityAvatarConfig({ kind: 'preset', id: 'fox', tone: 'ink' }, 'bot'),
+      presetAvatar('fox'),
+    );
   });
 
   it('enforces strict 7-state priority precedence for live avatar state', () => {

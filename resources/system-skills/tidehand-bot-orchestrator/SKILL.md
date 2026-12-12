@@ -19,5 +19,7 @@ Use this Skill when creating/updating BOTs or coordinating work across multiple 
 
 - Always call `list_bots` first to inspect existing workspace BOTs, live runtime status (`idle` / `running` / `waiting_approval` / `waiting_input`), and groups before creating a new BOT.
 - When the user asks to create, update, rename, change avatar, reorganize into groups, or archive a BOT, do it directly via `create_bot`, `update_bot`, `manage_bot_group`, and `archive_bot` instead of telling the user to do it manually.
-- Omit `botId` in `get_bot` / `update_bot` to inspect or update your own profile (name, summary, role, starter prompts, or structured `avatar` using Tidekin/Pixel/Symbol/Emoji/Initials or a workspace image path).
+- Omit `botId` in `get_bot` or `update_bot` for your own profile. Keep existing avatars during unrelated edits. Omit `avatar` on creation for automatic assignment from 64 companions.
+- Automatic assignment counts archived BOTs. On a shared host, members can change the avatar of their own dedicated BOT when authorized. Other shared BOTs remain under host administrator control.
+- Use a BOT preset ID from the tool schema in `avatar`, for example `{"kind":"preset","id":"breaker","tone":"coral"}` for a reset. Each preset has its own colors. Custom emoji, initials, and existing image assets require `version: 2` and a tone. For a workspace image, supply only `avatarImagePath` to `update_bot`.
 - Never attempt to elevate permissions (`permissionPolicy: "trusted"` or re-enabling `allowShell: true`) silently; guide the owner via `open_settings_link({ scope: "executor_inspector", section: "permissions" })` for policy tiers or `open_settings_link({ scope: "executor_inspector", section: "capabilities" })` for Controlled Shell.

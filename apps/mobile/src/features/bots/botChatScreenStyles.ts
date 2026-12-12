@@ -77,7 +77,6 @@ export const botChatScreenStyles = StyleSheet.create({
     paddingVertical: 9,
     maxWidth: '100%',
   },
-  titleDot: { width: 7, height: 7, borderRadius: 4 },
   loadMoreBtn: {
     alignSelf: 'center',
     paddingHorizontal: 14,

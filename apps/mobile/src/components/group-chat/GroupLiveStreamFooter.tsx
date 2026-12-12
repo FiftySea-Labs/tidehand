@@ -1,3 +1,4 @@
+import { MobileBotAvatar } from '../EntityAvatar';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
@@ -73,7 +74,7 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
       {liveMemberRuns.map((entry) => {
-        const speaker = entry.botId ? props.botsById.get(entry.botId)?.name : undefined;
+        const speaker = entry.botId ? props.botsById.get(entry.botId) : undefined;
         return (
           <View
             key={entry.stream.runId}
@@ -81,9 +82,13 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
           >
             <View style={styles.liveHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                <View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} />
+                {speaker ? (
+                  <MobileBotAvatar bot={speaker} size={20} />
+                ) : (
+                  <View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} />
+                )}
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }} numberOfLines={1}>
-                  {speaker ?? tMobile(props.language, 'mobile.bots.botResponding')}
+                  {speaker?.name ?? tMobile(props.language, 'mobile.bots.botResponding')}
                 </Text>
               </View>
               <Pressable

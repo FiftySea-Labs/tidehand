@@ -1,3 +1,4 @@
+import { migrateEntityAvatars, portableAvatar } from './entity-avatars';
 import {
   FLOW_FORMAT_VERSION,
   applyFlowGraphOps,
@@ -122,6 +123,7 @@ export function createFlows(
   },
 ) {
   const get = (flowId: string) => read<Flow>(store, STORE_TABLES.flows, flowId, 'FLOW_NOT_FOUND');
+  migrateEntityAvatars(store, 'flow');
   flowPersist.backfillLegacyFlowApprovedTargetRanks(store);
   function active(flowId: string) {
     const flow = get(flowId);
@@ -594,6 +596,7 @@ export function createFlows(
         flow.inputPresets,
       );
       const exportedFlow: Data = {
+        avatar: portableAvatar('flow', flow.avatar),
         name: flow.name,
         goal: flow.goal,
         steps: flow.steps,
@@ -654,6 +657,7 @@ export function createFlows(
       // Validate strict imported schema before stripping/normalizing local bindings.
       const preliminary: Data = {
         ...rawFlow,
+        avatar: portableAvatar('flow', rawFlow.avatar),
         ...(overrideName ? { name: overrideName } : {}),
         ...(cleanedBindings.inputFields !== undefined ? { inputFields: cleanedBindings.inputFields } : {}),
         ...(cleanedBindings.inputPresets !== undefined ? { inputPresets: cleanedBindings.inputPresets } : {}),
@@ -723,9 +727,7 @@ export function createFlows(
     'flows.version': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);
       if (typeof input.version !== 'number') throw new HostError('INVALID_FIELD', { field: 'version' });
-      const versionKey = `${flowId}:${input.version}`;
-      return read<FlowVersion>(store, STORE_TABLES.flow_definition_versions, versionKey, 'FLOW_VERSION_NOT_FOUND')
-        .definition;
+      return flowPersist.readFlowSnapshot(store, flowId, input.version);
     },
     'flows.history': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);

@@ -108,7 +108,7 @@ describe('WorkspaceLaunchpad Flow context & refine preservation', () => {
                 name: 'General Partner',
                 summary: 'All-round assistant',
                 role: 'Help with everyday work.',
-                avatar: { kind: 'tidekin', shape: 'tide', tone: 'coral', expression: 'calm' },
+                avatar: { kind: 'preset', id: 'breaker', tone: 'coral' },
                 avatarColor: 'coral',
                 starterPrompts: ['Help me plan'],
                 permissionPolicy: 'workspace_auto',

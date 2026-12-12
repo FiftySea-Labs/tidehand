@@ -10,7 +10,6 @@ import {
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
-import { Reicon } from './Reicon';
 
 function resolveLocalTimeZone(): string {
   try {
@@ -27,7 +26,7 @@ const LOCAL_TIME_ZONE = resolveLocalTimeZone();
  * and iPad Master sidebar rows (`variant="sidebar"`).
  *
  * Strictly distinguishes BOT vs Flow schedules via silhouette avatar grammar
- * (circular Tidekin vs rounded-square Flow badge) + explicit neutral target attribution
+ * (transparent companion vs rounded-square Flow badge) + explicit neutral target attribution
  * (`BOT · Name · In chat/Background` vs `Flow · Name`).
  */
 export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
@@ -98,63 +97,17 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
     !isSidebar && showTz ? rule.timeZone : null,
   ].filter(Boolean);
 
-  const renderLeadingAvatar = () => {
-    if (target.mode === 'bot') {
-      if (target.bot) {
-        return (
-          <MobileBotAvatar
-            bot={target.bot}
-            size={avatarSize}
-            state={paused ? 'offline' : 'idle'}
-            cutoutColor={theme.colors.surface}
-          />
-        );
-      }
-      return (
-        <View
-          style={[
-            styles.fallbackBotAvatar,
-            {
-              width: avatarSize,
-              height: avatarSize,
-              borderRadius: avatarSize / 2,
-              backgroundColor: theme.colors.quiet,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          <Reicon name="bots" color={theme.colors.muted} size={16} boxSize={20} />
-        </View>
-      );
-    }
-
-    if (target.flow) {
-      return (
-        <MobileFlowAvatar
-          flow={target.flow}
-          size={avatarSize}
-          state={paused || target.flowPaused ? 'offline' : 'idle'}
-          cutoutColor={theme.colors.surface}
-        />
-      );
-    }
-    return (
-      <View
-        style={[
-          styles.fallbackFlowAvatar,
-          {
-            width: avatarSize,
-            height: avatarSize,
-            borderRadius: Math.round(avatarSize * 0.28),
-            backgroundColor: theme.colors.quiet,
-            borderColor: theme.colors.border,
-          },
-        ]}
-      >
-        <Reicon name="flows" color={theme.colors.muted} size={16} boxSize={20} />
-      </View>
+  const identity = { id: target.targetId, name: target.targetName };
+  const avatar =
+    target.mode === 'bot' ? (
+      <MobileBotAvatar bot={target.bot ?? identity} size={avatarSize} state={paused ? 'offline' : 'idle'} />
+    ) : (
+      <MobileFlowAvatar
+        flow={target.flow ?? identity}
+        size={avatarSize}
+        state={paused || target.flowPaused ? 'offline' : 'idle'}
+      />
     );
-  };
 
   return (
     <Pressable
@@ -192,7 +145,7 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
         <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
       ) : null}
 
-      {renderLeadingAvatar()}
+      {avatar}
 
       <View style={styles.body}>
         <Text
@@ -284,19 +237,6 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    flexShrink: 0,
-  },
-  fallbackBotAvatar: {
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  fallbackFlowAvatar: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
     flexShrink: 0,
   },
   body: {

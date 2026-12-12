@@ -440,34 +440,13 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
           ) : null}
 
           {target.mode === 'bot' ? (
-            target.bot ? (
-              <MobileBotAvatar bot={target.bot} size={40} state="idle" cutoutColor={theme.colors.surface} />
-            ) : (
-              <View
-                style={[
-                  styles.fallbackAvatar,
-                  { borderRadius: 20, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                ]}
-              >
-                <Reicon name="bots" color={theme.colors.muted} size={18} boxSize={22} />
-              </View>
-            )
-          ) : target.flow ? (
+            <MobileBotAvatar bot={target.bot ?? { id: target.targetId }} size={40} />
+          ) : (
             <MobileFlowAvatar
-              flow={target.flow}
+              flow={target.flow ?? { id: target.targetId }}
               size={40}
               state={target.flowPaused ? 'offline' : 'idle'}
-              cutoutColor={theme.colors.surface}
             />
-          ) : (
-            <View
-              style={[
-                styles.fallbackAvatar,
-                { borderRadius: 11, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-              ]}
-            >
-              <Reicon name="flows" color={theme.colors.muted} size={18} boxSize={22} />
-            </View>
           )}
 
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -862,14 +841,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    flexShrink: 0,
-  },
-  fallbackAvatar: {
-    width: 40,
-    height: 40,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
     flexShrink: 0,
   },
   kvRow: {

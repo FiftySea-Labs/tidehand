@@ -1,3 +1,4 @@
+import { AvatarReference } from '../avatar/AvatarReference';
 import React, { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
@@ -225,6 +226,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
           })}
         >
+          {msg.sender.botId ? <AvatarReference kind="bot" id={msg.sender.botId} size={20} /> : null}
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
               {msg.sender.displayName} · {botSummary.headline}
@@ -263,6 +265,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
       ) : (
         <>
           <View style={styles.botHeader}>
+            {msg.sender.botId ? <AvatarReference kind="bot" id={msg.sender.botId} size={20} /> : null}
             <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
               {msg.sender.displayName}
             </Text>

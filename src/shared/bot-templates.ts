@@ -1,4 +1,4 @@
-import type { AvatarToneId, EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { presetAvatar, type AvatarToneId, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { translateForShared, type SharedStaticKey, type SupportedLocale } from '@tidehand/i18n';
 
 export type BotTemplateCategory = 'general' | 'dev' | 'research' | 'office' | 'personal' | 'learning';
@@ -38,6 +38,11 @@ export function defaultBotFallbackRole(language: SupportedLocale): string {
   return translateForShared(language)('onboarding.defaultBotFallbackRole');
 }
 
+function templateAvatar(id: string) {
+  const avatar = presetAvatar(id);
+  return { avatar, avatarColor: avatar.tone };
+}
+
 /**
  * Curated zero-token local-first built-in BOT starter templates.
  */
@@ -45,8 +50,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'general-partner',
     category: 'general',
-    avatar: { kind: 'tidekin', shape: 'tide', tone: 'coral', expression: 'calm' },
-    avatarColor: 'coral',
+    ...templateAvatar('breaker'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     nameKey: 'onboarding.tpl.generalPartner.name',
@@ -61,8 +65,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'code-craft',
     category: 'dev',
-    avatar: { kind: 'tidekin', shape: 'pebble', tone: 'cobalt', expression: 'curious' },
-    avatarColor: 'cobalt',
+    ...templateAvatar('pocket-bot'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     nameKey: 'onboarding.tpl.codeCraft.name',
@@ -77,8 +80,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'research-writer',
     category: 'research',
-    avatar: { kind: 'tidekin', shape: 'drop', tone: 'sage', expression: 'curious' },
-    avatarColor: 'sage',
+    ...templateAvatar('telescope'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     allowWebSearch: true,
@@ -94,8 +96,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'docs-editor',
     category: 'office',
-    avatar: { kind: 'tidekin', shape: 'owl', tone: 'amber', expression: 'calm' },
-    avatarColor: 'amber',
+    ...templateAvatar('typewriter'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     nameKey: 'onboarding.tpl.docsEditor.name',
@@ -110,8 +111,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'personal-organizer',
     category: 'personal',
-    avatar: { kind: 'tidekin', shape: 'sprout', tone: 'teal', expression: 'happy' },
-    avatarColor: 'teal',
+    ...templateAvatar('planter'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     nameKey: 'onboarding.tpl.personalOrganizer.name',
@@ -126,8 +126,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
   {
     id: 'learning-coach',
     category: 'learning',
-    avatar: { kind: 'tidekin', shape: 'star', tone: 'violet', expression: 'happy' },
-    avatarColor: 'violet',
+    ...templateAvatar('horned-owl'),
     permissionPolicy: 'workspace_auto',
     allowShell: true,
     nameKey: 'onboarding.tpl.learningCoach.name',

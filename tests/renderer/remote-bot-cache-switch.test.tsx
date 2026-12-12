@@ -1,4 +1,5 @@
 import { createSignal, Match, Switch } from 'solid-js';
+import { DEFAULT_APPEARANCE_PREFERENCE } from '../../src/shared/appearance';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkspaceFrameDocument } from '@tidehand/remote-protocol';
 import { refreshHostViews } from '../../src/renderer/app/host';
@@ -435,7 +436,7 @@ describe('Desktop remote BOT switching SWR cache & 1-RTT conversations.openBot',
           return {
             ok: true,
             value: {
-              preference: { mode: 'light', themeId: 'stone', accentId: 'coral', fontSize: 14, density: 'standard' },
+              preference: { ...DEFAULT_APPEARANCE_PREFERENCE, mode: 'light' },
               themes: [],
               customThemes: [],
               supportsVibrancy: false,

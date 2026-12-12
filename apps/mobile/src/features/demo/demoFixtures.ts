@@ -6,7 +6,7 @@ import type {
 } from '@tidehand/remote-protocol';
 import type { HostSummarySnapshot } from '../../context/remote-app/types';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_ACCENTS } from '../../theme/tokens';
+import { presetAvatar } from '@tidehand/avatar-kit';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileBotSummary, MobileChatMessage, MobileConversationItem } from '../bots/botChatStore';
 import type {
@@ -99,8 +99,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       name: tMobile(language, 'mobile.demo.botBriefName'),
       role: tMobile(language, 'mobile.demo.botBriefRole'),
       summary: tMobile(language, 'mobile.demo.botBriefSummary'),
-      avatarColor: MOBILE_ACCENTS.coral.light.action,
-      avatar: { kind: 'initials', tone: 'coral' },
+      avatar: presetAvatar('breaker'),
       hasWorkspace: true,
       workspaceLabel: 'notes/weekly-brief',
       groupId: 'demo-bgrp-work',
@@ -121,8 +120,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       name: tMobile(language, 'mobile.demo.botReviewName'),
       role: tMobile(language, 'mobile.demo.botReviewRole'),
       summary: tMobile(language, 'mobile.demo.botReviewSummary'),
-      avatarColor: MOBILE_ACCENTS.cobalt.light.action,
-      avatar: { kind: 'initials', tone: 'cobalt' },
+      avatar: presetAvatar('blue-whale'),
       hasWorkspace: true,
       workspaceLabel: 'repo/mobile-app',
       groupId: 'demo-bgrp-work',
@@ -143,8 +141,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       name: tMobile(language, 'mobile.demo.botDigestName'),
       role: tMobile(language, 'mobile.demo.botDigestRole'),
       summary: tMobile(language, 'mobile.demo.botDigestSummary'),
-      avatarColor: MOBILE_ACCENTS.forest.light.action,
-      avatar: { kind: 'initials', tone: 'sage' },
+      avatar: presetAvatar('pocket-bot'),
       hasWorkspace: false,
       version: 1,
       permissionPolicy: 'workspace_auto',
@@ -317,7 +314,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       version: 1,
       name: tMobile(language, 'mobile.demo.flowDigestName'),
       goal: tMobile(language, 'mobile.demo.flowDigestGoal'),
-      avatar: { kind: 'initials', tone: 'coral' },
+      avatar: presetAvatar('sequence'),
       groupId: 'demo-fgrp-daily',
       outputMode: 'markdown',
       permissionPolicy: 'workspace_auto',
@@ -359,7 +356,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       version: 1,
       name: tMobile(language, 'mobile.demo.flowAuditName'),
       goal: tMobile(language, 'mobile.demo.flowAuditGoal'),
-      avatar: { kind: 'initials', tone: 'cobalt' },
+      avatar: presetAvatar('timer'),
       groupId: 'demo-fgrp-daily',
       outputMode: 'markdown',
       permissionPolicy: 'ask',

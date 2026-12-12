@@ -310,3 +310,28 @@ test('WorkspaceFrameCache enforces UTF-8 byte budget on oversized metadata snaps
   assert.equal(readBack?.botGroups.length, 1);
   assert.equal(readBack?.bots.length, 120);
 });
+
+test('workspace avatars keep V2 choices but discard references from older offline snapshots', async () => {
+  const storage = createTrackedKv();
+  const cache = new WorkspaceFrameCache(storage.kv, () => 1_760_000_000_000);
+  const image = { kind: 'image', version: 2, assetId: 'a'.repeat(64), mimeType: 'image/webp', tone: 'sage' } as const;
+  const badge = { kind: 'preset', id: 'webhook', tone: 'violet' } as const;
+  await cache.saveSkeleton('avatar-host', {
+    bots: [{ id: 'b', name: 'Bot', avatar: image }],
+    flows: [{ id: 'f', name: 'Flow', avatar: badge }],
+  });
+  const live = cache.readSkeletonFastSync('avatar-host');
+  assert.deepEqual(live?.bots[0]?.avatar, image);
+  assert.deepEqual(live?.flows[0]?.avatar, badge);
+  for (const [key, raw] of storage.map) {
+    const document = JSON.parse(raw);
+    if (!document.bots?.length) continue;
+    delete document.bots[0].avatar.version;
+    document.flows[0].avatar = { kind: 'symbol', symbol: 'clock', tone: 'sage' };
+    storage.map.set(key, JSON.stringify(document));
+  }
+  const restored = await new WorkspaceFrameCache(storage.kv, () => 1_760_000_000_000).readSkeletonFast('avatar-host');
+  assert.deepEqual(restored?.bots[0]?.avatar, { kind: 'preset', id: 'breaker', tone: 'coral' });
+  assert.deepEqual(restored?.flows[0]?.avatar, { kind: 'preset', id: 'sequence', tone: 'cobalt' });
+  assert.equal(JSON.stringify(restored).includes(image.assetId), false);
+});

@@ -1,3 +1,4 @@
+import { AvatarReference } from './avatar/AvatarReference';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -346,9 +347,13 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
                 }}
                 style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.colors.selected } : undefined]}
               >
-                <View style={[styles.leadBox, { backgroundColor: tone.bg }]}>
-                  <Reicon name={kindIcon(item)} color={iconTint} size={15} boxSize={20} />
-                </View>
+                {item.kind === 'bot' || item.kind === 'flow' ? (
+                  <AvatarReference kind={item.kind} id={item.id} size={28} />
+                ) : (
+                  <View style={[styles.leadBox, { backgroundColor: tone.bg }]}>
+                    <Reicon name={kindIcon(item)} color={iconTint} size={15} boxSize={20} />
+                  </View>
+                )}
                 <View style={styles.rowCopy}>
                   <HighlightedLabel
                     label={item.kind === 'all' ? '@all' : item.label}

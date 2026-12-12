@@ -1,3 +1,4 @@
+import { resolveBotAvatar } from '@tidehand/avatar-kit';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
@@ -109,8 +110,7 @@ export function restoreBotLifecycleControlAction(deps: {
       name: typeof beforeSnapshot.name === 'string' ? beforeSnapshot.name : current.name,
       role: typeof beforeSnapshot.role === 'string' ? beforeSnapshot.role : current.role,
       summary: typeof beforeSnapshot.summary === 'string' ? beforeSnapshot.summary : '',
-      avatar: beforeSnapshot.avatar ?? null,
-      avatarColor: typeof beforeSnapshot.avatarColor === 'string' ? beforeSnapshot.avatarColor : null,
+      avatar: resolveBotAvatar({ id: current.id, avatar: beforeSnapshot.avatar }),
       groupId: typeof beforeSnapshot.groupId === 'string' ? beforeSnapshot.groupId : '',
       permissionPolicy: beforeSnapshot.permissionPolicy ?? 'workspace_auto',
       allowShell: isShellAllowed('bot', {

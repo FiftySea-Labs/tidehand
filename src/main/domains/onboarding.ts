@@ -1,4 +1,4 @@
-import { AVATAR_TONE_IDS, TIDEKIN_SHAPE_IDS, type AvatarToneId, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { AVATAR_TONE_IDS, avatarPresets } from '@tidehand/avatar-kit';
 import { localePromptLabel, normalizeLocale, translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import { z } from 'zod';
 import {
@@ -41,10 +41,9 @@ const scheduleDraftSchema = z.object({
 
 const avatarSchema = z
   .object({
-    kind: z.literal('tidekin'),
-    shape: z.enum(TIDEKIN_SHAPE_IDS as unknown as [string, ...string[]]),
-    tone: z.enum(AVATAR_TONE_IDS as unknown as [AvatarToneId, ...AvatarToneId[]]),
-    expression: z.enum(['calm', 'happy', 'curious']).optional(),
+    kind: z.literal('preset'),
+    id: z.enum(avatarPresets('bot').map((preset) => preset.id)),
+    tone: z.enum(AVATAR_TONE_IDS),
   })
   .optional();
 
@@ -106,7 +105,7 @@ const flowDraftSchema = z.object({
 const llmBlueprintSchema = z.object({
   recommendedKind: z.enum(['bot', 'flow']),
   kindReason: z.string().trim().min(1).max(200),
-  bot: botDraftSchema,
+  bot: botDraftSchema.omit({ avatar: true }),
   flow: flowDraftSchema.optional(),
   detectedInitialTask: z.string().trim().max(1_000).optional(),
 });
@@ -248,7 +247,6 @@ function buildPlannerPrompt(params: {
     '    "name": "Short clear name (2-20 chars)",',
     '    "summary": "One-line public responsibility",',
     '    "role": "Clear, actionable system instructions for the BOT",',
-    '    "avatar": { "kind": "tidekin", "shape": "tide"|"pebble"|"cat"|"bear"|"owl"|"sprout"|"cloud"|"ghost"|"robot"|"drop"|"hex"|"star", "tone": "coral"|"cobalt"|"sage"|"amber"|"violet"|"teal"|"rose"|"ink", "expression": "calm"|"happy"|"curious" },',
     '    "starterPrompts": ["3 short clickable first prompts, each <= 60 chars"],',
     '    "suggestedWorkspaceHint": "Optional short hint if the user may want to attach a folder later (never invent local paths)",',
     '    "permissionPolicy": "workspace_auto",',
@@ -513,7 +511,6 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
         source: 'llm',
         bot: {
           ...safeBotRest,
-          avatar: (validated.bot.avatar as EntityAvatarConfig | undefined) ?? heuristic.bot.avatar,
           starterPrompts:
             validated.bot.starterPrompts.length > 0 ? validated.bot.starterPrompts : heuristic.bot.starterPrompts,
           ...(safeHint ? { suggestedWorkspaceHint: safeHint } : {}),

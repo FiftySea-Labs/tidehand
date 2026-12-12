@@ -1,11 +1,14 @@
 import { reconcileTrackedDraftEdit, type TrackedDraftMention } from '@tidehand/composer-kit';
-import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal, onCleanup, For, untrack } from 'solid-js';
+import { Portal } from '@solidjs/web';
+import { ReferencedAvatar } from '../avatar/ReferencedAvatar';
 import {
   getComposerSelection,
-  renderComposerDom,
+  renderComposerDom as syncComposerDom,
   serializeComposerElement,
   setComposerSelection,
   type ComposerChipRenderOptions,
+  type ComposerChipIcon,
   type ComposerSelectionRange,
 } from './composer-dom';
 import './rich-composer.css';
@@ -38,13 +41,27 @@ export function RichComposerInput(props: {
 }) {
   let rootEl: HTMLDivElement | undefined;
   let composing = false;
-  let lastText = props.value;
-  let lastTracked: TrackedDraftMention[] = [...props.trackedMentions];
+  let lastText = untrack(() => props.value);
+  let lastTracked = untrack(() => [...props.trackedMentions]);
   const [focused, setFocused] = createSignal(false);
 
   const renderOptions = (): ComposerChipRenderOptions => ({
     attachmentMetaById: props.attachmentMetaById,
   });
+
+  // Keep the editor responsible for caret positions. Portals mount only in non-editable chip icons.
+  const [entityIcons, setEntityIcons] = createSignal<ComposerChipIcon[]>([]);
+  function renderComposerDom(
+    root: HTMLElement,
+    text: string,
+    tracked: readonly TrackedDraftMention[],
+    options: ComposerChipRenderOptions,
+  ) {
+    const icons: ComposerChipIcon[] = [];
+    const changed = syncComposerDom(root, text, tracked, { ...options, onEntityIcon: (icon) => icons.push(icon) });
+    if (changed) setEntityIcons(icons);
+    return changed;
+  }
 
   const handle: RichComposerHandle = {
     get element() {
@@ -202,48 +219,60 @@ export function RichComposerInput(props: {
   }
 
   return (
-    <div
-      ref={(el) => {
-        rootEl = el;
-        renderComposerDom(el, props.value, props.trackedMentions, renderOptions());
-        props.editorRef?.(handle);
-        props.elementRef?.(el);
-      }}
-      class={['rich-composer-editor', { 'is-empty': props.value.length === 0, 'is-disabled': Boolean(props.disabled) }]}
-      contenteditable={!props.disabled}
-      role="textbox"
-      aria-multiline="true"
-      aria-label={props.ariaLabel}
-      aria-disabled={props.disabled ? 'true' : undefined}
-      tabindex={props.disabled ? -1 : 0}
-      spellcheck={true}
-      data-placeholder={props.placeholder}
-      onFocus={() => {
-        setFocused(true);
-        if (rootEl) props.onSelectionChange?.(getComposerSelection(rootEl));
-      }}
-      onBlur={() => setFocused(false)}
-      onCompositionStart={() => {
-        composing = true;
-      }}
-      onCompositionEnd={() => {
-        composing = false;
-        emitFromDom();
-      }}
-      onInput={() => {
-        if (composing) return;
-        emitFromDom();
-      }}
-      onKeyDown={handleKeyDown}
-      onPaste={handlePaste}
-      onCopy={handleCopy}
-      onCut={handleCut}
-      onClick={() => {
-        if (rootEl) props.onSelectionChange?.(getComposerSelection(rootEl));
-      }}
-      onKeyUp={() => {
-        if (rootEl && !composing) props.onSelectionChange?.(getComposerSelection(rootEl));
-      }}
-    />
+    <>
+      <div
+        ref={(el) => {
+          rootEl = el;
+          renderComposerDom(el, props.value, props.trackedMentions, renderOptions());
+          props.editorRef?.(handle);
+          props.elementRef?.(el);
+        }}
+        class={[
+          'rich-composer-editor',
+          { 'is-empty': props.value.length === 0, 'is-disabled': Boolean(props.disabled) },
+        ]}
+        contenteditable={!props.disabled}
+        role="textbox"
+        aria-multiline="true"
+        aria-label={props.ariaLabel}
+        aria-disabled={props.disabled ? 'true' : undefined}
+        tabindex={props.disabled ? -1 : 0}
+        spellcheck={true}
+        data-placeholder={props.placeholder}
+        onFocus={() => {
+          setFocused(true);
+          if (rootEl) props.onSelectionChange?.(getComposerSelection(rootEl));
+        }}
+        onBlur={() => setFocused(false)}
+        onCompositionStart={() => {
+          composing = true;
+        }}
+        onCompositionEnd={() => {
+          composing = false;
+          emitFromDom();
+        }}
+        onInput={() => {
+          if (composing) return;
+          emitFromDom();
+        }}
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+        onCopy={handleCopy}
+        onCut={handleCut}
+        onClick={() => {
+          if (rootEl) props.onSelectionChange?.(getComposerSelection(rootEl));
+        }}
+        onKeyUp={() => {
+          if (rootEl && !composing) props.onSelectionChange?.(getComposerSelection(rootEl));
+        }}
+      />
+      <For each={entityIcons()}>
+        {(icon) => (
+          <Portal mount={icon.mount}>
+            <ReferencedAvatar entity={icon.entity} id={icon.id} name={icon.name} size="mini" />
+          </Portal>
+        )}
+      </For>
+    </>
   );
 }

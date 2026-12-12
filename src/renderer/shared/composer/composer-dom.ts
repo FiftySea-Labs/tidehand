@@ -27,7 +27,15 @@ export interface ComposerSelectionRange {
   end: number;
 }
 
+export interface ComposerChipIcon {
+  mount: HTMLElement;
+  entity: 'bot' | 'flow';
+  id: string;
+  name: string;
+}
+
 export interface ComposerChipRenderOptions {
+  onEntityIcon?: (icon: ComposerChipIcon) => void;
   /** Optional lookup from attachment ID to MIME type / filename for richer file icons. */
   attachmentMetaById?: ReadonlyMap<string, { name: string; mimeType?: string }>;
 }
@@ -70,8 +78,12 @@ export function createComposerChipElement(
   const iconWrap = document.createElement('span');
   iconWrap.className = 'composer-inline-chip-icon';
   iconWrap.setAttribute('aria-hidden', 'true');
-  // Static whitelisted SVG string from web-brand-icons.ts (zero untrusted content).
-  iconWrap.innerHTML = mentionKindSvg(mention.kind, fileVisual, 'composer-inline-chip-svg');
+  if ((mention.kind === 'bot' || mention.kind === 'flow') && options?.onEntityIcon) {
+    options.onEntityIcon({ mount: iconWrap, entity: mention.kind, id: mention.id, name: mention.label });
+  } else {
+    // Static whitelisted SVG string from web-brand-icons.ts (zero untrusted content).
+    iconWrap.innerHTML = mentionKindSvg(mention.kind, fileVisual, 'composer-inline-chip-svg');
+  }
 
   const labelEl = document.createElement('span');
   labelEl.className = 'composer-inline-chip-label';

@@ -1,8 +1,9 @@
-import { type AvatarToneId, type EntityAvatarConfig, resolveBotAvatar } from '@tidehand/avatar-kit';
-import { useEffect, useState } from 'react';
+import { type EntityAvatarConfig, resolveBotAvatar } from '@tidehand/avatar-kit';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import { useHostSessionStore } from '../stores/remoteStores';
+import { useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { previewNewBotAvatar } from '../features/avatar/preview';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
 import {
@@ -19,17 +20,6 @@ import { MobileBotAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { mobilePolicyRank, PermissionPolicyPicker, type MobilePermissionPolicy } from './PermissionPolicyPicker';
 import { Reicon } from './Reicon';
-
-const AVATAR_COLOR_PRESETS = [
-  { id: 'coral' as AvatarToneId, labelKey: 'mobile.avatarColor.coral' as const },
-  { id: 'cobalt' as AvatarToneId, labelKey: 'mobile.avatarColor.cobalt' as const },
-  { id: 'sage' as AvatarToneId, labelKey: 'mobile.avatarColor.sage' as const },
-  { id: 'amber' as AvatarToneId, labelKey: 'mobile.avatarColor.amber' as const },
-  { id: 'violet' as AvatarToneId, labelKey: 'mobile.avatarColor.violet' as const },
-  { id: 'teal' as AvatarToneId, labelKey: 'mobile.avatarColor.teal' as const },
-  { id: 'rose' as AvatarToneId, labelKey: 'mobile.avatarColor.rose' as const },
-  { id: 'ink' as AvatarToneId, labelKey: 'mobile.avatarColor.ink' as const },
-] as const;
 
 /**
  * Minimalist Create / Edit / Archive BOT modal (`remote.botCreate`, `remote.botUpdate`,
@@ -82,7 +72,8 @@ export function BotEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { uploadAvatar } = useRemoteActions();
+  const { uploadAvatar, listArchivedBots } = useRemoteActions();
+  const hostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const canElevate = props.ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
@@ -90,9 +81,17 @@ export function BotEditorModal(props: {
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [summary, setSummary] = useState('');
-  const [avatar, setAvatar] = useState<EntityAvatarConfig>(() => resolveBotAvatar({ id: 'new-bot' }));
+  const [choice, setChoice] = useState<EntityAvatarConfig>();
+  const [archivedBots, setArchivedBots] = useState<MobileBotSummary[]>([]);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
-  const avatarColor: AvatarToneId = avatar.tone;
+  const roster = useRosterStore((s) => (props.visible && !isEdit ? s.bots : undefined));
+  const avatar = useMemo(
+    () =>
+      isEdit && props.bot
+        ? (choice ?? resolveBotAvatar(props.bot))
+        : previewNewBotAvatar(roster ?? [], archivedBots, choice),
+    [isEdit, props.bot, choice, roster, archivedBots],
+  );
   const [groupId, setGroupId] = useState<string>('');
   const [startersText, setStartersText] = useState('');
   const [permissionPolicy, setPermissionPolicy] = useState<MobilePermissionPolicy>('workspace_auto');
@@ -104,17 +103,29 @@ export function BotEditorModal(props: {
   const botTemplates = fallbackMobileBotTemplates(props.language);
 
   useEffect(() => {
+    if (!props.visible || isEdit) return;
+    let active = true;
+    setArchivedBots([]);
+    void listArchivedBots().then((bots) => {
+      if (active) setArchivedBots(bots);
+    });
+    return () => {
+      active = false;
+    };
+  }, [props.visible, isEdit, hostId, listArchivedBots]);
+
+  useEffect(() => {
     if (!props.visible) return;
     setErrorText(null);
     setConfirmArchive(false);
     setShowAdvanced(false);
     setAvatarPickerOpen(false);
+    setChoice(undefined);
     setSelectedTemplateId(null);
     if (isEdit && props.bot) {
       setName(props.bot.name);
       setRole(props.bot.role ?? '');
       setSummary(props.bot.summary ?? '');
-      setAvatar(resolveBotAvatar(props.bot));
       setGroupId(props.bot.groupId ?? '');
       setStartersText((props.bot.starterPrompts ?? []).join('\n'));
       setPermissionPolicy(props.bot.permissionPolicy ?? 'workspace_auto');
@@ -122,12 +133,11 @@ export function BotEditorModal(props: {
       setName('');
       setRole('');
       setSummary('');
-      setAvatar(resolveBotAvatar({ id: 'new-bot', avatarColor: 'coral' }));
       setGroupId('');
       setStartersText('');
       setPermissionPolicy(props.ownerAccess ? 'workspace_auto' : 'ask');
     }
-  }, [props.visible, isEdit, props.bot, props.ownerAccess]);
+  }, [props.visible, isEdit, props.bot, props.ownerAccess, hostId]);
 
   const canSubmit = name.trim().length > 0 && !busy;
 
@@ -136,7 +146,6 @@ export function BotEditorModal(props: {
     setName(tpl.name);
     setRole(tpl.role);
     setSummary(tpl.summary);
-    setAvatar(tpl.avatar);
     setStartersText(tpl.starterPrompts.join('\n'));
   }
 
@@ -158,8 +167,7 @@ export function BotEditorModal(props: {
           name: name.trim(),
           role: effectiveRole,
           summary: summary.trim() || undefined,
-          avatarColor,
-          avatar,
+          ...(choice ? { avatar: choice } : {}),
           starterPrompts,
         };
         let isElevating = false;
@@ -185,8 +193,7 @@ export function BotEditorModal(props: {
           name: name.trim(),
           role: effectiveRole,
           summary: summary.trim() || undefined,
-          avatarColor,
-          avatar,
+          ...(choice ? { avatar: choice } : {}),
           starterPrompts: starterPrompts.length > 0 ? starterPrompts : undefined,
           groupId: props.ownerAccess && groupId ? groupId : undefined,
           permissionPolicy: nextPolicy,
@@ -252,6 +259,9 @@ export function BotEditorModal(props: {
                     key={tpl.id}
                     onPress={() => applyTemplate(tpl)}
                     style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
                       paddingHorizontal: 12,
                       paddingVertical: 7,
                       borderRadius: 999,
@@ -260,6 +270,7 @@ export function BotEditorModal(props: {
                       backgroundColor: selected ? theme.colors.surface : theme.colors.background,
                     }}
                   >
+                    <MobileBotAvatar bot={tpl} size={20} />
                     <Text
                       style={{
                         color: selected ? theme.colors.accent : theme.colors.text,
@@ -311,65 +322,20 @@ export function BotEditorModal(props: {
           />
         </View>
 
-        <View style={{ gap: 10 }}>
-          <View style={styles.rowBetween}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.bots.avatarAccent')}
-            </Text>
-            <Pressable onPress={() => setAvatarPickerOpen(true)} hitSlop={8}>
-              <Text style={{ color: theme.colors.action, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(props.language, 'common.avatar.edit')}
-              </Text>
-            </Pressable>
-          </View>
-          <View style={styles.avatarPreviewRow}>
-            <Pressable onPress={() => setAvatarPickerOpen(true)} hitSlop={6}>
-              <MobileBotAvatar
-                bot={{
-                  id: props.bot?.id ?? (name.trim() || 'new-bot'),
-                  name: name.trim() || 'B',
-                  avatarColor,
-                  avatar,
-                }}
-                size={52}
-                cutoutColor={theme.colors.surface}
-              />
-            </Pressable>
-            <View style={[styles.chipRow, { flex: 1 }]}>
-              {AVATAR_COLOR_PRESETS.map((preset) => {
-                const active = avatarColor === preset.id;
-                const swatch = theme.avatarTones[preset.id]?.swatch ?? theme.colors.accent;
-                return (
-                  <Pressable
-                    key={preset.id}
-                    onPress={() => setAvatar((prev) => ({ ...prev, tone: preset.id }))}
-                    style={[
-                      styles.chip,
-                      {
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                        borderColor: active ? theme.colors.accent : 'transparent',
-                      },
-                    ]}
-                  >
-                    <View style={[styles.swatchDot, { backgroundColor: swatch }]} />
-                    <Text
-                      style={{
-                        color: active ? theme.colors.accent : theme.colors.textSecondary,
-                        fontSize: 12.5,
-                        fontWeight: active ? '600' : '500',
-                      }}
-                    >
-                      {tMobile(props.language, preset.labelKey)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        </View>
+        <Pressable
+          onPress={() => setAvatarPickerOpen(true)}
+          style={styles.avatarPreviewRow}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(props.language, 'common.avatar.edit')}
+        >
+          <MobileBotAvatar bot={{ id: props.bot?.id ?? 'new-bot', name: name.trim() || 'B', avatar }} size={52} />
+          <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flex: 1 }}>
+            {tMobile(props.language, 'common.avatar.title')}
+          </Text>
+          <Text style={{ color: theme.colors.action, fontSize: 14, fontWeight: '500' }}>
+            {tMobile(props.language, 'common.avatar.edit')}
+          </Text>
+        </Pressable>
 
         <Pressable onPress={() => setShowAdvanced((v) => !v)} style={[styles.rowBetween, { paddingVertical: 4 }]}>
           <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, fontWeight: '600' }}>
@@ -542,7 +508,7 @@ export function BotEditorModal(props: {
         name={name.trim() || 'B'}
         value={avatar}
         onUploadPhoto={uploadAvatar}
-        onChange={setAvatar}
+        onChange={setChoice}
         onClose={() => setAvatarPickerOpen(false)}
       />
     </KeyboardAwareBottomSheet>
@@ -594,11 +560,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-  },
-  swatchDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
   },
   chip: {
     paddingHorizontal: 12,
