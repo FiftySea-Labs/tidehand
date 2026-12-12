@@ -454,6 +454,9 @@
 .danger-link {
   color: var(--status-danger);
 }
+.dialog-footer-lead {
+  margin-right: auto;
+}
 .dialog-footer-actions {
   display: flex;
   justify-content: flex-end;
