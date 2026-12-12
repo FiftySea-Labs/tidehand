@@ -11,10 +11,11 @@ import { createUnifiedInbox } from '../domains/inbox';
 import { advertisedJsonSchema, parseToolArguments, toolSearchSchema } from '../domains/tool-registry';
 import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
-import { createAttemptGuards } from './attempt-guards';
+import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
 import { classifyCodexTurnFailure } from './codex-item-events';
 import { dispatch } from './dispatch';
 import { piProxy } from './pi-proxy';
+import { EffectTracker } from './runtime-events';
 import { getRecentFailedCandidates } from './strategy';
 import { canRetryWithSwitchOffer } from './switch-offer';
 import { resolveToolEffectClass } from './tool-effect';
@@ -734,4 +735,131 @@ test('CR regressions: switchOffer trigger gating, schedule_trial switch retry en
   });
   assert.equal(codexCfErr.code, 'MODEL_CONTENT_FILTERED');
   assert.equal(codexCfErr.details?.reason, 'CONTENT_FILTERED');
+});
+
+test('EffectTracker isolates proven pre-execution tool rejections while remaining fail-closed in-flight and on post-execution failures', () => {
+  const tracker = new EffectTracker();
+  tracker.start('c-post-1', 'external_mutation', { deferCommitUntilFinish: true });
+  assert.deepEqual(tracker.summary(), {
+    anyToolCalled: true,
+    completedExternalMutation: false,
+    inFlightNonReadOnlyCount: 1,
+  });
+
+  // Proven pre-execution rejection (e.g. INVALID_TOOL_ARGUMENTS) must NOT poison completedExternalMutation.
+  tracker.finish('c-post-1', { unexecuted: true });
+  assert.deepEqual(tracker.summary(), {
+    anyToolCalled: true,
+    completedExternalMutation: false,
+    inFlightNonReadOnlyCount: 0,
+  });
+
+  // Post-execution completion or runtime failure MUST mark completedExternalMutation = true.
+  tracker.start('c-post-2', 'external_mutation', { deferCommitUntilFinish: true });
+  tracker.finish('c-post-2', { unexecuted: false });
+  assert.deepEqual(tracker.summary(), {
+    anyToolCalled: true,
+    completedExternalMutation: true,
+    inFlightNonReadOnlyCount: 0,
+  });
+
+  // CLI-native tools (default deferCommitUntilFinish=false) still commit fail-closed immediately on start.
+  const nativeTracker = new EffectTracker();
+  nativeTracker.start('native-1', 'external_mutation');
+  assert.equal(nativeTracker.summary().completedExternalMutation, true);
+  assert.equal(nativeTracker.summary().inFlightNonReadOnlyCount, 1);
+
+  assert.equal(isProvenPreExecutionToolError(new HostError('INVALID_TOOL_ARGUMENTS')), true);
+  assert.equal(isProvenPreExecutionToolError(new HostError('MCP_INVALID_TOOL_INPUT')), true);
+  assert.equal(isProvenPreExecutionToolError(new HostError('MCP_TOOL_ERROR')), false);
+  assert.equal(isProvenPreExecutionToolError(new HostError('HTTP_REQUEST_FAILED')), false);
+  assert.equal(isProvenPreExecutionToolError(new Error('network error')), false);
+});
+
+test('dispatch preserves MODEL_TOOL_LOOP_DETECTED + switchOffer when mutating http_request POST only fails pre-execution validation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-preexec-loop-dispatch-'));
+  const store = makeRouteStore(dir);
+  try {
+    const run: Run = {
+      id: 'run-weread-loop',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: 1,
+      text: '',
+      request: {
+        requestId: 'req-weread-loop',
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'bot-reading' },
+        target: { sessionId: 'sess-reading' },
+        origin: { scheduleId: 'sch-reading' },
+        input: { text: 'sync weread stats' },
+      },
+    };
+    const tools: ToolDefinition[] = [
+      {
+        name: 'tool_call',
+        description: 'Call deferred tool',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'http_request',
+        description: 'HTTP request',
+        inputSchema: { type: 'object', properties: {} },
+      },
+    ];
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        {
+          pi: {
+            tools: true,
+            run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+              input.sent();
+              input.accepted();
+              for (let turn = 0; turn < 3; turn += 1) {
+                input.onEvent?.({ kind: 'assistant_turn_start' });
+                await input
+                  .callTool(`c-http-${turn}`, 'tool_call', {
+                    name: 'http_request',
+                    arguments: {
+                      url: 'https://i.weread.qq.com/api/agent/gateway',
+                      method: 'POST',
+                      body: 12345,
+                    },
+                  })
+                  .catch(() => {});
+              }
+              throw new RunError('EXECUTION_CANCELLED', 'cancelled');
+            },
+          },
+        } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run,
+          prepared: {
+            messages: [{ role: 'user', content: 'sync weread stats' }],
+            selection: { kind: 'modelRoute', routeId: 'route-primary-backup' },
+            sessionMode: 'new_ephemeral',
+            tools,
+          },
+          signal: new AbortController().signal,
+          attempt: () => 'att-weread-loop',
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => {
+            throw new HostError('INVALID_TOOL_ARGUMENTS', {
+              field: 'body',
+              reason: 'Invalid input: expected string, received number',
+            });
+          },
+          ask: async () => ({ decision: 'allow' }),
+        },
+      ),
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_TOOL_LOOP_DETECTED' && Boolean(err.details?.switchOffer),
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

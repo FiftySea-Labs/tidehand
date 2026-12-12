@@ -1,3 +1,4 @@
+import { formatHostError, type HostErrorDetails } from '@tidehand/i18n';
 import type {
   InboxBatchActionType,
   InboxChangedEventPayload,
@@ -7,7 +8,7 @@ import type {
   UnifiedInboxItemKind,
   UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
-import type { Data, Handlers, Item, Store } from '../../shared/host';
+import type { Data, Handlers, Item, Run, Store } from '../../shared/host';
 
 export const INBOX_TRIAGE_TABLE = 'inbox_triage';
 export const INBOX_TRIAGE_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -19,6 +20,25 @@ export function clipInboxText(value: unknown, max = 260): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.replace(/\s+/g, ' ').trim();
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+const HOST_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]+$/u;
+
+/**
+ * Formats a failed run's primary Inbox copy via the shared `formatHostError`
+ * catalog instead of leaking raw English `protocolMessage` dumps or enum codes
+ * (raw diagnostics remain available in `payload.error` and `payload.errorDetail`).
+ */
+export function formatInboxRunFailureText(
+  run: Pick<Run, 'error' | 'errorDetail' | 'status'>,
+  fallback: string,
+  extraCode?: string,
+): string {
+  const rawCode = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : extraCode?.trim();
+  if (rawCode && HOST_ERROR_CODE_RE.test(rawCode)) {
+    return clipInboxText(formatHostError(rawCode, 'en', run.errorDetail as HostErrorDetails | undefined).message);
+  }
+  return clipInboxText(rawCode || run.errorDetail?.protocolMessage || run.errorDetail?.reason || fallback);
 }
 
 /**

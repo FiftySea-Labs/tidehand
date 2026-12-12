@@ -810,3 +810,137 @@ test('Tool result cache preserves status, statusText, method, and vaultInjected 
   assert.equal(spilled.method, 'GET');
   assert.deepEqual(spilled.vaultInjected, ['INVEST_CHECKING_SKILL_TOKEN']);
 });
+
+test('http_request safely normalizes plain JSON objects passed in body while preserving exclusivity, method, and hint guards', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-http-body-'));
+  const store = openWorkspace(root);
+  try {
+    store.put('bots', {
+      id: 'bot-http-body',
+      version: 1,
+      name: 'Reading BOT',
+      permissionPolicy: 'trusted',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const execution = {
+      run: {
+        id: 'run-http-body',
+        request: {
+          requestId: 'req-http-body',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-http-body' },
+          target: { sessionId: 'sess-http-body' },
+          input: { text: 'sync' },
+        },
+        status: 'running',
+        text: '',
+        lastSeq: 1,
+        createdAt: Date.now(),
+      },
+      prepared: { messages: [], sessionMode: 'fresh', tools: [], metadata: {} },
+      signal: new AbortController().signal,
+      emit: () => {},
+      ask: async () => ({ decision: 'allow' }),
+      callTool: async () => ({}),
+    } as unknown as Execution;
+    const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    let capturedBody: string | undefined;
+    let capturedContentType: string | undefined;
+    const mockFetch: typeof fetch = (async (_url, init) => {
+      capturedBody = typeof init?.body === 'string' ? init.body : undefined;
+      const headers = new Headers(init?.headers);
+      capturedContentType = headers.get('content-type') ?? undefined;
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const okRes = await executeHttpRequest({
+      store,
+      execution,
+      rawInput: {
+        url: 'https://api.example.test/gateway',
+        method: 'POST',
+        body: { api_name: '/readdata/detail', mode: 'weekly', skill_version: '1.0.6' },
+      },
+      intent: () => {},
+      approveRequest: async () => {},
+      fetchImpl: mockFetch,
+      lookupImpl: publicLookup,
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(capturedContentType, 'application/json');
+    assert.deepEqual(JSON.parse(capturedBody ?? '{}'), {
+      api_name: '/readdata/detail',
+      mode: 'weekly',
+      skill_version: '1.0.6',
+    });
+
+    // Providing both body and json remains rejected.
+    await assert.rejects(
+      () =>
+        executeHttpRequest({
+          store,
+          execution,
+          rawInput: {
+            url: 'https://api.example.test/gateway',
+            method: 'POST',
+            body: 'raw',
+            json: { a: 1 },
+          },
+          intent: () => {},
+          approveRequest: async () => {},
+          fetchImpl: mockFetch,
+          lookupImpl: publicLookup,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+
+    // GET with structured object body remains rejected.
+    await assert.rejects(
+      () =>
+        executeHttpRequest({
+          store,
+          execution,
+          rawInput: {
+            url: 'https://api.example.test/gateway',
+            method: 'GET',
+            body: { a: 1 },
+          },
+          intent: () => {},
+          approveRequest: async () => {},
+          fetchImpl: mockFetch,
+          lookupImpl: publicLookup,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+
+    // Non-object invalid body type (e.g. number) fails with actionable hint mentioning json vs body.
+    await assert.rejects(
+      () =>
+        executeHttpRequest({
+          store,
+          execution,
+          rawInput: {
+            url: 'https://api.example.test/gateway',
+            method: 'POST',
+            body: 12345,
+          },
+          intent: () => {},
+          approveRequest: async () => {},
+          fetchImpl: mockFetch,
+          lookupImpl: publicLookup,
+        }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'INVALID_TOOL_ARGUMENTS' &&
+        typeof err.details?.hint === 'string' &&
+        err.details.hint.includes('"json"'),
+    );
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

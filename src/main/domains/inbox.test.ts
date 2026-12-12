@@ -1295,3 +1295,143 @@ test('notifyChanged emits invalidation on non-owner read cursor advances without
     cleanup();
   }
 });
+
+test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer titles via formatHostError without leaking raw protocolMessage or enum codes', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('bots', { id: 'b-mc', version: 1, name: '我的世界助手', updatedAt: now });
+    store.put('bots', { id: 'b-read', version: 1, name: '阿斗爱阅读', updatedAt: now });
+    store.put('bot_sessions', {
+      id: 's-mc',
+      version: 1,
+      botId: 'b-mc',
+      purpose: 'chat',
+      title: 'Main',
+      updatedAt: now,
+    });
+    store.put('bot_sessions', {
+      id: 's-read',
+      version: 1,
+      botId: 'b-read',
+      purpose: 'chat',
+      title: 'Main',
+      updatedAt: now,
+    });
+    store.put('flows', {
+      id: 'f-daily',
+      version: 1,
+      name: 'Daily Sync',
+      updatedAt: now,
+    });
+    store.put('group_chats', {
+      id: 'g-1',
+      version: 1,
+      name: 'Reading Club',
+      memberBotIds: ['b-read'],
+      updatedAt: now,
+    });
+    store.put('group_sessions', {
+      id: 'gs-1',
+      version: 1,
+      groupChatId: 'g-1',
+      title: 'Main',
+      updatedAt: now,
+    });
+
+    store.put('runs', {
+      id: 'run-mc-stream',
+      status: 'interrupted',
+      error: 'EXECUTION_UNKNOWN',
+      errorDetail: {
+        errRef: 'runtime/EXECUTION_UNKNOWN',
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+        protocolMessage:
+          'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout | ECONNRESET',
+      },
+      request: {
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'b-mc' },
+        target: { sessionId: 's-mc' },
+      },
+      createdAt: now - 5_000,
+      endedAt: now - 4_000,
+    });
+    store.put('runs', {
+      id: 'run-read-loop',
+      status: 'failed',
+      error: 'MODEL_TOOL_LOOP_DETECTED',
+      errorDetail: {
+        errRef: 'runtime/MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: { kind: 'contract', count: 3, toolName: 'http_request' },
+      },
+      request: {
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'b-read' },
+        target: { sessionId: 's-read' },
+      },
+      createdAt: now - 3_000,
+      endedAt: now - 2_000,
+    });
+    store.put('runs', {
+      id: 'run-flow-stream',
+      status: 'failed',
+      error: 'MODEL_STREAM_INTERRUPTED',
+      errorDetail: {
+        errRef: 'runtime/MODEL_STREAM_INTERRUPTED',
+        protocolMessage: 'Upstream stream interrupted before completion (100 bytes forwarded): ECONNRESET',
+      },
+      request: {
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'f-daily' },
+        target: {},
+      },
+      createdAt: now - 2_500,
+      endedAt: now - 2_000,
+    });
+    store.put('runs', {
+      id: 'run-group-loop',
+      status: 'failed',
+      error: 'MODEL_TOOL_LOOP_DETECTED',
+      errorDetail: {
+        errRef: 'runtime/MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: { kind: 'contract', count: 3, toolName: 'http_request' },
+      },
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'b-read' },
+        target: { groupSessionId: 'gs-1', groupRoundId: 'round-1' },
+      },
+      createdAt: now - 1_500,
+      endedAt: now - 1_000,
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const snap = inbox.collectSnapshot();
+
+    const mcItem = snap.items.find((i) => i.id === 'failed_bot_turn:s-mc');
+    assert.ok(mcItem);
+    assert.ok(!mcItem.title.includes('43307 bytes forwarded'), 'must not leak raw protocolMessage in card title');
+    assert.ok(!mcItem.title.includes('EXECUTION_UNKNOWN'), 'must not leak raw error code in card title');
+    assert.equal(mcItem.payload.error, 'EXECUTION_UNKNOWN');
+    assert.match(String((mcItem.payload.errorDetail as { protocolMessage?: string })?.protocolMessage), /43307/);
+
+    const readItem = snap.items.find((i) => i.id === 'failed_bot_turn:s-read');
+    assert.ok(readItem);
+    assert.ok(!readItem.title.includes('MODEL_TOOL_LOOP_DETECTED'), 'must not leak raw loop enum in card title');
+    assert.match(readItem.title, /3 times|invalid tool arguments/iu);
+
+    const flowItem = snap.items.find((i) => i.id === 'failed_flow_run:f-daily');
+    assert.ok(flowItem);
+    assert.ok(!flowItem.title.includes('100 bytes forwarded'));
+    assert.match(flowItem.title, /stream was interrupted/iu);
+
+    const groupItem = snap.items.find((i) => i.id === 'failed_bot_turn:group:gs-1:b-read');
+    assert.ok(groupItem);
+    assert.equal(groupItem.payload.botName, '阿斗爱阅读');
+    assert.ok(groupItem.title.startsWith('阿斗爱阅读: '));
+    assert.ok(!groupItem.title.includes('MODEL_TOOL_LOOP_DETECTED'));
+  } finally {
+    cleanup();
+  }
+});

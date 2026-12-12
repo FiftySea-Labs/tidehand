@@ -51,13 +51,39 @@ export interface AttemptGuards {
   noteActivity(eventType: string): void;
   onAssistantText(text: string): void;
   onToolStart(callId: string, toolName: string, input: Data, effectClass?: ToolEffectClass): void;
-  onToolFinish(callId: string, output: unknown, isError: boolean): unknown;
+  onToolFinish(callId: string, output: unknown, isError: boolean, options?: { readonly unexecuted?: boolean }): unknown;
   onRuntimeEvent(event: RuntimeObservationEvent): void;
   holdForInteraction(): () => void;
   dispose(): void;
 }
 
 const MAX_TOOL_OUTPUT_GUARD_CHARS = 32_000;
+
+/**
+ * HostError codes guaranteed to be thrown strictly BEFORE `receipt.markIntent()` / external
+ * side-effect execution (schema validation, input bounds, policy/ACL/URL/Vault preflight, or
+ * approval denial). Runtime errors after execution remain strictly fail-closed.
+ */
+const PROVEN_PRE_EXECUTION_TOOL_ERROR_CODES = new Set([
+  'INVALID_TOOL_ARGUMENTS',
+  'MCP_INVALID_TOOL_INPUT',
+  'INVALID_TOOL_INPUT',
+  'TOOL_NOT_AVAILABLE',
+  'MODEL_TOOL_DENIED',
+  'PLAN_MODE_READ_ONLY',
+  'PROACTIVE_READ_ONLY_BLOCKED',
+  'SENSITIVE_PATH_BLOCKED',
+  'VAULT_ACCESS_DENIED',
+  'WEB_URL_INVALID',
+  'WEB_URL_BLOCKED',
+  'SETTINGS_SECRET_FIELD_FORBIDDEN',
+  'APPROVAL_DENIED',
+  'TOOL_GRANT_CHANGED',
+]);
+
+export function isProvenPreExecutionToolError(error: unknown): boolean {
+  return error instanceof HostError && PROVEN_PRE_EXECUTION_TOOL_ERROR_CODES.has(error.code);
+}
 const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;
 const CODEX_BURST_REPEAT_GAP_MS = 2_000;
 const MAX_LOOP_MONITOR_SCOPES = 32;
@@ -417,15 +443,20 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
           options.tools,
           options.readOnlySafeMcpTools,
         );
-      effectTracker.start(callId, resolvedEffect);
+      effectTracker.start(callId, resolvedEffect, { deferCommitUntilFinish: true });
       if (wrapUpController) {
         currentWaveBridgedIds.push(callId);
       }
       const unwrapped = unwrapDeferredToolCall(toolName, input);
       recordToolStartInScope(ROOT_SCOPE_ID, callId, unwrapped.name, unwrapped.input);
     },
-    onToolFinish(callId: string, output: unknown, isError: boolean): unknown {
-      effectTracker.finish(callId);
+    onToolFinish(
+      callId: string,
+      output: unknown,
+      isError: boolean,
+      finishOptions?: { readonly unexecuted?: boolean },
+    ): unknown {
+      effectTracker.finish(callId, finishOptions);
       recordToolFinishInScope(ROOT_SCOPE_ID, callId, output, isError);
       return flushCompletedWave(output, !isError);
     },

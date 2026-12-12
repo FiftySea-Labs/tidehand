@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { HostErrorDetails } from '@tidehand/i18n';
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
-import { tMobile, type MobileLanguage } from '../i18n';
+import { formatMobileError, tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
@@ -62,6 +63,46 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
     item.kind === 'skill_learning_suggestion' && typeof item.payload.diffPreview === 'string'
       ? item.payload.diffPreview.trim()
       : '';
+  const localizedRunError = (() => {
+    if (item.kind !== 'failed_bot_turn' && item.kind !== 'failed_flow_run' && item.kind !== 'switch_offer') {
+      return undefined;
+    }
+    if (item.payload.browserAuthRequired || item.payload.unattendedBlocked) return undefined;
+    const rawError = typeof item.payload.error === 'string' ? item.payload.error.trim() : '';
+    const switchReason =
+      item.kind === 'switch_offer' &&
+      item.payload.switchOffer &&
+      typeof item.payload.switchOffer === 'object' &&
+      typeof (item.payload.switchOffer as { reason?: unknown }).reason === 'string'
+        ? (item.payload.switchOffer as { reason: string }).reason.trim()
+        : '';
+    const code = /^[A-Z][A-Z0-9_]+$/u.test(rawError)
+      ? rawError
+      : /^[A-Z][A-Z0-9_]+$/u.test(switchReason)
+        ? switchReason
+        : '';
+    if (!code) return undefined;
+    const detail =
+      item.payload.errorDetail && typeof item.payload.errorDetail === 'object'
+        ? (item.payload.errorDetail as HostErrorDetails)
+        : undefined;
+    const formatted = formatMobileError(language, code, detail).message;
+    const botName =
+      typeof item.payload.botName === 'string' && item.payload.botName.trim() ? item.payload.botName.trim() : '';
+    return botName && item.entity.kind === 'group' ? `${botName}: ${formatted}` : formatted;
+  })();
+  const renderedTitle = (() => {
+    if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) {
+      return localizedRunError;
+    }
+    const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
+    return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
+  })();
+  const renderedSummary = (() => {
+    if (item.kind === 'switch_offer' && localizedRunError) return localizedRunError;
+    if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) return '';
+    return item.summary && item.summary !== item.title ? item.summary : '';
+  })();
 
   return (
     <View
@@ -149,14 +190,11 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </View>
         ) : null}
         <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
-          {(() => {
-            const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
-            return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
-          })()}
+          {renderedTitle}
         </Text>
-        {item.summary && item.summary !== item.title ? (
+        {renderedSummary ? (
           <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>
-            {item.summary}
+            {renderedSummary}
           </Text>
         ) : null}
         {skillDiffPreview ? (

@@ -94,12 +94,14 @@ export const httpRequestSchema = z.strictObject({
     .string()
     .max(MAX_REQUEST_BODY_BYTES)
     .optional()
-    .describe('Optional UTF-8 request body for POST/PUT/PATCH/DELETE (mutually exclusive with json).'),
+    .describe(
+      'Optional raw UTF-8 text request body string for POST/PUT/PATCH/DELETE (mutually exclusive with json). For JSON objects or arrays, prefer the json parameter.',
+    ),
   json: z
     .unknown()
     .optional()
     .describe(
-      'Optional JSON body serialized as UTF-8 with Content-Type: application/json (mutually exclusive with body).',
+      'Optional structured JSON value (pass a native JSON object, array, number, boolean, or null directly — do NOT stringify); host serializes it as UTF-8 with Content-Type: application/json (mutually exclusive with body).',
     ),
   timeoutMs: z
     .number()
@@ -183,9 +185,29 @@ function collectSafeResponseHeaders(
   return redactHeaderRecord(picked, secrets);
 }
 
+function normalizeHttpRequestInput(rawInput: Data): Data {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput;
+  const rawBody = rawInput.body;
+  // Models frequently pass a plain JSON object or array into `body` instead of `json`.
+  // When `json` is not also set, safely normalize structured `body` objects/arrays to `json`
+  // so Content-Type: application/json and size/method guards apply consistently.
+  if (rawInput.json === undefined && rawBody !== null && typeof rawBody === 'object') {
+    const { body: _movedBody, ...rest } = rawInput;
+    return { ...rest, json: rawBody };
+  }
+  return rawInput;
+}
+
 export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<Data> {
   const { store, execution, rawInput, intent, approveRequest, vault, principalPolicy, dataRoot } = deps;
-  const args = parseToolArguments(HTTP_REQUEST_SPEC.name, httpRequestSchema, rawInput, HTTP_REQUEST_SPEC.inputSchema);
+  const normalizedInput = normalizeHttpRequestInput(rawInput);
+  const args = parseToolArguments(
+    HTTP_REQUEST_SPEC.name,
+    httpRequestSchema,
+    normalizedInput,
+    HTTP_REQUEST_SPEC.inputSchema,
+    'Pass raw text in "body" (string) OR pass a native JSON object/array directly in "json" (mutually exclusive). Call tool_describe({ name: "http_request" }) for the full schema.',
+  );
   const method = args.method ?? 'GET';
   const isMutating = !READ_ONLY_METHODS.has(method);
   const vaultHeaders = args.vaultHeaders ?? [];

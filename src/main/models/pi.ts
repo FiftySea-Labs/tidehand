@@ -64,6 +64,12 @@ export function bridgeSource(
 }
 
 const GENERIC_GATEWAY_ERROR_RE = /TideHand model gateway rejected the request|Model endpoint rejected the request/iu;
+const BUN_FETCH_VERBOSE_HINT_RE =
+  /\s*For more information,\s*pass\s+[`'"]?verbose:\s*true[`'"]?\s+in the second argument to fetch\(\)\.?\s*/giu;
+const PROXY_UPSTREAM_FAULT_RE =
+  /^(?:Upstream stream interrupted|Upstream model request failed|Model stream closed)\b/iu;
+const LOOPBACK_SECONDARY_ERROR_RE =
+  /^(?:ECONNRESET|EPIPE|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CLOSED|fetch failed|terminated)\b|socket connection was closed|socket hang up|other side closed/iu;
 const PI_COMPACT_NOOP_RE = /nothing to compact|too small|already compacted/iu;
 const PI_COMPACT_RPC_TIMEOUT_MS = 55_000;
 const PI_SESSION_STATS_TIMEOUT_MS = 2_000;
@@ -86,17 +92,21 @@ export function mergePiErrorDetails(
   assistantErrorMessage: string | undefined,
 ): Data | undefined {
   const proxyMessage = proxyDetail?.protocolMessage;
+  const cleanedAssistantMessage = assistantErrorMessage
+    ? assistantErrorMessage.replace(BUN_FETCH_VERBOSE_HINT_RE, ' ').trim() || undefined
+    : undefined;
   let protocolMessage: string | undefined;
-  if (proxyMessage && assistantErrorMessage) {
+  if (proxyMessage && cleanedAssistantMessage) {
     const redundant =
-      assistantErrorMessage === proxyMessage ||
-      proxyMessage.includes(assistantErrorMessage) ||
-      GENERIC_GATEWAY_ERROR_RE.test(assistantErrorMessage);
+      cleanedAssistantMessage === proxyMessage ||
+      proxyMessage.includes(cleanedAssistantMessage) ||
+      GENERIC_GATEWAY_ERROR_RE.test(cleanedAssistantMessage) ||
+      (PROXY_UPSTREAM_FAULT_RE.test(proxyMessage) && LOOPBACK_SECONDARY_ERROR_RE.test(cleanedAssistantMessage));
     protocolMessage = redundant
       ? proxyMessage
-      : redactText(`${proxyMessage} | ${assistantErrorMessage}`, { maxLength: 512 });
+      : redactText(`${proxyMessage} | ${cleanedAssistantMessage}`, { maxLength: 512 });
   } else {
-    protocolMessage = proxyMessage ?? assistantErrorMessage;
+    protocolMessage = proxyMessage ?? cleanedAssistantMessage;
   }
   const out: Data = {
     ...(proxyDetail?.reason ? { reason: proxyDetail.reason } : {}),

@@ -144,6 +144,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
   let inFlightToolCalls = 0;
+  let activeStepToolDispatched = false;
   let transientStepRetries = 0;
   let transientRunRetries = 0;
   let transientRetryPending = false;
@@ -359,6 +360,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       };
       response.once('close', onClose);
       const releaseIdle = options.holdIdle?.();
+      if (inFlight) activeStepToolDispatched = true;
       inFlightToolCalls += 1;
       try {
         result = await input.callTool(id, tool.name, record(content.input));
@@ -722,7 +724,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     let upstreamStatus: number | undefined;
     let upstreamTerminated = false;
     let emittedToolCall = false;
+    let emittedServerToolUse = false;
     let emittedVisibleText = false;
+    activeStepToolDispatched = false;
     let settledContinuationSig = incomingContinuationSig;
     let bytesForwarded = 0;
     let chunksForwarded = 0;
@@ -998,6 +1002,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         () => {
           emittedVisibleText = true;
         },
+        () => {
+          emittedServerToolUse = true;
+        },
       );
       const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
       const onSourceError = (err: unknown) => {
@@ -1046,6 +1053,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           responseDestroyed: response.destroyed,
           accepted,
           emittedToolCall,
+          emittedServerToolUse,
+          stepToolDispatched: activeStepToolDispatched,
           emittedVisibleText,
           inFlightToolCalls,
           transientStepRetries,
@@ -1076,6 +1085,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             upstreamStatus,
             upstreamTerminated,
             emittedToolCall,
+            emittedServerToolUse,
+            stepToolDispatched: activeStepToolDispatched,
             emittedVisibleText,
             inFlightToolCalls,
             transientRetryPending,
@@ -1092,6 +1103,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     } finally {
       inFlight = false;
       inFlightTerminated = false;
+      activeStepToolDispatched = false;
       resolveInFlightDone?.();
       resolveInFlightDone = undefined;
       inFlightDone = undefined;

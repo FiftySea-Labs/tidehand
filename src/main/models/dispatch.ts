@@ -25,7 +25,7 @@ import {
   resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
-import { createAttemptGuards } from './attempt-guards';
+import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
 import { resolveRuntimeHarnessKind } from './runtime-events';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
@@ -871,7 +871,9 @@ export async function dispatch(
             const toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
             return attemptGuards.onToolFinish(callId, toolResult, false);
           } catch (toolErr) {
-            attemptGuards.onToolFinish(callId, toolErr instanceof Error ? toolErr.message : String(toolErr), true);
+            attemptGuards.onToolFinish(callId, toolErr instanceof Error ? toolErr.message : String(toolErr), true, {
+              unexecuted: isProvenPreExecutionToolError(toolErr),
+            });
             throw toolErr;
           }
         },

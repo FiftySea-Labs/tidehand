@@ -221,4 +221,99 @@ describe('InboxPage', () => {
     await flushUi();
     expect(window.location.hash).toBe('#/settings/remote');
   });
+
+  it('localizes failed_bot_turn card headlines from payload.error and keeps raw protocolMessage inside Diagnostic details', async () => {
+    const now = Date.now();
+    const loopItem: UnifiedInboxItem = {
+      id: 'failed_bot_turn:sess-loop',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: 'sess-loop',
+      // Simulate legacy host sending raw enum string in title.
+      title: 'MODEL_TOOL_LOOP_DETECTED',
+      summary: 'MODEL_TOOL_LOOP_DETECTED',
+      createdAt: now - 2_000,
+      updatedAt: now - 2_000,
+      fingerprint: 'run:run-loop:failed',
+      availability: 'all',
+      blocking: false,
+      entity: { kind: 'bot', id: 'bot-1', name: 'Reading BOT', sessionId: 'sess-loop', runId: 'run-loop' },
+      batchActions: ['dismiss'],
+      payload: {
+        runId: 'run-loop',
+        botId: 'bot-1',
+        sessionId: 'sess-loop',
+        status: 'failed',
+        error: 'MODEL_TOOL_LOOP_DETECTED',
+        errorDetail: {
+          errRef: 'runtime/MODEL_TOOL_LOOP_DETECTED',
+          toolLoop: { kind: 'contract', count: 3, toolName: 'http_request' },
+        },
+      },
+    };
+    const streamItem: UnifiedInboxItem = {
+      id: 'failed_bot_turn:sess-stream',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: 'sess-stream',
+      // Simulate legacy host sending raw English protocolMessage in title.
+      title: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+      summary: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+      createdAt: now - 1_000,
+      updatedAt: now - 1_000,
+      fingerprint: 'run:run-stream:failed',
+      availability: 'all',
+      blocking: false,
+      entity: { kind: 'bot', id: 'bot-1', name: 'Minecraft BOT', sessionId: 'sess-stream', runId: 'run-stream' },
+      batchActions: ['dismiss'],
+      payload: {
+        runId: 'run-stream',
+        botId: 'bot-1',
+        sessionId: 'sess-stream',
+        status: 'failed',
+        error: 'MODEL_STREAM_INTERRUPTED',
+        errorDetail: {
+          errRef: 'runtime/MODEL_STREAM_INTERRUPTED',
+          reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+          protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+        },
+      },
+    };
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 3,
+      generatedAt: now,
+      items: [loopItem, streamItem],
+      unreadConversations: [],
+      resolved: [],
+      counts: { decide: 0, fix: 2, suggest: 0, actionable: 2, totalPending: 2, unread: 0 },
+    };
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Reading BOT', archived: false }],
+      },
+    });
+    await flushUi(5);
+
+    const loopTitle = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_bot_turn:sess-loop"] .uinbox-inline-title',
+    )?.textContent;
+    expect(loopTitle).not.toContain('MODEL_TOOL_LOOP_DETECTED');
+    expect(loopTitle).toMatch(/3 times|invalid tool arguments/iu);
+
+    const streamCard = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_bot_turn:sess-stream"]',
+    ) as HTMLElement | null;
+    const streamTitle = streamCard?.querySelector('.uinbox-inline-title')?.textContent;
+    expect(streamTitle).not.toContain('43307 bytes forwarded');
+    expect(streamTitle).toMatch(/stream was interrupted/iu);
+
+    // Expanding Diagnostic details reveals raw protocolMessage for power users.
+    const toggle = streamCard?.querySelector('button.uinbox-tech-toggle') as HTMLButtonElement | null;
+    expect(toggle).not.toBeNull();
+    toggle!.click();
+    await flushUi();
+    expect(streamCard?.querySelector('pre.uinbox-tech-pre')?.textContent).toContain('43307 bytes forwarded');
+  });
 });
