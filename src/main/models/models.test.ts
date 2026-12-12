@@ -1684,6 +1684,46 @@ test('mergePiErrorDetails filters generic gateway bounce text and combines disti
   assert.deepEqual(mergePiErrorDetails(undefined, 'Request timed out.'), {
     protocolMessage: 'Request timed out.',
   });
+  // Drops redundant loopback socket reset + Bun verbose hint when proxyMessage already reports the upstream fault.
+  assert.deepEqual(
+    mergePiErrorDetails(
+      {
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+        protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+        errorName: 'TimeoutError',
+      },
+      'ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()',
+    ),
+    {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+      errorName: 'TimeoutError',
+      protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+    },
+  );
+  // Standalone Bun fetch error strips the internal verbose hint while keeping the core message.
+  assert.deepEqual(
+    mergePiErrorDetails(
+      undefined,
+      'ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()',
+    ),
+    {
+      protocolMessage: 'ECONNRESET: The socket connection was closed unexpectedly.',
+    },
+  );
+  // Error-class prefixed loopback echoes (`TypeError: fetch failed`, `Error: ECONNRESET`) are also deduplicated.
+  assert.deepEqual(
+    mergePiErrorDetails(
+      {
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+        protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+      },
+      'TypeError: fetch failed',
+    ),
+    {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+      protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+    },
+  );
 });
 
 test('dispatch preserves protocolMessage and reason when wrapping EXECUTION_UNKNOWN', async () => {

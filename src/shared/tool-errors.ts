@@ -1,5 +1,23 @@
 import { HostError, type Data } from './host';
 
+/**
+ * Unforgeable in-process stamp for tool errors thrown strictly AFTER `receipt.markIntent()`
+ * has committed execution intent. Checked by `isProvenPreExecutionToolError()` so post-intent
+ * failures (e.g. post-redirect `WEB_URL_BLOCKED` or mid-script browser `INVALID_TOOL_ARGUMENTS`)
+ * can never be misclassified as side-effect-free.
+ */
+const postIntentToolErrors = new WeakSet<object>();
+
+export function markPostIntentToolError(error: unknown): void {
+  if (error && typeof error === 'object') {
+    postIntentToolErrors.add(error);
+  }
+}
+
+export function isPostIntentToolError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && postIntentToolErrors.has(error));
+}
+
 export type ToolErrorIssue = {
   path: string;
   message: string;
@@ -328,7 +346,7 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
   const toolName = sanitizeText(details?.toolName, 120);
   const fieldId = sanitizeText(details?.fieldId, 120);
   const reason = sanitizeText(details?.reason ?? details?.message, 280);
-  const hint = sanitizeText(details?.hint, 240);
+  const hint = sanitizeText(details?.hint, 320);
   const expected = sanitizeText(details?.expected, 64);
   const received = sanitizeText(details?.received, 64);
   const allowedValues = sanitizeAllowedValues(details?.allowedValues);
@@ -384,7 +402,7 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
     ...(suggestedLink ? { suggestedLink } : {}),
   };
 
-  const message = sanitizeText(buildErrorMessage(base), 360) ?? code;
+  const message = sanitizeText(buildErrorMessage(base), 460) ?? code;
   return { ...base, message };
 }
 
@@ -397,21 +415,52 @@ export function formatToolErrorText(error: unknown, fallbackCode = 'MODEL_TOOL_D
   const full = JSON.stringify(payload);
   if (full.length <= MAX_SERIALIZED_ERROR_CHARS) return full;
 
-  const compact: ToolErrorPayload = {
+  // Build compact message without duplicating `hint` when `hint` is carried separately.
+  const conciseMessage =
+    payload.hint && payload.message.endsWith(payload.hint)
+      ? payload.message.slice(0, Math.max(0, payload.message.length - payload.hint.length)).trim()
+      : payload.message;
+
+  const compactBase: ToolErrorPayload = {
     error: payload.error,
     ...(payload.field ? { field: payload.field } : {}),
     ...(payload.stepId ? { stepId: payload.stepId } : {}),
     ...(payload.reason ? { reason: payload.reason.slice(0, 160) } : {}),
+    ...(payload.hint ? { hint: payload.hint.slice(0, 260) } : {}),
     ...(payload.expectedRevision !== undefined ? { expectedRevision: payload.expectedRevision } : {}),
     ...(payload.actualRevision !== undefined ? { actualRevision: payload.actualRevision } : {}),
     ...(payload.currentState ? { currentState: payload.currentState } : {}),
     ...(payload.requiredState ? { requiredState: payload.requiredState } : {}),
     ...(payload.next ? { next: payload.next } : {}),
     ...(payload.suggestedLink ? { suggestedLink: payload.suggestedLink } : {}),
-    message: payload.message.slice(0, 320),
+    message: (conciseMessage || payload.error).slice(0, 200),
   };
-  const compactJson = JSON.stringify(compact);
-  if (compactJson.length <= MAX_SERIALIZED_ERROR_CHARS) return compactJson;
+
+  let bestJson = JSON.stringify(compactBase);
+  if (bestJson.length <= MAX_SERIALIZED_ERROR_CHARS) {
+    if (payload.issues?.length) {
+      const fitted: ToolErrorIssue[] = [];
+      for (const issue of payload.issues.slice(0, 6)) {
+        const nextIssues = [...fitted, { path: issue.path.slice(0, 64), message: issue.message.slice(0, 80) }];
+        const candidateJson = JSON.stringify({ ...compactBase, issues: nextIssues });
+        if (candidateJson.length > MAX_SERIALIZED_ERROR_CHARS) break;
+        fitted.push(nextIssues[nextIssues.length - 1]!);
+        bestJson = candidateJson;
+      }
+    }
+    return bestJson;
+  }
+
+  // Secondary minimal fallback preserving core field/reason/hint diagnostics before dropping to bare code.
+  const minimal: ToolErrorPayload = {
+    error: payload.error,
+    ...(payload.field ? { field: payload.field.slice(0, 80) } : {}),
+    ...(payload.reason ? { reason: payload.reason.slice(0, 140) } : {}),
+    ...(payload.hint ? { hint: payload.hint.slice(0, 240) } : {}),
+    message: (conciseMessage || payload.error).slice(0, 160),
+  };
+  const minimalJson = JSON.stringify(minimal);
+  if (minimalJson.length <= MAX_SERIALIZED_ERROR_CHARS) return minimalJson;
   return JSON.stringify({ error: payload.error, message: payload.error });
 }
 

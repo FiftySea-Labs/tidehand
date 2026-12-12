@@ -7,8 +7,12 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.arguments': 'Arguments',
   'desktop.operations.attentionFilter': 'Attention',
   'desktop.operations.autoFallbackIsOffNext': 'Auto-fallback is off. Next available source in “{routeName}”: ',
+  'desktop.operations.handoffPolicyBlockedAutoFallbackNext':
+    'Auto-fallback paused because switching providers requires data-transfer confirmation (adjustable in Model Defaults). Next available source in “{routeName}”: ',
   'desktop.operations.midTurnAutoFallbackNext':
     'This turn stopped mid-run before auto-fallback could take over. Next available source in “{routeName}”: ',
+  'desktop.operations.midTurnOutputBlockedAutoFallbackNext':
+    'Partial output was already sent in this turn, so auto-fallback did not restart automatically. Next available source in “{routeName}”: ',
   'desktop.operations.automationBackground': 'Automation & background',
   'desktop.operations.automationShort': 'Auto',
   'desktop.operations.autoCreateConversation': 'New conversation (auto-created)',

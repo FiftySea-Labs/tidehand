@@ -143,6 +143,8 @@ export interface UnreadConversationItem {
 export interface ResolvedInboxItem {
   id: string;
   kind: UnifiedInboxItemKind;
+  /** Optional specialized i18n label key preserved across dismissal (e.g. `inbox.kind.browser_auth_required`). */
+  kindLabelKey?: string;
   ref: string;
   status: string;
   title: string;
@@ -234,6 +236,19 @@ export interface InboxChangedEventPayload {
   counts: UnifiedInboxCounts;
   changedIds: string[];
   removedIds: string[];
+}
+
+export function resolveInboxItemKindLabelKey(
+  item: Pick<UnifiedInboxItem, 'kind'> & { payload?: Record<string, unknown>; kindLabelKey?: string },
+): string {
+  if (typeof item.kindLabelKey === 'string' && item.kindLabelKey.trim()) {
+    return item.kindLabelKey.trim();
+  }
+  if (item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') {
+    if (item.payload?.browserAuthRequired) return 'inbox.kind.browser_auth_required';
+    if (item.payload?.unattendedBlocked) return 'inbox.kind.unattended_blocked';
+  }
+  return `inbox.kind.${item.kind}`;
 }
 
 export function formatLocalizedInboxTitle(

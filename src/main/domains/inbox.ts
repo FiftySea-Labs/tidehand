@@ -4,6 +4,7 @@ import {
   DEFAULT_INBOX_SNAPSHOT_LIMIT,
   makeInboxItemId,
   MAX_BATCH_RETRY_RUNS,
+  resolveInboxItemKindLabelKey,
   sortUnifiedInboxItems,
   UNIFIED_INBOX_SCHEMA_VERSION,
   type InboxBatchActionResponse,
@@ -26,6 +27,7 @@ import { queryInboxTriageRecords } from '../storage/indexed-queries';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
+  formatInboxRunFailureText,
   INBOX_MAX_UNDO_ENTRIES,
   INBOX_TRIAGE_RETENTION_MS,
   INBOX_TRIAGE_TABLE,
@@ -431,11 +433,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             const botId = latestSessionRun.request.executor.id;
             const at =
               typeof latestSessionRun.endedAt === 'number' ? latestSessionRun.endedAt : latestSessionRun.createdAt;
-            const summary =
-              latestSessionRun.errorDetail?.protocolMessage ||
-              latestSessionRun.errorDetail?.reason ||
-              latestSessionRun.error ||
-              `Run ${latestSessionRun.status}`;
+            const summary = formatInboxRunFailureText(latestSessionRun, `Run ${latestSessionRun.status}`);
             live = {
               id: itemId,
               kind: 'failed_bot_turn',
@@ -494,12 +492,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
       const docId = triageDocId(principalId, itemId);
       const existing = store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId);
+      const resolvedKindLabelKey = resolveInboxItemKindLabelKey(live);
       store.put<InboxTriageRecord>(INBOX_TRIAGE_TABLE, {
         id: docId,
         version: (existing?.version ?? 0) + 1,
         principalId,
         itemId,
         kind: live.kind,
+        ...(resolvedKindLabelKey !== `inbox.kind.${live.kind}` ? { kindLabelKey: resolvedKindLabelKey } : {}),
         disposition: 'dismissed',
         fingerprint: live.fingerprint,
         title: live.title,
@@ -749,12 +749,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           }
           const docId = triageDocId(principalId, itemId);
           const existing = store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId);
+          const resolvedKindLabelKey = resolveInboxItemKindLabelKey(live);
           store.put<InboxTriageRecord>(INBOX_TRIAGE_TABLE, {
             id: docId,
             version: (existing?.version ?? 0) + 1,
             principalId,
             itemId,
             kind: live.kind,
+            ...(resolvedKindLabelKey !== `inbox.kind.${live.kind}` ? { kindLabelKey: resolvedKindLabelKey } : {}),
             disposition: 'dismissed',
             fingerprint: live.fingerprint,
             title: live.title,

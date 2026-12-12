@@ -1,3 +1,4 @@
+import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import { go, normalizeDesktopNavigationTarget } from '../../../app/navigation';
@@ -52,7 +53,7 @@ export function InboxItemBody(props: {
   error?: unknown;
   handlers: InboxItemHandlers;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const translate = (key: string, params?: Record<string, string | number>) =>
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
 
@@ -72,14 +73,17 @@ export function InboxItemBody(props: {
   const linkedOptId = () =>
     typeof payload().optimizationSuggestionId === 'string' ? (payload().optimizationSuggestionId as string) : undefined;
   const browserAuth = () => payload().browserAuthRequired as { profileKey?: string; profileName?: string } | undefined;
+  const localizedRunError = () => formatInboxRunFailureMessage(item(), language());
   const techText = () => {
     const errorDetail = payload().errorDetail as
-      | { errRef?: string; protocolMessage?: string; reason?: string }
+      | { errRef?: string; protocolMessage?: string; reason?: string; toolLoop?: HostErrorDetails['toolLoop'] }
       | undefined;
     const rawError = typeof payload().error === 'string' ? payload().error : undefined;
+    const toolLoopSummary = formatToolLoopSummary(errorDetail?.toolLoop);
     return [
       rawError,
       errorDetail?.reason,
+      toolLoopSummary,
       errorDetail?.protocolMessage,
       errorDetail?.errRef ? `ref: ${errorDetail.errRef}` : '',
     ]
@@ -198,7 +202,7 @@ export function InboxItemBody(props: {
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
             <p class="uinbox-inline-title">{item().title}</p>
-            <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-sub">{localizedRunError() ?? item().summary}</p>
           </div>
           <div class="uinbox-inline-actions">
             <Action
@@ -288,7 +292,7 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'failed_bot_turn' || item().kind === 'failed_flow_run'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-title">{localizedRunError() ?? formatLocalizedInboxTitle(item(), translate)}</p>
             <Show when={techText()}>
               <button
                 type="button"
@@ -318,8 +322,9 @@ export function InboxItemBody(props: {
             <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
               {translate('inbox.action.dismiss')}
             </Action>
-            <Show when={isFlowFailure() && browserAuth()?.profileKey && !props.remoteActive}>
+            <Show when={Boolean(browserAuth()?.profileKey) && !props.remoteActive}>
               <Action
+                primary={!item().batchActions.includes('retry_run')}
                 disabled={props.busy}
                 onClick={() => props.handlers.onOpenBrowserProfile(browserAuth()!.profileKey!)}
               >

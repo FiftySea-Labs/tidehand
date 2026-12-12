@@ -33,6 +33,7 @@ import {
 } from '../remote/acl';
 import { buildBotRuntimeSnapshots, type BotLiveRuntimeSummary } from './bot-observability';
 import type { Attachments } from './attachments';
+import { buildChildResultUnknownDetails } from './delegation-error-format';
 import {
   appendRunReadFilePaths,
   cleanupUnboundHandoffFiles,
@@ -1024,12 +1025,18 @@ export function createCalls(
       typeof (childBrowserAuthRequired as Partial<RunBrowserAuthRequiredRecord>).profileName === 'string'
     ) {
       const browserAuth = childBrowserAuthRequired as RunBrowserAuthRequiredRecord;
-      recordRunBrowserAuthRequired(store, execution.run.id, {
-        profileKey: browserAuth.profileKey,
-        profileName: browserAuth.profileName,
-        ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
-        detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
-      });
+      recordRunBrowserAuthRequired(
+        store,
+        execution.run.id,
+        {
+          profileKey: browserAuth.profileKey,
+          profileName: browserAuth.profileName,
+          ...(browserAuth.url ? { url: browserAuth.url } : {}),
+          ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
+          detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
+        },
+        { explicitHandoff: true },
+      );
     }
     const row = store.get<Call>(table, key);
     if (row)
@@ -1039,7 +1046,7 @@ export function createCalls(
         needsVerification: childRun.needsVerification === true,
       });
     if (childRun.needsVerification)
-      throw new HostError('CHILD_RESULT_UNKNOWN', { childRunId, needsVerification: true });
+      throw new HostError('CHILD_RESULT_UNKNOWN', buildChildResultUnknownDetails(childRun));
     if (
       execution.run.request.executor.kind === 'flow' &&
       row?.stepId &&
@@ -1087,6 +1094,7 @@ export function createCalls(
       status: childRun.status,
       result: childRun.text.slice(0, 24_000),
       error: childRun.error,
+      ...(childRun.errorDetail ? { errorDetail: childRun.errorDetail } : {}),
       ...(artifacts.length > 0 ? { artifacts } : {}),
     };
   }
@@ -1128,6 +1136,7 @@ export function createCalls(
               ...(durationMs !== undefined ? { durationMs } : {}),
               ...(resultExcerpt ? { resultExcerpt } : {}),
               ...(redactedError ? { error: redactedError } : {}),
+              ...(childRun?.errorDetail ? { errorDetail: childRun.errorDetail } : {}),
               ...(childRun?.needsVerification ? { needsVerification: true } : {}),
             };
           });

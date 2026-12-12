@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   HostError,
   type Data,
@@ -7,11 +6,11 @@ import {
   type Item,
   type PreparedRun,
   type PromptMessage,
-  type Run,
   type Store,
   type SwitchOffer,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
+import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
   applyCliWorkspaceInstructionDedupe,
@@ -25,7 +24,7 @@ import {
   resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
-import { createAttemptGuards } from './attempt-guards';
+import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
 import { resolveRuntimeHarnessKind } from './runtime-events';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
@@ -36,11 +35,21 @@ import {
   applyFallbackCompactionSummary,
   buildEmergencyOverflowMessages,
   estimatePromptPayloadTokens,
-  redactHandoffText,
   resolveFallbackCompactionSummary,
 } from './dispatch-overflow';
-import { buildModelHandoffApprovalDetails, classifyModelHandoffReason } from './dispatch-handoff';
-import { buildHandoffWorkingStateLedger } from './handoff-ledger';
+import {
+  buildBoundedHandoffMessages,
+  buildHandoffMessages,
+  buildHistorySince,
+  buildModelHandoffApprovalDetails,
+  classifyModelHandoffReason,
+  digest,
+  evaluateMidTurnAutoFallbackDecision,
+  NON_SILENT_REPLAY_TOOLS,
+  resolveLogicalToolName,
+  resolveMessageSequence,
+  resolvePromptCacheKey,
+} from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, roleRoute } from './role-routing';
@@ -59,7 +68,7 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
+import { computeHarnessSessionKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
 import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
 import {
@@ -87,51 +96,13 @@ import {
 
 export {
   applyCliWorkspaceInstructionDedupe,
+  buildEmergencyOverflowMessages,
   clearSessionHandoffApprovals,
   computeHandoffCharBudget,
   rememberSessionHandoffApproval,
+  resolvePromptCacheKey,
   resolveRuntimeSystemSegments,
 };
-
-function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-/**
- * Derives an opaque, <=64-char prompt cache routing key:
- * - Owned BOT / Group sessions reuse `th_<sessionDigest>` across turns.
- * - Flow runs derive a deterministic key per `(flowId, definitionVersion, capabilityFingerprint)`
- *   so DAG nodes within a run and consecutive runs share the same cacheable prefix routing affinity,
- *   while boolean `condition` sub-prompts receive a separate key to avoid prefix collisions.
- */
-export function resolvePromptCacheKey(
-  run: Run,
-  prepared: PreparedRun,
-  sessionId: string | undefined,
-): string | undefined {
-  if (
-    prepared.metadata?.warmCacheReuse === true &&
-    typeof prepared.metadata?.promptCacheKeyOverride === 'string' &&
-    prepared.metadata.promptCacheKeyOverride.trim()
-  ) {
-    return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
-  }
-  if (sessionId) return computeSessionPromptCacheKey(sessionId);
-  if (run.request.executor.kind === 'flow') {
-    const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
-    const defVersion =
-      typeof prepared.metadata?.definitionVersion === 'number' ? prepared.metadata.definitionVersion : 0;
-    if (prepared.metadata?.dagStepKind === 'condition') {
-      return `th_fcond_${digest([flowId, defVersion]).slice(0, 28)}`;
-    }
-    const capFp =
-      typeof prepared.metadata?.capabilityFingerprint === 'string' ? prepared.metadata.capabilityFingerprint : '';
-    return `th_flow_${digest([flowId, defVersion, capFp]).slice(0, 28)}`;
-  }
-  return undefined;
-}
-
-export { buildEmergencyOverflowMessages };
 
 export async function dispatch(
   store: Store,
@@ -193,108 +164,20 @@ export async function dispatch(
         allowMetadataExplicitSwitch),
   );
   const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
-  function handoffMessages(): PromptMessage[] {
-    const latestInput = prepared.messages.findLast((item) => item.role === 'user');
-    const system: PromptMessage[] =
-      run.request.executor.kind === 'flow'
-        ? prepared.messages.filter((item) => item.role === 'system')
-        : [
-            {
-              role: 'system',
-              content:
-                typeof prepared.metadata?.handoffSystem === 'string'
-                  ? prepared.metadata.handoffSystem
-                  : 'Work with the current user input.',
-            },
-          ];
-    return latestInput ? [...system, latestInput] : system;
-  }
-  function boundedHandoffMessages(targetContextWindow?: number): PromptMessage[] {
-    if (handoffPolicy === 'strict_always_ask' || run.request.executor.kind === 'flow') {
-      return handoffMessages();
-    }
-    const base = handoffMessages();
-    const system = base.filter((item) => item.role === 'system');
-    const latestInput = base.findLast((item) => item.role === 'user');
-    const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
-    let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
-    const ledgerBudget =
-      !isNonOwner && !isGroupChannel && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
-    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, rawSessionId, ledgerBudget) : undefined;
-    if (!prior.length && !ledger) return base;
-    const rawTurns: PromptMessage[] = [];
-    if (ledger) {
-      rawTurns.push({ role: 'user', content: ledger });
-      remaining -= ledger.length;
-    }
-    const kept: PromptMessage[] = [];
-    for (let i = prior.length - 1; i >= 0; i -= 1) {
-      const msg = prior[i]!;
-      const safeContent = redactHandoffText(msg.content);
-      if (safeContent.length > remaining && kept.length > 0) break;
-      const clipped = safeContent.length > remaining ? safeContent.slice(-remaining) : safeContent;
-      kept.unshift({ role: msg.role, content: clipped });
-      remaining -= clipped.length;
-      if (remaining <= 256) break;
-    }
-    rawTurns.push(...kept);
-    if (latestInput) rawTurns.push(latestInput);
-    // Coalesce consecutive same-role messages so strict alternating providers (Anthropic)
-    // never reject adjacent `role: 'user'` turns (e.g. `<working_state_ledger>` + user input).
-    const coalesced: PromptMessage[] = [];
-    for (const msg of rawTurns) {
-      const prev = coalesced[coalesced.length - 1];
-      if (prev && prev.role === msg.role) {
-        const mergedContent =
-          prev.content && msg.content ? `${prev.content}\n\n${msg.content}` : prev.content || msg.content;
-        const mergedParts =
-          prev.parts?.length || msg.parts?.length
-            ? [
-                ...(prev.parts ?? (prev.content ? [{ type: 'text' as const, text: prev.content }] : [])),
-                ...(msg.parts ?? (msg.content ? [{ type: 'text' as const, text: msg.content }] : [])),
-              ]
-            : undefined;
-        coalesced[coalesced.length - 1] = {
-          role: prev.role,
-          content: mergedContent,
-          ...(mergedParts ? { parts: mergedParts } : {}),
-        };
-      } else {
-        coalesced.push(msg);
-      }
-    }
-    return [...system, ...coalesced];
-  }
-  function sequenceOf(id: unknown): number | undefined {
-    if (!isOwned || typeof id !== 'string') return;
-    const message = store.get('messages', id);
-    return message?.sessionId === prepared.sessionRef && typeof message?.seq === 'number' ? message.seq : undefined;
-  }
-  function historySince(floor: number | undefined): PromptMessage[] {
-    const rawGroups = prepared.metadata?.historyIdGroups;
-    const legacyHistory = prepared.metadata?.historyIds;
-    const groups: string[][] | undefined = Array.isArray(rawGroups)
-      ? (rawGroups as unknown[]).map((entry) =>
-          Array.isArray(entry) ? entry.filter((v): v is string => typeof v === 'string') : [],
-        )
-      : Array.isArray(legacyHistory)
-        ? (legacyHistory as unknown[]).map((entry) => (typeof entry === 'string' ? [entry] : []))
-        : undefined;
-    if (floor === undefined || !groups) return handoffMessages();
-    const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    if (prior.length !== groups.length) return handoffMessages();
-    const current = handoffMessages();
-    const recent = prior.filter((_, index) => groups[index]!.some((id) => (sequenceOf(id) ?? -1) >= floor));
-    while (recent.length > 0 && recent[0]!.role !== 'user') {
-      recent.shift();
-    }
-    return [
-      ...current.filter((item) => item.role === 'system'),
-      ...recent,
-      ...current.filter((item) => item.role === 'user'),
-    ];
-  }
+  const handoffMessages = () => buildHandoffMessages(run, prepared);
+  const boundedHandoffMessages = (targetContextWindow?: number) =>
+    buildBoundedHandoffMessages({
+      store,
+      run,
+      prepared,
+      handoffPolicy,
+      nonOwnerOrigin,
+      isGroupChannel,
+      rawSessionId,
+      targetContextWindow,
+    });
+  const sequenceOf = (id: unknown) => resolveMessageSequence(store, isOwned, prepared.sessionRef, id);
+  const historySince = (floor: number | undefined) => buildHistorySince({ store, run, prepared, isOwned, floor });
   const needsTools = (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools === true;
   const history = prepared.metadata?.historyIds;
   const allowFreshRoute =
@@ -376,6 +259,7 @@ export async function dispatch(
     failedConnection: Connection,
     failureCode: string,
     allowWhenAutoFallback = false,
+    autoFallbackBlockedReason?: SwitchOffer['autoFallbackBlockedReason'],
   ) =>
     computeSwitchOffer(store, {
       run,
@@ -388,7 +272,21 @@ export async function dispatch(
       needsTools,
       hasImages: prepared.metadata?.hasImages === true,
       ...(allowWhenAutoFallback ? { allowWhenAutoFallback: true } : {}),
+      ...(autoFallbackBlockedReason ? { autoFallbackBlockedReason } : {}),
+      ...(attempted.size > 0 ? { attemptedKeys: attempted } : {}),
+      ...(reservedDestination ? { reservedDestination } : {}),
+      ...(rejectedConnections.size > 0 ? { rejectedConnections } : {}),
     });
+  const MAX_MID_TURN_FALLBACKS = 2;
+  let midTurnFallbackCount = 0;
+  let pendingMidTurnFallback:
+    | {
+        code: string;
+        details: Data | undefined;
+        failedCandidate: Candidate;
+        failedConnection: Connection;
+      }
+    | undefined;
   let reservedDestination: string | undefined;
   let retry: typeof snapshot | undefined;
   const retried = new Set<string>();
@@ -452,7 +350,14 @@ export async function dispatch(
         : snapshot);
     retry = undefined;
     const candidate = next.candidates.find((item) => item.key === next.picked);
-    if (!candidate?.connection || !candidate.model) break;
+    if (!candidate?.connection || !candidate.model) {
+      if (pendingMidTurnFallback) {
+        const failed = pendingMidTurnFallback;
+        pendingMidTurnFallback = undefined;
+        throw new HostError(failed.code, failed.details);
+      }
+      break;
+    }
     const { connection, model } = candidate;
     if (overflowCandidateKey && overflowCandidateKey !== candidate.key) {
       if ((model.contextWindow ?? 0) > (overflowCandidateWindow ?? 0)) {
@@ -539,6 +444,19 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
+      if (pendingMidTurnFallback) {
+        // Fail-closed double guard: concurrent routing drift after `peek` must never silently prompt
+        // or park an unattended run; surface the original mid-turn failure with a handoff_policy offer.
+        const failed = pendingMidTurnFallback;
+        pendingMidTurnFallback = undefined;
+        attempted.delete(candidate.key);
+        const driftOffer =
+          selection.kind === 'direct'
+            ? undefined
+            : makeSwitchOffer(failed.failedCandidate, failed.failedConnection, failed.code, true, 'handoff_policy');
+        const combined = { ...(failed.details ?? {}), ...(driftOffer ? { switchOffer: driftOffer } : {}) };
+        throw new HostError(failed.code, Object.keys(combined).length > 0 ? combined : undefined);
+      }
       if (
         run.request.trigger === 'memory_review' ||
         run.request.trigger === 'memory_curation' ||
@@ -582,6 +500,7 @@ export async function dispatch(
     }
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
+    pendingMidTurnFallback = undefined;
     const wantOwned =
       !forceFreshSession &&
       !!preferred?.handle &&
@@ -721,6 +640,7 @@ export async function dispatch(
       : undefined;
     let effect = false;
     let output = false;
+    let nonReplayableActivity = false;
     let activeSteerHandler: ((message: PromptMessage) => Promise<boolean>) | undefined;
     const requestedMaxOutput =
       typeof prepared.metadata?.maxOutputTokens === 'number' && prepared.metadata.maxOutputTokens > 0
@@ -845,7 +765,12 @@ export async function dispatch(
           attemptGuards.noteActivity('ui_block');
           execution.recordUiBlock?.(block);
         },
-        stageGeneratedImage: execution.stageGeneratedImage,
+        stageGeneratedImage: execution.stageGeneratedImage
+          ? (imageInput) => {
+              nonReplayableActivity = true;
+              return execution.stageGeneratedImage!(imageInput);
+            }
+          : undefined,
         spillToolOutput: execution.spillToolOutput,
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
@@ -865,13 +790,26 @@ export async function dispatch(
             throw new HostError('MODEL_TOOL_DENIED');
           }
           const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
+          const logicalToolName = resolveLogicalToolName(name, input);
+          const marksNonReplayable = effectClass === 'ephemeral_ui' || NON_SILENT_REPLAY_TOOLS.has(logicalToolName);
           effect = true;
           attemptGuards.onToolStart(callId, name, input, effectClass);
           try {
             const toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
+            if (marksNonReplayable) nonReplayableActivity = true;
             return attemptGuards.onToolFinish(callId, toolResult, false);
           } catch (toolErr) {
-            attemptGuards.onToolFinish(callId, toolErr instanceof Error ? toolErr.message : String(toolErr), true);
+            const unexecuted = isProvenPreExecutionToolError(toolErr);
+            if (marksNonReplayable && !unexecuted) nonReplayableActivity = true;
+            const guardErrorOutput =
+              toolErr instanceof HostError
+                ? formatToolErrorText(toolErr)
+                : toolErr instanceof Error
+                  ? toolErr.message
+                  : String(toolErr);
+            attemptGuards.onToolFinish(callId, guardErrorOutput, true, {
+              unexecuted,
+            });
             throw toolErr;
           }
         },
@@ -885,6 +823,7 @@ export async function dispatch(
                 'Unattended run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
             };
           }
+          nonReplayableActivity = true;
           const releaseGuard = attemptGuards.holdForInteraction();
           try {
             return await execution.ask('input', details, askOptions);
@@ -894,6 +833,7 @@ export async function dispatch(
         },
         async askApproval(details: Data, askOptions?: { signal?: AbortSignal }) {
           if (execution.approveNativeTool) {
+            if (!executionProfile.failClosedOnApproval) nonReplayableActivity = true;
             const releaseGuard = attemptGuards.holdForInteraction();
             try {
               return await execution.approveNativeTool(
@@ -910,6 +850,7 @@ export async function dispatch(
           if (executionProfile.failClosedOnApproval) {
             return { decision: 'deny', unattended: true };
           }
+          nonReplayableActivity = true;
           const releaseGuard = attemptGuards.holdForInteraction();
           try {
             return await execution.ask('approval', details, askOptions);
@@ -1120,11 +1061,57 @@ export async function dispatch(
         effectSummary.inFlightNonReadOnlyCount > 0 ||
         (resolveRuntimeHarnessKind(connection) === 'acp' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
-      const offerSwitch = () =>
-        selection.kind === 'direct' ? undefined : makeSwitchOffer(candidate, connection, effectiveCode, true);
+      const offerSwitch = (blockedReason?: SwitchOffer['autoFallbackBlockedReason']) =>
+        selection.kind === 'direct'
+          ? undefined
+          : makeSwitchOffer(candidate, connection, effectiveCode, true, blockedReason);
+      const evaluateMidTurnAutoFallback = () =>
+        evaluateMidTurnAutoFallbackDecision({
+          store,
+          selection,
+          snapshot,
+          baseOptions,
+          availabilityOptions: resolveAvailabilityOptions(),
+          approved,
+          initialDestination,
+          reservedDestination,
+          permitted,
+          attempted,
+          rejectedConnections,
+          connection,
+          handoffPolicy,
+          effectiveCode,
+          requiresVerification,
+          output,
+          nonReplayableActivity,
+          midTurnFallbackCount,
+          maxMidTurnFallbacks: MAX_MID_TURN_FALLBACKS,
+        });
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
-          switchOffer = offerSwitch();
+          const fallbackDecision = evaluateMidTurnAutoFallback();
+          if (fallbackDecision.kind === 'continue') {
+            midTurnFallbackCount += 1;
+            lastFailedCandidate = candidate;
+            terminalCode = effectiveCode;
+            lastErrorDetails = Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails;
+            pendingMidTurnFallback = {
+              code: effectiveCode,
+              details: lastErrorDetails,
+              failedCandidate: candidate,
+              failedConnection: connection,
+            };
+            execution.phase(attemptId, 'terminal', {
+              code: effectiveCode,
+              accepted,
+              output,
+              effect,
+              midTurnFallback: true,
+              ...extraDetails,
+            });
+            continue;
+          }
+          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
@@ -1141,7 +1128,28 @@ export async function dispatch(
           !requiresVerification &&
           (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' || effectiveCode === 'MODEL_CONTENT_FILTERED')
         ) {
-          switchOffer = offerSwitch();
+          const fallbackDecision = evaluateMidTurnAutoFallback();
+          if (fallbackDecision.kind === 'continue') {
+            midTurnFallbackCount += 1;
+            lastFailedCandidate = candidate;
+            terminalCode = effectiveCode;
+            lastErrorDetails = effectiveDiagDetails;
+            pendingMidTurnFallback = {
+              code: effectiveCode,
+              details: effectiveDiagDetails,
+              failedCandidate: candidate,
+              failedConnection: connection,
+            };
+            execution.phase(attemptId, 'terminal', {
+              code: effectiveCode,
+              accepted,
+              output,
+              effect,
+              midTurnFallback: true,
+            });
+            continue;
+          }
+          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
         }
         const observedLimit =
           effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;

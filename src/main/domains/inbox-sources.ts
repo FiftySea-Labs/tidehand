@@ -41,6 +41,7 @@ import {
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
   collectActiveBotSessionReadState,
+  formatInboxRunFailureText,
   isReadPureProactiveFeedbackBlock,
   type InboxProactiveConfigRow as ProactiveConfigRow,
   type InboxSourceContext,
@@ -382,13 +383,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
             runId: run.id,
           },
           title: `Switch to ${candidateLabel}`,
-          summary: clip(
-            run.errorDetail?.protocolMessage ||
-              run.errorDetail?.reason ||
-              run.error ||
-              switchOffer.reason ||
-              `Fallback available for ${botName}`,
-          ),
+          summary: formatInboxRunFailureText(run, `Fallback available for ${botName}`, switchOffer.reason),
           payload: {
             runId: run.id,
             botId,
@@ -406,9 +401,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
         extractRunGuardrailSignals(run);
 
       if (isFailure || hasUnattendedBlock || hasBrowserAuth) {
-        const summary =
-          guardrailSummary ??
-          clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`);
+        const summary = guardrailSummary ?? formatInboxRunFailureText(run, `Run ${run.status}`);
         const canRetryTurn = isFailure && run.request.trigger === 'bot_message';
         const fingerprint =
           hasBrowserAuth || hasUnattendedBlock
@@ -474,9 +467,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
       if (!isFailure && !hasUnattendedBlock && !hasBrowserAuth) continue;
 
       const at: number = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
-      const summary =
-        guardrailSummary ??
-        clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Flow ${run.status}`);
+      const summary = guardrailSummary ?? formatInboxRunFailureText(run, `Flow ${run.status}`);
 
       const linkedOpt = pendingOptByFlow.get(flowId);
       items.push({
@@ -1196,6 +1187,7 @@ export function collectResolvedHistory(
     resolved.push({
       id: rec.itemId,
       kind: rec.kind,
+      ...(rec.kindLabelKey ? { kindLabelKey: rec.kindLabelKey } : {}),
       ref: rec.itemId.slice(rec.kind.length + 1),
       status: 'dismissed',
       title: rec.title,

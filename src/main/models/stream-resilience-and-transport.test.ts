@@ -269,8 +269,10 @@ test('transient stream error classification and backoff helper enforce strict bo
     ),
     true,
   );
+  assert.equal(isTransientUpstreamStreamError(new DOMException('Stream idle timeout', 'TimeoutError')), true);
 
   // Non-retryable categories must never match.
+  assert.equal(isTransientUpstreamStreamError(new DOMException('Request timeout', 'TimeoutError')), false);
   assert.equal(isTransientUpstreamStreamError(new DOMException('Aborted', 'AbortError')), false);
   assert.equal(isTransientUpstreamStreamError(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })), false);
   assert.equal(
@@ -402,7 +404,7 @@ test('piProxy grants bounded single-step retry on pure mid-stream disconnect and
   assert.equal(upstreamCalls, 2);
 });
 
-test('piProxy caps retries at step budget (2), marks MODEL_STREAM_INTERRUPTED, and never retries when tool_use was emitted', async (t) => {
+test('piProxy caps retries at step budget (2), retries incomplete client tool_use drops, and fails closed on server_tool_use', async (t) => {
   // Part A: Exhaust retry budget (initial + 2 retries = 3 drops).
   let dropCalls = 0;
   const dropServer = createServer((_req, res) => {
@@ -470,13 +472,24 @@ test('piProxy caps retries at step budget (2), marks MODEL_STREAM_INTERRUPTED, a
   const fourthJson = (await fourth.json()) as { error?: { code?: string } };
   assert.equal(fourthJson.error?.code, 'MODEL_DUPLICATE_DISPATCH');
 
-  // Part B: Stream emits tool_use before disconnect -> EXECUTION_UNKNOWN & zero retry allowed.
+  // Part B: Stream drops mid-client-side `tool_use` before completion with zero `/tool` calls ->
+  // MODEL_STREAM_INTERRUPTED & bounded single-step retry authorized.
+  let clientToolDropCalls = 0;
   const toolDropServer = createServer((_req, res) => {
+    clientToolDropCalls += 1;
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    if (clientToolDropCalls === 1) {
+      res.write(
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file"}}\n\n',
+      );
+      setTimeout(() => res.socket?.destroy(), 10);
+      return;
+    }
     res.write(
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Recovered after incomplete tool_use"}}\n\n',
     );
-    setTimeout(() => res.socket?.destroy(), 10);
+    res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+    res.end();
   });
   await new Promise<void>((resolve) => toolDropServer.listen(0, '127.0.0.1', resolve));
   t.after(() => {
@@ -511,8 +524,256 @@ test('piProxy caps retries at step budget (2), marks MODEL_STREAM_INTERRUPTED, a
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 35));
 
-  assert.equal(toolProxy.error(), 'EXECUTION_UNKNOWN');
-  assert.equal(toolProxy.canTransientRetry(), false);
+  assert.equal(toolProxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(toolProxy.canTransientRetry(), true);
+
+  const recoveredToolStep = await fetch(toolProxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  });
+  assert.equal(recoveredToolStep.status, 200);
+  assert.match(await recoveredToolStep.text(), /Recovered after incomplete tool_use/);
+  assert.equal(toolProxy.error(), undefined);
+  assert.equal(toolProxy.transientRetryCount(), 1);
+
+  // Part C: Remote `server_tool_use` before disconnect -> EXECUTION_UNKNOWN & zero retry allowed.
+  const serverToolDropServer = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search"}}\n\n',
+    );
+    setTimeout(() => res.socket?.destroy(), 10);
+  });
+  await new Promise<void>((resolve) => serverToolDropServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    serverToolDropServer.close();
+    serverToolDropServer.closeAllConnections();
+  });
+  const serverToolAddr = serverToolDropServer.address();
+  assert.ok(serverToolAddr && typeof serverToolAddr !== 'string');
+
+  const serverToolProxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${serverToolAddr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  t.after(() => serverToolProxy.close());
+
+  await fetch(serverToolProxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 35));
+
+  assert.equal(serverToolProxy.error(), 'EXECUTION_UNKNOWN');
+  assert.equal(serverToolProxy.canTransientRetry(), false);
+
+  // Part D: `Stream idle timeout` during mid-stream thinking/tool_use classifies as MODEL_STREAM_INTERRUPTED + retry.
+  const idleClassified = classifyPiProxyStreamFailure({
+    streamStage: 'upstream_stream',
+    upstreamStreamError: new DOMException('Stream idle timeout', 'TimeoutError'),
+    caughtError: new DOMException('Stream idle timeout', 'TimeoutError'),
+    responseDestroyed: true,
+    accepted: true,
+    emittedToolCall: true,
+    emittedServerToolUse: false,
+    stepToolDispatched: false,
+    emittedVisibleText: false,
+    inFlightToolCalls: 0,
+    transientStepRetries: 0,
+    transientRunRetries: 0,
+    bytesForwarded: 43307,
+  });
+  assert.equal(idleClassified.providerError, 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(idleClassified.grantTransientRetry, true);
+  assert.match(idleClassified.reason, /UPSTREAM_STREAM_INTERRUPTED \(TimeoutError\)/u);
+
+  // Part E: Legacy callers providing only `emittedToolCall: true` (omitting new flags) remain fail-closed.
+  const legacyClassified = classifyPiProxyStreamFailure({
+    streamStage: 'upstream_stream',
+    upstreamStreamError: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+    caughtError: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+    responseDestroyed: true,
+    accepted: true,
+    emittedToolCall: true,
+    inFlightToolCalls: 0,
+    transientStepRetries: 0,
+    transientRunRetries: 0,
+    bytesForwarded: 128,
+  });
+  assert.equal(legacyClassified.providerError, 'EXECUTION_UNKNOWN');
+  assert.equal(legacyClassified.grantTransientRetry, false);
+
+  // Part F: Anthropic `mcp_tool_use` server-side tool triggers onServerToolUse -> fail-closed EXECUTION_UNKNOWN.
+  let sawMcpServerTool = false;
+  const mcpTap = createUsageTap(
+    'anthropic-messages',
+    'text/event-stream',
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      sawMcpServerTool = true;
+    },
+  );
+  mcpTap.stream.write(
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"mcp_tool_use","id":"mcptoolu_1","name":"search"}}\n\n',
+  );
+  mcpTap.stream.end();
+  assert.equal(sawMcpServerTool, true);
+});
+
+test('piProxy revokes pending transient retry when a late /tool call arrives (in-flight or throwing EXECUTION_UNKNOWN)', async (t) => {
+  let upstreamCalls = 0;
+  const server = createServer((_req, res) => {
+    upstreamCalls += 1;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"working"}}\n\n',
+    );
+    setTimeout(() => res.socket?.destroy(), 10);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  let releaseInFlightTool: (() => void) | undefined;
+  let toolBehavior: 'hang' | 'unknown' = 'unknown';
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [{ name: 'write_file', description: 'Write', inputSchema: { type: 'object', properties: {} } }],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {
+      if (toolBehavior === 'unknown') {
+        throw new HostError('EXECUTION_UNKNOWN');
+      }
+      await new Promise<void>((resolve) => {
+        releaseInFlightTool = resolve;
+      });
+      return { ok: true };
+    },
+    ask: async () => ({}),
+  });
+  t.after(() => {
+    releaseInFlightTool?.();
+    proxy.close();
+  });
+
+  const reqBody = JSON.stringify({
+    model: 'MiniMax-M3.1-Flash',
+    stream: true,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+
+  // Case A: Stream drops -> transient retry pending -> late /tool throws EXECUTION_UNKNOWN -> retry MUST be rejected and EXECUTION_UNKNOWN preserved.
+  await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(proxy.canTransientRetry(), true);
+
+  const lateToolRes = await fetch(proxy.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'late-tool-1', name: 'write_file', input: {} }),
+  });
+  assert.equal(lateToolRes.status, 502);
+  assert.equal(proxy.canTransientRetry(), false);
+  assert.equal(proxy.error(), 'EXECUTION_UNKNOWN');
+
+  const blockedRetry = await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  });
+  assert.equal(blockedRetry.status, 502);
+  assert.equal(upstreamCalls, 1);
+  assert.equal(proxy.error(), 'EXECUTION_UNKNOWN');
+
+  // Case B: Fresh proxy where late /tool is still in-flight -> retry MUST be rejected immediately.
+  toolBehavior = 'hang';
+  const proxy2 = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [{ name: 'write_file', description: 'Write', inputSchema: { type: 'object', properties: {} } }],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {
+      await new Promise<void>((resolve) => {
+        releaseInFlightTool = resolve;
+      });
+      return { ok: true };
+    },
+    ask: async () => ({}),
+  });
+  t.after(() => {
+    releaseInFlightTool?.();
+    proxy2.close();
+  });
+
+  await fetch(proxy2.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(proxy2.canTransientRetry(), true);
+
+  const inFlightToolPromise = fetch(proxy2.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'late-tool-hang', name: 'write_file', input: {} }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(proxy2.canTransientRetry(), false);
+
+  const blockedWhileInFlight = await fetch(proxy2.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: reqBody,
+  });
+  assert.equal(blockedWhileInFlight.status, 502);
+  assert.equal(upstreamCalls, 2);
+  releaseInFlightTool?.();
+  await inFlightToolPromise;
 });
 
 test('piProxy transparently retries transient pre-header connect errors on accepted continuation turns', async (t) => {

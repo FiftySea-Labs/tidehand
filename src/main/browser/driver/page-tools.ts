@@ -291,6 +291,13 @@ export async function executeBrowserRead(
   const safeOffset = Math.min(offset, totalChars);
   const end = Math.min(safeOffset + maxChars, totalChars);
   const hasMore = end < totalChars;
+  const visibleForms = await probeVisibleSensitiveForms(page);
+  const signals = detectPageSignals({
+    url: extracted.url,
+    title: extracted.title,
+    text: extracted.text.slice(0, 10_000),
+    hasPasswordInput: visibleForms.hasVisiblePasswordInput,
+  });
   return {
     tabId,
     url: extracted.url,
@@ -301,6 +308,7 @@ export async function executeBrowserRead(
     totalChars,
     hasMore,
     ...(hasMore ? { nextOffset: end } : {}),
+    ...(Object.keys(signals).length > 0 ? { signals } : {}),
   };
 }
 

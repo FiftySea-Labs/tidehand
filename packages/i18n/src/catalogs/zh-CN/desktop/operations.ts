@@ -8,7 +8,11 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.arguments': '参数摘要',
   'desktop.operations.attentionFilter': '需关注',
   'desktop.operations.autoFallbackIsOffNext': '自动接替已关闭，「{routeName}」中的下一个可用来源：',
+  'desktop.operations.handoffPolicyBlockedAutoFallbackNext':
+    '因跨提供商切换需确认数据授权，自动接替已暂停（可在设置 → 模型默认设置中调整交接策略）；「{routeName}」中的下一个可用来源：',
   'desktop.operations.midTurnAutoFallbackNext': '本轮已开始执行，自动接替未介入；「{routeName}」中的下一个可用来源：',
+  'desktop.operations.midTurnOutputBlockedAutoFallbackNext':
+    '本轮已输出部分内容，自动接替未自动重跑；「{routeName}」中的下一个可用来源：',
   'desktop.operations.automationBackground': '自动化与后台',
   'desktop.operations.automationShort': '自动化',
   'desktop.operations.autoCreateConversation': '自动新建对话',

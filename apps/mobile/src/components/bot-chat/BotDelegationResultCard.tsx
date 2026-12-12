@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
+import { HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import type { MobileChatMessage } from '../../features/bots/botChatStore';
-import { tMobile, type MobileLanguage } from '../../i18n';
+import { formatMobileError, tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 
@@ -23,8 +24,15 @@ export const BotDelegationResultCard = React.memo(function BotDelegationResultCa
   const d = msg.delegation;
   if (!d) return null;
 
-  const isErr = Boolean(d.error && !d.resultExcerpt);
-  const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
+  const isErr = d.status === 'failed' || d.status === 'interrupted' || Boolean(d.error && !d.resultExcerpt);
+  const rawError = d.error?.trim() ?? '';
+  const formattedErrorText =
+    rawError && !d.resultExcerpt?.trim()
+      ? HOST_ERROR_CODE_PATTERN.test(rawError)
+        ? formatMobileError(language, rawError, d.errorDetail as HostErrorDetails | undefined).message
+        : rawError
+      : '';
+  const summaryText = d.resultExcerpt?.trim() || formattedErrorText || d.requestSummary;
   const durLabel =
     typeof d.durationMs === 'number'
       ? d.durationMs < 1000
@@ -36,9 +44,11 @@ export const BotDelegationResultCard = React.memo(function BotDelegationResultCa
       ? tMobile(language, 'mobile.bots.done')
       : d.status === 'cancelled'
         ? tMobile(language, 'domain.status.cancelled')
-        : d.status === 'failed'
-          ? tMobile(language, 'domain.status.failed')
-          : d.status;
+        : d.status === 'interrupted'
+          ? tMobile(language, 'domain.status.interrupted')
+          : d.status === 'failed'
+            ? tMobile(language, 'domain.status.failed')
+            : d.status;
 
   return (
     <Pressable onLongPress={() => onLongPress(msg)} style={{ marginVertical: 4 }}>

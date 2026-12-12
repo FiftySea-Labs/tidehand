@@ -10,6 +10,7 @@ import {
   type Item,
   type ModelSelection,
   type Run,
+  type RunErrorDetail,
   type UiBlock,
 } from '../../../shared/host';
 import { redactInlineSecrets } from '../../policy/redact';
@@ -105,6 +106,8 @@ export type DelegationResultMeta = {
   resultExcerpt?: string;
   durationMs?: number;
   error?: string;
+  errorDetail?: RunErrorDetail;
+  needsVerification?: boolean;
 };
 
 export type Message = Item & {

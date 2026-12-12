@@ -207,6 +207,9 @@ strong {
   color: var(--muted);
   border-radius: var(--radius-pill);
   flex: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
 }
 .icon-button.outlined {
   border: 1px solid var(--line);

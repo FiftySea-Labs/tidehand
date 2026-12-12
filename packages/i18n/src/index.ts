@@ -34,7 +34,11 @@ export {
   extractErrorCode,
   type FormattedHostError,
   formatHostError,
+  formatInboxRunFailureMessage,
+  formatToolLoopSummary,
+  HOST_ERROR_CODE_PATTERN,
   type HostErrorDetails,
+  type InboxRunFailureFormattable,
 } from './error-mapper';
 export { formatStatusLabel } from './status-format';
 export {

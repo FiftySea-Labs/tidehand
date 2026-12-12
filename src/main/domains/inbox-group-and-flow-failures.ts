@@ -6,7 +6,7 @@
 import { makeInboxItemId, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { clipInboxText as clip, type InboxSourceContext } from './inbox-types';
+import { clipInboxText as clip, formatInboxRunFailureText, type InboxSourceContext } from './inbox-types';
 
 type GroupSessionRow = Item & {
   groupChatId: string;
@@ -163,12 +163,11 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
 
       if (switchOffer && !run.needsVerification && isFailure) {
-        const rawSummary =
-          run.errorDetail?.protocolMessage ||
-          run.errorDetail?.reason ||
-          run.error ||
-          switchOffer.reason ||
-          `Fallback available for ${botName ?? groupName}`;
+        const rawSummary = formatInboxRunFailureText(
+          run,
+          `Fallback available for ${botName ?? groupName}`,
+          switchOffer.reason,
+        );
         const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
         items.push({
           id: makeInboxItemId('switch_offer', run.id),
@@ -196,6 +195,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
             groupChatId,
             sessionId: groupSessionId,
             ...(botId ? { botId } : {}),
+            ...(botName ? { botName } : {}),
             ...(latestRoundId ? { groupRoundId: latestRoundId } : {}),
             switchOffer,
             error: run.error,
@@ -206,8 +206,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       }
 
       if (isFailure) {
-        const rawSummary =
-          run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`;
+        const rawSummary = formatInboxRunFailureText(run, `Run ${run.status}`);
         const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
         const itemRef = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
         items.push({
@@ -236,6 +235,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
             groupChatId,
             sessionId: groupSessionId,
             ...(botId ? { botId } : {}),
+            ...(botName ? { botName } : {}),
             ...(latestRoundId ? { groupRoundId: latestRoundId } : {}),
             status: run.status,
             error: run.error,
@@ -278,13 +278,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
           runId: run.id,
         },
         title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
-        summary: clip(
-          run.errorDetail?.protocolMessage ||
-            run.errorDetail?.reason ||
-            run.error ||
-            switchOffer.reason ||
-            `Fallback available for ${botName}`,
-        ),
+        summary: formatInboxRunFailureText(run, `Fallback available for ${botName}`, switchOffer.reason),
         payload: {
           runId: run.id,
           botId,
@@ -297,9 +291,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       continue;
     }
 
-    const summary =
-      guardrailSummary ??
-      clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Scheduled run ${run.status}`);
+    const summary = guardrailSummary ?? formatInboxRunFailureText(run, `Scheduled run ${run.status}`);
     const fingerprint =
       hasBrowserAuth || hasUnattendedBlock
         ? `run:${run.id}:${run.status}:${fingerprintSuffix}`
@@ -368,13 +360,7 @@ export function buildFlowSwitchOfferItem(flowId: string, flowName: string, run: 
       runId: run.id,
     },
     title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
-    summary: clip(
-      run.errorDetail?.protocolMessage ||
-        run.errorDetail?.reason ||
-        run.error ||
-        switchOffer.reason ||
-        `Fallback available for ${flowName}`,
-    ),
+    summary: formatInboxRunFailureText(run, `Fallback available for ${flowName}`, switchOffer.reason),
     payload: {
       runId: run.id,
       flowId,

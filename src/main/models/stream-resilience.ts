@@ -26,7 +26,7 @@ const NON_RETRYABLE_ERROR_RE =
   /\b(?:CERT_|ERR_TLS_|ERR_SSL_|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT)\w*|Proxy response \((?:403|407)\)|Proxy Authentication Required|SOCKS5 (?:username\/password authentication failed|proxy rejected offered authentication|proxy requested username\/password authentication|CONNECT rejected: connection not allowed)/iu;
 
 const SPECIFIC_TRANSIENT_MESSAGE_RE =
-  /(?:net::)?ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_INTERNET_DISCONNECTED|ERR_TIMED_OUT|\b(?:ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED)\b|socket hang up|socket connection was closed|other side closed|premature close|network error|upstream stream (?:error|interrupted)|stream interrupted/iu;
+  /(?:net::)?ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_INTERNET_DISCONNECTED|ERR_TIMED_OUT|\b(?:ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED)\b|socket hang up|socket connection was closed|other side closed|premature close|network error|upstream stream (?:error|interrupted)|stream interrupted|stream idle timeout/iu;
 
 const GENERIC_TRANSIENT_WRAPPER_RE = /^(?:fetch failed|terminated)\.?$/iu;
 
@@ -166,6 +166,8 @@ export function classifyPiProxyStreamFailure(params: {
   responseDestroyed: boolean;
   accepted: boolean;
   emittedToolCall: boolean;
+  emittedServerToolUse?: boolean;
+  stepToolDispatched?: boolean;
   emittedVisibleText?: boolean;
   inFlightToolCalls: number;
   transientStepRetries: number;
@@ -184,8 +186,21 @@ export function classifyPiProxyStreamFailure(params: {
   const primaryError = params.upstreamStreamError ?? params.caughtError;
   const summary = summarizeProxyError(primaryError);
   const localProxyUnreachable = isLocalProxyUnreachableError(primaryError);
+  // Incomplete client-side `tool_use` SSE declarations are buffered by the SDK and never executed
+  // when the stream aborts before completion; only remote server-side tools (`server_tool_use` /
+  // `mcp_tool_use`), actual `/tool` dispatches during this step, in-flight tool calls, legacy
+  // callers passing only `emittedToolCall: true`, or a closed loopback client carry unconfirmed
+  // side effects.
+  const legacyToolSideEffect =
+    params.emittedServerToolUse === undefined &&
+    params.stepToolDispatched === undefined &&
+    params.emittedToolCall === true;
   const hasUnconfirmedSideEffect =
-    params.emittedToolCall || params.inFlightToolCalls > 0 || faultSource === 'loopback_client_closed';
+    params.emittedServerToolUse === true ||
+    params.stepToolDispatched === true ||
+    legacyToolSideEffect ||
+    params.inFlightToolCalls > 0 ||
+    faultSource === 'loopback_client_closed';
   const isPureTransientStreamBreak =
     faultSource === 'upstream_stream_error' &&
     !localProxyUnreachable &&
@@ -273,6 +288,8 @@ export function buildPiProxyFailureLogData(
     upstreamStatus?: number;
     upstreamTerminated: boolean;
     emittedToolCall: boolean;
+    emittedServerToolUse?: boolean;
+    stepToolDispatched?: boolean;
     emittedVisibleText: boolean;
     inFlightToolCalls: number;
     transientRetryPending: boolean;

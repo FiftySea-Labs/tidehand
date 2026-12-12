@@ -1,4 +1,11 @@
-import { HostError, type Run, type RunErrorDetail, type RunStatus, type RunToolLoopDetail } from '../../shared/host';
+import {
+  HostError,
+  type Run,
+  type RunErrorDetail,
+  type RunStatus,
+  type RunStep,
+  type RunToolLoopDetail,
+} from '../../shared/host';
 import {
   isSystemPermissionSettingsArea,
   type OsPermissionErrorContext,
@@ -6,6 +13,26 @@ import {
 } from '../../shared/system-permissions';
 import { parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
+
+function resolveToolLoopLabel(
+  toolName: string | undefined,
+  explicitLabel: unknown,
+  steps?: readonly RunStep[],
+): string | undefined {
+  if (typeof explicitLabel === 'string' && explicitLabel.trim()) {
+    return redactText(explicitLabel.trim(), { maxLength: 120 });
+  }
+  if (!toolName || !steps?.length) return undefined;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (!step || step.name !== toolName) continue;
+    const candidate = typeof step.label === 'string' && step.label.trim() ? step.label.trim() : undefined;
+    if (candidate) {
+      return redactText(candidate, { maxLength: 120 });
+    }
+  }
+  return undefined;
+}
 
 /**
  * Extracts a sanitized, structured RunErrorDetail payload from a thrown run error
@@ -15,6 +42,7 @@ export function buildRunErrorDetail(
   error: unknown,
   code: string,
   diag: { errRef: string; message?: string },
+  options?: { steps?: readonly RunStep[] },
 ): RunErrorDetail {
   if (!(error instanceof HostError) || !error.details) {
     return { errRef: diag.errRef, reason: diag.message };
@@ -85,14 +113,16 @@ export function buildRunErrorDetail(
     typeof rawToolLoop?.count === 'number' && Number.isFinite(rawToolLoop.count) && rawToolLoop.count > 0
       ? Math.round(rawToolLoop.count)
       : undefined;
+  const toolLoopName =
+    typeof rawToolLoop?.toolName === 'string' && rawToolLoop.toolName.trim() ? rawToolLoop.toolName.trim() : undefined;
+  const toolLoopLabel = resolveToolLoopLabel(toolLoopName, rawToolLoop?.toolLabel, options?.steps);
   const toolLoop: RunToolLoopDetail | undefined =
     toolLoopKind && toolLoopCount !== undefined
       ? {
           kind: toolLoopKind,
           count: toolLoopCount,
-          ...(typeof rawToolLoop?.toolName === 'string' && rawToolLoop.toolName
-            ? { toolName: rawToolLoop.toolName }
-            : {}),
+          ...(toolLoopName ? { toolName: toolLoopName } : {}),
+          ...(toolLoopLabel ? { toolLabel: toolLoopLabel } : {}),
         }
       : undefined;
   const activeTools = Array.isArray(error.details.activeTools)

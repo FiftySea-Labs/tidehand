@@ -128,6 +128,18 @@ export function isDeterministicReadOnlySafeCutoffCode(code: string): boolean {
 }
 
 /**
+ * Failure codes eligible for automatic mid-turn route failover when the failed attempt
+ * performed zero external mutations (`!requiresVerification`) and emitted zero visible output (`!output`).
+ */
+export function isMidTurnAutoFallbackEligibleCode(code: string): boolean {
+  return (
+    isDeterministicReadOnlySafeCutoffCode(code) ||
+    code === 'MODEL_CONTENT_FILTERED' ||
+    code === 'MODEL_OUTPUT_TRUNCATED'
+  );
+}
+
+/**
  * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
  * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
  * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions

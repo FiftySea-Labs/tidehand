@@ -70,7 +70,7 @@ import {
 } from '../memory-prompt';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
-import { consumeRunGuardrailNotices } from '../../policy/run-guardrails';
+import { resolveSettledGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
@@ -860,46 +860,38 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     clearEphemeralRunClientContext(run.id);
     const commitTurnContext = pendingTurnContextCommits.get(run.id);
     pendingTurnContextCommits.delete(run.id);
-    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
-    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const noUpdateStage = store.get<
       Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: unknown[] }
     >('flow_no_update_stage', run.id);
-    if (noUpdateStage) {
-      store.remove('flow_no_update_stage', run.id);
-    }
+    if (noUpdateStage) store.remove('flow_no_update_stage', run.id);
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const isManualTestRun = run.request.trigger === 'schedule_trial' || run.request.origin?.manualTest === true;
-    const isBareNoUpdate =
+    const rawBareNoUpdate =
       run.status === 'succeeded' &&
-      !hasGuardrailNotice &&
       !isManualTestRun &&
       !run.uiBlocks?.length &&
       !stagedAttachments.length &&
       /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
+    const trig = run.request.trigger;
+    const isAutomated = trig === 'schedule' || trig === 'proactive' || run.request.origin?.kind === 'webhook';
+    const rawNoUpdateSignal =
+      run.status === 'succeeded' &&
+      ((Boolean(noUpdateStage) && isAutomated) || (rawBareNoUpdate && (trig === 'bot_message' || isAutomated)));
+    const { unattendedBlocked, browserAuthRequired, hasGuardrailNotice } = resolveSettledGuardrailNotices(
+      store,
+      run,
+      rawNoUpdateSignal,
+    );
     if (hasGuardrailNotice) {
       run = store.put<Run>('runs', {
         ...run,
         result: {
           ...(run.result ?? {}),
-          ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
-          ...(guardrailNotices.browserAuthRequired
-            ? { browserAuthRequired: guardrailNotices.browserAuthRequired }
-            : {}),
+          ...(unattendedBlocked ? { unattendedBlocked } : {}),
+          ...(browserAuthRequired ? { browserAuthRequired } : {}),
         },
       });
-    } else if (
-      run.status === 'succeeded' &&
-      ((noUpdateStage &&
-        (run.request.trigger === 'schedule' ||
-          run.request.trigger === 'proactive' ||
-          run.request.origin?.kind === 'webhook')) ||
-        (isBareNoUpdate &&
-          (run.request.trigger === 'bot_message' ||
-            run.request.trigger === 'schedule' ||
-            run.request.trigger === 'proactive' ||
-            run.request.origin?.kind === 'webhook')))
-    ) {
+    } else if (rawNoUpdateSignal) {
       run = store.put<Run>('runs', {
         ...run,
         result: {

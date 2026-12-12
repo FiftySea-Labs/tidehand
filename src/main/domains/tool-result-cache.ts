@@ -135,6 +135,129 @@ function serializeForSpill(result: unknown): string {
   }
 }
 
+const MAX_DESCRIBED_TOOL_SUMMARIES = 12;
+const MAX_DESCRIBED_TOOL_SUMMARY_CHARS = 2_500;
+
+function resolveLocalSchemaRef(root: Data, shape: unknown): Data | undefined {
+  let current: unknown = shape;
+  const seen = new Set<string>();
+  for (let hops = 0; hops < 8; hops += 1) {
+    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
+    const rec = current as Data;
+    if (typeof rec.$ref !== 'string' || !rec.$ref.startsWith('#/') || seen.has(rec.$ref)) return rec;
+    seen.add(rec.$ref);
+    const segments = rec.$ref
+      .slice(2)
+      .split('/')
+      .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let next: unknown = root;
+    for (const seg of segments) {
+      if (!next || typeof next !== 'object' || Array.isArray(next)) {
+        next = undefined;
+        break;
+      }
+      next = (next as Data)[seg];
+    }
+    current = next;
+  }
+  return undefined;
+}
+
+function extractUnionVariantSummaries(propSchema: Data, root: Data): Data[] | undefined {
+  const resolvedProp = resolveLocalSchemaRef(root, propSchema) ?? propSchema;
+  const branches = Array.isArray(resolvedProp.anyOf)
+    ? resolvedProp.anyOf
+    : Array.isArray(resolvedProp.oneOf)
+      ? resolvedProp.oneOf
+      : undefined;
+  if (!branches || branches.length === 0) return undefined;
+  const summaries: Data[] = [];
+  for (const rawBranch of branches.slice(0, 4)) {
+    const branch = resolveLocalSchemaRef(root, rawBranch);
+    if (!branch) continue;
+    const props =
+      branch.properties && typeof branch.properties === 'object' && !Array.isArray(branch.properties)
+        ? (branch.properties as Data)
+        : undefined;
+    if (!props) continue;
+    let discriminator: string | undefined;
+    for (const [k, v] of Object.entries(props)) {
+      const pv = resolveLocalSchemaRef(root, v);
+      if (!pv) continue;
+      if (Object.hasOwn(pv, 'const')) {
+        discriminator = `${k}=${String(pv.const)}`;
+        break;
+      }
+      if (Array.isArray(pv.enum) && pv.enum.length === 1) {
+        discriminator = `${k}=${String(pv.enum[0])}`;
+        break;
+      }
+    }
+    const required = Array.isArray(branch.required)
+      ? branch.required.filter((k): k is string => typeof k === 'string').slice(0, 8)
+      : [];
+    const keys = Object.keys(props).slice(0, 12);
+    summaries.push({
+      ...(discriminator ? { match: discriminator } : {}),
+      ...(required.length > 0 ? { required } : {}),
+      keys,
+    });
+  }
+  return summaries.length > 0 ? summaries : undefined;
+}
+
+/**
+ * Extracts a compact per-tool property summary when a batched `tool_describe` call
+ * exceeds the inline spillover budget, so later tools remain visible without guessing.
+ */
+function summarizeDescribedTools(result: unknown): Data[] | undefined {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return undefined;
+  const rawTools = (result as Data).tools;
+  if (!Array.isArray(rawTools) || rawTools.length === 0) return undefined;
+  const out: Data[] = [];
+  let chars = 2;
+  for (const item of rawTools.slice(0, MAX_DESCRIBED_TOOL_SUMMARIES)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const tool = item as Data;
+    if (typeof tool.name !== 'string' || !tool.name) continue;
+    const schema =
+      tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
+        ? (tool.inputSchema as Data)
+        : undefined;
+    const required = Array.isArray(schema?.required)
+      ? schema.required.filter((k): k is string => typeof k === 'string').slice(0, 12)
+      : [];
+    const props =
+      schema?.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+        ? (schema.properties as Data)
+        : undefined;
+    const keys = props ? Object.keys(props).slice(0, 16) : [];
+    const nestedVariants: Record<string, Data[]> = {};
+    if (schema) {
+      const rootVariants = extractUnionVariantSummaries(schema, schema);
+      if (rootVariants) nestedVariants.$root = rootVariants;
+    }
+    if (props && schema) {
+      for (const [propName, propVal] of Object.entries(props).slice(0, 4)) {
+        if (!propVal || typeof propVal !== 'object' || Array.isArray(propVal)) continue;
+        const variants = extractUnionVariantSummaries(propVal as Data, schema);
+        if (variants) nestedVariants[propName] = variants;
+      }
+    }
+    const entry: Data = {
+      name: tool.name,
+      ...(required.length > 0 ? { required } : {}),
+      ...(keys.length > 0 ? { keys } : {}),
+      ...(Object.keys(nestedVariants).length > 0 ? { variants: nestedVariants } : {}),
+    };
+    const serializedLen = JSON.stringify(entry).length + 1;
+    if (chars + serializedLen > MAX_DESCRIBED_TOOL_SUMMARY_CHARS && out.length > 0) break;
+    out.push(entry);
+    chars += serializedLen;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function isMcpImageContentItem(item: unknown): item is { type: 'image'; data: string; mimeType: string } {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
   const record = item as Record<string, unknown>;
@@ -233,17 +356,23 @@ export function createToolResultCache() {
       }
     }
 
+    const describedTools = toolName === 'tool_describe' ? summarizeDescribedTools(result) : undefined;
     const preview = fullText.slice(0, OVERFLOW_PREVIEW_CHARS);
     const totalChars = fullText.length;
+    const extraDescribeHint =
+      toolName === 'tool_describe'
+        ? ' Or call tool_describe with a single tool name to inspect its full schema without truncation.'
+        : '';
     return {
       ...meta,
+      ...(describedTools ? { describedTools } : {}),
       overflowTruncated: true,
       resultId,
       toolName,
       totalChars,
       preview,
       nextOffset: preview.length,
-      hint: `Output (${totalChars} chars) exceeded the inline budget and was cached. Call read_tool_result({ resultId: "${resultId}", offset: ${preview.length}, maxChars: 12000 }) via tool_call to read more.`,
+      hint: `Output (${totalChars} chars) exceeded the inline budget and was cached. Call read_tool_result({ resultId: "${resultId}", offset: ${preview.length}, maxChars: 12000 }) via tool_call to read more.${extraDescribeHint}`,
     };
   }
 

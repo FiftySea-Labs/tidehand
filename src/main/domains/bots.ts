@@ -98,6 +98,7 @@ import {
 } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
+import { formatDelegationSystemErrorSummary } from './delegation-error-format';
 import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
 import {
   normalizeAutoCompactThreshold,
@@ -1263,7 +1264,10 @@ export function createBots(
         (msg) => msg.kind === 'delegation_result' && msg.delegation?.taskId === payload.taskId,
       );
       if (existing) return existing;
-      const summary = payload.resultExcerpt?.trim() || payload.error?.trim() || payload.requestSummary;
+      const formattedError = payload.error?.trim()
+        ? formatDelegationSystemErrorSummary(payload.error, payload.errorDetail)
+        : '';
+      const summary = payload.resultExcerpt?.trim() || formattedError || payload.requestSummary;
       const body = `[${payload.targetBotName} · ${payload.status}] ${summary}`.slice(0, 1200);
       return writeMessage(session, 'system', body, {
         kind: 'delegation_result',

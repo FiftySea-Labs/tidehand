@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { formatInboxRunFailureMessage } from '@tidehand/i18n';
+import {
+  formatLocalizedInboxTitle,
+  resolveInboxItemKindLabelKey,
+  type UnifiedInboxItem,
+} from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -62,6 +67,19 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
     item.kind === 'skill_learning_suggestion' && typeof item.payload.diffPreview === 'string'
       ? item.payload.diffPreview.trim()
       : '';
+  const localizedRunError = formatInboxRunFailureMessage(item, language);
+  const renderedTitle = (() => {
+    if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) {
+      return localizedRunError;
+    }
+    const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
+    return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
+  })();
+  const renderedSummary = (() => {
+    if (item.kind === 'switch_offer' && localizedRunError) return localizedRunError;
+    if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) return '';
+    return item.summary && item.summary !== item.title ? item.summary : '';
+  })();
 
   return (
     <View
@@ -102,7 +120,7 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </Text>
           <Text style={{ color: theme.colors.muted, fontSize: 12 }}>·</Text>
           <Text style={[styles.kindLabel, { color: dotColor }]} numberOfLines={1}>
-            {tInbox(`inbox.kind.${item.kind}`)}
+            {tInbox(resolveInboxItemKindLabelKey(item))}
           </Text>
         </View>
         {item.entity.kind !== 'system' ? (
@@ -149,14 +167,11 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </View>
         ) : null}
         <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
-          {(() => {
-            const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
-            return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
-          })()}
+          {renderedTitle}
         </Text>
-        {item.summary && item.summary !== item.title ? (
+        {renderedSummary ? (
           <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>
-            {item.summary}
+            {renderedSummary}
           </Text>
         ) : null}
         {skillDiffPreview ? (

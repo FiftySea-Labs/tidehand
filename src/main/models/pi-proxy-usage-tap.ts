@@ -19,6 +19,7 @@ export function createUsageTap(
   onChunkBytes?: (bytes: number) => void,
   onToolCall?: () => void,
   onVisibleText?: () => void,
+  onServerToolUse?: () => void,
 ): { stream: Transform; flushCapturedUsage: () => void } {
   const isSse = contentType.toLowerCase().includes('text/event-stream');
   let sseBuffer = '';
@@ -63,7 +64,10 @@ export function createUsageTap(
         if (parsed.type === 'content_block_start') {
           const block = record(parsed.content_block);
           const blockType = str(block.type);
-          if (blockType === 'tool_use' || blockType === 'server_tool_use') {
+          if (blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
+            onServerToolUse?.();
+            onToolCall?.();
+          } else if (blockType === 'tool_use') {
             onToolCall?.();
           } else if (blockType === 'text' && typeof block.text === 'string' && block.text.length > 0) {
             markVisibleText?.();
@@ -311,7 +315,7 @@ export function createUsageTap(
             payload.includes('response.completed') ||
             payload.includes('response.incomplete') ||
             payload.includes('response.failed') ||
-            (onToolCall !== undefined &&
+            ((onToolCall !== undefined || onServerToolUse !== undefined) &&
               (payload.includes('tool_use') ||
                 payload.includes('tool_calls') ||
                 payload.includes('function_call') ||

@@ -1,4 +1,4 @@
-import type { HostErrorDetails } from '@tidehand/i18n';
+import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
@@ -108,10 +108,14 @@ export function ChatTurnErrorCard(props: {
         ? ref
         : [code || undefined, ref ? `ref: ${ref}` : undefined].filter(Boolean).join(' · ');
     if (codeDisplay) lines.push(`${t('errors.turn.codeLabel')}: ${codeDisplay}`);
+    const toolLoopSummary = formatToolLoopSummary(d?.toolLoop);
     if (d?.protocolMessage && d.protocolMessage !== formatted().message) {
       lines.push(`${t('errors.turn.detailLabel')}: ${d.protocolMessage}`);
     } else if (d?.reason && d.reason !== code && d.reason !== formatted().message) {
-      lines.push(`${t('errors.turn.detailLabel')}: ${d.reason}`);
+      const detailText = toolLoopSummary ? `${d.reason} (${toolLoopSummary})` : d.reason;
+      lines.push(`${t('errors.turn.detailLabel')}: ${detailText}`);
+    } else if (toolLoopSummary) {
+      lines.push(`${t('errors.turn.detailLabel')}: ${toolLoopSummary}`);
     }
     if (d?.field) {
       lines.push(`${t('errors.turn.fieldLabel')}: ${d.field}`);

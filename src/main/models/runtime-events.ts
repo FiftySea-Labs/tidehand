@@ -163,20 +163,24 @@ export interface EffectSummary {
 export class EffectTracker {
   private anyToolCalled = false;
   private completedExternalMutation = false;
-  private readonly inFlightNonReadOnly = new Set<string>();
+  private readonly inFlightNonReadOnly = new Map<string, ToolEffectClass>();
 
-  start(callId: string, effectClass: ToolEffectClass): void {
+  start(callId: string, effectClass: ToolEffectClass, options?: { readonly deferCommitUntilFinish?: boolean }): void {
     this.anyToolCalled = true;
-    if (effectClass === 'external_mutation') {
+    if (effectClass === 'external_mutation' && options?.deferCommitUntilFinish !== true) {
       this.completedExternalMutation = true;
     }
     if (effectClass !== 'readonly') {
-      this.inFlightNonReadOnly.add(callId);
+      this.inFlightNonReadOnly.set(callId, effectClass);
     }
   }
 
-  finish(callId: string): void {
+  finish(callId: string, options?: { readonly unexecuted?: boolean }): void {
+    const effectClass = this.inFlightNonReadOnly.get(callId);
     this.inFlightNonReadOnly.delete(callId);
+    if (effectClass === 'external_mutation' && options?.unexecuted !== true) {
+      this.completedExternalMutation = true;
+    }
   }
 
   summary(): EffectSummary {

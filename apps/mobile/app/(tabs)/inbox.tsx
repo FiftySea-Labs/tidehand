@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   buildLegacyInboxSnapshot,
   formatLocalizedInboxTitle,
+  resolveInboxItemKindLabelKey,
   UNIFIED_INBOX_GROUPS,
   type InboxBatchActionType,
   type LegacyAttentionInput,
@@ -694,7 +695,7 @@ export default function InboxTab() {
               {formatLocalizedInboxTitle(h, tInbox)}
             </Text>
             <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-              {h.entity.name} · {tInbox(`inbox.kind.${h.kind}`)}
+              {h.entity.name} · {tInbox(resolveInboxItemKindLabelKey(h))}
             </Text>
           </View>
           {h.kind === 'flow_optimization' && h.status === 'applied' ? (

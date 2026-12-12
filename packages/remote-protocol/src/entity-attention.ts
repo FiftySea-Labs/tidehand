@@ -126,10 +126,9 @@ function classifyInboxItemChip(item: UnifiedInboxItem): EntityAttentionChipKind 
     case 'mcp_auth_required':
       return 'mcp_auth';
     case 'failed_flow_run':
+    case 'failed_bot_turn':
       if (item.payload?.browserAuthRequired) return 'browser_auth';
       if (item.payload?.unattendedBlocked) return 'unattended_blocked';
-      return 'failed';
-    case 'failed_bot_turn':
       return 'failed';
     case 'schedule_or_watcher_paused':
       return 'schedule_paused';
