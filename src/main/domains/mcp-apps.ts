@@ -11,6 +11,7 @@ import {
   type Store,
   type UiBlock,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
 import { createToolReceiptWriter } from '../tools/receipts';
 import { isGrantActiveForExecutor, isMcpServerOptedOut } from './tools/grant-handlers';
@@ -85,7 +86,29 @@ function markA2uiBlockSubmitted(
   const nextBlocks = list.map((block) => {
     if (block.kind === 'a2ui' && block.id === blockId) {
       updated = true;
-      return { ...block, submittedAction };
+      const next: A2uiSurfaceBlock = { ...block, submittedAction };
+      delete next.dismissedAt;
+      return next;
+    }
+    return block;
+  });
+  return { updated, nextBlocks };
+}
+
+function markA2uiBlockDismissed(
+  blocks: UiBlock[] | undefined,
+  blockId: string,
+  dismissedAt: number | undefined,
+): { updated: boolean; nextBlocks: UiBlock[] } {
+  const list = blocks ?? [];
+  let updated = false;
+  const nextBlocks = list.map((block) => {
+    if (block.kind === 'a2ui' && block.id === blockId) {
+      updated = true;
+      const next: A2uiSurfaceBlock = { ...block };
+      if (dismissedAt !== undefined) next.dismissedAt = dismissedAt;
+      else delete next.dismissedAt;
+      return next;
     }
     return block;
   });
@@ -368,7 +391,10 @@ export function createMcpApps(store: Store, mcp: McpApi) {
     'mcpApps.recordA2uiAction': (input) =>
       store.transaction(() => {
         const blockId = text(input.blockId, 'blockId', 200);
-        const actionName = text(input.actionName, 'actionName', 160);
+        const isDismissToggle = typeof input.dismiss === 'boolean';
+        const actionName = isDismissToggle
+          ? (optionalText(input.actionName, 'actionName', 160) ?? (input.dismiss ? 'dismiss' : 'restore'))
+          : text(input.actionName, 'actionName', 160);
         const summary = optionalText(input.summary, 'summary', 400);
         const rawCandidate = input.values !== undefined ? input.values : input.payload;
         const rawValues =
@@ -479,35 +505,59 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           }
         }
 
-        const submittedAction: NonNullable<A2uiSurfaceBlock['submittedAction']> = {
-          name: actionName,
-          submittedAt: Date.now(),
-          ...(summary ? { summary } : {}),
-          ...(values ? { values } : {}),
-        };
-
-        // Atomically sync submitted state across both the run log and the linked conversation message
+        // Atomically sync submitted or dismissed state across both the run log and the linked conversation message
         // so RunDetailCanvas and BOT/Group conversation views stay strictly consistent.
         let anyUpdated = false;
-        if (run) {
-          const res = markA2uiBlockSubmitted(run.uiBlocks, blockId, submittedAction);
-          if (res.updated) {
-            store.put<Run>('runs', { ...run, uiBlocks: res.nextBlocks });
-            anyUpdated = true;
+        if (isDismissToggle) {
+          const dismissedAt = input.dismiss ? Date.now() : undefined;
+          if (run) {
+            const res = markA2uiBlockDismissed(run.uiBlocks, blockId, dismissedAt);
+            if (res.updated) {
+              store.put<Run>(STORE_TABLES.runs, { ...run, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
           }
-        }
-        if (message) {
-          const res = markA2uiBlockSubmitted(message.uiBlocks, blockId, submittedAction);
-          if (res.updated) {
-            store.put<MessageRecord>('messages', { ...message, uiBlocks: res.nextBlocks });
-            anyUpdated = true;
+          if (message) {
+            const res = markA2uiBlockDismissed(message.uiBlocks, blockId, dismissedAt);
+            if (res.updated) {
+              store.put<MessageRecord>(STORE_TABLES.messages, { ...message, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
           }
-        }
-        if (groupMessage) {
-          const res = markA2uiBlockSubmitted(groupMessage.uiBlocks, blockId, submittedAction);
-          if (res.updated) {
-            store.put<GroupMessageRecord>('group_messages', { ...groupMessage, uiBlocks: res.nextBlocks });
-            anyUpdated = true;
+          if (groupMessage) {
+            const res = markA2uiBlockDismissed(groupMessage.uiBlocks, blockId, dismissedAt);
+            if (res.updated) {
+              store.put<GroupMessageRecord>(STORE_TABLES.group_messages, { ...groupMessage, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
+          }
+        } else {
+          const submittedAction: NonNullable<A2uiSurfaceBlock['submittedAction']> = {
+            name: actionName,
+            submittedAt: Date.now(),
+            ...(summary ? { summary } : {}),
+            ...(values ? { values } : {}),
+          };
+          if (run) {
+            const res = markA2uiBlockSubmitted(run.uiBlocks, blockId, submittedAction);
+            if (res.updated) {
+              store.put<Run>('runs', { ...run, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
+          }
+          if (message) {
+            const res = markA2uiBlockSubmitted(message.uiBlocks, blockId, submittedAction);
+            if (res.updated) {
+              store.put<MessageRecord>('messages', { ...message, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
+          }
+          if (groupMessage) {
+            const res = markA2uiBlockSubmitted(groupMessage.uiBlocks, blockId, submittedAction);
+            if (res.updated) {
+              store.put<GroupMessageRecord>('group_messages', { ...groupMessage, uiBlocks: res.nextBlocks });
+              anyUpdated = true;
+            }
           }
         }
 
@@ -525,6 +575,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
             : {}),
           blockId,
           actionName,
+          ...(isDismissToggle ? { dismissed: Boolean(input.dismiss) } : {}),
         };
       }),
   };

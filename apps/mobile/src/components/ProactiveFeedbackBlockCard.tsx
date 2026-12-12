@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { formatProactiveSourceHeading } from '@tidehand/i18n';
 import type { ProactiveFeedbackUiBlock, ProactiveProposalAction } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -30,7 +31,8 @@ export const ProactiveFeedbackBlockCard = React.memo(function ProactiveFeedbackB
     setActedId(block.actedActionId);
   }, [block.feedbackState, block.actedActionId]);
 
-  const canInteract = Boolean(onFeedbackAction) && localState !== 'paused' && localState !== 'dismissed';
+  const canInteract =
+    Boolean(onFeedbackAction) && localState !== 'acted' && localState !== 'paused' && localState !== 'dismissed';
   const canThrottle =
     block.sourceKind === 'heartbeat' || block.sourceKind === 'watcher' || block.sourceKind === 'webhook';
   const canPause =
@@ -58,34 +60,51 @@ export const ProactiveFeedbackBlockCard = React.memo(function ProactiveFeedbackB
         setLocalState('throttled');
       } else if (kind === 'pause') {
         setLocalState('paused');
+        setActedId(undefined);
       } else if (kind === 'dismiss') {
         setLocalState('dismissed');
+        setActedId(undefined);
       }
     } finally {
       setBusy(false);
     }
   }
 
+  const terminalBadgeLabel =
+    localState === 'acted'
+      ? tMobile(language, 'mobile.bots.proactiveActed')
+      : localState === 'paused'
+        ? tMobile(language, 'mobile.bots.proactivePaused')
+        : localState === 'dismissed'
+          ? tMobile(language, 'mobile.bots.proactiveDismissed')
+          : localState === 'throttled'
+            ? tMobile(language, 'mobile.bots.proactiveThrottled')
+            : null;
+
   return (
     <View style={[styles.root, { borderTopColor: theme.colors.border }]}>
       <View style={styles.eyebrow}>
         <View style={[styles.dot, { backgroundColor: theme.colors.accent }]} />
         <Text style={[styles.sourceText, { color: theme.colors.text }]} numberOfLines={1}>
-          {tMobile(language, 'mobile.bots.proactiveFeedback')} · {block.sourceLabel}
+          {formatProactiveSourceHeading(
+            tMobile(language, 'mobile.bots.proactiveFeedback'),
+            block.sourceKind,
+            block.sourceLabel,
+            language,
+          )}
         </Text>
+        {terminalBadgeLabel ? (
+          <Text style={[styles.stateBadge, { color: theme.colors.muted }]} numberOfLines={1}>
+            · {terminalBadgeLabel}
+          </Text>
+        ) : null}
       </View>
-
-      {block.dataSources.length > 0 ? (
-        <Text style={[styles.sourcesText, { color: theme.colors.muted }]} numberOfLines={1}>
-          {tMobile(language, 'mobile.bots.proactiveSources')}: {block.dataSources.join(', ')}
-        </Text>
-      ) : null}
 
       {block.actions.length > 0 ? (
         <View style={styles.proposalsRow}>
           {block.actions.map((item) => {
             const isPrimary = item.style === 'primary';
-            const done = actedId === item.id;
+            const done = localState === 'acted' && actedId === item.id;
             return (
               <Pressable
                 key={item.id}
@@ -166,6 +185,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
     flexShrink: 1,
+  },
+  stateBadge: {
+    fontSize: 11.5,
+    fontWeight: '500',
   },
   sourcesText: {
     fontSize: 11.5,

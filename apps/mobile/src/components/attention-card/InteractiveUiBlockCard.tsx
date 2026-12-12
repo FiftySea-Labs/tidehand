@@ -13,13 +13,38 @@ import {
 } from '../../features/attention/attentionStore';
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileMarkdownImage } from '../rich-content/MobileMarkdownImage';
 import { SimpleMediaPreviewModal, type MobileArtifactPreviewPayload } from '../rich-content/SimpleMediaPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
 import { MobileActionsBlockCard } from '../MobileActionsBlockCard';
 import { ProactiveFeedbackBlockCard } from '../ProactiveFeedbackBlockCard';
+import { Reicon } from '../Reicon';
 import { attentionCardStyles as styles } from './styles';
+
+const INLINE_A2UI_DISMISSED_KEY_PREFIX = 'tidehand.a2ui.dismissed.v1:';
+
+function readInlineDismissedMobile(storageKey: string): boolean {
+  try {
+    return getSharedMobilePrefsStorage().getItemSync(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeInlineDismissedMobile(storageKey: string, dismissed: boolean): void {
+  try {
+    const store = getSharedMobilePrefsStorage();
+    if (dismissed) {
+      void Promise.resolve(store.setItem(storageKey, '1')).catch(() => {});
+    } else {
+      void Promise.resolve(store.removeItem(storageKey)).catch(() => {});
+    }
+  } catch {
+    // Best-effort local preference persistence.
+  }
+}
 
 /**
  * Interactive A2UI declarative card & zero-egress HTML Artifact fallback renderer (M10).
@@ -65,10 +90,18 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         ? persistedSubmittedAction.name.trim()
         : null;
 
+  const persistedDismissed = typeof block.dismissedAt === 'number' && Number.isFinite(block.dismissedAt);
+  const isInlineMarkdownBlock = blockIdKey.startsWith('md-a2ui-');
+  const inlineStorageKey = `${INLINE_A2UI_DISMISSED_KEY_PREFIX}${props.messageId ?? props.runId ?? ''}:${blockIdKey}`;
+
   const [fieldValues, setFieldValues] = useState<Record<string, unknown>>(() => ({
     ...(a2uiSpec?.initialValues ?? {}),
   }));
   const [submittedLabel, setSubmittedLabel] = useState<string | null>(persistedSubmittedLabel);
+  const [dismissed, setDismissed] = useState<boolean>(
+    !persistedSubmittedLabel &&
+      (persistedDismissed || (isInlineMarkdownBlock && readInlineDismissedMobile(inlineStorageKey))),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showHtmlSource, setShowHtmlSource] = useState(false);
@@ -79,20 +112,38 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       : 260;
   const [artifactHeight, setArtifactHeight] = useState<number>(initialArtifactHeight);
   const prevBlockIdRef = useRef<string>(blockIdKey);
+  const prevPersistedDismissedRef = useRef<boolean>(persistedDismissed);
 
   useEffect(() => {
     if (prevBlockIdRef.current !== blockIdKey) {
       prevBlockIdRef.current = blockIdKey;
+      prevPersistedDismissedRef.current = persistedDismissed;
       setFieldValues({ ...(a2uiSpec?.initialValues ?? {}) });
       setSubmittedLabel(persistedSubmittedLabel);
+      setDismissed(
+        !persistedSubmittedLabel &&
+          (persistedDismissed || (isInlineMarkdownBlock && readInlineDismissedMobile(inlineStorageKey))),
+      );
       setSubmitting(false);
       setSubmitError(null);
       return;
     }
     if (persistedSubmittedLabel) {
       setSubmittedLabel(persistedSubmittedLabel);
+      setDismissed(false);
+      prevPersistedDismissedRef.current = false;
+    } else if (persistedDismissed !== prevPersistedDismissedRef.current) {
+      prevPersistedDismissedRef.current = persistedDismissed;
+      setDismissed(persistedDismissed);
     }
-  }, [a2uiSpec?.initialValues, blockIdKey, persistedSubmittedLabel]);
+  }, [
+    a2uiSpec?.initialValues,
+    blockIdKey,
+    inlineStorageKey,
+    isInlineMarkdownBlock,
+    persistedDismissed,
+    persistedSubmittedLabel,
+  ]);
 
   const kind = String(block.kind ?? '');
   const title =
@@ -302,6 +353,52 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     }
   }
 
+  async function toggleDismiss(nextDismissed: boolean) {
+    if (submitting || submittedLabel || !a2uiSpec) return;
+    setDismissed(nextDismissed);
+    if (isInlineMarkdownBlock) {
+      writeInlineDismissedMobile(inlineStorageKey, nextDismissed);
+      return;
+    }
+    try {
+      await props.onSubmitA2ui({
+        blockId: blockIdKey || a2uiSpec.surfaceId,
+        surfaceId: a2uiSpec.surfaceId,
+        dismiss: nextDismissed,
+        runId: props.runId,
+        messageId: props.messageId,
+        botId: props.botId,
+        sessionId: props.sessionId,
+        groupChatId: props.groupChatId,
+        groupSessionId: props.groupSessionId,
+      });
+    } catch {
+      // Keep local collapsed state even if host is temporarily offline.
+    }
+  }
+
+  if (dismissed && !submittedLabel) {
+    return (
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border, borderRadius: 14 },
+        ]}
+      >
+        <View style={[styles.banner, { backgroundColor: 'transparent', borderBottomWidth: 0 }]}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500', flex: 1 }} numberOfLines={1}>
+            {a2uiSpec.title} · {tMobile(language, 'mobile.base.formDismissed')}
+          </Text>
+          <Pressable onPress={() => void toggleDismiss(false)} hitSlop={8}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+              {tMobile(language, 'mobile.base.formRestore')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View
       style={[
@@ -317,6 +414,15 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         </Text>
         {submittedLabel ? (
           <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>✓ {submittedLabel}</Text>
+        ) : !props.disabled && !submitting ? (
+          <Pressable
+            onPress={() => void toggleDismiss(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.close')}
+          >
+            <Reicon name="x" color={theme.colors.muted} size={15} boxSize={20} />
+          </Pressable>
         ) : null}
       </View>
       <View style={styles.body}>

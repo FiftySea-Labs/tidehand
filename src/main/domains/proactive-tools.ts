@@ -46,7 +46,14 @@ const loopUpdateSchema = z.strictObject({
 
 export const proactiveEmitFeedbackSchema = z.strictObject({
   title: z.string().trim().min(1).max(140).describe('Short headline summarizing the proactive finding.'),
-  summary: z.string().trim().min(1).max(2000).describe('Concise, persona-natural message worth sharing now.'),
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(600)
+    .describe(
+      'Brief, conclusion-first human message (2-5 short lines, <=180 CJK chars). Never include internal UUIDs, raw snake_case tool names, or raw error codes.',
+    ),
   intent: z
     .enum(['alert', 'follow_up', 'insight', 'check_in'])
     .optional()
@@ -168,7 +175,7 @@ export const PROACTIVE_EMIT_FEEDBACK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   description:
     'Reach out proactively to the user with a natural, persona-true message and structured action card during a background Initiative, schedule, webhook, or watcher run.',
   guidance:
-    'Call proactive_emit_feedback ONLY when there is a substantive, timely delta or due follow-up worth interrupting the user now. List exact dataSources consulted and provide safe one-click proposal actions instead of mutating state unattended.',
+    'Call proactive_emit_feedback ONLY when there is a substantive, timely delta or due follow-up worth interrupting the user now. Keep summary brief and conclusion-first (2-5 short lines), never expose internal UUIDs, raw tool names, or error codes in prose, use human-readable dataSources (e.g. ["Schedules", "Notion"]), and offer safe one-click proposal actions instead of mutating state unattended.',
   searchAlias: 'proactive_emit_feedback proactive_reach_out notify user initiative suggestion card proposal',
   schema: proactiveEmitFeedbackSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

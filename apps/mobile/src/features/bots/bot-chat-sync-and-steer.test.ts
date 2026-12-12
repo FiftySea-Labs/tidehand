@@ -153,7 +153,6 @@ test('mobile botChatStore merges tool_start/tool_end and run.step by stepId/labe
       id: 'tool-42',
       title: 'Run unit tests',
       status: 'confirmed',
-      summary: undefined,
     });
 
     // Catch-up replay of raw host `runs.events` (`tool_start`, `tool_end`, `attempt_phase`) also merges cleanly.
@@ -163,7 +162,7 @@ test('mobile botChatStore merges tool_start/tool_end and run.step by stepId/labe
       id: 'st-1',
       title: 'Read config.json',
       status: 'failed',
-      summary: 'ENOENT',
+      error: 'ENOENT',
     });
   } finally {
     ctrl.dispose();

@@ -81,6 +81,8 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.pairCodeInvalid': '配对码无效或已被使用，请在 Mac 刷新二维码后重扫。',
   'mobile.base.pairExpired': '配对码已过期，请在 Mac 设置页刷新二维码。',
   'mobile.base.pairHostMismatch': '安全校验未通过：返回的主机证书与二维码不匹配。',
+  'mobile.base.formDismissed': '已关闭',
+  'mobile.base.formRestore': '展开',
   'mobile.base.pairInvalidQr': '不是有效的搭把手配对二维码，请重新对准。',
   'mobile.base.pairOpenSettings': '打开系统设置',
   'mobile.base.pairPasteAction': '粘贴配对链接',

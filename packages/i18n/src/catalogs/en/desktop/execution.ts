@@ -160,6 +160,8 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.openFollowUpRun': 'View run',
   'desktop.execution.openSession': 'Open conversation',
   'desktop.execution.startBackgroundBotTask': 'Start background BOT task',
+  'desktop.execution.formDismissed': 'Closed',
+  'desktop.execution.formRestore': 'Expand',
   'desktop.execution.submitted': 'Submitted',
   'desktop.execution.submitting': 'Submitting…',
   'desktop.execution.svgPreview': 'SVG Preview',

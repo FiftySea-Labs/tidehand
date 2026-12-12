@@ -2,7 +2,7 @@ import type { HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { A2uiSurfaceBlock, Data } from '../../../shared/host';
-import { HostFailure } from '../../app/host';
+import { HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { useI18n } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { RemoteImageGate } from './RemoteImageGate';
@@ -53,6 +53,35 @@ function isEmptyFieldValue(value: unknown): boolean {
   return false;
 }
 
+export interface A2uiPersistenceTarget {
+  runId?: string;
+  messageId?: string;
+  botId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
+}
+
+const DISMISSED_INLINE_A2UI_PREFIX = 'tidehand:a2ui-dismissed:';
+
+function readInlineDismissed(storageKey: string): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeInlineDismissed(storageKey: string, dismissed: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (dismissed) localStorage.setItem(storageKey, '1');
+    else localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 /**
  * Native SolidJS Google A2UI (v0.8 & v0.9) declarative interactive card renderer.
  * Zero raw HTML or script execution; every allowlisted component maps onto TideHand's semantic tokens.
@@ -60,6 +89,7 @@ function isEmptyFieldValue(value: unknown): boolean {
 export function A2uiCard(props: {
   block: A2uiSurfaceBlock;
   scopeKey?: string;
+  persistenceTarget?: A2uiPersistenceTarget;
   disabled?: boolean;
   onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
 }) {
@@ -67,10 +97,15 @@ export function A2uiCard(props: {
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
+  const [dismissed, setDismissed] = createSignal(Boolean(props.block.dismissedAt));
   const [submitting, setSubmitting] = createSignal(false);
   const [validationError, setValidationError] = createSignal<string>();
   const [submitError, setSubmitError] = createSignal<string>();
   let initializedInstanceKey: string | undefined;
+  let prevPersistedDismissed = false;
+
+  const isInlineMarkdownBlock = () => props.block.id.startsWith('md-a2ui-');
+  const inlineStorageKey = () => `${DISMISSED_INLINE_A2UI_PREFIX}${props.scopeKey ?? ''}:${props.block.id}`;
 
   function hydrateModel(
     initial: Record<string, unknown>,
@@ -88,23 +123,61 @@ export function A2uiCard(props: {
   const instanceKey = () => `${props.scopeKey ?? ''}\u0000${props.block.id}`;
 
   createEffect(
-    () => ({ key: instanceKey(), initial: surface().dataModel, persisted: props.block.submittedAction }),
-    ({ key, initial, persisted }) => {
+    () => ({
+      key: instanceKey(),
+      initial: surface().dataModel,
+      persisted: props.block.submittedAction,
+      persistedDismissed: Boolean(props.block.dismissedAt),
+    }),
+    ({ key, initial, persisted, persistedDismissed }) => {
       if (initializedInstanceKey !== key) {
         initializedInstanceKey = key;
+        prevPersistedDismissed = persistedDismissed;
         setSubmitted(persisted);
+        setDismissed(
+          persisted
+            ? false
+            : persistedDismissed || (isInlineMarkdownBlock() && readInlineDismissed(inlineStorageKey())),
+        );
         setSubmitting(false);
         setModel(hydrateModel(initial, persisted?.values));
         setValidationError(undefined);
         setSubmitError(undefined);
       } else {
-        if (persisted) setSubmitted(persisted);
+        if (persisted) {
+          setSubmitted(persisted);
+          setDismissed(false);
+          prevPersistedDismissed = false;
+        } else if (persistedDismissed !== prevPersistedDismissed) {
+          prevPersistedDismissed = persistedDismissed;
+          setDismissed(persistedDismissed);
+        }
         if (persisted?.values) {
           setModel((current) => hydrateModel(current, persisted.values));
         }
       }
     },
   );
+
+  async function toggleDismiss(nextDismissed: boolean) {
+    if (submitting() || submitted()) return;
+    setDismissed(nextDismissed);
+    if (isInlineMarkdownBlock() || !props.persistenceTarget) {
+      writeInlineDismissed(inlineStorageKey(), nextDismissed);
+      return;
+    }
+    try {
+      await invoke('mcpApps.recordA2uiAction', {
+        ...props.persistenceTarget,
+        blockId: props.block.id,
+        dismiss: nextDismissed,
+      });
+      refreshHostViews();
+    } catch {
+      // Fall back to local persistence if host cannot record dismiss right now.
+      writeInlineDismissed(inlineStorageKey(), nextDismissed);
+    }
+  }
 
   const locked = () => props.disabled === true || submitting() || !!submitted();
 
@@ -461,42 +534,75 @@ export function A2uiCard(props: {
   }
 
   return (
-    <section class="a2ui-card" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
-      <div class="a2ui-card-head">
-        <span class="a2ui-card-tag">
-          <Icon name="sparkles" />
-          <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
-        </span>
-        <Show
-          when={submitted()}
-          fallback={
-            <Show when={submitting()}>
-              <span class="a2ui-submitting-pill">{t('desktop.execution.submitting')}</span>
-            </Show>
-          }
-        >
-          {(done) => (
-            <span class="a2ui-submitted-pill">
-              <Icon name="check" />
-              <span>
-                {t('desktop.execution.submitted')} · {done().name}
-              </span>
+    <Show
+      when={!dismissed()}
+      fallback={
+        <section class="a2ui-card is-dismissed" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
+          <div class="a2ui-card-head">
+            <span class="a2ui-card-tag">
+              <Icon name="sparkles" />
+              <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
+              <span class="muted">· {t('desktop.execution.formDismissed')}</span>
             </span>
-          )}
-        </Show>
-      </div>
-      <div class="a2ui-card-body">
-        <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
-          {(rootId) => renderNode(rootId())}
-        </Show>
-        <Show when={validationError() || submitError()}>
-          {(msg) => (
-            <p class="a2ui-error" role="alert">
-              {msg()}
-            </p>
-          )}
-        </Show>
-      </div>
-    </section>
+            <button type="button" class="a2ui-restore-btn" onClick={() => void toggleDismiss(false)}>
+              {t('desktop.execution.formRestore')}
+            </button>
+          </div>
+        </section>
+      }
+    >
+      <section class="a2ui-card" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
+        <div class="a2ui-card-head">
+          <span class="a2ui-card-tag">
+            <Icon name="sparkles" />
+            <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
+          </span>
+          <div class="a2ui-card-head-right">
+            <Show
+              when={submitted()}
+              fallback={
+                <>
+                  <Show when={submitting()}>
+                    <span class="a2ui-submitting-pill">{t('desktop.execution.submitting')}</span>
+                  </Show>
+                  <Show when={!props.disabled && !submitting()}>
+                    <button
+                      type="button"
+                      class="a2ui-close-btn"
+                      aria-label={t('common.action.close')}
+                      title={t('common.action.close')}
+                      onClick={() => void toggleDismiss(true)}
+                    >
+                      <Icon name="close" size="sm" />
+                    </button>
+                  </Show>
+                </>
+              }
+            >
+              {(done) => (
+                <span class="a2ui-submitted-pill">
+                  <Icon name="check" />
+                  <span>
+                    {t('desktop.execution.submitted')} · {done().name}
+                  </span>
+                </span>
+              )}
+            </Show>
+          </div>
+        </div>
+        <div class="a2ui-card-body">
+          <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
+            {(rootId) => renderNode(rootId())}
+          </Show>
+          <Show when={validationError() || submitError()}>
+            {(msg) => (
+              <p class="a2ui-error" role="alert">
+                {msg()}
+              </p>
+            )}
+          </Show>
+        </div>
+      </section>
+    </Show>
   );
 }

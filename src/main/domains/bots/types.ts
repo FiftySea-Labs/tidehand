@@ -127,6 +127,7 @@ export type Message = Item & {
   compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
   delegation?: DelegationResultMeta;
   trigger?: MessageTriggerMeta;
+  systemNotice?: { code: string; params?: Record<string, string | number> };
 };
 
 export type ConversationRequest = Item & {

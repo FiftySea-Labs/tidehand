@@ -277,7 +277,15 @@ export interface MobileActiveRunStream {
   status: string;
   text: string;
   reasoningText: string;
-  steps: Array<{ id: string; title: string; status: string; summary?: string }>;
+  steps: Array<{
+    id: string;
+    name?: string;
+    title: string;
+    status: string;
+    summary?: string;
+    error?: string;
+    errorDetail?: string;
+  }>;
   stepNotes?: MobileRunStepNote[];
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;

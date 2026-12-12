@@ -1,3 +1,4 @@
+import { formatProactiveSourceHeading } from '@tidehand/i18n';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { For, Show } from 'solid-js';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
@@ -17,12 +18,13 @@ export function ProactiveFeedbackCard(props: {
   disabled?: boolean;
   onNotice?: (message: string) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const action = createHostAction();
 
   const canInteract = () =>
     !props.disabled &&
     Boolean(props.botId && props.sessionId && props.messageId) &&
+    props.block.feedbackState !== 'acted' &&
     props.block.feedbackState !== 'paused' &&
     props.block.feedbackState !== 'dismissed';
 
@@ -65,13 +67,13 @@ export function ProactiveFeedbackCard(props: {
       <div class="proactive-feedback-eyebrow">
         <span class="proactive-feedback-dot" aria-hidden="true" />
         <span class="proactive-feedback-source">
-          {t('desktop.operations.proactiveFeedbackEyebrow')} · {props.block.sourceLabel}
+          {formatProactiveSourceHeading(
+            t('desktop.operations.proactiveFeedbackEyebrow'),
+            props.block.sourceKind,
+            props.block.sourceLabel,
+            language(),
+          )}
         </span>
-        <Show when={props.block.dataSources.length > 0}>
-          <span class="proactive-feedback-sources">
-            {t('desktop.operations.proactiveSourcesLabel')}: {props.block.dataSources.join(', ')}
-          </span>
-        </Show>
         <Show when={stateBadge()}>{(label) => <span class="proactive-feedback-state">{label()}</span>}</Show>
       </div>
 
@@ -81,7 +83,7 @@ export function ProactiveFeedbackCard(props: {
             <div class="proactive-feedback-proposals">
               <For each={props.block.actions}>
                 {(item) => {
-                  const isActed = () => props.block.actedActionId === item.id;
+                  const isActed = () => props.block.feedbackState === 'acted' && props.block.actedActionId === item.id;
                   return (
                     <button
                       type="button"

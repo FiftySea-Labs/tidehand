@@ -508,6 +508,7 @@ export function Sidebar(props: {
           state: state(),
           activeToolLabel,
           lastMessagePreview: current.bot.lastMessagePreview,
+          language: language(),
           t,
         });
       }
@@ -518,6 +519,7 @@ export function Sidebar(props: {
           state: state(),
           activeToolLabel,
           lastMessagePreview: groupPreview || current.title,
+          language: language(),
           t,
         }) || current.title
       );

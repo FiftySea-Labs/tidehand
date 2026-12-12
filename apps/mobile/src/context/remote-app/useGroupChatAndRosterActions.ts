@@ -371,6 +371,17 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         throw new RemoteProtocolError('HOST_OFFLINE');
       }
       const blockId = input.blockId ?? input.surfaceId ?? '';
+      if (typeof input.dismiss === 'boolean') {
+        if (!blockId.startsWith('md-a2ui-')) {
+          await attCtrl.submitA2uiAction(input);
+          if (input.botId && input.sessionId) {
+            await loadBotConversation(input.botId, input.sessionId).catch(() => {});
+          } else if (input.groupChatId && input.groupSessionId) {
+            await loadGroupConversation(input.groupChatId, input.groupSessionId).catch(() => {});
+          }
+        }
+        return;
+      }
       const payload = formatMobileA2uiActionMessage(input);
 
       if (input.botId && input.sessionId) {

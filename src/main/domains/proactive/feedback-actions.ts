@@ -27,7 +27,13 @@ export interface FeedbackActionDeps {
   feedbackStatsTable: string;
   getConfig: (botId: string) => ProactiveConfigRecord;
   computeNextWake: (cfg: ProactiveConfigRecord, nowMs: number) => number | undefined;
-  appendSystemChatNotice: (botId: string, sessionId: string, messageText: string) => void;
+  appendSystemChatNotice: (
+    botId: string,
+    sessionId: string,
+    messageText: string,
+    uiBlocks?: undefined,
+    systemNotice?: { code: string; params?: Record<string, string | number> },
+  ) => void;
   onWatcherToggled?: (watcherId: string, enabled: boolean) => void;
   onScheduleChanged?: (scheduleId: string) => void;
 }
@@ -71,11 +77,12 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
     let updatedBlock: ProactiveFeedbackUiBlock | undefined;
     const nextBlocks = freshMsg.uiBlocks.map((block) => {
       if (block.kind === 'proactive_feedback' && block.id === blockId) {
-        const normalized = normalizeProactiveFeedbackBlock({
+        const nextCandidate = {
           ...block,
           feedbackState: nextState,
-          ...(actedActionId ? { actedActionId } : {}),
-        });
+          ...(nextState === 'acted' && actedActionId ? { actedActionId } : { actedActionId: undefined }),
+        };
+        const normalized = normalizeProactiveFeedbackBlock(nextCandidate);
         if (normalized) {
           updatedBlock = normalized;
           return normalized;
@@ -286,6 +293,13 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
     return false;
   };
 
+  if (
+    targetBlock.feedbackState === 'acted' ||
+    (action === 'act' && (targetBlock.feedbackState === 'dismissed' || targetBlock.feedbackState === 'paused'))
+  ) {
+    return { ok: true, action, alreadySettled: true, feedbackState: targetBlock.feedbackState };
+  }
+
   if (action === 'act') {
     const proposalActionId = text(input.actionId, 'actionId', 80);
     const proposal = targetBlock.actions.find((a) => a.id === proposalActionId);
@@ -329,6 +343,23 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
           autoAdjusted === 'throttled'
             ? `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I reduced its check rhythm (${adjustDetail ?? 'slower rhythm'}). You can adjust it anytime in Automation.`
             : `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I paused "${targetBlock.sourceLabel}". Re-enable anytime in Automation.`,
+          undefined,
+          autoAdjusted === 'throttled'
+            ? {
+                code: 'PROACTIVE_CADENCE_REDUCED',
+                params: {
+                  sourceLabel: targetBlock.sourceLabel,
+                  streak,
+                  detail: adjustDetail ?? 'slower rhythm',
+                },
+              }
+            : {
+                code: 'PROACTIVE_SOURCE_PAUSED',
+                params: {
+                  sourceLabel: targetBlock.sourceLabel,
+                  streak,
+                },
+              },
         );
       }
     }

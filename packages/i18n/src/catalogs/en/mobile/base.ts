@@ -81,6 +81,8 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.pairCodeInvalid': 'QR code is invalid or already used. Refresh it on your Mac.',
   'mobile.base.pairExpired': 'Pairing code expired. Generate a new QR code on your Mac.',
   'mobile.base.pairHostMismatch': 'Security check failed: host certificate does not match QR code.',
+  'mobile.base.formDismissed': 'Closed',
+  'mobile.base.formRestore': 'Expand',
   'mobile.base.pairInvalidQr': 'Not a TideHand pairing QR code. Try again.',
   'mobile.base.pairOpenSettings': 'Open Settings',
   'mobile.base.pairPasteAction': 'Paste pairing link',

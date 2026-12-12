@@ -1,5 +1,9 @@
-import { formatCompactDuration } from '@tidehand/i18n';
-import type { DesktopTranslate } from '@tidehand/i18n/desktop';
+import {
+  extractLatestThinkingSnippet,
+  formatCompactDuration,
+  formatSemanticStepError,
+  formatSemanticStepLabel,
+} from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep, RunStepNote } from '../../../shared/host';
@@ -71,58 +75,10 @@ function runtimeStepDotClass(step: RunStep): string {
   return 'is-pending';
 }
 
-function formatStepError(error: string | undefined, errorDetail: string | undefined, t: DesktopTranslate): string {
-  if (!error) return '';
-  let label = error;
-  switch (error) {
-    case 'INVALID_FIELD':
-      label = t('desktop.execution.invalidParameter');
-      break;
-    case 'FLOW_INPUT_REQUIRED':
-      label = t('desktop.execution.missingRequiredInput');
-      break;
-    case 'INVALID_FLOW_INPUT':
-      label = t('desktop.execution.invalidFlowInput');
-      break;
-    case 'MCP_INVALID_TOOL_INPUT':
-      label = t('domain.status.MCP_INVALID_TOOL_INPUT');
-      break;
-    case 'TOOL_APPROVAL_DENIED':
-      label = t('desktop.execution.approvalDeclined');
-      break;
-    case 'TOOL_PERMISSION_REQUIRED':
-      label = t('desktop.execution.permissionRequired');
-      break;
-    case 'RESOURCE_OUT_OF_SCOPE':
-      label = t('desktop.execution.pathOutsideAllowedScope');
-      break;
-    case 'SENSITIVE_PATH_BLOCKED':
-      label = t('desktop.execution.protectedPathBlocked');
-      break;
-    case 'WORKSPACE_NOT_BOUND':
-      label = t('desktop.execution.workspaceNotBound');
-      break;
-    case 'EDIT_TARGET_NOT_FOUND':
-      label = t('desktop.execution.targetTextNotFound');
-      break;
-    case 'INVALID_DIRECTORY':
-      label = t('desktop.execution.invalidDirectory');
-      break;
-    case 'OBJECT_CALL_CYCLE':
-      label = t('desktop.execution.callCycleBlocked');
-      break;
-    case 'OBJECT_CALL_DEPTH':
-      label = t('desktop.execution.maxCallDepthExceeded');
-      break;
-    default:
-      break;
-  }
-  return errorDetail ? `${label} · ${errorDetail}` : label;
-}
-
 /**
  * Compact reasoning and tool-step summary bar shared by BOT conversations and Flow runs.
- * Optionally renders declared Flow step completion progress alongside live tool/child steps.
+ * Defaults to a single collapsed row with an inline rolling thinking/step ticker while live,
+ * and exposes a single Run Details link at the trailing edge of the bar.
  */
 export function MessageSteps(props: {
   run?: Run;
@@ -131,13 +87,18 @@ export function MessageSteps(props: {
   declaredSteps?: DeclaredFlowStep[];
   stepResults?: Record<string, StepOutcomeRecord>;
   defaultOpen?: boolean;
+  hideRunDetailsLink?: boolean;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [userOverride, setUserOverride] = createSignal<StepsDisclosureOverride>(
     props.defaultOpen ? 'expanded' : 'auto',
   );
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [hasOverflow, setHasOverflow] = createSignal(false);
+  const [tickerText, setTickerText] = createSignal('');
+  const [tickerSeq, setTickerSeq] = createSignal(0);
+  let tickerTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastTickerSwapAt = 0;
   let reasoningScrollEl: HTMLDivElement | undefined;
   let rafId: number | undefined;
 
@@ -198,8 +159,41 @@ export function MessageSteps(props: {
     },
   );
 
+  const runningStep = createMemo(() => steps().find((step) => step.status === 'running'));
+  const liveTickerCandidate = createMemo(() => {
+    if (!props.active) return '';
+    const running = runningStep();
+    const stepLabel = running ? formatSemanticStepLabel(running, language()) : undefined;
+    return extractLatestThinkingSnippet(reasoning(), stepLabel);
+  });
+
+  createEffect(liveTickerCandidate, (next) => {
+    if (!next) {
+      if (tickerTimer) clearTimeout(tickerTimer);
+      tickerTimer = undefined;
+      setTickerText('');
+      return;
+    }
+    if (next === tickerText()) return;
+    const applySwap = () => {
+      tickerTimer = undefined;
+      lastTickerSwapAt = Date.now();
+      setTickerText(next);
+      setTickerSeq((n) => n + 1);
+    };
+    const elapsed = Date.now() - lastTickerSwapAt;
+    if (!tickerText() || elapsed >= 380) {
+      if (tickerTimer) clearTimeout(tickerTimer);
+      applySwap();
+    } else {
+      if (tickerTimer) clearTimeout(tickerTimer);
+      tickerTimer = setTimeout(applySwap, 380 - elapsed);
+    }
+  });
+
   onCleanup(() => {
     if (rafId !== undefined) cancelAnimationFrame(rafId);
+    if (tickerTimer) clearTimeout(tickerTimer);
   });
 
   function handleReasoningScroll(e: Event) {
@@ -237,9 +231,11 @@ export function MessageSteps(props: {
       );
     }
     if (steps().length > 0) {
-      const running = steps().find((step) => step.status === 'running');
+      const running = runningStep();
       if (props.active && running) {
-        parts.push(running.label);
+        if (!showInlineTicker()) {
+          parts.push(formatSemanticStepLabel(running, language()));
+        }
       } else {
         parts.push(t('desktop.execution.stepsCount', { count: steps().length }));
       }
@@ -258,22 +254,36 @@ export function MessageSteps(props: {
     return parts.join(' · ');
   };
 
+  const showInlineTicker = () => Boolean(props.active) && !open() && tickerText().length > 0;
+
   return (
     <Show when={hasContent()}>
       <div class={['message-steps', { 'is-active': props.active, 'is-open': open() }]}>
-        <button
-          type="button"
-          class="message-steps-toggle"
-          aria-expanded={open() ? 'true' : 'false'}
-          onClick={toggleOpen}
-        >
-          <span class="message-steps-chevron" aria-hidden="true">
-            <Icon name="next" size="xs" />
-          </span>
-          <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
-            <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+        <div class="message-steps-bar">
+          <button
+            type="button"
+            class="message-steps-toggle"
+            aria-expanded={open() ? 'true' : 'false'}
+            onClick={toggleOpen}
+          >
+            <span class="message-steps-chevron" aria-hidden="true">
+              <Icon name="next" size="xs" />
+            </span>
+            <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
+              <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+            </Show>
+            <Show when={showInlineTicker()}>
+              <span class="message-steps-ticker" aria-live="polite">
+                <For each={[tickerSeq()]}>{() => <span class="message-steps-ticker-line">{tickerText()}</span>}</For>
+              </span>
+            </Show>
+          </button>
+          <Show when={props.run?.id && !props.hideRunDetailsLink}>
+            <a class="message-steps-details-link" href={href(`runs/${props.run!.id}`)}>
+              {t('desktop.base.runDetails')}
+            </a>
           </Show>
-        </button>
+        </div>
         <Collapse open={open()}>
           <div class="message-steps-body">
             <Show when={declared().length > 0}>
@@ -359,7 +369,7 @@ export function MessageSteps(props: {
                             <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
                             <span class="step-copy">
                               <span class="step-row-head">
-                                <strong>{step.label}</strong>
+                                <strong>{formatSemanticStepLabel(step, language())}</strong>
                                 <Show when={step.startedAt && step.endedAt}>
                                   <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
                                 </Show>
@@ -368,7 +378,9 @@ export function MessageSteps(props: {
                                 <small class="muted">{step.summary}</small>
                               </Show>
                               <Show when={step.error && step.status !== 'confirmed'}>
-                                <small class="step-error">{formatStepError(step.error, step.errorDetail, t)}</small>
+                                <small class="step-error">
+                                  {formatSemanticStepError(step.error, step.errorDetail, language())}
+                                </small>
                               </Show>
                             </span>
                           </li>
@@ -378,11 +390,6 @@ export function MessageSteps(props: {
                   )}
                 </For>
               </ul>
-            </Show>
-            <Show when={props.run?.id}>
-              <a class="message-meta-link" href={href(`runs/${props.run!.id}`)}>
-                {t('desktop.base.runDetails')}
-              </a>
             </Show>
           </div>
         </Collapse>

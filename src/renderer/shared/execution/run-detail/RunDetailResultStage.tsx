@@ -144,6 +144,7 @@ export function RunDetailResultStage(props: RunDetailResultStageProps) {
                       <A2uiCard
                         block={block}
                         scopeKey={props.run.id}
+                        persistenceTarget={{ runId: props.run.id }}
                         disabled={isDisabled()}
                         onAction={props.onA2uiAction}
                       />

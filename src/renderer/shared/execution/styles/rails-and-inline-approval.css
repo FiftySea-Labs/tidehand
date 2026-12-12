@@ -7,17 +7,28 @@
   max-width: 100%;
   min-width: 0;
 }
+.message-steps-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
 .message-steps-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
   padding: 3px 8px 3px 2px;
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 500;
-  justify-self: start;
+  text-align: left;
   transition:
     background-color var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
@@ -25,6 +36,72 @@
 .message-steps-toggle:hover {
   background: var(--quiet);
   color: var(--text);
+}
+.message-steps-summary {
+  flex: none;
+  white-space: nowrap;
+}
+.message-steps-live {
+  flex: none;
+  font-size: 12.5px;
+}
+.message-steps-ticker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 1.45em;
+  overflow: hidden;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 400;
+}
+.message-steps-ticker-line {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: messageStepsTickerSlideIn var(--motion-fast) var(--ease-out) both;
+}
+@keyframes messageStepsTickerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.message-steps-details-link {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out);
+}
+.message-steps-details-link:hover,
+.message-steps-details-link:focus-visible {
+  color: var(--text);
+  background: var(--quiet);
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-steps-ticker-line {
+    animation: none;
+  }
+}
+:root[data-motion="reduce"] .message-steps-ticker-line {
+  animation: none;
 }
 .message-steps-chevron {
   display: inline-grid;
@@ -427,4 +504,22 @@
   font-size: 11px;
   opacity: 0.72;
   padding-left: 2px;
+}
+.inline-attention-close-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  flex: none;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.inline-attention-close-btn:hover,
+.inline-attention-close-btn:focus-visible {
+  background: var(--hover);
+  color: var(--text);
 }

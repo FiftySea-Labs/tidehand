@@ -29,6 +29,7 @@ export interface FlushBriefingsDeps {
     sessionId: string,
     messageText: string,
     uiBlocks?: ProactiveFeedbackUiBlock[],
+    systemNotice?: { code: string; params?: Record<string, string | number> },
   ) => void;
   onBriefingDelivered?: (params: {
     botId: string;
@@ -127,7 +128,13 @@ export function flushDuePendingBriefings(deps: FlushBriefingsDeps, nowMs: number
       isOwnerPrivateChatSession(storedSession) && storedSession.botId === first.botId
         ? storedSession
         : ensurePrimaryChatSession(first.botId);
-    appendSystemChatNotice(first.botId, targetSession.id, body, [block]);
+    appendSystemChatNotice(
+      first.botId,
+      targetSession.id,
+      body,
+      [block],
+      items.length > 1 ? { code: 'PROACTIVE_BRIEFING', params: { count: items.length } } : undefined,
+    );
     for (const item of items) {
       store.put<PendingBriefingRecord>(pendingBriefingsTable, { ...item, deliveredAt: nowMs });
     }

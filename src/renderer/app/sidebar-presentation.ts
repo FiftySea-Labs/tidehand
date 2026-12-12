@@ -5,6 +5,7 @@
  * - Live phase subtitle derivation for BOT, Group Chat, and Flow rows
  */
 
+import { formatSemanticToolName } from '@tidehand/i18n';
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { EntityAttentionChipKind, EntityAttentionEntry } from '@tidehand/remote-protocol';
@@ -66,15 +67,15 @@ export function resolveBotRowSubtitle(input: {
   state: AvatarLiveState;
   activeToolLabel?: string;
   lastMessagePreview?: string;
+  language?: Language;
   t: DesktopTranslate;
 }): string {
   if (input.attention) {
     return input.attention.title || input.attention.summary;
   }
   if (input.state === 'working') {
-    return input.activeToolLabel
-      ? `${input.t('common.list.working')} · ${input.activeToolLabel}`
-      : input.t('common.list.working');
+    const toolText = input.activeToolLabel ? formatSemanticToolName(input.activeToolLabel, input.language ?? 'en') : '';
+    return toolText ? `${input.t('common.list.working')} · ${toolText}` : input.t('common.list.working');
   }
   if (input.state === 'thinking') {
     return input.t('common.list.thinking');

@@ -4,6 +4,7 @@
  */
 
 import { type AvatarLiveState, resolveEntityAvatarState } from '@tidehand/avatar-kit';
+import { formatSemanticToolName } from '@tidehand/i18n';
 import type { MobileStaticKey } from '@tidehand/i18n/mobile';
 import {
   type ActiveEntityRunSummary,
@@ -183,7 +184,8 @@ export function resolveMobileBotSubtitle(input: {
     return input.attention.title || input.attention.summary;
   }
   if (input.avatarState === 'working') {
-    const tool = input.activeRun?.activeToolLabel;
+    const rawTool = input.activeRun?.activeToolLabel;
+    const tool = rawTool ? formatSemanticToolName(rawTool, input.language) : '';
     return tool
       ? `${tMobile(input.language, 'common.list.working')} · ${tool}`
       : tMobile(input.language, 'common.list.working');

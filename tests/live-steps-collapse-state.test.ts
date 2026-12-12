@@ -22,7 +22,7 @@ async function loadSolidBrowser(): Promise<SolidBrowserApi> {
 }
 
 test('steps disclosure helpers honor manual collapse/expand overrides and run-switch resets', () => {
-  assert.equal(resolveStepsOpenState({ userOverride: 'auto', isLiveThinking: true }), true);
+  assert.equal(resolveStepsOpenState({ userOverride: 'auto', isLiveThinking: true }), false);
   assert.equal(resolveStepsOpenState({ userOverride: 'auto', isLiveThinking: false }), false);
   assert.equal(resolveStepsOpenState({ userOverride: 'collapsed', isLiveThinking: true }), false);
   assert.equal(resolveStepsOpenState({ userOverride: 'expanded', isLiveThinking: false }), true);
@@ -73,10 +73,13 @@ test('memoized runId effect preserves user collapse and scroll pause across stre
     });
 
     flush();
-    assert.equal(open(), true, 'live thinking auto-expands initially');
+    assert.equal(open(), false, 'live thinking stays collapsed by default (inline single-line ticker)');
     assert.equal(resetCount, 0);
 
-    // User scrolls up to pause auto-follow, then collapses the panel while streaming.
+    // User manually expands, scrolls up to pause auto-follow, then collapses while streaming.
+    setUserOverride(nextStepsOverrideOnToggle(open()));
+    flush();
+    assert.equal(open(), true, 'clicking toggle expands active thinking panel');
     setPinnedToBottom(false);
     setUserOverride(nextStepsOverrideOnToggle(open()));
     flush();
@@ -118,7 +121,7 @@ test('memoized runId effect preserves user collapse and scroll pause across stre
     assert.equal(resetCount, 1);
     assert.equal(userOverride(), 'auto');
     assert.equal(pinnedToBottom(), true);
-    assert.equal(open(), true);
+    assert.equal(open(), false);
 
     dispose();
   });

@@ -138,7 +138,7 @@ export function ChatTurnErrorCard(props: {
     <div class="chat-error-wrap">
       <Show when={hasPriorActivity()}>
         <div class="chat-error-prior-steps">
-          <MessageSteps run={props.run} />
+          <MessageSteps run={props.run} hideRunDetailsLink />
         </div>
       </Show>
 

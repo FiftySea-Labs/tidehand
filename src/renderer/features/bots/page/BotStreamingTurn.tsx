@@ -2,7 +2,6 @@ import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createMemo, For, Show } from 'solid-js';
 import type { Run } from '../../../../shared/host';
-import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { A2uiCard } from '../../../shared/execution/A2uiCard';
 import { HtmlArtifactFrame } from '../../../shared/execution/HtmlArtifactFrame';
@@ -104,13 +103,6 @@ export function BotStreamingTurn(props: BotStreamingTurnProps) {
               }
             </For>
           </div>
-        </Show>
-        <Show when={props.activeRun}>
-          {(value) => (
-            <a class="message-meta-link" href={href(`runs/${value().id}`)}>
-              {t('desktop.base.runDetails')}
-            </a>
-          )}
         </Show>
       </div>
     </article>
