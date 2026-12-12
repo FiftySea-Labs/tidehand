@@ -285,12 +285,22 @@
 .avatar-picker-style-bar {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.avatar-picker-style-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .avatar-picker-style-pill {
+  flex: none;
+  white-space: nowrap;
   height: 26px;
-  padding: 0 12px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: transparent;

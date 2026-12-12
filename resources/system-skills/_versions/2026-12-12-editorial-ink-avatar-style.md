@@ -1,4 +1,4 @@
-# 2026-12-12 · Editorial Ink BOT avatar style pack
+# 2026-12-12 · Five unified BOT and Flow avatar style packs
 
-- Added the Editorial Ink (`editorial`) BOT style pack with 16 presets across two groups (Ink portraits and Desk objects), expanding the shared avatar library to 80 BOT presets and 32 Flow presets.
-- Updated BOT Orchestrator and product help docs with style pack browsing, style-scoped shuffle, and Default-pack automatic assignment.
+- Expanded the shared avatar library to five style packs (Default, Editorial Ink, Origami, Bauhaus, and Signal) covering 128 BOT presets (64 Default + 16 per new style) and 64 Flow badges (32 Default + 8 per new style), all with full 7-state vector motion.
+- Updated BOT Orchestrator, Flow Author, and product help docs with horizontal style-pack browsing, style-scoped shuffle, and Default-pack automatic assignment.

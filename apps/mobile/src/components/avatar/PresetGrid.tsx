@@ -7,7 +7,7 @@ import {
   type EntityAvatarConfig,
 } from '@tidehand/avatar-kit';
 import { memo, useEffect, useRef } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileEntityAvatar } from '../EntityAvatar';
@@ -108,10 +108,13 @@ export function PresetGrid({
   return (
     <View style={styles.container}>
       {packs.length > 1 ? (
-        <View
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
           accessibilityRole="radiogroup"
           accessibilityLabel={tMobile(language, 'common.avatar.styleLabel')}
-          style={styles.styleBar}
+          style={styles.styleScroll}
+          contentContainerStyle={styles.styleBar}
         >
           {packs.map((pack) => {
             const isSelected = style === pack.id;
@@ -141,7 +144,7 @@ export function PresetGrid({
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
       ) : null}
       <FlatList
         ref={viewport}
@@ -171,7 +174,8 @@ export function PresetGrid({
 
 const styles = StyleSheet.create({
   container: { flexShrink: 1, gap: 10 },
-  styleBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  styleScroll: { flexGrow: 0 },
+  styleBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 },
   stylePill: {
     height: 30,
     paddingHorizontal: 14,

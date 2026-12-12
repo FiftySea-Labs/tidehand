@@ -90,25 +90,30 @@ test('only thinking and working animate continuously in lists and Reduce Motion 
   }
 });
 
-test('Editorial Ink presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
-  for (const { id } of avatarPresets('bot', 'editorial')) {
-    const heroIdleFrames = [0, 0.9, 2.1, 2.88].map((t) =>
-      JSON.stringify(avatarFrame(id, { size: 64, dark: false, state: 'idle', hero: true, t })),
-    );
-    assert.ok(new Set(heroIdleFrames).size > 1, `${id} hero idle should animate`);
+test('all 96 new style-pack presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
+  const newStyles = ['editorial', 'origami', 'bauhaus', 'signal'] as const;
+  for (const kind of ['bot', 'flow'] as const) {
+    for (const style of newStyles) {
+      for (const { id } of avatarPresets(kind, style)) {
+        const heroIdleFrames = [0, 0.9, 2.1, 2.88].map((t) =>
+          JSON.stringify(avatarFrame(id, { size: 64, dark: false, state: 'idle', hero: true, t })),
+        );
+        assert.ok(new Set(heroIdleFrames).size > 1, `${id} hero idle should animate`);
 
-    for (const transition of ['waiting', 'done', 'error'] as const) {
-      const arrival = JSON.stringify(
-        avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 0.14 }),
-      );
-      const settled = JSON.stringify(
-        avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 100 }),
-      );
-      assert.notEqual(arrival, settled, `${id} ${transition} should play an entrance animation`);
+        for (const transition of ['waiting', 'done', 'error'] as const) {
+          const arrival = JSON.stringify(
+            avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 0.14 }),
+          );
+          const settled = JSON.stringify(
+            avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 100 }),
+          );
+          assert.notEqual(arrival, settled, `${id} ${transition} should play an entrance animation`);
+        }
+
+        const idle = JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'idle', still: true }));
+        const offline = JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'offline', still: true }));
+        assert.notEqual(idle, offline, `${id} offline pose should differ from idle`);
+      }
     }
-
-    const idle = JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'idle', still: true }));
-    const offline = JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'offline', still: true }));
-    assert.notEqual(idle, offline, `${id} offline pose should differ from idle`);
   }
 });

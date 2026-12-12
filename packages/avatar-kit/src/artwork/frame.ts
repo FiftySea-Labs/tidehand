@@ -1,13 +1,17 @@
 import { avatarPreset } from '../presets';
 import type { AvatarLiveState } from '../state';
+import { drawBauhaus } from './bauhaus';
 import { drawDevice } from './device';
 import { drawEditorial } from './editorial';
 import { drawFauna } from './fauna';
 import { drawFlow } from './flow';
+import { drawFlowStyle } from './flow-styles';
 import { drawGarden } from './garden';
+import { drawOrigami } from './origami';
 import { drawPixel } from './pixel';
 import { TAU, sin, cos, mix, type AvatarPose } from './pose';
 import { drawTide } from './shore';
+import { drawSignal } from './signal';
 import { VectorPen, type AvatarLayer } from './vector';
 
 const signature = ['#e35a42', '#4686d9', '#329b81', '#567cc5', '#419970', '#d75a4c', '#e46941', '#6485b2'];
@@ -108,11 +112,35 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     case 'editorial-desk':
       drawEditorial(c, p, index + (group === 'editorial-people' ? 0 : 8));
       break;
+    case 'origami-fauna':
+    case 'origami-craft':
+      drawOrigami(c, p, index + (group === 'origami-fauna' ? 0 : 8));
+      break;
+    case 'bauhaus-masks':
+    case 'bauhaus-totems':
+      drawBauhaus(c, p, index + (group === 'bauhaus-masks' ? 0 : 8));
+      break;
+    case 'signal-modules':
+    case 'signal-meters':
+      drawSignal(c, p, index + (group === 'signal-modules' ? 0 : 8));
+      break;
     case 'control':
     case 'triggers':
     case 'content':
     case 'delivery':
       drawFlow(c, p, index + { control: 0, triggers: 8, content: 16, delivery: 24 }[group]);
+      break;
+    case 'flow-editorial':
+      drawFlowStyle(c, p, 'editorial', index);
+      break;
+    case 'flow-origami':
+      drawFlowStyle(c, p, 'origami', index);
+      break;
+    case 'flow-bauhaus':
+      drawFlowStyle(c, p, 'bauhaus', index);
+      break;
+    case 'flow-signal':
+      drawFlowStyle(c, p, 'signal', index);
       break;
   }
   return c.layers;
