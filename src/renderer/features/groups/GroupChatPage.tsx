@@ -370,8 +370,12 @@ export function GroupChatPage(props: {
       inspectorTitle={props.groupChat.name}
       inspectorSubtitle={t('desktop.nav.botsInGroup', { count: memberBots().length })}
       mark={<GroupAvatar members={memberBots()} size="small" />}
-      actions={
+      headerCenter={
         <GroupSessionPopover
+          triggerVariant="titlePill"
+          titleLabel={`${props.groupChat.name} · ${memberBots().length}`}
+          sessionTitle={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title}
+          mark={<GroupAvatar members={memberBots()} size="small" />}
           groupChat={props.groupChat}
           sessions={sessions.data() ?? []}
           selected={selectedSessionId()}

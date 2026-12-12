@@ -57,6 +57,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       if (next) setTab(next);
     },
   );
+  createEffect(
+    () => remote.isRemote(),
+    (isRemote) => {
+      if (isRemote && tab() !== 'connected') {
+        setTab('connected');
+      }
+    },
+  );
   const [category, setCategory] = createSignal<CategoryFilter>('all');
   const [query, setQuery] = createSignal('');
   const [editor, setEditor] = createSignal<McpServer | 'new' | { preset: McpEditorPreset }>();

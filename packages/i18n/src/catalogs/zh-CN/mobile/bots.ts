@@ -231,6 +231,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.searchBotMemories': '检索本助手记忆…',
   'mobile.bots.searchBotMessages': '搜索本助手历史消息…',
   'mobile.bots.searchMessages': '搜索消息',
+  'mobile.bots.searchModels': '搜索模型或智能路由…',
   'mobile.bots.searchable': '检索',
   'mobile.bots.searchable2': '按需检索',
   'mobile.bots.sendReply': '发送回复',

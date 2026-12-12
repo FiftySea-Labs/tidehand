@@ -12,7 +12,9 @@ export const enDesktopSettingsOverview = defineMessages('desktop', {
   'desktop.settingsOverview.sectionStatus': 'System status',
   'desktop.settingsOverview.sectionWorkspace': 'Workspace pulse',
   'desktop.settingsOverview.remoteBanner':
-    'Connected to {host}. System checks below reflect this Mac; workspace actions follow remote permissions.',
+    'Viewing {host}. Host settings below reflect this remote computer; workspace writes follow remote permissions.',
+  'desktop.settingsOverview.legacyHostUnsupported':
+    'This remote computer is running an older version of TideHand that does not support Settings Overview yet. Update TideHand on that computer to view its status here.',
   'desktop.settingsOverview.localBadge': 'This Mac',
   'desktop.settingsOverview.remoteBadge': 'Remote host',
 

@@ -242,6 +242,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('remoteClients.')) {
     return ['remote_clients'];
   }
+  if (action === 'remote.listLocalAclTargets') {
+    return ['bots', 'group_chats', 'flows'];
+  }
   if (action.startsWith('remote.')) {
     return [
       'remote_devices',

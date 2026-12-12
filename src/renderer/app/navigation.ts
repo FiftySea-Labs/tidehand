@@ -15,24 +15,25 @@ export type EntityKind = 'bots' | 'flows';
 export const operationsItems = workspaceItems.slice(2);
 
 export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';
+export type SettingsScopeKey = 'host' | 'app';
 
 export const settingsItems = [
-  { key: 'general', icon: 'settings', group: 'preferences' },
-  { key: 'appearance', icon: 'palette', group: 'preferences' },
-  { key: 'notifications', icon: 'bell', group: 'preferences' },
-  { key: 'shortcuts', icon: 'keyboard', group: 'preferences' },
-  { key: 'models', icon: 'link', group: 'ai' },
-  { key: 'voice', icon: 'mic', group: 'ai' },
-  { key: 'skills', icon: 'sparkles', group: 'ai' },
-  { key: 'mcp', icon: 'plug', group: 'ai' },
-  { key: 'usage', icon: 'chart', group: 'ai' },
-  { key: 'channels', icon: 'chat', group: 'connections' },
-  { key: 'remote', icon: 'devices', group: 'connections' },
-  { key: 'permissions', icon: 'shield', group: 'connections' },
-  { key: 'data', icon: 'database', group: 'system' },
-  { key: 'updates', icon: 'download', group: 'system' },
-  { key: 'diagnostics', icon: 'terminal', group: 'system' },
-] as const satisfies readonly { key: string; icon: IconName; group: SettingsGroupKey }[];
+  { key: 'models', icon: 'link', group: 'ai', scope: 'host' },
+  { key: 'skills', icon: 'sparkles', group: 'ai', scope: 'host' },
+  { key: 'mcp', icon: 'plug', group: 'ai', scope: 'host' },
+  { key: 'usage', icon: 'chart', group: 'ai', scope: 'host' },
+  { key: 'channels', icon: 'chat', group: 'connections', scope: 'host' },
+  { key: 'permissions', icon: 'shield', group: 'connections', scope: 'host' },
+  { key: 'data', icon: 'database', group: 'system', scope: 'host' },
+  { key: 'general', icon: 'settings', group: 'preferences', scope: 'app' },
+  { key: 'appearance', icon: 'palette', group: 'preferences', scope: 'app' },
+  { key: 'notifications', icon: 'bell', group: 'preferences', scope: 'app' },
+  { key: 'shortcuts', icon: 'keyboard', group: 'preferences', scope: 'app' },
+  { key: 'voice', icon: 'mic', group: 'ai', scope: 'app' },
+  { key: 'remote', icon: 'devices', group: 'connections', scope: 'app' },
+  { key: 'diagnostics', icon: 'terminal', group: 'system', scope: 'app' },
+  { key: 'updates', icon: 'download', group: 'system', scope: 'app' },
+] as const satisfies readonly { key: string; icon: IconName; group: SettingsGroupKey; scope: SettingsScopeKey }[];
 
 export const settingsGroups = [
   { key: 'preferences', labelKey: 'desktop.base.settingsGroupPreferences' },

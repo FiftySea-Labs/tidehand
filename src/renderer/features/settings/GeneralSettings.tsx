@@ -30,9 +30,9 @@ function utf8Bytes(value: string): number {
 }
 
 export function GeneralSettings(props: { desktop?: boolean }) {
-  const { t, language, setLanguage } = usePreferences();
+  const { t, language, setLanguage, setRemoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
-  const canEditProfile = () => !props.desktop || !remote.isRemote() || remote.canManage();
+  const canEditProfile = () => !props.desktop || !remote.isRemote();
   const activeHostKey = () => (remote.isRemote() ? (remote.activeHost()?.hostId ?? 'remote') : 'local');
   const remoteMemberName = () => {
     if (!props.desktop || !remote.isRemote() || remote.canManage()) return '';
@@ -189,7 +189,13 @@ export function GeneralSettings(props: { desktop?: boolean }) {
     );
   }
 
-  function updateBehavior(patch: Partial<{ keepRunningInBackground: boolean; preventSleepDuringRuns: boolean }>) {
+  function updateBehavior(
+    patch: Partial<{
+      keepRunningInBackground: boolean;
+      preventSleepDuringRuns: boolean;
+      remoteChatContentEnabled: boolean;
+    }>,
+  ) {
     const current = data.data();
     if (!current) return;
     void action.execute(
@@ -200,10 +206,16 @@ export function GeneralSettings(props: { desktop?: boolean }) {
             keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
             preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
             remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
+            sshEnabled: current.behavior?.sshEnabled ?? true,
             ...patch,
           },
         }),
-      () => data.refresh(),
+      () => {
+        if (typeof patch.remoteChatContentEnabled === 'boolean') {
+          setRemoteChatContentEnabled(patch.remoteChatContentEnabled);
+        }
+        data.refresh();
+      },
     );
   }
 
@@ -390,6 +402,15 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   </Action>
                 </div>
               </Show>
+              <div class="setting-row" data-setting-target="general.remoteChatContent">
+                <SwitchField
+                  label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
+                  description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
+                  checked={settings().behavior?.remoteChatContentEnabled ?? false}
+                  disabled={action.pending()}
+                  onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
+                />
+              </div>
             </div>
           )}
         </Show>

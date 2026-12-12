@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -22,6 +22,7 @@ export { ImpactRows };
  */
 export function ModelRoutes(props: { botId?: string; routeId?: string }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const [editor, setEditor] = createSignal<ModelRoute | 'new'>();
   const [preview, setPreview] = createSignal(false);
@@ -66,6 +67,7 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
         <RouteEditorView
           route={editor() === 'new' ? undefined : (editor() as ModelRoute)}
           catalog={catalog.data()}
+          readOnly={remote.isRemote()}
           onClose={() => setEditor(undefined)}
         />
       }
@@ -157,7 +159,7 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
                             </span>
                             <Icon name="next" />
                           </button>
-                          <div class="live-actions row-secondary smart-route-actions">
+                          <RemoteLockBox inline class="live-actions row-secondary smart-route-actions">
                             <CommandButton
                               action="models.setRouteEnabled"
                               label={
@@ -176,7 +178,7 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
                               }
                               input={() => ({ id: route.id, expectedVersion: route.version, enabled: !route.enabled })}
                             />
-                          </div>
+                          </RemoteLockBox>
                         </li>
                       );
                     }}

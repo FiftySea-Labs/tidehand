@@ -147,6 +147,7 @@ export default function GroupChatScreen() {
   const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<MobileGroupMessage | null>(null);
   const [showInspector, setShowInspector] = useState(false);
+  const [inspectorMode, setInspectorMode] = useState<'inspector' | 'sessions'>('inspector');
   const [sending, setSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -784,7 +785,13 @@ export default function GroupChatScreen() {
           </Pressable>
 
           <View pointerEvents="box-none" style={[styles.titlePillCenterLayer, { paddingHorizontal: 56 }]}>
-            <Pressable onPress={() => setShowInspector(true)} style={styles.titlePillWrap}>
+            <Pressable
+              onPress={() => {
+                setInspectorMode('sessions');
+                setShowInspector(true);
+              }}
+              style={styles.titlePillWrap}
+            >
               <LiquidGlassSurface
                 cornerRadius={999}
                 glassStyle="regular"
@@ -811,7 +818,10 @@ export default function GroupChatScreen() {
 
           <View style={styles.headerEdgeControl}>
             <Pressable
-              onPress={() => setShowInspector(true)}
+              onPress={() => {
+                setInspectorMode('inspector');
+                setShowInspector(true);
+              }}
               hitSlop={8}
               accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
               testID="group.headerMoreButton"
@@ -1097,6 +1107,8 @@ export default function GroupChatScreen() {
 
       <GroupInspectorModal
         visible={showInspector}
+        initialTab={inspectorMode === 'sessions' ? 'sessions' : 'overview'}
+        sessionsOnly={inspectorMode === 'sessions'}
         language={language}
         groupChat={groupChat}
         allBots={bots}

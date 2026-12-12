@@ -9,7 +9,7 @@ import {
   type ToolRuntimeSnapshot,
 } from '../../../shared/model-runtimes';
 import { createHostAction, createHostQuery, desktopBridge, invoke } from '../../app/host';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -26,9 +26,10 @@ const WORKING_PHASES = new Set(['locating', 'downloading', 'verifying', 'install
 
 export function ModelRuntimes() {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const query = createHostQuery<RuntimesInventoryResponse>(
     'models.runtimesInventory',
-    () => ({ checkUpdates: false }),
+    () => (remote.isRemote() ? undefined : { checkUpdates: false }),
     true,
   );
   const action = createHostAction();
@@ -474,51 +475,60 @@ export function ModelRuntimes() {
         }
       />
 
-      <Loading active={query.loading()} />
-      <ErrorNotice error={query.error() ?? action.error()} prefix={errorPrefix()} onRetry={retryLastError} />
-      <Show when={notice()}>
-        <p class="muted runtime-notice" role="status">
-          {notice()}
-        </p>
-      </Show>
-
-      <Show when={query.data()}>
-        {(inv) => (
+      <Show
+        when={!remote.isRemote()}
+        fallback={
           <RemoteLockBox>
-            <div class="settings-rows runtime-prefs-section">
-              <div class="setting-row" data-setting-target="runtimes.autoCheck">
-                <SwitchField
-                  label={t('desktop.settingsModels.runtimesAutoCheck')}
-                  checked={inv().preferences.autoCheck}
-                  disabled={action.pending()}
-                  onChange={(autoCheck) => updatePreferences({ autoCheck })}
-                />
-              </div>
-              <div class="setting-row" data-setting-target="runtimes.autoUpdate">
-                <SwitchField
-                  label={t('desktop.settingsModels.runtimesAutoUpdateManaged')}
-                  checked={inv().preferences.autoUpdateManaged}
-                  disabled={action.pending()}
-                  onChange={(autoUpdateManaged) => updatePreferences({ autoUpdateManaged })}
-                />
-              </div>
-            </div>
-
-            <div class="settings-rows runtime-group-section" data-setting-target="runtimes.list">
-              <h3>{t('desktop.settingsModels.runtimesHarnessesGroup')}</h3>
-              <div class="runtime-tool-list">
-                <For each={harnesses()}>{(tool) => renderToolRow(tool)}</For>
-              </div>
-            </div>
-
-            <div class="settings-rows runtime-group-section">
-              <h3>{t('desktop.settingsModels.runtimesToolchainGroup')}</h3>
-              <div class="runtime-tool-list">
-                <For each={toolchains()}>{(tool) => renderToolRow(tool)}</For>
-              </div>
-            </div>
+            <p class="muted">{t('desktop.base.settingsRemoteRuntimesLocked')}</p>
           </RemoteLockBox>
-        )}
+        }
+      >
+        <Loading active={query.loading()} />
+        <ErrorNotice error={query.error() ?? action.error()} prefix={errorPrefix()} onRetry={retryLastError} />
+        <Show when={notice()}>
+          <p class="muted runtime-notice" role="status">
+            {notice()}
+          </p>
+        </Show>
+
+        <Show when={query.data()}>
+          {(inv) => (
+            <RemoteLockBox>
+              <div class="settings-rows runtime-prefs-section">
+                <div class="setting-row" data-setting-target="runtimes.autoCheck">
+                  <SwitchField
+                    label={t('desktop.settingsModels.runtimesAutoCheck')}
+                    checked={inv().preferences.autoCheck}
+                    disabled={action.pending()}
+                    onChange={(autoCheck) => updatePreferences({ autoCheck })}
+                  />
+                </div>
+                <div class="setting-row" data-setting-target="runtimes.autoUpdate">
+                  <SwitchField
+                    label={t('desktop.settingsModels.runtimesAutoUpdateManaged')}
+                    checked={inv().preferences.autoUpdateManaged}
+                    disabled={action.pending()}
+                    onChange={(autoUpdateManaged) => updatePreferences({ autoUpdateManaged })}
+                  />
+                </div>
+              </div>
+
+              <div class="settings-rows runtime-group-section" data-setting-target="runtimes.list">
+                <h3>{t('desktop.settingsModels.runtimesHarnessesGroup')}</h3>
+                <div class="runtime-tool-list">
+                  <For each={harnesses()}>{(tool) => renderToolRow(tool)}</For>
+                </div>
+              </div>
+
+              <div class="settings-rows runtime-group-section">
+                <h3>{t('desktop.settingsModels.runtimesToolchainGroup')}</h3>
+                <div class="runtime-tool-list">
+                  <For each={toolchains()}>{(tool) => renderToolRow(tool)}</For>
+                </div>
+              </div>
+            </RemoteLockBox>
+          )}
+        </Show>
       </Show>
     </>
   );

@@ -12,6 +12,64 @@
 .session-popover-wrap {
   position: relative;
 }
+.session-popover-wrap.is-title-pill {
+  display: inline-flex;
+  justify-content: center;
+  max-width: 100%;
+}
+.session-title-pill {
+  max-width: min(440px, 56vw);
+  gap: 7px;
+}
+.session-title-pill-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-title-pill-sep {
+  flex: none;
+  color: var(--muted);
+  font-weight: 400;
+}
+.session-title-pill-session {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-weight: 500;
+}
+.session-title-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.session-title-pill-dot.is-running {
+  background: var(--accent);
+}
+.session-title-pill-dot.is-awaiting {
+  background: var(--status-warning);
+}
+.session-title-pill-dot.is-error {
+  background: var(--status-danger);
+}
+.session-title-pill-dot.is-unread_done {
+  background: var(--status-info);
+}
+.session-title-pill-chevron {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--motion-fast) var(--ease-move);
+}
+.session-title-pill.is-open .session-title-pill-chevron {
+  transform: rotate(180deg);
+}
 .session-popover-wrap > .icon-button.is-active {
   background: var(--quiet);
   border-color: var(--field-line);
@@ -25,9 +83,9 @@
   right: 0;
   z-index: 40;
   margin: 0;
-  width: 336px;
-  max-width: min(336px, calc(100vw - 24px));
-  max-height: 460px;
+  width: 360px;
+  max-width: min(380px, calc(100vw - 24px));
+  max-height: min(520px, 68vh);
   padding: 0;
   border-radius: 16px;
   overflow: hidden;
@@ -36,6 +94,34 @@
   gap: 0;
   transform-origin: top right;
   animation: session-popover-in var(--motion-fast) var(--ease-out);
+}
+.action-popover.session-popover.is-centered {
+  left: 50%;
+  right: auto;
+  width: min(380px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  transform-origin: top center;
+  animation: session-popover-in-centered var(--motion-fast) var(--ease-out);
+}
+.action-popover.session-popover.is-portal {
+  position: fixed;
+  z-index: 60;
+  right: auto;
+  transform: none;
+  animation: session-popover-in var(--motion-fast) var(--ease-out);
+}
+.session-row.is-kb-focused {
+  background: var(--hover);
+}
+@keyframes session-popover-in-centered {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
 }
 :root[data-motion="reduce"] .action-popover.session-popover {
   animation: none;

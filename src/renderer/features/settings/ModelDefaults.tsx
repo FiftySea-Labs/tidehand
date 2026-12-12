@@ -172,53 +172,55 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 
       <section class="model-defaults" data-setting-target="routes.subagentAuxiliary">
         <h3>{t('desktop.settingsModels.subagentAndAuxiliaryModels')}</h3>
-        <div class="settings-rows compact-rows">
-          <div class="setting-row">
-            <div class="setting-label">
-              <span>{t('desktop.settingsModels.subagent')}</span>
-              <small class="muted">{t('desktop.settingsModels.usedForChildRunsOn')}</small>
+        <RemoteLockBox>
+          <div class="settings-rows compact-rows">
+            <div class="setting-row">
+              <div class="setting-label">
+                <span>{t('desktop.settingsModels.subagent')}</span>
+                <small class="muted">{t('desktop.settingsModels.usedForChildRunsOn')}</small>
+              </div>
+              <button
+                type="button"
+                class={['model-value-button', { 'is-placeholder': !props.directory?.roleDefaults?.subagent }]}
+                onClick={() => setTarget({ modelRole: 'subagent' })}
+              >
+                <span>
+                  {modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) ||
+                    t('desktop.settingsModels.followTheOriginalModel')}
+                </span>
+                <Icon name="down" />
+              </button>
             </div>
-            <button
-              type="button"
-              class={['model-value-button', { 'is-placeholder': !props.directory?.roleDefaults?.subagent }]}
-              onClick={() => setTarget({ modelRole: 'subagent' })}
-            >
-              <span>
-                {modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) ||
-                  t('desktop.settingsModels.followTheOriginalModel')}
-              </span>
-              <Icon name="down" />
-            </button>
-          </div>
 
-          <div class="setting-row auxiliary-chain-row">
-            <div class="setting-label">
-              <span>{t('desktop.settingsModels.auxiliaryModels')}</span>
-              <small class="muted">{t('desktop.settingsModels.orderedFallbackSlotsForBackground')}</small>
-            </div>
-            <div class="auxiliary-slots">
-              <For each={auxSlots}>
-                {(item) => {
-                  const sel = () => props.directory?.roleDefaults?.auxiliary?.[item.slot] ?? undefined;
-                  const label = () => modelLabel(props.directory, sel());
-                  return (
-                    <div class="auxiliary-slot">
-                      <span class="muted">{auxLabel(item.slot)}</span>
-                      <button
-                        type="button"
-                        class={['model-value-button', { 'is-placeholder': !label() }]}
-                        onClick={() => setTarget(item)}
-                      >
-                        <span>{label() || t('desktop.settingsModels.followTheOriginalModel')}</span>
-                        <Icon name="down" />
-                      </button>
-                    </div>
-                  );
-                }}
-              </For>
+            <div class="setting-row auxiliary-chain-row">
+              <div class="setting-label">
+                <span>{t('desktop.settingsModels.auxiliaryModels')}</span>
+                <small class="muted">{t('desktop.settingsModels.orderedFallbackSlotsForBackground')}</small>
+              </div>
+              <div class="auxiliary-slots">
+                <For each={auxSlots}>
+                  {(item) => {
+                    const sel = () => props.directory?.roleDefaults?.auxiliary?.[item.slot] ?? undefined;
+                    const label = () => modelLabel(props.directory, sel());
+                    return (
+                      <div class="auxiliary-slot">
+                        <span class="muted">{auxLabel(item.slot)}</span>
+                        <button
+                          type="button"
+                          class={['model-value-button', { 'is-placeholder': !label() }]}
+                          onClick={() => setTarget(item)}
+                        >
+                          <span>{label() || t('desktop.settingsModels.followTheOriginalModel')}</span>
+                          <Icon name="down" />
+                        </button>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
             </div>
           </div>
-        </div>
+        </RemoteLockBox>
       </section>
 
       <Show when={target()} keyed>

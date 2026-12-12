@@ -39,6 +39,7 @@ export function WorkspaceLayout(
     onEditInspectorIdentity?: () => void;
     mark: JSX.Element;
     headerLeading?: JSX.Element;
+    headerCenter?: JSX.Element;
     actions?: JSX.Element;
     inspectorActions?: JSX.Element;
     scrollRef?: (element: HTMLDivElement) => void;
@@ -126,29 +127,34 @@ export function WorkspaceLayout(
             {props.headerLeading}
           </div>
           <h1>
-            <button
-              ref={titleButton}
-              class="entity-title"
-              type="button"
-              aria-expanded={props.panel.open ? 'true' : 'false'}
-              aria-controls={inspectorId}
-              title={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
-              onClick={props.panel.toggle}
+            <Show
+              when={props.headerCenter}
+              fallback={
+                <button
+                  ref={titleButton}
+                  class="entity-title"
+                  type="button"
+                  aria-expanded={props.panel.open ? 'true' : 'false'}
+                  aria-controls={inspectorId}
+                  title={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
+                  onClick={props.panel.toggle}
+                >
+                  {props.mark}
+                  <span>{props.name}</span>
+                </button>
+              }
             >
-              {props.mark}
-              <span>{props.name}</span>
-            </button>
+              {props.headerCenter}
+            </Show>
           </h1>
           <div class="entity-actions">
             {props.actions}
-            <Show when={!props.panel.open}>
-              <IconButton
-                class="outlined"
-                icon="sidebarRight"
-                label={t('desktop.base.showDetails')}
-                onClick={props.panel.toggle}
-              />
-            </Show>
+            <IconButton
+              class={['outlined', { 'is-active': props.panel.open }].filter(Boolean).join(' ')}
+              icon="sidebarRight"
+              label={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
+              onClick={props.panel.toggle}
+            />
           </div>
         </header>
         <Show

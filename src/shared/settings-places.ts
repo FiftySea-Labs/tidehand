@@ -284,6 +284,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.keepRunningInBackground',
     'general.preventSleepDuringRuns',
     'general.launchAtLogin',
+    'general.remoteChatContent',
   ],
   appearance: [
     'appearance.mode',
@@ -304,7 +305,6 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'notifications.failure',
     'notifications.sound',
     'notifications.summarize',
-    'notifications.quietHours',
   ],
   shortcuts: [
     'shortcuts.list',
@@ -327,8 +327,8 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   remote: ['remote.access', 'remote.pairing', 'remote.audit'],
   permissions: [
     'permissions.systemPermissions',
-    'permissions.remoteChatContent',
     'permissions.sshTools',
+    'notifications.quietHours',
     'permissions.authorizedFolders',
     'permissions.savedApprovalRules',
     'permissions.encryptedVault',

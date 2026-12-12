@@ -5,10 +5,11 @@ import {
   type SessionFilterTab,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
-import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
+import { AnchoredMenuPortal, computeAnchoredMenuPosition, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
 import type { Bot, Conversation, ConversationMessage } from './live-types';
@@ -26,6 +27,10 @@ export function SessionPopover(props: {
   draftSessionId?: string;
   canSplit?: boolean;
   secondarySessionId?: string;
+  triggerVariant?: 'icon' | 'titlePill';
+  titleLabel?: string;
+  sessionTitle?: string;
+  mark?: JSX.Element;
   onSelect: (id: string) => void;
   onOpenSplit?: (id: string) => void;
   onStopSession?: (sessionId: string) => void;
@@ -35,6 +40,10 @@ export function SessionPopover(props: {
 }) {
   const { t } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
+  let triggerBtnRef: HTMLButtonElement | undefined;
+  let popoverRef: HTMLDivElement | undefined;
+  let listRef: HTMLDivElement | undefined;
+  let searchInputRef: HTMLInputElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [filterTab, setFilterTab] = createSignal<SessionFilterTab>('all');
@@ -43,35 +52,102 @@ export function SessionPopover(props: {
   const [titleDraft, setTitleDraft] = createSignal('');
   const [deleting, setDeleting] = createSignal<Conversation>();
   const [menuSessionId, setMenuSessionId] = createSignal<string>();
+  const [kbIdx, setKbIdx] = createSignal(-1);
+  const [portalStyle, setPortalStyle] = createSignal<{
+    top: string;
+    left: string;
+    width: string;
+    'max-height': string;
+  }>();
+
+  function updatePopoverPosition() {
+    if (!triggerBtnRef) return;
+    const rect = triggerBtnRef.getBoundingClientRect();
+    const width = Math.min(isTitlePill() ? 380 : 360, Math.max(260, window.innerWidth - 24));
+    const maxHeight = Math.min(520, Math.round(window.innerHeight * 0.68));
+    const pos = computeAnchoredMenuPosition({
+      anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+      menuWidth: width,
+      menuHeight: maxHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      align: isTitlePill() ? 'center' : 'end',
+      maxHeight,
+    });
+    setPortalStyle({
+      top: `${pos.top}px`,
+      left: `${pos.left}px`,
+      width: `${width}px`,
+      'max-height': `${pos.maxHeight}px`,
+    });
+  }
+
+  function closePopover(restoreFocus = false) {
+    setOpen(false);
+    setMenuSessionId(undefined);
+    setKbIdx(-1);
+    if (restoreFocus) {
+      queueMicrotask(() => triggerBtnRef?.focus());
+    }
+  }
 
   const onPointerDown = (event: PointerEvent) => {
     if (!open()) return;
     const target = event.target as Element | null;
     if (target?.closest('[data-anchored-menu-portal="true"]')) return;
+    if (popoverRef && popoverRef.contains(target as Node)) return;
     if (wrapRef && !wrapRef.contains(target as Node)) {
-      setOpen(false);
-      setMenuSessionId(undefined);
+      closePopover(false);
     }
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (open() && event.key === 'Escape') {
+    if (!open() || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
       event.preventDefault();
       if (menuSessionId()) {
         setMenuSessionId(undefined);
       } else {
-        setOpen(false);
+        closePopover(true);
+      }
+      return;
+    }
+    if (menuSessionId()) return;
+    const ids = navigableSessionIds();
+    if (event.key === 'ArrowDown' && ids.length > 0) {
+      event.preventDefault();
+      setKbIdx((cur) => (cur + 1) % ids.length);
+    } else if (event.key === 'ArrowUp' && ids.length > 0) {
+      event.preventDefault();
+      setKbIdx((cur) => (cur <= 0 ? ids.length - 1 : cur - 1));
+    } else if (event.key === 'Enter' && ids.length > 0) {
+      const targetId = kbIdx() >= 0 ? ids[kbIdx()] : ids[0];
+      if (targetId && document.activeElement === searchInputRef) {
+        event.preventDefault();
+        choose(targetId);
       }
     }
   };
+  const onResize = () => {
+    if (open()) updatePopoverPosition();
+  };
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('keydown', onKeyDown);
+  window.addEventListener('resize', onResize);
   onCleanup(() => {
     document.removeEventListener('pointerdown', onPointerDown);
     document.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('resize', onResize);
   });
 
   createEffect(open, (isOpen) => {
-    if (!isOpen) setMenuSessionId(undefined);
+    if (!isOpen) {
+      setMenuSessionId(undefined);
+      setKbIdx(-1);
+    } else {
+      setKbIdx(-1);
+      updatePopoverPosition();
+      queueMicrotask(() => searchInputRef?.focus());
+    }
   });
 
   const search = createHostQuery<{ session: Conversation; message?: ConversationMessage }[]>(
@@ -147,6 +223,28 @@ export function SessionPopover(props: {
     ),
   );
 
+  const navigableSessionIds = createMemo(() => {
+    if (query().trim()) {
+      return (search.data() ?? []).map((hit) => hit.session.id);
+    }
+    return [...pinnedSessions().map((s) => s.id), ...unpinnedGrouped().flatMap((g) => g.items.map((s) => s.id))];
+  });
+
+  const kbFocusedSessionId = createMemo(() => {
+    const idx = kbIdx();
+    const ids = navigableSessionIds();
+    return idx >= 0 && idx < ids.length ? ids[idx] : undefined;
+  });
+
+  createEffect(
+    () => ({ isOpen: open(), id: kbFocusedSessionId() }),
+    ({ isOpen, id }) => {
+      if (!isOpen || !id || !listRef) return;
+      const el = listRef.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(id)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    },
+  );
+
   const showFooter = () =>
     Boolean(props.selected && ((props.onPromoteToFlow && !props.bot.archived) || props.onExport));
   const showSaveAsFlow = () => Boolean(props.selected && props.onPromoteToFlow && !props.bot.archived);
@@ -189,286 +287,349 @@ export function SessionPopover(props: {
     { id: 'archived', label: t('common.session.filterArchived'), count: counts().archived },
   ];
 
+  const isTitlePill = () => props.triggerVariant === 'titlePill';
+  const activeSessionSubtitle = () => {
+    const title = props.sessionTitle?.trim();
+    if (!title || title === props.titleLabel?.trim()) return '';
+    return title;
+  };
+
   return (
-    <div ref={wrapRef} class="session-popover-wrap">
-      <button
-        type="button"
-        class={['icon-button outlined session-trigger-btn', { 'is-active': open() }]}
-        aria-expanded={open() ? 'true' : 'false'}
-        aria-haspopup="dialog"
-        aria-label={t('desktop.base.conversations')}
-        title={t('desktop.base.conversations')}
-        onClick={() => setOpen((v) => !v)}
+    <div ref={wrapRef} class={['session-popover-wrap', { 'is-title-pill': isTitlePill() }]}>
+      <Show
+        when={isTitlePill()}
+        fallback={
+          <button
+            ref={triggerBtnRef}
+            type="button"
+            class={['icon-button outlined session-trigger-btn', { 'is-active': open() }]}
+            aria-expanded={open() ? 'true' : 'false'}
+            aria-haspopup="dialog"
+            aria-label={t('desktop.base.conversations')}
+            title={t('desktop.base.conversations')}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <Icon name="history" />
+            <Show when={triggerBadgeState() !== 'idle'}>
+              <span class={`session-trigger-dot is-${triggerBadgeState()}`} aria-hidden="true" />
+            </Show>
+          </button>
+        }
       >
-        <Icon name="history" />
-        <Show when={triggerBadgeState() !== 'idle'}>
-          <span class={`session-trigger-dot is-${triggerBadgeState()}`} aria-hidden="true" />
-        </Show>
-      </button>
+        <button
+          ref={triggerBtnRef}
+          type="button"
+          class={['entity-title session-title-pill', { 'is-open': open() }]}
+          aria-expanded={open() ? 'true' : 'false'}
+          aria-haspopup="dialog"
+          aria-label={t('desktop.base.conversations')}
+          title={t('desktop.base.conversations')}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {props.mark}
+          <span class="session-title-pill-name">{props.titleLabel ?? props.bot.name}</span>
+          <Show when={activeSessionSubtitle()}>
+            {(subtitle) => (
+              <>
+                <span class="session-title-pill-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span class="session-title-pill-session">{subtitle()}</span>
+              </>
+            )}
+          </Show>
+          <Show when={triggerBadgeState() !== 'idle'}>
+            <span class={`session-title-pill-dot is-${triggerBadgeState()}`} aria-hidden="true" />
+          </Show>
+          <span class="session-title-pill-chevron" aria-hidden="true">
+            <Icon name="down" size="xs" />
+          </span>
+        </button>
+      </Show>
 
       <Show when={open()}>
-        <div role="dialog" aria-label={t('desktop.base.conversations')} class="action-popover session-popover">
-          {/* Flush top command bar: borderless search + soft-accent New button */}
-          <div class="session-popover-head">
-            <label class="session-popover-search">
-              <Icon name="search" />
-              <input
-                type="search"
-                aria-label={t('desktop.base.search')}
-                placeholder={t('desktop.bots.searchConversations')}
-                value={query()}
-                onInput={(e) => setQuery(e.currentTarget.value)}
-              />
-            </label>
-            <button
-              type="button"
-              class="session-new-btn"
-              disabled={props.bot.archived}
-              title={t('desktop.base.newConversation')}
-              onClick={() => choose('new')}
-            >
-              <Icon name="plus" />
-              <span>{t('desktop.base.new')}</span>
-            </button>
-          </div>
-
-          {/* 4-way status filter pills */}
-          <Show when={!query().trim()}>
-            <div class="session-filter-tabs" role="tablist">
-              <For each={filterTabs()}>
-                {(tab) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filterTab() === tab.id ? 'true' : 'false'}
-                    class={['session-filter-tab', { 'is-active': filterTab() === tab.id }]}
-                    onClick={() => setFilterTab(tab.id)}
-                  >
-                    <span>{tab.label}</span>
-                    <Show when={tab.count > 0}>
-                      <span class="session-filter-count">{tab.count}</span>
-                    </Show>
-                  </button>
-                )}
-              </For>
+        <Portal mount={document.body}>
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label={t('desktop.base.conversations')}
+            class={['action-popover session-popover is-portal', { 'is-centered': isTitlePill() }]}
+            style={portalStyle()}
+          >
+            {/* Flush top command bar: borderless search + soft-accent New button */}
+            <div class="session-popover-head">
+              <label class="session-popover-search">
+                <Icon name="search" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  aria-label={t('desktop.base.search')}
+                  placeholder={t('desktop.bots.searchConversations')}
+                  value={query()}
+                  onInput={(e) => setQuery(e.currentTarget.value)}
+                />
+              </label>
+              <button
+                type="button"
+                class="session-new-btn"
+                disabled={props.bot.archived}
+                title={t('desktop.base.newConversation')}
+                onClick={() => choose('new')}
+              >
+                <Icon name="plus" />
+                <span>{t('desktop.base.new')}</span>
+              </button>
             </div>
-          </Show>
 
-          {/* Scrollable recency-grouped session list or live search results */}
-          <div class="session-popover-list">
-            <Show
-              when={query().trim()}
-              fallback={
-                <>
-                  <Show when={pinnedSessions().length > 0}>
-                    <div class="session-group">
-                      <div class="session-group-label">{t('common.session.groupPinned')}</div>
-                      <For each={pinnedSessions()}>
-                        {(item) => (
-                          <SessionRow
-                            botId={props.bot.id}
-                            session={item}
-                            runtimeState={effectiveState(item)}
-                            current={item.id === props.selected}
-                            canSplit={props.canSplit && item.id !== props.selected && !item.archived}
-                            isSecondary={item.id === props.secondarySessionId}
-                            menuOpen={menuSessionId() === item.id}
-                            onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
-                            onCloseMenu={() => setMenuSessionId(undefined)}
-                            compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
-                            onSelect={() => choose(item.id)}
-                            onOpenSplit={
-                              props.onOpenSplit
-                                ? () => {
-                                    setOpen(false);
-                                    props.onOpenSplit?.(item.id);
-                                  }
-                                : undefined
-                            }
-                            onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
-                            onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
-                            onExport={
-                              props.onExport
-                                ? () => {
-                                    setOpen(false);
-                                    props.onExport?.(item.id);
-                                  }
-                                : undefined
-                            }
-                            onPromoteToFlow={
-                              props.onPromoteToFlow && !props.bot.archived
-                                ? () => {
-                                    setOpen(false);
-                                    props.onPromoteToFlow?.(item.id);
-                                  }
-                                : undefined
-                            }
-                            onRename={() => startRename(item)}
-                            onDelete={() => startDelete(item)}
-                          />
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <Show
-                    when={unpinnedGrouped().length > 0 || pinnedSessions().length > 0}
-                    fallback={<Empty icon="chat" compact label={t('desktop.base.noConversation')} />}
-                  >
-                    <For each={unpinnedGrouped()}>
-                      {(group) => (
-                        <div class="session-group">
-                          <div class="session-group-label">{bucketLabel(group.bucket)}</div>
-                          <For each={group.items}>
-                            {(item) => (
-                              <SessionRow
-                                botId={props.bot.id}
-                                session={item}
-                                runtimeState={effectiveState(item)}
-                                current={item.id === props.selected}
-                                canSplit={props.canSplit && item.id !== props.selected && !item.archived}
-                                isSecondary={item.id === props.secondarySessionId}
-                                menuOpen={menuSessionId() === item.id}
-                                onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
-                                onCloseMenu={() => setMenuSessionId(undefined)}
-                                compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
-                                onSelect={() => choose(item.id)}
-                                onOpenSplit={
-                                  props.onOpenSplit
-                                    ? () => {
-                                        setOpen(false);
-                                        props.onOpenSplit?.(item.id);
-                                      }
-                                    : undefined
-                                }
-                                onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
-                                onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
-                                onExport={
-                                  props.onExport
-                                    ? () => {
-                                        setOpen(false);
-                                        props.onExport?.(item.id);
-                                      }
-                                    : undefined
-                                }
-                                onPromoteToFlow={
-                                  props.onPromoteToFlow && !props.bot.archived
-                                    ? () => {
-                                        setOpen(false);
-                                        props.onPromoteToFlow?.(item.id);
-                                      }
-                                    : undefined
-                                }
-                                onRename={() => startRename(item)}
-                                onDelete={() => startDelete(item)}
-                              />
-                            )}
-                          </For>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-
-                  <Show when={filterTab() === 'all' && activeSystemSessions().length > 0}>
+            {/* 4-way status filter pills */}
+            <Show when={!query().trim()}>
+              <div class="session-filter-tabs" role="tablist">
+                <For each={filterTabs()}>
+                  {(tab) => (
                     <button
                       type="button"
-                      class="session-archive-toggle"
-                      aria-expanded={showSystem() ? 'true' : 'false'}
-                      onClick={() => setShowSystem((v) => !v)}
+                      role="tab"
+                      aria-selected={filterTab() === tab.id ? 'true' : 'false'}
+                      class={['session-filter-tab', { 'is-active': filterTab() === tab.id }]}
+                      onClick={() => setFilterTab(tab.id)}
                     >
-                      <span>
-                        {t('desktop.bots.automationSourceRecords')} ({activeSystemSessions().length})
-                      </span>
-                      <Icon name={showSystem() ? 'up' : 'down'} />
-                    </button>
-                    <Show when={showSystem()}>
-                      <For each={activeSystemSessions()}>
-                        {(item) => (
-                          <SessionRow
-                            botId={props.bot.id}
-                            session={item}
-                            runtimeState={effectiveState(item)}
-                            current={item.id === props.selected}
-                            systemRecord
-                            menuOpen={menuSessionId() === item.id}
-                            onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
-                            onCloseMenu={() => setMenuSessionId(undefined)}
-                            compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
-                            onSelect={() => choose(item.id)}
-                            onRename={() => startRename(item)}
-                            onDelete={() => startDelete(item)}
-                          />
-                        )}
-                      </For>
-                    </Show>
-                  </Show>
-                </>
-              }
-            >
-              <Loading active={search.loading()} />
-              <ErrorNotice error={search.error()} onRetry={search.refresh} />
-              <Show
-                when={(search.data()?.length ?? 0) > 0}
-                fallback={
-                  <Show when={!search.loading()}>
-                    <Empty icon="search" compact label={t('desktop.base.noResults')} />
-                  </Show>
-                }
-              >
-                <For each={search.data()}>
-                  {(hit) => (
-                    <button type="button" class="session-search-hit" onClick={() => choose(hit.session.id)}>
-                      <span class="session-search-hit-head">
-                        <strong>{hit.session.title}</strong>
-                        <small class="session-row-time">
-                          {formatCompactSessionTime(hit.session.updatedAt, Date.now(), compactTimeLabels())}
-                        </small>
-                      </span>
-                      <Show when={hit.message}>
-                        {(msg) => <small class="session-search-hit-snippet">{msg().text}</small>}
+                      <span>{tab.label}</span>
+                      <Show when={tab.count > 0}>
+                        <span class="session-filter-count">{tab.count}</span>
                       </Show>
                     </button>
                   )}
                 </For>
-              </Show>
+              </div>
             </Show>
-          </div>
 
-          {/* Labeled current-conversation actions bar */}
-          <Show when={showFooter()}>
-            <div class="session-popover-footer">
-              <Show when={showSaveAsFlow()}>
-                <button
-                  type="button"
-                  class="session-footer-btn"
-                  onClick={() => {
-                    setOpen(false);
-                    props.onPromoteToFlow?.(props.selected!);
-                  }}
+            {/* Scrollable recency-grouped session list or live search results */}
+            <div ref={listRef} class="session-popover-list">
+              <Show
+                when={query().trim()}
+                fallback={
+                  <>
+                    <Show when={pinnedSessions().length > 0}>
+                      <div class="session-group">
+                        <div class="session-group-label">{t('common.session.groupPinned')}</div>
+                        <For each={pinnedSessions()}>
+                          {(item) => (
+                            <SessionRow
+                              botId={props.bot.id}
+                              session={item}
+                              runtimeState={effectiveState(item)}
+                              current={item.id === props.selected}
+                              kbFocused={kbFocusedSessionId() === item.id}
+                              canSplit={props.canSplit && item.id !== props.selected && !item.archived}
+                              isSecondary={item.id === props.secondarySessionId}
+                              menuOpen={menuSessionId() === item.id}
+                              onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
+                              onCloseMenu={() => setMenuSessionId(undefined)}
+                              compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
+                              onSelect={() => choose(item.id)}
+                              onOpenSplit={
+                                props.onOpenSplit
+                                  ? () => {
+                                      setOpen(false);
+                                      props.onOpenSplit?.(item.id);
+                                    }
+                                  : undefined
+                              }
+                              onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
+                              onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
+                              onExport={
+                                props.onExport
+                                  ? () => {
+                                      setOpen(false);
+                                      props.onExport?.(item.id);
+                                    }
+                                  : undefined
+                              }
+                              onPromoteToFlow={
+                                props.onPromoteToFlow && !props.bot.archived
+                                  ? () => {
+                                      setOpen(false);
+                                      props.onPromoteToFlow?.(item.id);
+                                    }
+                                  : undefined
+                              }
+                              onRename={() => startRename(item)}
+                              onDelete={() => startDelete(item)}
+                            />
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+
+                    <Show
+                      when={unpinnedGrouped().length > 0 || pinnedSessions().length > 0}
+                      fallback={<Empty icon="chat" compact label={t('desktop.base.noConversation')} />}
+                    >
+                      <For each={unpinnedGrouped()}>
+                        {(group) => (
+                          <div class="session-group">
+                            <div class="session-group-label">{bucketLabel(group.bucket)}</div>
+                            <For each={group.items}>
+                              {(item) => (
+                                <SessionRow
+                                  botId={props.bot.id}
+                                  session={item}
+                                  runtimeState={effectiveState(item)}
+                                  current={item.id === props.selected}
+                                  kbFocused={kbFocusedSessionId() === item.id}
+                                  canSplit={props.canSplit && item.id !== props.selected && !item.archived}
+                                  isSecondary={item.id === props.secondarySessionId}
+                                  menuOpen={menuSessionId() === item.id}
+                                  onToggleMenu={() =>
+                                    setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))
+                                  }
+                                  onCloseMenu={() => setMenuSessionId(undefined)}
+                                  compactTime={formatCompactSessionTime(
+                                    item.updatedAt,
+                                    Date.now(),
+                                    compactTimeLabels(),
+                                  )}
+                                  onSelect={() => choose(item.id)}
+                                  onOpenSplit={
+                                    props.onOpenSplit
+                                      ? () => {
+                                          setOpen(false);
+                                          props.onOpenSplit?.(item.id);
+                                        }
+                                      : undefined
+                                  }
+                                  onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
+                                  onCompact={
+                                    props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined
+                                  }
+                                  onExport={
+                                    props.onExport
+                                      ? () => {
+                                          setOpen(false);
+                                          props.onExport?.(item.id);
+                                        }
+                                      : undefined
+                                  }
+                                  onPromoteToFlow={
+                                    props.onPromoteToFlow && !props.bot.archived
+                                      ? () => {
+                                          setOpen(false);
+                                          props.onPromoteToFlow?.(item.id);
+                                        }
+                                      : undefined
+                                  }
+                                  onRename={() => startRename(item)}
+                                  onDelete={() => startDelete(item)}
+                                />
+                              )}
+                            </For>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+
+                    <Show when={filterTab() === 'all' && activeSystemSessions().length > 0}>
+                      <button
+                        type="button"
+                        class="session-archive-toggle"
+                        aria-expanded={showSystem() ? 'true' : 'false'}
+                        onClick={() => setShowSystem((v) => !v)}
+                      >
+                        <span>
+                          {t('desktop.bots.automationSourceRecords')} ({activeSystemSessions().length})
+                        </span>
+                        <Icon name={showSystem() ? 'up' : 'down'} />
+                      </button>
+                      <Show when={showSystem()}>
+                        <For each={activeSystemSessions()}>
+                          {(item) => (
+                            <SessionRow
+                              botId={props.bot.id}
+                              session={item}
+                              runtimeState={effectiveState(item)}
+                              current={item.id === props.selected}
+                              kbFocused={kbFocusedSessionId() === item.id}
+                              systemRecord
+                              menuOpen={menuSessionId() === item.id}
+                              onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
+                              onCloseMenu={() => setMenuSessionId(undefined)}
+                              compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
+                              onSelect={() => choose(item.id)}
+                              onRename={() => startRename(item)}
+                              onDelete={() => startDelete(item)}
+                            />
+                          )}
+                        </For>
+                      </Show>
+                    </Show>
+                  </>
+                }
+              >
+                <Loading active={search.loading()} />
+                <ErrorNotice error={search.error()} onRetry={search.refresh} />
+                <Show
+                  when={(search.data()?.length ?? 0) > 0}
+                  fallback={
+                    <Show when={!search.loading()}>
+                      <Empty icon="search" compact label={t('desktop.base.noResults')} />
+                    </Show>
+                  }
                 >
-                  <Icon name="checklist" />
-                  <span>{t('desktop.bots.saveAsFlow')}</span>
-                </button>
-              </Show>
-              <Show when={showSaveAsFlow() && showExport()}>
-                <span class="session-footer-sep" aria-hidden="true" />
-              </Show>
-              <Show when={showExport()}>
-                <button
-                  type="button"
-                  class="session-footer-btn"
-                  onClick={() => {
-                    setOpen(false);
-                    props.onExport?.(props.selected!);
-                  }}
-                >
-                  <Icon name="upload" />
-                  <span>{t('desktop.bots.exportMarkdown')}</span>
-                </button>
+                  <For each={search.data()}>
+                    {(hit) => (
+                      <button type="button" class="session-search-hit" onClick={() => choose(hit.session.id)}>
+                        <span class="session-search-hit-head">
+                          <strong>{hit.session.title}</strong>
+                          <small class="session-row-time">
+                            {formatCompactSessionTime(hit.session.updatedAt, Date.now(), compactTimeLabels())}
+                          </small>
+                        </span>
+                        <Show when={hit.message}>
+                          {(msg) => <small class="session-search-hit-snippet">{msg().text}</small>}
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </Show>
               </Show>
             </div>
-          </Show>
-        </div>
+
+            {/* Labeled current-conversation actions bar */}
+            <Show when={showFooter()}>
+              <div class="session-popover-footer">
+                <Show when={showSaveAsFlow()}>
+                  <button
+                    type="button"
+                    class="session-footer-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      props.onPromoteToFlow?.(props.selected!);
+                    }}
+                  >
+                    <Icon name="checklist" />
+                    <span>{t('desktop.bots.saveAsFlow')}</span>
+                  </button>
+                </Show>
+                <Show when={showSaveAsFlow() && showExport()}>
+                  <span class="session-footer-sep" aria-hidden="true" />
+                </Show>
+                <Show when={showExport()}>
+                  <button
+                    type="button"
+                    class="session-footer-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      props.onExport?.(props.selected!);
+                    }}
+                  >
+                    <Icon name="upload" />
+                    <span>{t('desktop.bots.exportMarkdown')}</span>
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </Portal>
       </Show>
 
       <Show when={renaming()} keyed>
@@ -518,6 +679,7 @@ function SessionRow(props: {
   session: Conversation;
   runtimeState: ConversationRuntimeState;
   current: boolean;
+  kbFocused?: boolean;
   systemRecord?: boolean;
   canSplit?: boolean;
   isSecondary?: boolean;
@@ -580,7 +742,11 @@ function SessionRow(props: {
 
   return (
     <div
-      class={['session-row', { 'is-current': props.current, 'is-menu-open': props.menuOpen }]}
+      data-session-id={props.session.id}
+      class={[
+        'session-row',
+        { 'is-current': props.current, 'is-menu-open': props.menuOpen, 'is-kb-focused': props.kbFocused },
+      ]}
       onContextMenu={(e) => {
         e.preventDefault();
         setContextPoint({ x: e.clientX, y: e.clientY });

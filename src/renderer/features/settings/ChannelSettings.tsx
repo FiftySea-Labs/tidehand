@@ -61,7 +61,7 @@ function channelDotClass(item: ChannelItem): string {
 export function ChannelSettings() {
   const { t } = usePreferences();
   const remote = useRemoteContext();
-  const channels = createHostQuery<ChannelItem[]>('channels.list', () => (remote.isRemote() ? undefined : {}), true);
+  const channels = createHostQuery<ChannelItem[]>('channels.list', () => ({}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}), true);
   const [editor, setEditor] = createSignal<EditorTarget>();
 
@@ -80,10 +80,10 @@ export function ChannelSettings() {
         </div>
       </div>
 
-      <RemoteLockBox class="apps-connected-panel">
-        <Loading active={channels.loading()} />
-        <ErrorNotice error={channels.error()} onRetry={channels.refresh} />
+      <Loading active={channels.loading()} />
+      <ErrorNotice error={channels.error()} onRetry={channels.refresh} />
 
+      <RemoteLockBox class="apps-connected-panel">
         <Show
           when={channels.data()?.length}
           fallback={

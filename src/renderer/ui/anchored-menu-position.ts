@@ -18,14 +18,19 @@ export function computeAnchoredMenuPosition(params: {
   menuHeight: number;
   viewportWidth: number;
   viewportHeight: number;
-  align?: 'start' | 'end';
+  align?: 'start' | 'center' | 'end';
   maxHeight?: number;
 }): MenuPosition {
   const { anchorRect, menuWidth, menuHeight, viewportWidth, viewportHeight } = params;
   const align = params.align ?? 'end';
   const maxAllowed = params.maxHeight ?? 360;
 
-  const preferredLeft = align === 'start' ? anchorRect.left : anchorRect.right - menuWidth;
+  const preferredLeft =
+    align === 'start'
+      ? anchorRect.left
+      : align === 'center'
+        ? (anchorRect.left + anchorRect.right) / 2 - menuWidth / 2
+        : anchorRect.right - menuWidth;
   const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - menuWidth - VIEWPORT_MARGIN);
   const left = Math.min(Math.max(VIEWPORT_MARGIN, preferredLeft), maxLeft);
 
