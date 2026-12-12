@@ -27,7 +27,7 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
 
 ## Requirements & Contracts
 
-### 1. Unattended Browser Auth Fallback Suppression (`src/main/policy/run-guardrails.ts`, `src/main/domains/tools/browser-runner.ts`, `src/main/domains/bots/run-lifecycle.ts`, `src/main/domains/flows.ts`, `src/main/domains/object-calls.ts`)
+### 1. Unattended Browser Auth Fallback Suppression (`src/main/policy/run-guardrails.ts`, `src/main/browser/driver/page-tools.ts`, `src/main/domains/tools/browser-runner.ts`, `src/main/domains/bots/run-lifecycle.ts`, `src/main/domains/flows.ts`, `src/main/domains/object-calls.ts`)
 
 - **Stage tracking (`src/main/policy/run-guardrails.ts`)**:
   - Extend `RunGuardrailStageRow` with two transient stage-only fields (never persisted to `run.result`):
@@ -56,12 +56,16 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
     3. `params.hasNoUpdateSignal === false` (quiet `noUpdate` runs still surface login walls).
     4. `params.explicitHandoff !== true`.
     5. `params.alternateNavAfter === true`.
-    6. `params.text` has non-empty trimmed content AND does **not** reference the blocked domain (exact `domain`, `www.`-stripped host, or bare registrable domain label for standard hosts) AND does **not** contain sign-in / login / auth-blocker phrases (EN or ZH, e.g. `sign in`, `sign-in`, `log in`, `login wall`, `logged out`, `auth required`, `session expired`, `captcha`, `需要登录`, `请登录`, `请先登录`, `登录墙`, `登录失效`, `登录已过期`, `未登录`, `需要认证`, `需要验证`).
+    6. `params.text` has non-empty trimmed content, is **not** a bare `[[no-update]]` marker, does **not** reference the blocked domain (exact `domain`, `www.`-stripped host, or registrable eTLD+1 domain across sibling subdomains such as `sso.company.com` ↔ `app.company.com` and two-part public suffixes like `.com.cn`/`.co.uk`, matching cleanly even before sentence-ending punctuation like `.`), AND does **not** contain sign-in / login / auth-blocker phrases (EN or ZH, including `sign in`, `sign-in`, `signed out`, `not logged in`, `not signed in`, `log in`, `logged out`, `unauthenticated`, `unauthorized`, `access denied`, `auth/credentials/token/session expired|required|invalid`, `captcha`, `re-auth`, `需要登录`/`要求登录`/`需登录`/`请登录`/`扫码登录`/`登录后`/`登录页`/`登录墙`/`登录失效`/`登录已过期`/`未登录`/`会话过期`/`需要认证`/`身份验证`/`授权失效`/`验证码` and `登陆` variants).
+- **Browser `browser_read` signal parity (`src/main/browser/driver/page-tools.ts`)**:
+  - Run `probeVisibleSensitiveForms(page)` and `detectPageSignals({ url, title, text, hasPasswordInput })` inside `executeBrowserRead()` and attach `signals` whenever non-empty, matching `executeBrowserNavigate`, `executeBrowserSnapshot`, and `executeBrowserEvaluate`. This guarantees reading a login-walled or challenge page emits `signals.loginWall` / `signals.challenge` and can never accidentally clear or bypass `browserAuthRequired`.
 - **Browser runner hook (`src/main/domains/tools/browser-runner.ts`)**:
   - When `name === BROWSER_HANDOFF_SPEC.name && unattended`, call `recordRunBrowserAuthRequired(..., { explicitHandoff: true })`.
-  - When `signals?.loginWall !== true` and `resultUrl` is present on page-reading/navigation tools (`browser_open`, `browser_navigate`, `browser_snapshot`, `browser_read`, `browser_evaluate`), call `recordRunBrowserNonLoginProgress(store, execution.run.id, resultUrl)`.
+  - When `signals?.loginWall !== true` **and** `!signals?.challenge` and `resultUrl` is present on page-reading/navigation tools (`browser_open`, `browser_navigate`, `browser_snapshot`, `browser_read`, `browser_evaluate`), call `recordRunBrowserNonLoginProgress(store, execution.run.id, resultUrl)`.
 - **Child run propagation (`src/main/domains/object-calls.ts`)**:
-  - Propagate child `browserAuthRequired` with `{ explicitHandoff: true }` so an already-settled child login-wall notice is preserved conservatively on the parent run unless the parent clears the same origin directly.
+  - Propagate child `browserAuthRequired` including `url` (when present) and `{ explicitHandoff: true }` so an already-settled child login-wall notice is preserved conservatively on the parent run unless the parent clears the same origin directly.
+- **Concurrent browser call ordering (fail-closed trade-off)**:
+  - If a turn invokes `browser_open(normalSite)` and `browser_open(loginWallSite)` concurrently and `normalSite` completes before `loginWallSite`, `recordRunBrowserNonLoginProgress` is a no-op (no staged login wall yet) and the subsequent `recordRunBrowserAuthRequired` resets `browserAuthAlternateNavAfter = false`. This is intentionally fail-closed so an ambiguous concurrent race never suppresses a genuine login wall.
 - **Settlement (`src/main/domains/bots/run-lifecycle.ts`, `src/main/domains/flows.ts`)**:
   - Compute `effectiveBrowserAuth`: omit `guardrailNotices.browserAuthRequired` when `shouldSuppressRecoveredBrowserAuth(...)` returns `true` (using `hasNoUpdateSignal = Boolean(noUpdateStage || isBareNoUpdate)` in BOT settlement and `Boolean(noUpdateStage || quietMarker)` in Flow settlement).
 
@@ -69,8 +73,10 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
 
 - **`packages/remote-protocol/src/entity-attention.ts`**:
   - Update `classifyInboxItemChip()` so `failed_bot_turn` checks `item.payload?.browserAuthRequired -> 'browser_auth'` and `item.payload?.unattendedBlocked -> 'unattended_blocked'`, matching `failed_flow_run`.
-- **`packages/remote-protocol/src/inbox.ts`**:
-  - Export `resolveInboxItemKindLabelKey(item: Pick<UnifiedInboxItem, 'kind'> & { payload?: Record<string, unknown> }): string`:
+- **`packages/remote-protocol/src/inbox.ts` & Host triage history (`inbox-types.ts`, `inbox.ts`, `inbox-sources.ts`)**:
+  - Add optional `kindLabelKey?: string` to `ResolvedInboxItem` (and `InboxTriageRecord`), persisted only when a dismissed item's resolved label key differs from `inbox.kind.${kind}` (e.g. `inbox.kind.browser_auth_required` / `inbox.kind.unattended_blocked`) and forwarded in `collectResolvedHistory()` so Handled rows preserve the exact guardrail label across Desktop and Mobile.
+  - Export `resolveInboxItemKindLabelKey(item: Pick<UnifiedInboxItem, 'kind'> & { payload?: Record<string, unknown>; kindLabelKey?: string }): string`:
+    - If `item.kindLabelKey` is a non-empty string -> return `item.kindLabelKey.trim()`.
     - When `item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run'`:
       - If `item.payload?.browserAuthRequired` -> `'inbox.kind.browser_auth_required'`
       - If `item.payload?.unattendedBlocked` -> `'inbox.kind.unattended_blocked'`
@@ -94,7 +100,7 @@ Production forensics on a scheduled desktop BOT run (`f87a277b-2a25-4a86-8ccb-8c
   - Add `user-select: none; -webkit-user-select: none; -webkit-user-drag: none;` to `.icon-button`.
 - **`src/renderer/app/styles/shell-and-sidebar.css`**:
   - Add `user-select: none; -webkit-user-select: none;` to `.sidebar`.
-  - Add `display: inline-flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none;` to `.sidebar-inbox-badge` and `-webkit-user-drag: none;` to `.sidebar-tools .sidebar-inbox-btn`.
+  - Add `display: inline-flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none;` to `.sidebar-inbox-badge` (`.sidebar-inbox-btn` inherits `-webkit-user-drag: none;` from `.icon-button`).
 
 ## Failure Handling & Impact
 

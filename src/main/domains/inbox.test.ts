@@ -1475,6 +1475,39 @@ test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer t
     assert.ok(resolvedLive);
     assert.ok(!resolvedLive.title.includes('43307 bytes forwarded'));
     assert.ok(!resolvedLive.title.includes('EXECUTION_UNKNOWN'));
+    assert.equal(resolvedLive.kindLabelKey, undefined);
+
+    // Dismissing a browserAuthRequired BOT turn preserves specialized `kindLabelKey` in Handled history.
+    store.put('bot_sessions', {
+      id: 's-auth-dismiss',
+      version: 1,
+      botId: 'b-mc',
+      purpose: 'chat',
+      title: 'Auth Check',
+      archived: false,
+      updatedAt: now - 100,
+    });
+    store.put('runs', {
+      id: 'run-auth-dismiss',
+      status: 'succeeded',
+      text: 'Need login on example.com.',
+      result: { browserAuthRequired: { profileKey: 'default', profileName: 'Default', domain: 'example.com' } },
+      request: {
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'b-mc' },
+        target: { sessionId: 's-auth-dismiss' },
+      },
+      createdAt: now - 200,
+      endedAt: now - 100,
+    });
+    const authDismiss = (await inbox.handlers['inbox.dismiss']!({
+      itemIds: ['failed_bot_turn:s-auth-dismiss'],
+    })) as { dismissedIds: string[] };
+    assert.deepEqual(authDismiss.dismissedIds, ['failed_bot_turn:s-auth-dismiss']);
+    const afterAuthDismiss = inbox.collectSnapshot();
+    const resolvedAuth = afterAuthDismiss.resolved.find((r) => r.id === 'failed_bot_turn:s-auth-dismiss');
+    assert.ok(resolvedAuth);
+    assert.equal(resolvedAuth.kindLabelKey, 'inbox.kind.browser_auth_required');
   } finally {
     cleanup();
   }

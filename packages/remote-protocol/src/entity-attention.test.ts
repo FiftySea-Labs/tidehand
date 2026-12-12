@@ -267,5 +267,13 @@ describe('deriveEntityAttentionMap', () => {
       'inbox.kind.browser_auth_required',
     );
     assert.equal(resolveInboxItemKindLabelKey({ kind: 'failed_bot_turn' }), 'inbox.kind.failed_bot_turn');
+    assert.equal(
+      resolveInboxItemKindLabelKey({ kind: 'failed_bot_turn', kindLabelKey: 'inbox.kind.browser_auth_required' }),
+      'inbox.kind.browser_auth_required',
+    );
+    assert.equal(
+      resolveInboxItemKindLabelKey({ kind: 'failed_flow_run', kindLabelKey: 'inbox.kind.unattended_blocked' }),
+      'inbox.kind.unattended_blocked',
+    );
   });
 });

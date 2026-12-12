@@ -352,6 +352,14 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       </body></html>`);
       return;
     }
+    if (url.startsWith('/cf-challenge')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Just a moment...</title></head><body>
+        <h1>Verify you are human</h1>
+        <p>Checking your browser before accessing Cloudflare protected content.</p>
+      </body></html>`);
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html><head><title>Home</title></head><body><h1>Home Timeline</h1></body></html>`);
   });
@@ -417,6 +425,60 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       url: `${baseUrl}/i/flow/login`,
     })) as { signals?: { loginWall?: boolean } };
     assert.equal(loginOpen.signals?.loginWall, true, 'Visible password input triggers loginWall signal');
+
+    // Reading the same login-walled page via `browser_read` must also emit signals.loginWall
+    // and MUST NOT clear `browserAuthRequired` from `run_guardrail_stage`.
+    const loginRead = (await domains.callTool(schedExec, 'att-1', 'c-3b', TOOL_CALL_NAME, {
+      name: 'browser_read',
+      arguments: {},
+    })) as { signals?: { loginWall?: boolean }; content?: string };
+    assert.equal(loginRead.signals?.loginWall, true, 'browser_read on login page must report signals.loginWall=true');
+    const stagedAfterRead = store.get<{ id: string; browserAuthRequired?: { url?: string } }>(
+      'run_guardrail_stage',
+      schedRun.id,
+    );
+    assert.ok(
+      stagedAfterRead?.browserAuthRequired?.url?.includes('/i/flow/login'),
+      'browser_read on login page must preserve staged browserAuthRequired',
+    );
+
+    // Opening a Cloudflare/CAPTCHA challenge page on an alternate path must emit `signals.challenge`
+    // and MUST NOT mark `browserAuthAlternateNavAfter` or clear staged `browserAuthRequired`.
+    const challengeRun = runtime.runs.start({
+      requestId: 'req-sched-challenge',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+    });
+    const challengePrepared = await domains.prepare(challengeRun);
+    const challengeExec = makeExecution(challengeRun, challengePrepared, async () => ({ decision: 'allow' }));
+    recordRunBrowserAuthRequired(store, challengeRun.id, {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://login.example.org/signin',
+      domain: 'login.example.org',
+      detectedAt: Date.now(),
+    });
+    const challengeOpen = (await domains.callTool(challengeExec, 'att-ch', 'ch-1', 'browser_open', {
+      url: `${baseUrl}/cf-challenge`,
+    })) as { signals?: { challenge?: string } };
+    assert.equal(challengeOpen.signals?.challenge, 'cloudflare');
+    const stagedAfterChallenge = store.get<{
+      id: string;
+      browserAuthRequired?: { domain?: string };
+      browserAuthAlternateNavAfter?: boolean;
+    }>('run_guardrail_stage', challengeRun.id);
+    assert.equal(stagedAfterChallenge?.browserAuthRequired?.domain, 'login.example.org');
+    assert.equal(
+      stagedAfterChallenge?.browserAuthAlternateNavAfter,
+      false,
+      'Challenge page must not mark alternate non-login recovery',
+    );
+    // Re-open the login page on schedExec before subsequent scripted-page checks.
+    await domains.callTool(schedExec, 'att-1', 'c-3c', 'browser_open', {
+      url: `${baseUrl}/i/flow/login`,
+    });
 
     const apiProbeEval = (await domains.callTool(schedExec, 'att-1', 'c-4', TOOL_CALL_NAME, {
       name: 'browser_evaluate',
@@ -838,7 +900,8 @@ test('browserAuthRequired fallback suppression: suppresses bypassed candidate lo
       true,
     );
 
-    // 2. Multi-site run reads another site after login wall, but final response mentions the blocked domain => MUST preserve.
+    // 2. Multi-site run reads another site after login wall, but final response mentions the blocked domain
+    //    (including sentence-ending punctuation and SSO/login subdomain -> sibling subdomain / eTLD+1) => MUST preserve.
     assert.equal(
       shouldSuppressRecoveredBrowserAuth({
         status: 'succeeded',
@@ -850,19 +913,98 @@ test('browserAuthRequired fallback suppression: suppresses bypassed candidate lo
       }),
       false,
     );
-
-    // 3. Multi-site run reads another site after login wall, but final response mentions a login blocker => MUST preserve.
     assert.equal(
       shouldSuppressRecoveredBrowserAuth({
         status: 'succeeded',
-        text: '另外还有一个站点需要登录才能读取，请稍后处理。',
+        text: 'Site B summary is ready, but could not access guwendao.net.',
         hasNoUpdateSignal: false,
         browserAuth: bypassed.browserAuthRequired,
         alternateNavAfter: true,
         explicitHandoff: false,
       }),
       false,
+      'Sentence-ending period after domain must still match and prevent suppression',
     );
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Could not fetch app.company.com today.',
+        hasNoUpdateSignal: false,
+        browserAuth: {
+          profileKey: 'default',
+          profileName: 'Default',
+          url: 'https://sso.company.com/login',
+          domain: 'sso.company.com',
+          detectedAt: 100,
+        },
+        alternateNavAfter: true,
+        explicitHandoff: false,
+      }),
+      false,
+      'SSO login subdomain must match sibling host sharing registrable eTLD+1',
+    );
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: '其他来源已更新，但未能访问 docs.example.com.cn。',
+        hasNoUpdateSignal: false,
+        browserAuth: {
+          profileKey: 'default',
+          profileName: 'Default',
+          url: 'https://passport.example.com.cn/login',
+          domain: 'passport.example.com.cn',
+          detectedAt: 100,
+        },
+        alternateNavAfter: true,
+        explicitHandoff: false,
+      }),
+      false,
+      'Two-part public suffix eTLD+1 (.com.cn) must match sibling subdomains',
+    );
+    assert.equal(
+      shouldSuppressRecoveredBrowserAuth({
+        status: 'succeeded',
+        text: 'Visited mycompany.com today and gathered the full digest.',
+        hasNoUpdateSignal: false,
+        browserAuth: {
+          profileKey: 'default',
+          profileName: 'Default',
+          url: 'https://sso.company.com/login',
+          domain: 'sso.company.com',
+          detectedAt: 100,
+        },
+        alternateNavAfter: true,
+        explicitHandoff: false,
+      }),
+      true,
+      'Unrelated domain suffix (mycompany.com) must not false-match company.com',
+    );
+
+    // 3. Multi-site run reads another site after login wall, but final response mentions a login blocker or bare [[no-update]] => MUST preserve.
+    for (const blockerText of [
+      '另外还有一个站点需要登录才能读取，请稍后处理。',
+      '主站要求登录后才能查看全部内容。',
+      '目标页面仍需登录，暂未抓取。',
+      '打开后直接跳到了登录页面并提示扫码登录。',
+      '当前会话已过期，建议重新登陆。',
+      'Unable to read the dashboard because the browser is not logged in.',
+      'Account appears signed out; unauthorized response received.',
+      'Received access denied from the primary source.',
+      '[[no-update]]',
+    ]) {
+      assert.equal(
+        shouldSuppressRecoveredBrowserAuth({
+          status: 'succeeded',
+          text: blockerText,
+          hasNoUpdateSignal: false,
+          browserAuth: bypassed.browserAuthRequired,
+          alternateNavAfter: true,
+          explicitHandoff: false,
+        }),
+        false,
+        `Expected blocker text not to be suppressed: ${blockerText}`,
+      );
+    }
 
     // 4. Stopping at login wall without alternate non-login progress => MUST preserve.
     recordRunBrowserAuthRequired(store, 'run-stopped', {
@@ -1007,6 +1149,71 @@ test('browserAuthRequired fallback suppression: suppresses bypassed candidate lo
       );
       const settledBotRun = store.get<Run>('runs', botRun.id);
       assert.equal(settledBotRun?.result?.browserAuthRequired, undefined);
+
+      // 10. End-to-end Flow settlement: bypassed candidate login wall is suppressed; reporting blocker preserves it.
+      const flow = (await domains.handlers['flows.save']!({
+        name: 'Daily Essay Flow',
+        goal: 'Fetch verified essay',
+        steps: [{ id: 's1', label: 'Fetch', kind: 'instruction', instruction: 'Fetch essay' }],
+        output: 'Markdown',
+        completion: 'Essay fetched',
+        permissionPolicy: 'trusted',
+      })) as { id: string };
+      const flowRunBypassed = runtime.runs.start({
+        requestId: 'req-flow-bypass',
+        trigger: 'schedule',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        input: {},
+      });
+      const flowPreparedBypassed = await domains.prepare(flowRunBypassed);
+      recordRunBrowserAuthRequired(store, flowRunBypassed.id, {
+        profileKey: 'default',
+        profileName: 'Default',
+        url: 'https://www.guwendao.net/user/login.aspx',
+        domain: 'www.guwendao.net',
+        detectedAt: Date.now(),
+      });
+      recordRunBrowserNonLoginProgress(store, flowRunBypassed.id, 'https://zh.wikisource.org/wiki/Essay');
+      domains.settle?.(
+        {
+          ...flowRunBypassed,
+          status: 'succeeded',
+          text: 'Verified essay from Wikisource with complete commentary.',
+        },
+        flowPreparedBypassed,
+      );
+      assert.equal(store.get<Run>('runs', flowRunBypassed.id)?.result?.browserAuthRequired, undefined);
+
+      const flowRunBlocked = runtime.runs.start({
+        requestId: 'req-flow-blocked',
+        trigger: 'schedule',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        input: {},
+      });
+      const flowPreparedBlocked = await domains.prepare(flowRunBlocked);
+      recordRunBrowserAuthRequired(store, flowRunBlocked.id, {
+        profileKey: 'default',
+        profileName: 'Default',
+        url: 'https://sso.company.com/login',
+        domain: 'sso.company.com',
+        detectedAt: Date.now(),
+      });
+      recordRunBrowserNonLoginProgress(store, flowRunBlocked.id, 'https://public.example.org/status');
+      domains.settle?.(
+        {
+          ...flowRunBlocked,
+          status: 'succeeded',
+          text: 'Public status is green, but app.company.com could not be read today.',
+        },
+        flowPreparedBlocked,
+      );
+      assert.equal(
+        (store.get<Run>('runs', flowRunBlocked.id)?.result?.browserAuthRequired as { domain?: string } | undefined)
+          ?.domain,
+        'sso.company.com',
+      );
     } finally {
       await domains.close?.();
       await runtime.shutdown();

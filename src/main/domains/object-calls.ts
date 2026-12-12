@@ -1031,6 +1031,7 @@ export function createCalls(
         {
           profileKey: browserAuth.profileKey,
           profileName: browserAuth.profileName,
+          ...(browserAuth.url ? { url: browserAuth.url } : {}),
           ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
           detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
         },

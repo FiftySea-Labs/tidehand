@@ -220,26 +220,81 @@ export function consumeRunGuardrailNotices(
 }
 
 const AUTH_BLOCKER_EN_RE =
-  /\b(?:sign[- ]?in|log[- ]?in|logged\s+out|login\s+(?:wall|required|expired|page)|auth(?:entication)?\s+(?:required|expired|wall|needed)|session\s+expired|captcha|re-?auth(?:orize|enticate)?)\b/i;
+  /\b(?:sign[- ]?in|signed\s+out|not\s+(?:signed|logged)\s+in|log[- ]?in|logged\s+out|unauthenticated|unauthorized|access\s+denied|(?:auth(?:entication)?|credentials?|token|session)\s+(?:required|expired|wall|needed|invalid)|captcha|re-?auth(?:orize|enticate)?)\b/i;
 
 const AUTH_BLOCKER_ZH_RE =
-  /(?:需要登录|请先登录|请登录|重新登录|登录已过期|登录过期|登录失效|登录墙|未登录|需要认证|认证已过期|认证失效|授权已过期|授权失效|需要验证|人机验证|验证码拦截)/;
+  /(?:需要登[录陆]|请先登[录陆]|请登[录陆]|重新登[录陆]|要求登[录陆]|需登[录陆]|扫码登[录陆]|登[录陆]后|登[录陆]页(?:面)?|登[录陆](?:状态)?(?:已)?(?:过期|失效)|登[录陆]墙|未登[录陆]|会话(?:已)?过期|需要认证|身份验证|认证(?:已)?(?:过期|失效)|授权(?:已)?(?:过期|失效)|需要验证|人机验证|遇到验证码|验证码(?:拦截)?)/;
+
+const BARE_NO_UPDATE_RE = /^(?:\s*\[\[no-update\]\]\s*)+$/i;
+
+const TWO_PART_PUBLIC_SUFFIXES = new Set([
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'ac.cn',
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'ac.jp',
+  'go.jp',
+  'com.hk',
+  'org.hk',
+  'edu.hk',
+  'com.tw',
+  'org.tw',
+  'edu.tw',
+  'com.sg',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.kr',
+  'or.kr',
+  'co.nz',
+  'com.br',
+  'co.in',
+]);
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractRegistrableDomain(host: string): string | undefined {
+  if (!host?.includes('.')) return undefined;
+  // Exclude IPv4 / bracketed IPv6 literals from subdomain-stripping heuristics.
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) return undefined;
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length < 2) return undefined;
+  const lastTwo = labels.slice(-2).join('.');
+  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return labels.slice(-3).join('.');
+  }
+  return lastTwo;
 }
 
 function textReferencesDomain(text: string, rawDomain: string | undefined): boolean {
   if (!rawDomain) return false;
   const host = rawDomain.trim().replace(/:\d+$/, '').toLowerCase();
   if (!host) return false;
-  const candidates = new Set<string>([host]);
+  const exactCandidates = new Set<string>([host]);
   if (host.startsWith('www.') && host.length > 4) {
-    candidates.add(host.slice(4));
+    exactCandidates.add(host.slice(4));
   }
-  for (const candidate of candidates) {
-    const pattern = new RegExp(`(?<![a-z0-9.-])${escapeRegExp(candidate)}(?![a-z0-9.-])`, 'i');
+  for (const candidate of exactCandidates) {
+    // Allow trailing punctuation like a sentence-ending `.` while blocking domain continuations (e.g. `.evil.com`).
+    const pattern = new RegExp(`(?<![a-z0-9.-])${escapeRegExp(candidate)}(?![a-z0-9-]|\\.[a-z0-9])`, 'i');
     if (pattern.test(text)) return true;
+  }
+  const registrable = extractRegistrableDomain(host);
+  if (registrable) {
+    // Allow a leading dot so SSO login subdomains (e.g. `sso.company.com`) still match sibling hosts (`app.company.com`).
+    const siblingPattern = new RegExp(`(?<![a-z0-9-])${escapeRegExp(registrable)}(?![a-z0-9-]|\\.[a-z0-9])`, 'i');
+    if (siblingPattern.test(text)) return true;
   }
   return false;
 }
@@ -267,7 +322,7 @@ export function shouldSuppressRecoveredBrowserAuth(params: {
   if (params.explicitHandoff) return false;
   if (!params.alternateNavAfter) return false;
   const trimmed = typeof params.text === 'string' ? params.text.trim() : '';
-  if (!trimmed) return false;
+  if (!trimmed || BARE_NO_UPDATE_RE.test(trimmed)) return false;
   if (textReferencesDomain(trimmed, params.browserAuth.domain)) return false;
   if (AUTH_BLOCKER_EN_RE.test(trimmed) || AUTH_BLOCKER_ZH_RE.test(trimmed)) return false;
   return true;

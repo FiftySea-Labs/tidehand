@@ -347,7 +347,7 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
     const resultUrl = typeof resRecord.url === 'string' ? resRecord.url : inspection.pageUrl;
     const signals =
       resRecord.signals && typeof resRecord.signals === 'object' && !Array.isArray(resRecord.signals)
-        ? (resRecord.signals as { loginWall?: boolean })
+        ? (resRecord.signals as { loginWall?: boolean; challenge?: string | boolean })
         : undefined;
     if (signals?.loginWall === true) {
       recordRunBrowserAuthRequired(store, execution.run.id, {
@@ -359,6 +359,7 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
       });
     } else if (
       resultUrl &&
+      !signals?.challenge &&
       (name === BROWSER_OPEN_SPEC.name ||
         name === 'browser_navigate' ||
         name === BROWSER_SNAPSHOT_SPEC.name ||

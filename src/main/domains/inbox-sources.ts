@@ -1187,6 +1187,7 @@ export function collectResolvedHistory(
     resolved.push({
       id: rec.itemId,
       kind: rec.kind,
+      ...(rec.kindLabelKey ? { kindLabelKey: rec.kindLabelKey } : {}),
       ref: rec.itemId.slice(rec.kind.length + 1),
       status: 'dismissed',
       title: rec.title,

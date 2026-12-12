@@ -385,8 +385,133 @@ describe('InboxPage', () => {
     const buttons = Array.from(card!.querySelectorAll('.uinbox-inline-actions button')) as HTMLButtonElement[];
     const openBrowserBtn = buttons.find((btn) => btn.textContent?.includes('Open browser'));
     expect(openBrowserBtn).toBeDefined();
+    expect(openBrowserBtn!.classList.contains('primary')).toBe(true);
     openBrowserBtn!.click();
     await flushUi();
     expect(openedProfiles).toEqual(['default']);
+  });
+
+  it('handles guardrail labels, single-primary action hierarchy, remoteActive suppression, and Handled tab labels', async () => {
+    const now = Date.now();
+    const flowAuthWithRetry: UnifiedInboxItem = {
+      id: 'failed_flow_run:flow-auth',
+      kind: 'failed_flow_run',
+      group: 'fix',
+      ref: 'flow-auth',
+      title: 'x.com requires sign-in (Default)',
+      summary: 'x.com requires sign-in (Default)',
+      createdAt: now - 3_000,
+      updatedAt: now - 3_000,
+      fingerprint: 'flowrun:run-f1:succeeded:auth',
+      availability: 'all',
+      blocking: false,
+      entity: { kind: 'flow', id: 'flow-auth', name: 'X Digest', runId: 'run-f1' },
+      batchActions: ['dismiss', 'retry_run'],
+      payload: {
+        runId: 'run-f1',
+        flowId: 'flow-auth',
+        status: 'succeeded',
+        browserAuthRequired: { profileKey: 'default', profileName: 'Default', domain: 'x.com' },
+      },
+    };
+    const botBlocked: UnifiedInboxItem = {
+      id: 'failed_bot_turn:sess-blocked',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: 'sess-blocked',
+      title: 'Blocked unattended action (run_shell)',
+      summary: 'Blocked unattended action (run_shell)',
+      createdAt: now - 2_000,
+      updatedAt: now - 2_000,
+      fingerprint: 'run:run-b1:succeeded:block',
+      availability: 'all',
+      blocking: false,
+      entity: { kind: 'bot', id: 'bot-1', name: 'Ops BOT', sessionId: 'sess-blocked', runId: 'run-b1' },
+      batchActions: ['dismiss'],
+      payload: {
+        runId: 'run-b1',
+        botId: 'bot-1',
+        sessionId: 'sess-blocked',
+        status: 'succeeded',
+        unattendedBlocked: { toolName: 'run_shell', reason: 'UNATTENDED_APPROVAL_REQUIRED' },
+      },
+    };
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 5,
+      generatedAt: now,
+      items: [flowAuthWithRetry, botBlocked],
+      unreadConversations: [],
+      resolved: [
+        {
+          id: 'failed_bot_turn:sess-handled-auth',
+          kind: 'failed_bot_turn',
+          kindLabelKey: 'inbox.kind.browser_auth_required',
+          ref: 'sess-handled-auth',
+          status: 'dismissed',
+          title: 'www.example.com requires sign-in (Default)',
+          entity: { kind: 'bot', id: 'bot-1', name: 'Reading BOT', sessionId: 'sess-handled-auth' },
+          resolvedAt: now - 1_000,
+          restorable: true,
+        },
+      ],
+      counts: { decide: 0, fix: 2, suggest: 0, actionable: 2, totalPending: 2, unread: 0 },
+    };
+
+    // 1. Local host: flow item with both retry_run and browserAuthRequired has exactly one primary button (Rerun),
+    //    unattendedBlocked renders Action blocked, and Handled tab preserves Browser sign-in label.
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Ops BOT', archived: false }],
+      },
+    });
+    await flushUi(5);
+
+    const flowCard = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_flow_run:flow-auth"]',
+    ) as HTMLElement | null;
+    expect(flowCard?.querySelector('.uinbox-kind-tag')?.textContent).toBe('Browser sign-in');
+    const flowBtns = Array.from(
+      flowCard?.querySelectorAll('.uinbox-inline-actions button') ?? [],
+    ) as HTMLButtonElement[];
+    const flowPrimaryBtns = flowBtns.filter((b) => b.classList.contains('primary'));
+    expect(flowPrimaryBtns.length).toBe(1);
+    expect(flowPrimaryBtns[0]?.textContent).toContain('Rerun');
+    const flowOpenBrowser = flowBtns.find((b) => b.textContent?.includes('Open browser'));
+    expect(flowOpenBrowser).toBeDefined();
+    expect(flowOpenBrowser?.classList.contains('primary')).toBe(false);
+
+    const blockedCard = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_bot_turn:sess-blocked"]',
+    ) as HTMLElement | null;
+    expect(blockedCard?.querySelector('.uinbox-kind-tag')?.textContent).toBe('Action blocked');
+
+    const tabs = Array.from(view.container.querySelectorAll('.uinbox-title-group button')) as HTMLButtonElement[];
+    const handledTab = tabs.find((b) => b.textContent?.includes('Handled'));
+    expect(handledTab).toBeDefined();
+    handledTab!.click();
+    await flushUi();
+    const handledMeta = view.container.querySelector('.uinbox-handled-meta')?.textContent ?? '';
+    expect(handledMeta).toContain('Browser sign-in');
+    expect(handledMeta).not.toContain('Failed turn');
+
+    // 2. Remote host active: Open browser button is hidden.
+    view.unmount();
+    view = renderWithProviders(() => <InboxPage remoteActive />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Ops BOT', archived: false }],
+      },
+    });
+    await flushUi(5);
+
+    const remoteFlowCard = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_flow_run:flow-auth"]',
+    ) as HTMLElement | null;
+    const remoteFlowBtns = Array.from(
+      remoteFlowCard?.querySelectorAll('.uinbox-inline-actions button') ?? [],
+    ) as HTMLButtonElement[];
+    expect(remoteFlowBtns.some((b) => b.textContent?.includes('Open browser'))).toBe(false);
   });
 });

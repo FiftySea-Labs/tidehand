@@ -4,6 +4,7 @@ import {
   DEFAULT_INBOX_SNAPSHOT_LIMIT,
   makeInboxItemId,
   MAX_BATCH_RETRY_RUNS,
+  resolveInboxItemKindLabelKey,
   sortUnifiedInboxItems,
   UNIFIED_INBOX_SCHEMA_VERSION,
   type InboxBatchActionResponse,
@@ -491,12 +492,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
       const docId = triageDocId(principalId, itemId);
       const existing = store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId);
+      const resolvedKindLabelKey = resolveInboxItemKindLabelKey(live);
       store.put<InboxTriageRecord>(INBOX_TRIAGE_TABLE, {
         id: docId,
         version: (existing?.version ?? 0) + 1,
         principalId,
         itemId,
         kind: live.kind,
+        ...(resolvedKindLabelKey !== `inbox.kind.${live.kind}` ? { kindLabelKey: resolvedKindLabelKey } : {}),
         disposition: 'dismissed',
         fingerprint: live.fingerprint,
         title: live.title,
@@ -746,12 +749,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           }
           const docId = triageDocId(principalId, itemId);
           const existing = store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId);
+          const resolvedKindLabelKey = resolveInboxItemKindLabelKey(live);
           store.put<InboxTriageRecord>(INBOX_TRIAGE_TABLE, {
             id: docId,
             version: (existing?.version ?? 0) + 1,
             principalId,
             itemId,
             kind: live.kind,
+            ...(resolvedKindLabelKey !== `inbox.kind.${live.kind}` ? { kindLabelKey: resolvedKindLabelKey } : {}),
             disposition: 'dismissed',
             fingerprint: live.fingerprint,
             title: live.title,

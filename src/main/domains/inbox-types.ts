@@ -147,6 +147,8 @@ export interface InboxTriageRecord extends Item {
   principalId: string;
   itemId: string;
   kind: UnifiedInboxItemKind;
+  /** Optional specialized i18n label key preserved for Handled history when different from `inbox.kind.${kind}`. */
+  kindLabelKey?: string;
   disposition: 'dismissed';
   /** Live source fingerprint at dismissal time so recurring faults auto-resurface. */
   fingerprint: string;

@@ -175,7 +175,6 @@
 }
 .sidebar-tools .sidebar-inbox-btn {
   position: relative;
-  -webkit-user-drag: none;
 }
 .sidebar-tools .sidebar-inbox-btn[aria-current="page"] {
   background: var(--quiet);
