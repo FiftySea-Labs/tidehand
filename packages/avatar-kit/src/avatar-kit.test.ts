@@ -4,6 +4,8 @@ import {
   AVATAR_TONE_IDS,
   AVATAR_TONE_PALETTES,
   aggregateAvatarStates,
+  avatarPresetStyle,
+  avatarStylePacks,
   entityInitial,
   avatarPresets,
   allocateAvatarPreset,
@@ -33,15 +35,30 @@ describe('@tidehand/avatar-kit', () => {
     assert.equal(normalizeAvatarTone(''), undefined);
   });
 
-  it('keeps all 96 IDs unique and allocates unused presets before reusing one', () => {
+  it('keeps all 112 IDs unique, exposes style packs, and allocates unused default presets before reusing one', () => {
     const bots = avatarPresets('bot');
+    const defaultBots = avatarPresets('bot', 'default');
+    const editorialBots = avatarPresets('bot', 'editorial');
     const flows = avatarPresets('flow');
-    assert.equal(bots.length, 64);
+    assert.equal(bots.length, 80);
+    assert.equal(defaultBots.length, 64);
+    assert.equal(editorialBots.length, 16);
     assert.equal(flows.length, 32);
-    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 96);
+    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 112);
+    assert.deepEqual(
+      avatarStylePacks('bot').map((pack) => pack.id),
+      ['default', 'editorial'],
+    );
+    assert.deepEqual(
+      avatarStylePacks('flow').map((pack) => pack.id),
+      ['default'],
+    );
+    assert.equal(avatarPresetStyle(presetAvatar('breaker')), 'default');
+    assert.equal(avatarPresetStyle(presetAvatar('ink-architect')), 'editorial');
+    assert.equal(avatarPresetStyle(undefined), 'default');
     for (const kind of ['bot', 'flow'] as const) {
       const rows: { avatar: ReturnType<typeof presetAvatar> }[] = [];
-      for (const preset of avatarPresets(kind)) {
+      for (const preset of avatarPresets(kind, 'default')) {
         const avatar = allocateAvatarPreset(kind, rows);
         assert.deepEqual(avatar, presetAvatar(preset.id));
         assert.deepEqual(normalizeEntityAvatarConfig(avatar, kind), avatar);
@@ -50,6 +67,12 @@ describe('@tidehand/avatar-kit', () => {
       }
       rows.push(rows[0]!);
       assert.deepEqual(allocateAvatarPreset(kind, rows), rows[1]!.avatar);
+    }
+    // Editorial presets validate cleanly for BOTs and are rejected for Flows.
+    for (const preset of editorialBots) {
+      const avatar = presetAvatar(preset.id);
+      assert.deepEqual(normalizeEntityAvatarConfig(avatar, 'bot'), avatar);
+      assert.throws(() => normalizeEntityAvatarConfig(avatar, 'flow'), /INVALID_AVATAR/);
     }
   });
 

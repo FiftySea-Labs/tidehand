@@ -1,6 +1,7 @@
 import { avatarPreset } from '../presets';
 import type { AvatarLiveState } from '../state';
 import { drawDevice } from './device';
+import { drawEditorial } from './editorial';
 import { drawFauna } from './fauna';
 import { drawFlow } from './flow';
 import { drawGarden } from './garden';
@@ -102,6 +103,10 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
       break;
     case 'pixel':
       drawPixel(c, p, index);
+      break;
+    case 'editorial-people':
+    case 'editorial-desk':
+      drawEditorial(c, p, index + (group === 'editorial-people' ? 0 : 8));
       break;
     case 'control':
     case 'triggers':

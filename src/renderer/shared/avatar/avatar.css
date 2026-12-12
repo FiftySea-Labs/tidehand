@@ -276,6 +276,46 @@
   min-height: 112px;
 }
 
+.avatar-picker-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.avatar-picker-style-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.avatar-picker-style-pill {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.avatar-picker-style-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.avatar-picker-style-pill.is-active {
+  background: var(--cta-neutral);
+  border-color: transparent;
+  color: var(--on-cta-neutral);
+  font-weight: 600;
+}
+
 .avatar-picker-library {
   max-height: clamp(144px, calc(100vh - 304px), 296px);
   overflow-y: auto;
