@@ -185,13 +185,20 @@ function collectSafeResponseHeaders(
   return redactHeaderRecord(picked, secrets);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function normalizeHttpRequestInput(rawInput: Data): Data {
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput;
   const rawBody = rawInput.body;
   // Models frequently pass a plain JSON object or array into `body` instead of `json`.
-  // When `json` is not also set, safely normalize structured `body` objects/arrays to `json`
-  // so Content-Type: application/json and size/method guards apply consistently.
-  if (rawInput.json === undefined && rawBody !== null && typeof rawBody === 'object') {
+  // When `json` is not also set, safely normalize structured plain objects/arrays to `json`
+  // so Content-Type: application/json and size/method guards apply consistently while still
+  // rejecting non-plain objects (Date, Map, Set, RegExp, Buffer).
+  if (rawInput.json === undefined && (Array.isArray(rawBody) || isPlainObject(rawBody))) {
     const { body: _movedBody, ...rest } = rawInput;
     return { ...rest, json: rawBody };
   }

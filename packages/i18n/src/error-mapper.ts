@@ -374,3 +374,78 @@ export function formatHostError(
     technicalCode: code || undefined,
   };
 }
+
+export const HOST_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]+$/u;
+
+export interface InboxRunFailureFormattable {
+  readonly kind: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly entity?: { readonly kind?: string };
+  readonly payload?: Record<string, unknown>;
+}
+
+/**
+ * Extracts a legacy group-chat member attribution prefix (`"<botName>: ..."`) from
+ * `title`/`summary` when connecting to an older host that omitted `payload.botName`.
+ */
+function extractLegacyGroupBotPrefix(item: InboxRunFailureFormattable, rawError: string): string {
+  const candidates = [item.title, item.summary];
+  for (const text of candidates) {
+    if (typeof text !== 'string') continue;
+    const colonIdx = text.indexOf(': ');
+    if (colonIdx <= 0 || colonIdx > 48) continue;
+    const prefix = text.slice(0, colonIdx).trim();
+    if (!prefix || HOST_ERROR_CODE_PATTERN.test(prefix)) continue;
+    if (/^(?:Upstream|Model|Error|TypeError|Run|Flow|HTTP)\b/iu.test(prefix)) continue;
+    const rest = text.slice(colonIdx + 2).trim();
+    if (rest && (rest === rawError || rest.length > 0)) {
+      return prefix;
+    }
+  }
+  return '';
+}
+
+/**
+ * Shared Unified Inbox failure copy formatter for `failed_bot_turn`, `failed_flow_run`,
+ * and `switch_offer` items across Host, Desktop, and Mobile.
+ * Returns `undefined` for guardrail items (`browserAuthRequired` / `unattendedBlocked`)
+ * or items without a canonical HostError code so callers fall back to `item.title`/`summary`.
+ */
+export function formatInboxRunFailureMessage(
+  item: InboxRunFailureFormattable,
+  locale: SupportedLocale,
+): string | undefined {
+  if (item.kind !== 'failed_bot_turn' && item.kind !== 'failed_flow_run' && item.kind !== 'switch_offer') {
+    return undefined;
+  }
+  const payload = item.payload;
+  if (!payload || payload.browserAuthRequired || payload.unattendedBlocked) return undefined;
+
+  const rawError = typeof payload.error === 'string' ? payload.error.trim() : '';
+  const switchReason =
+    item.kind === 'switch_offer' &&
+    payload.switchOffer &&
+    typeof payload.switchOffer === 'object' &&
+    typeof (payload.switchOffer as { reason?: unknown }).reason === 'string'
+      ? (payload.switchOffer as { reason: string }).reason.trim()
+      : '';
+  const code = HOST_ERROR_CODE_PATTERN.test(rawError)
+    ? rawError
+    : HOST_ERROR_CODE_PATTERN.test(switchReason)
+      ? switchReason
+      : '';
+  if (!code) return undefined;
+
+  const detail =
+    payload.errorDetail && typeof payload.errorDetail === 'object'
+      ? (payload.errorDetail as HostErrorDetails)
+      : undefined;
+  const formatted = formatHostError(code, locale, detail).message;
+  if (item.entity?.kind === 'group') {
+    const explicitBotName = typeof payload.botName === 'string' && payload.botName.trim() ? payload.botName.trim() : '';
+    const botName = explicitBotName || extractLegacyGroupBotPrefix(item, rawError);
+    if (botName) return `${botName}: ${formatted}`;
+  }
+  return formatted;
+}

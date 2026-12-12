@@ -1296,7 +1296,7 @@ test('notifyChanged emits invalidation on non-owner read cursor advances without
   }
 });
 
-test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer titles via formatHostError without leaking raw protocolMessage or enum codes', () => {
+test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer titles via formatHostError without leaking raw protocolMessage or enum codes', async () => {
   const { store, cleanup } = makeTempStore();
   try {
     const now = Date.now();
@@ -1431,6 +1431,50 @@ test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer t
     assert.equal(groupItem.payload.botName, '阿斗爱阅读');
     assert.ok(groupItem.title.startsWith('阿斗爱阅读: '));
     assert.ok(!groupItem.title.includes('MODEL_TOOL_LOOP_DETECTED'));
+
+    // Dismissing a failed run on an archived session (inbox.dismiss fallback path) also stores formatted title in Handled.
+    store.put('bot_sessions', {
+      id: 's-archived-fail',
+      version: 1,
+      botId: 'b-mc',
+      purpose: 'chat',
+      title: 'Archived',
+      archived: true,
+      updatedAt: now,
+    });
+    store.put('runs', {
+      id: 'run-archived-fail',
+      status: 'interrupted',
+      error: 'EXECUTION_UNKNOWN',
+      errorDetail: {
+        errRef: 'runtime/EXECUTION_UNKNOWN',
+        protocolMessage: 'Upstream stream interrupted before completion (999 bytes forwarded): Stream idle timeout',
+      },
+      request: {
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'b-mc' },
+        target: { sessionId: 's-archived-fail' },
+      },
+      createdAt: now - 500,
+      endedAt: now - 400,
+    });
+    const dismissRes = (await inbox.handlers['inbox.dismiss']!({
+      itemIds: ['failed_bot_turn:s-archived-fail', 'failed_bot_turn:s-mc'],
+    })) as { dismissedIds: string[] };
+    assert.deepEqual(dismissRes.dismissedIds, ['failed_bot_turn:s-archived-fail', 'failed_bot_turn:s-mc']);
+    const archivedTriage = store
+      .list<{ id: string; itemId?: string; title?: string; summary?: string }>('inbox_triage')
+      .find((r) => r.itemId === 'failed_bot_turn:s-archived-fail');
+    assert.ok(archivedTriage);
+    assert.ok(archivedTriage.title && !archivedTriage.title.includes('999 bytes forwarded'));
+    assert.ok(!archivedTriage.title.includes('EXECUTION_UNKNOWN'));
+    assert.ok(archivedTriage.summary && !archivedTriage.summary.includes('999 bytes forwarded'));
+
+    const afterDismiss = inbox.collectSnapshot();
+    const resolvedLive = afterDismiss.resolved.find((r) => r.ref === 's-mc' || r.id === 'failed_bot_turn:s-mc');
+    assert.ok(resolvedLive);
+    assert.ok(!resolvedLive.title.includes('43307 bytes forwarded'));
+    assert.ok(!resolvedLive.title.includes('EXECUTION_UNKNOWN'));
   } finally {
     cleanup();
   }

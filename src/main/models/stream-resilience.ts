@@ -187,12 +187,18 @@ export function classifyPiProxyStreamFailure(params: {
   const summary = summarizeProxyError(primaryError);
   const localProxyUnreachable = isLocalProxyUnreachableError(primaryError);
   // Incomplete client-side `tool_use` SSE declarations are buffered by the SDK and never executed
-  // when the stream aborts before completion; only remote server-side tools (`server_tool_use`),
-  // actual `/tool` dispatches during this step, in-flight tool calls, or a closed loopback client
-  // carry unconfirmed side effects.
+  // when the stream aborts before completion; only remote server-side tools (`server_tool_use` /
+  // `mcp_tool_use`), actual `/tool` dispatches during this step, in-flight tool calls, legacy
+  // callers passing only `emittedToolCall: true`, or a closed loopback client carry unconfirmed
+  // side effects.
+  const legacyToolSideEffect =
+    params.emittedServerToolUse === undefined &&
+    params.stepToolDispatched === undefined &&
+    params.emittedToolCall === true;
   const hasUnconfirmedSideEffect =
     params.emittedServerToolUse === true ||
     params.stepToolDispatched === true ||
+    legacyToolSideEffect ||
     params.inFlightToolCalls > 0 ||
     faultSource === 'loopback_client_closed';
   const isPureTransientStreamBreak =

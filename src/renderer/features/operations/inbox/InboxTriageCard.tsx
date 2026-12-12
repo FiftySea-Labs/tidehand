@@ -1,3 +1,4 @@
+import { formatInboxRunFailureMessage } from '@tidehand/i18n';
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { Show } from 'solid-js';
 import { href } from '../../../app/navigation';
@@ -61,7 +62,13 @@ export function InboxTriageCard(props: {
 
   const canBatch = () => !props.leaving && props.item.batchActions.length > 0;
   const sourceLink = () => sourceLinkForItem(props.item);
-  const displayTitle = () => formatLocalizedInboxTitle(props.item, translate);
+  const displayTitle = () => {
+    if (props.item.kind === 'failed_bot_turn' || props.item.kind === 'failed_flow_run') {
+      const formatted = formatInboxRunFailureMessage(props.item, language());
+      if (formatted) return formatted;
+    }
+    return formatLocalizedInboxTitle(props.item, translate);
+  };
 
   return (
     <article

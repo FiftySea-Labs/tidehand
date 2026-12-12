@@ -361,6 +361,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       response.once('close', onClose);
       const releaseIdle = options.holdIdle?.();
       if (inFlight) activeStepToolDispatched = true;
+      // Unconditionally revoke any pending transient step retry as soon as a tool call arrives
+      // on `/tool`, even if the previous upstream stream already settled, so a late/in-flight or
+      // `EXECUTION_UNKNOWN` tool call can never be cleared and replayed on a subsequent retry.
+      transientRetryPending = false;
+      transientRetryExpectedContinuationSig = undefined;
       inFlightToolCalls += 1;
       try {
         result = await input.callTool(id, tool.name, record(content.input));
@@ -646,6 +651,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     const isAuthorizedTransientRetry =
       transientRetryPending &&
       !inFlight &&
+      inFlightToolCalls === 0 &&
       newToolIds.length === 0 &&
       !canRecoverLocalToolError &&
       !hasAuthorizedSteer &&

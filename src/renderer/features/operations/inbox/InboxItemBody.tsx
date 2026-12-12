@@ -1,4 +1,4 @@
-import type { HostErrorDetails } from '@tidehand/i18n';
+import { formatInboxRunFailureMessage } from '@tidehand/i18n';
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import { go, normalizeDesktopNavigationTarget } from '../../../app/navigation';
@@ -53,11 +53,9 @@ export function InboxItemBody(props: {
   error?: unknown;
   handlers: InboxItemHandlers;
 }) {
-  const { t, formatError } = usePreferences();
+  const { t, language } = usePreferences();
   const translate = (key: string, params?: Record<string, string | number>) =>
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
-
-  const HOST_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]+$/u;
 
   const [techOpen, setTechOpen] = createSignal(false);
   const [skillDiffOpen, setSkillDiffOpen] = createSignal(false);
@@ -75,28 +73,7 @@ export function InboxItemBody(props: {
   const linkedOptId = () =>
     typeof payload().optimizationSuggestionId === 'string' ? (payload().optimizationSuggestionId as string) : undefined;
   const browserAuth = () => payload().browserAuthRequired as { profileKey?: string; profileName?: string } | undefined;
-  const localizedRunError = () => {
-    const p = payload();
-    if (p.browserAuthRequired || p.unattendedBlocked) return undefined;
-    const rawError = typeof p.error === 'string' ? p.error.trim() : '';
-    const switchReason =
-      item().kind === 'switch_offer' &&
-      p.switchOffer &&
-      typeof p.switchOffer === 'object' &&
-      typeof (p.switchOffer as { reason?: unknown }).reason === 'string'
-        ? (p.switchOffer as { reason: string }).reason.trim()
-        : '';
-    const code = HOST_ERROR_CODE_RE.test(rawError)
-      ? rawError
-      : HOST_ERROR_CODE_RE.test(switchReason)
-        ? switchReason
-        : '';
-    if (!code) return undefined;
-    const detail = p.errorDetail && typeof p.errorDetail === 'object' ? (p.errorDetail as HostErrorDetails) : undefined;
-    const formatted = formatError(code, detail).message;
-    const botName = typeof p.botName === 'string' && p.botName.trim() ? p.botName.trim() : '';
-    return botName && item().entity.kind === 'group' ? `${botName}: ${formatted}` : formatted;
-  };
+  const localizedRunError = () => formatInboxRunFailureMessage(item(), language());
   const techText = () => {
     const errorDetail = payload().errorDetail as
       | { errRef?: string; protocolMessage?: string; reason?: string }

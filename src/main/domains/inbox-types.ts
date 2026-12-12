@@ -1,4 +1,4 @@
-import { formatHostError, type HostErrorDetails } from '@tidehand/i18n';
+import { formatHostError, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import type {
   InboxBatchActionType,
   InboxChangedEventPayload,
@@ -22,8 +22,6 @@ export function clipInboxText(value: unknown, max = 260): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
-const HOST_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]+$/u;
-
 /**
  * Formats a failed run's primary Inbox copy via the shared `formatHostError`
  * catalog instead of leaking raw English `protocolMessage` dumps or enum codes
@@ -34,11 +32,13 @@ export function formatInboxRunFailureText(
   fallback: string,
   extraCode?: string,
 ): string {
-  const rawCode = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : extraCode?.trim();
-  if (rawCode && HOST_ERROR_CODE_RE.test(rawCode)) {
-    return clipInboxText(formatHostError(rawCode, 'en', run.errorDetail as HostErrorDetails | undefined).message);
+  const runError = typeof run.error === 'string' ? run.error.trim() : '';
+  const altCode = typeof extraCode === 'string' ? extraCode.trim() : '';
+  const code = HOST_ERROR_CODE_PATTERN.test(runError) ? runError : HOST_ERROR_CODE_PATTERN.test(altCode) ? altCode : '';
+  if (code) {
+    return clipInboxText(formatHostError(code, 'en', run.errorDetail as HostErrorDetails | undefined).message);
   }
-  return clipInboxText(rawCode || run.errorDetail?.protocolMessage || run.errorDetail?.reason || fallback);
+  return clipInboxText(runError || run.errorDetail?.protocolMessage || run.errorDetail?.reason || altCode || fallback);
 }
 
 /**

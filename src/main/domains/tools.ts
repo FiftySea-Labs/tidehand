@@ -8,7 +8,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
-import { formatToolStepErrorDetail } from '../../shared/tool-errors';
+import { formatToolStepErrorDetail, markPostIntentToolError } from '../../shared/tool-errors';
 import {
   BROWSER_OPEN_SPEC,
   isAnyBrowserToolName,
@@ -889,10 +889,21 @@ export function createTools(
               });
             }
           : undefined;
+      let intentMarked = false;
       try {
         let rawResult: unknown;
         try {
-          rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent(), tccBeforeExecute);
+          rawResult = await perform(
+            scopedExecution,
+            key,
+            name,
+            input,
+            () => {
+              intentMarked = true;
+              receipt.markIntent();
+            },
+            tccBeforeExecute,
+          );
         } finally {
           stopTccWatchdog?.();
           stopTccWatchdog = undefined;
@@ -941,6 +952,9 @@ export function createTools(
               : undefined,
           platform: tccGuard?.platform,
         });
+        if (intentMarked) {
+          markPostIntentToolError(error);
+        }
         const errorDetail = formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);

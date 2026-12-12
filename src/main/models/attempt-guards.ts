@@ -1,6 +1,7 @@
 import { HostError, type Data, type Run, type Store, type ToolDefinition } from '../../shared/host';
 import type { OutputLimitDetails } from '../../shared/models/output-limit';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isPostIntentToolError } from '../../shared/tool-errors';
 import {
   appendWrapUpNoticeToToolOutput,
   EffectTracker,
@@ -77,11 +78,12 @@ const PROVEN_PRE_EXECUTION_TOOL_ERROR_CODES = new Set([
   'WEB_URL_INVALID',
   'WEB_URL_BLOCKED',
   'SETTINGS_SECRET_FIELD_FORBIDDEN',
-  'APPROVAL_DENIED',
+  'TOOL_APPROVAL_DENIED',
   'TOOL_GRANT_CHANGED',
 ]);
 
 export function isProvenPreExecutionToolError(error: unknown): boolean {
+  if (isPostIntentToolError(error)) return false;
   return error instanceof HostError && PROVEN_PRE_EXECUTION_TOOL_ERROR_CODES.has(error.code);
 }
 const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;

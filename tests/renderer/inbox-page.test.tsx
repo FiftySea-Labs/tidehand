@@ -296,11 +296,15 @@ describe('InboxPage', () => {
     });
     await flushUi(5);
 
-    const loopTitle = view.container.querySelector(
-      'article.uinbox-card[data-item-id="failed_bot_turn:sess-loop"] .uinbox-inline-title',
-    )?.textContent;
+    const loopCard = view.container.querySelector(
+      'article.uinbox-card[data-item-id="failed_bot_turn:sess-loop"]',
+    ) as HTMLElement | null;
+    const loopTitle = loopCard?.querySelector('.uinbox-inline-title')?.textContent;
     expect(loopTitle).not.toContain('MODEL_TOOL_LOOP_DETECTED');
     expect(loopTitle).toMatch(/3 times|invalid tool arguments/iu);
+    const loopCheckboxLabel = loopCard?.querySelector('input.uinbox-checkbox')?.getAttribute('aria-label') ?? '';
+    expect(loopCheckboxLabel).not.toContain('MODEL_TOOL_LOOP_DETECTED');
+    expect(loopCheckboxLabel).toMatch(/3 times|invalid tool arguments/iu);
 
     const streamCard = view.container.querySelector(
       'article.uinbox-card[data-item-id="failed_bot_turn:sess-stream"]',

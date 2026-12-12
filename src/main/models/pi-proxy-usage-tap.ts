@@ -64,7 +64,7 @@ export function createUsageTap(
         if (parsed.type === 'content_block_start') {
           const block = record(parsed.content_block);
           const blockType = str(block.type);
-          if (blockType === 'server_tool_use') {
+          if (blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
             onServerToolUse?.();
             onToolCall?.();
           } else if (blockType === 'tool_use') {

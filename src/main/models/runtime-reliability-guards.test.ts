@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Data, type Run, type ToolDefinition } from '../../shared/host';
+import { markPostIntentToolError } from '../../shared/tool-errors';
 import { BROWSER_READ_SPEC, browserReadSchema } from '../browser/browser-tools';
 import { createUnifiedInbox } from '../domains/inbox';
 import { advertisedJsonSchema, parseToolArguments, toolSearchSchema } from '../domains/tool-registry';
@@ -771,9 +772,26 @@ test('EffectTracker isolates proven pre-execution tool rejections while remainin
 
   assert.equal(isProvenPreExecutionToolError(new HostError('INVALID_TOOL_ARGUMENTS')), true);
   assert.equal(isProvenPreExecutionToolError(new HostError('MCP_INVALID_TOOL_INPUT')), true);
+  assert.equal(isProvenPreExecutionToolError(new HostError('TOOL_APPROVAL_DENIED')), true);
+  assert.equal(isProvenPreExecutionToolError(new HostError('APPROVAL_DENIED')), false);
   assert.equal(isProvenPreExecutionToolError(new HostError('MCP_TOOL_ERROR')), false);
   assert.equal(isProvenPreExecutionToolError(new HostError('HTTP_REQUEST_FAILED')), false);
   assert.equal(isProvenPreExecutionToolError(new Error('network error')), false);
+
+  // Post-intent errors stamped by tools.ts MUST NEVER be classified as pre-execution even when
+  // their code is in the allowlist (e.g. post-redirect WEB_URL_BLOCKED or mid-script browser INVALID_TOOL_ARGUMENTS).
+  const postIntentBlocked = new HostError('WEB_URL_BLOCKED', { reason: 'HTTPS_REQUIRED' });
+  markPostIntentToolError(postIntentBlocked);
+  assert.equal(isProvenPreExecutionToolError(postIntentBlocked), false);
+
+  const postIntentInvalidArgs = new HostError('INVALID_TOOL_ARGUMENTS', { field: 'selector' });
+  markPostIntentToolError(postIntentInvalidArgs);
+  assert.equal(isProvenPreExecutionToolError(postIntentInvalidArgs), false);
+
+  const postIntentTracker = new EffectTracker();
+  postIntentTracker.start('c-post-redirect', 'external_mutation', { deferCommitUntilFinish: true });
+  postIntentTracker.finish('c-post-redirect', { unexecuted: isProvenPreExecutionToolError(postIntentBlocked) });
+  assert.equal(postIntentTracker.summary().completedExternalMutation, true);
 });
 
 test('dispatch preserves MODEL_TOOL_LOOP_DETECTED + switchOffer when mutating http_request POST only fails pre-execution validation', async () => {

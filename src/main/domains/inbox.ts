@@ -26,6 +26,7 @@ import { queryInboxTriageRecords } from '../storage/indexed-queries';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
+  formatInboxRunFailureText,
   INBOX_MAX_UNDO_ENTRIES,
   INBOX_TRIAGE_RETENTION_MS,
   INBOX_TRIAGE_TABLE,
@@ -431,11 +432,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             const botId = latestSessionRun.request.executor.id;
             const at =
               typeof latestSessionRun.endedAt === 'number' ? latestSessionRun.endedAt : latestSessionRun.createdAt;
-            const summary =
-              latestSessionRun.errorDetail?.protocolMessage ||
-              latestSessionRun.errorDetail?.reason ||
-              latestSessionRun.error ||
-              `Run ${latestSessionRun.status}`;
+            const summary = formatInboxRunFailureText(latestSessionRun, `Run ${latestSessionRun.status}`);
             live = {
               id: itemId,
               kind: 'failed_bot_turn',

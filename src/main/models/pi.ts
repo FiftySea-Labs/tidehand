@@ -69,7 +69,7 @@ const BUN_FETCH_VERBOSE_HINT_RE =
 const PROXY_UPSTREAM_FAULT_RE =
   /^(?:Upstream stream interrupted|Upstream model request failed|Model stream closed)\b/iu;
 const LOOPBACK_SECONDARY_ERROR_RE =
-  /^(?:ECONNRESET|EPIPE|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CLOSED|fetch failed|terminated)\b|socket connection was closed|socket hang up|other side closed/iu;
+  /^(?:(?:Type|API|Connection)?Error:\s*)?(?:ECONNRESET|EPIPE|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CLOSED|fetch failed|terminated)\b|socket connection was closed|socket hang up|other side closed/iu;
 const PI_COMPACT_NOOP_RE = /nothing to compact|too small|already compacted/iu;
 const PI_COMPACT_RPC_TIMEOUT_MS = 55_000;
 const PI_SESSION_STATS_TIMEOUT_MS = 2_000;

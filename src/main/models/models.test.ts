@@ -1710,6 +1710,20 @@ test('mergePiErrorDetails filters generic gateway bounce text and combines disti
       protocolMessage: 'ECONNRESET: The socket connection was closed unexpectedly.',
     },
   );
+  // Error-class prefixed loopback echoes (`TypeError: fetch failed`, `Error: ECONNRESET`) are also deduplicated.
+  assert.deepEqual(
+    mergePiErrorDetails(
+      {
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+        protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+      },
+      'TypeError: fetch failed',
+    ),
+    {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (TimeoutError)',
+      protocolMessage: 'Upstream stream interrupted before completion (43307 bytes forwarded): Stream idle timeout',
+    },
+  );
 });
 
 test('dispatch preserves protocolMessage and reason when wrapping EXECUTION_UNKNOWN', async () => {

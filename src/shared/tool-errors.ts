@@ -1,5 +1,23 @@
 import { HostError, type Data } from './host';
 
+/**
+ * Unforgeable in-process stamp for tool errors thrown strictly AFTER `receipt.markIntent()`
+ * has committed execution intent. Checked by `isProvenPreExecutionToolError()` so post-intent
+ * failures (e.g. post-redirect `WEB_URL_BLOCKED` or mid-script browser `INVALID_TOOL_ARGUMENTS`)
+ * can never be misclassified as side-effect-free.
+ */
+const postIntentToolErrors = new WeakSet<object>();
+
+export function markPostIntentToolError(error: unknown): void {
+  if (error && typeof error === 'object') {
+    postIntentToolErrors.add(error);
+  }
+}
+
+export function isPostIntentToolError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && postIntentToolErrors.has(error));
+}
+
 export type ToolErrorIssue = {
   path: string;
   message: string;
