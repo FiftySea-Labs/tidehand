@@ -54,6 +54,7 @@ export type SessionSyncWatermark = {
   rosterFingerprint?: string;
   profileVersion?: number;
   lastDelegationSeq?: number;
+  lastSchedulePushSeq?: number;
   capabilityFingerprint?: string;
   workspaceDocDigest?: string;
 };

@@ -87,11 +87,27 @@ export function ScheduleEditor(props: {
   const [selectedChannelIds, setSelectedChannelIds] = createSignal<string[]>(
     initialChannelDelivery?.mode === 'selected' ? initialChannelDelivery.channelIds : [],
   );
+  const [channelDeliveryTouched, setChannelDeliveryTouched] = createSignal(false);
   const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(props.existing?.modelOverride);
   const [preview, setPreview] = createSignal<number[]>();
   const previewAction = createHostAction();
   const channelsQuery = createHostQuery<ChannelItem[]>('channels.list');
-  const pushableChannels = () => (channelsQuery.data() ?? []).filter((ch) => ch.enabled && Boolean(ch.ownerDmChatId));
+  const pushableChannels = () =>
+    (channelsQuery.data() ?? []).filter((ch) => ch.enabled && Boolean(ch.ownerDmChatId || ch.hasOwnerDm));
+  const unavailableSelectedChannels = () => {
+    const pushableSet = new Set(pushableChannels().map((ch) => ch.id));
+    const allById = new Map((channelsQuery.data() ?? []).map((ch) => [ch.id, ch]));
+    return selectedChannelIds()
+      .filter((id) => !pushableSet.has(id))
+      .map((id) => {
+        const known = allById.get(id);
+        return {
+          id,
+          name: known?.name || known?.platform || id,
+          platform: known?.platform,
+        };
+      });
+  };
 
   const botOwner = () => props.bots.find((bot) => refKey({ kind: 'bot', id: bot.id }) === ownerKey());
   const flowOwner = () => props.flows.find((flow) => refKey({ kind: 'flow', id: flow.id }) === ownerKey());
@@ -129,18 +145,34 @@ export function ScheduleEditor(props: {
         !activeChatSessions().some((session) => session.id === existingBoundSessionId()),
     );
 
+  // Legacy schedules bound to a channel DM session without explicit `channelDelivery`
+  // default to `bound_channel` once sessions resolve unless the user already changed it.
+  createEffect(
+    () => !channelDeliveryTouched() && !props.existing?.channelDelivery && isSelectedSessionChannel(),
+    (shouldBind) => {
+      if (shouldBind) setChannelDeliveryMode('bound_channel');
+    },
+  );
+
   function buildChannelDeliveryPayload(): ScheduleChannelDelivery {
-    if (channelDeliveryMode() === 'bound_channel' && isSelectedSessionChannel()) {
-      return { mode: 'bound_channel' };
+    if (channelDeliveryMode() === 'bound_channel') {
+      // Preserve bound_channel while sessions are still loading or when bound to a channel DM.
+      if (!sessionsLoaded() || isSelectedSessionChannel()) {
+        return { mode: 'bound_channel' };
+      }
+      return { mode: 'none' };
     }
     if (channelDeliveryMode() === 'selected') {
-      const ids = selectedChannelIds().filter((id) => pushableChannels().some((ch) => ch.id === id));
+      // Never strip selected channel IDs client-side (channels may be loading, remote, or temporarily paused);
+      // the host validates and removes only physically deleted channels on save.
+      const ids = selectedChannelIds();
       if (ids.length > 0) return { mode: 'selected', channelIds: ids };
     }
     return { mode: 'none' };
   }
 
   function toggleExternalChannel(channelId: string, checked: boolean) {
+    setChannelDeliveryTouched(true);
     const next = checked
       ? Array.from(new Set([...selectedChannelIds(), channelId]))
       : selectedChannelIds().filter((id) => id !== channelId);
@@ -150,7 +182,9 @@ export function ScheduleEditor(props: {
 
   const hasSelectedWeixinChannel = () =>
     channelDeliveryMode() === 'selected' &&
-    selectedChannelIds().some((id) => pushableChannels().some((ch) => ch.id === id && ch.platform === 'weixin'));
+    selectedChannelIds().some((id) =>
+      (channelsQuery.data() ?? []).some((ch) => ch.id === id && ch.platform === 'weixin'),
+    );
 
   createEffect(
     () => {
@@ -620,14 +654,22 @@ export function ScheduleEditor(props: {
           onChange={setSilentByDefault}
         />
       </Show>
-      <Show when={pushableChannels().length > 0 || isSelectedSessionChannel()}>
+      <Show
+        when={
+          pushableChannels().length > 0 ||
+          unavailableSelectedChannels().length > 0 ||
+          isSelectedSessionChannel() ||
+          channelDeliveryMode() === 'bound_channel'
+        }
+      >
         <div class="schedule-external-delivery">
           <span class="schedule-external-delivery-label">{t('desktop.operations.externalChannelPush')}</span>
-          <Show when={isSelectedSessionChannel()}>
+          <Show when={isSelectedSessionChannel() || channelDeliveryMode() === 'bound_channel'}>
             <CheckField
               label={t('desktop.operations.externalChannelBoundDm')}
               checked={channelDeliveryMode() === 'bound_channel'}
               onChange={(checked) => {
+                setChannelDeliveryTouched(true);
                 if (checked) {
                   setChannelDeliveryMode('bound_channel');
                   setSelectedChannelIds([]);
@@ -642,6 +684,15 @@ export function ScheduleEditor(props: {
               {(ch) => (
                 <CheckField
                   label={ch.name}
+                  checked={channelDeliveryMode() === 'selected' && selectedChannelIds().includes(ch.id)}
+                  onChange={(checked) => toggleExternalChannel(ch.id, checked)}
+                />
+              )}
+            </For>
+            <For each={unavailableSelectedChannels()}>
+              {(ch) => (
+                <CheckField
+                  label={t('common.channelDelivery.unavailableChannel', { name: ch.name })}
                   checked={channelDeliveryMode() === 'selected' && selectedChannelIds().includes(ch.id)}
                   onChange={(checked) => toggleExternalChannel(ch.id, checked)}
                 />

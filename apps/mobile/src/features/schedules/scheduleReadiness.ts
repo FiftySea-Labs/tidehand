@@ -1,3 +1,4 @@
+import type { ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
 import {
   prepareFlowInputPayload,
   type MobileFlowInputField,
@@ -18,6 +19,7 @@ export interface MobileScheduleHistoryItem {
   nominalLocal?: string;
   reason?: string;
   runId?: string;
+  channelDeliveries?: ScheduleChannelDeliveryReceipt[];
 }
 
 export function formatScheduleReadinessBlockerMessage(
@@ -124,6 +126,7 @@ export function mergeScheduleHistoryWithTrials(
       nominalLocal: occ.nominalLocal,
       ...(occ.reason ? { reason: occ.reason } : {}),
       ...(occ.runId ? { runId: occ.runId } : {}),
+      ...(occ.channelDeliveries?.length ? { channelDeliveries: occ.channelDeliveries } : {}),
     });
   }
 

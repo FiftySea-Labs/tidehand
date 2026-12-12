@@ -178,36 +178,41 @@ interface StoredSessionForDelivery extends Item {
   purposeRef?: string;
 }
 
+export interface BlockedScheduledPushTarget {
+  channel: ScheduledPushChannelCandidate;
+  chatId: string;
+  errorCode: 'CHANNEL_REBOUND';
+}
+
 /**
  * Resolves the exact list of external IM channels eligible to receive an outbound
- * push for a settled scheduled or follow-up run:
- * - Manual schedule trials (`schedule_trial`) never push to external IM.
- * - Explicit per-schedule `channelDelivery` always takes precedence over channel toggles.
- * - Schedules bound to a `purpose === 'channel'` DM session route exclusively back to that DM.
- * - Legacy schedules without `channelDelivery` only broadcast to channels that explicitly
- *   opted into `pushSchedulesScope === 'broadcast_default_bot'`.
+ * push for a settled scheduled or follow-up run, plus any blocked deliveries that
+ * should be persisted as structured failures (such as a rebound `bound_channel` DM).
  */
-export function resolveScheduledPushTargets(params: {
+export function resolveScheduledPushTargetsWithDiagnostics(params: {
   store: Store;
   run: Run;
   channels: ReadonlyArray<ScheduledPushChannelCandidate>;
-}): ResolvedScheduledPushTarget[] {
+}): {
+  targets: ResolvedScheduledPushTarget[];
+  blocked: BlockedScheduledPushTarget[];
+} {
   const { store, run, channels } = params;
   const isSchedule = run.request.trigger === 'schedule';
   const isFollowUp = run.request.trigger === 'follow_up' && run.result?.followUpPublished !== false;
-  if (!isSchedule && !isFollowUp) return [];
+  if (!isSchedule && !isFollowUp) return { targets: [], blocked: [] };
 
   const botId = run.request.executor.kind === 'bot' ? run.request.executor.id : undefined;
 
   if (isFollowUp) {
-    if (!botId) return [];
+    if (!botId) return { targets: [], blocked: [] };
     const targets: ResolvedScheduledPushTarget[] = [];
     for (const channel of channels) {
       if (!channel.enabled || channel.defaultBotId !== botId || !channel.ownerDmChatId) continue;
       if (channel.pushFollowUps !== true) continue;
       targets.push({ channel, chatId: channel.ownerDmChatId, isOriginSession: false });
     }
-    return targets;
+    return { targets, blocked: [] };
   }
 
   const scheduleId =
@@ -231,7 +236,7 @@ export function resolveScheduledPushTargets(params: {
   for (const ch of channels) byId.set(ch.id, ch);
 
   if (delivery?.mode === 'none') {
-    return [];
+    return { targets: [], blocked: [] };
   }
 
   if (delivery?.mode === 'selected') {
@@ -247,20 +252,25 @@ export function resolveScheduledPushTargets(params: {
       );
       targets.push({ channel, chatId: channel.ownerDmChatId, isOriginSession });
     }
-    return targets;
+    return { targets, blocked: [] };
   }
 
   if (delivery?.mode === 'bound_channel' || (!delivery && boundChannelDm)) {
-    if (!boundChannelDm) return [];
+    if (!boundChannelDm) return { targets: [], blocked: [] };
     const channel = byId.get(boundChannelDm.channelId);
-    if (!channel || !channel.enabled || !channel.ownerDmChatId) return [];
-    if (channel.ownerDmChatId !== boundChannelDm.chatId) return [];
-    return [{ channel, chatId: channel.ownerDmChatId, isOriginSession: true }];
+    if (!channel || !channel.enabled || !channel.ownerDmChatId) return { targets: [], blocked: [] };
+    if (channel.ownerDmChatId !== boundChannelDm.chatId) {
+      return {
+        targets: [],
+        blocked: [{ channel, chatId: boundChannelDm.chatId, errorCode: 'CHANNEL_REBOUND' }],
+      };
+    }
+    return { targets: [{ channel, chatId: channel.ownerDmChatId, isOriginSession: true }], blocked: [] };
   }
 
   // Legacy schedule with `channelDelivery === undefined` on a non-channel session:
   // only broadcast to channels that explicitly opted into `broadcast_default_bot`.
-  if (!botId) return [];
+  if (!botId) return { targets: [], blocked: [] };
   const targets: ResolvedScheduledPushTarget[] = [];
   for (const channel of channels) {
     if (!channel.enabled || channel.defaultBotId !== botId || !channel.ownerDmChatId) continue;
@@ -274,7 +284,15 @@ export function resolveScheduledPushTargets(params: {
     }
     targets.push({ channel, chatId: channel.ownerDmChatId, isOriginSession: false });
   }
-  return targets;
+  return { targets, blocked: [] };
+}
+
+export function resolveScheduledPushTargets(params: {
+  store: Store;
+  run: Run;
+  channels: ReadonlyArray<ScheduledPushChannelCandidate>;
+}): ResolvedScheduledPushTarget[] {
+  return resolveScheduledPushTargetsWithDiagnostics(params).targets;
 }
 
 /**
@@ -286,16 +304,20 @@ export function buildScheduledPushPayload(params: {
   prefix: string;
   textBody: string;
   hasInteractiveBlocks: boolean;
+  hasDeliverableAttachments?: boolean;
   supportsInteractiveCards?: boolean;
 }): string {
   const needsCardNote = params.hasInteractiveBlocks && params.supportsInteractiveCards !== true;
+  const needsAttachmentNote = params.hasDeliverableAttachments === true;
   const preferZh = CJK_CHAR_RE.test(params.prefix) || CJK_CHAR_RE.test(params.textBody);
-  const cardNote = needsCardNote
-    ? `\n\n${translateForShared(preferZh ? 'zh-CN' : 'en')('common.trigger.scheduleInteractiveCardNote')}`
-    : '';
-  const bodyBudget = Math.max(200, MAX_SCHEDULE_PUSH_CHARS - cardNote.length);
+  const locale = preferZh ? 'zh-CN' : 'en';
+  const notes: string[] = [];
+  if (needsCardNote) notes.push(translateForShared(locale)('common.trigger.scheduleInteractiveCardNote'));
+  if (needsAttachmentNote) notes.push(translateForShared(locale)('common.trigger.scheduleAttachmentNote'));
+  const footer = notes.length > 0 ? `\n\n${notes.join('\n')}` : '';
+  const bodyBudget = Math.max(200, MAX_SCHEDULE_PUSH_CHARS - footer.length);
   const clipped = params.textBody.slice(0, bodyBudget);
-  return `${params.prefix}\n${clipped}${cardNote}`;
+  return `${params.prefix}\n${clipped}${footer}`;
 }
 
 export interface ScheduledPushDeliveryTracker {
@@ -348,6 +370,7 @@ export function deliverScheduledChannelPush(params: {
   payload: string;
   sendText: (chatId: string, text: string) => Promise<unknown>;
   onDelivered?: () => string | undefined;
+  onSettled?: (result: { status: 'sent' | 'failed'; errorCode?: string }) => void;
 }): boolean {
   const legacyDelivery = params.store.get<ChannelOutboundDeliveryRecord>(
     STORE_TABLES.channel_outbound_deliveries,
@@ -377,6 +400,7 @@ export function deliverScheduledChannelPush(params: {
         ...deliveryMeta,
         ...(mirroredMessageId ? { mirroredMessageId } : {}),
       });
+      params.onSettled?.({ status: 'sent' });
     } catch (error) {
       const errorCode = error instanceof HostError ? error.code : 'CHANNEL_SEND_FAILED';
       if (params.tracker.markFailed) {
@@ -384,6 +408,7 @@ export function deliverScheduledChannelPush(params: {
       } else {
         params.tracker.rollback(params.runId, params.channelId);
       }
+      params.onSettled?.({ status: 'failed', errorCode });
     }
   })();
   return true;
@@ -417,9 +442,27 @@ export function fanOutScheduledChannelPushes(params: {
     | undefined;
   redactForChannel: (channelId: string, text: string) => string;
   tracker: ScheduledPushDeliveryTracker;
+  hasDeliverableAttachments?: boolean;
   mirrorToChannelSession?: (mirror: MirrorScheduledPushParams) => string | undefined;
+  onDeliverySettled?: (params: {
+    runId: string;
+    scheduleId?: string;
+    channelId: string;
+    status: 'sent' | 'failed';
+    errorCode?: string;
+  }) => void;
 }): void {
-  const { store, run, channels, getDriver, redactForChannel, tracker, mirrorToChannelSession } = params;
+  const {
+    store,
+    run,
+    channels,
+    getDriver,
+    redactForChannel,
+    tracker,
+    hasDeliverableAttachments,
+    mirrorToChannelSession,
+    onDeliverySettled,
+  } = params;
   const isSchedule = run.request.trigger === 'schedule';
   const isFollowUp = run.request.trigger === 'follow_up' && run.result?.followUpPublished !== false;
   if (!isSchedule && !isFollowUp) return;
@@ -427,14 +470,36 @@ export function fanOutScheduledChannelPushes(params: {
   const textBody = sanitizeScheduledPushText(run);
   if (!textBody) return;
 
-  const targets = resolveScheduledPushTargets({ store, run, channels });
-  if (targets.length === 0) return;
-
-  const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
+  const { targets, blocked } = resolveScheduledPushTargetsWithDiagnostics({ store, run, channels });
   const scheduleId =
     typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
       ? run.request.origin.scheduleId.trim()
       : undefined;
+
+  for (const item of blocked) {
+    if (tracker.markFailed) {
+      tracker.markFailed({
+        kind: 'schedule_push',
+        channelId: item.channel.id,
+        ...(item.channel.name ? { channelName: item.channel.name } : {}),
+        ...(item.channel.platform ? { platform: item.channel.platform } : {}),
+        chatId: item.chatId,
+        runId: run.id,
+        ...(scheduleId ? { scheduleId } : {}),
+        errorCode: item.errorCode,
+      });
+      onDeliverySettled?.({
+        runId: run.id,
+        ...(scheduleId ? { scheduleId } : {}),
+        channelId: item.channel.id,
+        status: 'failed',
+        errorCode: item.errorCode,
+      });
+    }
+  }
+  if (targets.length === 0) return;
+
+  const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
   const sourceLabel =
     typeof run.request.origin?.sourceLabel === 'string' && run.request.origin.sourceLabel.trim()
       ? run.request.origin.sourceLabel.trim()
@@ -454,10 +519,16 @@ export function fanOutScheduledChannelPushes(params: {
       prefix,
       textBody,
       hasInteractiveBlocks,
+      hasDeliverableAttachments,
       supportsInteractiveCards: driver.supportsInteractiveCards,
     });
     const payload = redactForChannel(channel.id, rawPayload);
-    const mirrorBotId = run.request.executor.kind === 'bot' ? run.request.executor.id : channel.defaultBotId;
+    // Always mirror into the channel's default BOT (the single BOT that receives inbound 1:1 DMs on
+    // this channel) so follow-up replies in external IM retain full context without spawning orphan sessions.
+    const mirrorBotId = channel.defaultBotId;
+    const isCrossExecutor = run.request.executor.kind !== 'bot' || run.request.executor.id !== mirrorBotId;
+    const mirrorTriggerLabel =
+      isCrossExecutor && !sourceLabel.includes(executorName) ? `${executorName} · ${sourceLabel}` : sourceLabel;
     deliverScheduledChannelPush({
       store,
       tracker,
@@ -483,13 +554,21 @@ export function fanOutScheduledChannelPushes(params: {
                 runId: run.id,
                 trigger: {
                   kind: 'schedule_push',
-                  label: sourceLabel,
+                  label: mirrorTriggerLabel,
                   ...(scheduleId ? { sourceId: scheduleId } : {}),
                   ...(scheduledAt !== undefined ? { scheduledAt } : {}),
                 },
               });
             }
           : undefined,
+      onSettled: (res) =>
+        onDeliverySettled?.({
+          runId: run.id,
+          ...(scheduleId ? { scheduleId } : {}),
+          channelId: channel.id,
+          status: res.status,
+          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+        }),
     });
   }
 }

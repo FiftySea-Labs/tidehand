@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
+import { isChannelScheduleBroadcastEnabled, type ChannelRecord } from '../channels/types';
 import { parseChannelDmPurposeRef } from '../channels/schedule-delivery-helpers';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
@@ -97,26 +98,59 @@ export const CHANNEL_OUTBOUND_TOOL_SPECS: readonly BuiltinToolSpec[] = [
 
 export const CHANNEL_OUTBOUND_TOOL_NAMES = new Set(CHANNEL_OUTBOUND_TOOL_SPECS.map((spec) => spec.name));
 
-function isScheduleAuthorizedForChannel(store: Store, run: Run, channelId: string): boolean {
+function isUnattendedChannelSendAuthorized(
+  store: Store,
+  run: Run,
+  matched: { channelId: string; chatId: string; chatType: string; pushSchedules: boolean },
+): boolean {
+  if (matched.chatType !== 'owner_dm') return false;
+  // Manual "Run now" schedule trials never push to external IM without interactive confirmation.
+  if (run.request.trigger === 'schedule_trial') return false;
+
+  const channel = store.get<ChannelRecord>(STORE_TABLES.channels, matched.channelId);
+  if (channel && (!channel.enabled || channel.ownerDmChatId !== matched.chatId)) return false;
+  const channelBroadcastEnabled = channel
+    ? isChannelScheduleBroadcastEnabled(channel) && matched.pushSchedules
+    : matched.pushSchedules === true;
+  const botMatchesDefaultChannel =
+    run.request.executor.kind === 'bot' && (!channel || channel.defaultBotId === run.request.executor.id);
+
   const scheduleId =
     typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
       ? run.request.origin.scheduleId.trim()
       : undefined;
-  if (!scheduleId) return false;
-  const rule = store.get<Item & { channelDelivery?: unknown; sessionId?: string }>(STORE_TABLES.schedules, scheduleId);
-  if (!rule) return false;
-  const delivery = normalizeScheduleChannelDelivery(rule.channelDelivery);
-  if (delivery?.mode === 'selected') {
-    return delivery.channelIds.includes(channelId);
-  }
-  if (delivery?.mode === 'bound_channel') {
+
+  if (scheduleId) {
+    const rule = store.get<Item & { channelDelivery?: unknown; sessionId?: string }>(
+      STORE_TABLES.schedules,
+      scheduleId,
+    );
+    if (!rule) return false;
+    const delivery = normalizeScheduleChannelDelivery(rule.channelDelivery);
+    if (delivery?.mode === 'none') return false;
+    if (delivery?.mode === 'selected') {
+      return delivery.channelIds.includes(matched.channelId);
+    }
     const sid = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : rule.sessionId;
-    if (!sid) return false;
-    const session = store.get<Item & { purpose?: string; purposeRef?: string }>(STORE_TABLES.bot_sessions, sid);
-    if (session?.purpose !== 'channel') return false;
-    return parseChannelDmPurposeRef(session.purposeRef)?.channelId === channelId;
+    const session = sid
+      ? store.get<Item & { purpose?: string; purposeRef?: string }>(STORE_TABLES.bot_sessions, sid)
+      : undefined;
+    const boundChannelDm = session?.purpose === 'channel' ? parseChannelDmPurposeRef(session.purposeRef) : undefined;
+    if (delivery?.mode === 'bound_channel' || (!delivery && boundChannelDm)) {
+      return Boolean(
+        boundChannelDm && boundChannelDm.channelId === matched.channelId && boundChannelDm.chatId === matched.chatId,
+      );
+    }
+    // Legacy schedule without explicit `channelDelivery`: only allow fallback broadcast
+    // when this is a BOT schedule targeting the channel's own default BOT.
+    return botMatchesDefaultChannel && channelBroadcastEnabled;
   }
-  return false;
+
+  // Non-scheduled Flow or unattended run: require explicit channel-wide broadcast opt-in.
+  if (run.request.executor.kind === 'bot') {
+    return botMatchesDefaultChannel && channelBroadcastEnabled;
+  }
+  return channelBroadcastEnabled;
 }
 
 export interface ExecuteChannelOutboundDeps {
@@ -188,8 +222,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
   const safeText = redactOutboundText(parsed.text);
 
   if (isUnattendedScheduleOrFlow) {
-    const scheduleExplicitlyAuthorized = isScheduleAuthorizedForChannel(deps.store, run, matched.channelId);
-    if (matched.chatType !== 'owner_dm' || (!matched.pushSchedules && !scheduleExplicitlyAuthorized)) {
+    if (!isUnattendedChannelSendAuthorized(deps.store, run, matched)) {
       throw new HostError('CHANNEL_PUSH_NOT_PERMITTED', {
         channelId: matched.channelId,
         chatType: matched.chatType,

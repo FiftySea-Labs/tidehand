@@ -64,6 +64,44 @@ export interface ChannelRuntimeHooks {
     runId: string;
     trigger: MessageTriggerMeta;
   }): string | undefined;
+  onScheduleDeliverySettled?(params: {
+    runId: string;
+    scheduleId?: string;
+    channelId: string;
+    status: 'sent' | 'failed';
+    errorCode?: string;
+  }): void;
+}
+
+export function createChannelScheduleDeliveryHooks(deps: {
+  mirrorChannelScheduledPush?: ChannelRuntimeHooks['mirrorScheduledPushToChannelSession'];
+  onChange: (detail: { scopes: string[] }) => void;
+  getRemoteEventBus: () =>
+    | {
+        emitBotSessionsChanged: (botId: string) => void;
+        emitFlowsOverview: (type: 'schedule.changed', payload: Record<string, unknown>) => void;
+      }
+    | undefined;
+}): Pick<ChannelRuntimeHooks, 'mirrorScheduledPushToChannelSession' | 'onScheduleDeliverySettled'> {
+  return {
+    mirrorScheduledPushToChannelSession: deps.mirrorChannelScheduledPush
+      ? (params) => {
+          const mirroredId = deps.mirrorChannelScheduledPush!(params);
+          if (mirroredId) {
+            deps.onChange({ scopes: ['messages', 'bot_sessions'] });
+            deps.getRemoteEventBus()?.emitBotSessionsChanged(params.botId);
+          }
+          return mirroredId;
+        }
+      : undefined,
+    onScheduleDeliverySettled: (params) => {
+      deps.onChange({ scopes: ['schedule_occurrences', 'schedules'] });
+      deps.getRemoteEventBus()?.emitFlowsOverview('schedule.changed', {
+        ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+        runId: params.runId,
+      });
+    },
+  };
 }
 
 export interface ApprovalCardBinding extends Item {

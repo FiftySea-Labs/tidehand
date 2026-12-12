@@ -70,3 +70,41 @@ export function mirrorChannelScheduledPushRecord<TSession extends MirrorSessionR
     return written.id;
   });
 }
+
+interface MirroredTurnMessageLike {
+  role: string;
+  seq: number;
+  text: string;
+  trigger?: MessageTriggerMeta;
+}
+
+/**
+ * Formats newly mirrored `schedule_push` channel messages (above `lastSchedulePushSeq`)
+ * for incremental turn-context injection on warm `resume_owned` Native CLI sessions.
+ */
+export function buildMirroredSchedulePushTurnContextLines(
+  prior: ReadonlyArray<MirroredTurnMessageLike>,
+  lastSchedulePushSeq: number | undefined,
+): string[] | undefined {
+  const fresh = prior.filter(
+    (m) => m.role === 'assistant' && m.trigger?.kind === 'schedule_push' && m.seq > (lastSchedulePushSeq ?? 0),
+  );
+  if (fresh.length === 0) return undefined;
+  return [
+    'Recent scheduled messages pushed to this channel since your last turn:',
+    ...fresh.map((m) => `- [${m.trigger?.label?.trim() || 'Scheduled push'}] ${m.text.slice(0, 800)}`),
+  ];
+}
+
+export function latestMirroredSchedulePushSeq(
+  prior: ReadonlyArray<MirroredTurnMessageLike>,
+  fallback: number | undefined,
+): number {
+  let maxSeq = fallback ?? 0;
+  for (const m of prior) {
+    if (m.role === 'assistant' && m.trigger?.kind === 'schedule_push' && m.seq > maxSeq) {
+      maxSeq = m.seq;
+    }
+  }
+  return maxSeq;
+}

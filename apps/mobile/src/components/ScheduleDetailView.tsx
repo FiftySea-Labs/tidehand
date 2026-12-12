@@ -34,6 +34,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
+import { ScheduleDeliveryReceiptsRow } from './schedules/ScheduleExternalDeliverySection';
 
 function occurrenceToneColor(
   occ: Pick<MobileScheduleHistoryItem, 'status' | 'runStatus'>,
@@ -738,6 +739,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                     <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={2}>
                       {formatScheduleOccurrenceSubtitle(occ, language)}
                     </Text>
+                    <ScheduleDeliveryReceiptsRow language={language} deliveries={occ.channelDeliveries} />
                   </View>
                   {canOpenFlowRun || canOpenBotRun ? (
                     <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>

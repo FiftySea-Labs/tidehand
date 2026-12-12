@@ -69,7 +69,7 @@ export const webSearchSchema = z.strictObject({
 export const WEB_SEARCH_SPEC = defineBuiltinTool({
   name: 'web_search',
   domain: 'web',
-  description: 'Search live web; returns titles, URLs, snippets.',
+  description: 'Search live web for facts, news, or docs; returns titles, URLs, snippets.',
   guidance:
     'Use web_search for fresh information beyond training data. Follow up with web_fetch via tool_call to read full page text.',
   schema: webSearchSchema,

@@ -481,3 +481,287 @@ test('per-schedule channelDelivery routes BOT & Flow runs, suppresses trials, mi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('CR regressions: channel_send_message guardrails, cross-BOT defaultBot mirror, CHANNEL_REBOUND ledger, settled callback, and non-owner omit', async () => {
+  const root = makeTempDir('tidehand-sched-ch-cr-');
+  const store = openWorkspace(root);
+  const runtime = createRuntime(store);
+  const secrets = makeMemorySecrets();
+  try {
+    const bots = createBots(
+      store,
+      runtime.runs,
+      () => ({ epoch: 1, items: [] }),
+      () => [],
+    );
+    const botA = bots.handlers['bots.save']!({ name: '阿斗', role: '默认助手' }) as { id: string };
+    const botB = bots.handlers['bots.save']!({ name: '采采', role: '复盘助手' }) as { id: string };
+
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const settledEvents: Array<{
+      runId: string;
+      scheduleId?: string;
+      channelId: string;
+      status: string;
+      errorCode?: string;
+    }> = [];
+    const channels = createChannels(
+      store,
+      runtime.runs,
+      secrets,
+      {
+        submitBotMessage: () => ({ runId: 'r-unused', sessionId: 's-unused', messageId: 'm-unused' }),
+        respondAttention: () => ({}),
+        getAttention: () => undefined,
+        mirrorScheduledPushToChannelSession: (params) => bots.mirrorChannelScheduledPush(params),
+        onScheduleDeliverySettled: (ev) => settledEvents.push(ev),
+        listRunAttachments: (runId) =>
+          runId === 'run-cross-bot'
+            ? [{ id: 'att-1', name: 'report.pdf', mimeType: 'application/pdf', kind: 'file', bytes: 1024 }]
+            : [],
+      },
+      () => ({
+        supportsInteractiveCards: false,
+        start: async () => ({}),
+        stop: async () => {},
+        sendText: async (chatId, text) => {
+          sent.push({ chatId, text });
+          return { messageId: `m-${sent.length}` };
+        },
+        sendApprovalCard: async () => ({}),
+      }),
+    );
+
+    // Enable channel with explicit broadcast enabled to test `{ mode: 'none' }` precedence too.
+    const wx = (await channels.handlers['channels.save']!({
+      platform: 'weixin',
+      name: '个人微信',
+      enabled: true,
+      defaultBotId: botA.id,
+      pushSchedules: true,
+      credentials: { botToken: 'wx-tok-cr' },
+    })) as { id: string };
+    const storedWx = store.get<ChannelRecord>(STORE_TABLES.channels, wx.id)!;
+    store.put(STORE_TABLES.channels, {
+      ...storedWx,
+      ownerDmChatId: 'wx-owner-1@im.wechat',
+      ownerUserId: 'wx-owner-1@im.wechat',
+      status: 'connected',
+    });
+
+    // Save a schedule on botB that explicitly pushes to wx (whose defaultBotId is botA).
+    store.put(STORE_TABLES.schedules, {
+      id: 'sched-cross',
+      version: 1,
+      name: '每日复盘',
+      mode: 'bot',
+      targetId: botB.id,
+      owner: { kind: 'bot', id: botB.id },
+      enabled: true,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'Asia/Shanghai',
+      channelDelivery: { mode: 'selected', channelIds: [wx.id] },
+    });
+    const crossRun = {
+      id: 'run-cross-bot',
+      status: 'succeeded',
+      lastSeq: 1,
+      text: '今日复盘已完成，请查收报告。',
+      request: {
+        executor: { kind: 'bot', id: botB.id },
+        target: { sessionId: 'desktop-sess-b' },
+        trigger: 'schedule',
+        origin: { scheduleId: 'sched-cross', sourceLabel: '每日复盘', scheduledForUtc: Date.now() },
+      },
+      result: { text: '今日复盘已完成，请查收报告。' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as unknown as Run;
+
+    channels.onRunSettled(crossRun);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // P0-3 + P2-1 + P1-1: delivered with attachment note, settled event fired, mirrored ONLY onto botA (channel defaultBotId) with executor label, zero orphan sessions on botB.
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!.text, /含交付附件，请在搭把手查看/);
+    assert.equal(settledEvents.length, 1);
+    assert.equal(settledEvents[0]!.status, 'sent');
+    const allSessions = store.list<{ id: string; botId: string; purpose?: string }>(STORE_TABLES.bot_sessions);
+    const botAChannelSessions = allSessions.filter((s) => s.botId === botA.id && s.purpose === 'channel');
+    const botBChannelSessions = allSessions.filter((s) => s.botId === botB.id && s.purpose === 'channel');
+    assert.equal(botAChannelSessions.length, 1, 'Mirror must land in channel.defaultBotId (botA)');
+    assert.equal(botBChannelSessions.length, 0, 'Cross-BOT push must not create an orphan channel session on botB');
+    const botAMsgs = bots.sessionMessages(botA.id, botAChannelSessions[0]!.id);
+    assert.equal(botAMsgs.length, 1);
+    assert.equal(botAMsgs[0]!.trigger?.kind, 'schedule_push');
+    assert.equal(botAMsgs[0]!.trigger?.label, '采采 · 每日复盘');
+
+    // P0-2a: Manual schedule_trial must NEVER bypass approval in channel_send_message even when schedule authorizes channel.
+    const trialRun: Run = {
+      ...crossRun,
+      id: 'run-trial-block',
+      request: { ...crossRun.request, trigger: 'schedule_trial' },
+    };
+    await assert.rejects(
+      () =>
+        executeChannelOutboundTool({
+          store,
+          execution: {
+            run: trialRun,
+            signal: new AbortController().signal,
+            log: () => {},
+            progress: () => {},
+            attention: async () => ({ decision: 'allow' }),
+          } as unknown as Parameters<typeof executeChannelOutboundTool>[0]['execution'],
+          name: 'channel_send_message',
+          input: { channelId: wx.id, chatId: 'wx-owner-1@im.wechat', text: 'Should be blocked' },
+          intent: () => {},
+          channelBridge: channels.outboundBridge,
+          approve: async () => {},
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'CHANNEL_PUSH_NOT_PERMITTED',
+    );
+
+    // P0-2b: Explicit `{ mode: 'none' }` must block channel_send_message even when channel broadcast is enabled.
+    store.put(STORE_TABLES.schedules, {
+      id: 'sched-explicit-none',
+      version: 1,
+      name: '仅应用内',
+      mode: 'bot',
+      targetId: botA.id,
+      owner: { kind: 'bot', id: botA.id },
+      enabled: true,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'Asia/Shanghai',
+      channelDelivery: { mode: 'none' },
+    });
+    const noneRun = {
+      id: 'run-none-block',
+      status: 'running',
+      lastSeq: 1,
+      text: '',
+      request: {
+        executor: { kind: 'bot', id: botA.id },
+        target: { sessionId: 'desktop-sess-a' },
+        trigger: 'schedule',
+        origin: { scheduleId: 'sched-explicit-none' },
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as unknown as Run;
+    await assert.rejects(
+      () =>
+        executeChannelOutboundTool({
+          store,
+          execution: {
+            run: noneRun,
+            signal: new AbortController().signal,
+            log: () => {},
+            progress: () => {},
+            attention: async () => ({ decision: 'allow' }),
+          } as unknown as Parameters<typeof executeChannelOutboundTool>[0]['execution'],
+          name: 'channel_send_message',
+          input: { channelId: wx.id, chatId: 'wx-owner-1@im.wechat', text: 'Should be blocked by none' },
+          intent: () => {},
+          channelBridge: channels.outboundBridge,
+          approve: async () => {},
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'CHANNEL_PUSH_NOT_PERMITTED',
+    );
+
+    // P0-2c + P1-4: Rebinding channel to a new ownerDmChatId must block both channel_send_message AND bound_channel fan-out with CHANNEL_REBOUND ledger record.
+    store.put(STORE_TABLES.schedules, {
+      id: 'sched-bound-old',
+      version: 1,
+      name: '微信内建提醒',
+      mode: 'bot',
+      targetId: botA.id,
+      owner: { kind: 'bot', id: botA.id },
+      sessionId: botAChannelSessions[0]!.id,
+      enabled: true,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'Asia/Shanghai',
+      channelDelivery: { mode: 'bound_channel' },
+    });
+    const beforeRebind = store.get<ChannelRecord>(STORE_TABLES.channels, wx.id)!;
+    store.put(STORE_TABLES.channels, {
+      ...beforeRebind,
+      ownerDmChatId: 'wx-owner-new@im.wechat',
+      ownerUserId: 'wx-owner-new@im.wechat',
+    });
+    const reboundRun = {
+      id: 'run-rebound',
+      status: 'succeeded',
+      lastSeq: 1,
+      text: '不该发给新账号的提醒',
+      request: {
+        executor: { kind: 'bot', id: botA.id },
+        target: { sessionId: botAChannelSessions[0]!.id },
+        trigger: 'schedule',
+        origin: { scheduleId: 'sched-bound-old', sourceLabel: '微信内建提醒' },
+      },
+      result: { text: '不该发给新账号的提醒' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as unknown as Run;
+    await assert.rejects(
+      () =>
+        executeChannelOutboundTool({
+          store,
+          execution: {
+            run: reboundRun,
+            signal: new AbortController().signal,
+            log: () => {},
+            progress: () => {},
+            attention: async () => ({ decision: 'allow' }),
+          } as unknown as Parameters<typeof executeChannelOutboundTool>[0]['execution'],
+          name: 'channel_send_message',
+          input: { channelId: wx.id, chatId: 'wx-owner-new@im.wechat', text: 'Should not reach new owner' },
+          intent: () => {},
+          channelBridge: channels.outboundBridge,
+          approve: async () => {},
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'CHANNEL_PUSH_NOT_PERMITTED',
+    );
+    channels.onRunSettled(reboundRun);
+    assert.equal(sent.length, 1, 'Rebound bound_channel must not send to new account');
+    const reboundRecord = store.get<ChannelOutboundDeliveryRecord>(
+      STORE_TABLES.channel_outbound_deliveries,
+      `reply:run-rebound:${wx.id}`,
+    );
+    assert.equal(reboundRecord?.status, 'failed');
+    assert.equal(reboundRecord?.errorCode, 'CHANNEL_REBOUND');
+    assert.equal(settledEvents.at(-1)?.errorCode, 'CHANNEL_REBOUND');
+
+    // P1-6: Non-owner editing an existing schedule without passing channelDelivery preserves existing channelDelivery without throwing FORBIDDEN.
+    const scheduler = createScheduler(store, runtime, {
+      handlers: {},
+      ensureSession: bots.ensureSession,
+      createChatSession: bots.createChatSession,
+      prepare: bots.prepare,
+      settle: bots.settle,
+      callTool: async () => ({}),
+    });
+    const edited = scheduler.handlers['schedules.save']!({
+      id: 'sched-cross',
+      expectedVersion: 1,
+      name: '每日复盘（成员改名）',
+      mode: 'bot',
+      owner: { kind: 'bot', id: botB.id },
+      targetId: botB.id,
+      instruction: '保留原配置',
+      frequency: 'daily',
+      time: '10:00',
+      timeZone: 'Asia/Shanghai',
+      origin: { principalId: 'member-1' },
+    }) as { channelDelivery?: { mode: string; channelIds?: string[] } };
+    assert.deepEqual(edited.channelDelivery, { mode: 'selected', channelIds: [wx.id] });
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

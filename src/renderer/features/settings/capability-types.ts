@@ -263,6 +263,7 @@ export interface ChannelItem {
   defaultBotId?: string;
   ownerUserId?: string;
   ownerDmChatId?: string;
+  hasOwnerDm?: boolean;
   allowedUsers: string[];
   groupPolicy: 'mention_only' | 'disabled';
   pushSchedules: boolean;

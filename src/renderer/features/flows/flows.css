@@ -807,6 +807,35 @@
   font-size: 12.5px;
   line-height: 1.45;
 }
+.schedule-delivery-receipts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.schedule-delivery-receipt-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.schedule-delivery-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+.schedule-delivery-dot.is-sent {
+  background: var(--status-success);
+}
+.schedule-delivery-dot.is-sending {
+  background: var(--status-warning);
+}
+.schedule-delivery-dot.is-failed {
+  background: var(--status-danger);
+}
 
 .entity-schedule-card + .entity-schedule-card {
   border-top: 1px solid var(--line);

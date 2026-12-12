@@ -1,4 +1,4 @@
-import { normalizeScheduleChannelDelivery, type ScheduleChannelDelivery } from '@tidehand/remote-protocol';
+import type { ScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { randomUUID } from 'node:crypto';
 import type { ControlActionSummaryMeta } from '@tidehand/i18n';
 import {
@@ -40,6 +40,7 @@ import {
   optionalTimingFields,
   ownsSchedule,
   previewNextRuns,
+  resolveRequestedExternalChannels,
   resolveScheduleRule,
   resolveTargetMeta,
   type ScheduleOccurrenceRecord,
@@ -391,6 +392,7 @@ export async function executeScheduleTool(
         ...(rule.instruction !== undefined ? { instruction: rule.instruction } : {}),
         ...(rule.input ? { input: rule.input } : {}),
         ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt } : {}),
+        ...(rule.channelDelivery && !nonOwner ? { channelDelivery: rule.channelDelivery } : {}),
       },
       ...(deleted ? { deleted: true } : {}),
       ...(matchedByPrefix ? { matchedByPrefix: true } : {}),
@@ -485,32 +487,16 @@ export async function executeScheduleTool(
     let channelDelivery: ScheduleChannelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
     let externalChannelLabels: string[] | undefined;
     if (input.pushToChannelIds !== undefined) {
-      if (nonOwner || isExternalGroupChannel(run)) {
-        throw new HostError('TOOL_PERMISSION_REQUIRED', {
-          toolName: name,
-          reason: 'Configuring external IM channel delivery is only permitted in an owner 1:1 conversation.',
-        });
-      }
-      const normalized = normalizeScheduleChannelDelivery({ mode: 'selected', channelIds: input.pushToChannelIds });
-      if (normalized?.mode === 'selected') {
-        const validIds: string[] = [];
-        const labels: string[] = [];
-        for (const chId of normalized.channelIds) {
-          const ch = store.get<Item & { name?: string; status?: string; enabled?: boolean }>(
-            STORE_TABLES.channels,
-            chId,
-          );
-          if (!ch || (ch.status === 'idle' && ch.name === '__removed__')) {
-            throw new HostError('CHANNEL_NOT_FOUND', { channelId: chId });
-          }
-          validIds.push(ch.id);
-          labels.push(typeof ch.name === 'string' && ch.name.trim() ? ch.name.trim() : ch.id);
-        }
-        channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
-        if (labels.length > 0) externalChannelLabels = labels;
-      } else {
-        channelDelivery = { mode: 'none' };
-      }
+      const resolvedChannels = resolveRequestedExternalChannels({
+        store,
+        run,
+        toolName: name,
+        nonOwner,
+        isExternalGroup: isExternalGroupChannel(run),
+        pushToChannelIds: input.pushToChannelIds,
+      });
+      channelDelivery = resolvedChannels.delivery;
+      if (resolvedChannels.labels.length > 0) externalChannelLabels = resolvedChannels.labels;
     } else if (isBoundChannelSession) {
       externalChannelLabels = ['Current IM channel'];
     }
@@ -700,30 +686,16 @@ export async function executeScheduleTool(
     let nextChannelDelivery = existing.channelDelivery;
     let nextExternalChannelLabels: string[] | undefined;
     if (input.pushToChannelIds !== undefined) {
-      if (nonOwner || isExternalGroupChannel(run)) {
-        throw new HostError('TOOL_PERMISSION_REQUIRED', {
-          toolName: name,
-          reason: 'Configuring external IM channel delivery is only permitted in an owner 1:1 conversation.',
-        });
-      }
-      const normalized = normalizeScheduleChannelDelivery({ mode: 'selected', channelIds: input.pushToChannelIds });
-      if (normalized?.mode === 'selected') {
-        const validIds: string[] = [];
-        const labels: string[] = [];
-        for (const chId of normalized.channelIds) {
-          const ch = store.get<Item & { name?: string; status?: string }>(STORE_TABLES.channels, chId);
-          if (!ch || (ch.status === 'idle' && ch.name === '__removed__')) {
-            throw new HostError('CHANNEL_NOT_FOUND', { channelId: chId });
-          }
-          validIds.push(ch.id);
-          labels.push(typeof ch.name === 'string' && ch.name.trim() ? ch.name.trim() : ch.id);
-        }
-        nextChannelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
-        nextExternalChannelLabels = labels;
-      } else {
-        nextChannelDelivery = { mode: 'none' };
-        nextExternalChannelLabels = [];
-      }
+      const resolvedChannels = resolveRequestedExternalChannels({
+        store,
+        run,
+        toolName: name,
+        nonOwner,
+        isExternalGroup: isExternalGroupChannel(run),
+        pushToChannelIds: input.pushToChannelIds,
+      });
+      nextChannelDelivery = resolvedChannels.delivery;
+      nextExternalChannelLabels = resolvedChannels.labels;
     } else if (nextChannelDelivery?.mode === 'bound_channel') {
       const boundSess = nextSessionId
         ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, nextSessionId)
@@ -862,6 +834,7 @@ export async function executeScheduleTool(
       version: saved.version,
       name: saved.name,
       enabled: saved.enabled,
+      ...(saved.channelDelivery && !nonOwner ? { channelDelivery: saved.channelDelivery } : {}),
       nextRuns: saved.enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
     };

@@ -27,8 +27,6 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.externalChannelAppOnly': '仅留在搭把手（默认）',
   'desktop.operations.externalChannelBoundDm': '当前绑定的外部渠道私聊',
   'desktop.operations.externalChannelWeixinHint': '个人微信需在约 24 小时内有过对话，定时推送才能送达。',
-  'desktop.operations.channelDeliverySent': '已推送至 {channel}',
-  'desktop.operations.channelDeliveryFailed': '{channel} 推送失败（{code}）',
   'desktop.operations.checkTheRecordedOutcomeBefore': '再次运行前请核实已记录的结果。',
   'desktop.operations.childRunCountCompact': '{count} 个子运行',
   'desktop.operations.childRuns': '子运行',

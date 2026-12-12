@@ -757,7 +757,7 @@ test('Schedules result delivery (CR regression): listBotConversations uses read-
   assert.equal(projectedCommits.length, 1, 'response after host switch must not commit');
 });
 
-test('Manual schedule triggers propagate trigger metadata, clear stale failure badges on success, and format localized subtitles', () => {
+test('Manual schedule triggers propagate trigger metadata, clear stale failure badges on success, and format localized subtitles', async () => {
   const normalized = normalizeScheduleList({
     rules: [makeRule({ id: 'sch-manual', name: 'Daily Read' })],
     occurrences: [
@@ -807,4 +807,34 @@ test('Manual schedule triggers propagate trigger metadata, clear stale failure b
     formatScheduleOccurrenceSubtitle({ status: 'missed', reason: 'APP_UNAVAILABLE' }, 'zh-CN'),
     '定时任务 · 已错过 · APP_UNAVAILABLE',
   );
+
+  // P1-2 regression: mergeScheduleHistoryWithTrials preserves external IM channelDeliveries receipts.
+  const { mergeScheduleHistoryWithTrials } = await import('./features/schedules/scheduleReadiness');
+  const mergedHistory = mergeScheduleHistoryWithTrials(
+    'sched-receipts',
+    [
+      {
+        id: 'occ-r1',
+        scheduleId: 'sched-receipts',
+        scheduleVersion: 1,
+        status: 'claimed',
+        runStatus: 'succeeded',
+        scheduledForUtc: Date.UTC(2026, 11, 12, 14, 0, 0),
+        nominalLocal: '2026-12-12T22:00',
+        runId: 'run-r1',
+        channelDeliveries: [
+          {
+            channelId: 'ch-wx',
+            channelName: '个人微信',
+            platform: 'weixin',
+            status: 'failed',
+            errorCode: 'WEIXIN_REPLY_WINDOW_EXPIRED',
+          },
+        ],
+      },
+    ],
+    [],
+  );
+  assert.equal(mergedHistory[0]?.channelDeliveries?.length, 1);
+  assert.equal(mergedHistory[0]?.channelDeliveries?.[0]?.errorCode, 'WEIXIN_REPLY_WINDOW_EXPIRED');
 });

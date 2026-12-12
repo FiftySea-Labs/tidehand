@@ -980,6 +980,7 @@ export function createChannels(
       });
       return;
     }
+    const hasDeliverableAttachments = Boolean(hooks.listRunAttachments?.(run.id).length);
     fanOutScheduledChannelPushes({
       store,
       run,
@@ -987,7 +988,9 @@ export function createChannels(
       getDriver: (channelId) => liveDrivers.get(channelId),
       redactForChannel,
       tracker: deliveryTracker,
+      hasDeliverableAttachments,
       mirrorToChannelSession: hooks.mirrorScheduledPushToChannelSession,
+      onDeliverySettled: hooks.onScheduleDeliverySettled,
     });
   }
 

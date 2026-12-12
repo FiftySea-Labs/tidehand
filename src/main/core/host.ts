@@ -36,6 +36,7 @@ import { createArtifacts } from '../storage/artifacts';
 import { createRuntime } from '../runtime/runs';
 import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
 import { createChannels } from '../channels';
+import { createChannelScheduleDeliveryHooks } from '../channels/channel-helpers';
 import { createLocalAgentApi } from '../local-agent';
 import type { CreateComputerUseOptions, MacPermissionsSnapshot } from '../integrations/computer-use';
 import type { RuntimeFetch } from '../models/runtimes/download';
@@ -424,6 +425,7 @@ export function createCoreHost(
   });
   usage.backfill();
 
+  let remoteEventBusRef: ReturnType<typeof createRemoteEventBus> | undefined;
   const channels = createChannels(
     store,
     runtime.runs,
@@ -466,15 +468,11 @@ export function createCoreHost(
       readAttachmentBytes: domains.readAttachmentBytes
         ? (attachmentId, botId) => domains.readAttachmentBytes!(attachmentId, { kind: 'bot', id: botId })
         : undefined,
-      mirrorScheduledPushToChannelSession: domains.mirrorChannelScheduledPush
-        ? (params) => {
-            const mirroredId = domains.mirrorChannelScheduledPush!(params);
-            if (mirroredId) {
-              onChange({ scopes: ['messages', 'bot_sessions'] });
-            }
-            return mirroredId;
-          }
-        : undefined,
+      ...createChannelScheduleDeliveryHooks({
+        mirrorChannelScheduledPush: domains.mirrorChannelScheduledPush,
+        onChange,
+        getRemoteEventBus: () => remoteEventBusRef,
+      }),
     },
     undefined,
     {
@@ -505,6 +503,7 @@ export function createCoreHost(
 
   const remoteIdentity = createHostIdentityService(store, secrets);
   const remoteEventBus = createRemoteEventBus({ store, aclStore: remoteAcl });
+  remoteEventBusRef = remoteEventBus;
   const remoteAudit = createRemoteAuditStore(store);
   const remoteLog = createLogger('remote');
   let invoke!: ReturnType<typeof createActions>;

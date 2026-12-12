@@ -39,6 +39,7 @@ import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 import { ScheduleDeliverySection } from './schedules/ScheduleDeliverySection';
 import {
+  resolveLocalTimeZone,
   ScheduleExternalDeliverySection,
   useScheduleExternalDelivery,
 } from './schedules/ScheduleExternalDeliverySection';
@@ -54,14 +55,6 @@ const FREQUENCIES = [
   { id: 'once' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.once' as const },
   { id: 'cron' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.cron' as const },
 ] as const;
-
-function resolveLocalTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-  } catch {
-    return 'Asia/Shanghai';
-  }
-}
 
 /**
  * Full-lifecycle Mobile Schedule editor (`schedules.preview`, `remote.scheduleSave`,
@@ -102,7 +95,6 @@ export function ScheduleEditorModal(props: {
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
   const [catchUp, setCatchUp] = useState(false);
   const [silentByDefault, setSilentByDefault] = useState(false);
-  const externalDelivery = useScheduleExternalDelivery(props.visible, listChannels);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [subView, setSubView] = useState<'form' | 'model'>('form');
@@ -188,7 +180,6 @@ export function ScheduleEditorModal(props: {
       setTimeZone(props.rule.timeZone ?? tz);
       setCatchUp(props.rule.catchUp === true);
       setSilentByDefault(props.rule.silentByDefault === true);
-      externalDelivery.hydrate(props.rule.channelDelivery);
       setModelOverride(props.rule.modelOverride);
       const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
       setFlowInputs({
@@ -224,7 +215,6 @@ export function ScheduleEditorModal(props: {
       setIntervalMinutes('120');
       setDate(new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
       setCronExpr('0 9 * * 1-5');
-      externalDelivery.reset();
       setTimeZone(tz);
       setCatchUp(false);
       setSilentByDefault(false);
@@ -305,6 +295,14 @@ export function ScheduleEditorModal(props: {
     () => mergeBotConversations(props.sessions, fetchedSessionsByBot[targetId], targetId),
     [fetchedSessionsByBot, props.sessions, targetId],
   );
+  const externalDelivery = useScheduleExternalDelivery(props.visible, listChannels, {
+    ruleId: props.rule?.id,
+    ruleChannelDelivery: props.rule?.channelDelivery,
+    mode,
+    deliveryMode,
+    sessionId,
+    sessions: allTargetSessions,
+  });
   const activeChatSessions = useMemo(
     () => filterActiveBotChatSessions(allTargetSessions, targetId),
     [allTargetSessions, targetId],
@@ -1004,6 +1002,8 @@ export function ScheduleEditorModal(props: {
             <ScheduleExternalDeliverySection
               language={props.language}
               availableChannels={externalDelivery.availableChannels}
+              allChannels={externalDelivery.allChannels}
+              isSelectedSessionChannel={externalDelivery.isSelectedSessionChannel}
               mode={externalDelivery.mode}
               selectedChannelIds={externalDelivery.selectedChannelIds}
               onChange={externalDelivery.onChange}

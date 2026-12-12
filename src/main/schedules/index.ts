@@ -185,6 +185,9 @@ export function createScheduler(
     const isBoundChannelSession = input.mode === 'bot' && boundSession?.purpose === 'channel';
     const callerPrincipalId = resolveOriginPrincipalId(object(input.origin));
     const isNonOwnerCaller = callerPrincipalId !== OWNER_PRINCIPAL_ID;
+    if (isNonOwnerCaller && input.channelDelivery !== undefined) {
+      throw new HostError('FORBIDDEN', { field: 'channelDelivery' });
+    }
     let channelDelivery: ScheduleChannelDelivery | undefined;
     if (input.channelDelivery === null) {
       channelDelivery = { mode: 'none' };
@@ -196,9 +199,6 @@ export function createScheduler(
       channelDelivery = previous.channelDelivery;
     } else {
       channelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
-    }
-    if (isNonOwnerCaller && channelDelivery && channelDelivery.mode !== 'none') {
-      throw new HostError('FORBIDDEN', { field: 'channelDelivery' });
     }
     if (channelDelivery?.mode === 'bound_channel' && !isBoundChannelSession) {
       channelDelivery = { mode: 'none' };

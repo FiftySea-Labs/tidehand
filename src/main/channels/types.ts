@@ -66,9 +66,10 @@ export function resolveChannelSchedulePushConfig(
   explicitPushSchedules: boolean | undefined,
 ): { pushSchedules: boolean; pushSchedulesScope: ChannelSchedulePushScope } {
   if (explicitPushSchedules === undefined) {
+    const broadcast = isChannelScheduleBroadcastEnabled(previous);
     return {
-      pushSchedules: previous?.pushSchedules ?? false,
-      pushSchedulesScope: previous?.pushSchedulesScope ?? 'explicit_only',
+      pushSchedules: broadcast,
+      pushSchedulesScope: broadcast ? 'broadcast_default_bot' : 'explicit_only',
     };
   }
   return {

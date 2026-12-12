@@ -284,6 +284,17 @@ export const enCommon = defineMessages('common', {
   'common.trigger.schedulePush': 'Scheduled push',
   'common.trigger.scheduleInteractiveCardNote':
     '[Includes an interactive card — open TideHand Desktop or Mobile to respond.]',
+  'common.trigger.scheduleAttachmentNote': '[Includes deliverable attachments — open TideHand to view.]',
+  // External IM schedule delivery receipt status & error reasons (Desktop & Mobile)
+  'common.channelDelivery.sending': 'Sending to {channel}…',
+  'common.channelDelivery.sent': 'Sent to {channel}',
+  'common.channelDelivery.failed': '{channel} push failed · {reason}',
+  'common.channelDelivery.errWeixinWindow': 'Reply window expired (~24h without chat)',
+  'common.channelDelivery.errWeixinSession': 'WeChat sign-in expired',
+  'common.channelDelivery.errNotConnected': 'Channel offline',
+  'common.channelDelivery.errRebound': 'Channel account rebound',
+  'common.channelDelivery.errGeneric': 'Delivery failed',
+  'common.channelDelivery.unavailableChannel': '{name} (paused or unavailable)',
   'common.trigger.proactiveHeartbeat': 'Initiative',
   'common.trigger.proactiveWatcher': 'File watcher',
   'common.trigger.proactiveNotice': 'System notice',

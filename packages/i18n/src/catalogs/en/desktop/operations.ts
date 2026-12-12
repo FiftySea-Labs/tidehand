@@ -28,8 +28,6 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.externalChannelBoundDm': 'Bound channel conversation',
   'desktop.operations.externalChannelWeixinHint':
     'Personal WeChat requires a recent message within ~24h for scheduled pushes to deliver.',
-  'desktop.operations.channelDeliverySent': 'Pushed to {channel}',
-  'desktop.operations.channelDeliveryFailed': '{channel} push failed ({code})',
   'desktop.operations.checkTheRecordedOutcomeBefore': 'Check the recorded outcome before running again.',
   'desktop.operations.childRunCountCompact': '{count} child runs',
   'desktop.operations.childRuns': 'Child runs',
