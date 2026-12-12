@@ -14,6 +14,7 @@
  */
 
 import { resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { normalizeScheduleChannelDelivery, type ScheduleChannelDelivery } from './schedule-delivery';
 import type { UnifiedInboxSnapshot } from './inbox';
 import { sanitizeInboxSnapshotForCache } from './workspace-cache-inbox';
 export { sanitizeInboxSnapshotForCache };
@@ -143,6 +144,7 @@ export interface CachedScheduleSkeleton {
   timeZone?: string;
   enabled: boolean;
   silentByDefault?: boolean;
+  channelDelivery?: ScheduleChannelDelivery;
   nextAt?: number;
   humanLabel?: string;
   lastOutcome?: string;
@@ -432,6 +434,9 @@ function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): Cached
       ...(s.timeZone ? { timeZone: s.timeZone.slice(0, 64) } : {}),
       enabled: Boolean(s.enabled),
       ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
+      ...(normalizeScheduleChannelDelivery(s.channelDelivery)
+        ? { channelDelivery: normalizeScheduleChannelDelivery(s.channelDelivery) }
+        : {}),
       ...(typeof s.nextAt === 'number' ? { nextAt: s.nextAt } : {}),
       ...(s.humanLabel ? { humanLabel: s.humanLabel.slice(0, 120) } : {}),
       ...(s.lastOutcome ? { lastOutcome: s.lastOutcome.slice(0, 60) } : {}),

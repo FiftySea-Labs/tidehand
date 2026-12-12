@@ -434,7 +434,10 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
   'remote.flowRestore': handleFlowLifecycle,
   'remote.flowDelete': handleFlowLifecycle,
 
-  'remote.scheduleSave': async (ctx, input) => {
+  'remote.scheduleSave': async (ctx, input, _device, policy) => {
+    if (policy && !isOwnerPolicy(policy) && input.channelDelivery !== undefined) {
+      return { ok: false, error: { code: 'FORBIDDEN', details: { field: 'channelDelivery' } } };
+    }
     let payload: Data = input;
     const scheduleId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined;
     if (scheduleId && input.mode === 'flow' && typeof input.targetId === 'string' && input.targetId.trim()) {

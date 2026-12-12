@@ -4,6 +4,11 @@
  */
 
 import {
+  MAX_SCHEDULE_DELIVERY_CHANNELS,
+  normalizeScheduleChannelDelivery,
+  type ScheduleChannelDelivery,
+} from '@tidehand/remote-protocol';
+import {
   type Data,
   HostError,
   type Item,
@@ -52,6 +57,7 @@ export type ScheduleRuleRecord = Item &
     catchUp?: boolean;
     silentByDefault?: boolean;
     urgent?: boolean;
+    channelDelivery?: ScheduleChannelDelivery;
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
@@ -138,6 +144,9 @@ export function formatOccurrenceWithRun(
     ...(occ.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
     ...(occ.reason ? { reason: occ.reason } : {}),
     ...(occ.runId ? { runId: occ.runId } : {}),
+    ...((!principalPolicy || isOwnerPolicy(principalPolicy)) && occ.channelDeliveries?.length
+      ? { channelDeliveries: occ.channelDeliveries }
+      : {}),
     ...(visibleRun
       ? {
           runStatus: visibleRun.status,
@@ -180,6 +189,9 @@ export function summarizeRule(
     time: rule.time,
     timeZone: rule.timeZone,
     ...optionalTimingFields(rule),
+    ...((!principalPolicy || isOwnerPolicy(principalPolicy)) && rule.channelDelivery
+      ? { channelDelivery: rule.channelDelivery }
+      : {}),
     ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt, nextLocal: rule.point?.nominalLocal } : {}),
     ...instructionPreview,
     ...(latestOccurrence ? { lastOccurrence: formatOccurrenceWithRun(store, latestOccurrence, principalPolicy) } : {}),
@@ -345,4 +357,50 @@ export function assertWritableRule(
     toolName,
     reason: 'This schedule belongs to another BOT or Flow',
   });
+}
+
+/**
+ * Validates `pushToChannelIds` passed to `schedule_create` / `schedule_update`, enforcing
+ * owner 1:1 scope, channel cap, and active channel existence.
+ */
+export function resolveRequestedExternalChannels(params: {
+  store: Store;
+  run: Run;
+  toolName: string;
+  nonOwner: boolean;
+  isExternalGroup: boolean;
+  pushToChannelIds: readonly string[];
+}): { delivery: ScheduleChannelDelivery; labels: string[] } {
+  const { store, run, toolName, nonOwner, isExternalGroup, pushToChannelIds } = params;
+  const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+  if (nonOwner || isExternalGroup || isNativeGroupChat) {
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      toolName,
+      reason: 'Configuring external IM channel delivery is only permitted in an owner 1:1 conversation.',
+    });
+  }
+  if (pushToChannelIds.length > MAX_SCHEDULE_DELIVERY_CHANNELS) {
+    throw new HostError('INVALID_INPUT', {
+      field: 'pushToChannelIds',
+      max: MAX_SCHEDULE_DELIVERY_CHANNELS,
+    });
+  }
+  const normalized = normalizeScheduleChannelDelivery({ mode: 'selected', channelIds: pushToChannelIds });
+  if (normalized?.mode !== 'selected') {
+    return { delivery: { mode: 'none' }, labels: [] };
+  }
+  const validIds: string[] = [];
+  const labels: string[] = [];
+  for (const chId of normalized.channelIds) {
+    const ch = store.get<Item & { name?: string; status?: string }>(STORE_TABLES.channels, chId);
+    if (!ch || (ch.status === 'idle' && ch.name === '__removed__')) {
+      throw new HostError('CHANNEL_NOT_FOUND', { channelId: chId });
+    }
+    validIds.push(ch.id);
+    labels.push(typeof ch.name === 'string' && ch.name.trim() ? ch.name.trim() : ch.id);
+  }
+  return {
+    delivery: validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' },
+    labels,
+  };
 }

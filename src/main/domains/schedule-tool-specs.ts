@@ -10,35 +10,26 @@ const scheduleIdString = z.string().trim().min(1).max(180);
 
 export const scheduleCreateSchema = z.strictObject({
   name: z.string().trim().min(1).max(160),
-  mode: z.enum(['bot', 'flow']).optional().describe('bot (default) or flow.'),
-  targetBotId: scheduleIdString
-    .optional()
-    .describe('Optional target BOT ID (mode="bot", owner 1:1 only). Omit for current BOT.'),
-  instruction: z.string().trim().min(1).max(16_000).optional().describe('Self-contained prompt (mode="bot").'),
-  bindToCurrentSession: z
-    .boolean()
-    .optional()
-    .describe('Post to chat (default true for current BOT; ignored when targetBotId targets another BOT).'),
+  mode: z.enum(['bot', 'flow']).optional().describe('bot|flow.'),
+  targetBotId: scheduleIdString.optional().describe('Target BOT (owner 1:1).'),
+  instruction: z.string().trim().min(1).max(16_000).optional().describe('BOT prompt.'),
+  bindToCurrentSession: z.boolean().optional().describe('Post to chat.'),
   historyScope: z.enum(['recent', 'none']).optional(),
-  flowId: scheduleIdString.optional().describe('Flow ID (mode="flow").'),
+  flowId: scheduleIdString.optional().describe('Flow ID.'),
   input: z.record(z.string(), z.unknown()).optional(),
   frequency: scheduleFrequencySchema,
-  time: clockTimeSchema.optional().describe('24h HH:mm.'),
+  time: clockTimeSchema.optional().describe('HH:mm.'),
   date: localDateSchema.optional().describe('YYYY-MM-DD.'),
-  weekday: z.number().int().min(0).max(6).optional().describe('0=Sun..6=Sat.'),
+  weekday: z.number().int().min(0).max(6).optional().describe('0..6.'),
   minute: z.number().int().min(0).max(59).optional(),
   dayOfMonth: z.number().int().min(1).max(31).optional(),
   intervalMinutes: z.number().int().min(5).max(43_200).optional(),
   cronExpr: z.string().trim().min(1).max(120).optional(),
   timeZone: z.string().trim().min(1).max(100).optional(),
   catchUp: z.boolean().optional(),
-  silentByDefault: z
-    .boolean()
-    .optional()
-    .describe(
-      'BOT schedules only: when true, guides the run to stay quiet via schedule_report_no_update when nothing changed while still delivering substantive reports/cards.',
-    ),
-  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
+  silentByDefault: z.boolean().optional().describe('Quiet if unchanged.'),
+  urgent: z.boolean().optional().describe('Bypass Quiet Hours.'),
+  pushToChannelIds: z.array(scheduleIdString).max(10).optional().describe('External IM channel IDs.'),
   enabled: z.boolean().optional(),
 });
 
@@ -98,6 +89,13 @@ export const scheduleUpdateSchema = z.strictObject({
     .describe(
       'BOT schedules only: toggle quiet-when-unchanged guidance (omit to preserve existing setting, false to disable).',
     ),
+  pushToChannelIds: z
+    .array(scheduleIdString)
+    .max(10)
+    .optional()
+    .describe(
+      'Replace external IM push channel IDs (from channel_list_targets). Pass [] to disable external IM pushes; omit to keep existing delivery setting.',
+    ),
 });
 
 export const scheduleSetEnabledSchema = z.strictObject({
@@ -116,7 +114,7 @@ export const scheduleRunNowSchema = z.strictObject({
 export const SCHEDULE_CREATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'schedule_create',
   domain: 'schedule',
-  description: 'Create scheduled trigger (bot or flow).',
+  description: 'Create schedule.',
   guidance:
     'Write a self-contained instruction naming tools/sources, steps, and output format; never refer to prior chat as "as before". Omit timeZone to use local host timezone.',
   schema: scheduleCreateSchema,

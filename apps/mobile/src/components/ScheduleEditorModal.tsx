@@ -38,6 +38,11 @@ import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 import { ScheduleDeliverySection } from './schedules/ScheduleDeliverySection';
+import {
+  resolveLocalTimeZone,
+  ScheduleExternalDeliverySection,
+  useScheduleExternalDelivery,
+} from './schedules/ScheduleExternalDeliverySection';
 import { ScheduleTimingFields, type ScheduleFrequency } from './schedules/ScheduleTimingFields';
 
 const FREQUENCIES = [
@@ -50,14 +55,6 @@ const FREQUENCIES = [
   { id: 'once' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.once' as const },
   { id: 'cron' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.cron' as const },
 ] as const;
-
-function resolveLocalTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-  } catch {
-    return 'Asia/Shanghai';
-  }
-}
 
 /**
  * Full-lifecycle Mobile Schedule editor (`schedules.preview`, `remote.scheduleSave`,
@@ -79,7 +76,7 @@ export function ScheduleEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { listModels, uploadAttachment } = useRemoteActions();
+  const { listModels, listChannels, uploadAttachment } = useRemoteActions();
   const isEdit = Boolean(props.rule);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'bot' | 'flow'>('flow');
@@ -298,6 +295,14 @@ export function ScheduleEditorModal(props: {
     () => mergeBotConversations(props.sessions, fetchedSessionsByBot[targetId], targetId),
     [fetchedSessionsByBot, props.sessions, targetId],
   );
+  const externalDelivery = useScheduleExternalDelivery(props.visible, listChannels, {
+    ruleId: props.rule?.id,
+    ruleChannelDelivery: props.rule?.channelDelivery,
+    mode,
+    deliveryMode,
+    sessionId,
+    sessions: allTargetSessions,
+  });
   const activeChatSessions = useMemo(
     () => filterActiveBotChatSessions(allTargetSessions, targetId),
     [allTargetSessions, targetId],
@@ -515,6 +520,7 @@ export function ScheduleEditorModal(props: {
         sessionsLoaded: targetSessionsLoaded,
         hasSessionsError: Boolean(targetSessionsError),
       });
+      const channelDeliveryPayload = externalDelivery.toPayload(mode, deliveryMode);
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
         name: name.trim(),
@@ -524,6 +530,7 @@ export function ScheduleEditorModal(props: {
         enabled: props.rule ? props.rule.enabled : true,
         ...(frequency === 'once' ? { catchUp } : {}),
         ...(modelOverride ? { modelOverride } : {}),
+        channelDelivery: channelDeliveryPayload,
         ...(mode === 'bot'
           ? {
               instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
@@ -989,6 +996,17 @@ export function ScheduleEditorModal(props: {
               onChangeDate={setDate}
               onChangeCronExpr={setCronExpr}
               onChangeCatchUp={setCatchUp}
+            />
+
+            {/* Optional external IM push targets (progressive disclosure) */}
+            <ScheduleExternalDeliverySection
+              language={props.language}
+              availableChannels={externalDelivery.availableChannels}
+              allChannels={externalDelivery.allChannels}
+              isSelectedSessionChannel={externalDelivery.isSelectedSessionChannel}
+              mode={externalDelivery.mode}
+              selectedChannelIds={externalDelivery.selectedChannelIds}
+              onChange={externalDelivery.onChange}
             />
 
             {/* Optional per-schedule model override */}

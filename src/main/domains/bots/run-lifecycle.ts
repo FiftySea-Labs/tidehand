@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
 import { deriveMessageTriggerMeta, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import type {
@@ -595,6 +596,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         delegationLines,
       });
       turnContextSections.push(...preparedTurnContext.sections);
+      const mirroredPushLines = buildMirroredSchedulePushTurnContextLines(prior, watermark.lastSchedulePushSeq);
+      if (mirroredPushLines) turnContextSections.push({ kind: 'schedule_digests', lines: mirroredPushLines });
       stageTurnContextCommit(run.id, preparedTurnContext.commit);
     }
     const unreadDigests =
@@ -762,6 +765,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       rosterFingerprint: workspaceRoster.fingerprint,
       profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
+      lastSchedulePushSeq: latestMirroredSchedulePushSeq(prior, watermark?.lastSchedulePushSeq),
       capabilityFingerprint: capabilitySnapshot.fingerprint,
       workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
     };

@@ -1,3 +1,4 @@
+import type { ScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { randomUUID } from 'node:crypto';
 import type { ControlActionSummaryMeta } from '@tidehand/i18n';
 import {
@@ -39,6 +40,7 @@ import {
   optionalTimingFields,
   ownsSchedule,
   previewNextRuns,
+  resolveRequestedExternalChannels,
   resolveScheduleRule,
   resolveTargetMeta,
   type ScheduleOccurrenceRecord,
@@ -390,6 +392,7 @@ export async function executeScheduleTool(
         ...(rule.instruction !== undefined ? { instruction: rule.instruction } : {}),
         ...(rule.input ? { input: rule.input } : {}),
         ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt } : {}),
+        ...(rule.channelDelivery && !nonOwner ? { channelDelivery: rule.channelDelivery } : {}),
       },
       ...(deleted ? { deleted: true } : {}),
       ...(matchedByPrefix ? { matchedByPrefix: true } : {}),
@@ -477,12 +480,34 @@ export async function executeScheduleTool(
       flowInput: validatedInput,
     });
 
+    const boundSessionRecord = sessionId
+      ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, sessionId)
+      : undefined;
+    const isBoundChannelSession = mode === 'bot' && boundSessionRecord?.purpose === 'channel';
+    let channelDelivery: ScheduleChannelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
+    let externalChannelLabels: string[] | undefined;
+    if (input.pushToChannelIds !== undefined) {
+      const resolvedChannels = resolveRequestedExternalChannels({
+        store,
+        run,
+        toolName: name,
+        nonOwner,
+        isExternalGroup: isExternalGroupChannel(run),
+        pushToChannelIds: input.pushToChannelIds,
+      });
+      channelDelivery = resolvedChannels.delivery;
+      if (resolvedChannels.labels.length > 0) externalChannelLabels = resolvedChannels.labels;
+    } else if (isBoundChannelSession) {
+      externalChannelLabels = ['Current IM channel'];
+    }
+
     const nextRuns = enabled ? previewNextRuns(timing, 3, now) : [];
     const approvalPreview: Data = {
       name: input.name,
       mode,
       target: targetLabel,
       ...(sessionId ? { delivery: 'current_conversation' } : {}),
+      ...(externalChannelLabels ? { externalChannels: externalChannelLabels } : {}),
       frequency: timing.frequency,
       time: timing.time,
       timeZone: timing.timeZone,
@@ -533,6 +558,7 @@ export async function executeScheduleTool(
       catchUp: input.catchUp === true && timing.frequency === 'once',
       ...(mode === 'bot' && input.silentByDefault === true ? { silentByDefault: true } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+      channelDelivery,
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
       point,
@@ -576,6 +602,7 @@ export async function executeScheduleTool(
       mode: saved.mode,
       enabled: saved.enabled,
       boundToCurrentSession: Boolean(saved.sessionId),
+      channelDelivery: saved.channelDelivery,
       nextRuns: enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(readiness && !readiness.ready ? { readiness } : {}),
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
@@ -656,6 +683,28 @@ export async function executeScheduleTool(
       }
     }
 
+    let nextChannelDelivery = existing.channelDelivery;
+    let nextExternalChannelLabels: string[] | undefined;
+    if (input.pushToChannelIds !== undefined) {
+      const resolvedChannels = resolveRequestedExternalChannels({
+        store,
+        run,
+        toolName: name,
+        nonOwner,
+        isExternalGroup: isExternalGroupChannel(run),
+        pushToChannelIds: input.pushToChannelIds,
+      });
+      nextChannelDelivery = resolvedChannels.delivery;
+      nextExternalChannelLabels = resolvedChannels.labels;
+    } else if (nextChannelDelivery?.mode === 'bound_channel') {
+      const boundSess = nextSessionId
+        ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, nextSessionId)
+        : undefined;
+      if (existing.mode !== 'bot' || boundSess?.purpose !== 'channel') {
+        nextChannelDelivery = { mode: 'none' };
+      }
+    }
+
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
     const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const highRiskScheduleTarget =
@@ -708,6 +757,7 @@ export async function executeScheduleTool(
           ...(existing.mode === 'bot' && input.silentByDefault !== undefined
             ? { silentByDefault: input.silentByDefault }
             : {}),
+          ...(nextExternalChannelLabels !== undefined ? { externalChannels: nextExternalChannelLabels } : {}),
           ...(existing.mode === 'flow' && input.input !== undefined ? { input: nextFlowInput } : {}),
         },
         updateApproval.options,
@@ -744,6 +794,7 @@ export async function executeScheduleTool(
         ? { silentByDefault: true }
         : {}),
       ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
+      ...(nextChannelDelivery ? { channelDelivery: nextChannelDelivery } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...mergedTiming,
       point,
@@ -783,6 +834,7 @@ export async function executeScheduleTool(
       version: saved.version,
       name: saved.name,
       enabled: saved.enabled,
+      ...(saved.channelDelivery && !nonOwner ? { channelDelivery: saved.channelDelivery } : {}),
       nextRuns: saved.enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
     };

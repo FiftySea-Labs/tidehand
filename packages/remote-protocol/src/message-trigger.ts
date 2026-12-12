@@ -6,6 +6,7 @@
 export const MESSAGE_TRIGGER_KINDS = [
   'schedule',
   'schedule_trial',
+  'schedule_push',
   'proactive_heartbeat',
   'proactive_watcher',
   'proactive_notice',

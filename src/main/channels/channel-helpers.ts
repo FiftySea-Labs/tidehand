@@ -1,4 +1,5 @@
-import { HostError, type Data, type Item, type Store } from '../../shared/host';
+import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
+import { HostError, type AttachmentMeta, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { object } from '../domains/common';
 import {
@@ -53,6 +54,79 @@ export interface ChannelRuntimeHooks {
   removeStagedAttachments?(params: { botId: string; attachmentIds: readonly string[] }): void;
   listRunAttachments?(runId: string): ChannelAttachmentRef[];
   readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
+  mirrorScheduledPushToChannelSession?(params: {
+    botId: string;
+    channelId: string;
+    chatId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    text: string;
+    runId: string;
+    trigger: MessageTriggerMeta;
+  }): string | undefined;
+  onScheduleDeliverySettled?(params: {
+    runId: string;
+    scheduleId?: string;
+    channelId: string;
+    status: 'sent' | 'failed';
+    errorCode?: string;
+  }): void;
+}
+
+export function createChannelScheduleDeliveryHooks(deps: {
+  store: Store;
+  mirrorChannelScheduledPush?: ChannelRuntimeHooks['mirrorScheduledPushToChannelSession'];
+  onChange: (detail: { scopes: string[] }) => void;
+  getRemoteEventBus: () =>
+    | {
+        emitBotSessionsChanged: (botId: string) => void;
+        emitFlowsOverview: (type: 'schedule.changed', payload: Record<string, unknown>) => void;
+      }
+    | undefined;
+}): Pick<
+  ChannelRuntimeHooks,
+  'listRunAttachments' | 'mirrorScheduledPushToChannelSession' | 'onScheduleDeliverySettled'
+> {
+  return {
+    listRunAttachments: (runId) => {
+      const seen = new Set<string>();
+      const out: ChannelAttachmentRef[] = [];
+      const addMeta = (att: AttachmentMeta | undefined) => {
+        if (!att || seen.has(att.id)) return;
+        seen.add(att.id);
+        out.push({
+          id: att.id,
+          name: att.name,
+          mimeType: att.mimeType,
+          kind: att.kind === 'image' ? 'image' : 'file',
+          bytes: att.bytes,
+        });
+      };
+      const msg = deps.store.get<{ id: string; attachments?: AttachmentMeta[] }>(STORE_TABLES.messages, `run:${runId}`);
+      for (const att of msg?.attachments ?? []) addMeta(att);
+      for (const att of deps.store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
+        if (att.runId === runId && att.origin !== 'upload') addMeta(att);
+      }
+      return out;
+    },
+    mirrorScheduledPushToChannelSession: deps.mirrorChannelScheduledPush
+      ? (params) => {
+          const mirroredId = deps.mirrorChannelScheduledPush!(params);
+          if (mirroredId) {
+            deps.onChange({ scopes: ['messages', 'bot_sessions'] });
+            deps.getRemoteEventBus()?.emitBotSessionsChanged(params.botId);
+          }
+          return mirroredId;
+        }
+      : undefined,
+    onScheduleDeliverySettled: (params) => {
+      deps.onChange({ scopes: ['schedule_occurrences', 'schedules'] });
+      deps.getRemoteEventBus()?.emitFlowsOverview('schedule.changed', {
+        ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+        runId: params.runId,
+      });
+    },
+  };
 }
 
 export interface ApprovalCardBinding extends Item {

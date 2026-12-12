@@ -188,7 +188,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.pushBotFollowUps': 'Push BOT follow-ups',
   'desktop.settingsRemote.pushGatewayDidNotForward':
     'Push gateway did not forward to APNs/FCM ({reason}). Check network/proxy or push gateway credentials.',
-  'desktop.settingsRemote.pushScheduledRunSummaries': 'Push scheduled run summaries',
+  'desktop.settingsRemote.pushScheduledRunSummaries': 'Broadcast all default BOT schedules',
   'desktop.settingsRemote.qrCodeExpired': 'QR code expired',
   'desktop.settingsRemote.rePairing': 'Re-pairing',
   'desktop.settingsRemote.reachableProtocolV118Ms': 'Reachable · Protocol v1 · 18 ms',
@@ -220,7 +220,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.sendInteractiveApprovalCardsWhen':
     'Send interactive approval cards when a background scheduled run requires owner confirmation.',
   'desktop.settingsRemote.sendRedactedResultsToOwner':
-    'Send redacted results to owner DM when bound BOT schedules finish.',
+    'Off by default. Choose channels per schedule, or turn this on to push every schedule of the default BOT.',
   'desktop.settingsRemote.sendTestPush': 'Send test push',
   'desktop.settingsRemote.shareBots': 'Share BOTs:',
   'desktop.settingsRemote.signingSecretOptional': 'Signing secret (optional)',
@@ -273,7 +273,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.weixinDmOnlyNote':
     'Personal WeChat supports 1:1 direct chat only. Use WeCom, Feishu, Telegram, Slack, or Discord for group chats.',
   'desktop.settingsRemote.weixinScheduleWindowHint':
-    'Subject to WeChat reply window limits; send any message in WeChat to reactivate if inactive.',
+    'Off by default. Pick WeChat on specific schedules instead; WeChat also requires a message within ~24h to deliver pushes.',
   'desktop.settingsRemote.weixinQuoteCacheLabel': 'Quoted reply context',
   'desktop.settingsRemote.weixinQuoteCacheDesc':
     'Keep the last 20 sent replies locally (up to 1,000 chars each) so quoting BOT replies restores context. Cleared on unbind.',

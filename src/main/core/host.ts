@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
   HostError,
-  type AttachmentMeta,
   type Data,
   type Domains,
   type HostChangeDetail,
@@ -36,6 +35,7 @@ import { createArtifacts } from '../storage/artifacts';
 import { createRuntime } from '../runtime/runs';
 import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
 import { createChannels } from '../channels';
+import { createChannelScheduleDeliveryHooks } from '../channels/channel-helpers';
 import { createLocalAgentApi } from '../local-agent';
 import type { CreateComputerUseOptions, MacPermissionsSnapshot } from '../integrations/computer-use';
 import type { RuntimeFetch } from '../models/runtimes/download';
@@ -424,6 +424,7 @@ export function createCoreHost(
   });
   usage.backfill();
 
+  let remoteEventBusRef: ReturnType<typeof createRemoteEventBus> | undefined;
   const channels = createChannels(
     store,
     runtime.runs,
@@ -442,30 +443,15 @@ export function createCoreHost(
       removeStagedAttachments: domains.removeStagedAttachments
         ? ({ botId, attachmentIds }) => domains.removeStagedAttachments!({ kind: 'bot', id: botId }, attachmentIds)
         : undefined,
-      listRunAttachments: (runId) => {
-        const seen = new Set<string>();
-        const out: Array<{ id: string; name: string; mimeType: string; kind: 'image' | 'file'; bytes: number }> = [];
-        const addMeta = (att: AttachmentMeta | undefined) => {
-          if (!att || seen.has(att.id)) return;
-          seen.add(att.id);
-          out.push({
-            id: att.id,
-            name: att.name,
-            mimeType: att.mimeType,
-            kind: att.kind === 'image' ? 'image' : 'file',
-            bytes: att.bytes,
-          });
-        };
-        const msg = store.get<{ id: string; attachments?: AttachmentMeta[] }>('messages', `run:${runId}`);
-        for (const att of msg?.attachments ?? []) addMeta(att);
-        for (const att of store.list<AttachmentMeta>('attachments')) {
-          if (att.runId === runId && att.origin !== 'upload') addMeta(att);
-        }
-        return out;
-      },
       readAttachmentBytes: domains.readAttachmentBytes
         ? (attachmentId, botId) => domains.readAttachmentBytes!(attachmentId, { kind: 'bot', id: botId })
         : undefined,
+      ...createChannelScheduleDeliveryHooks({
+        store,
+        mirrorChannelScheduledPush: domains.mirrorChannelScheduledPush,
+        onChange,
+        getRemoteEventBus: () => remoteEventBusRef,
+      }),
     },
     undefined,
     {
@@ -496,6 +482,7 @@ export function createCoreHost(
 
   const remoteIdentity = createHostIdentityService(store, secrets);
   const remoteEventBus = createRemoteEventBus({ store, aclStore: remoteAcl });
+  remoteEventBusRef = remoteEventBus;
   const remoteAudit = createRemoteAuditStore(store);
   const remoteLog = createLogger('remote');
   let invoke!: ReturnType<typeof createActions>;

@@ -489,14 +489,34 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
 
   'schedules.list': {
     filter: (ctx, policy, _input, value) => {
+      const stripOwnerChannelFields = (item: unknown) => {
+        if (isOwnerPolicy(policy) || !item || typeof item !== 'object') return item;
+        const record = item as Record<string, unknown>;
+        if (!Object.hasOwn(record, 'channelDelivery')) return item;
+        const { channelDelivery: _stripped, ...rest } = record;
+        return rest;
+      };
+      const stripOccurrenceFields = (occ: unknown) => {
+        if (!occ || typeof occ !== 'object') return occ;
+        const record = occ as Record<string, unknown>;
+        const dropPrincipal = Object.hasOwn(record, 'principalId');
+        const dropChannelDeliveries = !isOwnerPolicy(policy) && Object.hasOwn(record, 'channelDeliveries');
+        if (!dropPrincipal && !dropChannelDeliveries) return occ;
+        const next = { ...record };
+        if (dropPrincipal) delete next.principalId;
+        if (dropChannelDeliveries) delete next.channelDeliveries;
+        return next;
+      };
       if (Array.isArray(value)) {
-        return value.filter((item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data));
+        return value
+          .filter((item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data))
+          .map(stripOwnerChannelFields);
       }
       if (value && typeof value === 'object' && Array.isArray((value as { rules?: unknown }).rules)) {
         const obj = value as { rules: unknown[]; occurrences?: unknown[] };
-        const readableRules = obj.rules.filter(
-          (item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data),
-        );
+        const readableRules = obj.rules
+          .filter((item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data))
+          .map(stripOwnerChannelFields);
         const readableIds = new Set(
           readableRules
             .map((item) => (item as { id?: unknown }).id)
@@ -515,11 +535,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
                   row as Partial<{ scheduleId?: string; runId?: string; principalId?: string }>,
                 );
               })
-              .map((occ) => {
-                if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
-                const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
-                return rest;
-              })
+              .map(stripOccurrenceFields)
           : [];
         return {
           ...obj,
@@ -544,9 +560,15 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           );
         })
         .map((occ) => {
-          if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
-          const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
-          return rest;
+          if (!occ || typeof occ !== 'object') return occ;
+          const record = occ as Record<string, unknown>;
+          const dropPrincipal = Object.hasOwn(record, 'principalId');
+          const dropChannelDeliveries = !isOwnerPolicy(policy) && Object.hasOwn(record, 'channelDeliveries');
+          if (!dropPrincipal && !dropChannelDeliveries) return occ;
+          const next = { ...record };
+          if (dropPrincipal) delete next.principalId;
+          if (dropChannelDeliveries) delete next.channelDeliveries;
+          return next;
         });
     },
   },

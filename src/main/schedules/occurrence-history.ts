@@ -1,5 +1,6 @@
+import type { ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
 import type { Item, Run, Store } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
+import { STORE_TABLES, type ChannelOutboundDeliveryRecord } from '../../shared/store-tables';
 import {
   canAccessSession,
   getBotGrantMode,
@@ -28,6 +29,7 @@ export type ScheduleOccurrence = Item & {
   reason?: string;
   runId?: string;
   runStatus?: string;
+  channelDeliveries?: ScheduleChannelDeliveryReceipt[];
 };
 
 interface ScheduleRuleMeta extends Item {
@@ -226,16 +228,45 @@ export function listUnifiedScheduleOccurrences(
   const seenRunIds = new Set<string>();
   const merged: ScheduleOccurrence[] = [];
 
+  const includeChannelDeliveries = !principalPolicy || isOwnerPolicy(principalPolicy);
+  const deliveriesByRun = new Map<string, ScheduleChannelDeliveryReceipt[]>();
+  if (includeChannelDeliveries) {
+    const channelsById = new Map<string, { name?: string; platform?: string }>();
+    for (const ch of store.list<Item & { name?: string; platform?: string }>(STORE_TABLES.channels)) {
+      channelsById.set(ch.id, ch);
+    }
+    for (const row of store.list<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries)) {
+      if (row.kind !== 'schedule_push' || typeof row.runId !== 'string' || !row.runId) continue;
+      const status: ScheduleChannelDeliveryReceipt['status'] =
+        row.status === 'failed' ? 'failed' : row.status === 'sending' ? 'sending' : 'sent';
+      const chMeta = channelsById.get(row.channelId);
+      const receipt: ScheduleChannelDeliveryReceipt = {
+        channelId: row.channelId,
+        ...(row.channelName || chMeta?.name ? { channelName: row.channelName ?? chMeta?.name } : {}),
+        ...(row.platform || chMeta?.platform ? { platform: row.platform ?? chMeta?.platform } : {}),
+        status,
+        ...(typeof row.deliveredAt === 'number' ? { deliveredAt: row.deliveredAt } : {}),
+        ...(typeof row.failedAt === 'number' ? { failedAt: row.failedAt } : {}),
+        ...(typeof row.errorCode === 'string' && row.errorCode ? { errorCode: row.errorCode } : {}),
+      };
+      const existing = deliveriesByRun.get(row.runId);
+      if (existing) existing.push(receipt);
+      else deliveriesByRun.set(row.runId, [receipt]);
+    }
+  }
+
   for (const item of persisted) {
     if (typeof item.runId === 'string' && item.runId) {
       seenRunIds.add(item.runId);
     }
     if (!isOccurrenceVisibleToPrincipal(store, principalPolicy, item)) continue;
     const run = item.runId ? readRunById(store, runtime, item.runId) : undefined;
+    const channelDeliveries = item.runId ? deliveriesByRun.get(item.runId) : undefined;
     merged.push({
       ...item,
       actualStartedAt: run?.startedAt,
       runStatus: run?.status,
+      ...(channelDeliveries?.length ? { channelDeliveries } : {}),
     });
   }
 

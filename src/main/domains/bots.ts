@@ -19,6 +19,7 @@ import { migrateEntityAvatars } from './entity-avatars';
 import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
+import { mirrorChannelScheduledPushRecord, type MirrorChannelScheduledPushParams } from './bot-channel-mirror';
 import { setEphemeralRunClientContext } from './device-location-tool';
 import {
   countUnreadForBotPrincipal,
@@ -1288,6 +1289,10 @@ export function createBots(
     });
   }
 
+  function mirrorChannelScheduledPush(params: MirrorChannelScheduledPushParams): string | undefined {
+    return mirrorChannelScheduledPushRecord({ store, createSession, writeMessage }, params);
+  }
+
   return {
     handlers,
     get,
@@ -1297,6 +1302,7 @@ export function createBots(
     createChatSession,
     submit,
     submitChannelMessage,
+    mirrorChannelScheduledPush,
     prepare,
     validatePrepared,
     validateActiveSecurity,

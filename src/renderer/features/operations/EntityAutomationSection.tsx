@@ -20,6 +20,7 @@ import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
 import { ScheduleEditor } from './ScheduleEditor';
+import { ScheduleDeliveryReceipts } from './ScheduleDeliveryReceipts';
 import { ScheduleReadinessBanner } from './ScheduleReadinessBanner';
 import {
   WebhookCreateModal,
@@ -532,6 +533,7 @@ export function EntityAutomationSection(props: {
                                     {occ.nominalLocal.replace('T', ' ')}
                                     {occ.trigger === 'schedule_trial' ? ` · ${t('common.trigger.scheduleTrial')}` : ''}
                                   </span>
+                                  <ScheduleDeliveryReceipts deliveries={occ.channelDeliveries} />
                                   <Show when={occ.runId}>
                                     <a class="text-link" href={href(`runs/${occ.runId}`)}>
                                       {t('desktop.operations.run')}
