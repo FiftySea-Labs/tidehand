@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
   HostError,
-  type AttachmentMeta,
   type Data,
   type Domains,
   type HostChangeDetail,
@@ -444,31 +443,11 @@ export function createCoreHost(
       removeStagedAttachments: domains.removeStagedAttachments
         ? ({ botId, attachmentIds }) => domains.removeStagedAttachments!({ kind: 'bot', id: botId }, attachmentIds)
         : undefined,
-      listRunAttachments: (runId) => {
-        const seen = new Set<string>();
-        const out: Array<{ id: string; name: string; mimeType: string; kind: 'image' | 'file'; bytes: number }> = [];
-        const addMeta = (att: AttachmentMeta | undefined) => {
-          if (!att || seen.has(att.id)) return;
-          seen.add(att.id);
-          out.push({
-            id: att.id,
-            name: att.name,
-            mimeType: att.mimeType,
-            kind: att.kind === 'image' ? 'image' : 'file',
-            bytes: att.bytes,
-          });
-        };
-        const msg = store.get<{ id: string; attachments?: AttachmentMeta[] }>('messages', `run:${runId}`);
-        for (const att of msg?.attachments ?? []) addMeta(att);
-        for (const att of store.list<AttachmentMeta>('attachments')) {
-          if (att.runId === runId && att.origin !== 'upload') addMeta(att);
-        }
-        return out;
-      },
       readAttachmentBytes: domains.readAttachmentBytes
         ? (attachmentId, botId) => domains.readAttachmentBytes!(attachmentId, { kind: 'bot', id: botId })
         : undefined,
       ...createChannelScheduleDeliveryHooks({
+        store,
         mirrorChannelScheduledPush: domains.mirrorChannelScheduledPush,
         onChange,
         getRemoteEventBus: () => remoteEventBusRef,
