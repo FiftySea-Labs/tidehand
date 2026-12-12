@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import type { HostErrorDetails } from '@tidehand/i18n';
+import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import type { MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { isScheduleFailedTurn } from '../features/bots/failedTurnRecovery';
 import { formatMobileError, tMobile, type MobileLanguage } from '../i18n';
@@ -121,10 +121,16 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     const protocolMsg =
       typeof failedRun.errorDetail?.protocolMessage === 'string' ? failedRun.errorDetail.protocolMessage : undefined;
     const reason = typeof failedRun.errorDetail?.reason === 'string' ? failedRun.errorDetail.reason : undefined;
+    const toolLoopSummary = formatToolLoopSummary(
+      failedRun.errorDetail?.toolLoop as HostErrorDetails['toolLoop'] | undefined,
+    );
     if (protocolMsg && protocolMsg !== formatted.message) {
       lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${protocolMsg}`);
     } else if (reason && reason !== failedRun.error && reason !== formatted.message) {
-      lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${reason}`);
+      const detailText = toolLoopSummary ? `${reason} (${toolLoopSummary})` : reason;
+      lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${detailText}`);
+    } else if (toolLoopSummary) {
+      lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${toolLoopSummary}`);
     }
     return lines;
   }, [failedRun, formatted.message, language]);

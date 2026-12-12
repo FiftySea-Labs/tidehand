@@ -535,6 +535,7 @@ export type RunToolLoopDetail = {
   kind: 'consecutive' | 'pingpong' | 'rotation' | 'contract';
   count: number;
   toolName?: string;
+  toolLabel?: string;
 };
 
 export type RunErrorDetail = {

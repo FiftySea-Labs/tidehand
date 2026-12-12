@@ -88,6 +88,8 @@ export interface MobileDelegationResultMeta {
   resultExcerpt?: string;
   durationMs?: number;
   error?: string;
+  errorDetail?: MobileRunErrorDetail;
+  needsVerification?: boolean;
 }
 
 export interface MobileAsyncBotTask {
@@ -106,6 +108,8 @@ export interface MobileAsyncBotTask {
   durationMs?: number;
   resultExcerpt?: string;
   error?: string;
+  errorDetail?: MobileRunErrorDetail;
+  needsVerification?: boolean;
 }
 
 export interface MobileCompactionMeta {

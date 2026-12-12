@@ -1063,8 +1063,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         typeof error.details.switchOffer === 'object'
           ? (error.details.switchOffer as Run['switchOffer'])
           : undefined;
+      const currentRun = get(run.id);
       const diag = extractErrorDiagnostic(error, 'runtime');
-      const errorDetail = buildRunErrorDetail(error, code, diag);
+      const errorDetail = buildRunErrorDetail(error, code, diag, { steps: currentRun?.steps });
       runLog.error(
         `Run execution error: ${code}`,
         { errRef: diag.errRef, error },
@@ -1075,7 +1076,6 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           errRef: diag.errRef,
         },
       );
-      const currentRun = get(run.id);
       const endedAt = now();
       const partialUsage =
         aggregateRunUsageReceipts(store.db, run.id, { markIncomplete: true }) ??

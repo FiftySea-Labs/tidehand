@@ -1,4 +1,4 @@
-import { formatInboxRunFailureMessage } from '@tidehand/i18n';
+import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import { go, normalizeDesktopNavigationTarget } from '../../../app/navigation';
@@ -76,12 +76,14 @@ export function InboxItemBody(props: {
   const localizedRunError = () => formatInboxRunFailureMessage(item(), language());
   const techText = () => {
     const errorDetail = payload().errorDetail as
-      | { errRef?: string; protocolMessage?: string; reason?: string }
+      | { errRef?: string; protocolMessage?: string; reason?: string; toolLoop?: HostErrorDetails['toolLoop'] }
       | undefined;
     const rawError = typeof payload().error === 'string' ? payload().error : undefined;
+    const toolLoopSummary = formatToolLoopSummary(errorDetail?.toolLoop);
     return [
       rawError,
       errorDetail?.reason,
+      toolLoopSummary,
       errorDetail?.protocolMessage,
       errorDetail?.errRef ? `ref: ${errorDetail.errRef}` : '',
     ]

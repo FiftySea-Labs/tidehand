@@ -10,6 +10,7 @@
  *   delegated to `groupChats.*`.
  */
 
+import { formatHostError, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import { z } from 'zod';
 import {
   HostError,
@@ -19,6 +20,7 @@ import {
   type Item,
   type ObjectRef,
   type Run,
+  type RunErrorDetail,
   type Runs,
   type Store,
 } from '../../shared/host';
@@ -42,6 +44,7 @@ import {
   validateOutboundHandoffFiles,
   type DelegationArtifactSummary,
 } from './delegation-artifacts';
+import { extractLastFailedStepSummary, formatChildRunFailureForWakeup } from './delegation-error-format';
 import type { Bots } from './bots';
 import type { ReadGrantRow } from './workspace/path-policy';
 import { digest, id, optionalText, terminal, text } from './common';
@@ -83,6 +86,8 @@ export type AsyncBotTaskRecord = Item & {
   resultExcerpt?: string;
   artifacts?: DelegationArtifactSummary[];
   error?: string;
+  errorDetail?: RunErrorDetail;
+  needsVerification?: boolean;
   reportedToSession?: boolean;
   notifyOnComplete?: boolean;
   wakeupRunId?: string;
@@ -399,6 +404,14 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         : !isTerminal && task.notifyOnComplete !== false
           ? 'This background task is still running and will automatically wake this conversation when it finishes. End your turn unless you have independent work to do now.'
           : undefined;
+      const taskError = liveRun?.error ?? task.error;
+      const taskErrorDetail = liveRun?.errorDetail ?? task.errorDetail;
+      const taskNeedsVerification = liveRun?.needsVerification === true || task.needsVerification === true;
+      const taskErrorSummary =
+        taskError && HOST_ERROR_CODE_PATTERN.test(taskError.trim())
+          ? formatHostError(taskError.trim(), 'en', taskErrorDetail as HostErrorDetails | undefined).message
+          : undefined;
+      const lastFailedStep = isTerminal && status !== 'succeeded' ? extractLastFailedStepSummary(liveRun) : undefined;
       return {
         task: {
           taskId: task.id,
@@ -412,7 +425,11 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           ...(liveRun?.endedAt !== undefined ? { endedAt: liveRun.endedAt, durationMs } : {}),
           ...(currentStep ? { currentStep } : {}),
           ...(pendingAttention ? { pendingAttention } : {}),
-          ...(liveRun?.error ? { error: liveRun.error } : {}),
+          ...(taskError ? { error: taskError } : {}),
+          ...(taskErrorSummary ? { errorSummary: taskErrorSummary } : {}),
+          ...(taskErrorDetail ? { errorDetail: taskErrorDetail } : {}),
+          ...(taskNeedsVerification ? { needsVerification: true } : {}),
+          ...(lastFailedStep ? { lastFailedStep } : {}),
           ...(liveRun && terminal.has(liveRun.status) ? { result: liveRun.text.slice(0, 24_000) } : {}),
           ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
           ...(guidance ? { guidance } : {}),
@@ -438,6 +455,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         const pendingAttention = !isTerminal
           ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
           : undefined;
+        const rowError = liveRun?.error ?? task.error;
+        const rowErrorDetail = liveRun?.errorDetail ?? task.errorDetail;
+        const rowNeedsVerification = liveRun?.needsVerification === true || task.needsVerification === true;
         return {
           taskId: task.id,
           childRunId: task.childRunId,
@@ -449,7 +469,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           elapsedMs,
           ...(pendingAttention ? { pendingAttention } : {}),
           ...(task.artifacts && task.artifacts.length > 0 ? { artifactCount: task.artifacts.length } : {}),
-          ...(liveRun?.error ? { error: liveRun.error } : {}),
+          ...(rowError ? { error: rowError } : {}),
+          ...(rowErrorDetail ? { errorDetail: rowErrorDetail } : {}),
+          ...(rowNeedsVerification ? { needsVerification: true } : {}),
           ...(liveRun && terminal.has(liveRun.status) && liveRun.text
             ? { resultExcerpt: liveRun.text.slice(0, 320) }
             : {}),
@@ -927,6 +949,8 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
     const endedAt = run.endedAt ?? now;
     const resultExcerpt = run.text?.trim() ? run.text.trim().slice(0, 600) : undefined;
     const error = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
+    const errorDetail = run.errorDetail;
+    const needsVerification = run.needsVerification === true;
 
     for (const task of matches) {
       const durationMs = Math.max(0, endedAt - task.createdAt);
@@ -961,6 +985,8 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
             ...(resultExcerpt ? { resultExcerpt } : {}),
             durationMs,
             ...(error ? { error } : {}),
+            ...(errorDetail ? { errorDetail } : {}),
+            ...(needsVerification ? { needsVerification: true } : {}),
           },
           mirrored.mirroredMetas.length > 0 ? mirrored.mirroredMetas : undefined,
         );
@@ -1000,7 +1026,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
           const outcomeBody =
             run.status === 'succeeded'
               ? fullOutput || '(completed with no text output)'
-              : error || fullOutput || `Task ended with status: ${run.status}`;
+              : formatChildRunFailureForWakeup(run, error);
           const artifactNote =
             artifacts && artifacts.length > 0
               ? `\nDeliverable artifacts produced (read-only):\n${artifacts
@@ -1049,6 +1075,8 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
         ...(resultExcerpt ? { resultExcerpt } : {}),
         ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
         ...(error ? { error } : {}),
+        ...(errorDetail ? { errorDetail } : {}),
+        ...(needsVerification ? { needsVerification: true } : {}),
         ...(reportedToSession ? { reportedToSession: true } : {}),
         ...(wakeupRunId ? { wakeupRunId } : {}),
       });
@@ -1076,6 +1104,8 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
               ? liveRun.text.trim().slice(0, 600)
               : task.resultExcerpt;
           const error = liveRun?.error ?? task.error;
+          const errorDetail = liveRun?.errorDetail ?? task.errorDetail;
+          const needsVerification = liveRun?.needsVerification === true || task.needsVerification === true;
           return {
             ...task,
             status,
@@ -1083,6 +1113,8 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
             ...(durationMs !== undefined ? { durationMs } : {}),
             ...(resultExcerpt ? { resultExcerpt } : {}),
             ...(error ? { error } : {}),
+            ...(errorDetail ? { errorDetail } : {}),
+            ...(needsVerification ? { needsVerification: true } : {}),
           };
         })
         .filter((task) => includeTerminal || !terminal.has(task.status))

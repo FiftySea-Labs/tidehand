@@ -35,6 +35,7 @@ export {
   type FormattedHostError,
   formatHostError,
   formatInboxRunFailureMessage,
+  formatToolLoopSummary,
   HOST_ERROR_CODE_PATTERN,
   type HostErrorDetails,
   type InboxRunFailureFormattable,

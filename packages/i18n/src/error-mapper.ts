@@ -26,6 +26,7 @@ export interface HostErrorDetails {
     readonly kind?: unknown;
     readonly count?: unknown;
     readonly toolName?: unknown;
+    readonly toolLabel?: unknown;
   };
   readonly candidates?: ReadonlyArray<{
     readonly connectionName?: unknown;
@@ -214,6 +215,62 @@ function formatRetryAfterWindow(ms: number, locale: SupportedLocale): string {
   return `${minutes}m`;
 }
 
+const OPAQUE_MCP_TOOL_NAME_RE = /^mcp_[0-9a-f]{16,}$/iu;
+
+function resolveReadableToolLoopLabel(
+  toolLoop: NonNullable<HostErrorDetails['toolLoop']>,
+  options?: { allowRawToolName?: boolean },
+): string | undefined {
+  const label = typeof toolLoop.toolLabel === 'string' ? toolLoop.toolLabel.trim() : '';
+  if (label && !OPAQUE_MCP_TOOL_NAME_RE.test(label)) return label;
+  if (options?.allowRawToolName !== false) {
+    const rawName = typeof toolLoop.toolName === 'string' ? toolLoop.toolName.trim() : '';
+    if (rawName && !OPAQUE_MCP_TOOL_NAME_RE.test(rawName)) return rawName;
+  }
+  return undefined;
+}
+
+/**
+ * Formats a concise, human-readable diagnostic summary for `errorDetail.toolLoop`
+ * suitable for collapsible technical details and parent-BOT failure summaries.
+ */
+export function formatToolLoopSummary(toolLoop: HostErrorDetails['toolLoop'] | undefined): string | undefined {
+  if (!toolLoop || typeof toolLoop !== 'object') return undefined;
+  const kind = typeof toolLoop.kind === 'string' && toolLoop.kind.trim() ? toolLoop.kind.trim() : '';
+  const count =
+    typeof toolLoop.count === 'number' && Number.isFinite(toolLoop.count) && toolLoop.count > 0
+      ? Math.round(toolLoop.count)
+      : 0;
+  if (!kind || count <= 0) return undefined;
+  const label = typeof toolLoop.toolLabel === 'string' && toolLoop.toolLabel.trim() ? toolLoop.toolLabel.trim() : '';
+  const rawName = typeof toolLoop.toolName === 'string' && toolLoop.toolName.trim() ? toolLoop.toolName.trim() : '';
+  const tool = label || rawName;
+  return tool ? `${kind} ×${count} · ${tool}` : `${kind} ×${count}`;
+}
+
+function resolveWrappedUnknownCutoffCode(details: HostErrorDetails | undefined): string | undefined {
+  if (!details) return undefined;
+  const rawCode = typeof details.code === 'string' ? details.code.trim() : '';
+  const rawReason = typeof details.reason === 'string' ? details.reason.trim() : '';
+  const candidates = [rawCode, rawReason];
+  for (const value of candidates) {
+    if (!value) continue;
+    if (value === 'MODEL_TOOL_LOOP_DETECTED' || value.startsWith('MODEL_TOOL_LOOP_DETECTED ')) {
+      return 'MODEL_TOOL_LOOP_DETECTED';
+    }
+    if (value === 'MODEL_PROTOCOL_TIMEOUT' || value.startsWith('MODEL_PROTOCOL_TIMEOUT ')) {
+      return 'MODEL_PROTOCOL_TIMEOUT';
+    }
+    if (value === 'MODEL_TURN_STALL_TIMEOUT' || value.startsWith('MODEL_TURN_STALL_TIMEOUT ')) {
+      return 'MODEL_TURN_STALL_TIMEOUT';
+    }
+  }
+  if (details.toolLoop && typeof details.toolLoop === 'object') {
+    return 'MODEL_TOOL_LOOP_DETECTED';
+  }
+  return undefined;
+}
+
 export function formatHostError(
   error: unknown,
   locale: SupportedLocale,
@@ -322,14 +379,83 @@ export function formatHostError(
     }
   }
 
+  if (code === 'EXECUTION_UNKNOWN') {
+    const underlying = resolveWrappedUnknownCutoffCode(details);
+    if (underlying === 'MODEL_TOOL_LOOP_DETECTED') {
+      const tl = details?.toolLoop && typeof details.toolLoop === 'object' ? details.toolLoop : undefined;
+      const count =
+        tl && typeof tl.count === 'number' && Number.isFinite(tl.count) && tl.count > 0 ? Math.round(tl.count) : 0;
+      const tool = tl ? resolveReadableToolLoopLabel(tl) : undefined;
+      if (tl && count > 0) {
+        if (tl.kind === 'contract') {
+          return {
+            code,
+            message: tool
+              ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT_NAMED', { tool, count: String(count) })
+              : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT', { count: String(count) }),
+            technicalCode: code,
+          };
+        }
+        if (tl.kind === 'consecutive') {
+          return {
+            code,
+            message: tool
+              ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE_NAMED', { tool, count: String(count) })
+              : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE', { count: String(count) }),
+            technicalCode: code,
+          };
+        }
+        if (tl.kind === 'pingpong') {
+          return {
+            code,
+            message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_PINGPONG', { count: String(count) }),
+            technicalCode: code,
+          };
+        }
+        if (tl.kind === 'rotation') {
+          return {
+            code,
+            message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_ROTATION', { count: String(count) }),
+            technicalCode: code,
+          };
+        }
+      }
+      return {
+        code,
+        message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP'),
+        technicalCode: code,
+      };
+    }
+    if (underlying === 'MODEL_PROTOCOL_TIMEOUT') {
+      return {
+        code,
+        message: t('errors.host.EXECUTION_UNKNOWN_PROTOCOL_TIMEOUT'),
+        technicalCode: code,
+      };
+    }
+    if (underlying === 'MODEL_TURN_STALL_TIMEOUT') {
+      return {
+        code,
+        message: t('errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT'),
+        technicalCode: code,
+      };
+    }
+  }
+
   if (code === 'MODEL_TOOL_LOOP_DETECTED' && details?.toolLoop && typeof details.toolLoop === 'object') {
     const tl = details.toolLoop;
     const count = typeof tl.count === 'number' && Number.isFinite(tl.count) && tl.count > 0 ? Math.round(tl.count) : 0;
+    const explicitTool = resolveReadableToolLoopLabel(tl, { allowRawToolName: false });
     if (count > 0) {
       if (tl.kind === 'consecutive') {
         return {
           code,
-          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE', { count: String(count) }),
+          message: explicitTool
+            ? t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE_NAMED', {
+                tool: explicitTool,
+                count: String(count),
+              })
+            : t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE', { count: String(count) }),
           technicalCode: code,
         };
       }
@@ -350,7 +476,12 @@ export function formatHostError(
       if (tl.kind === 'contract') {
         return {
           code,
-          message: t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT', { count: String(count) }),
+          message: explicitTool
+            ? t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT_NAMED', {
+                tool: explicitTool,
+                count: String(count),
+              })
+            : t('errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT', { count: String(count) }),
           technicalCode: code,
         };
       }

@@ -11,6 +11,7 @@ import type {
   ModelSelection,
   RewindCommitResult,
   RewindPreview,
+  RunErrorDetail,
   SteerDeliveryResult,
   SteerMode,
   TurnChangeActionResult,
@@ -27,6 +28,7 @@ export type {
   MemoryTier,
   RewindCommitResult,
   RewindPreview,
+  RunErrorDetail,
   SteerDeliveryResult,
   SteerMode,
   TurnChangeActionResult,
@@ -91,6 +93,8 @@ export interface DelegationResultMeta {
   resultExcerpt?: string;
   durationMs?: number;
   error?: string;
+  errorDetail?: RunErrorDetail;
+  needsVerification?: boolean;
 }
 
 export interface AsyncBotTaskItem {
@@ -109,6 +113,8 @@ export interface AsyncBotTaskItem {
   durationMs?: number;
   resultExcerpt?: string;
   error?: string;
+  errorDetail?: RunErrorDetail;
+  needsVerification?: boolean;
 }
 
 export interface ConversationMessage {

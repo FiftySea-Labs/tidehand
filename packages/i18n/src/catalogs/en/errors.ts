@@ -72,6 +72,24 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_PROTOCOL_ERROR': 'The model provider returned a protocol error. Retry or check provider logs.',
   'errors.host.EXECUTION_UNKNOWN':
     'One or more external actions could not be verified before this turn ended. Check whether the action already took effect before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP':
+    'Stopped automatically after the model got stuck repeating tool calls. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE':
+    'Stopped automatically after the model repeated the same tool call {count} times in a row without progress. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE_NAMED':
+    'Stopped automatically after the model repeated "{tool}" {count} times in a row without progress. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_PINGPONG':
+    'Stopped automatically after the model alternated between the same tool calls ({count} steps) without progress. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_ROTATION':
+    'Stopped automatically after the model cycled through the same tool calls ({count} steps) without progress. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT':
+    'Stopped automatically after repeated invalid tool arguments ({count} times). Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT_NAMED':
+    'Stopped automatically after repeated invalid arguments to "{tool}" ({count} times). Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_PROTOCOL_TIMEOUT':
+    'Timed out waiting for the model provider response. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT':
+    'Stopped automatically after prolonged inactivity. Earlier external actions may have already taken effect—verify before retrying.',
   'errors.host.MODEL_STREAM_INTERRUPTED':
     'The model response stream was interrupted by a network change or reset. Completed steps were not affected and you can safely retry.',
   'errors.host.LOCAL_PROXY_UNREACHABLE':
@@ -93,12 +111,16 @@ export const enErrors = defineMessages('errors', {
     'The model got stuck repeating tool calls and this turn was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
     'The model repeated the same tool call {count} times in a row without progress and was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE_NAMED':
+    'The model repeated "{tool}" {count} times in a row without progress and was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_PINGPONG':
     'The model alternated repeatedly between the same tool calls ({count} steps) without progress and was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_ROTATION':
     'The model cycled through the same set of tool calls ({count} steps) without progress and was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT':
     'The model repeated invalid tool arguments ({count} times) and was stopped automatically. Adjust the request or switch models to continue.',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT_NAMED':
+    'The model repeated invalid arguments to "{tool}" ({count} times) and was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_ENDPOINT_FAILED': 'Could not reach the model service. Check the address and try again.',
   'errors.host.MODEL_DUPLICATE_DISPATCH':
     'The model runtime attempted to repeat a turn without a valid tool result. Retry to start a clean turn.',

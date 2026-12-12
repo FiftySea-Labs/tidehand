@@ -66,6 +66,24 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_PROTOCOL_UNAVAILABLE': '该模型要求的接口格式暂不可用。',
   'errors.host.MODEL_PROTOCOL_ERROR': '模型服务端返回协议错误，请重试或查看诊断日志。',
   'errors.host.EXECUTION_UNKNOWN': '本轮中有外部操作未能确认执行结果，请先核对是否已生效后再决定是否重试。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP':
+    '检测到模型陷入工具重复调用循环，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE':
+    '检测到模型连续重复调用同一工具 {count} 次且无实质进展，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE_NAMED':
+    '检测到模型连续 {count} 次重复调用「{tool}」且无实质进展，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_PINGPONG':
+    '检测到模型在少数工具调用间来回循环（{count} 步）且无实质进展，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_ROTATION':
+    '检测到模型在固定工具集合中反复轮转（{count} 步）且无实质进展，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT':
+    '因连续 {count} 次传入无效工具参数未修正，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT_NAMED':
+    '因连续 {count} 次向「{tool}」传入无效参数未修正，已自动中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_PROTOCOL_TIMEOUT':
+    '等待模型响应超时而中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT':
+    '本轮长时间无任何执行进展，已自动中止。此前已执行过外部操作，重试前请先核对是否已生效。',
   'errors.host.MODEL_STREAM_INTERRUPTED':
     '网络连接发生变动或重置，模型流式响应中途中断。前序已完成的步骤未受影响，可直接重试。',
   'errors.host.LOCAL_PROXY_UNREACHABLE': '本机出站代理连接被拒绝，请检查本机代理服务是否正在运行后重试。',
@@ -83,12 +101,16 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_TOOL_LOOP_DETECTED': '检测到模型陷入工具重复调用循环，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
     '检测到模型连续重复调用同一工具 {count} 次且无实质进展，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE_NAMED':
+    '检测到模型连续 {count} 次重复调用「{tool}」且无实质进展，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_PINGPONG':
     '检测到模型在少数工具调用间来回循环（{count} 步）且无实质进展，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_ROTATION':
     '检测到模型在固定工具集合中反复轮转（{count} 步）且无实质进展，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT':
     '检测到模型连续 {count} 次传入无效工具参数未修正，已自动中止。请调整要求或切换模型后继续。',
+  'errors.host.MODEL_TOOL_LOOP_DETECTED_CONTRACT_NAMED':
+    '检测到模型连续 {count} 次向「{tool}」传入无效参数未修正，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_ENDPOINT_FAILED': '无法连接模型服务。请检查地址后重试。',
   'errors.host.MODEL_DUPLICATE_DISPATCH': '模型运行时在缺少有效工具结果时重复发起了续轮，请点击重试重新发起本轮。',
   'errors.host.MODEL_TOOL_DENIED': '模型尝试调用本次运行未授权的工具，已拦截。',

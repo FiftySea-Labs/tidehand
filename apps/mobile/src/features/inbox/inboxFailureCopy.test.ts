@@ -113,4 +113,33 @@ test('formatInboxRunFailureMessage preserves group attribution (new and legacy h
   const zhSwitch = formatInboxRunFailureMessage(switchOfferItem, 'zh-CN');
   assert.ok(zhSwitch && !zhSwitch.includes('MODEL_TOOL_LOOP_DETECTED'));
   assert.match(zhSwitch, /连续 3 次传入无效工具参数/u);
+
+  // Wrapped EXECUTION_UNKNOWN with deterministic toolLoop root cause renders both cause & verification warning.
+  const wrappedUnknownItem = {
+    kind: 'failed_bot_turn',
+    title: 'EXECUTION_UNKNOWN',
+    summary: 'EXECUTION_UNKNOWN',
+    entity: { kind: 'bot' },
+    payload: {
+      error: 'EXECUTION_UNKNOWN',
+      errorDetail: {
+        errRef: 'runtime/EXECUTION_UNKNOWN',
+        reason: 'MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: {
+          kind: 'contract',
+          count: 3,
+          toolName: 'mcp_6e842e3215eb1f4ffcbd8767444ff85a',
+          toolLabel: 'Notion · notion-create-file-upload',
+        },
+      },
+    },
+  };
+  const zhWrapped = formatInboxRunFailureMessage(wrappedUnknownItem, 'zh-CN');
+  assert.ok(zhWrapped);
+  assert.ok(zhWrapped.includes('Notion · notion-create-file-upload'));
+  assert.match(zhWrapped, /重试前请先核对/u);
+  const enWrapped = formatInboxRunFailureMessage(wrappedUnknownItem, 'en');
+  assert.ok(enWrapped);
+  assert.ok(enWrapped.includes('Notion · notion-create-file-upload'));
+  assert.match(enWrapped, /verify before retrying/i);
 });

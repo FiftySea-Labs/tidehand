@@ -1,4 +1,4 @@
-import { formatLocalizedSystemNotice } from '@tidehand/i18n';
+import { formatLocalizedSystemNotice, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import {
   buildAssistantFoldSummary,
   isAssistantMessageCollapsible,
@@ -75,7 +75,7 @@ export function MessageItem(props: {
   onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { t, language } = usePreferences();
+  const { t, language, formatError } = usePreferences();
   const [copied, setCopied] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   const [editText, setEditText] = createSignal('');
@@ -141,15 +141,26 @@ export function MessageItem(props: {
 
   if (props.message.kind === 'delegation_result' && props.message.delegation) {
     const d = props.message.delegation;
-    const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
-    const isLong = summaryText.length > 220;
+    const rawError = d.error?.trim() ?? '';
+    const summaryText = () => {
+      const excerpt = d.resultExcerpt?.trim();
+      if (excerpt) return excerpt;
+      if (rawError) {
+        return HOST_ERROR_CODE_PATTERN.test(rawError)
+          ? formatError(rawError, d.errorDetail as HostErrorDetails | undefined).message
+          : rawError;
+      }
+      return d.requestSummary;
+    };
+    const isLong = () => summaryText().length > 220;
     const durationLabel =
       typeof d.durationMs === 'number'
         ? d.durationMs < 1000
           ? `${d.durationMs}ms`
           : `${Math.round(d.durationMs / 1000)}s`
         : undefined;
-    const isDelegationError = d.status === 'failed' || Boolean(d.error && !d.resultExcerpt);
+    const isDelegationError =
+      d.status === 'failed' || d.status === 'interrupted' || Boolean(d.error && !d.resultExcerpt);
     return (
       <div class={['delegation-result-card', { 'is-error': isDelegationError }]} data-message-id={props.message.id}>
         <div class="delegation-result-head">
@@ -163,12 +174,12 @@ export function MessageItem(props: {
             {t('desktop.bots.details')}
           </a>
         </div>
-        <Show when={summaryText}>
+        <Show when={summaryText()}>
           <p class={['delegation-result-body live-wrap', { 'is-error': Boolean(d.error && !d.resultExcerpt) }]}>
-            {isLong && !delegationExpanded() ? `${summaryText.slice(0, 220)}…` : summaryText}
+            {isLong() && !delegationExpanded() ? `${summaryText().slice(0, 220)}…` : summaryText()}
           </p>
         </Show>
-        <Show when={isLong}>
+        <Show when={isLong()}>
           <button type="button" class="delegation-result-toggle" onClick={() => setDelegationExpanded((v) => !v)}>
             {delegationExpanded() ? t('desktop.bots.showLess') : t('desktop.bots.showMore')}
           </button>
