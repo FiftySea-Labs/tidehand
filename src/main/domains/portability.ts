@@ -3,6 +3,7 @@ import { HostError, type Data, type Handlers, type Store } from '../../shared/ho
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
 import type { Bot, Bots } from './bots';
 import { text } from './common';
+import { portableAvatar } from './entity-avatars';
 import type { Flow, Flows } from './flows';
 import {
   sanitizeFlowDirectoryBindingsForExport,
@@ -67,12 +68,13 @@ export interface PortableManifest {
 }
 
 function sanitizeBotForExport(bot: Bot): Data {
+  const avatar = portableAvatar('bot', bot.avatar);
   return {
     name: sanitizeText(bot.name),
     role: sanitizeText(bot.role),
     ...(bot.summary ? { summary: sanitizeText(bot.summary) } : {}),
-    ...(bot.avatarColor ? { avatarColor: bot.avatarColor } : {}),
-    ...(bot.avatar && bot.avatar.kind !== 'image' ? { avatar: bot.avatar } : {}),
+    avatarColor: avatar.tone,
+    avatar,
     permissionPolicy: bot.permissionPolicy ?? 'ask',
     ...(bot.allowWebSearch ? { allowWebSearch: true } : {}),
     allowShell: bot.allowShell !== false,
@@ -149,7 +151,7 @@ function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[
       ...(flow.layout ? { layout: flow.layout } : {}),
       ...(flow.executionMode ? { executionMode: flow.executionMode } : {}),
       ...(typeof flow.formatVersion === 'number' ? { formatVersion: flow.formatVersion } : {}),
-      ...(flow.avatar && flow.avatar.kind !== 'image' ? { avatar: flow.avatar } : {}),
+      avatar: portableAvatar('flow', flow.avatar),
       permissionPolicy: flow.permissionPolicy ?? 'ask',
     },
   };
@@ -252,6 +254,8 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       delete cleanData.browserProfile;
       delete cleanData.historyEpoch;
       delete cleanData.archived;
+      delete cleanData.avatarColor;
+      cleanData.avatar = portableAvatar(importedKind, entityData.avatar);
 
       const warnings: string[] = [];
 

@@ -44,6 +44,7 @@ import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
+import { flowWithOverviewAvatar } from '../../../src/features/avatar/preview';
 import { matchesAttentionUpgradeTarget } from '../../../src/features/attention/trustUpgradeEligibility';
 import {
   buildAddStepGraphOps,
@@ -161,6 +162,7 @@ export default function FlowDetailScreen() {
 
   const cachedFlow = flows.find((t) => t.id === flowId);
   const [flow, setFlow] = useState<MobileFlowSummary | null>(cachedFlow ?? null);
+  const displayFlow = flowWithOverviewAvatar(flow, cachedFlow);
   const isArchived = flow?.archived === true;
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const webhooksSupported = ownerAccess && hostCapabilities.has('webhook-remote-v1');
@@ -650,7 +652,7 @@ export default function FlowDetailScreen() {
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <FlowDetailHeader
         language={language}
-        flow={flow}
+        flow={displayFlow}
         flowId={flowId}
         stepCount={stepCount}
         showRail={shell.geometry.showRail}
@@ -1126,6 +1128,7 @@ export default function FlowDetailScreen() {
         language={language}
         mode="edit"
         flow={flow}
+        currentAvatar={displayFlow?.avatar}
         onLoadTemplates={listFlowTemplates}
         onSaveFlow={saveFlow}
         onArchiveFlow={archiveFlow}

@@ -34,7 +34,7 @@ function makeBot(id: string, name: string, tone?: 'coral' | 'cobalt' | 'sage' | 
     version: 1,
     name,
     role: 'assistant',
-    avatar: tone ? { kind: 'tidekin', shape: 'tide', tone } : undefined,
+    avatar: tone ? { kind: 'initials', version: 2, tone } : undefined,
     archived: false,
     updatedAt: 1,
   };
@@ -50,7 +50,7 @@ function makeFlow(id: string, name: string, tone?: 'coral' | 'cobalt' | 'sage' |
     inputFields: [],
     output: '',
     completion: '',
-    avatar: tone ? { kind: 'symbol', symbol: 'clock', tone } : undefined,
+    avatar: tone ? { kind: 'initials', version: 2, tone } : undefined,
     archived: false,
     updatedAt: 1,
   } as Flow;

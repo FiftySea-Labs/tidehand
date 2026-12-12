@@ -98,6 +98,18 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
  */
 export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
   {
+    key: 'entity-avatars',
+    title: 'BOT and Flow avatars',
+    summary: 'Choose a companion or Flow badge on Desktop and Mobile.',
+    aliases: ['avatar', 'avatars', 'profile photo', 'emoji', '头像', '助手头像', '流程图标'],
+    content: [
+      'Open the BOT or Flow editor and select its avatar. Browse 64 BOT companions in eight groups or 32 Flow badges in four groups. You can also shuffle, use an emoji or initial, or choose a photo.',
+      'Reset restores the same default used for older profiles. New BOTs and Flows get an unused preset when available. Changing a Flow avatar keeps the current Flow version.',
+      'Automatic assignment includes archived BOTs. On a shared host, members can edit their own dedicated BOT avatar when authorized. Use an updated client to choose a new avatar.',
+      'Expressions and symbols show activity. Small marks call out waiting, completion, and errors. Use Reduce Motion in Appearance for static feedback.',
+    ].join('\n'),
+  },
+  {
     key: 'permissions-switch',
     title: 'Switching BOT / Flow Permission Policy (Ask / Workspace Auto / Trusted)',
     summary:

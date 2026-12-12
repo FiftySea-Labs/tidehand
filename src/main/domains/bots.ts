@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { normalizeAvatarTone, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { allocateAvatarPreset, resolveDefaultBotAvatar } from '@tidehand/avatar-kit';
 import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -15,6 +15,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
+import { migrateEntityAvatars } from './entity-avatars';
 import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
@@ -143,6 +144,7 @@ export function createBots(
     now?: () => number;
   },
 ) {
+  migrateEntityAvatars(store, 'bot');
   const nowMs = extras?.now ?? Date.now;
   const scheduleDigests = createScheduleDigestStore(store, nowMs);
   const { listUnreadScheduleDigests } = scheduleDigests;
@@ -667,18 +669,18 @@ export function createBots(
           const summary = Object.hasOwn(input, 'summary')
             ? optionalText(input.summary, 'summary', 240)
             : previous?.summary;
-          const rawAvatar = Object.hasOwn(input, 'avatar') ? normalizeBotAvatar(input.avatar) : previous?.avatar;
-          const explicitColor = Object.hasOwn(input, 'avatarColor')
-            ? normalizeAvatarColor(input.avatarColor)
-            : previous?.avatarColor
-              ? normalizeAvatarTone(previous.avatarColor)
-              : undefined;
-          // Keep structured `avatar.tone` and legacy `avatarColor` synchronized.
+          const selected = normalizeBotAvatar(input.avatar);
           const avatar =
-            rawAvatar && explicitColor && !Object.hasOwn(input, 'avatar')
-              ? ({ ...rawAvatar, tone: explicitColor } as EntityAvatarConfig)
-              : rawAvatar;
-          const avatarColor = avatar ? avatar.tone : explicitColor;
+            selected ??
+            (previous
+              ? input.avatar === null
+                ? resolveDefaultBotAvatar(nextId)
+                : (previous.avatar ?? resolveDefaultBotAvatar(nextId))
+              : allocateAvatarPreset('bot', store.list<Bot>(STORE_TABLES.bots)));
+          // Legacy color-only clients may still write this compatibility field.
+          const explicitColor = normalizeAvatarColor(input.avatarColor);
+          const avatarColor =
+            selected || input.avatar === null ? avatar.tone : (explicitColor ?? previous?.avatarColor ?? avatar.tone);
           let workspacePath = Object.hasOwn(input, 'workspacePath')
             ? normalizeWorkspacePath(input.workspacePath, { dataRoot: extras?.dataRoot, botId: nextId })
             : previous?.workspacePath;
@@ -732,8 +734,8 @@ export function createBots(
             name: text(input.name, 'name', 120),
             role: text(input.role ?? input.instructions, 'role'),
             ...(summary !== undefined ? { summary } : {}),
-            ...(avatarColor !== undefined ? { avatarColor } : {}),
-            ...(avatar !== undefined ? { avatar } : {}),
+            avatarColor,
+            avatar,
             ...(workspacePath !== undefined ? { workspacePath } : {}),
             permissionPolicy,
             ...(permissionPolicyExplicit ? { permissionPolicyExplicit: true } : {}),

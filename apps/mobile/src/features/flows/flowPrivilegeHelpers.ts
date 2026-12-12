@@ -87,7 +87,6 @@ export function buildFlowPrivilegeSaveInput(
     ...(flow.layout !== undefined ? { layout: flow.layout } : {}),
     ...(flow.executionMode !== undefined ? { executionMode: flow.executionMode } : {}),
     ...(flow.paused !== undefined ? { paused: flow.paused } : {}),
-    ...(flow.avatar !== undefined ? { avatar: flow.avatar } : {}),
     inputFields: sanitizedInputFields,
     output: flow.output ?? '',
     completion: flow.completion ?? '',

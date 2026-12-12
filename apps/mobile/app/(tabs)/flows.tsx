@@ -1,3 +1,4 @@
+import { useAvatarList } from '../../src/components/avatar/AvatarVisibility';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -638,6 +639,8 @@ export default function FlowsTab() {
     ],
   );
 
+  const avatarList = useAvatarList<FlowsTabRow>(renderRow);
+
   return (
     <SafeAreaView
       style={[styles.screen, { backgroundColor: theme.colors.background }]}
@@ -750,7 +753,7 @@ export default function FlowsTab() {
           <FlatList
             data={listRows}
             keyExtractor={keyExtractor}
-            renderItem={renderRow}
+            {...avatarList}
             ListHeaderComponent={listHeader}
             ListEmptyComponent={listEmpty}
             initialNumToRender={12}

@@ -1,9 +1,9 @@
-import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
+import { allocateAvatarPreset, type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import { useHostSessionStore } from '../stores/remoteStores';
+import { useHostSessionStore, useFlowStore } from '../stores/remoteStores';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
 import {
   changeEditableFlowFieldType,
@@ -53,6 +53,7 @@ export function FlowEditorModal(props: {
   language: MobileLanguage;
   mode: 'create' | 'edit';
   flow?: MobileFlowSummary | null;
+  currentAvatar?: EntityAvatarConfig;
   onLoadTemplates: () => Promise<MobileFlowTemplate[]>;
   onSaveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
   onArchiveFlow?: (flowId: string, expectedVersion: number) => Promise<void>;
@@ -72,7 +73,9 @@ export function FlowEditorModal(props: {
   const [templates, setTemplates] = useState<MobileFlowTemplate[]>([]);
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
-  const [avatar, setAvatar] = useState<EntityAvatarConfig>(() => resolveFlowAvatar({ id: 'new-flow' }));
+  const [draftAvatar, setAvatar] = useState<EntityAvatarConfig>(() => resolveFlowAvatar({ id: 'new-flow' }));
+  const [avatarChanged, setAvatarChanged] = useState(false);
+  const avatar = isEdit && !avatarChanged ? (props.currentAvatar ?? draftAvatar) : draftAvatar;
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [outputMode, setOutputMode] = useState<MobileFlowOutputMode>('markdown');
   const [outputSpec, setOutputSpec] = useState('');
@@ -93,6 +96,7 @@ export function FlowEditorModal(props: {
     setConfirmArchive(false);
     setConfirmDelete(false);
     setAvatarPickerOpen(false);
+    setAvatarChanged(false);
     if (isEdit && props.flow) {
       setName(props.flow.name);
       setGoal(props.flow.goal ?? '');
@@ -109,7 +113,7 @@ export function FlowEditorModal(props: {
     } else {
       setName('');
       setGoal('');
-      setAvatar(resolveFlowAvatar({ id: 'new-flow' }));
+      setAvatar(allocateAvatarPreset('flow', useFlowStore.getState().flows));
       setOutputMode('markdown');
       setOutputSpec('');
       setCompletion('');
@@ -203,7 +207,7 @@ export function FlowEditorModal(props: {
         completion: completion.trim() || tMobile(props.language, 'mobile.flows.completeAllStepsCleanly'),
         outputMode,
         silentWhenNoUpdate,
-        avatar,
+        ...(avatarChanged ? { avatar } : {}),
         ...(ownerAccess
           ? {
               permissionPolicy,
@@ -213,7 +217,30 @@ export function FlowEditorModal(props: {
             }
           : {}),
       };
-      const saved = await props.onSaveFlow(payload);
+      // Leave defaults, permissions and workspace bindings untouched when only the artwork changed.
+      const initial = props.flow;
+      const avatarOnly =
+        avatarChanged &&
+        isEdit &&
+        initial &&
+        name === initial.name &&
+        goal === (initial.goal ?? '') &&
+        outputMode === (initial.outputMode ?? 'markdown') &&
+        outputSpec === (initial.output ?? '') &&
+        completion === (initial.completion ?? '') &&
+        silentWhenNoUpdate === (initial.silentWhenNoUpdate === true) &&
+        permissionPolicy === baselinePolicy &&
+        allowWorkspaceWrite === baselineWrite &&
+        JSON.stringify(fields) === JSON.stringify(hydrateEditableFlowFields(initial.inputFields));
+      const saved = await props.onSaveFlow(
+        avatarOnly && initial
+          ? {
+              id: initial.id,
+              expectedVersion: initial.version,
+              avatar,
+            }
+          : payload,
+      );
       props.onClose();
       if (saved) props.onSaved?.(saved);
     } catch (err) {
@@ -656,7 +683,10 @@ export function FlowEditorModal(props: {
         name={name.trim() || 'F'}
         value={avatar}
         onUploadPhoto={uploadAvatar}
-        onChange={setAvatar}
+        onChange={(next) => {
+          setAvatar(next);
+          setAvatarChanged(true);
+        }}
         onClose={() => setAvatarPickerOpen(false)}
       />
     </KeyboardAwareBottomSheet>

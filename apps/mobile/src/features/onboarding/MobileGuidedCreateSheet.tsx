@@ -1,3 +1,4 @@
+import { MobileBotAvatar } from '../../components/EntityAvatar';
 import { useEffect, useState } from 'react';
 import { translateForShared } from '@tidehand/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -247,6 +248,7 @@ export function MobileGuidedCreateSheet(props: {
                       onPress={() => handleSelectBotTemplate(tpl)}
                       style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
                     >
+                      <MobileBotAvatar bot={tpl} size={20} />
                       <Text style={{ color: theme.colors.text, fontSize: 13 }}>{tpl.name}</Text>
                     </Pressable>
                   ))

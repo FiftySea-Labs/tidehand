@@ -14,6 +14,22 @@ export function buildRemoteHostAclSignature(effectiveAcl: EffectiveAclView | nul
   return JSON.stringify(effectiveAcl ?? null);
 }
 
+export function canEditBotAvatarForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot?: { id: string; archived: boolean; dedicatedPrincipalId?: string },
+): boolean {
+  if (bot?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  if (!bot) return acl.capabilities.canCreateDedicatedBot === true;
+  const mode = acl.botModes[bot.id];
+  return Boolean(
+    mode && mode !== 'read_only' && bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId,
+  );
+}
+
 export function canElevatePrivilegeForHost(host: RemoteHostPublicEntry | undefined, canManage: boolean): boolean {
   if (!host) return true;
   return (

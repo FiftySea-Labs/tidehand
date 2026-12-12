@@ -1,4 +1,4 @@
-import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { type EntityAvatarConfig, presetAvatar } from '@tidehand/avatar-kit';
 import { isCnRegionLocale, translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import type { MobileFlowTemplate } from '../bots/controlAndInsightsStore';
 
@@ -27,8 +27,7 @@ export interface MobileBotTemplate {
   name: string;
   summary: string;
   role: string;
-  avatar: EntityAvatarConfig;
-  avatarColor: string;
+  avatar?: EntityAvatarConfig;
   starterPrompts: string[];
   allowWebSearch?: boolean;
 }
@@ -153,11 +152,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'general-partner',
       category: 'general',
+      avatar: presetAvatar('breaker'),
       name: t('onboarding.tpl.generalPartner.name'),
       summary: t('onboarding.tpl.generalPartner.summary'),
       role: t('onboarding.tpl.generalPartner.role'),
-      avatar: { kind: 'tidekin', shape: 'tide', tone: 'coral', expression: 'calm' },
-      avatarColor: 'coral',
       starterPrompts: [
         t('onboarding.tpl.generalPartner.starter1'),
         t('onboarding.tpl.generalPartner.starter2'),
@@ -167,11 +165,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'code-craft',
       category: 'dev',
+      avatar: presetAvatar('pocket-bot'),
       name: t('onboarding.tpl.codeCraft.name'),
       summary: t('onboarding.tpl.codeCraft.summary'),
       role: t('onboarding.tpl.codeCraft.role'),
-      avatar: { kind: 'tidekin', shape: 'pebble', tone: 'cobalt', expression: 'curious' },
-      avatarColor: 'cobalt',
       starterPrompts: [
         t('onboarding.tpl.codeCraft.starter1'),
         t('onboarding.tpl.codeCraft.starter2'),
@@ -181,11 +178,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'research-writer',
       category: 'research',
+      avatar: presetAvatar('telescope'),
       name: t('onboarding.tpl.researchWriter.name'),
       summary: t('onboarding.tpl.researchWriter.summary'),
       role: t('onboarding.tpl.researchWriter.role'),
-      avatar: { kind: 'tidekin', shape: 'drop', tone: 'sage', expression: 'curious' },
-      avatarColor: 'sage',
       allowWebSearch: true,
       starterPrompts: [
         t('onboarding.tpl.researchWriter.starter1'),
@@ -196,11 +192,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'docs-editor',
       category: 'office',
+      avatar: presetAvatar('typewriter'),
       name: t('onboarding.tpl.docsEditor.name'),
       summary: t('onboarding.tpl.docsEditor.summary'),
       role: t('onboarding.tpl.docsEditor.role'),
-      avatar: { kind: 'tidekin', shape: 'owl', tone: 'amber', expression: 'calm' },
-      avatarColor: 'amber',
       starterPrompts: [
         t('onboarding.tpl.docsEditor.starter1'),
         t('onboarding.tpl.docsEditor.starter2'),
@@ -210,11 +205,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'personal-organizer',
       category: 'personal',
+      avatar: presetAvatar('planter'),
       name: t('onboarding.tpl.personalOrganizer.name'),
       summary: t('onboarding.tpl.personalOrganizer.summary'),
       role: t('onboarding.tpl.personalOrganizer.role'),
-      avatar: { kind: 'tidekin', shape: 'sprout', tone: 'teal', expression: 'happy' },
-      avatarColor: 'teal',
       starterPrompts: [
         t('onboarding.tpl.personalOrganizer.starter1'),
         t('onboarding.tpl.personalOrganizer.starter2'),
@@ -224,11 +218,10 @@ export function fallbackMobileBotTemplates(language: SupportedLocale): MobileBot
     {
       id: 'learning-coach',
       category: 'learning',
+      avatar: presetAvatar('horned-owl'),
       name: t('onboarding.tpl.learningCoach.name'),
       summary: t('onboarding.tpl.learningCoach.summary'),
       role: t('onboarding.tpl.learningCoach.role'),
-      avatar: { kind: 'tidekin', shape: 'star', tone: 'violet', expression: 'happy' },
-      avatarColor: 'violet',
       starterPrompts: [
         t('onboarding.tpl.learningCoach.starter1'),
         t('onboarding.tpl.learningCoach.starter2'),
@@ -415,7 +408,6 @@ export function buildMobileBotTemplateBlueprint(
       name: tpl.name,
       summary: tpl.summary,
       role: tpl.role,
-      avatar: tpl.avatar,
       starterPrompts: [...tpl.starterPrompts],
       permissionPolicy: 'workspace_auto',
       allowWebSearch: tpl.allowWebSearch,

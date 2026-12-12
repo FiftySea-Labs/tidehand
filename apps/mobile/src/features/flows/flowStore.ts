@@ -1,4 +1,4 @@
-import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import { enSharedCatalog, type SharedStaticKey } from '@tidehand/i18n/shared';
 import {
@@ -346,7 +346,7 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     version: typeof obj.version === 'number' ? obj.version : 1,
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : id,
     goal: typeof obj.goal === 'string' ? obj.goal : undefined,
-    ...(obj.avatar && typeof obj.avatar === 'object' ? { avatar: obj.avatar as EntityAvatarConfig } : {}),
+    avatar: resolveFlowAvatar({ id, avatar: obj.avatar }),
     ...(typeof obj.groupId === 'string' && obj.groupId.trim() ? { groupId: obj.groupId.trim() } : {}),
     output: typeof obj.output === 'string' ? obj.output : undefined,
     completion: typeof obj.completion === 'string' ? obj.completion : undefined,

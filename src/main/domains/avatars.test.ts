@@ -158,7 +158,7 @@ test('remote gateway preserves avatar base64 bytes, enforces ACL on upload, and 
     SAMPLE_WEBP.toString('base64'),
   );
 
-  const flowAvatar = { kind: 'symbol', symbol: 'bolt', tone: 'cobalt' };
+  const flowAvatar = { kind: 'preset', id: 'timer', tone: 'cobalt' };
   const flowSaved = await gateway.dispatchInvoke(ownerDevice, 'remote.flowSave', {
     name: 'Nightly Check',
     goal: 'Check status',
@@ -169,6 +169,10 @@ test('remote gateway preserves avatar base64 bytes, enforces ACL on upload, and 
   });
   assert.equal(flowSaved.ok, true);
   assert.deepEqual(savedFlowPayload?.avatar, flowAvatar);
+  const patch = { id: 'flow-1', expectedVersion: 1, avatar: flowAvatar };
+  const patched = await gateway.dispatchInvoke(ownerDevice, 'remote.flowSave', patch);
+  assert.equal(patched.ok, true);
+  assert.deepEqual(savedFlowPayload, patch);
 
   // Non-owner without dedicated BOT permission can read avatars.get but is blocked from avatars.upload.
   const memberPolicy = gateway.aclStore.savePrincipal({
@@ -184,6 +188,12 @@ test('remote gateway preserves avatar base64 bytes, enforces ACL on upload, and 
     principalId: memberPolicy.id,
     capabilities: new Set(['mobile-manage-v1']),
   };
+  const guestEdit = await gateway.dispatchInvoke(guestDevice, 'remote.flowSave', {
+    ...patch,
+    avatar: { kind: 'preset', id: 'files', tone: 'amber' },
+  });
+  assert.equal(guestEdit.ok, false);
+  assert.deepEqual(savedFlowPayload, patch);
   const guestRead = await gateway.dispatchInvoke(guestDevice, 'avatars.get', { assetId });
   assert.equal(guestRead.ok, true);
   const guestUpload = await gateway.dispatchInvoke(guestDevice, 'avatars.upload', {

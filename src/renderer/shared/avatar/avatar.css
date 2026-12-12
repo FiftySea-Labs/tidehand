@@ -1,13 +1,6 @@
-/**
- * Unified BOT & Flow Avatar + 7-State Live Motion stylesheet.
- * Consumes semantic CSS tokens exclusively (zero raw color literals).
- */
-
+/* Custom and preset portraits share a transparent square viewport. */
 .entity-avatar {
   --av-size: 38px;
-  --av-bg: var(--tone-coral-bg);
-  --av-fg: var(--tone-coral-fg);
-  --av-eye: var(--tone-coral-eye);
   --av-cut: var(--surface);
   position: relative;
   display: inline-flex;
@@ -20,16 +13,15 @@
   vertical-align: middle;
 }
 
+.entity-avatar-mini {
+  --av-size: 14px;
+}
 .entity-avatar-xs {
   --av-size: 24px;
 }
 .entity-avatar-sm,
 .entity-avatar-small {
   --av-size: 28px;
-}
-.entity-avatar-md,
-.entity-avatar-medium {
-  --av-size: 38px;
 }
 .entity-avatar-lg {
   --av-size: 48px;
@@ -39,7 +31,6 @@
   --av-size: 68px;
 }
 
-/* Cutout surface adapts to host container */
 .sidebar-row .entity-avatar {
   --av-cut: var(--sidebar);
 }
@@ -49,496 +40,77 @@
 .sidebar-row[aria-current="page"] .entity-avatar {
   --av-cut: var(--selected);
 }
-.inspector-identity .entity-avatar {
+.inspector-header-mark .entity-avatar {
   --av-cut: var(--inspector);
 }
-
-/* 8 Unified Semantic Tones */
-.entity-avatar-tone-coral {
-  --av-bg: var(--tone-coral-bg);
-  --av-fg: var(--tone-coral-fg);
-  --av-eye: var(--tone-coral-eye);
-}
-.entity-avatar-tone-cobalt {
-  --av-bg: var(--tone-cobalt-bg);
-  --av-fg: var(--tone-cobalt-fg);
-  --av-eye: var(--tone-cobalt-eye);
-}
-.entity-avatar-tone-sage {
-  --av-bg: var(--tone-sage-bg);
-  --av-fg: var(--tone-sage-fg);
-  --av-eye: var(--tone-sage-eye);
-}
-.entity-avatar-tone-amber {
-  --av-bg: var(--tone-amber-bg);
-  --av-fg: var(--tone-amber-fg);
-  --av-eye: var(--tone-amber-eye);
-}
-.entity-avatar-tone-violet {
-  --av-bg: var(--tone-violet-bg);
-  --av-fg: var(--tone-violet-fg);
-  --av-eye: var(--tone-violet-eye);
-}
-.entity-avatar-tone-teal {
-  --av-bg: var(--tone-teal-bg);
-  --av-fg: var(--tone-teal-fg);
-  --av-eye: var(--tone-teal-eye);
-}
-.entity-avatar-tone-rose {
-  --av-bg: var(--tone-rose-bg);
-  --av-fg: var(--tone-rose-fg);
-  --av-eye: var(--tone-rose-eye);
-}
-.entity-avatar-tone-ink {
-  --av-bg: var(--tone-ink-bg);
-  --av-fg: var(--tone-ink-fg);
-  --av-eye: var(--tone-ink-eye);
+.entity-title .entity-avatar {
+  --av-cut: var(--raised);
 }
 
-/* Core Silhouette Grammar: BOT = Circle, Flow = 28% Rounded Industrial Tile */
 .entity-avatar-core {
-  position: relative;
-  width: 100%;
-  height: 100%;
   display: grid;
   place-items: center;
-  background: var(--av-bg);
-  color: var(--av-fg);
-  overflow: hidden;
-  transition:
-    transform var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
-    opacity var(--duration-normal) ease;
+  width: 100%;
+  height: 100%;
+  color: var(--text);
 }
-
-.entity-avatar-bot .entity-avatar-core {
-  border-radius: 50%;
-}
-
-.entity-avatar-flow .entity-avatar-core {
-  border-radius: calc(var(--av-size) * 0.28);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.entity-avatar-svg {
-  width: 78%;
-  height: 78%;
+.entity-avatar-svg,
+.entity-avatar-photo {
   display: block;
-  overflow: visible;
-}
-
-.entity-avatar-flow .entity-avatar-svg {
-  width: 56%;
-  height: 56%;
+  width: 100%;
+  height: 100%;
 }
 
 .entity-avatar-emoji {
-  font-size: calc(var(--av-size) * 0.52);
+  font-size: calc(var(--av-size) * 0.78);
   line-height: 1;
 }
 
 .entity-avatar-initial {
-  font-size: calc(var(--av-size) * 0.44);
+  font-size: calc(var(--av-size) * 0.64);
   font-weight: 700;
-  letter-spacing: -0.02em;
   line-height: 1;
 }
 
 .entity-avatar-photo {
-  width: 100%;
-  height: 100%;
   object-fit: cover;
-  display: block;
+  border-radius: 28%;
+}
+.entity-avatar[data-state="offline"] > .entity-avatar-core {
+  opacity: 0.56;
 }
 
-/* Layer 1: Perimeter Status Ring Overlay */
-.entity-avatar-ring {
-  position: absolute;
-  inset: -3px;
-  width: calc(100% + 6px);
-  height: calc(100% + 6px);
-  pointer-events: none;
-  overflow: visible;
-}
-
-.entity-avatar-xl .entity-avatar-ring,
-.entity-avatar-large .entity-avatar-ring {
-  inset: -4px;
-  width: calc(100% + 8px);
-  height: calc(100% + 8px);
-}
-
-.entity-avatar-ring-track {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 1.75;
-}
-
-.entity-avatar-ring-arc {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-
-/* Layer 3: Cutout Status Badge */
 .entity-avatar-badge {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: max(8px, calc(var(--av-size) * 0.25));
-  height: max(8px, calc(var(--av-size) * 0.25));
-  border-radius: 999px;
-  border: 2px solid var(--av-cut);
-  display: none;
+  left: 86%;
+  top: 86%;
+  transform: translate(-50%, -50%);
+  width: max(5px, calc(var(--av-size) * 0.184));
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--av-cut);
   pointer-events: none;
 }
 
-.entity-avatar-badge-pulse {
-  position: absolute;
-  inset: -3px;
-  border-radius: 999px;
-  opacity: 0;
-}
-
-/* Companion Eye States */
-.tk-body {
-  transform-origin: 24px 30px;
-}
-.tk-pixel-body {
-  transform-origin: 8px 10px;
-}
-.tk-eyes {
-  transform-origin: 24px 25px;
-  transition: transform 160ms ease;
-}
-.tk-eye-normal {
-  opacity: 1;
-}
-.tk-eye-happy,
-.tk-eye-focus,
-.tk-eye-error,
-.tk-eye-sleep {
-  opacity: 0;
-}
-
-/* Calm-by-Default Idle: 0 FPS in lists; focused hero avatars gently blink & allow poke */
-.entity-avatar[data-state="idle"].is-alive {
-  cursor: pointer;
-}
-.entity-avatar[data-state="idle"].is-alive .tk-eye-normal {
-  animation: entity-av-blink 6.8s ease-in-out infinite;
-  transform-origin: 24px 25px;
-}
-.sidebar-row:hover .entity-avatar[data-state="idle"] .tk-eye-normal,
-.entry:hover .entity-avatar[data-state="idle"] .tk-eye-normal,
-.entity-avatar[data-state="idle"].is-alive:hover .tk-eye-normal {
-  opacity: 0;
-}
-.sidebar-row:hover .entity-avatar[data-state="idle"] .tk-eye-happy,
-.entry:hover .entity-avatar[data-state="idle"] .tk-eye-happy,
-.entity-avatar[data-state="idle"].is-alive:hover .tk-eye-happy {
-  opacity: 1;
-}
-.entity-avatar.is-poked .entity-avatar-core {
-  animation: entity-av-poke 460ms cubic-bezier(0.22, 1.5, 0.36, 1);
-}
-.entity-avatar.is-poked .tk-eye-normal {
-  opacity: 0;
-}
-.entity-avatar.is-poked .tk-eye-happy {
-  opacity: 1;
-}
-
-/* STATE: THINKING */
-.entity-avatar[data-state="thinking"] .entity-avatar-ring-track {
-  stroke: var(--avatar-ring-thinking);
-  animation: entity-av-breathe-ring 2.6s ease-in-out infinite;
-}
-.entity-avatar[data-state="thinking"] .entity-avatar-ring-arc {
-  stroke: var(--chart-4);
-  stroke-dasharray: 24 76;
-  stroke-dashoffset: 18;
-  opacity: 0.8;
-  animation: entity-av-dash-orbit 3.6s ease-in-out infinite;
-}
-.entity-avatar[data-state="thinking"] .tk-body {
-  animation: entity-av-breathe-body 2.6s ease-in-out infinite;
-}
-.entity-avatar[data-state="thinking"] .tk-eyes {
-  animation: entity-av-think-gaze 3.2s ease-in-out infinite;
-}
-.entity-avatar-flow[data-state="thinking"] .entity-avatar-svg {
-  animation: entity-av-flow-pulse 2.4s ease-in-out infinite;
-}
-
-/* STATE: WORKING */
-.entity-avatar[data-state="working"] .entity-avatar-ring-track {
-  stroke: var(--line);
-}
-.entity-avatar[data-state="working"] .entity-avatar-ring-arc {
-  stroke: var(--action);
-  stroke-dasharray: 32 68;
-  stroke-dashoffset: 12;
-  animation: entity-av-dash-orbit 1.55s linear infinite;
-}
-.entity-avatar[data-state="working"] .tk-eye-normal {
-  opacity: 0;
-}
-.entity-avatar[data-state="working"] .tk-eye-focus {
-  opacity: 1;
-  animation: entity-av-work-scan 1.9s ease-in-out infinite;
-  transform-origin: 24px 25px;
-}
-.entity-avatar[data-state="working"] .tk-body {
-  animation: entity-av-work-bob 1.2s ease-in-out infinite;
-}
-.entity-avatar-flow[data-state="working"] .entity-avatar-svg {
-  animation: entity-av-flow-step 1.6s ease-in-out infinite;
-}
-
-/* STATE: WAITING */
-.entity-avatar[data-state="waiting"] .entity-avatar-ring-track {
-  stroke: var(--avatar-ring-waiting);
-}
-.entity-avatar[data-state="waiting"] .entity-avatar-badge {
-  display: block;
+.entity-avatar[data-state="waiting"] > .entity-avatar-badge {
   background: var(--status-warning);
 }
-.entity-avatar[data-state="waiting"] .entity-avatar-badge-pulse {
-  background: var(--status-warning);
-  animation: entity-av-dot-ripple 2.8s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
-}
-.entity-avatar[data-state="waiting"] .tk-eyes {
-  transform: translateY(-1.5px);
-}
-.entity-avatar[data-state="waiting"].entity-avatar-lg .tk-body,
-.entity-avatar[data-state="waiting"].entity-avatar-xl .tk-body,
-.entity-avatar[data-state="waiting"].entity-avatar-large .tk-body {
-  animation: entity-av-wait-perk 2.8s ease-in-out infinite;
-}
-/* Calm list-row motion: avoid vertical body bounce in compact sidebars and add 250ms hysteresis for transient runs */
-.sidebar-row .entity-avatar[data-state="working"] .tk-body {
-  animation: none;
-}
-.sidebar-row .entity-avatar[data-state="thinking"] .entity-avatar-ring-track,
-.sidebar-row .entity-avatar[data-state="thinking"] .entity-avatar-ring-arc,
-.sidebar-row .entity-avatar[data-state="working"] .entity-avatar-ring-arc {
-  animation-delay: 250ms;
-}
-
-/* STATE: DONE */
-.entity-avatar[data-state="done"] .tk-eye-normal {
-  opacity: 0;
-}
-.entity-avatar[data-state="done"] .tk-eye-happy {
-  opacity: 1;
-}
-.entity-avatar[data-state="done"] .entity-avatar-badge {
-  display: block;
+.entity-avatar[data-state="done"] > .entity-avatar-badge {
   background: var(--status-success);
 }
-.entity-avatar[data-state="done"].is-entering .entity-avatar-core {
-  animation: entity-av-poke 460ms cubic-bezier(0.22, 1.5, 0.36, 1);
-}
-
-/* STATE: ERROR */
-.entity-avatar[data-state="error"] .entity-avatar-ring-track {
-  stroke: var(--avatar-ring-error);
-}
-.entity-avatar[data-state="error"] .tk-eye-normal {
-  opacity: 0;
-}
-.entity-avatar[data-state="error"] .tk-eye-error {
-  opacity: 1;
-}
-.entity-avatar[data-state="error"] .entity-avatar-badge {
-  display: block;
+.entity-avatar[data-state="error"] > .entity-avatar-badge {
   background: var(--status-danger);
+  border-radius: 24%;
+  transform: translate(-50%, -50%) rotate(45deg);
 }
-.entity-avatar[data-state="error"].is-entering .entity-avatar-core {
-  animation: entity-av-error-shake 380ms ease-in-out;
+.entity-avatar[data-state="thinking"] > .entity-avatar-badge {
+  background: var(--status-info);
 }
-
-/* STATE: OFFLINE / PAUSED */
-.entity-avatar[data-state="offline"] .entity-avatar-core {
-  opacity: 0.56;
-  filter: saturate(0.45);
-}
-.entity-avatar[data-state="offline"] .tk-eye-normal {
-  opacity: 0;
-}
-.entity-avatar[data-state="offline"] .tk-eye-sleep {
-  opacity: 1;
-}
-
-/* Offscreen / Background Tab Performance Freeze */
-.entity-avatar.is-paused *,
-.entity-avatar.is-paused *::before,
-.entity-avatar.is-paused *::after {
-  animation-play-state: paused !important;
-}
-
-/* Reduced Motion Accessibility Fallback: Static High-Clarity Encoding */
-:root[data-motion="reduce"] .entity-avatar[data-state="thinking"] .entity-avatar-ring-arc {
-  stroke-dasharray: 4 5;
-  opacity: 0.92;
-}
-:root[data-motion="reduce"] .entity-avatar[data-state="working"] .entity-avatar-ring-arc {
-  stroke-dasharray: none;
-  opacity: 0.92;
-}
-@media (prefers-reduced-motion: reduce) {
-  .entity-avatar *,
-  .entity-avatar *::before,
-  .entity-avatar *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-  .entity-avatar[data-state="thinking"] .entity-avatar-ring-arc {
-    stroke-dasharray: 4 5;
-    opacity: 0.92;
-  }
-  .entity-avatar[data-state="working"] .entity-avatar-ring-arc {
-    stroke-dasharray: none;
-    opacity: 0.92;
-  }
-}
-
-@keyframes entity-av-blink {
-  0%,
-  92%,
-  100% {
-    transform: scaleY(1);
-  }
-  95% {
-    transform: scaleY(0.12);
-  }
-}
-@keyframes entity-av-breathe-ring {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-@keyframes entity-av-breathe-body {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.03, 0.975);
-  }
-}
-@keyframes entity-av-think-gaze {
-  0%,
-  100% {
-    transform: translate(-1.5px, -1.7px);
-  }
-  50% {
-    transform: translate(1.5px, -1.7px);
-  }
-}
-@keyframes entity-av-dash-orbit {
-  from {
-    stroke-dashoffset: 100;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-@keyframes entity-av-work-scan {
-  0%,
-  100% {
-    transform: translate(-1.4px, 0.6px);
-  }
-  50% {
-    transform: translate(1.4px, 0.6px);
-  }
-}
-@keyframes entity-av-work-bob {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-1.1px);
-  }
-}
-@keyframes entity-av-wait-perk {
-  0%,
-  72%,
-  100% {
-    transform: translateY(0);
-  }
-  82% {
-    transform: translateY(-1.7px);
-  }
-  90% {
-    transform: translateY(0);
-  }
-}
-@keyframes entity-av-dot-ripple {
-  0% {
-    transform: scale(0.9);
-    opacity: 0.36;
-  }
-  75%,
-  100% {
-    transform: scale(2);
-    opacity: 0;
-  }
-}
-@keyframes entity-av-poke {
-  0% {
-    transform: scale(1) translateY(0);
-  }
-  25% {
-    transform: scale(1.08, 0.92) translateY(1px);
-  }
-  58% {
-    transform: scale(0.95, 1.06) translateY(-3.5px);
-  }
-  100% {
-    transform: scale(1) translateY(0);
-  }
-}
-@keyframes entity-av-error-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  22% {
-    transform: translateX(-2.4px);
-  }
-  48% {
-    transform: translateX(2.4px);
-  }
-  74% {
-    transform: translateX(-1.4px);
-  }
-}
-@keyframes entity-av-flow-pulse {
-  0%,
-  100% {
-    opacity: 0.68;
-    transform: scale(0.96);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.04);
-  }
-}
-@keyframes entity-av-flow-step {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.06);
-  }
+.entity-avatar[data-state="working"] > .entity-avatar-badge {
+  background: var(--action);
+  width: max(8px, calc(var(--av-size) * 0.32));
+  aspect-ratio: 2.4;
+  border-radius: var(--radius-pill);
 }
 
 /* Unified Avatar Picker (Editor inline + Inspector popover) */
@@ -557,7 +129,7 @@
   border: none;
   background: transparent;
   cursor: pointer;
-  border-radius: 50%;
+  border-radius: 8px;
 }
 
 .avatar-popover-trigger:disabled {
@@ -568,26 +140,26 @@
   position: absolute;
   right: -2px;
   bottom: -2px;
-  width: 24px;
-  height: 24px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--surface);
-  color: var(--ink);
+  color: var(--text);
   border: 1px solid var(--line);
   opacity: 0;
   transform: scale(0.9);
   transition:
-    opacity var(--duration-fast) ease,
-    transform var(--duration-fast) ease;
+    opacity var(--motion-fast) ease,
+    transform var(--motion-fast) ease;
   pointer-events: none;
 }
 
 .avatar-popover-edit-pill svg {
-  width: 13px;
-  height: 13px;
+  width: 10px;
+  height: 10px;
 }
 
 .avatar-popover-trigger:hover .avatar-popover-edit-pill,
@@ -597,24 +169,21 @@
   transform: scale(1);
 }
 
-.avatar-popover-panel {
-  position: absolute;
-  top: calc(100% + 12px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: 288px;
-  z-index: 40;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 16px;
+.anchored-menu-portal.avatar-popover-panel {
+  width: min(320px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  margin: 0;
   padding: 16px;
-  box-shadow: var(--shadow-float);
+  border-radius: 16px;
+  background: var(--surface);
 }
 
 .avatar-picker {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  flex: none;
 }
 
 .avatar-picker-header {
@@ -639,13 +208,13 @@
   border-radius: 999px;
   border: 1px solid var(--line);
   background: transparent;
-  color: var(--ink);
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition:
-    background var(--duration-fast) ease,
-    border-color var(--duration-fast) ease;
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
 }
 
 .avatar-picker-pill:hover:not(:disabled) {
@@ -654,13 +223,13 @@
 
 .avatar-picker-pill.is-selected,
 .avatar-picker-pill-primary {
-  background: var(--action);
-  color: var(--on-action);
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
   border-color: transparent;
 }
 
 .avatar-picker-pill-primary:hover:not(:disabled) {
-  background: var(--action);
+  background: var(--cta-neutral);
   opacity: 0.92;
 }
 
@@ -689,17 +258,17 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background var(--duration-fast) ease,
-    color var(--duration-fast) ease;
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease;
 }
 
 .avatar-picker-tab:hover {
-  color: var(--ink);
+  color: var(--text);
 }
 
 .avatar-picker-tab.is-active {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -707,34 +276,47 @@
   min-height: 112px;
 }
 
+.avatar-picker-library {
+  max-height: clamp(144px, calc(100vh - 304px), 296px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+}
+.avatar-picker-library section + section {
+  margin-top: 16px;
+}
+.avatar-picker-library h4 {
+  margin: 0 0 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
 .avatar-picker-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.avatar-picker-grid-6 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .avatar-picker-cell {
   display: grid;
   place-items: center;
-  padding: 6px;
+  min-width: 0;
+  padding: 4px;
   border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
   transition:
-    background var(--duration-fast) ease,
-    border-color var(--duration-fast) ease;
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
 }
 
 .avatar-picker-cell:hover:not(:disabled) {
   background: var(--hover);
 }
 
-.avatar-picker-cell.is-selected {
+.avatar-picker-cell[aria-pressed="true"] {
   background: var(--selected);
   border-color: var(--action);
 }
@@ -754,7 +336,7 @@
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
-  color: var(--ink);
+  color: var(--text);
   font-size: 14px;
 }
 
@@ -822,6 +404,7 @@
   position: relative;
   width: 144px;
   height: 144px;
+  border-radius: 28%;
   overflow: hidden;
   background: var(--sidebar);
   border: 1px solid var(--line);
@@ -832,14 +415,6 @@
 
 .avatar-picker-crop-stage:active {
   cursor: grabbing;
-}
-
-.avatar-picker-crop-stage-bot {
-  border-radius: 50%;
-}
-
-.avatar-picker-crop-stage-flow {
-  border-radius: 40px;
 }
 
 .avatar-picker-crop-img {
@@ -868,160 +443,4 @@
   font-size: 12px;
   color: var(--status-danger);
   text-align: center;
-}
-
-.avatar-picker-tone-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.avatar-picker-tone-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.avatar-picker-tone-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.avatar-picker-tone-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--swatch-bg);
-  color: var(--swatch-fg);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.avatar-picker-tone-badge-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--swatch-fg);
-  flex: none;
-}
-
-.avatar-picker-tones {
-  display: grid;
-  grid-template-columns: repeat(8, 26px);
-  justify-content: space-between;
-  align-items: center;
-  padding: 2px 1px;
-}
-
-.avatar-tone-coral {
-  --swatch-bg: var(--tone-coral-bg);
-  --swatch-fg: var(--tone-coral-fg);
-}
-.avatar-tone-cobalt {
-  --swatch-bg: var(--tone-cobalt-bg);
-  --swatch-fg: var(--tone-cobalt-fg);
-}
-.avatar-tone-sage {
-  --swatch-bg: var(--tone-sage-bg);
-  --swatch-fg: var(--tone-sage-fg);
-}
-.avatar-tone-amber {
-  --swatch-bg: var(--tone-amber-bg);
-  --swatch-fg: var(--tone-amber-fg);
-}
-.avatar-tone-violet {
-  --swatch-bg: var(--tone-violet-bg);
-  --swatch-fg: var(--tone-violet-fg);
-}
-.avatar-tone-teal {
-  --swatch-bg: var(--tone-teal-bg);
-  --swatch-fg: var(--tone-teal-fg);
-}
-.avatar-tone-rose {
-  --swatch-bg: var(--tone-rose-bg);
-  --swatch-fg: var(--tone-rose-fg);
-}
-.avatar-tone-ink {
-  --swatch-bg: var(--tone-ink-bg);
-  --swatch-fg: var(--tone-ink-fg);
-}
-
-.avatar-tone-chip {
-  position: relative;
-  width: 26px;
-  height: 26px;
-  aspect-ratio: 1 / 1;
-  padding: 0;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--swatch-bg);
-  cursor: pointer;
-  transition:
-    transform var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
-    box-shadow var(--duration-fast) ease,
-    border-color var(--duration-fast) ease,
-    background var(--duration-fast) ease;
-}
-
-.avatar-picker-tones-flow .avatar-tone-chip {
-  border-radius: 8px;
-}
-
-.avatar-tone-chip-core {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--swatch-fg);
-  color: var(--swatch-bg);
-  display: grid;
-  place-items: center;
-  transition:
-    width var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
-    height var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
-    border-radius var(--duration-fast) ease;
-}
-
-.avatar-picker-tones-flow .avatar-tone-chip-core {
-  border-radius: 4px;
-}
-
-.avatar-tone-chip-core svg {
-  width: 11px;
-  height: 11px;
-  display: block;
-}
-
-.avatar-tone-chip:hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.06);
-  border-color: var(--swatch-fg);
-}
-
-.avatar-tone-chip:hover:not(:disabled) .avatar-tone-chip-core {
-  width: 14px;
-  height: 14px;
-}
-
-.avatar-tone-chip.is-active {
-  background: var(--swatch-fg);
-  border-color: transparent;
-  box-shadow:
-    0 0 0 2px var(--surface),
-    0 0 0 3.5px var(--swatch-fg);
-}
-
-.avatar-tone-chip.is-active .avatar-tone-chip-core {
-  width: 16px;
-  height: 16px;
-  background: transparent;
 }

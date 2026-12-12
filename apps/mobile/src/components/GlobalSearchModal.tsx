@@ -1,3 +1,4 @@
+import { AvatarReference } from './avatar/AvatarReference';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -142,9 +143,23 @@ export function GlobalSearchModal(props: {
             },
           ]}
         >
-          <View style={[styles.iconBadge, { backgroundColor: theme.colors.quiet }]}>
-            <Reicon name={kindIcon(hit.kind)} color={theme.colors.textSecondary} size={15} boxSize={18} />
-          </View>
+          {hit.kind === 'bot' || hit.kind === 'flow' || hit.kind === 'group_chat' ? (
+            <AvatarReference
+              kind={hit.kind}
+              id={
+                hit.kind === 'bot'
+                  ? (hit.botId ?? hit.id)
+                  : hit.kind === 'group_chat'
+                    ? (hit.groupChatId ?? hit.id)
+                    : hit.id
+              }
+              size={32}
+            />
+          ) : (
+            <View style={[styles.iconBadge, { backgroundColor: theme.colors.quiet }]}>
+              <Reicon name={kindIcon(hit.kind)} color={theme.colors.textSecondary} size={15} boxSize={18} />
+            </View>
+          )}
           <View style={{ flex: 1, gap: 2 }}>
             <View style={styles.rowBetween}>
               <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>

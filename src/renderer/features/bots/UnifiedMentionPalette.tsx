@@ -12,7 +12,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { mentionKindToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import { Icon, type IconName } from '../../ui/icons';
-import { Avatar } from './Avatar';
+import { ReferencedAvatar } from '../../shared/avatar/ReferencedAvatar';
 import type { Bot } from './live-types';
 
 function slashDescriptionKey(id: SlashCommandId) {
@@ -290,7 +290,6 @@ export function UnifiedMentionPalette(props: {
               <For each={props.mentionItems}>
                 {(entry, idx) => {
                   const item = entry.item;
-                  const botObj = () => (item.kind === 'bot' ? props.botsById?.get(item.id) : undefined);
                   const subtitle = () => formatSubtitle(item);
                   return (
                     <div
@@ -304,24 +303,27 @@ export function UnifiedMentionPalette(props: {
                         props.onSelectMention(item);
                       }}
                     >
-                      <Show
-                        when={botObj()}
-                        fallback={
-                          <span
-                            class={[
-                              'palette-kind-icon',
-                              `is-${item.kind}`,
-                              item.kind === 'file' || item.kind === 'attachment'
-                                ? `is-file-${getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })}`
-                                : '',
-                            ]}
-                          >
-                            <Icon name={mentionIcon(item)} />
-                          </span>
-                        }
-                      >
-                        {(bot) => <Avatar bot={bot()} size="small" />}
-                      </Show>
+                      {item.kind === 'bot' || item.kind === 'flow' ? (
+                        <ReferencedAvatar
+                          entity={item.kind}
+                          id={item.id}
+                          name={item.label}
+                          bot={props.botsById?.get(item.id)}
+                          size="small"
+                        />
+                      ) : (
+                        <span
+                          class={[
+                            'palette-kind-icon',
+                            `is-${item.kind}`,
+                            item.kind === 'file' || item.kind === 'attachment'
+                              ? `is-file-${getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })}`
+                              : '',
+                          ]}
+                        >
+                          <Icon name={mentionIcon(item)} />
+                        </span>
+                      )}
                       <span class="composer-palette-copy">
                         <strong>
                           {item.kind === 'all' ? (

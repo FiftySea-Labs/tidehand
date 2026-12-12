@@ -1,3 +1,4 @@
+import { BotHeaderAvatar } from '../../../src/components/avatar/BotHeaderAvatar';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1146,22 +1147,17 @@ export default function BotChatScreen() {
                   const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
                   const effectiveHasAwaiting = hasAwaiting || activeStreamState.isWaiting;
                   const connIndicator = resolveClientConnectionIndicator(connectionState);
-                  const dotBg = effectiveHasAwaiting
-                    ? theme.colors.warning
-                    : hasErr
-                      ? theme.colors.danger
-                      : runningCount > 0
-                        ? theme.colors.accent
-                        : connIndicator.status === 'relay'
-                          ? theme.colors.info
-                          : theme.colors.success;
                   return (
                     <>
-                      {!isOnline ? (
-                        <ConnectionDot status={connIndicator.status} size={8} />
-                      ) : (
-                        <View style={[styles.titleDot, { backgroundColor: dotBg }]} />
-                      )}
+                      {bot ? (
+                        <BotHeaderAvatar
+                          bot={bot}
+                          running={isStreaming || runningCount > 0}
+                          waiting={effectiveHasAwaiting}
+                          failed={hasErr}
+                        />
+                      ) : null}
+                      <ConnectionDot status={connIndicator.status} size={8} />
                       <Text
                         style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
                         numberOfLines={1}

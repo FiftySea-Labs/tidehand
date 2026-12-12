@@ -1,3 +1,4 @@
+import { useAvatarList } from './avatar/AvatarVisibility';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
@@ -516,6 +517,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     ],
   );
 
+  const avatarList = useAvatarList<MasterRow>(renderRow);
+
   return (
     <View
       testID="tablet.botsMasterPane"
@@ -596,7 +599,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       <FlatList
         data={flatRows}
         keyExtractor={masterRowKeyExtractor}
-        renderItem={renderRow}
+        {...avatarList}
         contentContainerStyle={[styles.listContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}

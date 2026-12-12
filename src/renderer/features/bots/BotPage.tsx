@@ -1,5 +1,5 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { type StructuredContextRef } from '@tidehand/composer-kit';
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
@@ -14,6 +14,7 @@ import {
 } from '../../app/host';
 import { go, href } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
+import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
@@ -1172,17 +1173,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               entityId={props.bot.id}
               name={props.bot.name}
               value={resolveBotAvatar(props.bot)}
-              disabled={props.bot.archived}
+              disabled={action.pending() || !canEditBotAvatarForHost(remote.activeHost(), props.bot)}
               onChange={(next: EntityAvatarConfig) => {
                 void action.execute(
                   () =>
                     invoke('bots.save', {
                       id: props.bot.id,
                       expectedVersion: props.bot.version,
-                      name: props.bot.name,
-                      role: props.bot.role,
+                      ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
                       avatar: next,
-                      avatarColor: next.tone,
                     }),
                   () => {
                     refreshHostViews();
@@ -1190,7 +1189,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 );
               }}
             >
-              <Avatar bot={props.bot} size="small" state={botLiveState()} alive />
+              <Avatar bot={props.bot} size="small" state={botLiveState()} />
             </AvatarPickerPopover>
           }
           mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}

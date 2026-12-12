@@ -210,7 +210,6 @@ export function FlowInspector(props: {
           layout: props.flow.layout,
           executionMode: props.flow.executionMode,
           paused: props.flow.paused,
-          ...(props.flow.avatar !== undefined ? { avatar: props.flow.avatar } : {}),
           inputFields: props.flow.inputFields,
           output: props.flow.output,
           completion: props.flow.completion,

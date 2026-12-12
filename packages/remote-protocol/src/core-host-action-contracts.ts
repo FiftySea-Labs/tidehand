@@ -4,11 +4,15 @@
  * Re-exported from `action-contracts.ts` so callers import from a single entry point.
  */
 
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+
 export interface BotSummaryDto {
   id: string;
   version?: number;
   name?: string;
   role?: string;
+  avatar?: EntityAvatarConfig;
+  avatarColor?: string;
   archived?: boolean;
   permissionPolicy?: string;
   [key: string]: unknown;
@@ -28,6 +32,7 @@ export interface FlowSummaryDto {
   version?: number;
   name?: string;
   goal?: string;
+  avatar?: EntityAvatarConfig;
   archived?: boolean;
   [key: string]: unknown;
 }

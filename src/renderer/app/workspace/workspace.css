@@ -255,12 +255,11 @@
   -webkit-app-region: no-drag;
 }
 .inspector-header-mark .item-mark,
-.inspector-header-mark .avatar-small,
 .inspector-header-mark .entity-avatar-small,
 .inspector-header-mark .entity-avatar-sm {
+  --av-size: 26px;
   width: 26px;
   height: 26px;
-  border-radius: 8px;
 }
 .inspector-header-mark .group-avatar-small {
   width: 26px;

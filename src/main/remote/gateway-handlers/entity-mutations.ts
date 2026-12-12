@@ -3,6 +3,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../../policy/trusted-policy';
 import { isOwnerPolicy } from '../acl';
 import { readSafeWorkspaceFile, readSafeWorkspaceImage } from '../workspace-read';
+import { remoteAvatarFields } from './legacy-avatar';
 import type { GatewayNativeActionHandler } from './types';
 
 const handleBotLifecycle: GatewayNativeActionHandler = async (ctx, input, _device, _policy, action) => {
@@ -81,12 +82,11 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     const payload: Data = {
       name: input.name,
       role: input.role,
+      ...remoteAvatarFields(input, 'bot'),
       permissionPolicy: safePolicy,
       allowShell: owner ? input.allowShell !== false : false,
     };
     if (typeof input.summary === 'string') payload.summary = input.summary;
-    if (typeof input.avatarColor === 'string') payload.avatarColor = input.avatarColor;
-    if (input.avatar !== undefined) payload.avatar = input.avatar;
     if (Array.isArray(input.starterPrompts)) payload.starterPrompts = input.starterPrompts;
     if (typeof input.allowWebSearch === 'boolean') payload.allowWebSearch = input.allowWebSearch;
     if (typeof input.autoCompactThreshold === 'number') payload.autoCompactThreshold = input.autoCompactThreshold;
@@ -222,12 +222,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       name: Object.hasOwn(input, 'name') ? input.name : existing.name,
       role: Object.hasOwn(input, 'role') ? input.role : existing.role,
       summary: Object.hasOwn(input, 'summary') ? input.summary : existing.summary,
-      avatarColor: Object.hasOwn(input, 'avatarColor') ? input.avatarColor : existing.avatarColor,
-      ...(Object.hasOwn(input, 'avatar')
-        ? { avatar: input.avatar }
-        : existing.avatar !== undefined
-          ? { avatar: existing.avatar }
-          : {}),
+      ...remoteAvatarFields(input, 'bot'),
       starterPrompts: Object.hasOwn(input, 'starterPrompts') ? input.starterPrompts : existing.starterPrompts,
       allowWebSearch: Object.hasOwn(input, 'allowWebSearch')
         ? input.allowWebSearch === true
@@ -390,11 +385,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         : existing?.paused !== undefined
           ? { paused: existing.paused }
           : {}),
-      ...(Object.hasOwn(input, 'avatar')
-        ? { avatar: input.avatar }
-        : existing?.avatar !== undefined
-          ? { avatar: existing.avatar }
-          : {}),
+      ...remoteAvatarFields(input, 'flow'),
       permissionPolicy: nextPermissionPolicy,
       allowShell: owner
         ? typeof input.allowShell === 'boolean'
@@ -418,7 +409,20 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
           : false,
       ...(existing?.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
     };
-    const res = await ctx.invokeHostAction('flows.save', payload);
+    const onlyAvatar =
+      existingId &&
+      input.avatar !== undefined &&
+      Object.keys(input).every((key) => ['id', 'flowId', 'expectedVersion', 'avatar'].includes(key));
+    const res = await ctx.invokeHostAction(
+      'flows.save',
+      onlyAvatar
+        ? {
+            id: existingId,
+            expectedVersion: input.expectedVersion,
+            avatar: payload.avatar === undefined ? existing?.avatar : payload.avatar,
+          }
+        : payload,
+    );
     if (res.ok) {
       const flow = res.value as { id?: string } | undefined;
       ctx.eventBus.emitFlowsOverview('flow.run.changed', { ...(flow?.id ? { flowId: flow.id } : {}) });

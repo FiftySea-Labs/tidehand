@@ -12,7 +12,7 @@ function makeBot(id: string, name: string, tone: 'coral' | 'cobalt' | 'sage' | '
     version: 1,
     name,
     role: 'assistant',
-    avatar: { kind: 'tidekin', shape: 'tide', tone },
+    avatar: { kind: 'initials', version: 2, tone },
     archived: false,
     updatedAt: 1,
   };
@@ -28,7 +28,7 @@ function makeFlow(id: string, name: string, tone: 'teal' | 'sage' | 'rose'): Flo
     inputFields: [],
     output: '',
     completion: '',
-    avatar: { kind: 'symbol', symbol: 'clock', tone },
+    avatar: { kind: 'initials', version: 2, tone },
     archived: false,
     updatedAt: 1,
   } as Flow;

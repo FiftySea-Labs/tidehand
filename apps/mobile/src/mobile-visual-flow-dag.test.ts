@@ -194,7 +194,7 @@ test('normalizeMobileFlow preserves runtime flags and avatar, and handoffToBot s
     allowWebSearch: true,
     silentWhenNoUpdate: true,
     archived: true,
-    avatar: { kind: 'preset', presetId: 'tide-1' },
+    avatar: { kind: 'preset', id: 'timer', tone: 'cobalt' },
   });
   assert.ok(normalized);
   assert.equal(normalized!.output, 'Markdown brief');
@@ -202,7 +202,7 @@ test('normalizeMobileFlow preserves runtime flags and avatar, and handoffToBot s
   assert.equal(normalized!.allowWebSearch, true);
   assert.equal(normalized!.silentWhenNoUpdate, true);
   assert.equal(normalized!.archived, true);
-  assert.deepEqual(normalized!.avatar, { kind: 'preset', presetId: 'tide-1' });
+  assert.deepEqual(normalized!.avatar, { kind: 'preset', id: 'timer', tone: 'cobalt' });
 
   const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
   const client = {

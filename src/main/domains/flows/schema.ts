@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
+import { normalizeEntityAvatarConfig, resolveDefaultFlowAvatar } from '@tidehand/avatar-kit';
 import { normalizeBrowserProfileBinding } from '../../../shared/browser';
 import {
   FLOW_FORMAT_VERSION,
@@ -615,6 +615,14 @@ export function normalizeExecutionMode(value: unknown): FlowExecutionMode | unde
   throw new HostError('INVALID_FIELD', { field: 'executionMode', allowedValues: ['single_turn', 'dag'] });
 }
 
+export function normalizeFlowAvatar(value: unknown) {
+  try {
+    return normalizeEntityAvatarConfig(value, 'flow') ?? resolveDefaultFlowAvatar('');
+  } catch {
+    throw new HostError('INVALID_FIELD', { field: 'avatar' });
+  }
+}
+
 export function validateFlowDefinition(
   rawDefinition: unknown,
   options?: { strictKeys?: boolean; previous?: Flow; fallbackSource?: Data; dataRoot?: string },
@@ -628,7 +636,7 @@ export function validateFlowDefinition(
         reason: `Unsupported field "${unknownKey}" in Flow definition`,
         hint: SCHEDULE_LIKE_KEYS.has(unknownKey)
           ? 'create_flow creates a Flow definition only; it does not accept schedule or trigger fields.'
-          : 'Allowed definition fields: name, goal, steps, output, completion, inputFields, outputMode, inputPresets, notifyPolicy, silentWhenNoUpdate, workspacePath, permissionPolicy, selection.',
+          : 'Allowed definition fields: name, goal, steps, output, completion, avatar, inputFields, outputMode, inputPresets, notifyPolicy, silentWhenNoUpdate, workspacePath, permissionPolicy, selection.',
       });
     }
   }
@@ -746,11 +754,7 @@ export function validateFlowDefinition(
   let avatar = previous?.avatar;
   if (Object.hasOwn(source, 'avatar') || (fallback && Object.hasOwn(fallback, 'avatar'))) {
     const rawAvatar = Object.hasOwn(source, 'avatar') ? source.avatar : fallback?.avatar;
-    try {
-      avatar = normalizeEntityAvatarConfig(rawAvatar, 'flow');
-    } catch {
-      throw new HostError('INVALID_FIELD', { field: 'avatar' });
-    }
+    if (rawAvatar !== undefined) avatar = normalizeFlowAvatar(rawAvatar);
   }
   return {
     name,

@@ -51,7 +51,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         summary: 'Original summary',
         permissionPolicy: 'workspace_auto',
         workspacePath: dir,
-        avatar: { kind: 'tidekin', shape: 'cat', tone: 'cobalt' },
+        avatar: { kind: 'preset', id: 'tide-cat', tone: 'cobalt' },
       }) as Bot;
       const otherBot = bots.handlers['bots.save']({
         name: 'Other Bot',
@@ -107,7 +107,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         name: 'get_bot',
         input: { botId: selfBot.id },
       });
-      assert.deepEqual((fetched.bot as Data).avatar, { kind: 'tidekin', shape: 'cat', tone: 'cobalt' });
+      assert.deepEqual((fetched.bot as Data).avatar, { kind: 'preset', id: 'tide-cat', tone: 'cobalt' });
 
       // 2. Self shallow profile update (avatar + summary) direct-applies WITHOUT calling approve()
       const selfRes = await executeBotLifecycleTool({
@@ -116,14 +116,14 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         input: {
           botId: selfBot.id,
           summary: 'Updated concise bio',
-          avatar: { kind: 'emoji', emoji: '🧭', tone: 'amber' },
+          avatar: { kind: 'emoji', version: 2, emoji: '🧭', tone: 'amber' },
         },
       });
       assert.equal(approveCalls, 0);
       assert.equal(selfRes.updated, true);
       const afterSelf = bots.get(selfBot.id);
       assert.equal(afterSelf.summary, 'Updated concise bio');
-      assert.deepEqual(afterSelf.avatar, { kind: 'emoji', emoji: '🧭', tone: 'amber' });
+      assert.deepEqual(afterSelf.avatar, { kind: 'emoji', version: 2, emoji: '🧭', tone: 'amber' });
 
       // 3. One-click Undo restores previous avatar & summary losslessly
       const lastAction = recordedActions[recordedActions.length - 1]!;
@@ -137,7 +137,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
       });
       const restored = bots.get(selfBot.id);
       assert.equal(restored.summary, 'Original summary');
-      assert.deepEqual(restored.avatar, { kind: 'tidekin', shape: 'cat', tone: 'cobalt' });
+      assert.deepEqual(restored.avatar, { kind: 'preset', id: 'tide-cat', tone: 'cobalt' });
 
       // 4. Editing own `role` still requires approval even when directApplyAllowed is true
       await executeBotLifecycleTool({
@@ -190,6 +190,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
       assert.equal(imgRes.updated, true);
       const updatedAvatar = bots.get(selfBot.id).avatar as Data;
       assert.equal(updatedAvatar.kind, 'image');
+      assert.equal(updatedAvatar.version, 2);
       assert.equal(typeof updatedAvatar.assetId, 'string');
 
       const svgPath = join(dir, 'bad.svg');
@@ -242,14 +243,14 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
       });
       assert.equal(approveCalls, approvalsBeforeTrusted);
 
-      // 9. P0-1: Default-avatar BOT (no prior explicit avatar/avatarColor) reverts cleanly to undefined on Undo
+      // 9. Undo restores the automatically assigned avatar.
       const defaultAvatarBot = bots.handlers['bots.save']({
         name: 'Default Avatar Bot',
         role: 'Fresh helper',
         permissionPolicy: 'workspace_auto',
       }) as Bot;
-      assert.equal(defaultAvatarBot.avatar, undefined);
-      assert.equal(defaultAvatarBot.avatarColor, undefined);
+      assert.equal(defaultAvatarBot.avatar?.kind, 'preset');
+      assert.equal(defaultAvatarBot.avatarColor, defaultAvatarBot.avatar?.tone);
 
       await executeBotLifecycleTool({
         ...baseDeps,
@@ -257,10 +258,10 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         name: 'update_bot',
         input: {
           botId: defaultAvatarBot.id,
-          avatar: { kind: 'emoji', emoji: '🦊', tone: 'coral' },
+          avatar: { kind: 'emoji', version: 2, emoji: '🦊', tone: 'coral' },
         },
       });
-      assert.deepEqual(bots.get(defaultAvatarBot.id).avatar, { kind: 'emoji', emoji: '🦊', tone: 'coral' });
+      assert.deepEqual(bots.get(defaultAvatarBot.id).avatar, { kind: 'emoji', version: 2, emoji: '🦊', tone: 'coral' });
       const defaultAvatarUndo = recordedActions[recordedActions.length - 1]!;
       restoreBotLifecycleControlAction({
         store,
@@ -270,8 +271,8 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         beforeSnapshot: defaultAvatarUndo.beforeSnapshot,
         afterVersion: defaultAvatarUndo.afterVersion,
       });
-      assert.equal(bots.get(defaultAvatarBot.id).avatar, undefined);
-      assert.equal(bots.get(defaultAvatarBot.id).avatarColor, undefined);
+      assert.deepEqual(bots.get(defaultAvatarBot.id).avatar, defaultAvatarBot.avatar);
+      assert.equal(bots.get(defaultAvatarBot.id).avatarColor, defaultAvatarBot.avatarColor);
 
       // 10. P1-5: Missing workspace directory on disk throws semantic WORKSPACE_NOT_BOUND (not raw ENOENT)
       const ghostWorkspace = join(dir, 'deleted-workspace-dir');

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { allocateAvatarPreset, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import {
   HostError,
   type Data,
@@ -10,8 +12,8 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { permissionPolicyRank } from '../../policy/trusted-policy';
 import { revokeExecutorRulesOnTightening } from '../approval-rules';
 import { id, object, optionalText, read, version } from '../common';
-import { validateFlowDefinition } from './schema';
-import type { Flow, FlowStep, FlowVersion } from './types';
+import { normalizeFlowAvatar, validateFlowDefinition } from './schema';
+import { ALLOWED_DEFINITION_KEYS, type Flow, type FlowStep, type FlowVersion } from './types';
 
 function hydrateStepApprovedTargetRanks(
   store: Store,
@@ -113,6 +115,17 @@ export function persistFlowSave(params: {
     const existingId = optionalText(input.id ?? input.flowId, 'flowId', 200);
     const previous = existingId ? getFlow(existingId) : undefined;
     if (previous) version(previous, input.expectedVersion);
+    // A picker can update the avatar without resubmitting or revalidating a
+    // potentially stale workflow, including its permissions and local bindings.
+    if (
+      previous &&
+      input.avatar !== undefined &&
+      source === input &&
+      Object.keys(input).every((key) => ['id', 'flowId', 'expectedVersion', 'avatar', 'origin'].includes(key))
+    ) {
+      const avatar = normalizeFlowAvatar(input.avatar);
+      return store.put<Flow>(STORE_TABLES.flows, { ...previous, avatar });
+    }
     const now = Date.now();
     const validated = validateFlowDefinition(source, { previous, fallbackSource: input, dataRoot });
     const hydratedSteps = hydrateStepApprovedTargetRanks(store, validated.steps, previous?.steps);
@@ -123,6 +136,9 @@ export function persistFlowSave(params: {
       id: previous?.id ?? id(),
       version: (previous?.version ?? 0) + 1,
       ...validated,
+      avatar:
+        validated.avatar ??
+        (previous ? resolveFlowAvatar(previous) : allocateAvatarPreset('flow', store.list<Flow>(STORE_TABLES.flows))),
       steps: hydratedSteps,
       ...(explicitGroupId ? { groupId: explicitGroupId } : {}),
       archived: previous?.archived ?? false,
@@ -134,6 +150,15 @@ export function persistFlowSave(params: {
           : (previous?.origin ?? origin),
       skillRefs: previous?.skillRefs,
     };
+    // Full editor submissions use the same metadata-only path if no definition changed.
+    if (
+      previous &&
+      (source.avatar !== undefined || input.avatar !== undefined) &&
+      previous.groupId === flow.groupId &&
+      [...ALLOWED_DEFINITION_KEYS].every((key) => key === 'avatar' || isDeepStrictEqual(previous[key], flow[key]))
+    ) {
+      return store.put<Flow>(STORE_TABLES.flows, { ...previous, avatar: flow.avatar });
+    }
     store.put<FlowVersion>(STORE_TABLES.flow_definition_versions, {
       id: `${flow.id}:${flow.version}`,
       flowId: flow.id,
@@ -159,6 +184,16 @@ export function persistFlowSave(params: {
   return saved;
 }
 
+export function readFlowSnapshot(store: Store, flowId: string, version: number): Flow {
+  const { definition } = read<FlowVersion>(
+    store,
+    STORE_TABLES.flow_definition_versions,
+    `${flowId}:${version}`,
+    'FLOW_VERSION_NOT_FOUND',
+  );
+  return { ...definition, avatar: resolveFlowAvatar(definition) };
+}
+
 export function persistFlowRollback(params: {
   store: Store;
   getActiveFlow: (flowId: string) => Flow;
@@ -178,14 +213,10 @@ export function persistFlowRollback(params: {
         reason: 'Target version must be an earlier integer version.',
       });
     }
-    const snapshot = read<FlowVersion>(
-      store,
-      STORE_TABLES.flow_definition_versions,
-      `${flow.id}:${targetVersion}`,
-      'FLOW_VERSION_NOT_FOUND',
-    ).definition;
+    const snapshot = readFlowSnapshot(store, flow.id, targetVersion);
     const restored: Flow = {
       ...snapshot,
+      avatar: resolveFlowAvatar(flow),
       id: flow.id,
       version: flow.version + 1,
       archived: false,

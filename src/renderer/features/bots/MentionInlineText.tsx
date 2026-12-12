@@ -1,9 +1,9 @@
 import { getFileVisualKind, splitMentionSegments, type MentionKind } from '@tidehand/composer-kit';
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, For } from 'solid-js';
 import { go, normalizeDesktopNavigationTarget } from '../../app/navigation';
 import { mentionKindToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import { Icon } from '../../ui/icons';
-import { Avatar } from './Avatar';
+import { ReferencedAvatar } from '../../shared/avatar/ReferencedAvatar';
 import type { AttachmentMeta, Bot } from './live-types';
 
 /**
@@ -62,7 +62,6 @@ export function MentionInlineText(props: {
     <For each={segments()}>
       {(seg) => {
         if (seg.kind === 'text') return <>{seg.text}</>;
-        const matchedBot = seg.mentionKind === 'bot' ? props.botsById?.get(seg.id) : undefined;
         const matchedAtt = seg.mentionKind === 'attachment' ? attachmentsById().get(seg.id) : undefined;
         const fileVisual =
           seg.mentionKind === 'attachment'
@@ -116,13 +115,19 @@ export function MentionInlineText(props: {
                 : undefined
             }
           >
-            <Show when={matchedBot} fallback={<Icon name={iconName} size="xs" />}>
-              {(bot) => (
-                <span class="mention-chip-avatar" aria-hidden="true">
-                  <Avatar bot={bot()} size="small" />
-                </span>
-              )}
-            </Show>
+            {seg.mentionKind === 'bot' || seg.mentionKind === 'flow' ? (
+              <span class="mention-chip-avatar" aria-hidden="true">
+                <ReferencedAvatar
+                  entity={seg.mentionKind}
+                  id={seg.id}
+                  name={seg.label}
+                  bot={props.botsById?.get(seg.id)}
+                  size="mini"
+                />
+              </span>
+            ) : (
+              <Icon name={iconName} size="xs" />
+            )}
             <span class="mention-chip-label">{seg.text}</span>
           </span>
         );
