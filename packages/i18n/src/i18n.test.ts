@@ -119,6 +119,44 @@ test('formatHostError maps known codes and categorizes unknown codes cleanly', (
   );
   assert.ok(candidate.message.includes('gpt-5'));
 
+  const unknownRetryZh = formatHostError('EXECUTION_UNKNOWN', 'zh-CN');
+  assert.ok(unknownRetryZh.message.includes('重试'));
+
+  const unknownScheduleZh = formatHostError('EXECUTION_UNKNOWN', 'zh-CN', undefined, { actionMode: 'schedule' });
+  assert.ok(unknownScheduleZh.message.includes('手动补跑前'));
+  assert.equal(unknownScheduleZh.message.includes('重试'), false);
+
+  const loopScheduleZh = formatHostError(
+    {
+      code: 'EXECUTION_UNKNOWN',
+      details: {
+        reason: 'MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: { toolLabel: 'Notion · notion-create-pages', count: 3, kind: 'contract' },
+      },
+    },
+    'zh-CN',
+    undefined,
+    { actionMode: 'schedule' },
+  );
+  assert.ok(loopScheduleZh.message.includes('Notion · notion-create-pages'));
+  assert.ok(loopScheduleZh.message.includes('手动补跑前'));
+  assert.equal(loopScheduleZh.message.includes('重试前'), false);
+
+  const loopScheduleEn = formatHostError(
+    {
+      code: 'EXECUTION_UNKNOWN',
+      details: {
+        reason: 'MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: { toolLabel: 'notion-create-pages', count: 3, kind: 'contract' },
+      },
+    },
+    'en',
+    undefined,
+    { actionMode: 'schedule' },
+  );
+  assert.ok(loopScheduleEn.message.includes('before running this schedule again.'));
+  assert.equal(loopScheduleEn.message.includes('before retrying'), false);
+
   const unknown = formatHostError(new Error('opaque failure'), 'zh-CN');
   assert.equal(unknown.code, 'UNKNOWN');
   assert.ok(unknown.message.length > 0);

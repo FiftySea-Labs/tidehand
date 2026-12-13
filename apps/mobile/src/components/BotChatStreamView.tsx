@@ -500,6 +500,16 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
       props.onOpenSchedule &&
       props.editableScheduleIds?.has(failedRun.scheduleId),
   );
+  const failedTrigger = showFailedCard && failedRun ? normalizeMessageTriggerMeta(failedRun.trigger) : undefined;
+  const failedBoundary =
+    showFailedCard && failedRun && failedTrigger
+      ? resolveAssistantTurnBoundary({
+          prevMessage: props.lastMessage,
+          trigger: failedTrigger,
+          hasPrecedingMessage: Boolean(props.lastMessage),
+        })
+      : null;
+  const canOpenFailedTrigger = Boolean(props.onOpenTriggerDetail && failedTrigger && failedRun?.runId);
   const liveTrigger = sessionStream ? normalizeMessageTriggerMeta(sessionStream.trigger) : undefined;
   const isDuplicateSettledTail = Boolean(
     sessionStream && props.lastMessage?.role === 'assistant' && props.lastMessage.runId === sessionStream.runId,
@@ -588,21 +598,35 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
       ) : null}
 
       {showFailedCard && failedRun ? (
-        <ChatTurnErrorCard
-          failedRun={failedRun}
-          language={props.language}
-          retrying={props.retryingFailedRunId === failedRun.runId}
-          onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
-          onEditAndResend={
-            props.onEditFailedUserMessage && editableFailedUserMessage
-              ? () => props.onEditFailedUserMessage?.(editableFailedUserMessage)
-              : undefined
-          }
-          onOpenSchedule={canOpenFailedSchedule ? props.onOpenSchedule : undefined}
-          onInspectRun={props.onInspectFailedRun}
-          onDismiss={props.onDismissFailedRun}
-          onNotice={props.onNotice}
-        />
+        <View style={{ gap: 10 }}>
+          {failedBoundary?.showBoundary ? (
+            <BotChatTriggerBoundary
+              boundary={failedBoundary}
+              language={props.language}
+              timestampMs={failedRun.startedAt ?? failedRun.endedAt}
+              onPressTrigger={
+                canOpenFailedTrigger
+                  ? (trigger) => props.onOpenTriggerDetail?.({ trigger, runId: failedRun.runId })
+                  : undefined
+              }
+            />
+          ) : null}
+          <ChatTurnErrorCard
+            failedRun={failedRun}
+            language={props.language}
+            retrying={props.retryingFailedRunId === failedRun.runId}
+            onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
+            onEditAndResend={
+              props.onEditFailedUserMessage && editableFailedUserMessage
+                ? () => props.onEditFailedUserMessage?.(editableFailedUserMessage)
+                : undefined
+            }
+            onOpenSchedule={canOpenFailedSchedule ? props.onOpenSchedule : undefined}
+            onInspectRun={props.onInspectFailedRun}
+            onDismiss={props.onDismissFailedRun}
+            onNotice={props.onNotice}
+          />
+        </View>
       ) : null}
 
       {attentionCount > 0 ? (

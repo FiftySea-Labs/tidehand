@@ -4,6 +4,7 @@ import {
   type ConversationRuntimeState,
   type SessionFilterTab,
 } from '@tidehand/composer-kit';
+import { formatEntitySessionSubtitle } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -288,11 +289,8 @@ export function SessionPopover(props: {
   ];
 
   const isTitlePill = () => props.triggerVariant === 'titlePill';
-  const activeSessionSubtitle = () => {
-    const title = props.sessionTitle?.trim();
-    if (!title || title === props.titleLabel?.trim()) return '';
-    return title;
-  };
+  const activeSessionSubtitle = () =>
+    formatEntitySessionSubtitle(props.titleLabel ?? props.bot.name, props.sessionTitle);
 
   return (
     <div ref={wrapRef} class={['session-popover-wrap', { 'is-title-pill': isTitlePill() }]}>

@@ -602,6 +602,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
           ...prev,
           ...failed,
           errorDetail: failed.errorDetail ?? prev.errorDetail,
+          startedAt: failed.startedAt ?? prev.startedAt,
           endedAt: failed.endedAt ?? prev.endedAt,
           durationMs: failed.durationMs ?? prev.durationMs,
           modelLabel: failed.modelLabel ?? prev.modelLabel,
@@ -612,6 +613,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
           steps: failed.steps && failed.steps.length > 0 ? failed.steps : prev.steps,
           stepNotes: failed.stepNotes && failed.stepNotes.length > 0 ? failed.stepNotes : prev.stepNotes,
           userMessageId: failed.userMessageId ?? prev.userMessageId,
+          trigger: failed.trigger ?? prev.trigger,
           triggerKind: failed.triggerKind ?? prev.triggerKind,
           scheduleId: failed.scheduleId ?? prev.scheduleId,
           retryable: failed.retryable ?? prev.retryable,
@@ -624,6 +626,10 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
           prev.modelLabel === merged.modelLabel &&
           prev.durationMs === merged.durationMs &&
           prev.userMessageId === merged.userMessageId &&
+          prev.startedAt === merged.startedAt &&
+          prev.trigger?.kind === merged.trigger?.kind &&
+          prev.trigger?.label === merged.trigger?.label &&
+          prev.trigger?.sourceId === merged.trigger?.sourceId &&
           prev.triggerKind === merged.triggerKind &&
           prev.scheduleId === merged.scheduleId &&
           prev.retryable === merged.retryable &&

@@ -27,6 +27,7 @@ test('deriveLiveFailedRunTriggerFields marks automated triggers non-retryable an
     deriveLiveFailedRunTriggerFields({ kind: 'schedule', label: 'Daily poem', sourceId: 'sched-poem' }),
     {
       retryable: false,
+      trigger: { kind: 'schedule', label: 'Daily poem', sourceId: 'sched-poem' },
       triggerKind: 'schedule',
       scheduleId: 'sched-poem',
     },
@@ -36,6 +37,7 @@ test('deriveLiveFailedRunTriggerFields marks automated triggers non-retryable an
     deriveLiveFailedRunTriggerFields({ kind: 'schedule_trial', label: 'Daily poem', sourceId: 'sched-poem' }),
     {
       retryable: false,
+      trigger: { kind: 'schedule_trial', label: 'Daily poem', sourceId: 'sched-poem' },
       triggerKind: 'schedule_trial',
       scheduleId: 'sched-poem',
     },
@@ -45,6 +47,7 @@ test('deriveLiveFailedRunTriggerFields marks automated triggers non-retryable an
     deriveLiveFailedRunTriggerFields({ kind: 'proactive_watcher', label: 'Check-in', sourceId: 'loop-1' }),
     {
       retryable: false,
+      trigger: { kind: 'proactive_watcher', label: 'Check-in', sourceId: 'loop-1' },
       triggerKind: 'proactive_watcher',
     },
   );
@@ -56,6 +59,7 @@ test('normalizeMobileFailedRunSummary and store merge preserve triggerKind and s
     id: 'run-sched-fail',
     status: 'interrupted',
     error: 'EXECUTION_UNKNOWN',
+    startedAt: 1_700_000_000_000,
     request: {
       trigger: 'schedule',
       origin: { scheduleId: 'sched-9am', sourceLabel: 'Morning Reading' },
@@ -66,9 +70,11 @@ test('normalizeMobileFailedRunSummary and store merge preserve triggerKind and s
   assert.equal(hydrated.retryable, false);
   assert.equal(hydrated.triggerKind, 'schedule');
   assert.equal(hydrated.scheduleId, 'sched-9am');
+  assert.equal(hydrated.startedAt, 1_700_000_000_000);
+  assert.deepEqual(hydrated.trigger, { kind: 'schedule', label: 'Morning Reading', sourceId: 'sched-9am' });
   assert.equal(isScheduleFailedTurn(hydrated), true);
 
-  // Sparse live failure followed by hydration must keep live source while enriching triggerKind/scheduleId/retryable=false.
+  // Sparse live failure followed by hydration must keep live source while enriching trigger/startedAt/scheduleId/retryable=false.
   useRunStreamStore.getState().setSessionFailedRun('sess-sched', {
     runId: 'run-sched-fail',
     status: 'interrupted',
@@ -82,6 +88,8 @@ test('normalizeMobileFailedRunSummary and store merge preserve triggerKind and s
   assert.equal(merged?.retryable, false);
   assert.equal(merged?.triggerKind, 'schedule');
   assert.equal(merged?.scheduleId, 'sched-9am');
+  assert.equal(merged?.startedAt, 1_700_000_000_000);
+  assert.deepEqual(merged?.trigger, { kind: 'schedule', label: 'Morning Reading', sourceId: 'sched-9am' });
 
   resetAllRemoteStores();
 });

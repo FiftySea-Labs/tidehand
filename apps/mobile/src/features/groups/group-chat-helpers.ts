@@ -1,5 +1,5 @@
 import type { MentionCandidate } from '@tidehand/composer-kit';
-import { attentionMatchesScopedRuns } from '@tidehand/remote-protocol';
+import { attentionMatchesScopedRuns, formatEntitySessionSubtitle } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupMessage, MobileGroupSession } from './groupChatStore';
@@ -30,7 +30,9 @@ export function formatGroupHeaderTitle(params: {
   memberCount: number;
 }): string {
   if (params.activeSessionTitle && params.sessionCount > 1) {
-    return `${params.groupName ?? params.fallbackGroupLabel} · ${params.activeSessionTitle}`;
+    const baseName = params.groupName ?? params.fallbackGroupLabel;
+    const subtitle = formatEntitySessionSubtitle(params.groupName, params.activeSessionTitle);
+    return subtitle ? `${baseName} · ${subtitle}` : baseName;
   }
   return `${params.groupName ?? params.fallbackGroupLabel} (${params.memberCount})`;
 }

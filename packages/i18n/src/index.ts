@@ -33,6 +33,7 @@ export {
   type ErrorCatalogKey,
   extractErrorCode,
   type FormattedHostError,
+  type FormatHostErrorOptions,
   formatHostError,
   formatInboxRunFailureMessage,
   formatToolLoopSummary,

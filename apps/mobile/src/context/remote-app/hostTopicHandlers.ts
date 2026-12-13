@@ -279,6 +279,7 @@ export function handleSettledRunTargetRefresh(params: {
         status: settledStatus,
         error: errCode,
         ...(errDetail ? { errorDetail: errDetail } : {}),
+        ...(typeof snap?.startedAt === 'number' ? { startedAt: snap.startedAt } : {}),
         endedAt: snap?.endedAt ?? Date.now(),
         ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
         ...(snap?.steps?.length ? { steps: snap.steps } : {}),

@@ -3,6 +3,7 @@ import type { MobileChatMessage, MobileFailedRunSummary } from './botChatStore';
 
 export interface LiveFailedRunTriggerFields {
   retryable: boolean;
+  trigger?: MessageTriggerMeta;
   triggerKind?: string;
   scheduleId?: string;
 }
@@ -24,6 +25,7 @@ export function deriveLiveFailedRunTriggerFields(trigger?: MessageTriggerMeta): 
       : undefined;
   return {
     retryable: false,
+    trigger,
     triggerKind,
     ...(scheduleId ? { scheduleId } : {}),
   };

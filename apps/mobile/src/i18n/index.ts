@@ -4,6 +4,7 @@ import {
   createFormat,
   formatHostError,
   formatStatusLabel,
+  type FormatHostErrorOptions,
   type HostErrorDetails,
   type MessageParams,
   type SupportedLocale,
@@ -69,8 +70,13 @@ export function translateMobile(
   return params ? translate(fullKey, params) : translate(fullKey);
 }
 
-export function formatMobileError(lang: MobileLanguage, error: unknown, details?: HostErrorDetails) {
-  return formatHostError(error, lang, details);
+export function formatMobileError(
+  lang: MobileLanguage,
+  error: unknown,
+  details?: HostErrorDetails,
+  options?: FormatHostErrorOptions,
+) {
+  return formatHostError(error, lang, details, options);
 }
 
 export function formatMobileStatus(lang: MobileLanguage, value: string): string {
@@ -87,7 +93,8 @@ export function currentMobileI18n() {
     language: lang,
     t: translateForMobile(lang),
     format: createFormat(lang),
-    formatError: (error: unknown, details?: HostErrorDetails) => formatHostError(error, lang, details),
+    formatError: (error: unknown, details?: HostErrorDetails, options?: FormatHostErrorOptions) =>
+      formatHostError(error, lang, details, options),
     formatStatus: (value: string) => formatStatusLabel(value, lang),
   };
 }

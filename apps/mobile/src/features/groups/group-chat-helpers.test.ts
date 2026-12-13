@@ -56,6 +56,16 @@ test('formatGroupHeaderTitle switches between multi-session subtitle and member 
     }),
     '群聊 · 周会',
   );
+  assert.equal(
+    formatGroupHeaderTitle({
+      groupName: 'Design Review',
+      fallbackGroupLabel: 'Group',
+      activeSessionTitle: 'Design Review · Sprint 5',
+      sessionCount: 2,
+      memberCount: 3,
+    }),
+    'Design Review · Sprint 5',
+  );
 });
 
 test('selectNextGroupSessionAfterDelete picks first remaining non-archived session', () => {

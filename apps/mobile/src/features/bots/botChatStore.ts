@@ -2,8 +2,10 @@ import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { ConversationRuntimeSummary, StructuredContextRef } from '@tidehand/composer-kit';
 import {
   ACTIVE_RUN_STATUSES,
+  deriveMessageTriggerMeta,
   isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
+  normalizeMessageTriggerMeta,
   type FlowStepExecutionState,
   type MessageTriggerMeta,
   type MobileClientContext,
@@ -252,6 +254,7 @@ export interface MobileFailedRunSummary {
   status: 'failed' | 'interrupted';
   error: string;
   errorDetail?: MobileRunErrorDetail;
+  startedAt?: number;
   endedAt?: number;
   durationMs?: number;
   modelLabel?: string;
@@ -259,6 +262,8 @@ export interface MobileFailedRunSummary {
   steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
   stepNotes?: MobileRunStepNote[];
   userMessageId?: string;
+  /** Structured L1 trigger attribution for automated failed turns (schedules, watchers, wakeups). */
+  trigger?: MessageTriggerMeta;
   /** Origin trigger kind (e.g. `bot_message`, `schedule`, `schedule_trial`, `proactive`). */
   triggerKind?: string;
   /** Associated schedule rule ID when the failed run was triggered by a schedule. */
@@ -401,18 +406,27 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     req?.origin && typeof req.origin === 'object' && !Array.isArray(req.origin)
       ? (req.origin as Record<string, unknown>)
       : undefined;
+  const startedAt =
+    typeof obj.startedAt === 'number'
+      ? obj.startedAt
+      : typeof obj.createdAt === 'number'
+        ? obj.createdAt
+        : undefined;
+  const trigger = normalizeMessageTriggerMeta(obj.trigger) ?? deriveMessageTriggerMeta(obj.request);
   const triggerKind =
     typeof obj.triggerKind === 'string' && obj.triggerKind.trim()
       ? obj.triggerKind.trim()
       : typeof req?.trigger === 'string' && req.trigger.trim()
         ? req.trigger.trim()
-        : undefined;
+        : trigger?.kind;
   const scheduleId =
     typeof obj.scheduleId === 'string' && obj.scheduleId.trim()
       ? obj.scheduleId.trim()
       : typeof reqOrigin?.scheduleId === 'string' && reqOrigin.scheduleId.trim()
         ? reqOrigin.scheduleId.trim()
-        : undefined;
+        : (trigger?.kind === 'schedule' || trigger?.kind === 'schedule_trial') && trigger.sourceId
+          ? trigger.sourceId
+          : undefined;
   const retryable =
     typeof obj.retryable === 'boolean' ? obj.retryable : triggerKind ? triggerKind === 'bot_message' : true;
   const source = obj.source === 'live' ? 'live' : 'hydrated';
@@ -421,6 +435,7 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     status,
     error,
     ...(asErrorDetail(obj.errorDetail) ? { errorDetail: asErrorDetail(obj.errorDetail) } : {}),
+    ...(typeof startedAt === 'number' ? { startedAt } : {}),
     ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
     ...(typeof durationMs === 'number' ? { durationMs } : {}),
     ...(modelLabel ? { modelLabel } : {}),
@@ -428,6 +443,7 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     ...(steps && steps.length > 0 ? { steps } : {}),
     ...(stepNotes.length > 0 ? { stepNotes } : {}),
     ...(userMessageId ? { userMessageId } : {}),
+    ...(trigger ? { trigger } : {}),
     ...(triggerKind ? { triggerKind } : {}),
     ...(scheduleId ? { scheduleId } : {}),
     retryable,

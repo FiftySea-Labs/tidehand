@@ -5,6 +5,7 @@ export * from './attention-presentation';
 export * from './attention-lineage';
 export * from './trusted-upgrade-eligibility';
 export * from './entity-attention';
+export * from './entity-title';
 export * from './inbox';
 export * from './inbox-card-copy';
 export * from './version';

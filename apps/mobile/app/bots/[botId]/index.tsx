@@ -19,7 +19,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { formatEntitySessionSubtitle, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { MentionCandidate } from '@tidehand/composer-kit';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -1096,7 +1096,7 @@ export default function BotChatScreen() {
         </View>
 
         {/* Lightweight top scrim (GPU-native CAGradientLayer on iOS, solid fade fallback elsewhere) */}
-        <View pointerEvents="none" style={[styles.topHeaderScrim, { height: topChromeHeight + 18 }]}>
+        <View pointerEvents="none" style={[styles.topHeaderScrim, { height: topChromeHeight + 22 }]}>
           {NativeProgressiveBlurView ? (
             <NativeProgressiveBlurView
               colorScheme={theme.scheme}
@@ -1104,7 +1104,7 @@ export default function BotChatScreen() {
               style={StyleSheet.absoluteFill}
             />
           ) : (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.92 }]} />
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.96 }]} />
           )}
         </View>
 
@@ -1165,9 +1165,12 @@ export default function BotChatScreen() {
                         style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
                         numberOfLines={1}
                       >
-                        {activeConversation?.title && conversations.length > 1
-                          ? `${bot?.name ?? 'BOT'} · ${activeConversation.title}`
-                          : (bot?.name ?? botId ?? 'BOT')}
+                        {(() => {
+                          const baseName = bot?.name ?? botId ?? 'BOT';
+                          if (conversations.length <= 1) return baseName;
+                          const subtitle = formatEntitySessionSubtitle(bot?.name, activeConversation?.title);
+                          return subtitle ? `${bot?.name ?? 'BOT'} · ${subtitle}` : baseName;
+                        })()}
                       </Text>
                       {runningCount > 0 ? (
                         <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>

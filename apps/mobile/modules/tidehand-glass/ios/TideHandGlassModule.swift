@@ -217,8 +217,9 @@ public final class TideHandProgressiveBlurView: ExpoView {
     isUserInteractionEnabled = false
 
     // Use a GPU-native CAGradientLayer scrim instead of masking a UIVisualEffectView,
-    // avoiding per-frame offscreen render passes over scrolling lists.
-    gradientLayer.locations = [0.0, 0.58, 0.84, 1.0]
+    // avoiding per-frame offscreen render passes over scrolling lists. Keep the safe-area
+    // and floating button band opaque before fading smoothly below the controls.
+    gradientLayer.locations = [0.0, 0.68, 0.86, 1.0]
     gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
     gradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
     layer.addSublayer(gradientLayer)
@@ -273,9 +274,9 @@ public final class TideHandProgressiveBlurView: ExpoView {
       ? UIColor(red: 28/255, green: 27/255, blue: 26/255, alpha: 1.0)
       : UIColor(red: 245/255, green: 243/255, blue: 240/255, alpha: 1.0))
     gradientLayer.colors = [
+      base.withAlphaComponent(1.0).cgColor,
       base.withAlphaComponent(0.98).cgColor,
-      base.withAlphaComponent(0.86).cgColor,
-      base.withAlphaComponent(0.36).cgColor,
+      base.withAlphaComponent(0.72).cgColor,
       base.withAlphaComponent(0.0).cgColor,
     ]
   }
