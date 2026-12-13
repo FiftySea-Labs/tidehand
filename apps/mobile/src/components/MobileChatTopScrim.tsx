@@ -2,6 +2,7 @@ import { requireNativeViewManager } from 'expo-modules-core';
 import type React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import type { NativeProgressiveBlurProps } from '../features/bots/botChatScreenStyles';
+import { MOBILE_CHAT_CHROME_Z } from '../features/bots/mobileChatChromeLayers';
 import { useMobileTheme } from '../theme/ThemeProvider';
 
 let NativeProgressiveBlurView: React.ComponentType<NativeProgressiveBlurProps> | null = null;
@@ -24,7 +25,7 @@ export function MobileChatTopScrim({ height }: { height: number }) {
           style={StyleSheet.absoluteFill}
         />
       ) : (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.96 }]} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.92 }]} />
       )}
     </View>
   );
@@ -36,6 +37,6 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    zIndex: 8,
+    zIndex: MOBILE_CHAT_CHROME_Z.topScrim,
   },
 });

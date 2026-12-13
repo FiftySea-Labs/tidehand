@@ -546,7 +546,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       if (item.kind === 'groupChat') {
         const gc = item.entry.groupChat;
         const selected = activeEntityKind === 'group' && activeEntityId === gc.id;
-        const showTrailing = Boolean(item.attention || item.timeLabel || item.unreadCount > 0);
+        const showInlineUnread = !item.attention && !item.subtitle && item.unreadCount > 0;
+        const showTitleMeta = Boolean(showInlineUnread || item.timeLabel);
         return (
           <Pressable
             testID={`tabletMaster.group.${gc.id}`}
@@ -582,46 +583,50 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             />
             <View style={styles.rowBody}>
               <View style={styles.rowTitleLine}>
-                <Text
-                  style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
-                  numberOfLines={1}
-                >
-                  {gc.name}
-                </Text>
-                {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
-              </View>
-              {item.subtitle ? (
-                <Text
-                  style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
-                  numberOfLines={1}
-                >
-                  {item.subtitle}
-                </Text>
-              ) : null}
-            </View>
-            {showTrailing ? (
-              <View style={styles.rowTrailingColumn}>
+                <View style={styles.rowTitleMain}>
+                  <Text
+                    style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
+                    numberOfLines={1}
+                  >
+                    {gc.name}
+                  </Text>
+                  {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+                </View>
                 {item.attention ? (
                   <MobileWaitChip attention={item.attention} language={language} theme={theme} />
-                ) : (
-                  <>
+                ) : showTitleMeta ? (
+                  <View style={styles.rowTitleMeta}>
+                    {showInlineUnread ? (
+                      <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                    ) : null}
                     {item.timeLabel ? (
                       <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
                     ) : null}
-                    {item.unreadCount > 0 ? (
-                      <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
-                    ) : null}
-                  </>
-                )}
+                  </View>
+                ) : null}
               </View>
-            ) : null}
+              {item.subtitle ? (
+                <View style={styles.rowSubLine}>
+                  <Text
+                    style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
+                    numberOfLines={1}
+                  >
+                    {item.subtitle}
+                  </Text>
+                  {!item.attention && item.unreadCount > 0 ? (
+                    <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
           </Pressable>
         );
       }
 
       const bot = item.entry.bot;
       const selected = activeEntityKind === 'bot' && activeEntityId === bot.id;
-      const showTrailing = Boolean(item.attention || item.timeLabel || item.unreadCount > 0);
+      const showInlineUnread = !item.attention && !item.subtitle && item.unreadCount > 0;
+      const showTitleMeta = Boolean(showInlineUnread || item.timeLabel);
 
       return (
         <Pressable
@@ -654,39 +659,42 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           />
           <View style={styles.rowBody}>
             <View style={styles.rowTitleLine}>
-              <Text
-                style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
-                numberOfLines={1}
-              >
-                {bot.name}
-              </Text>
-              {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
-            </View>
-            {item.subtitle ? (
-              <Text
-                style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
-                numberOfLines={1}
-              >
-                {item.subtitle}
-              </Text>
-            ) : null}
-          </View>
-          {showTrailing ? (
-            <View style={styles.rowTrailingColumn}>
+              <View style={styles.rowTitleMain}>
+                <Text
+                  style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
+                  numberOfLines={1}
+                >
+                  {bot.name}
+                </Text>
+                {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+              </View>
               {item.attention ? (
                 <MobileWaitChip attention={item.attention} language={language} theme={theme} />
-              ) : (
-                <>
+              ) : showTitleMeta ? (
+                <View style={styles.rowTitleMeta}>
+                  {showInlineUnread ? (
+                    <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                  ) : null}
                   {item.timeLabel ? (
                     <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
                   ) : null}
-                  {item.unreadCount > 0 ? (
-                    <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
-                  ) : null}
-                </>
-              )}
+                </View>
+              ) : null}
             </View>
-          ) : null}
+            {item.subtitle ? (
+              <View style={styles.rowSubLine}>
+                <Text
+                  style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
+                  numberOfLines={1}
+                >
+                  {item.subtitle}
+                </Text>
+                {!item.attention && item.unreadCount > 0 ? (
+                  <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
         </Pressable>
       );
     },
@@ -928,27 +936,42 @@ const styles = StyleSheet.create({
   rowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 8,
     minWidth: 0,
+  },
+  rowTitleMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  rowTitleMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
   },
   rowTitle: {
     fontSize: 14,
     flexShrink: 1,
-  },
-  rowTrailingColumn: {
-    flexShrink: 0,
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    gap: 4,
-    minWidth: 32,
   },
   rowTime: {
     fontSize: 11,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
+  rowSubLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
   rowSub: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 12,
+    lineHeight: 18,
   },
   emptyWrap: {
     paddingVertical: 40,

@@ -97,7 +97,7 @@ export const MobileWaitChip = React.memo(function MobileWaitChip(props: {
   );
 });
 
-/** Compact coral unread count pill (`99+` cap) aligned inside the dedicated trailing column. */
+/** Compact coral unread count pill (`99+` cap) right-aligned on the subtitle line (or inline on single-line rows). */
 export const MobileUnreadBadge = React.memo(function MobileUnreadBadge(props: {
   count: number;
   language: MobileLanguage;
@@ -166,7 +166,8 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
     theme,
   } = props;
   const bot = entry.bot;
-  const showTrailingColumn = Boolean(attention || timeLabel || unreadCount > 0);
+  const showInlineUnread = !attention && !subtitle && unreadCount > 0;
+  const showTitleMeta = Boolean(showInlineUnread || timeLabel);
 
   return (
     <Pressable
@@ -192,53 +193,54 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
 
       <View style={styles.rowCopy}>
         <View style={styles.titleLine}>
-          <Text
-            style={{
-              color: theme.colors.text,
-              fontSize: theme.typography.base + 1.5,
-              fontWeight: '600',
-              flexShrink: 1,
-            }}
-            numberOfLines={1}
-          >
-            {bot.name}
-          </Text>
-          {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
-          {readOnly ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {tMobile(language, 'common.state.readOnly')}
+          <View style={styles.titleMain}>
+            <Text
+              style={{
+                color: theme.colors.text,
+                fontSize: theme.typography.base + 1.5,
+                fontWeight: '600',
+                flexShrink: 1,
+              }}
+              numberOfLines={1}
+            >
+              {bot.name}
             </Text>
+            {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
+            {readOnly ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                {tMobile(language, 'common.state.readOnly')}
+              </Text>
+            ) : null}
+          </View>
+          {attention ? (
+            <MobileWaitChip attention={attention} language={language} theme={theme} />
+          ) : showTitleMeta ? (
+            <View style={styles.titleMeta}>
+              {showInlineUnread ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
+              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
+            </View>
           ) : null}
         </View>
         {subtitle ? (
-          <Text
-            style={{
-              color: attention ? theme.colors.textSecondary : theme.colors.muted,
-              fontSize: theme.typography.base - 0.5,
-              lineHeight: 19,
-              marginTop: 2,
-            }}
-            numberOfLines={1}
-          >
-            {subtitle}
-          </Text>
+          <View style={styles.subtitleLine}>
+            <Text
+              style={[
+                styles.subtitleText,
+                {
+                  color: attention ? theme.colors.textSecondary : theme.colors.muted,
+                  fontSize: theme.typography.base - 0.5,
+                },
+              ]}
+              numberOfLines={1}
+            >
+              {subtitle}
+            </Text>
+            {!attention && unreadCount > 0 ? (
+              <MobileUnreadBadge count={unreadCount} language={language} theme={theme} />
+            ) : null}
+          </View>
         ) : null}
       </View>
-
-      {showTrailingColumn ? (
-        <View style={styles.trailingColumn}>
-          {attention ? (
-            <MobileWaitChip attention={attention} language={language} theme={theme} />
-          ) : (
-            <>
-              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
-              {unreadCount > 0 ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
-            </>
-          )}
-        </View>
-      ) : null}
-
-      <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
     </Pressable>
   );
 });
@@ -276,7 +278,8 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
     theme,
   } = props;
   const gc = entry.groupChat;
-  const showTrailingColumn = Boolean(attention || timeLabel || unreadCount > 0);
+  const showInlineUnread = !attention && !subtitle && unreadCount > 0;
+  const showTitleMeta = Boolean(showInlineUnread || timeLabel);
 
   return (
     <Pressable
@@ -309,56 +312,57 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
 
       <View style={styles.rowCopy}>
         <View style={styles.titleLine}>
-          <Text
-            style={{
-              color: theme.colors.text,
-              fontSize: theme.typography.base + 1.5,
-              fontWeight: '600',
-              flexShrink: 1,
-            }}
-            numberOfLines={1}
-          >
-            {gc.name}
-          </Text>
-          {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-            {tMobile(language, 'mobile.bots.bots', { count: gc.memberBotIds.length })}
-          </Text>
-          {readOnly ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {tMobile(language, 'common.state.readOnly')}
+          <View style={styles.titleMain}>
+            <Text
+              style={{
+                color: theme.colors.text,
+                fontSize: theme.typography.base + 1.5,
+                fontWeight: '600',
+                flexShrink: 1,
+              }}
+              numberOfLines={1}
+            >
+              {gc.name}
             </Text>
+            {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.bots.bots', { count: gc.memberBotIds.length })}
+            </Text>
+            {readOnly ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                {tMobile(language, 'common.state.readOnly')}
+              </Text>
+            ) : null}
+          </View>
+          {attention ? (
+            <MobileWaitChip attention={attention} language={language} theme={theme} />
+          ) : showTitleMeta ? (
+            <View style={styles.titleMeta}>
+              {showInlineUnread ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
+              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
+            </View>
           ) : null}
         </View>
         {subtitle ? (
-          <Text
-            style={{
-              color: attention ? theme.colors.textSecondary : theme.colors.muted,
-              fontSize: theme.typography.base - 0.5,
-              lineHeight: 19,
-              marginTop: 2,
-            }}
-            numberOfLines={1}
-          >
-            {subtitle}
-          </Text>
+          <View style={styles.subtitleLine}>
+            <Text
+              style={[
+                styles.subtitleText,
+                {
+                  color: attention ? theme.colors.textSecondary : theme.colors.muted,
+                  fontSize: theme.typography.base - 0.5,
+                },
+              ]}
+              numberOfLines={1}
+            >
+              {subtitle}
+            </Text>
+            {!attention && unreadCount > 0 ? (
+              <MobileUnreadBadge count={unreadCount} language={language} theme={theme} />
+            ) : null}
+          </View>
         ) : null}
       </View>
-
-      {showTrailingColumn ? (
-        <View style={styles.trailingColumn}>
-          {attention ? (
-            <MobileWaitChip attention={attention} language={language} theme={theme} />
-          ) : (
-            <>
-              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
-              {unreadCount > 0 ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
-            </>
-          )}
-        </View>
-      ) : null}
-
-      <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
     </Pressable>
   );
 });
@@ -623,12 +627,37 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     justifyContent: 'center',
+    gap: 3,
   },
   titleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     minWidth: 0,
+  },
+  titleMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  titleMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  subtitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  subtitleText: {
+    flex: 1,
+    minWidth: 0,
+    lineHeight: 19,
   },
   titleTrailing: {
     marginLeft: 'auto',
@@ -636,13 +665,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     flexShrink: 0,
-  },
-  trailingColumn: {
-    flexShrink: 0,
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    gap: 4,
-    minWidth: 36,
   },
   timeText: {
     fontSize: 11.5,
