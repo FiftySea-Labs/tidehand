@@ -145,6 +145,59 @@ test('selectQuotaWindowsForModel and quotaRemainingPercentForModel isolate Antig
   );
   assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'gemini-2.5-flash-preview', now), 70);
   assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'gemini-2.5-pro', now), 20);
+  // Models-only windows without a pool/label hint must NOT bleed into unrelated models on Stage 2 fallback.
+  assert.deepEqual(
+    selectQuotaWindowsForModel(explicitModelsQuota.windows, 'claude-opus-5-5').map((w) => w.label),
+    ['Account'],
+  );
+  assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'claude-opus-5-5', now), 85);
+  assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'gemini-3-flash', now), 85);
+
+  // Exact match takes precedence over hyphen-delimited prefix matching to avoid sibling collisions.
+  const siblingModelsQuota: RouteQuota = {
+    observedAt: now,
+    credits: false,
+    windows: [
+      { remaining: 40, label: 'Argon', models: ['gemini-pro-orchestrator-argon'] },
+      { remaining: 95, label: 'Carbon', models: ['gemini-pro-orchestrator'] },
+    ],
+  };
+  assert.deepEqual(
+    selectQuotaWindowsForModel(siblingModelsQuota.windows, 'gemini-pro-orchestrator').map((w) => w.label),
+    ['Carbon'],
+  );
+  assert.equal(quotaRemainingPercentForModel(siblingModelsQuota, 'gemini-pro-orchestrator', now), 95);
+  assert.equal(quotaRemainingPercentForModel(siblingModelsQuota, 'gemini-pro-orchestrator-argon', now), 40);
+
+  // Defensive guards for malformed `windows`, non-finite values, and out-of-range clamping (0..100).
+  assert.equal(
+    quotaRemainingPercentForModel({ observedAt: now, credits: false } as RouteQuota, 'claude-opus-5-5', now),
+    undefined,
+  );
+  assert.equal(
+    quotaRemainingPercentForModel(
+      { observedAt: now, credits: false, windows: [{ remaining: Number.NaN }, { remaining: 120 }] },
+      'claude-opus-5-5',
+      now,
+    ),
+    100,
+  );
+  assert.equal(
+    quotaRemainingPercentForModel(
+      { observedAt: now, credits: false, windows: [{ remaining: -5 }] },
+      'claude-opus-5-5',
+      now,
+    ),
+    0,
+  );
+  assert.equal(
+    quotaRemainingPercentForModel(
+      { observedAt: now, credits: false, windows: [{ remaining: Number.NaN }] },
+      'claude-opus-5-5',
+      now,
+    ),
+    undefined,
+  );
 
   // Partial-pool snapshot never leaks Gemini quota onto Claude models.
   const geminiOnlyQuota: RouteQuota = {

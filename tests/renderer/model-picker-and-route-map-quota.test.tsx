@@ -225,4 +225,127 @@ describe('Model-scoped Antigravity quota display', () => {
       pct: '89%',
     });
   });
+
+  it('uses the first connection matching pool in multi-connection providerRoute and omits % when a model pool is absent', async () => {
+    const now = Date.now();
+    const base = makeAntigravityDirectory(now);
+    const directory: ModelDirectory = {
+      connections: [
+        {
+          ...base.connections[0]!,
+          id: 'conn-agy-gemini-only',
+          name: 'Antigravity Account A',
+          quota: {
+            observedAt: now - 30_000,
+            credits: false,
+            blocked: false,
+            windows: [
+              {
+                remaining: 72.4,
+                minutes: 300,
+                resetsAt: now + 3_600_000,
+                label: 'Gemini 5h',
+                pool: 'gemini',
+              },
+            ],
+          },
+        },
+        {
+          ...base.connections[0]!,
+          id: 'conn-agy-b',
+          name: 'Antigravity Account B',
+          quota: {
+            observedAt: now - 30_000,
+            credits: false,
+            blocked: false,
+            windows: [
+              { remaining: 15, minutes: 300, resetsAt: now + 3_600_000, label: 'Gemini 5h', pool: 'gemini' },
+              { remaining: 94, minutes: 300, resetsAt: now + 3_600_000, label: 'Claude/GPT 5h', pool: 'claude_gpt' },
+            ],
+          },
+        },
+      ],
+      models: [
+        {
+          id: 'claude-opus-5-5',
+          connectionId: 'conn-agy-gemini-only',
+          name: 'Claude Opus 5.5',
+          modelKey: 'antigravity/claude-opus-5-5',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator-argon',
+          connectionId: 'conn-agy-gemini-only',
+          name: 'Orchestrator (Argon)',
+          modelKey: 'antigravity/gemini-pro-orchestrator-argon',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'claude-opus-5-5',
+          connectionId: 'conn-agy-b',
+          name: 'Claude Opus 5.5',
+          modelKey: 'antigravity/claude-opus-5-5',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator-argon',
+          connectionId: 'conn-agy-b',
+          name: 'Orchestrator (Argon)',
+          modelKey: 'antigravity/gemini-pro-orchestrator-argon',
+          available: true,
+          tools: true,
+        },
+      ],
+      routes: [
+        {
+          id: 'route-agy-multi',
+          version: 1,
+          name: 'Antigravity Merged',
+          kind: 'providerRoute',
+          strategy: 'order',
+          automatic: true,
+          autoFallback: true,
+          enabled: true,
+          candidates: [
+            { connectionId: 'conn-agy-gemini-only', enabled: true },
+            { connectionId: 'conn-agy-b', enabled: true },
+          ],
+        },
+      ],
+    };
+
+    const rendered = renderWithProviders(
+      () => (
+        <ModelPicker
+          label="Model"
+          emptyLabel="Default"
+          autoOpen={true}
+          selection={{ kind: 'providerRoute', routeId: 'route-agy-multi', modelKey: 'antigravity/claude-opus-5-5' }}
+          onChange={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => directory,
+        },
+      },
+    );
+    unmount = rendered.unmount;
+    await flushUi(4);
+
+    const rowQuotas = new Map<string, string | undefined>();
+    for (const row of rendered.container.querySelectorAll('.picker-option-row')) {
+      const name = row.querySelector('strong')?.textContent?.trim();
+      const pct = row.querySelector('.picker-option-end small')?.textContent?.trim();
+      if (name) rowQuotas.set(name, pct);
+    }
+
+    // First source (`conn-agy-gemini-only`) only carries a Gemini window (72.4% → 72%):
+    // Gemini models display 72%, while Claude models omit `%` instead of leaking Gemini's 72%.
+    expect(rowQuotas.get('Orchestrator (Argon)')).toBe('72%');
+    expect(rowQuotas.get('Claude Opus 5.5')).toBeUndefined();
+  });
 });

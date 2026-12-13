@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
@@ -541,7 +541,7 @@ export function ModelPicker(props: {
             <ul class="model-picker-options" aria-label={t('desktop.base.model')}>
               <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('desktop.base.noModel')}</li>}>
                 {(choice) => {
-                  const q = () => quota(choice);
+                  const q = createMemo(() => quota(choice));
                   const selected = () => isSelected(choice);
                   const starred = () => favoriteIds().has(selectionId(choice.selection));
                   return (

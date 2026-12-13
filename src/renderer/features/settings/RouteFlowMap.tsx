@@ -79,10 +79,7 @@ export function RouteFlowMap(props: {
           sourceMap.set(key, {
             key,
             label: name,
-            quota: connectionQuota(
-              connection,
-              route.kind === 'modelRoute' ? (candidate.modelId ?? model?.id) : undefined,
-            ),
+            quota: connectionQuota(connection, route.kind === 'modelRoute' ? candidate.modelId : undefined),
             disabled: !connection?.enabled || !!connection?.disconnected,
           });
         }

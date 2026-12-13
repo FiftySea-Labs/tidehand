@@ -86,50 +86,64 @@ export function isScopedQuotaWindow(window: RateWindow): boolean {
   );
 }
 
-function matchesExplicitWindowModels(window: RateWindow, normModel: string): boolean {
+function matchesExplicitWindowModels(window: RateWindow, normModel: string, mode: 'exact' | 'prefix'): boolean {
   if (!Array.isArray(window.models) || window.models.length === 0) return false;
   return window.models.some((entry) => {
     const normEntry = normalizeScopedModelId(entry);
     if (!normEntry) return false;
-    return normEntry === normModel || normModel.startsWith(`${normEntry}-`) || normEntry.startsWith(`${normModel}-`);
+    if (mode === 'exact') return normEntry === normModel;
+    return normModel.startsWith(`${normEntry}-`) || normEntry.startsWith(`${normModel}-`);
   });
 }
 
 /**
  * Filters a connection's rate-limit windows down to those governing a specific model.
- * Uses explicit `window.models` first, then falls back to `window.pool` / label-inferred pool,
- * while keeping unscoped connection-wide windows intact.
+ * Uses exact `window.models` matching first, then hyphen-delimited variant prefix matching,
+ * then falls back to `window.pool` / label-inferred pool while keeping unscoped windows intact.
  */
 export function selectQuotaWindowsForModel(allWindows: readonly RateWindow[], modelId?: string): RateWindow[] {
   if (!modelId) return [...allWindows];
   const normModel = normalizeScopedModelId(modelId);
   if (!normModel) return [...allWindows];
-  const explicitMatches = allWindows.filter((window) => matchesExplicitWindowModels(window, normModel));
-  if (explicitMatches.length > 0) {
+  const exactMatches = allWindows.filter((window) => matchesExplicitWindowModels(window, normModel, 'exact'));
+  if (exactMatches.length > 0) {
     const unscoped = allWindows.filter((window) => !isScopedQuotaWindow(window));
-    return [...explicitMatches, ...unscoped];
+    return [...exactMatches, ...unscoped];
+  }
+  const prefixMatches = allWindows.filter((window) => matchesExplicitWindowModels(window, normModel, 'prefix'));
+  if (prefixMatches.length > 0) {
+    const unscoped = allWindows.filter((window) => !isScopedQuotaWindow(window));
+    return [...prefixMatches, ...unscoped];
   }
   const candidatePool = inferQuotaPoolForModel(normModel);
   if (!candidatePool) return [...allWindows];
   return allWindows.filter((window) => {
+    if (!isScopedQuotaWindow(window)) return true;
     const winPool = window.pool ?? inferQuotaPoolFromText(window.label);
-    return !winPool || winPool === candidatePool;
+    return winPool !== undefined && winPool === candidatePool;
   });
 }
 
 /**
- * Computes the rounded minimum remaining percentage across active windows applicable to a model.
- * Returns `undefined` when no active matching windows exist.
+ * Computes the clamped, rounded minimum remaining percentage (0..100) across active windows
+ * applicable to a model. Returns `undefined` when no active matching windows exist.
  */
 export function quotaRemainingPercentForModel(
   quota: RouteQuota | undefined,
   modelId?: string,
   now = Date.now(),
 ): number | undefined {
-  if (!quota?.windows.length) return undefined;
+  if (!Array.isArray(quota?.windows) || quota.windows.length === 0) return undefined;
   const scoped = selectQuotaWindowsForModel(quota.windows, modelId);
-  const active = scoped.filter((window) => !window.resetsAt || window.resetsAt > now);
-  return active.length ? Math.min(...active.map((window) => Math.round(window.remaining))) : undefined;
+  const active = scoped.filter(
+    (window) =>
+      typeof window.remaining === 'number' &&
+      Number.isFinite(window.remaining) &&
+      (!window.resetsAt || window.resetsAt > now),
+  );
+  return active.length
+    ? Math.min(...active.map((window) => Math.max(0, Math.min(100, Math.round(window.remaining)))))
+    : undefined;
 }
 export type PriceCurrency = 'USD' | 'CNY';
 export type ModelPrice = {

@@ -27,12 +27,13 @@ TideHand already has the canonical two-stage model-window matcher (`selectWindow
   - `isScopedQuotaWindow(window: RateWindow): boolean` — returns `true` when `window.models` is non-empty, `window.pool` is set, or `inferQuotaPoolFromText(window.label)` resolves to a pool.
   - `selectQuotaWindowsForModel(allWindows: readonly RateWindow[], modelId?: string): RateWindow[]`:
     - When `modelId` is omitted or empty, returns all windows.
-    - **Stage 1 (explicit model list)**: matches `window.models` after provider-prefix normalization (exact match or hyphen-delimited variant prefix); returns explicit matches plus any unscoped connection-wide windows.
-    - **Stage 2 (pool fallback)**: infers `candidatePool = inferQuotaPoolForModel(modelId)`. If recognized, returns windows whose resolved pool (`window.pool ?? inferQuotaPoolFromText(window.label)`) is either unset (unscoped) or equal to `candidatePool`. If unrecognized, returns all windows.
+    - **Stage 1 (explicit model list)**: first checks exact matches against `window.models` (after provider-prefix normalization) to prevent sibling-model prefix collisions (e.g., `gemini-pro-orchestrator` vs `gemini-pro-orchestrator-argon`); if no exact match exists, falls back to hyphen-delimited variant prefix matching. Returns matching windows plus any unscoped connection-wide windows.
+    - **Stage 2 (pool fallback)**: infers `candidatePool = inferQuotaPoolForModel(modelId)`. If recognized, keeps only genuinely unscoped windows (`!isScopedQuotaWindow(window)`) and scoped windows whose resolved pool (`window.pool ?? inferQuotaPoolFromText(window.label)`) equals `candidatePool` — preventing `models`-only windows without a pool/label hint from leaking into unrelated models. If unrecognized, returns all windows.
   - `quotaRemainingPercentForModel(quota: RouteQuota | undefined, modelId?: string, now = Date.now()): number | undefined`:
+    - Guards against malformed snapshots where `quota.windows` is missing or non-array.
     - Selects windows via `selectQuotaWindowsForModel(quota.windows, modelId)`.
-    - Filters to active windows (`!window.resetsAt || window.resetsAt > now`).
-    - Returns `Math.min(...active.map((w) => Math.round(w.remaining)))`, or `undefined` when no active matching windows remain.
+    - Filters to active windows with finite numeric `remaining` (`typeof window.remaining === 'number' && Number.isFinite(window.remaining) && (!window.resetsAt || window.resetsAt > now)`).
+    - Clamps each rounded percentage into `0..100` (matching `ProviderDetail`, `QuotaStrip`, and mobile `UsageOverviewModal`) and returns `Math.min(...)`, or `undefined` when no active matching windows remain.
 
 ### 2. Backend Deduplication (`src/main/models/antigravity-quota.ts`, `src/main/models/strategy.ts`)
 
@@ -42,9 +43,9 @@ TideHand already has the canonical two-stage model-window matcher (`selectWindow
 ### 3. Desktop UI Consumers (`src/renderer/features/settings/ModelPicker.tsx`, `src/renderer/features/settings/RouteFlowMap.tsx`)
 
 - **`ModelPicker.tsx`**:
-  - Compute row quota via `quotaRemainingPercentForModel(connection?.quota, first?.id)` so `direct`, `providerRoute`, and `modelRoute` rows each reflect the quota pool of `choice.models[0]` (consistent with the existing `"Remaining quota on the first source"` tooltip).
+  - Compute row quota via `createMemo(() => quota(choice))` backed by `quotaRemainingPercentForModel(connection?.quota, first?.id)` so `direct`, `providerRoute`, and `modelRoute` rows each reflect the quota pool of `choice.models[0]` (consistent with the existing `"Remaining quota on the first source"` tooltip) with a single memoized calculation per reactive update.
 - **`RouteFlowMap.tsx`**:
-  - Pass `candidate.modelId ?? model?.id` to `quotaRemainingPercentForModel(connection?.quota, modelId)` for `modelRoute` source nodes.
+  - Pass `candidate.modelId` to `quotaRemainingPercentForModel(connection?.quota, modelId)` for `modelRoute` source nodes.
   - Keep `modelId = undefined` for `providerRoute` source nodes (which represent an entire connection across all model families).
 
 ## Failure Handling & Impact
