@@ -24,6 +24,7 @@ import { useI18n } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../../ui/live';
+import { toast } from '../../../ui/toast';
 import { EntityAvatar } from '../../avatar/EntityAvatar';
 import { runToAvatarSnapshot } from '../../avatar/live-state';
 import type { A2uiUserAction } from '../a2ui';
@@ -95,7 +96,6 @@ export function RunDetailCanvas(props: {
   const [auditOpen, setAuditOpen] = createSignal(false);
   const [logFilter, setLogFilter] = createSignal<'all' | 'errors'>('all');
   const [focusAnchor, setFocusAnchor] = createSignal<{ key: string; nonce: number }>();
-  const [localNotice, setLocalNotice] = createSignal<string>();
   const [confirmUpgradeBlocked, setConfirmUpgradeBlocked] = createSignal<{
     executor: ObjectRef;
     executorName: string;
@@ -119,10 +119,7 @@ export function RunDetailCanvas(props: {
       props.onNotice(text);
       return;
     }
-    setLocalNotice(text);
-    setTimeout(() => {
-      if (localNotice() === text) setLocalNotice(undefined);
-    }, 2600);
+    toast.success(text);
   }
 
   const runId = createMemo(() => props.run.id);
@@ -720,14 +717,6 @@ export function RunDetailCanvas(props: {
             </Show>
           </div>
         </header>
-
-        <Show when={localNotice()}>
-          {(msg) => (
-            <div class="run-inline-toast" role="status">
-              {msg()}
-            </div>
-          )}
-        </Show>
 
         <ErrorNotice error={action.error()} />
 

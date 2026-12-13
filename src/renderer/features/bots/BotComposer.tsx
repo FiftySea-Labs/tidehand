@@ -33,6 +33,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { modelLabel, ModelPicker } from '../settings/ModelPicker';
 import type { ExecutorSkillsPayload } from '../settings/capability-types';
@@ -902,7 +903,7 @@ export function BotComposer(props: {
   const hasDockedCollar = () => speechActive() || props.queuedRuns.length > 0 || Boolean(props.replyTo);
 
   return (
-    <div class="composer-wrap">
+    <div ref={useToastBottomAnchor('bot-composer')} class="composer-wrap">
       <div class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <Show when={hasDockedCollar()}>
           <div class="composer-collar-stack">

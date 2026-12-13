@@ -19,6 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
+import { mobileToast } from './toast';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -112,7 +113,6 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
   const [refreshing, setRefreshing] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const [toastText, setToastText] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
   // Paginated earlier steps & expandable step I/O preview state
@@ -138,10 +138,7 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
   activeRunIdRef.current = runId;
 
   const flashToast = useCallback((message: string) => {
-    setToastText(message);
-    setTimeout(() => {
-      setToastText((cur) => (cur === message ? null : cur));
-    }, 2400);
+    mobileToast.success(message);
   }, []);
 
   const botsById = useMemo(() => new Map((Array.isArray(bots) ? bots : []).map((b) => [b.id, b])), [bots]);
@@ -565,14 +562,6 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
           />
         }
       >
-        {toastText ? (
-          <View
-            style={[styles.toastBanner, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>{toastText}</Text>
-          </View>
-        ) : null}
-
         {/* Identity & Metrics Header */}
         <View style={styles.identityBlock}>
           <View style={styles.identityRow}>
@@ -1049,12 +1038,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 28,
-  },
-  toastBanner: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   identityBlock: {
     gap: 12,

@@ -2,6 +2,7 @@ import type { InboxBatchActionType, UnifiedInboxItem } from '@tidehand/remote-pr
 import { Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
+import { useToastBottomAnchor } from '../../../ui/toast';
 
 export interface UndoToastState {
   message: string;
@@ -14,17 +15,15 @@ export interface UndoToastState {
 }
 
 /**
- * Contextual bottom floating batch action bar (appears when >= 1 batch-eligible item is selected)
- * paired with a 5-second Undo toast (`Cmd+Z` / `Ctrl+Z`).
+ * Contextual bottom floating batch action bar (appears when >= 1 batch-eligible item is selected).
+ * Registers its bottom clearance with the unified ToastHost so 5-second Undo toasts stack cleanly above it.
  */
 export function InboxBatchBar(props: {
   selectedItems: UnifiedInboxItem[];
   selectedUnreadIds: string[];
   busy: boolean;
-  undoToast?: UndoToastState;
   onBatchAction: (action: InboxBatchActionType) => void;
   onClearSelection: () => void;
-  onUndo: (token: string) => void;
 }) {
   const { t } = usePreferences();
   const translate = (key: string, params?: Record<string, string | number>) =>
@@ -41,32 +40,13 @@ export function InboxBatchBar(props: {
         i.batchActions.includes('dismiss_proactive'),
     ).length;
 
-  return (
-    <div class="uinbox-dock-wrap" aria-live="polite">
-      <Show when={props.undoToast}>
-        {(toast) => (
-          <div class="uinbox-undo-toast" role="status">
-            <span>{toast().message}</span>
-            <Show when={toast().secondaryAction}>
-              {(sec) => (
-                <Action disabled={props.busy} onClick={sec().onClick}>
-                  {sec().label}
-                </Action>
-              )}
-            </Show>
-            <Show when={toast().undoToken}>
-              {(token) => (
-                <Action disabled={props.busy} onClick={() => props.onUndo(token())}>
-                  {translate('inbox.action.undo')}
-                </Action>
-              )}
-            </Show>
-          </div>
-        )}
-      </Show>
+  const batchAnchorRef = useToastBottomAnchor('inbox-batch-bar', () => selectedCount() > 0);
 
-      <Show when={selectedCount() > 0}>
+  return (
+    <Show when={selectedCount() > 0}>
+      <div class="uinbox-dock-wrap" aria-live="polite">
         <div
+          ref={batchAnchorRef}
           class="uinbox-batch-bar"
           role="toolbar"
           aria-label={translate('inbox.batch.selected', { count: selectedCount() })}
@@ -112,7 +92,7 @@ export function InboxBatchBar(props: {
             {translate('inbox.batch.clearSelection')}
           </button>
         </div>
-      </Show>
-    </div>
+      </div>
+    </Show>
   );
 }

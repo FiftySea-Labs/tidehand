@@ -3,6 +3,7 @@ import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/Worksp
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { useToastBottomAnchor } from '../../ui/toast';
 import type { ExampleSchedule } from '../operations/examples';
 import { Avatar } from './Avatar';
 import { BotDetails } from './BotDetails';
@@ -77,7 +78,7 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
         }
         inspector={<BotDetails bot={props.bot} schedules={props.schedules} />}
         footer={
-          <div class="composer-wrap">
+          <div ref={useToastBottomAnchor('bot-workspace-composer')} class="composer-wrap">
             <div class="composer">
               <IconButton icon="plus" label={t('desktop.base.attachments')} onClick={() => setDialog('attachments')} />
               <textarea

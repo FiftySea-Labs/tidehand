@@ -1,4 +1,4 @@
-import { createContext, createSignal, onCleanup, Show, useContext, type Accessor, type ParentProps } from 'solid-js';
+import { createContext, createSignal, Show, useContext, type Accessor, type ParentProps } from 'solid-js';
 import type { Data } from '../../shared/host';
 import { BotEditor, DeleteBotModal } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
@@ -10,6 +10,7 @@ import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import { usePreferences } from '../i18n/preferences';
 import { Action, Field, Modal } from '../ui/components';
 import { CommandButton, ErrorNotice } from '../ui/live';
+import { toast } from '../ui/toast';
 import { createHostAction, invoke, refreshHostViews } from './host';
 import { go } from './navigation';
 
@@ -95,17 +96,6 @@ export function EntityActionsProvider(
     sessionCount: number;
     messageCount: number;
   }>();
-  const [toast, setToast] = createSignal<string>();
-
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => {
-    if (toastTimer) clearTimeout(toastTimer);
-  });
-  function showToast(message: string) {
-    setToast(message);
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => setToast(undefined), 2800);
-  }
 
   const findBot = (id: string | undefined) => (id ? props.bots().find((b) => b.id === id) : undefined);
   const findFlow = (id: string | undefined) => (id ? props.flows().find((f) => f.id === id) : undefined);
@@ -118,7 +108,7 @@ export function EntityActionsProvider(
       () => invoke('flows.setPaused', { flowId: flow.id, expectedVersion: flow.version, paused: !flow.paused }),
       () => {
         refreshHostViews();
-        showToast(!flow.paused ? t('desktop.flows.flowPaused') : t('desktop.flows.flowResumed'));
+        toast.neutral(!flow.paused ? t('desktop.flows.flowPaused') : t('desktop.flows.flowResumed'));
       },
     );
   }
@@ -142,7 +132,7 @@ export function EntityActionsProvider(
         } catch {
           // Clipboard fallback already succeeded.
         }
-        showToast(t('desktop.flows.exportedFlowJsonSecretsChecked'));
+        toast.success(t('desktop.flows.exportedFlowJsonSecretsChecked'));
       },
     );
   }
@@ -152,7 +142,7 @@ export function EntityActionsProvider(
     try {
       parsed = JSON.parse(importText()) as Data;
     } catch {
-      showToast(t('desktop.flows.invalidJsonFormat'));
+      toast.error(t('desktop.flows.invalidJsonFormat'));
       return;
     }
     void importAction.execute(
@@ -162,7 +152,7 @@ export function EntityActionsProvider(
         setImportText('');
         refreshHostViews();
         go(`flows/${res.flow.id}`);
-        showToast(t('desktop.flows.importedFlowPausedByDefault'));
+        toast.success(t('desktop.flows.importedFlowPausedByDefault'));
       },
     );
   }
@@ -244,14 +234,6 @@ export function EntityActionsProvider(
   return (
     <EntityActionsContext value={value}>
       {props.children}
-
-      <Show when={toast()}>
-        {(msg) => (
-          <div class="chat-toast" role="status">
-            {msg()}
-          </div>
-        )}
-      </Show>
 
       {/* Edit BOT modal */}
       <Show when={findBot(editingBotId())}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -11,6 +11,7 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   buildLegacyInboxSnapshot,
@@ -30,7 +31,8 @@ import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
-import { MobileInboxFloatingDock, type MobileInboxUndoBannerState } from '../../src/components/MobileInboxFloatingDock';
+import { MobileInboxFloatingDock } from '../../src/components/MobileInboxFloatingDock';
+import { mobileToast } from '../../src/components/toast';
 import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
 import { MobileInboxUnreadRow } from '../../src/components/MobileInboxUnreadRow';
 import {
@@ -59,6 +61,7 @@ function decorateItemHost(item: UnifiedInboxItem, hostId: string, hostAlias?: st
 
 export default function InboxTab() {
   const router = useRouter();
+  const isInboxFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { attentionId: focusedAttentionId } = useLocalSearchParams<{
@@ -115,8 +118,6 @@ export default function InboxTab() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [expandedHandledKeys, setExpandedHandledKeys] = useState<Set<string>>(() => new Set());
   const [reviewingSuggestion, setReviewingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
-  const [undoBanner, setUndoBanner] = useState<MobileInboxUndoBannerState | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyboardHeight = useKeyboardHeight();
 
   const tInbox = useCallback(
@@ -124,6 +125,8 @@ export default function InboxTab() {
       (tMobile as (l: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(language, key, params),
     [language],
   );
+
+  const activeHostId = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : '');
 
   const showUndo = useCallback(
     (
@@ -135,33 +138,52 @@ export default function InboxTab() {
         secondaryAction?: { label: string; onPress: () => void };
       },
     ) => {
-      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-      setUndoBanner({
-        message,
-        undoToken,
-        hostId,
-        undoKind: options?.undoKind ?? 'inbox',
-        secondaryAction: options?.secondaryAction,
+      const kind = options?.undoKind ?? 'inbox';
+      const targetHost = hostId ?? activeHostId;
+      mobileToast.show(message, {
+        id: 'inbox-undo',
+        tone: undoToken ? 'success' : 'neutral',
+        duration: 5_000,
+        ...(options?.secondaryAction
+          ? {
+              secondaryAction: {
+                label: options.secondaryAction.label,
+                onPress: options.secondaryAction.onPress,
+              },
+            }
+          : {}),
+        ...(undoToken
+          ? {
+              action: {
+                label: tInbox('inbox.action.undo'),
+                icon: 'undo',
+                accent: true,
+                onPress: () => {
+                  void (async () => {
+                    try {
+                      if (kind === 'flow_retro') {
+                        await undoFlowOptimization(undoToken, targetHost);
+                      } else if (kind === 'control_action') {
+                        await undoInboxControlAction(undoToken, targetHost);
+                      } else {
+                        await undoInboxAction(undoToken, targetHost);
+                      }
+                    } catch (err) {
+                      Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
+                    }
+                  })();
+                },
+              },
+            }
+          : {}),
       });
-      undoTimerRef.current = setTimeout(() => {
-        undoTimerRef.current = null;
-        setUndoBanner(null);
-      }, 5_000);
     },
-    [],
-  );
-
-  useEffect(
-    () => () => {
-      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    },
-    [],
+    [activeHostId, language, tInbox, undoFlowOptimization, undoInboxAction, undoInboxControlAction],
   );
 
   const hasUnifiedCap = hostCapabilities.has('unified-inbox-v1');
   const hasAnyUnifiedCap = hasUnifiedCap || (scope === 'all' && Object.keys(unifiedInboxByHost).length > 0);
   const multiHost = hostPoolEntries.length > 1;
-  const activeHostId = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : '');
   const activeHostAlias = activeHost?.hostName ?? (demoMode ? tMobile(language, 'mobile.demo.hostAlias') : 'Mac');
 
   useFocusEffect(
@@ -1117,7 +1139,6 @@ export default function InboxTab() {
           paddingTop: theme.space.lg,
           paddingBottom:
             (shell.geometry.showRail ? 32 : FLOATING_TAB_BAR_CLEARANCE) +
-            (undoBanner ? 64 : 0) +
             (selectMode && totalSelectedCount > 0 ? 72 : 0) +
             (keyboardHeight > 0 ? keyboardHeight + 16 : 0),
           ...(adaptive.isWide ? { maxWidth: 720, width: '100%', alignSelf: 'center' as const } : null),
@@ -1131,9 +1152,9 @@ export default function InboxTab() {
 
       <MobileInboxFloatingDock
         bottomOffset={(shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE) + 10}
+        toastClearanceActive={isInboxFocused}
         language={language}
         busy={busy}
-        undoBanner={undoBanner}
         selectMode={selectMode}
         totalSelectedCount={totalSelectedCount}
         selectedUnreadCount={selectedUnreadList.length}
@@ -1141,30 +1162,6 @@ export default function InboxTab() {
         selectedMemoryCount={selectedMemoryCount}
         selectedRetryCount={selectedRetryCount}
         selectedDismissCount={selectedDismissCount}
-        onPressSecondaryUndo={(action) => {
-          setUndoBanner(null);
-          action();
-        }}
-        onPressUndo={(banner) => {
-          const token = banner.undoToken;
-          if (!token) return;
-          const kind = banner.undoKind ?? 'inbox';
-          const targetHost = banner.hostId ?? activeHostId;
-          setUndoBanner(null);
-          void (async () => {
-            try {
-              if (kind === 'flow_retro') {
-                await undoFlowOptimization(token, targetHost);
-              } else if (kind === 'control_action') {
-                await undoInboxControlAction(token, targetHost);
-              } else {
-                await undoInboxAction(token, targetHost);
-              }
-            } catch (err) {
-              Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
-            }
-          })();
-        }}
         onBatchAction={(action) => void handleBatchMobile(action)}
       />
       <FlowSuggestionReviewSheet

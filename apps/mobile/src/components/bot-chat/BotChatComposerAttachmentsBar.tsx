@@ -21,7 +21,6 @@ export interface BotChatComposerAttachmentsBarProps {
   language: MobileLanguage;
   quotedMessage: BotChatComposerQuote | null;
   editingMessageId: string | null;
-  feedbackNotice: string | null;
   voiceListening: boolean;
   showScreenshotPill: boolean;
   attachedLocation: MobileLocationSnapshot | null;
@@ -42,7 +41,6 @@ export function BotChatComposerAttachmentsBar(props: BotChatComposerAttachmentsB
     language,
     quotedMessage,
     editingMessageId,
-    feedbackNotice,
     voiceListening,
     showScreenshotPill,
     attachedLocation,
@@ -92,12 +90,6 @@ export function BotChatComposerAttachmentsBar(props: BotChatComposerAttachmentsB
           <Pressable onPress={onClearQuoteOrEdit} hitSlop={6}>
             <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
           </Pressable>
-        </View>
-      ) : null}
-
-      {feedbackNotice ? (
-        <View style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{feedbackNotice}</Text>
         </View>
       ) : null}
 

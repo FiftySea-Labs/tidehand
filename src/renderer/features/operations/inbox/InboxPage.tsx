@@ -20,6 +20,7 @@ import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../../ui/components';
 import { ErrorNotice, Loading } from '../../../ui/live';
+import { toast } from '../../../ui/toast';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
 import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './FlowOptimizationBody';
 import { InboxHandledList } from './InboxHandledList';
@@ -69,8 +70,8 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   const [hoverFrozen, setHoverFrozen] = createSignal<FrozenInboxView | undefined>(undefined);
 
   let lastToggledId: string | undefined;
-  let undoTimer: ReturnType<typeof setTimeout> | undefined;
   const rowRefs = new Map<string, HTMLElement>();
+  const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? '');
 
   const snapshotQuery = createHostQuery<UnifiedInboxSnapshot>(
     'inbox.snapshot',
@@ -84,7 +85,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   const action = createHostAction();
 
   onCleanup(() => {
-    if (undoTimer) clearTimeout(undoTimer);
+    toast.dismiss('inbox-undo');
   });
 
   function showUndoToast(
@@ -92,12 +93,35 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     undoToken?: string,
     options?: Pick<UndoToastState, 'undoKind' | 'secondaryAction'>,
   ) {
-    if (undoTimer) clearTimeout(undoTimer);
-    setUndoToast({ message, undoToken, ...options });
-    undoTimer = setTimeout(() => {
-      undoTimer = undefined;
-      setUndoToast(undefined);
-    }, UNDO_TOAST_MS);
+    const nextState: UndoToastState = { message, undoToken, ...options };
+    setUndoToast(nextState);
+    toast.show(message, {
+      id: 'inbox-undo',
+      tone: undoToken ? 'success' : 'neutral',
+      duration: UNDO_TOAST_MS,
+      ...(options?.secondaryAction
+        ? {
+            secondaryAction: {
+              label: options.secondaryAction.label,
+              onClick: options.secondaryAction.onClick,
+            },
+          }
+        : {}),
+      ...(undoToken
+        ? {
+            action: {
+              label: translate('inbox.action.undo'),
+              icon: 'undo',
+              accent: true,
+              shortcut: isMacPlatform ? '⌘Z' : 'Ctrl+Z',
+              onClick: () => handleUndo(undoToken),
+            },
+          }
+        : {}),
+      onDismiss: () => {
+        setUndoToast((cur) => (cur === nextState ? undefined : cur));
+      },
+    });
   }
 
   const liveItems = () => snapshotQuery.data()?.items ?? [];
@@ -696,6 +720,8 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         setUndoToast(undefined);
         if (res.restoredCount > 0) {
           showUndoToast(translate('inbox.batch.undone', { count: res.restoredCount }));
+        } else {
+          toast.dismiss('inbox-undo');
         }
       },
       () => void runRefresh(),
@@ -1134,10 +1160,8 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         selectedItems={selectedPendingItems()}
         selectedUnreadIds={selectedUnreadIds()}
         busy={action.pending()}
-        undoToast={undoToast()}
         onBatchAction={handleBatchAction}
         onClearSelection={clearSelection}
-        onUndo={handleUndo}
       />
     </section>
   );

@@ -117,30 +117,6 @@
 .remote-locked-panel :is(button, input, select, textarea, a, [role="switch"]) {
   cursor: not-allowed;
 }
-.remote-locked-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 90;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(460px, calc(100vw - 32px));
-  padding: 10px 16px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--text);
-  box-shadow: var(--shadow-float);
-  font-size: 13px;
-  font-weight: 500;
-  pointer-events: none;
-}
-.remote-locked-toast > .icon {
-  color: var(--muted);
-  flex: none;
-}
 
 /* Connect Remote Computer Modal (M19) */
 .remote-connect-modal {

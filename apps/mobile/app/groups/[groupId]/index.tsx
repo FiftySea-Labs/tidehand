@@ -33,6 +33,7 @@ import { groupChatScreenStyles as styles } from '../../../src/components/group-c
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
+import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
@@ -151,7 +152,6 @@ export default function GroupChatScreen() {
   const [inspectorMode, setInspectorMode] = useState<'inspector' | 'sessions'>('inspector');
   const [sending, setSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
   const composerInputMetrics = useMemo(
@@ -255,9 +255,12 @@ export default function GroupChatScreen() {
     markRead: markGroupSessionRead,
   });
 
+  const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
+  useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
+
   function flashNotice(text: string) {
-    setNotice(text);
-    setTimeout(() => setNotice((cur) => (cur === text ? null : cur)), 2_400);
+    mobileToast.neutral(text);
   }
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec) {
@@ -839,6 +842,10 @@ export default function GroupChatScreen() {
         <KeyboardStickyView
           enabled={!anyModalOpen}
           offset={{ closed: 0, opened: Math.max(insets.bottom - 10, 0) }}
+          onLayout={(event) => {
+            const h = Math.round(event.nativeEvent.layout.height);
+            if (h > 0) setComposerDockHeight(h);
+          }}
           style={[
             styles.composerDock,
             {
@@ -857,14 +864,6 @@ export default function GroupChatScreen() {
               gap: 8,
             }}
           >
-            {notice ? (
-              <View
-                style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
-              </View>
-            ) : null}
-
             {composerKit.trigger && writable ? (
               <MobileMentionPalette
                 mode={composerKit.trigger.mode}

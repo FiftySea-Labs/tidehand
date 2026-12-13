@@ -24,6 +24,7 @@ import { exampleFlows } from '../features/flows/examples';
 import { usePreferences } from '../i18n/preferences';
 import { Action } from '../ui/components';
 import { Icon } from '../ui/icons';
+import { ToastHost } from '../ui/toast';
 import {
   createRoute,
   go,
@@ -1044,6 +1045,7 @@ export function App() {
           />
           <OnboardingParkCollar visible={page() === 'settings'} onReturnToModal={() => setDialog('newGuided')} />
           <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
+          <ToastHost />
         </div>
       </EntityActionsProvider>
     </RemoteContextProvider>

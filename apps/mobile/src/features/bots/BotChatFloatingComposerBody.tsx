@@ -37,7 +37,6 @@ export interface BotChatFloatingComposerBodyProps {
   stagedAttachmentMimeById: ReadonlyMap<string, string>;
   quotedMessage: BotChatComposerQuote | null;
   editingMessageId: string | null;
-  feedbackNotice: string | null;
   voiceListening: boolean;
   showScreenshotPill: boolean;
   attachedLocation: MobileLocationSnapshot | null;
@@ -83,7 +82,6 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     stagedAttachmentMimeById,
     quotedMessage,
     editingMessageId,
-    feedbackNotice,
     voiceListening,
     showScreenshotPill,
     attachedLocation,
@@ -103,7 +101,6 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
         language={language}
         quotedMessage={quotedMessage}
         editingMessageId={editingMessageId}
-        feedbackNotice={feedbackNotice}
         voiceListening={voiceListening}
         showScreenshotPill={showScreenshotPill}
         attachedLocation={attachedLocation}

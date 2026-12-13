@@ -8,6 +8,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { useTabletShell } from './AdaptiveTabletShell';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
 import { Reicon, type ReiconName } from './Reicon';
+import { useMobileToastClearance } from './toast';
 
 const ROUTE_ICONS: Record<string, ReiconName> = {
   bots: 'bots',
@@ -57,6 +58,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
 
   const bottomOffset = Math.max(insets.bottom - 4, 12);
   const { activePillBg, tabBorder, badgeCutout } = theme.glass;
+  useMobileToastClearance('tab-bar', shell.geometry.showRail ? 0 : FLOATING_TAB_BAR_CLEARANCE);
 
   // Hide the bottom floating capsule whenever the left Navigation Rail is active (`width >= 700`).
   if (shell.geometry.showRail) {

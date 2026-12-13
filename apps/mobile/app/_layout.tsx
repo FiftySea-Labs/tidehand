@@ -15,6 +15,7 @@ import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
+import { MobileToastHost } from '../src/components/toast';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
@@ -91,6 +92,7 @@ function RootNavigator() {
                 <AdaptiveTabletShell>
                   <Stack screenOptions={stackScreenOptions} />
                   <MobileTelemetryNoticePill language={language} />
+                  <MobileToastHost language={language} />
                 </AdaptiveTabletShell>
               </SafeAreaInsetsContext.Provider>
             </View>
