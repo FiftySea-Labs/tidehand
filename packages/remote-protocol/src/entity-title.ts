@@ -26,3 +26,19 @@ export function formatEntitySessionSubtitle(entityName: string | undefined, sess
   }
   return title;
 }
+
+/**
+ * Formats a compact single-line pill title `"EntityName · Subtitle"` when
+ * `showSubtitle` is enabled and a non-redundant subtitle exists.
+ */
+export function formatEntityHeaderTitle(
+  entityName: string | undefined,
+  sessionTitle: string | undefined,
+  fallbackName: string,
+  showSubtitle = true,
+): string {
+  const baseName = entityName?.trim() || fallbackName;
+  if (!showSubtitle) return baseName;
+  const subtitle = formatEntitySessionSubtitle(entityName, sessionTitle);
+  return subtitle ? `${baseName} · ${subtitle}` : baseName;
+}

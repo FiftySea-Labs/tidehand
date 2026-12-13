@@ -1,10 +1,8 @@
 import { BotHeaderAvatar } from '../../../src/components/avatar/BotHeaderAvatar';
-import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
-  StyleSheet,
   Text,
   type TextInput,
   View,
@@ -13,13 +11,12 @@ import {
 } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
 import * as Haptics from 'expo-haptics';
-import { requireNativeViewManager } from 'expo-modules-core';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { formatEntitySessionSubtitle, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { formatEntityHeaderTitle, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { MentionCandidate } from '@tidehand/composer-kit';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -105,19 +102,8 @@ import {
 } from '../../../src/features/security/aclPermissions';
 import { tMobile } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
-import {
-  botChatScreenStyles as styles,
-  type NativeProgressiveBlurProps,
-} from '../../../src/features/bots/botChatScreenStyles';
-
-let NativeProgressiveBlurView: React.ComponentType<NativeProgressiveBlurProps> | null = null;
-if (Platform.OS === 'ios') {
-  try {
-    NativeProgressiveBlurView = requireNativeViewManager<NativeProgressiveBlurProps>('TideHandProgressiveBlur');
-  } catch {
-    NativeProgressiveBlurView = null;
-  }
-}
+import { MobileChatTopScrim } from '../../../src/components/MobileChatTopScrim';
+import { botChatScreenStyles as styles } from '../../../src/features/bots/botChatScreenStyles';
 
 export default function BotChatScreen() {
   const {
@@ -1096,17 +1082,7 @@ export default function BotChatScreen() {
         </View>
 
         {/* Lightweight top scrim (GPU-native CAGradientLayer on iOS, solid fade fallback elsewhere) */}
-        <View pointerEvents="none" style={[styles.topHeaderScrim, { height: topChromeHeight + 22 }]}>
-          {NativeProgressiveBlurView ? (
-            <NativeProgressiveBlurView
-              colorScheme={theme.scheme}
-              backgroundColor={theme.colors.background}
-              style={StyleSheet.absoluteFill}
-            />
-          ) : (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.96 }]} />
-          )}
-        </View>
+        <MobileChatTopScrim height={topChromeHeight + 22} />
 
         {/* Floating iOS Liquid Glass top bar: back + geometrically centered BOT pill + right actions (P2) */}
         <View pointerEvents="box-none" style={[styles.floatingHeader, { top: insets.top + 8 }]}>
@@ -1148,15 +1124,20 @@ export default function BotChatScreen() {
               >
                 {(() => {
                   const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
-                  const effectiveHasAwaiting = hasAwaiting || activeStreamState.isWaiting;
                   const connIndicator = resolveClientConnectionIndicator(connectionState);
+                  const headerTitle = formatEntityHeaderTitle(
+                    bot?.name,
+                    activeConversation?.title,
+                    botId ?? 'BOT',
+                    conversations.length > 1,
+                  );
                   return (
                     <>
                       {bot ? (
                         <BotHeaderAvatar
                           bot={bot}
                           running={isStreaming || runningCount > 0}
-                          waiting={effectiveHasAwaiting}
+                          waiting={hasAwaiting || activeStreamState.isWaiting}
                           failed={hasErr}
                         />
                       ) : null}
@@ -1165,12 +1146,7 @@ export default function BotChatScreen() {
                         style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
                         numberOfLines={1}
                       >
-                        {(() => {
-                          const baseName = bot?.name ?? botId ?? 'BOT';
-                          if (conversations.length <= 1) return baseName;
-                          const subtitle = formatEntitySessionSubtitle(bot?.name, activeConversation?.title);
-                          return subtitle ? `${baseName} · ${subtitle}` : baseName;
-                        })()}
+                        {headerTitle}
                       </Text>
                       {runningCount > 0 ? (
                         <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>

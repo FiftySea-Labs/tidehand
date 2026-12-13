@@ -441,11 +441,14 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
           anchorConnection && providerDataDomain(anchorConnection) === providerDataDomain(candidate.connection),
         );
         if (sameProviderDomain) continue;
+        const isSyntheticRoleRoute = route?.id === 'subagent-dispatch' || route?.id === 'auxiliary-dispatch';
         const routeTrusted = Boolean(
           selection.kind !== 'direct' &&
             route &&
             !route.automatic &&
-            (handoffPolicy === 'trust_configured_routes' || route.autoFallback === true),
+            !isSyntheticRoleRoute &&
+            (handoffPolicy === 'trust_configured_routes' ||
+              (route.autoFallback === true && (previous !== undefined || options.allowFreshRoute !== false))),
         );
         if (routeTrusted) {
           continue;
