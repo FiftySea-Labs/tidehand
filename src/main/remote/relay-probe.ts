@@ -8,7 +8,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { HostError } from '../../shared/host';
 import { inspectRelayTlsPin, isSelfSignedOrUntrustedTlsError } from './pinned-tls-agent';
-import { performRelayHttpWithProxyMode, type RelayProxyMode } from './proxy-agent';
+import { performRelayHttpWithProxyMode, resolveSystemProxyForUrl, type RelayProxyMode } from './proxy-agent';
 
 export interface ProbeRelayServerOptions {
   url: unknown;
@@ -134,7 +134,32 @@ export async function probeRelayServer(options: ProbeRelayServerOptions): Promis
       isSelfSignedOrUntrustedTlsError(err)
     ) {
       try {
-        const inspected = await inspectRelayTlsPin({ url: parsed.baseUrl, timeoutMs });
+        const resolveProxy = async (): Promise<string | undefined> => {
+          if (options.resolveSystemProxy) {
+            return await options.resolveSystemProxy(parsed.baseUrl).catch(() => undefined);
+          }
+          return await resolveSystemProxyForUrl(parsed.baseUrl).catch(() => undefined);
+        };
+        let inspected: Awaited<ReturnType<typeof inspectRelayTlsPin>>;
+        if (options.proxyMode === 'system') {
+          const proxyUrl = await resolveProxy();
+          inspected = await inspectRelayTlsPin({ url: parsed.baseUrl, proxyUrl, timeoutMs });
+        } else {
+          try {
+            inspected = await inspectRelayTlsPin({ url: parsed.baseUrl, timeoutMs });
+          } catch (directInspectErr) {
+            if (options.proxyMode === 'auto') {
+              const proxyUrl = await resolveProxy();
+              if (proxyUrl) {
+                inspected = await inspectRelayTlsPin({ url: parsed.baseUrl, proxyUrl, timeoutMs });
+              } else {
+                throw directInspectErr;
+              }
+            } else {
+              throw directInspectErr;
+            }
+          }
+        }
         const compat = await fetchInfo(inspected.spkiPin);
         return {
           ok: true,

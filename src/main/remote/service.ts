@@ -927,7 +927,6 @@ export function createRemoteService(options: RemoteServiceOptions) {
 
     'remote.setRelayMode': async (input) => {
       const mutation = parseSetRelayModeMutation(input, devices.getSettings());
-      await applyRelayRegisterSecretMutation(mutation, options.secrets);
       devices.updateSettings(
         {
           relayMode: mutation.mode,
@@ -936,6 +935,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         },
         readOptionalVersion(input),
       );
+      await applyRelayRegisterSecretMutation(mutation, options.secrets);
       if (mutation.mode === 'custom' && mutation.customRelayUrl) {
         hostTokenResolver.delete(mutation.customRelayUrl);
       }

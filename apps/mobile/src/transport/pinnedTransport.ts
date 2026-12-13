@@ -163,10 +163,27 @@ function normalizeHeaders(raw?: HeadersInit): Record<string, string> {
   return out;
 }
 
+function resolvePinnedFetchTimeoutMs(url: string, defaultTimeoutMs: number): number {
+  const base = Math.max(1_000, Math.min(35_000, defaultTimeoutMs));
+  try {
+    const parsed = new URL(url);
+    const waitMsRaw = parsed.searchParams.get('waitMs');
+    if (waitMsRaw) {
+      const waitMs = Number.parseInt(waitMsRaw, 10);
+      if (Number.isFinite(waitMs) && waitMs > 0) {
+        return Math.min(35_000, Math.max(base, waitMs + 5_000));
+      }
+    }
+  } catch {
+    // Ignore malformed URL; native layer will validate.
+  }
+  return base;
+}
+
 /**
  * Builds a `fetch`-compatible function backed by native SPKI-pinned TLS (`Network.framework` / `OkHttp`).
  */
-export function createPinnedFetch(spkiPin: string): typeof fetch {
+export function createPinnedFetch(spkiPin: string, defaultTimeoutMs = 12_000): typeof fetch {
   if (!isValidRelaySpkiPin(spkiPin)) {
     throw new RemoteProtocolError('INVALID_RELAY_PIN');
   }
@@ -182,6 +199,7 @@ export function createPinnedFetch(spkiPin: string): typeof fetch {
     const method = (init?.method ?? 'GET').toUpperCase();
     const headers = normalizeHeaders(init?.headers);
     const body = typeof init?.body === 'string' ? init.body : undefined;
+    const timeoutMs = resolvePinnedFetchTimeoutMs(url, defaultTimeoutMs);
 
     let abortReject: ((err: Error) => void) | undefined;
     const abortPromise = init?.signal
@@ -199,7 +217,7 @@ export function createPinnedFetch(spkiPin: string): typeof fetch {
         headers,
         ...(body !== undefined ? { body } : {}),
         spkiPin,
-        timeoutMs: 12_000,
+        timeoutMs,
       });
       const res = abortPromise ? await Promise.race([reqPromise, abortPromise]) : await reqPromise;
       const respHeaders = res.headers ?? {};

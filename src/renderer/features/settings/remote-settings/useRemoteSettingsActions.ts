@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { parseRelayConnectionInput } from '@tidehand/remote-protocol';
 import type { Accessor, Setter } from 'solid-js';
 import type { createHostAction } from '../../../app/host';
 import { invoke, refreshHostViews } from '../../../app/host';
@@ -95,6 +96,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     setRenamingId,
     setConfirmRevokeId,
   } = deps;
+  let bypassSavedPinUrl: string | undefined;
 
   async function toggleEnabled(enabled: boolean) {
     if (!desktop()) {
@@ -197,6 +199,15 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       () => {
         if (sendSecret) setCustomRelaySecretDraft('');
         setCustomRelayPinDraft(undefined);
+        bypassSavedPinUrl = undefined;
+        if (relayMode === 'custom' && customUrl) {
+          try {
+            const normalized = parseRelayConnectionInput(customUrl);
+            setCustomRelayDraft(normalized.baseUrl);
+          } catch {
+            // Keep current draft if already normalized.
+          }
+        }
         refreshHostViews();
       },
     );
@@ -415,7 +426,17 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       return;
     }
     try {
-      const savedPin = state()?.settings.customRelayUrl === url ? state()?.settings.customRelaySpkiPin : undefined;
+      let normalizedDraftUrl = url;
+      try {
+        normalizedDraftUrl = parseRelayConnectionInput(url).baseUrl;
+      } catch {
+        // Let backend validate malformed inputs.
+      }
+      const savedMatchesCurrent =
+        state()?.settings.customRelayUrl === url || state()?.settings.customRelayUrl === normalizedDraftUrl;
+      const shouldBypassSavedPin =
+        bypassSavedPinUrl !== undefined && (bypassSavedPinUrl === url || bypassSavedPinUrl === normalizedDraftUrl);
+      const savedPin = savedMatchesCurrent && !shouldBypassSavedPin ? state()?.settings.customRelaySpkiPin : undefined;
       const pinToUse = customRelayPinDraft() ?? savedPin;
       const res = await invoke<{
         ok: boolean;
@@ -434,6 +455,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
         ...(pinToUse ? { spkiPin: pinToUse } : {}),
         discoverPin: true,
       });
+      bypassSavedPinUrl = undefined;
       if (res.registrationSecretRequired || res.parsedRegisterSecretPresent) {
         setShowCustomRelaySecret(true);
       }
@@ -476,6 +498,12 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('RELAY_TLS_PIN_MISMATCH')) {
         setCustomRelayPinDraft(undefined);
+        // Allow the next Test click on this URL to bypass the stale saved pin and run read-only TOFU discovery.
+        try {
+          bypassSavedPinUrl = parseRelayConnectionInput(url).baseUrl;
+        } catch {
+          bypassSavedPinUrl = url;
+        }
         setProbeFeedback({
           ok: false,
           text: t('desktop.settingsRemote.relayPinMismatch'),

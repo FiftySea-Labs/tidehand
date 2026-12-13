@@ -1,5 +1,9 @@
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
-import { resolveHostServiceIndicator, type ConnectionIndicatorStatus } from '@tidehand/remote-protocol';
+import {
+  parseRelayConnectionInput,
+  resolveHostServiceIndicator,
+  type ConnectionIndicatorStatus,
+} from '@tidehand/remote-protocol';
 import { createHostAction, createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
@@ -313,13 +317,26 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 }
               }}
               onCustomRelayInput={(value) => {
-                setCustomRelayDraft(value);
-                setCustomRelayPinDraft(undefined);
                 setPendingPinConfirmation(undefined);
                 setProbeFeedback(undefined);
-                if (value.includes('#') && value.includes('key=')) {
-                  setShowCustomRelaySecret(true);
+                // Immediately strip `#pin=` / `#key=` fragments when pasting a `th-relay://` setup URI
+                // so plaintext access secrets never linger in the visible text input.
+                if (value.includes('#') || /^th-relay:\/\//i.test(value.trim())) {
+                  try {
+                    const parsed = parseRelayConnectionInput(value);
+                    setCustomRelayDraft(parsed.baseUrl);
+                    setCustomRelayPinDraft(parsed.spkiPin);
+                    if (parsed.registerSecret) {
+                      setCustomRelaySecretDraft(parsed.registerSecret);
+                      setShowCustomRelaySecret(true);
+                    }
+                    return;
+                  } catch {
+                    // User may still be typing; keep raw draft until complete.
+                  }
                 }
+                setCustomRelayDraft(value);
+                setCustomRelayPinDraft(undefined);
               }}
               onCustomRelaySecretInput={(value) => setCustomRelaySecretDraft(value)}
               onRevealCustomRelaySecret={() => setShowCustomRelaySecret(true)}

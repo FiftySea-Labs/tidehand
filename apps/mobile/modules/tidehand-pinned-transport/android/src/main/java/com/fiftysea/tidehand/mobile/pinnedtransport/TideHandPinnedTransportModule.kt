@@ -4,6 +4,7 @@ import android.util.Base64
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URL
@@ -18,7 +20,9 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
@@ -26,9 +30,24 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
+private const val MAX_HTTP_RESPONSE_BYTES = 256 * 1024
+private const val MAX_PINNED_CLIENT_CACHE = 8
+
 class TideHandPinnedTransportModule : Module() {
-  private val baseClient = OkHttpClient()
+  private val baseClient = OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+    .build()
+
+  private val executor = Executors.newFixedThreadPool(4)
   private val sockets = ConcurrentHashMap<String, WebSocket>()
+  private val pinnedClientsLock = Any()
+  private val pinnedClients = object : LinkedHashMap<String, OkHttpClient>(MAX_PINNED_CLIENT_CACHE, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OkHttpClient>?): Boolean {
+      return size > MAX_PINNED_CLIENT_CACHE
+    }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("TideHandPinnedTransport")
@@ -43,6 +62,10 @@ class TideHandPinnedTransportModule : Module() {
         }
       }
       sockets.clear()
+      synchronized(pinnedClientsLock) {
+        pinnedClients.clear()
+      }
+      executor.shutdownNow()
     }
 
     AsyncFunction("pinnedFetch") { req: Map<String, Any?>, promise: Promise ->
@@ -72,6 +95,9 @@ class TideHandPinnedTransportModule : Module() {
   }
 
   private fun decodeSpkiPin(spkiPin: String): ByteArray {
+    if (!Regex("^[A-Za-z0-9_-]{43}$").matches(spkiPin)) {
+      throw IllegalArgumentException("INVALID_RELAY_PIN")
+    }
     val bytes = Base64.decode(spkiPin, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     if (bytes.size != 32) {
       throw IllegalArgumentException("INVALID_RELAY_PIN")
@@ -88,7 +114,10 @@ class TideHandPinnedTransportModule : Module() {
     return "${hex.substring(0, 4)}-${hex.substring(4, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}"
   }
 
-  private fun buildPinnedClient(spkiPin: String, timeoutMs: Long): OkHttpClient {
+  private fun getOrCreatePinnedClient(spkiPin: String): OkHttpClient {
+    synchronized(pinnedClientsLock) {
+      pinnedClients[spkiPin]?.let { return it }
+    }
     val expectedBytes = decodeSpkiPin(spkiPin)
     val trustManager = object : X509TrustManager {
       override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -124,9 +153,22 @@ class TideHandPinnedTransportModule : Module() {
       }
     }
 
-    return baseClient.newBuilder()
+    val created = baseClient.newBuilder()
       .sslSocketFactory(sslContext.socketFactory, trustManager)
       .hostnameVerifier(hostnameVerifier)
+      .followRedirects(false)
+      .followSslRedirects(false)
+      .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+      .build()
+
+    synchronized(pinnedClientsLock) {
+      pinnedClients[spkiPin] = created
+    }
+    return created
+  }
+
+  private fun buildPinnedClient(spkiPin: String, timeoutMs: Long): OkHttpClient {
+    return getOrCreatePinnedClient(spkiPin).newBuilder()
       .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
       .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
       .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -134,17 +176,26 @@ class TideHandPinnedTransportModule : Module() {
   }
 
   private fun handleInspectPeerPin(urlString: String, timeoutMs: Int, promise: Promise) {
-    Thread {
+    executor.execute {
       var socket: SSLSocket? = null
       try {
-        val normalized = urlString.replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
+        val trimmed = urlString.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("wss://", ignoreCase = true)) {
+          throw IllegalArgumentException("INVALID_RELAY_URL")
+        }
+        val normalized = trimmed.replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
         val url = URL(normalized)
+        if (!url.protocol.equals("https", ignoreCase = true) || url.host.isNullOrBlank()) {
+          throw IllegalArgumentException("INVALID_RELAY_URL")
+        }
         val host = url.host.removePrefix("[").removeSuffix("]")
         val port = if (url.port > 0) url.port else 443
         var capturedDigest: ByteArray? = null
 
         val inspectTm = object : X509TrustManager {
-          override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+          override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            throw CertificateException("Client auth unsupported")
+          }
           override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             if (!chain.isNullOrEmpty()) {
               capturedDigest = MessageDigest.getInstance("SHA-256").digest(chain[0].publicKey.encoded)
@@ -155,6 +206,10 @@ class TideHandPinnedTransportModule : Module() {
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(inspectTm), SecureRandom())
         socket = sslContext.socketFactory.createSocket() as SSLSocket
+        val modernProtocols = socket.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
+        if (modernProtocols.isNotEmpty()) {
+          socket.enabledProtocols = modernProtocols.toTypedArray()
+        }
         val boundedMs = timeoutMs.coerceIn(1000, 15000)
         socket.soTimeout = boundedMs
         socket.connect(InetSocketAddress(host, port), boundedMs)
@@ -175,22 +230,47 @@ class TideHandPinnedTransportModule : Module() {
         } catch (_: Throwable) {
         }
       }
-    }.start()
+    }
+  }
+
+  private fun readBoundedResponseBody(response: Response): String {
+    val body = response.body ?: return ""
+    val stream = body.byteStream()
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var total = 0
+    while (true) {
+      val n = stream.read(buf)
+      if (n < 0) break
+      total += n
+      if (total > MAX_HTTP_RESPONSE_BYTES) {
+        throw IOException("RELAY_HTTP_RESPONSE_TOO_LARGE")
+      }
+      out.write(buf, 0, n)
+    }
+    return out.toString(Charsets.UTF_8.name())
   }
 
   private fun handlePinnedFetch(req: Map<String, Any?>, promise: Promise) {
-    Thread {
+    executor.execute {
       try {
-        val url = req["url"] as? String ?: throw IllegalArgumentException("Missing url")
+        val urlStr = (req["url"] as? String)?.trim() ?: throw IllegalArgumentException("Missing url")
+        val parsedUrl = URL(urlStr)
+        if (!parsedUrl.protocol.equals("https", ignoreCase = true) || parsedUrl.host.isNullOrBlank()) {
+          throw IllegalArgumentException("INVALID_RELAY_URL")
+        }
         val spkiPin = req["spkiPin"] as? String ?: throw IllegalArgumentException("Missing spkiPin")
         val method = ((req["method"] as? String) ?: "GET").uppercase()
+        if (method !in setOf("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD")) {
+          throw IllegalArgumentException("Unsupported HTTP method")
+        }
         val timeoutMs = ((req["timeoutMs"] as? Number)?.toLong() ?: 8000L).coerceIn(1000L, 35000L)
         @Suppress("UNCHECKED_CAST")
         val headers = (req["headers"] as? Map<String, String>) ?: emptyMap()
         val bodyStr = req["body"] as? String
 
         val client = buildPinnedClient(spkiPin, timeoutMs)
-        val builder = Request.Builder().url(url)
+        val builder = Request.Builder().url(urlStr)
         for ((k, v) in headers) {
           builder.header(k, v)
         }
@@ -207,7 +287,7 @@ class TideHandPinnedTransportModule : Module() {
           for (name in response.headers.names()) {
             respHeaders[name.lowercase()] = response.headers[name] ?: ""
           }
-          val bodyText = response.peekBody(256L * 1024L).string()
+          val bodyText = readBoundedResponseBody(response)
           promise.resolve(
             mapOf(
               "status" to response.code,
@@ -217,20 +297,25 @@ class TideHandPinnedTransportModule : Module() {
           )
         }
       } catch (e: Throwable) {
-        promise.reject("PINNED_FETCH_FAILED", e.message ?: "Pinned fetch failed", e)
+        val msg = e.message ?: "Pinned fetch failed"
+        val code = if (msg.contains("RELAY_TLS_PIN_MISMATCH")) "RELAY_TLS_PIN_MISMATCH" else "PINNED_FETCH_FAILED"
+        promise.reject(code, msg, e)
       }
-    }.start()
+    }
   }
 
   private fun handleWsConnect(socketId: String, opts: Map<String, Any?>) {
-    val url = opts["url"] as? String ?: throw IllegalArgumentException("Missing url")
+    val urlStr = (opts["url"] as? String)?.trim() ?: throw IllegalArgumentException("Missing url")
+    if (!urlStr.startsWith("wss://", ignoreCase = true)) {
+      throw IllegalArgumentException("INVALID_RELAY_URL")
+    }
     val spkiPin = opts["spkiPin"] as? String ?: throw IllegalArgumentException("Missing spkiPin")
     val timeoutMs = ((opts["timeoutMs"] as? Number)?.toLong() ?: 12000L).coerceIn(1000L, 30000L)
     val client = buildPinnedClient(spkiPin, timeoutMs).newBuilder()
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build()
 
-    val request = Request.Builder().url(url).build()
+    val request = Request.Builder().url(urlStr).build()
     sockets.remove(socketId)?.cancel()
 
     val ws = client.newWebSocket(
@@ -255,7 +340,8 @@ class TideHandPinnedTransportModule : Module() {
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
           sockets.remove(socketId, webSocket)
-          val msg = t.message ?: "WebSocket failure"
+          val baseMsg = t.message ?: "WebSocket failure"
+          val msg = if (response != null) "HTTP ${response.code}: $baseMsg" else baseMsg
           sendEvent("onWsError", mapOf("socketId" to socketId, "message" to msg))
           sendEvent("onWsClose", mapOf("socketId" to socketId, "code" to 1006, "reason" to msg))
         }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, it } from 'node:test';
-import { encodeRelaySpkiPin } from '@tidehand/remote-protocol';
+import { encodeRelaySpkiPin, RemoteProtocolError } from '@tidehand/remote-protocol';
+import { runConnectivityProbe } from '../features/diagnostics/connectivityProbe';
 import {
   createMobileEndpointFetchResolver,
   createMobileWebSocketFactory,
@@ -113,5 +114,40 @@ describe('mobile pinnedTransport bridge & OTA fallback (AC-IP-8..10)', () => {
     ws.close(1000, 'done');
     assert.ok(closedSocketId);
     assert.equal(ws.readyState, 3);
+  });
+
+  it('CR regressions: scales long-poll timeout up to 35s and flags RELAY_TLS_PIN_MISMATCH in connectivity probe', async () => {
+    let observedTimeoutMs = 0;
+    const fakeNative: TideHandPinnedTransportNativeModule = {
+      async pinnedFetch(req) {
+        observedTimeoutMs = req.timeoutMs ?? 0;
+        return { status: 200, headers: {}, body: '{"status":"pending"}' };
+      },
+      async inspectPeerPin() {
+        return { spkiPin: VALID_PIN, shortFingerprint: '1111-1111-1111-1111' };
+      },
+      async wsConnect() {},
+      async wsSend() {},
+      async wsClose() {},
+      addListener() {
+        return { remove() {} };
+      },
+    };
+    setPinnedTransportModuleForTest(fakeNative);
+
+    const pFetch = createPinnedFetch(VALID_PIN);
+    await pFetch('https://203.0.113.10:8443/v1/pair/poll/req-1?waitMs=25000');
+    assert.equal(observedTimeoutMs, 30_000);
+
+    const probeSummary = await runConnectivityProbe({
+      relayUrl: 'https://203.0.113.10:8443',
+      relayPin: VALID_PIN,
+      networkKind: 'wifi',
+      fetchImpl: (async () => {
+        throw new RemoteProtocolError('RELAY_TLS_PIN_MISMATCH');
+      }) as unknown as typeof fetch,
+    });
+    assert.equal(probeSummary.httpsOk, false);
+    assert.equal(probeSummary.pinMismatch, true);
   });
 });

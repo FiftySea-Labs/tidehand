@@ -218,7 +218,10 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
         remoteServiceLog.warn('Relay host registration returned empty hostToken', { origin });
         return undefined;
       } catch (err) {
-        lastErrorCode = 'RELAY_UNREACHABLE';
+        lastErrorCode =
+          err instanceof RemoteProtocolError && err.code === 'RELAY_TLS_PIN_MISMATCH'
+            ? 'RELAY_TLS_PIN_MISMATCH'
+            : 'RELAY_UNREACHABLE';
         remoteServiceLog.warn('Relay host registration request failed', {
           origin,
           error: err instanceof Error ? err.message : String(err),

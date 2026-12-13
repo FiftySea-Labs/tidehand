@@ -10,6 +10,7 @@ import {
   openShortPairOffer,
   parsePairUri,
   parseRelayConnectionInput,
+  RemoteProtocolError,
   sealShortPairOffer,
 } from './index';
 import { nodeCryptoProvider } from './crypto/node';
@@ -115,5 +116,27 @@ describe('relay SPKI pin & connection input parsing', () => {
     const opened = openShortPairOffer(nodeCryptoProvider, offerKey, sealed);
     assert.ok(opened);
     assert.equal(opened.relayPin, samplePin);
+  });
+
+  it('rejects bare public IP literals without explicit ports even when scheme is present (CR P1-8)', () => {
+    assert.throws(
+      () => parseRelayConnectionInput('https://203.0.113.10'),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'INVALID_RELAY_URL',
+    );
+    assert.throws(
+      () => parseRelayConnectionInput(`th-relay://203.0.113.10#pin=${samplePin}`),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'INVALID_RELAY_URL',
+    );
+    assert.throws(
+      () => parseRelayConnectionInput('https://[240e::1]'),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'INVALID_RELAY_URL',
+    );
+    // Explicit :443 and IPv6 :8443 remain accepted.
+    const explicit443 = parseRelayConnectionInput('https://203.0.113.10:443');
+    assert.equal(explicit443.baseUrl, 'https://203.0.113.10');
+    assert.equal(explicit443.isIpLiteral, true);
+    const explicitV6 = parseRelayConnectionInput(`th-relay://[240e::1]:8443#pin=${samplePin}`);
+    assert.equal(explicitV6.baseUrl, 'https://[240e::1]:8443');
+    assert.equal(explicitV6.spkiPin, samplePin);
   });
 });

@@ -173,6 +173,19 @@ export function parseRelayConnectionInput(
     }
   }
 
+  function hasExplicitPortInUrlOrAuthority(authorityOrUrl: string): boolean {
+    const withoutScheme = authorityOrUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    const authority = withoutScheme.split(/[/?#]/, 1)[0] ?? '';
+    if (!authority) return false;
+    if (authority.startsWith('[')) {
+      const closeIdx = authority.indexOf(']');
+      if (closeIdx < 0) return false;
+      return /^:\d+$/.test(authority.slice(closeIdx + 1));
+    }
+    const colonIdx = authority.lastIndexOf(':');
+    return colonIdx > 0 && /^\d+$/.test(authority.slice(colonIdx + 1));
+  }
+
   if (/^th-relay:\/\//i.test(urlPart)) {
     const authority = urlPart.slice('th-relay://'.length).replace(/\/+$/, '');
     if (!authority || /[/?@]/.test(authority)) {
@@ -181,6 +194,9 @@ export function parseRelayConnectionInput(
     const baseUrl = validateRelayBaseUrl(`https://${authority}`, options);
     const parsed = new URL(baseUrl);
     const isIpLiteral = isIpLiteralHostname(parsed.hostname) && !isLoopbackHostname(parsed.hostname);
+    if (isIpLiteral && !hasExplicitPortInUrlOrAuthority(authority)) {
+      throw new RemoteProtocolError('INVALID_RELAY_URL');
+    }
     return {
       baseUrl,
       isIpLiteral,
@@ -193,6 +209,9 @@ export function parseRelayConnectionInput(
     const baseUrl = validateRelayBaseUrl(urlPart, options);
     const parsed = new URL(baseUrl);
     const isIpLiteral = isIpLiteralHostname(parsed.hostname) && !isLoopbackHostname(parsed.hostname);
+    if (isIpLiteral && !hasExplicitPortInUrlOrAuthority(urlPart)) {
+      throw new RemoteProtocolError('INVALID_RELAY_URL');
+    }
     return {
       baseUrl,
       isIpLiteral,

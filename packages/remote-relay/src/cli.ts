@@ -98,8 +98,22 @@ export function loadOrInitRelayConfig(
     }
   }
 
-  const envAutoTls = env.TIDEHAND_RELAY_AUTO_TLS?.trim();
-  const autoTls = overrides.autoTls ?? (envAutoTls === '1' || envAutoTls === 'true' ? true : stored.autoTls);
+  const explicitTlsCert = overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT;
+  const explicitTlsKey = overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY;
+  const envAutoTls = env.TIDEHAND_RELAY_AUTO_TLS?.trim().toLowerCase();
+  let autoTls: boolean | undefined;
+  if (overrides.autoTls !== undefined) {
+    autoTls = overrides.autoTls;
+  } else if (envAutoTls === '1' || envAutoTls === 'true') {
+    autoTls = true;
+  } else if (envAutoTls === '0' || envAutoTls === 'false') {
+    autoTls = false;
+  } else if (explicitTlsCert || explicitTlsKey) {
+    // Switching back to external TLS certs overrides any previously persisted `autoTls: true`.
+    autoTls = false;
+  } else {
+    autoTls = stored.autoTls;
+  }
   const envAutoTlsSans = env.TIDEHAND_RELAY_AUTO_TLS_SAN?.split(',')
     .map((s) => s.trim())
     .filter(Boolean);
@@ -107,6 +121,9 @@ export function loadOrInitRelayConfig(
     overrides.autoTlsSans ?? (envAutoTlsSans && envAutoTlsSans.length > 0 ? envAutoTlsSans : stored.autoTlsSans);
   const registerSecret = overrides.registerSecret ?? env.TIDEHAND_RELAY_REGISTER_SECRET;
   const registerSecretFile = overrides.registerSecretFile ?? env.TIDEHAND_RELAY_REGISTER_SECRET_FILE;
+
+  const tlsCertPath = autoTls ? undefined : (explicitTlsCert ?? stored.tlsCertPath);
+  const tlsKeyPath = autoTls ? undefined : (explicitTlsKey ?? stored.tlsKeyPath);
 
   const envPort = env.TIDEHAND_RELAY_PORT ? Number.parseInt(env.TIDEHAND_RELAY_PORT, 10) : undefined;
   const config: RelayCliConfig = {
@@ -121,12 +138,8 @@ export function loadOrInitRelayConfig(
     ...((overrides.publicUrl ?? env.TIDEHAND_RELAY_PUBLIC_URL ?? stored.publicUrl)
       ? { publicUrl: overrides.publicUrl ?? env.TIDEHAND_RELAY_PUBLIC_URL ?? stored.publicUrl }
       : {}),
-    ...((overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT ?? stored.tlsCertPath)
-      ? { tlsCertPath: overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT ?? stored.tlsCertPath }
-      : {}),
-    ...((overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath)
-      ? { tlsKeyPath: overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath }
-      : {}),
+    ...(tlsCertPath ? { tlsCertPath } : {}),
+    ...(tlsKeyPath ? { tlsKeyPath } : {}),
     ...(autoTls ? { autoTls: true } : {}),
     ...(autoTlsSans && autoTlsSans.length > 0 ? { autoTlsSans } : {}),
     ...(registerSecret ? { registerSecret } : {}),
@@ -238,9 +251,10 @@ if (isDirectMain) {
     .then(({ handle, generatedRegisterSecret }) => {
       console.log(`[tidehand-relay] listening on ${handle.httpUrl} (relayId=${config.relayId}, tls=${handle.tlsMode})`);
       if (handle.tlsMode === 'auto_self_signed' && handle.spkiPin && handle.shortFingerprint) {
-        const displayHost = config.publicUrl
-          ? new URL(config.publicUrl).host
-          : `${config.autoTlsSans?.[0] ?? '<YOUR_PUBLIC_IP>'}:${handle.port}`;
+        const rawFirstSan = config.autoTlsSans?.[0] ?? '<YOUR_PUBLIC_IP>';
+        const formattedSanHost =
+          rawFirstSan.includes(':') && !rawFirstSan.startsWith('[') ? `[${rawFirstSan}]` : rawFirstSan;
+        const displayHost = config.publicUrl ? new URL(config.publicUrl).host : `${formattedSanHost}:${handle.port}`;
         console.log(`[tidehand-relay] SPKI Verify Code:  ${handle.shortFingerprint}`);
         console.log(`[tidehand-relay] SPKI Pin (full):   ${handle.spkiPin}`);
         const connectUri = config.publicUrl

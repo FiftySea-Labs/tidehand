@@ -21,7 +21,7 @@ function httpsJsonRequest(
   url: string,
   expectedSpkiPin: string,
   options: { method?: string; headers?: Record<string, string>; body?: string } = {},
-): Promise<{ status: number; body: Record<string, unknown> }> {
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const agent = new (class extends https.Agent {
@@ -60,7 +60,11 @@ function httpsJsonRequest(
         res.on('data', (c: Buffer) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
-          resolve({ status: res.statusCode ?? 0, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} });
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
+          });
         });
       },
     );
@@ -207,6 +211,8 @@ describe('self-hosted relay --auto-tls and optional --register-secret', () => {
         body: JSON.stringify({ hostId: 'host-brute-11' }),
       });
       assert.equal(rateLimited.status, 429);
+      const retryAfter = Number.parseInt(String(rateLimited.headers['retry-after'] ?? ''), 10);
+      assert.ok(Number.isFinite(retryAfter) && retryAfter > 0, 'expected positive Retry-After header on 429');
     } finally {
       await relay.close();
       rmSync(dir, { recursive: true, force: true });
@@ -244,6 +250,21 @@ describe('self-hosted relay --auto-tls and optional --register-secret', () => {
       });
       assert.equal(okRes.status, 201);
       await run2.handle.close();
+
+      // CR P1-1: TIDEHAND_RELAY_AUTO_TLS=0 disables previously persisted autoTls: true,
+      // and switching to external tlsCertPath/tlsKeyPath does not trigger CONFLICTING_TLS_OPTIONS.
+      const cfgOff = loadOrInitRelayConfig({ dataDir: dir }, { TIDEHAND_RELAY_AUTO_TLS: '0' });
+      assert.equal(cfgOff.autoTls, undefined);
+
+      const cfgOnAgain = loadOrInitRelayConfig({ dataDir: dir, autoTls: true }, {});
+      assert.equal(cfgOnAgain.autoTls, true);
+      const cfgExternal = loadOrInitRelayConfig(
+        { dataDir: dir, tlsCertPath: '/tmp/cert.pem', tlsKeyPath: '/tmp/key.pem' },
+        {},
+      );
+      assert.equal(cfgExternal.autoTls, undefined);
+      assert.equal(cfgExternal.tlsCertPath, '/tmp/cert.pem');
+      assert.equal(cfgExternal.tlsKeyPath, '/tmp/key.pem');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

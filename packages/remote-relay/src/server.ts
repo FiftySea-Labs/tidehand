@@ -244,7 +244,25 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
 
   const REGISTER_SECRET_FAIL_WINDOW_MS = 10 * 60 * 1000;
   const MAX_REGISTER_SECRET_FAILS_PER_IP = 10;
+  const MAX_TRACKED_REGISTER_SECRET_IPS = 10_000;
   const registerSecretFailsByIp = new Map<string, number[]>();
+
+  function pruneRegisterSecretFailMap(ts: number): void {
+    if (registerSecretFailsByIp.size <= MAX_TRACKED_REGISTER_SECRET_IPS) return;
+    for (const [ip, timestamps] of registerSecretFailsByIp) {
+      const recent = timestamps.filter((t) => ts - t < REGISTER_SECRET_FAIL_WINDOW_MS);
+      if (recent.length === 0) {
+        registerSecretFailsByIp.delete(ip);
+      } else {
+        registerSecretFailsByIp.set(ip, recent);
+      }
+    }
+    while (registerSecretFailsByIp.size > MAX_TRACKED_REGISTER_SECRET_IPS) {
+      const oldestKey = registerSecretFailsByIp.keys().next().value;
+      if (oldestKey === undefined) break;
+      registerSecretFailsByIp.delete(oldestKey);
+    }
+  }
 
   function checkRegisterSecretRateLimit(sourceIp: string, ts: number): number | null {
     const existing = registerSecretFailsByIp.get(sourceIp);
@@ -265,7 +283,9 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     const existing = registerSecretFailsByIp.get(sourceIp) ?? [];
     const recent = existing.filter((t) => ts - t < REGISTER_SECRET_FAIL_WINDOW_MS);
     recent.push(ts);
+    registerSecretFailsByIp.delete(sourceIp);
     registerSecretFailsByIp.set(sourceIp, recent);
+    pruneRegisterSecretFailMap(ts);
   }
 
   function extractProvidedRegisterSecret(req: IncomingMessage, body: Record<string, unknown>): string | undefined {
@@ -286,7 +306,9 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     const ts = now();
     const retryAfterSec = checkRegisterSecretRateLimit(sourceIp, ts);
     if (retryAfterSec !== null) {
-      throw new RelayHttpError(429, 'RATE_LIMITED', `retry after ${retryAfterSec}s`);
+      throw new RelayHttpError(429, 'RATE_LIMITED', `retry after ${retryAfterSec}s`, {
+        'retry-after': String(retryAfterSec),
+      });
     }
     const provided = extractProvidedRegisterSecret(req, body);
     if (!provided) {
@@ -989,7 +1011,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       writeJson(res, 404, { error: { code: 'NOT_FOUND' } });
     } catch (error) {
       if (error instanceof RelayHttpError) {
-        writeJson(res, error.status, { error: { code: error.code, message: error.message } });
+        writeJson(res, error.status, { error: { code: error.code, message: error.message } }, error.headers);
         return;
       }
       console.error(

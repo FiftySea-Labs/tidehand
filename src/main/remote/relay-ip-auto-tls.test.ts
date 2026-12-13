@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -16,7 +18,9 @@ import type { Item, Store } from '../../shared/host';
 import { createRemoteGateway } from './gateway';
 import { createHostIdentityService, type SecretVault } from './identity';
 import { createNodeWebSocketFactory } from '../remote-client/pool';
+import { inspectRelayTlsPin } from './pinned-tls-agent';
 import { performRelayHttpRequest } from './proxy-agent';
+import { createRelayHostTokenResolver, relayRegisterSecretVaultKey } from './relay-host-token';
 import { probeRelayServer } from './relay-probe';
 import { createRemoteService } from './service';
 
@@ -317,6 +321,141 @@ describe('Desktop + self-hosted --auto-tls SPKI pinning & optional access secret
       sessionB?.close();
       await serviceA.close();
       await serviceB.close();
+      await relay.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('CR regressions: preserves RELAY_TLS_PIN_MISMATCH in token resolver, supports HTTP CONNECT proxy TOFU/pinning, and keeps SecretVault atomic on VERSION_CONFLICT', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'th-relay-cr-reg-'));
+    const relay = await startRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: join(dir, 'relay-data'),
+      autoTls: true,
+      registerSecret: 'cr-secret-1',
+    });
+
+    // Minimal local HTTP CONNECT proxy server.
+    const proxySockets = new Set<{ destroy(): void }>();
+    const proxyServer = http.createServer((_req, res) => {
+      res.writeHead(405);
+      res.end();
+    });
+    let connectCount = 0;
+    proxyServer.on('connect', (req, clientSocket, head) => {
+      connectCount += 1;
+      proxySockets.add(clientSocket);
+      const [host, portStr] = (req.url ?? '').split(':');
+      const upstream = net.connect(Number(portStr), host, () => {
+        proxySockets.add(upstream);
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      const cleanupPair = () => {
+        proxySockets.delete(clientSocket);
+        proxySockets.delete(upstream);
+        upstream.destroy();
+        clientSocket.destroy();
+      };
+      upstream.on('error', cleanupPair);
+      upstream.on('close', cleanupPair);
+      clientSocket.on('error', cleanupPair);
+      clientSocket.on('close', cleanupPair);
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+    const proxyAddr = proxyServer.address() as net.AddressInfo;
+    const proxyUrl = `http://127.0.0.1:${proxyAddr.port}`;
+
+    const vault = createMemoryVault();
+    const store = makeMemoryStore();
+    const identity = await createHostIdentityService(store, vault).ensure();
+    const service = createRemoteService({
+      store,
+      secrets: vault,
+      getIdentity: async () => identity,
+      gateway: createRemoteGateway({
+        store,
+        hostVersion: '0.1.0',
+        getHostIdentity: async () => ({ hostId: identity.hostId, hostName: 'CR Host' }),
+        isEnabled: () => true,
+        invokeHostAction: async () => ({ ok: true, value: {} }),
+      }),
+      advertiseMdns: false,
+      lanPort: 0,
+    });
+
+    try {
+      const wrongPin = encodeRelaySpkiPin(Buffer.alloc(32, 0x55));
+
+      // 1. CR P0-3b: relay-host-token preserves RELAY_TLS_PIN_MISMATCH on outer catch.
+      const resolver = createRelayHostTokenResolver({
+        getIdentity: async () => identity,
+        getLocalRelay: () => undefined,
+        secrets: vault,
+        getProxyMode: () => 'direct',
+        getRelaySpkiPin: () => wrongPin,
+        onRateLimited: () => {},
+        now: Date.now,
+      });
+      await assert.rejects(
+        () => resolver.resolve(relay.httpUrl),
+        (err: unknown) => err instanceof RemoteProtocolError && err.code === 'RELAY_TLS_PIN_MISMATCH',
+      );
+      assert.equal(resolver.lastErrorCode, 'RELAY_TLS_PIN_MISMATCH');
+
+      // 2. CR P1-3: inspectRelayTlsPin & performRelayHttpRequest work cleanly through HTTP CONNECT proxy.
+      const inspectedViaProxy = await inspectRelayTlsPin({
+        url: relay.httpUrl,
+        proxyUrl,
+        timeoutMs: 5_000,
+      });
+      assert.equal(inspectedViaProxy.spkiPin, relay.spkiPin);
+      assert.ok(connectCount >= 1);
+
+      const okProxyRes = await performRelayHttpRequest({
+        url: `${relay.httpUrl}/v1/info`,
+        method: 'GET',
+        proxyUrl,
+        spkiPin: relay.spkiPin!,
+        timeoutMs: 5_000,
+      });
+      assert.equal(okProxyRes.status, 200);
+
+      await assert.rejects(
+        () =>
+          performRelayHttpRequest({
+            url: `${relay.httpUrl}/v1/info`,
+            method: 'GET',
+            proxyUrl,
+            spkiPin: wrongPin,
+            timeoutMs: 5_000,
+          }),
+        (err: unknown) => err instanceof RemoteProtocolError && err.code === 'RELAY_TLS_PIN_MISMATCH',
+      );
+
+      // 3. CR P1-4: remote.setRelayMode with stale expectedVersion throws VERSION_CONFLICT without mutating SecretVault.
+      const secretKey = relayRegisterSecretVaultKey(relay.httpUrl);
+      await vault.set(secretKey, 'original-secret');
+      await assert.rejects(
+        async () =>
+          service.handlers['remote.setRelayMode']!({
+            relayMode: 'custom',
+            customRelayUrl: relay.httpUrl,
+            customRelaySpkiPin: relay.spkiPin,
+            customRelayRegisterSecret: 'overwritten-secret',
+            expectedVersion: 9999,
+          }),
+        (err: unknown) => err instanceof Error && err.message.includes('VERSION_CONFLICT'),
+      );
+      assert.equal(await vault.get(secretKey), 'original-secret');
+    } finally {
+      await service.close();
+      for (const s of proxySockets) s.destroy();
+      proxyServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
       await relay.close();
       rmSync(dir, { recursive: true, force: true });
     }

@@ -15,11 +15,14 @@ enum SpkiPinVerifier {
   }
 
   static func readDerElement(_ bytes: Data, at offset: Int) -> DerElement? {
-    guard offset < bytes.count else { return nil }
-    let tag = bytes[offset]
+    let base = bytes.startIndex
+    guard offset >= 0, offset < bytes.count else { return nil }
+    let tag = bytes[base + offset]
+    // Reject high-tag-number multi-octet tags; standard X.509 TBS fields use single-octet tags.
+    guard (tag & 0x1f) != 0x1f else { return nil }
     var idx = offset + 1
     guard idx < bytes.count else { return nil }
-    let firstLen = bytes[idx]
+    let firstLen = bytes[base + idx]
     idx += 1
 
     let length: Int
@@ -30,7 +33,7 @@ enum SpkiPinVerifier {
       guard numBytes > 0, numBytes <= 4, idx + numBytes <= bytes.count else { return nil }
       var acc = 0
       for _ in 0..<numBytes {
-        acc = (acc << 8) | Int(bytes[idx])
+        acc = (acc << 8) | Int(bytes[base + idx])
         idx += 1
       }
       length = acc
@@ -42,6 +45,7 @@ enum SpkiPinVerifier {
   }
 
   static func extractSpkiDer(fromCertDer certDer: Data) -> Data? {
+    let base = certDer.startIndex
     // Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
     guard let certSeq = readDerElement(certDer, at: 0), certSeq.tag == 0x30 else { return nil }
     // tbsCertificate ::= SEQUENCE { [0] version OPTIONAL, serialNumber, signature, issuer, validity, subject, spki, ... }
@@ -64,17 +68,26 @@ enum SpkiPinVerifier {
     guard let spki = readDerElement(certDer, at: cursor), spki.tag == 0x30, spki.end <= tbsSeq.end else {
       return nil
     }
-    return certDer.subdata(in: spki.start..<spki.end)
+    return certDer.subdata(in: (base + spki.start)..<(base + spki.end))
   }
 
   static func decodeBase64Url(_ input: String) -> Data? {
-    var b64 = input.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    let rem = b64.count % 4
-    if rem == 1 { return nil }
-    if rem > 0 {
-      b64.append(String(repeating: "=", count: 4 - rem))
+    // Enforce exact 43-character unpadded base64url charset for 32-byte SHA-256 digests.
+    guard input.count == 43 else { return nil }
+    for scalar in input.unicodeScalars {
+      let v = scalar.value
+      let ok =
+        (v >= 0x41 && v <= 0x5a) || // A-Z
+        (v >= 0x61 && v <= 0x7a) || // a-z
+        (v >= 0x30 && v <= 0x39) || // 0-9
+        v == 0x2d || v == 0x5f      // - or _
+      if !ok { return nil }
     }
-    return Data(base64Encoded: b64)
+    let b64 = input.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "="
+    guard let decoded = Data(base64Encoded: b64), decoded.count == 32 else {
+      return nil
+    }
+    return decoded
   }
 
   static func encodeBase64Url(_ data: Data) -> String {
@@ -96,7 +109,7 @@ enum SpkiPinVerifier {
     guard a.count == b.count else { return false }
     var diff: UInt8 = 0
     for i in 0..<a.count {
-      diff |= a[i] ^ b[i]
+      diff |= a[a.startIndex + i] ^ b[b.startIndex + i]
     }
     return diff == 0
   }
@@ -111,7 +124,11 @@ enum SpkiPinVerifier {
     return Data(SHA256.hash(data: spkiDer))
   }
 
-  static func makePinnedTlsOptions(spkiPin: String, verifyQueue: DispatchQueue) -> NWProtocolTLS.Options? {
+  static func makePinnedTlsOptions(
+    spkiPin: String,
+    verifyQueue: DispatchQueue,
+    onPinMismatch: (() -> Void)? = nil
+  ) -> NWProtocolTLS.Options? {
     guard let expectedBytes = decodeBase64Url(spkiPin), expectedBytes.count == 32 else {
       return nil
     }
@@ -122,10 +139,15 @@ enum SpkiPinVerifier {
       { _, secTrustObj, completionHandler in
         let secTrust = sec_trust_copy_ref(secTrustObj).takeRetainedValue()
         guard let actualDigest = extractLeafSpkiDigest(from: secTrust) else {
+          onPinMismatch?()
           completionHandler(false)
           return
         }
-        completionHandler(constantTimeEqual(actualDigest, expectedBytes))
+        let matched = constantTimeEqual(actualDigest, expectedBytes)
+        if !matched {
+          onPinMismatch?()
+        }
+        completionHandler(matched)
       },
       verifyQueue
     )

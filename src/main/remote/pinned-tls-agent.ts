@@ -138,38 +138,145 @@ export function createPinnedTlsAgent(spkiPin: string): https.Agent {
   return new SpkiPinnedHttpsAgent(spkiPin);
 }
 
+function openHttpConnectTunnelForInspect(
+  proxyUrlStr: string,
+  targetHost: string,
+  targetPort: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<net.Socket> {
+  const proxy = new URL(proxyUrlStr);
+  const proxyHost = proxy.hostname.replace(/^\[|\]$/g, '');
+  const proxyPort = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
+  const proxyIsTls = proxy.protocol === 'https:';
+  const proxyServerName = net.isIP(proxyHost) === 0 ? proxyHost : undefined;
+  const connectAuthority = targetHost.includes(':') ? `[${targetHost}]:${targetPort}` : `${targetHost}:${targetPort}`;
+
+  return new Promise<net.Socket>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('RELAY_TLS_INSPECT_ABORTED'));
+      return;
+    }
+    const rawSocket: net.Socket = proxyIsTls
+      ? tls.connect({ host: proxyHost, port: proxyPort, ...(proxyServerName ? { servername: proxyServerName } : {}) })
+      : net.connect({ host: proxyHost, port: proxyPort });
+    let headerBuf = '';
+    let settled = false;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      rawSocket.removeListener('data', onData);
+      rawSocket.removeListener('error', onError);
+      rawSocket.removeListener('close', onPrematureClose);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rawSocket.destroy();
+      reject(err);
+    };
+
+    const onAbort = () => fail(new Error('RELAY_TLS_INSPECT_ABORTED'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = timeoutMs > 0 ? setTimeout(() => fail(new Error('RELAY_TLS_INSPECT_TIMEOUT')), timeoutMs) : undefined;
+    timer?.unref?.();
+
+    const onError = (err: Error) => fail(err);
+    const onPrematureClose = () => fail(new Error('PROXY_CONNECT_CLOSED'));
+
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
+      headerBuf += chunk.toString('latin1');
+      const headerEnd = headerBuf.indexOf('\r\n\r\n');
+      if (headerEnd === -1) {
+        if (headerBuf.length > 16_384) fail(new Error('PROXY_HEADER_TOO_LARGE'));
+        return;
+      }
+      const statusLine = headerBuf.slice(0, headerBuf.indexOf('\r\n'));
+      const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(statusLine);
+      const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+      if (statusCode !== 200) {
+        fail(new Error(`PROXY_CONNECT_STATUS_${statusCode || 'INVALID'}`));
+        return;
+      }
+      settled = true;
+      cleanup();
+      const leftover = Buffer.from(headerBuf.slice(headerEnd + 4), 'latin1');
+      if (leftover.byteLength > 0) {
+        rawSocket.unshift(leftover);
+      }
+      resolve(rawSocket);
+    };
+
+    rawSocket.on('data', onData);
+    rawSocket.once('error', onError);
+    rawSocket.once('close', onPrematureClose);
+
+    const authHeader =
+      proxy.username || proxy.password
+        ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}\r\n`
+        : '';
+    const connectReq = `CONNECT ${connectAuthority} HTTP/1.1\r\nHost: ${connectAuthority}\r\n${authHeader}Connection: keep-alive\r\n\r\n`;
+    const sendConnect = () => {
+      if (!settled) rawSocket.write(connectReq);
+    };
+    if (proxyIsTls) rawSocket.once('secureConnect', sendConnect);
+    else rawSocket.once('connect', sendConnect);
+  });
+}
+
 /**
  * Performs a zero-credential read-only TLS handshake to extract the peer leaf
  * certificate's SPKI SHA-256 fingerprint for explicit user TOFU confirmation.
- * Closes the socket immediately after handshake without sending any HTTP request.
+ * Supports direct connections and HTTP CONNECT proxies. Closes the socket
+ * immediately after handshake without sending any HTTP request.
  */
-export function inspectRelayTlsPin(options: {
+export async function inspectRelayTlsPin(options: {
   url: string | URL;
+  proxyUrl?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<InspectedRelayTlsPin> {
   const targetUrl = options.url instanceof URL ? options.url : new URL(options.url);
   if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'wss:') {
-    return Promise.reject(new RemoteProtocolError('INVALID_RELAY_URL'));
+    throw new RemoteProtocolError('INVALID_RELAY_URL');
   }
   const host = targetUrl.hostname.replace(/^\[|\]$/g, '');
   const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 443;
   const servername = net.isIP(host) === 0 && host ? host : undefined;
   const timeoutMs = options.timeoutMs ?? 5_000;
 
+  let tunnelSocket: net.Socket | undefined;
+  if (options.proxyUrl) {
+    tunnelSocket = await openHttpConnectTunnelForInspect(options.proxyUrl, host, port, timeoutMs, options.signal);
+  }
+
   return new Promise<InspectedRelayTlsPin>((resolve, reject) => {
     if (options.signal?.aborted) {
+      tunnelSocket?.destroy();
       reject(new Error('RELAY_TLS_INSPECT_ABORTED'));
       return;
     }
     let settled = false;
-    const sock = tls.connect({
-      host,
-      port,
-      ...(servername ? { servername } : {}),
-      minVersion: 'TLSv1.2',
-      rejectUnauthorized: false,
-    });
+    const sock = tls.connect(
+      tunnelSocket
+        ? {
+            socket: tunnelSocket,
+            ...(servername ? { servername } : {}),
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false,
+          }
+        : {
+            host,
+            port,
+            ...(servername ? { servername } : {}),
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: false,
+          },
+    );
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
@@ -181,6 +288,7 @@ export function inspectRelayTlsPin(options: {
       settled = true;
       cleanup();
       sock.destroy();
+      tunnelSocket?.destroy();
       reject(err);
     };
 
@@ -197,6 +305,7 @@ export function inspectRelayTlsPin(options: {
         settled = true;
         cleanup();
         sock.destroy();
+        tunnelSocket?.destroy();
         resolve(info);
       } catch (err) {
         fail(err instanceof Error ? err : new Error('RELAY_TLS_INSPECT_FAILED'));
