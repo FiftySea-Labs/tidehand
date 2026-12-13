@@ -7,7 +7,6 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from 'react-native';
@@ -31,6 +30,7 @@ import {
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { CompactSwitch } from './CompactSwitch';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
@@ -87,6 +87,8 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
   const [historyItems, setHistoryItems] = useState<MobileScheduleHistoryItem[]>([]);
   const [loadingOccurrences, setLoadingOccurrences] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [busyToggle, setBusyToggle] = useState(false);
+  const busyToggleRef = useRef(false);
   const [busyTrial, setBusyTrial] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [notice, setNotice] = useState<{ text: string; actionHref?: string; actionLabel?: string } | null>(null);
@@ -251,15 +253,25 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
         <View style={styles.heroTitleRow}>
           <Text style={[styles.heroTitle, { color: theme.colors.text }]}>{rule.name}</Text>
           {allowToggle ? (
-            <Switch
+            <CompactSwitch
+              size="md"
+              accessibilityLabel={rule.name}
               value={rule.enabled}
+              disabled={busyToggle}
               onValueChange={() => {
+                if (busyToggleRef.current) return;
+                busyToggleRef.current = true;
                 if (Platform.OS === 'ios') {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                 }
-                void onToggle(rule).catch((err) => setErrorText(formatRemoteErrorMessage(err, language)));
+                setBusyToggle(true);
+                void onToggle(rule)
+                  .catch((err) => setErrorText(formatRemoteErrorMessage(err, language)))
+                  .finally(() => {
+                    busyToggleRef.current = false;
+                    setBusyToggle(false);
+                  });
               }}
-              trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
             />
           ) : null}
         </View>

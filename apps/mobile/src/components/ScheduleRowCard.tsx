@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import {
@@ -9,6 +9,7 @@ import {
 } from '../features/schedules/schedulePresentation';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { CompactSwitch } from './CompactSwitch';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 
 function resolveLocalTimeZone(): string {
@@ -38,6 +39,7 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
   isFirst?: boolean;
   isLast?: boolean;
   allowToggle: boolean;
+  toggleDisabled?: boolean;
   onPress: (rule: MobileScheduleSummary) => void;
   onLongPress?: (rule: MobileScheduleSummary) => void;
   onToggle: (rule: MobileScheduleSummary) => void;
@@ -52,13 +54,14 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
     isFirst = false,
     isLast = false,
     allowToggle,
+    toggleDisabled = false,
     onPress,
     onLongPress,
     onToggle,
   } = props;
 
   const isSidebar = variant === 'sidebar';
-  const avatarSize = isSidebar ? 32 : 36;
+  const avatarSize = isSidebar ? 30 : 34;
   const paused = !rule.enabled;
   const humanLabel = formatRemoteScheduleHuman(rule, language);
   const nextLabel = rule.enabled ? formatScheduleNextTime(rule.nextAt, language) : null;
@@ -132,10 +135,10 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
                 borderLeftWidth: StyleSheet.hairlineWidth,
                 borderRightWidth: StyleSheet.hairlineWidth,
                 borderBottomWidth: isLast ? StyleSheet.hairlineWidth : 0,
-                borderTopLeftRadius: isFirst ? 22 : 0,
-                borderTopRightRadius: isFirst ? 22 : 0,
-                borderBottomLeftRadius: isLast ? 22 : 0,
-                borderBottomRightRadius: isLast ? 22 : 0,
+                borderTopLeftRadius: isFirst ? 16 : 0,
+                borderTopRightRadius: isFirst ? 16 : 0,
+                borderBottomLeftRadius: isLast ? 16 : 0,
+                borderBottomRightRadius: isLast ? 16 : 0,
                 borderCurve: 'continuous',
               },
             ]
@@ -206,10 +209,13 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
       </View>
 
       {allowToggle ? (
-        <Switch
+        <CompactSwitch
+          testID={`schedule.toggle.${rule.id}`}
+          size="sm"
+          accessibilityLabel={rule.name}
           value={rule.enabled}
+          disabled={toggleDisabled}
           onValueChange={() => onToggle(rule)}
-          trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
         />
       ) : null}
     </Pressable>
@@ -221,14 +227,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   sidebarRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     paddingVertical: 9,
     borderRadius: 12,
     borderCurve: 'continuous',

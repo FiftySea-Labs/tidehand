@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -75,6 +75,8 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
 
   const [modeFilter, setModeFilter] = useState<ScheduleModeFilter>('all');
   const [refreshing, setRefreshing] = useState(false);
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const togglingIdsRef = useRef<Set<string>>(new Set());
 
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
@@ -113,9 +115,19 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
 
   const handleToggle = useCallback(
     (rule: MobileScheduleSummary) => {
-      void toggleSchedule(rule).catch((err) => {
-        Alert.alert(tMobile(language, 'mobile.flows.schedulesTitle'), formatRemoteErrorMessage(err, language));
-      });
+      if (togglingIdsRef.current.has(rule.id)) return;
+      togglingIdsRef.current.add(rule.id);
+      setTogglingIds(new Set(togglingIdsRef.current));
+      void (async () => {
+        try {
+          await toggleSchedule(rule).catch((err) => {
+            Alert.alert(tMobile(language, 'mobile.flows.schedulesTitle'), formatRemoteErrorMessage(err, language));
+          });
+        } finally {
+          togglingIdsRef.current.delete(rule.id);
+          setTogglingIds(new Set(togglingIdsRef.current));
+        }
+      })();
     },
     [language, toggleSchedule],
   );
@@ -129,11 +141,12 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
         variant="sidebar"
         selected={activeScheduleId === item.rule.id}
         allowToggle={allowToggleSchedules}
+        toggleDisabled={togglingIds.has(item.rule.id)}
         onPress={handleSelect}
         onToggle={handleToggle}
       />
     ),
-    [activeScheduleId, allowToggleSchedules, handleSelect, handleToggle, language],
+    [activeScheduleId, allowToggleSchedules, handleSelect, handleToggle, language, togglingIds],
   );
 
   const emptyMessage =

@@ -82,6 +82,8 @@ export default function SchedulesScreen() {
     params.mode === 'bot' || params.mode === 'flow' ? params.mode : 'all',
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const togglingIdsRef = useRef<Set<string>>(new Set());
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [actionSchedule, setActionSchedule] = useState<MobileScheduleSummary | null>(null);
   const [retainedAction, clearRetainedAction] = useRetainedModalValue(actionSchedule);
@@ -151,11 +153,21 @@ export default function SchedulesScreen() {
 
   const handleToggle = useCallback(
     (rule: MobileScheduleSummary) => {
+      if (togglingIdsRef.current.has(rule.id)) return;
+      togglingIdsRef.current.add(rule.id);
       setErrorBanner(null);
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
-      void toggleSchedule(rule).catch((err) => setErrorBanner(formatRemoteErrorMessage(err, language)));
+      setTogglingIds(new Set(togglingIdsRef.current));
+      void (async () => {
+        try {
+          await toggleSchedule(rule).catch((err) => setErrorBanner(formatRemoteErrorMessage(err, language)));
+        } finally {
+          togglingIdsRef.current.delete(rule.id);
+          setTogglingIds(new Set(togglingIdsRef.current));
+        }
+      })();
     },
     [language, toggleSchedule],
   );
@@ -204,12 +216,13 @@ export default function SchedulesScreen() {
         isFirst={index === 0}
         isLast={index === filteredRows.length - 1}
         allowToggle={allowToggleSchedules}
+        toggleDisabled={togglingIds.has(item.rule.id)}
         onPress={handleOpenSchedule}
         onLongPress={setActionSchedule}
         onToggle={handleToggle}
       />
     ),
-    [allowToggleSchedules, filteredRows.length, handleOpenSchedule, handleToggle, language],
+    [allowToggleSchedules, filteredRows.length, handleOpenSchedule, handleToggle, language, togglingIds],
   );
 
   const retainedTarget = useMemo(

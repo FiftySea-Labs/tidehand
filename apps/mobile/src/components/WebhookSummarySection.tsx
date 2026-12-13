@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type {
   InboundWebhookSummary,
@@ -11,6 +11,7 @@ import { useRemoteActions } from '../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { CompactSwitch } from './CompactSwitch';
 import { Reicon } from './Reicon';
 
 function formatPresetBadge(preset: WebhookProviderPreset): string {
@@ -198,11 +199,12 @@ export function WebhookSummarySection(props: {
                 </Text>
               </View>
               {props.canManage && props.onToggleEnabled ? (
-                <Switch
+                <CompactSwitch
+                  size="sm"
+                  accessibilityLabel={hook.name}
                   value={hook.enabled}
                   disabled={rowBusy}
                   onValueChange={(next) => void handleToggle(hook, next)}
-                  trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
                 />
               ) : null}
             </View>

@@ -1,8 +1,9 @@
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { CompactSwitch } from '../CompactSwitch';
 import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
 import { Reicon } from '../Reicon';
 import { flowDetailStyles as styles } from './flowDetailStyles';
@@ -77,11 +78,12 @@ export function FlowSchedulesSheet({
                   {formatRemoteScheduleHuman(rule, language)}
                 </Text>
               </Pressable>
-              <Switch
+              <CompactSwitch
+                size="sm"
+                accessibilityLabel={rule.name}
                 value={rule.enabled}
                 disabled={!allowToggleSchedule}
                 onValueChange={() => onToggleSchedule(rule)}
-                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
               />
             </View>
           ))

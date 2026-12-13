@@ -320,13 +320,14 @@ export function SwitchControl(props: {
   label: string;
   checked: boolean;
   disabled?: boolean;
+  size?: 'default' | 'sm';
   onChange: (checked: boolean) => void;
 }) {
   return (
     <button
       type="button"
       role="switch"
-      class="switch-control"
+      class={['switch-control', props.size === 'sm' ? 'switch-control--sm' : undefined]}
       aria-label={props.label}
       aria-checked={props.checked ? 'true' : 'false'}
       disabled={props.disabled}

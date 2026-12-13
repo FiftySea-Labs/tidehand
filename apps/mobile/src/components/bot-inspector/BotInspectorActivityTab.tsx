@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Pressable, SectionList, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, SectionList, Text, TextInput, View } from 'react-native';
 import {
   cadenceToRhythm,
   formatRemoteScheduleHuman,
@@ -19,6 +19,7 @@ import type { MobileFollowUpRecord } from '../../features/bots/controlAndInsight
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { CompactSwitch } from '../CompactSwitch';
 import { Reicon } from '../Reicon';
 import { WebhookSummarySection } from '../WebhookSummarySection';
 import { botInspectorStyles as styles } from './botInspectorStyles';
@@ -513,11 +514,12 @@ export function BotInspectorActivityTab(props: {
                 </Text>
               </Pressable>
               {props.canManageSchedules && props.onToggleSchedule ? (
-                <Switch
+                <CompactSwitch
+                  size="sm"
+                  accessibilityLabel={rule.name}
                   value={rule.enabled}
                   disabled={props.busy}
                   onValueChange={() => props.onToggleSchedule?.(rule)}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
                 />
               ) : (
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
