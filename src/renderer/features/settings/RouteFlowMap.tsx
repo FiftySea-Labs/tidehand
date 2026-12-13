@@ -1,4 +1,5 @@
 import { For, Show } from 'solid-js';
+import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { strategyLabel } from './route-labels';
@@ -22,9 +23,8 @@ const ROW_HEIGHT = 48;
 const ROW_GAP = 8;
 const STEP = ROW_HEIGHT + ROW_GAP;
 
-function connectionQuota(connection?: ModelConnection): number | undefined {
-  const active = connection?.quota?.windows.filter((window) => !window.resetsAt || window.resetsAt > Date.now()) ?? [];
-  return active.length ? Math.min(...active.map((window) => Math.round(window.remaining))) : undefined;
+function connectionQuota(connection?: ModelConnection, modelId?: string): number | undefined {
+  return quotaRemainingPercentForModel(connection?.quota, modelId);
 }
 
 function bandHeight(count: number): number {
@@ -79,7 +79,10 @@ export function RouteFlowMap(props: {
           sourceMap.set(key, {
             key,
             label: name,
-            quota: connectionQuota(connection),
+            quota: connectionQuota(
+              connection,
+              route.kind === 'modelRoute' ? (candidate.modelId ?? model?.id) : undefined,
+            ),
             disabled: !connection?.enabled || !!connection?.disconnected,
           });
         }

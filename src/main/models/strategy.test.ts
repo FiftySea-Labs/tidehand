@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { quotaRemainingPercentForModel, selectQuotaWindowsForModel, type RouteQuota } from '../../shared/model-routing';
 import { codexFastTier, codexQuota } from './codex';
 import { pickRoute, type Member } from './strategy';
 import { effectiveRoute, matchesWindow, parseWindows } from './time-rules';
@@ -93,4 +94,86 @@ test('overnight windows belong to their start day and rule graphs reject cycles'
   assert.throws(() => parseWindows([{ ...window, routeId: 'day' }], 'night', [root, night]), {
     code: 'MODEL_ROUTE_WINDOW_CYCLE',
   });
+});
+
+test('selectQuotaWindowsForModel and quotaRemainingPercentForModel isolate Antigravity pools and honor explicit models, labels, and expirations', () => {
+  const now = 1_797_130_000_000;
+  const twoPoolQuota: RouteQuota = {
+    observedAt: now - 60_000,
+    credits: false,
+    blocked: false,
+    windows: [
+      { remaining: 88.5, minutes: 300, resetsAt: now + 3_600_000, label: 'Gemini 5h', pool: 'gemini' },
+      { remaining: 97.3, minutes: 10_080, resetsAt: now + 86_400_000, label: 'Gemini 7d', pool: 'gemini' },
+      { remaining: 100, minutes: 300, label: 'Claude/GPT 5h', pool: 'claude_gpt' },
+      { remaining: 100, minutes: 10_080, label: 'Claude/GPT 7d', pool: 'claude_gpt' },
+    ],
+  };
+
+  assert.equal(quotaRemainingPercentForModel(twoPoolQuota, 'claude-opus-5-5', now), 100);
+  assert.equal(quotaRemainingPercentForModel(twoPoolQuota, 'antigravity/claude-sonnet-5-5', now), 100);
+  assert.equal(quotaRemainingPercentForModel(twoPoolQuota, 'gemini-pro-orchestrator-argon', now), 89);
+  assert.equal(quotaRemainingPercentForModel(twoPoolQuota, 'gemini-4-neon', now), 89);
+  // Connection-level (no modelId) still computes the overall minimum across all active pools.
+  assert.equal(quotaRemainingPercentForModel(twoPoolQuota, undefined, now), 89);
+
+  // Legacy label-only windows (without explicit `pool` field) still isolate cleanly.
+  const labelOnlyQuota: RouteQuota = {
+    observedAt: now,
+    credits: false,
+    windows: [
+      { remaining: 42.2, minutes: 300, label: 'Gemini 5h' },
+      { remaining: 93.4, minutes: 300, label: 'Claude/GPT 5h' },
+    ],
+  };
+  assert.equal(quotaRemainingPercentForModel(labelOnlyQuota, 'claude-opus-5-5', now), 93);
+  assert.equal(quotaRemainingPercentForModel(labelOnlyQuota, 'gemini-pro-orchestrator', now), 42);
+
+  // Explicit `window.models` takes precedence and keeps unscoped connection-wide windows.
+  const explicitModelsQuota: RouteQuota = {
+    observedAt: now,
+    credits: false,
+    windows: [
+      { remaining: 70, label: 'Flash', models: ['google/gemini-2.5-flash'] },
+      { remaining: 20, label: 'Pro', models: ['gemini-2.5-pro'] },
+      { remaining: 85, label: 'Account' },
+    ],
+  };
+  assert.deepEqual(
+    selectQuotaWindowsForModel(explicitModelsQuota.windows, 'antigravity/gemini-2.5-flash-preview').map((w) => w.label),
+    ['Flash', 'Account'],
+  );
+  assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'gemini-2.5-flash-preview', now), 70);
+  assert.equal(quotaRemainingPercentForModel(explicitModelsQuota, 'gemini-2.5-pro', now), 20);
+
+  // Partial-pool snapshot never leaks Gemini quota onto Claude models.
+  const geminiOnlyQuota: RouteQuota = {
+    observedAt: now,
+    credits: false,
+    windows: [{ remaining: 55, label: 'Gemini 5h', pool: 'gemini' }],
+  };
+  assert.equal(quotaRemainingPercentForModel(geminiOnlyQuota, 'claude-opus-5-5', now), undefined);
+  assert.equal(quotaRemainingPercentForModel(geminiOnlyQuota, 'gemini-4-carbon', now), 55);
+
+  // Expired windows are excluded before computing the minimum.
+  const expiredGemini5h: RouteQuota = {
+    observedAt: now - 7_200_000,
+    credits: false,
+    windows: [
+      { remaining: 10, minutes: 300, resetsAt: now - 1_000, label: 'Gemini 5h', pool: 'gemini' },
+      { remaining: 97.3, minutes: 10_080, resetsAt: now + 86_400_000, label: 'Gemini 7d', pool: 'gemini' },
+    ],
+  };
+  assert.equal(quotaRemainingPercentForModel(expiredGemini5h, 'gemini-pro-orchestrator', now), 97);
+
+  // Unscoped single-pool providers remain unaffected.
+  const codexSinglePool: RouteQuota = {
+    observedAt: now,
+    credits: false,
+    windows: [
+      { remaining: 64.4, minutes: 300, resetsAt: now + 3_600_000 },
+      { remaining: 81.9, minutes: 10_080, resetsAt: now + 86_400_000 },
+    ],
+  };
+  assert.equal(quotaRemainingPercentForModel(codexSinglePool, 'gpt-5.4', now), 64);
 });
