@@ -82,6 +82,7 @@ export function PresetGrid({
   language,
   value,
   onSelect,
+  fillHeight = false,
 }: {
   entity: AvatarEntityKind;
   style: AvatarStyleId;
@@ -89,6 +90,7 @@ export function PresetGrid({
   language: MobileLanguage;
   value: EntityAvatarConfig;
   onSelect: (config: EntityAvatarConfig) => void;
+  fillHeight?: boolean;
 }) {
   const { theme } = useMobileTheme();
   const packs = avatarStylePacks(entity);
@@ -124,7 +126,7 @@ export function PresetGrid({
   }, [style]);
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, fillHeight ? styles.containerFill : null]}>
       {packs.length > 1 ? (
         <ScrollView
           ref={styleBar}
@@ -184,7 +186,7 @@ export function PresetGrid({
         keyExtractor={(item) => item.group}
         getItemLayout={(_, index) => ({ length: SECTION_HEIGHT, offset: index * SECTION_HEIGHT, index })}
         windowSize={3}
-        style={styles.list}
+        style={fillHeight ? styles.listFill : styles.list}
         renderItem={({ item, index }) => (
           <PresetSectionView
             section={item}
@@ -204,6 +206,7 @@ export function PresetGrid({
 
 const styles = StyleSheet.create({
   container: { flexShrink: 1, gap: 10 },
+  containerFill: { flex: 1 },
   styleScroll: { flexGrow: 0 },
   styleBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 },
   stylePill: {
@@ -215,6 +218,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   list: { maxHeight: 356, flexShrink: 1 },
+  listFill: { flex: 1 },
   title: { fontSize: 14, fontWeight: '600', lineHeight: 32, height: 32 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: {

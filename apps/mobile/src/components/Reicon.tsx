@@ -82,7 +82,9 @@ export type ReiconName =
   | 'laptop'
   | 'qrCode'
   | 'keyboard'
-  | 'activity';
+  | 'activity'
+  | 'edit'
+  | 'maximize';
 
 interface ReiconProps {
   name: ReiconName;
@@ -933,6 +935,24 @@ export const Reicon = React.memo(function Reicon({
         {name === 'activity' && (
           <Path
             d="M3 12h4l2.5-7 5 14 2.5-7H21"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'edit' && (
+          <Path
+            d="M15.8 4.4a2.1 2.1 0 0 1 2.97 2.97L8.6 17.54l-4.1 1.13 1.13-4.1L15.8 4.4Z"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'maximize' && (
+          <Path
+            d="M14.5 4.5h5v5M19.5 4.5 13.75 10.25M9.5 19.5h-5v-5M4.5 19.5l5.75-5.75"
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"
