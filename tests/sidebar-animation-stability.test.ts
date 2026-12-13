@@ -47,23 +47,23 @@ test('AC-1b: stabilizeQueryData preserves exact flow summary row object identity
 
 test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder lists and App excludes runs:delta; FlowCanvas ticks live duration', () => {
   const sidebarSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/Sidebar.tsx'), 'utf8');
-  // Every dynamic flow/roster/section <For> must declare an explicit keyed selector to prevent DOM remounts.
-  const requiredKeyedPatterns = [
+  // Every dynamic flow/roster/section <For> in Sidebar.tsx must declare an explicit keyed selector.
+  const requiredSidebarPatterns = [
     /<For\s+each=\{waitingFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
-    /<For\s+each=\{pinnedFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
     /<For\s+each=\{regularFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
     /<For\s+each=\{groupedFlowSections\(\)\}\s+keyed=\{\(section\)\s*=>\s*section\.group\.id\}>/,
     /<For\s+each=\{section\(\)\.items\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
     /<For\s+each=\{ungroupedFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
     /<For\s+each=\{waitingRoster\(\)\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
-    /<For\s+each=\{pinnedRoster\(\)\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
     /<For\s+each=\{regularRoster\(\)\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
     /<For\s+each=\{groupedSections\(\)\}\s+keyed=\{\(section\)\s*=>\s*section\.group\.id\}>/,
     /<For\s+each=\{section\(\)\.items\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
     /<For\s+each=\{ungroupedItems\(\)\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
+    /<For\s+each=\{focused\(\)\.items\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
+    /<For\s+each=\{focused\(\)\.items\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
   ];
-  for (const pattern of requiredKeyedPatterns) {
-    assert.match(sidebarSrc, pattern, `Expected keyed <For> matching ${pattern}`);
+  for (const pattern of requiredSidebarPatterns) {
+    assert.match(sidebarSrc, pattern, `Expected keyed <For> in Sidebar.tsx matching ${pattern}`);
   }
 
   const appSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/App.tsx'), 'utf8');

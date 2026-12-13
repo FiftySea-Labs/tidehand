@@ -128,6 +128,9 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.willReplyTo': 'Will reply to @{name}',
   'desktop.nav.windowControls': 'Window controls',
   'desktop.nav.workspace': 'Workspace',
+  'desktop.nav.filterAll': 'All',
+  'desktop.nav.filterByGroup': 'Filter by group',
+  'desktop.nav.collapsedGroupUnread': '{count} unread',
   'desktop.nav.groupTrustedDowngradeNotice':
     'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
 });

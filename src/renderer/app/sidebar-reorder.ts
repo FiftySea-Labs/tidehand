@@ -6,6 +6,22 @@ export function resolveDropPlacement(clientY: number, rect: { top: number; heigh
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
 
+/**
+ * Resolves drop placement for roughly square pinned dock tiles using horizontal midpoint,
+ * falling back to vertical midpoint for wide list rows or vertical-only synthetic events.
+ */
+export function resolveTileDropPlacement(
+  point: { clientX: number; clientY: number },
+  rect: { left: number; width: number; top: number; height: number },
+): DropPlacement {
+  const isTileGeometry = rect.width > 0 && rect.height > 0 && rect.width <= rect.height * 1.8;
+  const horizontalHit = isTileGeometry && point.clientX >= rect.left && point.clientX <= rect.left + rect.width;
+  if (horizontalHit) {
+    return point.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+  }
+  return resolveDropPlacement(point.clientY, rect);
+}
+
 export function isSameSidebarItemRef(a: SidebarItemRef, b: SidebarItemRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }

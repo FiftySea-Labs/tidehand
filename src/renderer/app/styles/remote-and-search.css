@@ -233,8 +233,4 @@
 .sidebar-row-wrap > .sidebar-row {
   flex: 1 1 auto;
   min-width: 0;
-  transition: padding-right 140ms ease;
-}
-.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within, .is-menu-open) > .sidebar-row {
-  padding-right: 38px;
 }
