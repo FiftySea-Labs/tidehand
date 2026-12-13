@@ -1512,3 +1512,142 @@ test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer t
     cleanup();
   }
 });
+
+test('proactive_feedback preserves full unclipped text in payload for briefings and feedback_block messages', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('bots', { id: 'b-pro', version: 1, name: 'Ops BOT', updatedAt: now });
+    store.put('bot_sessions', {
+      id: 's-pro',
+      version: 1,
+      botId: 'b-pro',
+      purpose: 'chat',
+      title: 'Main',
+      lastAssistantMessageAt: now - 5_000,
+      lastReadAt: now - 60_000,
+      updatedAt: now - 5_000,
+    });
+
+    const longBriefingText = `${'Briefing line 1 with detailed portfolio analysis.\n'.repeat(10)}Final actionable tail.`;
+    store.put('pending_briefings', {
+      id: 'br-long',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      sourceKind: 'heartbeat',
+      sourceKey: 'heartbeat:b-pro',
+      sourceLabel: 'Initiative',
+      title: 'Initiative',
+      summary: longBriefingText,
+      dataSources: [],
+      createdAt: now - 10_000,
+      deliverAfterMs: now + 60_000,
+    });
+
+    const longFeedbackMsg = `${'Paragraph A of proactive reminder.\n'.repeat(10)}Final feedback tail.`;
+    store.put('messages', {
+      id: 'm-long-fb',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      role: 'assistant',
+      text: longFeedbackMsg,
+      createdAt: now - 8_000,
+      uiBlocks: [
+        {
+          id: 'blk-long-fb',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b-pro',
+          sourceLabel: 'Initiative',
+          dataSources: [],
+          actions: [{ id: 'a1', label: 'Inspect', prompt: 'Inspect now' }],
+          feedbackState: 'active',
+          createdAt: now - 8_000,
+        },
+      ],
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const snap = inbox.collectSnapshot();
+
+    const briefingItem = snap.items.find((i) => i.ref === 'briefing:br-long');
+    assert.ok(briefingItem);
+    assert.ok(briefingItem.summary.length <= 260);
+    assert.equal((briefingItem.payload.briefing as { summary?: string }).summary, longBriefingText);
+
+    const fbItem = snap.items.find((i) => i.ref === 'm-long-fb:blk-long-fb');
+    assert.ok(fbItem);
+    assert.ok(fbItem.summary.length <= 260);
+    assert.equal(fbItem.payload.messageText, longFeedbackMsg.trim());
+
+    // Redundant messageText already covered by block.reason is omitted.
+    store.put('messages', {
+      id: 'm-dup-fb',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      role: 'assistant',
+      text: 'Exact duplicate notice.',
+      createdAt: now - 7_000,
+      uiBlocks: [
+        {
+          id: 'blk-dup-fb',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b-pro',
+          sourceLabel: 'Initiative',
+          reason: 'Exact duplicate notice.',
+          dataSources: [],
+          actions: [{ id: 'a2', label: 'Ack', prompt: 'Ack' }],
+          feedbackState: 'active',
+          createdAt: now - 7_000,
+        },
+      ],
+    });
+
+    // Cumulative messageText budget caps total bytes well below Relay's 700 KiB frame ceiling.
+    const bigCjkMsg = '详'.repeat(2_000);
+    for (let idx = 0; idx < 60; idx += 1) {
+      store.put('messages', {
+        id: `m-budget-${idx}`,
+        botId: 'b-pro',
+        sessionId: 's-pro',
+        role: 'assistant',
+        text: bigCjkMsg,
+        createdAt: now - 10_000 - idx * 10,
+        uiBlocks: [
+          {
+            id: `blk-budget-${idx}`,
+            kind: 'proactive_feedback',
+            sourceKind: 'heartbeat',
+            sourceKey: 'heartbeat:b-pro',
+            sourceLabel: 'Initiative',
+            dataSources: [],
+            actions: [{ id: `act-${idx}`, label: 'Check', prompt: 'Check' }],
+            feedbackState: 'active',
+            createdAt: now - 10_000 - idx * 10,
+          },
+        ],
+      });
+    }
+
+    const budgetedSnap = inbox.collectSnapshot();
+    const dupItem = budgetedSnap.items.find((i) => i.ref === 'm-dup-fb:blk-dup-fb');
+    assert.ok(dupItem);
+    assert.equal(dupItem.payload.messageText, undefined);
+
+    let totalAttachedBytes = 0;
+    let omittedCount = 0;
+    for (const it of budgetedSnap.items) {
+      if (it.kind !== 'proactive_feedback' || it.payload.subkind !== 'feedback_block') continue;
+      if (typeof it.payload.messageText === 'string') {
+        totalAttachedBytes += Buffer.byteLength(it.payload.messageText, 'utf8');
+      } else if (it.ref.startsWith('m-budget-')) {
+        omittedCount += 1;
+      }
+    }
+    assert.ok(totalAttachedBytes <= 180 * 1024, `expected <= 180 KiB, got ${totalAttachedBytes}`);
+    assert.ok(omittedCount > 0, 'expected older feedback_block items beyond budget to omit messageText');
+  } finally {
+    cleanup();
+  }
+});

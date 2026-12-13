@@ -514,4 +514,66 @@ describe('InboxPage', () => {
     ) as HTMLButtonElement[];
     expect(remoteFlowBtns.some((b) => b.textContent?.includes('Open browser'))).toBe(false);
   });
+
+  it('renders full deferred briefing text beyond 260-char clip and toggles inline Show full text / Show less', async () => {
+    const now = Date.now();
+    const fullBriefingSummary = `${'Overnight investment routine failed without delivering a report.\n'.repeat(6)}End of full briefing details.`;
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 1,
+      generatedAt: now,
+      items: [
+        {
+          id: 'proactive_feedback:briefing:br-long-1',
+          kind: 'proactive_feedback',
+          group: 'suggest',
+          ref: 'briefing:br-long-1',
+          createdAt: now - 5_000,
+          updatedAt: now - 5_000,
+          fingerprint: 'briefing:br-long-1',
+          availability: 'all',
+          blocking: false,
+          batchActions: ['dismiss'],
+          entity: { kind: 'bot', id: 'bot-1', name: 'Ops BOT', sessionId: 'sess-1' },
+          title: 'Initiative',
+          summary: `${fullBriefingSummary.replace(/\s+/g, ' ').slice(0, 120)}…`,
+          payload: {
+            subkind: 'briefing',
+            briefing: {
+              id: 'br-long-1',
+              title: 'Initiative',
+              summary: fullBriefingSummary,
+            },
+          },
+        },
+      ],
+      unreadConversations: [],
+      resolved: [],
+      counts: { decide: 0, fix: 0, suggest: 1, actionable: 0, totalPending: 1, unread: 0 },
+    };
+
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Ops BOT', archived: false }],
+      },
+    });
+    await flushUi(5);
+
+    const card = view.container.querySelector(
+      'article.uinbox-card[data-item-id="proactive_feedback:briefing:br-long-1"]',
+    ) as HTMLElement | null;
+    expect(card).not.toBeNull();
+    const sub = card?.querySelector('.uinbox-inline-sub') as HTMLElement | null;
+    expect(sub?.textContent).toContain('End of full briefing details.');
+    expect(sub?.classList.contains('is-clamped')).toBe(true);
+    expect(card?.querySelector('.uinbox-deferred-note')?.textContent).toContain('Pending briefing');
+
+    const toggleBtn = card?.querySelector('button.uinbox-tech-toggle') as HTMLButtonElement | null;
+    expect(toggleBtn?.textContent).toContain('Show full text');
+    toggleBtn!.click();
+    await flushUi();
+    expect(sub?.classList.contains('is-clamped')).toBe(false);
+    expect(toggleBtn?.textContent).toContain('Show less');
+  });
 });

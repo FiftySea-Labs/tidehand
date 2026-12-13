@@ -43,6 +43,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { AttentionCardHeader } from './attention-card/AttentionCardHeader';
+import { ExpandablePreviewQuote } from './attention-card/ExpandablePreviewQuote';
 import { extractLegacyOptions, mapMobileAttentionIcon } from './attention-card/helpers';
 import { attentionCardStyles as styles } from './attention-card/styles';
 
@@ -634,11 +635,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{pv.recipient}</Text>
           </View>
           {pv.messagePreview ? (
-            <View style={[styles.quoteBox, { borderLeftColor: theme.colors.fieldBorder }]}>
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }} numberOfLines={4}>
-                {pv.messagePreview}
-              </Text>
-            </View>
+            <ExpandablePreviewQuote resetKey={item.id} text={pv.messagePreview} language={language} tone="primary" />
           ) : null}
         </View>
       );
@@ -755,11 +752,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
           <Text style={{ color: theme.colors.text, fontSize: theme.typography.base, lineHeight: 20 }}>{pv.note}</Text>
         ) : null}
         {pv.messagePreview ? (
-          <View style={[styles.quoteBox, { borderLeftColor: theme.colors.fieldBorder }]}>
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 }} numberOfLines={4}>
-              {pv.messagePreview}
-            </Text>
-          </View>
+          <ExpandablePreviewQuote resetKey={item.id} text={pv.messagePreview} language={language} tone="secondary" />
         ) : null}
         {pv.rows.length > 0 ? (
           <View style={[styles.kvBox, { backgroundColor: theme.colors.quiet }]}>

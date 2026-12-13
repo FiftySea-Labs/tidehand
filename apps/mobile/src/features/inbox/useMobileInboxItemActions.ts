@@ -29,6 +29,7 @@ export function useMobileInboxItemActions(deps: {
     flowId?: string,
     sessionId?: string,
     groupId?: string,
+    runId?: string,
   ) => Promise<void>;
   fetchUnifiedInbox: (hostId?: string) => Promise<unknown>;
   dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ dismissedIds: string[]; undoToken?: string }>;
@@ -283,6 +284,7 @@ export function useMobileInboxItemActions(deps: {
           item.entity.kind === 'flow' ? item.entity.id : undefined,
           item.entity.sessionId,
           item.entity.kind === 'group' ? item.entity.id : undefined,
+          item.entity.runId,
         );
       },
     }),

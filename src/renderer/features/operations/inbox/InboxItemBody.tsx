@@ -1,6 +1,12 @@
 import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
-import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
-import { createSignal, Match, Show, Switch } from 'solid-js';
+import {
+  estimateTextLineOverflow,
+  formatInboxDiagnosticDetails,
+  formatLocalizedInboxTitle,
+  resolveInboxItemFullCopy,
+  type UnifiedInboxItem,
+} from '@tidehand/remote-protocol';
+import { createEffect, createSignal, Match, Show, Switch } from 'solid-js';
 import { go, normalizeDesktopNavigationTarget } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { AttentionCardView } from '../../../shared/execution/AttentionCardView';
@@ -59,6 +65,7 @@ export function InboxItemBody(props: {
 
   const [techOpen, setTechOpen] = createSignal(false);
   const [skillDiffOpen, setSkillDiffOpen] = createSignal(false);
+  const [copyExpanded, setCopyExpanded] = createSignal(false);
   const [editingMemory, setEditingMemory] = createSignal(false);
   const [memoryDraft, setMemoryDraft] = createSignal('');
   const [replyingFollowUp, setReplyingFollowUp] = createSignal(false);
@@ -66,6 +73,14 @@ export function InboxItemBody(props: {
 
   const item = () => props.item;
   const payload = () => item().payload ?? {};
+  createEffect(
+    () => item().id,
+    () => {
+      setCopyExpanded(false);
+      setTechOpen(false);
+      setSkillDiffOpen(false);
+    },
+  );
   const isReadOnlyRemote = () => Boolean(props.remoteActive && item().availability === 'read_only_remote');
   const embeddedAttention = () => payload().attention as AttentionItem | undefined;
 
@@ -74,21 +89,15 @@ export function InboxItemBody(props: {
     typeof payload().optimizationSuggestionId === 'string' ? (payload().optimizationSuggestionId as string) : undefined;
   const browserAuth = () => payload().browserAuthRequired as { profileKey?: string; profileName?: string } | undefined;
   const localizedRunError = () => formatInboxRunFailureMessage(item(), language());
+  const fullCopy = () =>
+    resolveInboxItemFullCopy(item(), {
+      localizedTitle: formatLocalizedInboxTitle(item(), translate),
+      localizedSummary: item().kind === 'switch_offer' ? localizedRunError() : undefined,
+    });
+  const summaryNeedsExpand = () => estimateTextLineOverflow(fullCopy().summary, 4, 84);
   const techText = () => {
-    const errorDetail = payload().errorDetail as
-      | { errRef?: string; protocolMessage?: string; reason?: string; toolLoop?: HostErrorDetails['toolLoop'] }
-      | undefined;
-    const rawError = typeof payload().error === 'string' ? payload().error : undefined;
-    const toolLoopSummary = formatToolLoopSummary(errorDetail?.toolLoop);
-    return [
-      rawError,
-      errorDetail?.reason,
-      toolLoopSummary,
-      errorDetail?.protocolMessage,
-      errorDetail?.errRef ? `ref: ${errorDetail.errRef}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const errorDetail = payload().errorDetail as { toolLoop?: HostErrorDetails['toolLoop'] } | undefined;
+    return formatInboxDiagnosticDetails(payload(), formatToolLoopSummary(errorDetail?.toolLoop));
   };
 
   const pairingInfo = () =>
@@ -112,8 +121,8 @@ export function InboxItemBody(props: {
     return 'settings/mcp';
   };
 
-  const memoryFullText = () => String(payload().text ?? item().summary);
-  const memoryPreviousText = () => (typeof payload().previousText === 'string' ? payload().previousText : undefined);
+  const memoryFullText = () => fullCopy().title;
+  const memoryPreviousText = () => fullCopy().previousText;
   const isFeedbackBlock = () => payload().subkind === 'feedback_block';
 
   return (
@@ -121,9 +130,25 @@ export function InboxItemBody(props: {
       fallback={
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{formatLocalizedInboxTitle(item(), translate)}</p>
-            <Show when={item().summary && item().summary !== item().title}>
-              <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={fullCopy().isDeferredBriefing}>
+              <p class="uinbox-deferred-note">{translate('inbox.status.deferredBriefing')}</p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
             </Show>
           </div>
           <div class="uinbox-inline-actions">
@@ -201,8 +226,23 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'switch_offer'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
-            <p class="uinbox-inline-sub">{localizedRunError() ?? item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
+            </Show>
           </div>
           <div class="uinbox-inline-actions">
             <Action
@@ -301,7 +341,7 @@ export function InboxItemBody(props: {
                 onClick={() => setTechOpen((v) => !v)}
               >
                 <Icon name={techOpen() ? 'down' : 'next'} size="xs" />
-                <span>{t('desktop.operations.diagnosticDetails')}</span>
+                <span>{translate('inbox.action.diagnosticDetails')}</span>
               </button>
             </Show>
             <Show when={isFlowFailure() && linkedOptId()}>
@@ -354,8 +394,23 @@ export function InboxItemBody(props: {
       >
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
-            <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
+            </Show>
           </div>
           <div class="uinbox-inline-actions">
             <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
@@ -395,8 +450,23 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'schedule_or_watcher_paused'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
-            <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
+            </Show>
           </div>
           <div class="uinbox-inline-actions">
             <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
@@ -492,13 +562,22 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'skill_learning_suggestion'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">
-              {typeof payload().targetSkillName === 'string' && payload().targetSkillName
-                ? `${String(payload().targetSkillName)} · ${item().title}`
-                : item().title}
-            </p>
-            <Show when={item().summary && item().summary !== item().title}>
-              <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
             </Show>
             <Show when={typeof payload().diffPreview === 'string' && String(payload().diffPreview).trim().length > 0}>
               <button
@@ -536,9 +615,22 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'follow_up'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{formatLocalizedInboxTitle(item(), translate)}</p>
-            <Show when={item().summary && item().summary !== item().title}>
-              <p class="uinbox-inline-sub">{item().summary}</p>
+            <p class="uinbox-inline-title">{fullCopy().title}</p>
+            <Show when={fullCopy().summary}>
+              <p class={`uinbox-inline-sub${summaryNeedsExpand() && !copyExpanded() ? ' is-clamped' : ''}`}>
+                {fullCopy().summary}
+              </p>
+            </Show>
+            <Show when={summaryNeedsExpand()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={copyExpanded() ? 'true' : 'false'}
+                onClick={() => setCopyExpanded((v) => !v)}
+              >
+                <Icon name={copyExpanded() ? 'down' : 'next'} size="xs" />
+                <span>{translate(copyExpanded() ? 'inbox.action.showLess' : 'inbox.action.showMore')}</span>
+              </button>
             </Show>
           </div>
           <Show when={!replyingFollowUp()}>

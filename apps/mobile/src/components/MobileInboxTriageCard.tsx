@@ -1,8 +1,12 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { formatInboxRunFailureMessage } from '@tidehand/i18n';
+import React, { useEffect, useState } from 'react';
+import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import {
+  estimateInboxCopyOverflow,
+  estimateTextLineOverflow,
+  formatInboxDiagnosticDetails,
   formatLocalizedInboxTitle,
+  resolveInboxItemFullCopy,
   resolveInboxItemKindLabelKey,
   type UnifiedInboxItem,
 } from '@tidehand/remote-protocol';
@@ -45,6 +49,20 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   const [replying, setReplying] = useState(false);
   const [replyDraft, setReplyDraft] = useState('');
   const [skillDiffOpen, setSkillDiffOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [titleClipped, setTitleClipped] = useState(false);
+  const [summaryClipped, setSummaryClipped] = useState(false);
+  const [prevTextClipped, setPrevTextClipped] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
+
+  // Reset per-card local disclosure state when FlatList recycles cells across items or hosts.
+  useEffect(() => {
+    setExpanded(false);
+    setDiagOpen(false);
+    setSkillDiffOpen(false);
+    setReplying(false);
+    setReplyDraft('');
+  }, [item.entity.hostId, item.id]);
 
   const tInbox = (key: string, params?: Record<string, string | number>) =>
     (tMobile as (l: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(language, key, params);
@@ -68,18 +86,59 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
       ? item.payload.diffPreview.trim()
       : '';
   const localizedRunError = formatInboxRunFailureMessage(item, language);
-  const renderedTitle = (() => {
+  const localizedTitleOverride = (() => {
     if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) {
       return localizedRunError;
     }
     const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
     return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
   })();
-  const renderedSummary = (() => {
-    if (item.kind === 'switch_offer' && localizedRunError) return localizedRunError;
-    if ((item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') && localizedRunError) return '';
-    return item.summary && item.summary !== item.title ? item.summary : '';
+  const fullCopy = resolveInboxItemFullCopy(item, {
+    localizedTitle: localizedTitleOverride,
+    localizedSummary: item.kind === 'switch_offer' && localizedRunError ? localizedRunError : undefined,
+  });
+  const diagnosticText = (() => {
+    if (item.kind !== 'failed_bot_turn' && item.kind !== 'failed_flow_run') return '';
+    const errorDetail = item.payload.errorDetail as { toolLoop?: HostErrorDetails['toolLoop'] } | undefined;
+    return formatInboxDiagnosticDetails(item.payload, formatToolLoopSummary(errorDetail?.toolLoop));
   })();
+  const renderedTitle = fullCopy.title;
+  const renderedSummary = fullCopy.summary;
+  const renderedPreviousText = fullCopy.previousText ?? '';
+
+  // Reset text-layout overflow measurements whenever displayed copy changes in place.
+  useEffect(() => {
+    setTitleClipped(false);
+    setSummaryClipped(false);
+    setPrevTextClipped(false);
+  }, [item.entity.hostId, item.id, renderedTitle, renderedSummary, renderedPreviousText]);
+
+  const previousTextOverflow =
+    prevTextClipped || (renderedPreviousText ? estimateTextLineOverflow(renderedPreviousText, 1, 48) : false);
+  const canExpand =
+    expanded ||
+    titleClipped ||
+    summaryClipped ||
+    previousTextOverflow ||
+    estimateInboxCopyOverflow(renderedTitle, renderedSummary);
+  const isTextSelectable = expanded && !selectMode;
+
+  const toggleExpanded = () => {
+    if (!theme.reduceMotion && Platform.OS === 'ios') {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    setExpanded((prev) => !prev);
+  };
+
+  const handleCopyPress = () => {
+    if (selectMode) {
+      if (canBatch) onToggleSelect?.(item.id);
+      return;
+    }
+    if (canExpand) {
+      toggleExpanded();
+    }
+  };
 
   return (
     <View
@@ -123,9 +182,17 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
             {tInbox(resolveInboxItemKindLabelKey(item))}
           </Text>
         </View>
-        {item.entity.kind !== 'system' ? (
-          <Pressable hitSlop={8} onPress={() => actions.onOpenSource(item)}>
-            <Reicon name="chevronRight" size={14} boxSize={16} color={theme.colors.muted} />
+        {fullCopy.sourceLinkKind !== 'none' ? (
+          <Pressable
+            hitSlop={8}
+            onPress={() => actions.onOpenSource(item)}
+            accessibilityRole="button"
+            style={styles.sourceLinkBtn}
+          >
+            <Text style={[styles.sourceLinkText, { color: theme.colors.muted }]} numberOfLines={1}>
+              {tInbox(fullCopy.sourceLinkKind === 'run' ? 'inbox.action.openRun' : 'inbox.action.openChat')}
+            </Text>
+            <Reicon name="chevronRight" size={12} boxSize={14} color={theme.colors.muted} />
           </Pressable>
         ) : null}
       </View>
@@ -166,13 +233,120 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
             </Text>
           </View>
         ) : null}
-        <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
-          {renderedTitle}
-        </Text>
-        {renderedSummary ? (
-          <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>
-            {renderedSummary}
+        <Pressable
+          disabled={selectMode ? !canBatch : !canExpand || expanded}
+          onPress={handleCopyPress}
+          accessibilityRole={
+            selectMode ? (canBatch ? 'checkbox' : undefined) : !expanded && canExpand ? 'button' : undefined
+          }
+          accessibilityState={
+            selectMode
+              ? canBatch
+                ? { checked: Boolean(selected) }
+                : undefined
+              : !expanded && canExpand
+                ? { expanded: false }
+                : undefined
+          }
+          style={styles.copyRegion}
+        >
+          {renderedPreviousText ? (
+            <Text
+              style={[styles.previousText, { color: theme.colors.muted }]}
+              numberOfLines={expanded ? undefined : 1}
+              selectable={isTextSelectable}
+              onTextLayout={(e) => {
+                if (!expanded && e.nativeEvent.lines.length > 1) {
+                  setPrevTextClipped(true);
+                }
+              }}
+            >
+              {renderedPreviousText}
+            </Text>
+          ) : null}
+          <Text
+            style={[styles.title, { color: theme.colors.text }]}
+            numberOfLines={expanded ? undefined : 3}
+            selectable={isTextSelectable}
+            onTextLayout={(e) => {
+              if (!expanded && e.nativeEvent.lines.length > 3) {
+                setTitleClipped(true);
+              }
+            }}
+          >
+            {renderedTitle}
           </Text>
+          {renderedSummary ? (
+            <Text
+              style={[styles.summary, { color: theme.colors.textSecondary }]}
+              numberOfLines={expanded ? undefined : 3}
+              selectable={isTextSelectable}
+              onTextLayout={(e) => {
+                if (!expanded && e.nativeEvent.lines.length > 3) {
+                  setSummaryClipped(true);
+                }
+              }}
+            >
+              {renderedSummary}
+            </Text>
+          ) : null}
+          {fullCopy.isDeferredBriefing ? (
+            <Text style={[styles.deferredNote, { color: theme.colors.muted }]}>
+              {tInbox('inbox.status.deferredBriefing')}
+            </Text>
+          ) : null}
+          {!selectMode && canExpand ? (
+            <Pressable
+              hitSlop={10}
+              onPress={toggleExpanded}
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              style={styles.expandHintRow}
+            >
+              <Reicon
+                name={expanded ? 'chevronUp' : 'chevronDown'}
+                size={12}
+                boxSize={14}
+                color={expanded ? theme.colors.muted : theme.colors.accent}
+              />
+              <Text style={[styles.expandHintText, { color: expanded ? theme.colors.muted : theme.colors.accent }]}>
+                {tInbox(expanded ? 'inbox.action.showLess' : 'inbox.action.showMore')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </Pressable>
+        {diagnosticText ? (
+          <>
+            <Pressable
+              onPress={() => setDiagOpen((prev) => !prev)}
+              style={styles.crossLinkRow}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: diagOpen }}
+            >
+              <Reicon
+                name={diagOpen ? 'chevronDown' : 'chevronRight'}
+                size={12}
+                boxSize={14}
+                color={theme.colors.muted}
+              />
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
+                {tInbox('inbox.action.diagnosticDetails')}
+              </Text>
+            </Pressable>
+            {diagOpen ? (
+              <View style={[styles.diffBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+                <Text
+                  selectable
+                  style={[
+                    styles.diffText,
+                    { color: theme.colors.textSecondary, fontFamily: theme.typography.fontMono },
+                  ]}
+                >
+                  {diagnosticText}
+                </Text>
+              </View>
+            ) : null}
+          </>
         ) : null}
         {skillDiffPreview ? (
           <>
@@ -479,11 +653,30 @@ const styles = StyleSheet.create({
   kindLabel: {
     fontSize: 12,
     fontWeight: '500',
+    flexShrink: 0,
+  },
+  sourceLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  sourceLinkText: {
+    fontSize: 12,
+    fontWeight: '500',
   },
   body: {
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 8,
+  },
+  copyRegion: {
+    gap: 6,
+  },
+  previousText: {
+    fontSize: 12,
+    lineHeight: 17,
+    textDecorationLine: 'line-through',
   },
   title: {
     fontSize: 14.5,
@@ -492,7 +685,22 @@ const styles = StyleSheet.create({
   },
   summary: {
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
+  },
+  deferredNote: {
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  expandHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingTop: 2,
+    alignSelf: 'flex-start',
+  },
+  expandHintText: {
+    fontSize: 12,
+    fontWeight: '500',
   },
   actionsRow: {
     flexDirection: 'row',

@@ -6,6 +6,7 @@ export * from './attention-lineage';
 export * from './trusted-upgrade-eligibility';
 export * from './entity-attention';
 export * from './inbox';
+export * from './inbox-card-copy';
 export * from './version';
 export * from './messages';
 export * from './message-trigger';

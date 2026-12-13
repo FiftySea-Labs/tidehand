@@ -15,11 +15,25 @@ export const INBOX_TRIAGE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const CHANNEL_ERROR_HYSTERESIS_MS = 30_000;
 export const INBOX_UNDO_TTL_MS = 5 * 60_000;
 export const INBOX_MAX_UNDO_ENTRIES = 64;
+export const MAX_INBOX_DETAIL_TEXT_LENGTH = 2_000;
+/** Cumulative UTF-8 byte budget for optional `feedback_block` `messageText` payloads per snapshot (well below Relay's 700 KiB frame limit). */
+export const MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES = 180 * 1024;
 
 export function clipInboxText(value: unknown, max = 260): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.replace(/\s+/g, ' ').trim();
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+/**
+ * Bounds full detail text attached to Inbox payloads while preserving line breaks
+ * so clients can expand long reminders without unbounded snapshot payloads.
+ */
+export function boundInboxDetailText(value: unknown, max = MAX_INBOX_DETAIL_TEXT_LENGTH): string {
+  if (typeof value !== 'string') return '';
+  const normalized = value.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
 }
 
 /**

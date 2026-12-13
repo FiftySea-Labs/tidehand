@@ -14,6 +14,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   buildLegacyInboxSnapshot,
+  estimateTextLineOverflow,
   formatLocalizedInboxTitle,
   resolveInboxItemKindLabelKey,
   UNIFIED_INBOX_GROUPS,
@@ -31,6 +32,7 @@ import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTa
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
 import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
+import { buildMobileEntitySourceRoute } from '../../src/features/inbox/inboxSourceRoute';
 import {
   useMobileInboxItemActions,
   type MobileInboxUndoKind,
@@ -127,6 +129,7 @@ export default function InboxTab() {
   const [busy, setBusy] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [expandedHandledKeys, setExpandedHandledKeys] = useState<Set<string>>(() => new Set());
   const [reviewingSuggestion, setReviewingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
   const [undoBanner, setUndoBanner] = useState<{
     message: string;
@@ -305,6 +308,15 @@ export default function InboxTab() {
     });
   }, []);
 
+  const toggleHandledExpand = useCallback((key: string) => {
+    setExpandedHandledKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set());
     setSelectMode(false);
@@ -340,24 +352,13 @@ export default function InboxTab() {
   );
 
   const handleOpenEntitySource = useCallback(
-    async (hostId: string, botId?: string, flowId?: string, sessionId?: string, groupId?: string) => {
+    async (hostId: string, botId?: string, flowId?: string, sessionId?: string, groupId?: string, runId?: string) => {
       if (hostId && hostId !== activeHostId) {
         await switchHost(hostId);
       }
-      if (groupId) {
-        router.push(
-          sessionId
-            ? `/groups/${encodeURIComponent(groupId)}?sessionId=${encodeURIComponent(sessionId)}`
-            : `/groups/${encodeURIComponent(groupId)}`,
-        );
-      } else if (botId) {
-        router.push(
-          sessionId
-            ? `/bots/${encodeURIComponent(botId)}?sessionId=${encodeURIComponent(sessionId)}`
-            : `/bots/${encodeURIComponent(botId)}`,
-        );
-      } else if (flowId) {
-        router.push(`/flows/${encodeURIComponent(flowId)}`);
+      const route = buildMobileEntitySourceRoute({ botId, flowId, sessionId, groupId, runId });
+      if (route) {
+        router.push(route as never);
       }
     },
     [activeHostId, router, switchHost],
@@ -596,7 +597,9 @@ export default function InboxTab() {
               onRespond={(attId, decision, opts) => handleRespondPending(row.hostId, attId, decision, opts)}
               onLoadFullPayload={(attId) => getAttentionFullPayload(attId, row.hostId)}
               onRespondSwitchOffer={respondSwitchOffer}
-              onOpenSource={(botId, flowId, sessionId) => handleOpenEntitySource(row.hostId, botId, flowId, sessionId)}
+              onOpenSource={(botId, flowId, sessionId) =>
+                handleOpenEntitySource(row.hostId, botId, flowId, sessionId, undefined, row.attention.runId)
+              }
             />
           </View>
         );
@@ -671,6 +674,11 @@ export default function InboxTab() {
       }
 
       const h = row.item;
+      const handledTitle = formatLocalizedInboxTitle(h, tInbox);
+      const handledSummary = h.summary && h.summary.trim() !== handledTitle.trim() ? h.summary.trim() : '';
+      const handledExpanded = expandedHandledKeys.has(row.key);
+      const handledCanExpand =
+        handledExpanded || Boolean(handledSummary) || estimateTextLineOverflow(handledTitle, 1, 44);
       return (
         <View
           style={[
@@ -690,14 +698,43 @@ export default function InboxTab() {
             },
           ]}
         >
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5 }} numberOfLines={1}>
-              {formatLocalizedInboxTitle(h, tInbox)}
+          <Pressable
+            disabled={!handledCanExpand || handledExpanded}
+            onPress={() => toggleHandledExpand(row.key)}
+            accessibilityRole={!handledExpanded && handledCanExpand ? 'button' : undefined}
+            accessibilityState={!handledExpanded && handledCanExpand ? { expanded: false } : undefined}
+            style={{ flex: 1, gap: 3 }}
+          >
+            <Text
+              style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 19 }}
+              numberOfLines={handledExpanded ? undefined : 1}
+              selectable={handledExpanded}
+            >
+              {handledTitle}
             </Text>
+            {handledExpanded && handledSummary ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }} selectable>
+                {handledSummary}
+              </Text>
+            ) : null}
             <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
               {h.entity.name} · {tInbox(resolveInboxItemKindLabelKey(h))}
             </Text>
-          </View>
+            {handledExpanded ? (
+              <Pressable
+                hitSlop={10}
+                onPress={() => toggleHandledExpand(row.key)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: true }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 2, alignSelf: 'flex-start' }}
+              >
+                <Reicon name="chevronUp" size={12} boxSize={14} color={theme.colors.muted} />
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+                  {tInbox('inbox.action.showLess')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </Pressable>
           {h.kind === 'flow_optimization' && h.status === 'applied' ? (
             <Pressable
               disabled={busy}
@@ -824,6 +861,7 @@ export default function InboxTab() {
     },
     [
       busy,
+      expandedHandledKeys,
       getAttentionFullPayload,
       handleOpenEntitySource,
       handleRespondPending,
@@ -837,6 +875,7 @@ export default function InboxTab() {
       showHostAlias,
       showUndo,
       theme,
+      toggleHandledExpand,
       toggleSelect,
       tInbox,
       undismissInboxItems,
