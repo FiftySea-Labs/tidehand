@@ -2,6 +2,13 @@
 
 .th-toast-region {
   position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
   bottom: var(--toast-bottom-offset, 24px);
   left: var(--toast-center-x, 50%);
   transform: translateX(-50%);
@@ -149,8 +156,7 @@
 }
 
 .th-toast-action-btn.is-accent:hover {
-  background: var(--accent-wash);
-  filter: brightness(0.97);
+  background: color-mix(in srgb, var(--accent-wash) 84%, var(--accent) 16%);
 }
 
 .th-toast-shortcut {
@@ -208,6 +214,15 @@
     opacity: 0;
     transform: translateY(4px) scale(0.98);
   }
+}
+
+:root[data-motion="reduce"] .th-toast-region,
+:root[data-motion="reduce"] .th-toast-pill,
+:root[data-motion="reduce"] .th-toast-pill[data-state="exiting"],
+:root[data-motion="reduce"] .th-toast-action-btn,
+:root[data-motion="reduce"] .th-toast-close-btn {
+  animation: none;
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

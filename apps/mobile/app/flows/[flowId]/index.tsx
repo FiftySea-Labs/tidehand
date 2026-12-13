@@ -223,7 +223,10 @@ export default function FlowDetailScreen() {
           ? {
               secondaryAction: {
                 label: tMobile(language, 'inbox.flowOpt.runNow'),
-                onPress: () => launchRunRef.current(),
+                onPress: () => {
+                  if (unmountedRef.current) return;
+                  launchRunRef.current();
+                },
               },
             }
           : {}),
@@ -234,13 +237,16 @@ export default function FlowDetailScreen() {
                 icon: 'undo',
                 accent: true,
                 onPress: () => {
+                  if (unmountedRef.current) return;
                   const token = options.undoToken!;
                   void (async () => {
                     try {
                       const res = await undoFlowOptimization(token);
+                      if (unmountedRef.current) return;
                       if (res.flow) setFlow(res.flow);
                       loadDetailRef.current();
                     } catch (err) {
+                      if (unmountedRef.current) return;
                       setErrorBanner(formatRemoteErrorMessage(err, language));
                     }
                   })();
@@ -263,6 +269,7 @@ export default function FlowDetailScreen() {
       unmountedRef.current = true;
       flowSchedulesTransitionRef.current.cancel();
       addStepTransitionRef.current.cancel();
+      mobileToast.dismiss('flow-retro', { immediate: true });
     };
   }, []);
 

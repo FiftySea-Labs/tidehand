@@ -1,5 +1,5 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import type { InboxBatchActionType } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -40,9 +40,15 @@ export const MobileInboxFloatingDock = React.memo(function MobileInboxFloatingDo
   onBatchAction,
 }: MobileInboxFloatingDockProps) {
   const { theme } = useMobileTheme();
+  const [barHeight, setBarHeight] = useState(56);
   const showBatch = selectMode && totalSelectedCount > 0;
-  useMobileToastClearance('inbox-dock', toastClearanceActive ? bottomOffset + (showBatch ? 64 : 0) : 0);
+  useMobileToastClearance('inbox-dock', toastClearanceActive && showBatch ? bottomOffset + barHeight : 0);
   if (!showBatch) return null;
+
+  const handleBarLayout = (event: LayoutChangeEvent) => {
+    const measured = Math.round(event.nativeEvent.layout.height);
+    if (measured > 0) setBarHeight(measured);
+  };
 
   const tInbox = (key: string, params?: Record<string, string | number>) =>
     (tMobile as (l: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(language, key, params);
@@ -50,6 +56,7 @@ export const MobileInboxFloatingDock = React.memo(function MobileInboxFloatingDo
   return (
     <View pointerEvents="box-none" style={[styles.floatingDock, { bottom: bottomOffset }]}>
       <View
+        onLayout={handleBarLayout}
         style={[
           styles.floatingBar,
           {

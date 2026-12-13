@@ -32,15 +32,30 @@ export interface MobileToastRecord {
   action?: MobileToastAction;
   secondaryAction?: MobileToastAction;
   onDismiss?: () => void;
+  exiting: boolean;
   createdAt: number;
+}
+
+export interface MobileKeyboardAnchor {
+  /** Bottom offset when the software keyboard is closed (insets + dock height). */
+  closedBottom: number;
+  /** Measured height of the keyboard-attached composer dock. */
+  height: number;
 }
 
 export interface MobileToastSnapshot {
   items: readonly MobileToastRecord[];
+  /** Highest fixed bottom bar clearance (e.g. FloatingGlassTabBar, Inbox batch bar). */
   bottomClearance: number;
+  /** Active keyboard-attached composer clearance when closed. */
+  composerClosedBottom: number;
+  /** Active keyboard-attached composer height when lifted above the software keyboard. */
+  composerHeight: number;
 }
 
 const MAX_VISIBLE = 3;
+const EXIT_DURATION_MS = 140;
+const MIN_RESUME_REMAINING_MS = 1000;
 
 const DEFAULT_TONE_DURATION: Record<MobileToastTone, number> = {
   neutral: 2400,
@@ -51,25 +66,42 @@ const DEFAULT_TONE_DURATION: Record<MobileToastTone, number> = {
 };
 
 let activeItems: MobileToastRecord[] = [];
+let reduceMotionEnabled = false;
+let appBackgrounded = false;
 const queue: MobileToastRecord[] = [];
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const expireAtMs = new Map<string, number>();
+const pausedRemainingMs = new Map<string, number>();
 const clearances = new Map<string, number>();
+const keyboardAnchors = new Map<string, MobileKeyboardAnchor>();
 const listeners = new Set<() => void>();
-let snapshot: MobileToastSnapshot = { items: activeItems, bottomClearance: 0 };
+let snapshot: MobileToastSnapshot = {
+  items: activeItems,
+  bottomClearance: 0,
+  composerClosedBottom: 0,
+  composerHeight: 0,
+};
 let seq = 0;
 
-function computeMaxClearance(): number {
-  let max = 0;
+function computeClearances(): { bottomClearance: number; composerClosedBottom: number; composerHeight: number } {
+  let bottomClearance = 0;
   for (const val of clearances.values()) {
-    if (val > max) max = val;
+    if (val > bottomClearance) bottomClearance = val;
   }
-  return max;
+  let composerClosedBottom = 0;
+  let composerHeight = 0;
+  for (const anchor of keyboardAnchors.values()) {
+    if (anchor.closedBottom > composerClosedBottom) composerClosedBottom = anchor.closedBottom;
+    if (anchor.height > composerHeight) composerHeight = anchor.height;
+  }
+  return { bottomClearance, composerClosedBottom, composerHeight };
 }
 
 function emit(): void {
   snapshot = {
     items: activeItems,
-    bottomClearance: computeMaxClearance(),
+    ...computeClearances(),
   };
   for (const listener of listeners) {
     listener();
@@ -81,19 +113,31 @@ function nextId(): string {
   return `th-mtoast-${seq}`;
 }
 
-function clearItemTimer(id: string): void {
-  const handle = timers.get(id);
+function clearItemAutoTimer(id: string): void {
+  const handle = autoTimers.get(id);
   if (handle !== undefined) clearTimeout(handle);
-  timers.delete(id);
+  autoTimers.delete(id);
+  expireAtMs.delete(id);
+}
+
+function clearItemExitTimer(id: string): void {
+  const handle = exitTimers.get(id);
+  if (handle !== undefined) clearTimeout(handle);
+  exitTimers.delete(id);
 }
 
 function startItemTimer(id: string, duration: number): void {
-  clearItemTimer(id);
+  clearItemAutoTimer(id);
   if (duration <= 0) return;
+  if (appBackgrounded) {
+    pausedRemainingMs.set(id, duration);
+    return;
+  }
+  expireAtMs.set(id, Date.now() + duration);
   const handle = setTimeout(() => {
-    dismissInternal(id);
+    beginExitInternal(id);
   }, duration);
-  timers.set(id, handle);
+  autoTimers.set(id, handle);
 }
 
 function admitQueued(): void {
@@ -109,22 +153,47 @@ function admitQueued(): void {
   }
 }
 
-function dismissInternal(id: string): void {
-  clearItemTimer(id);
+function finalizeRemoveInternal(id: string): void {
+  clearItemAutoTimer(id);
+  clearItemExitTimer(id);
+  pausedRemainingMs.delete(id);
   const idx = activeItems.findIndex((item) => item.id === id);
-  if (idx !== -1) {
-    const removed = activeItems[idx];
-    activeItems = [...activeItems.slice(0, idx), ...activeItems.slice(idx + 1)];
-    admitQueued();
-    emit();
-    removed.onDismiss?.();
+  if (idx === -1) return;
+  const removed = activeItems[idx];
+  activeItems = [...activeItems.slice(0, idx), ...activeItems.slice(idx + 1)];
+  admitQueued();
+  emit();
+  removed.onDismiss?.();
+}
+
+function beginExitInternal(id: string, immediate = false): void {
+  const idx = activeItems.findIndex((item) => item.id === id);
+  if (idx === -1) {
+    const qIdx = queue.findIndex((item) => item.id === id);
+    if (qIdx !== -1) {
+      const [removed] = queue.splice(qIdx, 1);
+      removed.onDismiss?.();
+    }
     return;
   }
-  const qIdx = queue.findIndex((item) => item.id === id);
-  if (qIdx !== -1) {
-    const [removed] = queue.splice(qIdx, 1);
-    removed.onDismiss?.();
+  const current = activeItems[idx];
+  if (current.exiting && !immediate) return;
+  clearItemAutoTimer(id);
+  pausedRemainingMs.delete(id);
+
+  if (immediate || reduceMotionEnabled) {
+    finalizeRemoveInternal(id);
+    return;
   }
+
+  activeItems = [...activeItems.slice(0, idx), { ...current, exiting: true }, ...activeItems.slice(idx + 1)];
+  emit();
+
+  clearItemExitTimer(id);
+  const handle = setTimeout(() => {
+    finalizeRemoveInternal(id);
+  }, EXIT_DURATION_MS);
+  exitTimers.set(id, handle);
 }
 
 function resolveDuration(tone: MobileToastTone, options?: MobileToastOptions): number {
@@ -147,6 +216,7 @@ function showInternal(message: string, options?: MobileToastOptions): string {
   if (options?.id) {
     const activeIdx = activeItems.findIndex((item) => item.id === options.id);
     if (activeIdx !== -1) {
+      clearItemExitTimer(options.id);
       const updated: MobileToastRecord = {
         ...activeItems[activeIdx],
         message: trimmed,
@@ -157,8 +227,10 @@ function showInternal(message: string, options?: MobileToastOptions): string {
         action: options.action,
         secondaryAction: options.secondaryAction,
         onDismiss: options.onDismiss,
+        exiting: false,
       };
       activeItems = [...activeItems.slice(0, activeIdx), updated, ...activeItems.slice(activeIdx + 1)];
+      pausedRemainingMs.delete(options.id);
       startItemTimer(options.id, duration);
       emit();
       return options.id;
@@ -180,15 +252,29 @@ function showInternal(message: string, options?: MobileToastOptions): string {
     }
   }
 
-  // Deduplicate identical passive toasts.
+  // Deduplicate identical passive toasts: refresh timer ONLY for active toasts;
+  // queued toasts keep waiting without prematurely starting a timer.
   const isPassive = !options?.id && !options?.action && !options?.secondaryAction && !options?.onDismiss;
   if (isPassive) {
     const match = (item: MobileToastRecord) =>
-      item.tone === tone && item.message === trimmed && !item.action && !item.secondaryAction && !item.onDismiss;
-    const duplicate = activeItems.find(match) ?? queue.find(match);
-    if (duplicate) {
-      startItemTimer(duplicate.id, duplicate.duration);
-      return duplicate.id;
+      !item.exiting &&
+      item.tone === tone &&
+      item.message === trimmed &&
+      !item.action &&
+      !item.secondaryAction &&
+      !item.onDismiss;
+    const activeDuplicate = activeItems.find(match);
+    if (activeDuplicate) {
+      if (appBackgrounded) {
+        pausedRemainingMs.set(activeDuplicate.id, activeDuplicate.duration);
+      } else {
+        startItemTimer(activeDuplicate.id, activeDuplicate.duration);
+      }
+      return activeDuplicate.id;
+    }
+    const queuedDuplicate = queue.find(match);
+    if (queuedDuplicate) {
+      return queuedDuplicate.id;
     }
   }
 
@@ -203,6 +289,7 @@ function showInternal(message: string, options?: MobileToastOptions): string {
     action: options?.action,
     secondaryAction: options?.secondaryAction,
     onDismiss: options?.onDismiss,
+    exiting: false,
     createdAt: Date.now(),
   };
 
@@ -214,6 +301,37 @@ function showInternal(message: string, options?: MobileToastOptions): string {
     queue.push(record);
   }
   return id;
+}
+
+export function setMobileToastReduceMotion(enabled: boolean): void {
+  reduceMotionEnabled = enabled;
+}
+
+export function pauseAllMobileToastTimers(): void {
+  appBackgrounded = true;
+  for (const item of activeItems) {
+    if (item.exiting) continue;
+    const handle = autoTimers.get(item.id);
+    if (handle === undefined) continue;
+    clearTimeout(handle);
+    autoTimers.delete(item.id);
+    const expireAt = expireAtMs.get(item.id);
+    expireAtMs.delete(item.id);
+    if (expireAt !== undefined) {
+      pausedRemainingMs.set(item.id, Math.max(expireAt - Date.now(), MIN_RESUME_REMAINING_MS));
+    }
+  }
+}
+
+export function resumeAllMobileToastTimers(): void {
+  appBackgrounded = false;
+  for (const item of activeItems) {
+    if (item.exiting) continue;
+    const remaining = pausedRemainingMs.get(item.id);
+    if (remaining === undefined) continue;
+    pausedRemainingMs.delete(item.id);
+    startItemTimer(item.id, remaining);
+  }
 }
 
 export function setMobileToastClearance(key: string, px: number): void {
@@ -233,6 +351,27 @@ export function setMobileToastClearance(key: string, px: number): void {
 export function clearMobileToastClearance(key: string): void {
   if (!clearances.has(key)) return;
   clearances.delete(key);
+  emit();
+}
+
+export function setMobileToastKeyboardAnchor(key: string, anchor: MobileKeyboardAnchor): void {
+  const closedBottom = Math.max(0, Math.round(anchor.closedBottom));
+  const height = Math.max(0, Math.round(anchor.height));
+  if (closedBottom === 0 && height === 0) {
+    if (!keyboardAnchors.has(key)) return;
+    keyboardAnchors.delete(key);
+    emit();
+    return;
+  }
+  const prev = keyboardAnchors.get(key);
+  if (prev && prev.closedBottom === closedBottom && prev.height === height) return;
+  keyboardAnchors.set(key, { closedBottom, height });
+  emit();
+}
+
+export function clearMobileToastKeyboardAnchor(key: string): void {
+  if (!keyboardAnchors.has(key)) return;
+  keyboardAnchors.delete(key);
   emit();
 }
 
@@ -264,19 +403,28 @@ export const mobileToast = {
   error(message: string, options?: Omit<MobileToastOptions, 'tone'>): string {
     return showInternal(message, { ...options, tone: 'error' });
   },
-  dismiss: dismissInternal,
+  dismiss(id: string, options?: { immediate?: boolean }): void {
+    beginExitInternal(id, Boolean(options?.immediate));
+  },
   dismissAll(): void {
     const queued = queue.splice(0, queue.length);
     for (const item of queued) item.onDismiss?.();
     const ids = activeItems.map((item) => item.id);
-    for (const id of ids) dismissInternal(id);
+    for (const id of ids) beginExitInternal(id);
   },
   reset(): void {
-    for (const handle of timers.values()) clearTimeout(handle);
-    timers.clear();
+    for (const handle of autoTimers.values()) clearTimeout(handle);
+    for (const handle of exitTimers.values()) clearTimeout(handle);
+    autoTimers.clear();
+    exitTimers.clear();
+    expireAtMs.clear();
+    pausedRemainingMs.clear();
     queue.splice(0, queue.length);
     activeItems = [];
     clearances.clear();
+    keyboardAnchors.clear();
+    reduceMotionEnabled = false;
+    appBackgrounded = false;
     emit();
   },
 };

@@ -33,7 +33,7 @@ import { groupChatScreenStyles as styles } from '../../../src/components/group-c
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
-import { mobileToast, useMobileToastClearance } from '../../../src/components/toast';
+import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
@@ -255,7 +255,9 @@ export default function GroupChatScreen() {
     markRead: markGroupSessionRead,
   });
 
-  useMobileToastClearance('group-chat', isFocused ? Math.max(insets.bottom, 12) + 84 : 0);
+  const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
+  useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
   function flashNotice(text: string) {
     mobileToast.neutral(text);
@@ -840,6 +842,10 @@ export default function GroupChatScreen() {
         <KeyboardStickyView
           enabled={!anyModalOpen}
           offset={{ closed: 0, opened: Math.max(insets.bottom - 10, 0) }}
+          onLayout={(event) => {
+            const h = Math.round(event.nativeEvent.layout.height);
+            if (h > 0) setComposerDockHeight(h);
+          }}
           style={[
             styles.composerDock,
             {

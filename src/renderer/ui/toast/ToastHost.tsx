@@ -1,5 +1,5 @@
 import { Portal } from '@solidjs/web';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, type Accessor } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../icons';
 import {
@@ -8,6 +8,7 @@ import {
   resumeAllToastTimers,
   toast,
   useActiveToasts,
+  useToastTopLayerSeq,
   type ToastAction,
   type ToastRecord,
   type ToastTone,
@@ -22,27 +23,19 @@ const TONE_DEFAULT_ICON: Record<ToastTone, IconName> = {
   error: 'closeCircle',
 };
 
-function ToastPill(props: { item: ToastRecord }) {
+function ToastPill(props: { item: Accessor<ToastRecord> }) {
   const { t } = usePreferences();
   const [multiline, setMultiline] = createSignal(false);
   let msgEl: HTMLSpanElement | undefined;
-  let hovering = false;
-  let focused = false;
 
-  const iconName = () => props.item.icon ?? TONE_DEFAULT_ICON[props.item.tone];
-  const hasActions = () => Boolean(props.item.action || props.item.secondaryAction);
-  const hasTrailing = () => hasActions() || props.item.dismissible;
-  const role = () => (props.item.tone === 'error' ? 'alert' : 'status');
-  const ariaLive = () => (props.item.tone === 'error' ? 'assertive' : 'polite');
-
-  const resumeIfIdle = () => {
-    if (!hovering && !focused) {
-      toast.resume(props.item.id);
-    }
-  };
+  const iconName = () => props.item().icon ?? TONE_DEFAULT_ICON[props.item().tone];
+  const hasActions = () => Boolean(props.item().action || props.item().secondaryAction);
+  const hasTrailing = () => hasActions() || props.item().dismissible;
+  const role = () => (props.item().tone === 'error' ? 'alert' : 'status');
+  const ariaLive = () => (props.item().tone === 'error' ? 'assertive' : 'polite');
 
   createEffect(
-    () => props.item.message,
+    () => props.item().message,
     (msg) => {
       const node = msgEl;
       if (!node) return;
@@ -69,7 +62,7 @@ function ToastPill(props: { item: ToastRecord }) {
       action.onClick();
     } finally {
       if (!action.keepOpen) {
-        toast.dismiss(props.item.id);
+        toast.dismiss(props.item().id);
       }
     }
   }
@@ -85,41 +78,37 @@ function ToastPill(props: { item: ToastRecord }) {
       ]}
       role={role()}
       aria-live={ariaLive()}
-      data-toast-id={props.item.id}
-      data-tone={props.item.tone}
-      data-state={props.item.exiting ? 'exiting' : 'entering'}
-      data-testid={props.item.testId ?? 'th-toast'}
+      data-toast-id={props.item().id}
+      data-tone={props.item().tone}
+      data-state={props.item().exiting ? 'exiting' : 'entering'}
+      data-testid={props.item().testId ?? 'th-toast'}
       onMouseEnter={() => {
-        hovering = true;
-        toast.pause(props.item.id);
+        toast.pause(props.item().id, 'hover');
       }}
       onMouseLeave={() => {
-        hovering = false;
-        resumeIfIdle();
+        toast.resume(props.item().id, 'hover');
       }}
       onFocusIn={() => {
-        focused = true;
-        toast.pause(props.item.id);
+        toast.pause(props.item().id, 'focus');
       }}
       onFocusOut={(event) => {
         if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
           return;
         }
-        focused = false;
-        resumeIfIdle();
+        toast.resume(props.item().id, 'focus');
       }}
     >
       <span class="th-toast-icon" aria-hidden="true">
         <Icon name={iconName()} size="sm" />
       </span>
       <span ref={msgEl} class="th-toast-message">
-        {props.item.message}
+        {props.item().message}
       </span>
 
       <Show when={hasActions()}>
         <span class="th-toast-divider" aria-hidden="true" />
         <span class="th-toast-actions">
-          <Show when={props.item.secondaryAction}>
+          <Show when={props.item().secondaryAction}>
             {(sec) => (
               <button
                 type="button"
@@ -132,7 +121,7 @@ function ToastPill(props: { item: ToastRecord }) {
               </button>
             )}
           </Show>
-          <Show when={props.item.action}>
+          <Show when={props.item().action}>
             {(act) => (
               <button
                 type="button"
@@ -148,12 +137,12 @@ function ToastPill(props: { item: ToastRecord }) {
         </span>
       </Show>
 
-      <Show when={props.item.dismissible}>
+      <Show when={props.item().dismissible}>
         <button
           type="button"
           class="th-toast-close-btn"
           aria-label={t('common.action.close')}
-          onClick={() => toast.dismiss(props.item.id)}
+          onClick={() => toast.dismiss(props.item().id)}
         >
           <Icon name="close" size="xs" />
         </button>
@@ -164,11 +153,15 @@ function ToastPill(props: { item: ToastRecord }) {
 
 /**
  * Global Desktop Toast host. Renders in a top-level `document.body` Portal
- * (`z-index: 160`) so transient toasts never collide with composer fade masks
- * or cause transcript layout shifts. Pass `inline` in isolated component tests.
+ * promoted into the browser Top Layer (`popover="manual"`) so transient toasts
+ * stay visible and interactive above both composer fade curtains and open
+ * native `<dialog>` modals. Pass `inline` in isolated component tests.
  */
 export function ToastHost(props: { inline?: boolean } = {}) {
   const items = useActiveToasts();
+  const topLayerSeq = useToastTopLayerSeq();
+  const position = createMemo(() => resolveToastViewportPosition());
+  const [regionEl, setRegionEl] = createSignal<HTMLDivElement>();
 
   createEffect(
     () => true,
@@ -176,9 +169,9 @@ export function ToastHost(props: { inline?: boolean } = {}) {
       if (typeof document === 'undefined') return;
       const onVisibility = () => {
         if (document.visibilityState === 'hidden') {
-          pauseAllToastTimers();
+          pauseAllToastTimers('hidden');
         } else {
-          resumeAllToastTimers();
+          resumeAllToastTimers('hidden');
         }
       };
       document.addEventListener('visibilitychange', onVisibility);
@@ -186,23 +179,82 @@ export function ToastHost(props: { inline?: boolean } = {}) {
     },
   );
 
+  // Resolve portal mount target: when a native `<dialog>.showModal()` is open,
+  // mounting inside the topmost open dialog prevents HTML modal inertness from
+  // blocking pointer events on toast actions/close buttons, while `popover="manual"`
+  // still lifts the region into the browser Top Layer above the dialog & backdrop.
+  const portalMount = createMemo<HTMLElement | undefined>(() => {
+    void topLayerSeq();
+    void items().length;
+    if (typeof document === 'undefined') return undefined;
+    const openDialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]');
+    if (openDialogs.length > 0) {
+      return openDialogs[openDialogs.length - 1];
+    }
+    return document.body ?? undefined;
+  });
+
+  // Promote the toast region to the top of the browser Top Layer when mounted or
+  // when a modal `<dialog[open]>` is active (avoiding redundant hide/show cycles
+  // on normal stacked toasts so already-visible pills never replay enter motion).
+  createEffect(
+    () => ({
+      el: regionEl(),
+      mount: portalMount(),
+      seq: topLayerSeq(),
+      count: items().length,
+      inline: Boolean(props.inline),
+    }),
+    ({ el, mount, count, inline }) => {
+      if (inline || !el || count === 0) return;
+      if (typeof el.showPopover !== 'function') return;
+      try {
+        const isOpen = typeof el.matches === 'function' && el.matches(':popover-open');
+        const insideModal = mount?.tagName === 'DIALOG';
+        if (isOpen && insideModal && typeof el.hidePopover === 'function') {
+          el.hidePopover();
+          el.showPopover();
+        } else if (!isOpen) {
+          el.showPopover();
+        }
+      } catch {
+        // Ignore if environment does not support manual popovers.
+      }
+      return () => {
+        if (typeof el.hidePopover === 'function') {
+          try {
+            if (typeof el.matches !== 'function' || el.matches(':popover-open')) {
+              el.hidePopover();
+            }
+          } catch {
+            // Already closed or disconnected.
+          }
+        }
+      };
+    },
+  );
+
   const renderRegion = () => (
     <div
+      ref={setRegionEl}
+      popover={props.inline ? undefined : 'manual'}
       class="th-toast-region"
       data-toast-region="bottom-center"
       style={{
-        '--toast-bottom-offset': `${resolveToastViewportPosition().bottomPx}px`,
-        '--toast-center-x': resolveToastViewportPosition().leftCss,
+        '--toast-bottom-offset': `${position().bottomPx}px`,
+        '--toast-center-x': position().leftCss,
       }}
     >
-      <For each={items()}>{(item) => <ToastPill item={item} />}</For>
+      <For each={items()} keyed={(item) => item.id}>
+        {(item) => <ToastPill item={item} />}
+      </For>
     </div>
   );
 
   return (
     <Show when={items().length > 0}>
-      <Show when={!props.inline && typeof document !== 'undefined' && document.body} fallback={renderRegion()}>
-        <Portal mount={document.body}>{renderRegion()}</Portal>
+      <Show when={!props.inline && portalMount()} fallback={renderRegion()}>
+        {(mount) => <Portal mount={mount()}>{renderRegion()}</Portal>}
       </Show>
     </Show>
   );

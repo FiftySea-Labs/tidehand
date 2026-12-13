@@ -167,7 +167,83 @@ describe('Unified Desktop Toast System', () => {
 
     const region = document.body.querySelector(':scope > div > .th-toast-region, :scope > .th-toast-region');
     expect(region).not.toBeNull();
+    expect(region?.getAttribute('popover')).toBe('manual');
     expect(localHost.querySelector('.th-toast-region')).toBeNull();
     localHost.remove();
+  });
+
+  it('preserves the same DOM node across same-id replacement and exiting transition (keyed For)', async () => {
+    vi.useFakeTimers();
+    view = renderWithProviders(() => <div />);
+    toast.warning('Initial', { id: 'stable-1', duration: 0 });
+    await Promise.resolve();
+
+    const firstNode = view.container.querySelector('[data-toast-id="stable-1"]');
+    expect(firstNode).not.toBeNull();
+
+    toast.warning('Updated copy', { id: 'stable-1', duration: 0 });
+    await Promise.resolve();
+    const updatedNode = view.container.querySelector('[data-toast-id="stable-1"]');
+    expect(updatedNode).toBe(firstNode);
+    expect(updatedNode?.textContent).toContain('Updated copy');
+
+    toast.dismiss('stable-1');
+    await Promise.resolve();
+    const exitingNode = view.container.querySelector('[data-toast-id="stable-1"]');
+    expect(exitingNode).toBe(firstNode);
+    expect(exitingNode?.getAttribute('data-state')).toBe('exiting');
+
+    vi.advanceTimersByTime(150);
+    await Promise.resolve();
+    expect(view.container.querySelector('[data-toast-id="stable-1"]')).toBeNull();
+  });
+
+  it('does not prematurely expire queued passive duplicates before admission', async () => {
+    vi.useFakeTimers();
+    document.documentElement.dataset.motion = 'reduce';
+    view = renderWithProviders(() => <div />);
+
+    const idA = toast.neutral('A', { duration: 0 });
+    toast.neutral('B', { duration: 0 });
+    toast.neutral('C', { duration: 0 });
+    toast.neutral('D', { duration: 1000 });
+    // Duplicate while still queued must NOT start D's timer prematurely.
+    toast.neutral('D', { duration: 1000 });
+    await Promise.resolve();
+
+    vi.advanceTimersByTime(5000);
+    await Promise.resolve();
+
+    toast.dismiss(idA);
+    await Promise.resolve();
+    const messages = Array.from(view.container.querySelectorAll('.th-toast-message')).map((el) => el.textContent);
+    expect(messages).toEqual(['B', 'C', 'D']);
+  });
+
+  it('keeps hovered toast paused when document visibility changes back to visible', async () => {
+    vi.useFakeTimers();
+    document.documentElement.dataset.motion = 'reduce';
+    view = renderWithProviders(() => <div />);
+
+    toast.neutral('Hovered undo', { duration: 2000 });
+    await Promise.resolve();
+
+    const pill = view.container.querySelector('.th-toast-pill') as HTMLElement;
+    vi.advanceTimersByTime(1200);
+    pill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    vi.advanceTimersByTime(3000);
+    await Promise.resolve();
+    expect(view.container.querySelector('.th-toast-pill')).not.toBeNull();
+
+    pill.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+    vi.advanceTimersByTime(1050);
+    await Promise.resolve();
+    expect(view.container.querySelector('.th-toast-pill')).toBeNull();
   });
 });

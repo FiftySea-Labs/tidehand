@@ -2,6 +2,7 @@ import { createEffect, createSignal } from 'solid-js';
 import type { IconName } from '../icons';
 
 export type ToastTone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
+export type ToastPauseReason = 'hover' | 'focus' | 'hidden';
 
 export interface ToastAction {
   label: string;
@@ -55,6 +56,8 @@ const EXIT_DURATION_MS = 140;
 const MIN_RESUME_REMAINING_MS = 1000;
 const DEFAULT_BOTTOM_OFFSET_PX = 24;
 const CLEARANCE_GAP_PX = 12;
+const MAX_TOAST_WIDTH_PX = 460;
+const VIEWPORT_EDGE_INSET_PX = 16;
 
 const DEFAULT_TONE_DURATION: Record<ToastTone, number> = {
   neutral: 2400,
@@ -69,6 +72,7 @@ let anchorState: Record<string, ToastAnchorRect> = {};
 
 const [activeToasts, setActiveToastsSignal] = createSignal<ToastRecord[]>(activeList);
 const [anchorMap, setAnchorMapSignal] = createSignal<Record<string, ToastAnchorRect>>(anchorState);
+const [topLayerSeq, setTopLayerSeq] = createSignal(0);
 
 function commitActiveToasts(next: ToastRecord[]): void {
   activeList = next;
@@ -85,8 +89,11 @@ const autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const expireAtMs = new Map<string, number>();
 const pausedRemainingMs = new Map<string, number>();
+const pauseReasons = new Map<string, Set<ToastPauseReason>>();
+const anchorRemeasurers = new Map<string, () => void>();
 
 let seq = 0;
+let anchorSeq = 0;
 
 function isReducedMotion(): boolean {
   if (typeof document === 'undefined') return false;
@@ -119,6 +126,17 @@ function startAutoTimer(id: string, duration: number): void {
   clearAutoTimer(id);
   if (duration <= 0) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    let reasons = pauseReasons.get(id);
+    if (!reasons) {
+      reasons = new Set();
+      pauseReasons.set(id, reasons);
+    }
+    reasons.add('hidden');
+    pausedRemainingMs.set(id, duration);
+    return;
+  }
+  const reasons = pauseReasons.get(id);
+  if (reasons && reasons.size > 0) {
     pausedRemainingMs.set(id, duration);
     return;
   }
@@ -147,6 +165,7 @@ function finalizeRemove(id: string): void {
   clearAutoTimer(id);
   clearExitTimer(id);
   pausedRemainingMs.delete(id);
+  pauseReasons.delete(id);
   const idx = activeList.findIndex((item) => item.id === id);
   if (idx === -1) return;
   const removed = activeList[idx];
@@ -169,6 +188,7 @@ function beginExit(id: string): void {
   if (target.exiting) return;
   clearAutoTimer(id);
   pausedRemainingMs.delete(id);
+  pauseReasons.delete(id);
 
   if (isReducedMotion()) {
     finalizeRemove(id);
@@ -192,9 +212,16 @@ function resolveDuration(tone: ToastTone, options?: ToastOptions): number {
   return base;
 }
 
+function remeasureAllToastAnchors(): void {
+  for (const measure of anchorRemeasurers.values()) {
+    measure();
+  }
+}
+
 function showInternal(message: string, options?: ToastOptions): string {
   const trimmed = message.trim();
   if (!trimmed) return '';
+  remeasureAllToastAnchors();
   const tone: ToastTone = options?.tone ?? 'neutral';
   const duration = resolveDuration(tone, options);
   const dismissible = options?.dismissible ?? tone === 'error';
@@ -218,6 +245,7 @@ function showInternal(message: string, options?: ToastOptions): string {
         exiting: false,
       };
       commitActiveToasts([...activeList.slice(0, activeIdx), updated, ...activeList.slice(activeIdx + 1)]);
+      setTopLayerSeq((n) => n + 1);
       pausedRemainingMs.delete(options.id);
       startAutoTimer(options.id, duration);
       return options.id;
@@ -240,7 +268,8 @@ function showInternal(message: string, options?: ToastOptions): string {
     }
   }
 
-  // 2. Deduplicate identical passive toasts by refreshing remaining timer.
+  // 2. Deduplicate identical passive toasts: refresh timer ONLY if currently active;
+  // queued matches keep waiting so their timer never expires before they are shown.
   const isPassive = !options?.id && !options?.action && !options?.secondaryAction && !options?.onDismiss;
   if (isPassive) {
     const match = (item: ToastRecord) =>
@@ -250,14 +279,20 @@ function showInternal(message: string, options?: ToastOptions): string {
       !item.action &&
       !item.secondaryAction &&
       !item.onDismiss;
-    const duplicate = activeList.find(match) ?? queue.find(match);
-    if (duplicate) {
-      if (pausedRemainingMs.has(duplicate.id)) {
-        pausedRemainingMs.set(duplicate.id, duplicate.duration);
+    const activeDuplicate = activeList.find(match);
+    if (activeDuplicate) {
+      setTopLayerSeq((n) => n + 1);
+      const reasons = pauseReasons.get(activeDuplicate.id);
+      if (reasons && reasons.size > 0) {
+        pausedRemainingMs.set(activeDuplicate.id, activeDuplicate.duration);
       } else {
-        startAutoTimer(duplicate.id, duplicate.duration);
+        startAutoTimer(activeDuplicate.id, activeDuplicate.duration);
       }
-      return duplicate.id;
+      return activeDuplicate.id;
+    }
+    const queuedDuplicate = queue.find(match);
+    if (queuedDuplicate) {
+      return queuedDuplicate.id;
     }
   }
 
@@ -279,6 +314,7 @@ function showInternal(message: string, options?: ToastOptions): string {
 
   if (activeList.length < MAX_VISIBLE) {
     commitActiveToasts([...activeList, record]);
+    setTopLayerSeq((n) => n + 1);
     startAutoTimer(id, duration);
   } else {
     queue.push(record);
@@ -286,7 +322,16 @@ function showInternal(message: string, options?: ToastOptions): string {
   return id;
 }
 
-export function pauseToastTimer(id: string): void {
+export function pauseToastTimer(id: string, reason: ToastPauseReason = 'hover'): void {
+  const item = activeList.find((entry) => entry.id === id && !entry.exiting);
+  if (!item) return;
+  let reasons = pauseReasons.get(id);
+  if (!reasons) {
+    reasons = new Set();
+    pauseReasons.set(id, reasons);
+  }
+  reasons.add(reason);
+
   const handle = autoTimers.get(id);
   if (handle === undefined) return;
   clearTimeout(handle);
@@ -297,22 +342,28 @@ export function pauseToastTimer(id: string): void {
   pausedRemainingMs.set(id, Math.max(expireAt - Date.now(), MIN_RESUME_REMAINING_MS));
 }
 
-export function resumeToastTimer(id: string): void {
+export function resumeToastTimer(id: string, reason: ToastPauseReason = 'hover'): void {
+  const reasons = pauseReasons.get(id);
+  if (reasons) {
+    reasons.delete(reason);
+    if (reasons.size > 0) return;
+    pauseReasons.delete(id);
+  }
   const remaining = pausedRemainingMs.get(id);
   if (remaining === undefined) return;
   pausedRemainingMs.delete(id);
   startAutoTimer(id, remaining);
 }
 
-export function pauseAllToastTimers(): void {
+export function pauseAllToastTimers(reason: ToastPauseReason = 'hidden'): void {
   for (const item of activeList) {
-    if (!item.exiting) pauseToastTimer(item.id);
+    if (!item.exiting) pauseToastTimer(item.id, reason);
   }
 }
 
-export function resumeAllToastTimers(): void {
+export function resumeAllToastTimers(reason: ToastPauseReason = 'hidden'): void {
   for (const item of activeList) {
-    if (!item.exiting) resumeToastTimer(item.id);
+    if (!item.exiting) resumeToastTimer(item.id, reason);
   }
 }
 
@@ -354,6 +405,7 @@ export function observeToastBottomAnchor(key: string, element: HTMLElement): () 
     });
   };
 
+  anchorRemeasurers.set(key, measure);
   measure();
   let observer: ResizeObserver | undefined;
   if (typeof ResizeObserver !== 'undefined') {
@@ -363,6 +415,7 @@ export function observeToastBottomAnchor(key: string, element: HTMLElement): () 
   window.addEventListener('resize', measure, { passive: true });
 
   return () => {
+    anchorRemeasurers.delete(key);
     observer?.disconnect();
     window.removeEventListener('resize', measure);
     clearToastAnchor(key);
@@ -370,16 +423,17 @@ export function observeToastBottomAnchor(key: string, element: HTMLElement): () 
 }
 
 /**
- * Returns a reactive ref callback that registers an element as a bottom toast
- * clearance anchor whenever it is mounted (and optionally active).
+ * Returns a reactive ref callback that registers an element under a unique
+ * per-instance key so simultaneous split panes never clobber each other's anchor.
  */
-export function useToastBottomAnchor(key: string, active: () => boolean = () => true): (el: HTMLElement) => void {
+export function useToastBottomAnchor(prefix: string, active: () => boolean = () => true): (el: HTMLElement) => void {
+  const instanceKey = `${prefix}-${++anchorSeq}`;
   const [element, setElement] = createSignal<HTMLElement>();
   createEffect(
     () => (active() ? element() : undefined),
     (el) => {
       if (!el) return;
-      return observeToastBottomAnchor(key, el);
+      return observeToastBottomAnchor(instanceKey, el);
     },
   );
   return setElement;
@@ -400,15 +454,29 @@ export function resolveToastViewportPosition(): { bottomPx: number; leftCss: str
     topAnchor && topAnchor.clearancePx > 0
       ? Math.round(topAnchor.clearancePx + CLEARANCE_GAP_PX)
       : DEFAULT_BOTTOM_OFFSET_PX;
-  const leftCss =
-    topAnchor?.centerX !== undefined && Number.isFinite(topAnchor.centerX) && topAnchor.centerX > 0
-      ? `${Math.round(topAnchor.centerX)}px`
-      : '50%';
+
+  let leftCss = '50%';
+  if (topAnchor?.centerX !== undefined && Number.isFinite(topAnchor.centerX) && topAnchor.centerX > 0) {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+    if (vw > 0) {
+      const halfSafeWidth = Math.min(MAX_TOAST_WIDTH_PX / 2, Math.max(0, (vw - VIEWPORT_EDGE_INSET_PX * 2) / 2));
+      const minCenter = halfSafeWidth + VIEWPORT_EDGE_INSET_PX;
+      const maxCenter = Math.max(minCenter, vw - halfSafeWidth - VIEWPORT_EDGE_INSET_PX);
+      const clamped = Math.min(maxCenter, Math.max(minCenter, topAnchor.centerX));
+      leftCss = `${Math.round(clamped)}px`;
+    } else {
+      leftCss = `${Math.round(topAnchor.centerX)}px`;
+    }
+  }
   return { bottomPx, leftCss };
 }
 
 export function useActiveToasts(): () => ToastRecord[] {
   return activeToasts;
+}
+
+export function useToastTopLayerSeq(): () => number {
+  return topLayerSeq;
 }
 
 export const toast = {
@@ -444,6 +512,8 @@ export const toast = {
     exitTimers.clear();
     expireAtMs.clear();
     pausedRemainingMs.clear();
+    pauseReasons.clear();
+    anchorRemeasurers.clear();
     queue.splice(0, queue.length);
     commitActiveToasts([]);
     commitAnchorMap({});

@@ -20,6 +20,7 @@ import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { Icon } from '../../ui/icons';
+import { useToastBottomAnchor } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import {
   getCachedMentionCatalog,
@@ -421,7 +422,7 @@ export function GroupComposer(props: {
   onCleanup(registerInlineSpeechHost());
 
   return (
-    <div class="composer-wrap">
+    <div ref={useToastBottomAnchor('group-composer')} class="composer-wrap">
       <Show when={props.activeRuns.length > 0}>
         <div class="group-activity-strip" role="status" data-testid="group-activity-strip">
           <For each={props.activeRuns}>

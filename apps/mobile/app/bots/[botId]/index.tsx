@@ -26,7 +26,7 @@ import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotC
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
-import { mobileToast, useMobileToastClearance } from '../../../src/components/toast';
+import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import {
   collectScopedSessionRunIds,
   filterInlineBotAttentions,
@@ -400,7 +400,9 @@ export default function BotChatScreen() {
     [botId, editingSchedule],
   );
 
-  useMobileToastClearance('bot-chat', isFocused ? Math.max(insets.bottom, 12) + 84 : 0);
+  const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
+  useMobileToastKeyboardAnchor('bot-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
   const flashNotice = useCallback((text: string) => {
     mobileToast.neutral(text);
@@ -1202,6 +1204,10 @@ export default function BotChatScreen() {
             <KeyboardStickyView
               enabled={!anyModalOpen}
               offset={{ closed: 0, opened: Math.max(insets.bottom - 10, 0) }}
+              onLayout={(event) => {
+                const h = Math.round(event.nativeEvent.layout.height);
+                if (h > 0) setComposerDockHeight(h);
+              }}
               style={[
                 styles.composerDock,
                 {
