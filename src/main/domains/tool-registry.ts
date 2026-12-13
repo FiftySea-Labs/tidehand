@@ -454,13 +454,24 @@ export function parseToolArguments<T>(
     return { path, message: issue.message };
   });
   const first = issues[0];
+  let effectiveHint = hint;
+  if (!effectiveHint && toolName === TOOL_CALL_NAME && isPlainRecord(coerced.arguments)) {
+    const spilledKeys = receivedKeys.filter((k) => k !== 'name' && k !== 'arguments');
+    if (spilledKeys.length > 0) {
+      const targetName =
+        typeof coerced.name === 'string' && coerced.name.trim() ? coerced.name.trim() : 'the target tool';
+      effectiveHint =
+        `Extra top-level keys (${spilledKeys.join(', ')}) spilled outside "arguments" in ${TOOL_CALL_NAME}. ` +
+        `Keep ALL payload fields strictly inside "arguments" for ${targetName} and reduce batch size (e.g. 1–2 items per call) instead of retrying the same oversized payload.`;
+    }
+  }
   throw new HostError('INVALID_TOOL_ARGUMENTS', {
     toolName,
     field: first?.path ?? 'arguments',
     reason: first?.message ?? 'Arguments did not match schema',
     receivedKeys,
     issues,
-    hint: hint ?? `Call ${TOOL_DESCRIBE_NAME}({ name: "${toolName}" }) or fix the listed fields and retry.`,
+    hint: effectiveHint ?? `Call ${TOOL_DESCRIBE_NAME}({ name: "${toolName}" }) or fix the listed fields and retry.`,
   });
 }
 

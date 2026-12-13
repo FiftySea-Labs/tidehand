@@ -441,7 +441,13 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
           anchorConnection && providerDataDomain(anchorConnection) === providerDataDomain(candidate.connection),
         );
         if (sameProviderDomain) continue;
-        if (handoffPolicy === 'trust_configured_routes' && selection.kind !== 'direct' && route && !route.automatic) {
+        const routeTrusted = Boolean(
+          selection.kind !== 'direct' &&
+            route &&
+            !route.automatic &&
+            (handoffPolicy === 'trust_configured_routes' || route.autoFallback === true),
+        );
+        if (routeTrusted) {
           continue;
         }
       }

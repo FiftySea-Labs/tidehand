@@ -31,12 +31,12 @@ Production forensics on desktop TideHand (`v0.1.12`, commit `cb68629`) and iOS c
 
 Before finalizing TideHand's changes, we evaluated established architecture patterns across modern AI desktop/mobile clients and agent runtimes:
 
-| Area | Evaluated Industry Patterns | TideHand Architecture Decision |
-|---|---|---|
-| **MiniMax protocol & compat** | Routing API-Key MiniMax endpoints through OpenAI Chat Completions (`/v1`) with reasoning-split continuity while reserving `/anthropic` for OAuth device-code tokens (which bind to the Anthropic endpoint); using streaming `Transform` response guards for malformed XML tag stripping; exposing deferred MCP tool schemas natively to reduce untyped argument wrapping. | **Adopt the best-fit design**: (1) Default MiniMax API-Key connections to OpenAI Chat (`/v1`, `openai-completions`) while keeping OAuth on `/anthropic`; (2) Add a streaming + settlement **leaked tool-markup sanitizer** with safe read-only `render_interactive_card` recovery; (3) Keep TideHand's unified host tool core, improve `tool_call` overflow-key diagnostics, and scope native dynamic schema promotion for described MCP tools as a clean Phase-2 follow-up. |
-| **Upstream `5xx` retry & mid-turn failover** | Performing bounded pre-header retries in compatibility proxies while delegating cross-provider failover to higher-level orchestration, and surfacing retry waits transparently rather than failing silently. | **Leverage TideHand's `pi-proxy` ownership**: (1) Add bounded single-step HTTP `500/502/503/529` & pre-output SSE `api_error` retries directly inside `pi-proxy` (zero side-effect duplication); (2) Add **Pi-to-Pi Step-Relay Failover** using a verified closed-step transcript snapshot so a backup model continues from the failed step without re-executing earlier confirmed mutations; (3) Collapse the redundant external `crossProviderHandoff` dropdown so a user-configured route's `autoFallback` toggle is the single source of truth. |
-| **Browser auth guardrails** | Scoping browser auth handoffs strictly to explicit interactive sessions and separating MCP OAuth alerts from browser sign-in prompts by capability domain. | Distinguish genuine child `browser_handoff` attempts from speculative child `login_wall` encounters in `object-calls.ts`, and suppress speculative same-ecosystem web login walls when the run already succeeded via an authenticated MCP server and completed without requesting `browser_handoff`. |
-| **Mobile top chrome & reading navigation** | Using native iOS soft top scroll-edge effects so scrolled headlines fade cleanly behind floating chrome, and hiding floating reading overlays when resting at the bottom of a conversation. | Keep TideHand's GPU-native `CAGradientLayer` (`TideHandProgressiveBlurView`, zero per-frame offscreen blur cost) and retune gradient stops/alphas to stay opaque across the entire safe-area + button band before fading cleanly below; enforce `awayFromBottom` for Layer 1 `MobileChatNavPill`; centralize duplicate-prefix subtitle stripping across Mobile & Desktop. |
+| Area                                         | Evaluated Industry Patterns                                                                                                                                                                                                                                                                                                                                               | TideHand Architecture Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **MiniMax protocol & compat**                | Routing API-Key MiniMax endpoints through OpenAI Chat Completions (`/v1`) with reasoning-split continuity while reserving `/anthropic` for OAuth device-code tokens (which bind to the Anthropic endpoint); using streaming `Transform` response guards for malformed XML tag stripping; exposing deferred MCP tool schemas natively to reduce untyped argument wrapping. | **Adopt the best-fit design**: (1) Default MiniMax API-Key connections to OpenAI Chat (`/v1`, `openai-completions`) while keeping OAuth on `/anthropic`; (2) Add a streaming + settlement **leaked tool-markup sanitizer** with safe read-only `render_interactive_card` recovery; (3) Keep TideHand's unified host tool core, improve `tool_call` overflow-key diagnostics, and scope native dynamic schema promotion for described MCP tools as a clean Phase-2 follow-up.                                                                        |
+| **Upstream `5xx` retry & mid-turn failover** | Performing bounded pre-header retries in compatibility proxies while delegating cross-provider failover to higher-level orchestration, and surfacing retry waits transparently rather than failing silently.                                                                                                                                                              | **Leverage TideHand's `pi-proxy` ownership**: (1) Add bounded single-step HTTP `500/502/503/529` & pre-output SSE `api_error` retries directly inside `pi-proxy` (zero side-effect duplication); (2) Add **Pi-to-Pi Step-Relay Failover** using a verified closed-step transcript snapshot so a backup model continues from the failed step without re-executing earlier confirmed mutations; (3) Collapse the redundant external `crossProviderHandoff` dropdown so a user-configured route's `autoFallback` toggle is the single source of truth. |
+| **Browser auth guardrails**                  | Scoping browser auth handoffs strictly to explicit interactive sessions and separating MCP OAuth alerts from browser sign-in prompts by capability domain.                                                                                                                                                                                                                | Distinguish genuine child `browser_handoff` attempts from speculative child `login_wall` encounters in `object-calls.ts`, and suppress speculative same-ecosystem web login walls when the run already succeeded via an authenticated MCP server and completed without requesting `browser_handoff`.                                                                                                                                                                                                                                                |
+| **Mobile top chrome & reading navigation**   | Using native iOS soft top scroll-edge effects so scrolled headlines fade cleanly behind floating chrome, and hiding floating reading overlays when resting at the bottom of a conversation.                                                                                                                                                                               | Keep TideHand's GPU-native `CAGradientLayer` (`TideHandProgressiveBlurView`, zero per-frame offscreen blur cost) and retune gradient stops/alphas to stay opaque across the entire safe-area + button band before fading cleanly below; enforce `awayFromBottom` for Layer 1 `MobileChatNavPill`; centralize duplicate-prefix subtitle stripping across Mobile & Desktop.                                                                                                                                                                           |
 
 ---
 
@@ -45,6 +45,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
 ### Module A — Route Simplification, Single-Step `5xx` Retry & Step-Relay Failover
 
 #### A1. Single Source of Truth for Custom-Route Auto-Fallback
+
 - **Routing semantics (`src/main/models/routes.ts`, `src/main/models/dispatch.ts`, `src/main/models/dispatch-handoff.ts`)**:
   - For **user-configured routes** (`selection.kind === 'modelRoute'` and `route && !route.automatic`):
     - When `route.autoFallback === true` and stored `handoffPolicy !== 'strict_always_ask'`, treat all enabled candidates within that route as explicitly authorized for automatic cross-provider switching and bounded history handoff (`routeTrustedFallback = true`).
@@ -56,6 +57,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
   - Keep `RouteEditorView.tsx`'s `出问题时自动切换来源` (`autoFallback`) as the single visible control for automatic route switching.
 
 #### A2. Bounded Single-Step Upstream `5xx` & Pre-Output SSE `api_error` Retry
+
 - **Classification helpers (`src/main/models/stream-resilience.ts`)**:
   - Export `isTransientUpstreamHttpStatus(status: number): boolean` returning `true` for `500`, `502`, `503`, `529` (explicitly excluding `4xx` client/auth/payload errors; `429` remains handled by route quota/failover unless explicitly transient with short `Retry-After`).
   - Export `isTransientSseApiError(payload: unknown): boolean` recognizing Anthropic-style `{"type":"error","error":{"type":"api_error"|"overloaded_error"}}` and OpenAI-style `{"error":{"type":"server_error"|"api_error"}}` frames carrying transient server error signals.
@@ -69,7 +71,8 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
   - **Observability**: log structured `Retrying transient upstream HTTP/SSE server error` warnings with `status`, `stepRetryAttempt`, `runRetryAttempt`, `delayMs`, and `modelId`.
 
 #### A3. Pi-to-Pi Mid-Turn Step-Relay Failover (`dispatch.ts`, `pi-proxy.ts`, `dispatch-handoff.ts`)
-- **Problem solved**: When a Pi attempt has already completed confirmed external mutations in earlier steps (e.g., Batch 1 wrote 6 Notion pages), and a *subsequent* step fails with `MODEL_TOOL_LOOP_DETECTED`, `MODEL_PROVIDER_FAILED` (after A2 single-step retries are exhausted), `MODEL_PROTOCOL_TIMEOUT`, or `MODEL_TURN_STALL_TIMEOUT`, safely hand off the turn to the next eligible Pi candidate in the route **without re-running earlier confirmed tool calls**.
+
+- **Problem solved**: When a Pi attempt has already completed confirmed external mutations in earlier steps (e.g., Batch 1 wrote 6 Notion pages), and a _subsequent_ step fails with `MODEL_TOOL_LOOP_DETECTED`, `MODEL_PROVIDER_FAILED` (after A2 single-step retries are exhausted), `MODEL_PROTOCOL_TIMEOUT`, or `MODEL_TURN_STALL_TIMEOUT`, safely hand off the turn to the next eligible Pi candidate in the route **without re-running earlier confirmed tool calls**.
 - **Strict eligibility invariants (fail-closed)**:
   1. `snapshot.autoFallback === true` and `selection.kind !== 'direct'`.
   2. Current candidate and next eligible candidate both execute on the `pi` harness, and next candidate requires no interactive handoff approval (per A1).
@@ -79,6 +82,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
   6. A valid non-empty closed-step `StepRelayTranscript` exists from the failed Pi proxy session.
 - **Relay transcript contract (`src/main/models/step-relay.ts`)**:
   - Maintained incrementally inside `pi-proxy.ts` whenever a full tool round-trip closes (`assistant` tool call(s) + matching verified `tool_result`s):
+
     ```ts
     export interface StepRelayExchange {
       readonly assistantText?: string;
@@ -93,7 +97,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
     }
     ```
   - Strips vendor-specific thinking signatures / encrypted reasoning blobs; redacts secrets via existing `redactHandoffText()`; bounds total relay payload to target model context budget (`computeHandoffCharBudget`), preserving the most recent tool exchanges verbatim and compacting older read-only tool outputs into concise summaries while **always preserving the exact list of confirmed mutating tool calls** (e.g., `Notion · notion-create-pages (confirmed)`).
-  - Appends a deterministic system/user continuation boundary instructing the backup model: *"The previous model stopped mid-turn due to `<reason>`. All confirmed tool executions above have already taken effect—do NOT repeat them; continue directly with the remaining work."*
+  - Appends a deterministic system/user continuation boundary instructing the backup model: _"The previous model stopped mid-turn due to `<reason>`. All confirmed tool executions above have already taken effect—do NOT repeat them; continue directly with the remaining work."_
   - **Audit & Attempt Telemetry**: records `decision: 'step_relay'`, `fromConnection`, `fallbackReason`, and `relayedExchangeCount` on the new `run_attempts` record. If any invariant fails (e.g., an in-flight mutating tool was aborted mid-flight), fail closed with `EXECUTION_UNKNOWN` exactly as before.
 
 ---
@@ -101,6 +105,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
 ### Module B — MiniMax Compatibility & Leaked Tool-Markup Protection
 
 #### B1. Leaked Raw Tool-Markup Sanitizer & Safe `render_interactive_card` Recovery
+
 - **Dedicated domain module (`src/main/models/leaked-tool-markup.ts`)**:
   - Recognizes vendor raw XML tool-call leaks **outside Markdown fenced code blocks (` ``` ` / `~~~`) and inline code spans**:
     1. MiniMax protocol tags: `<minimax:tool_call>[\s\S]*?</minimax:tool_call>` and malformed MiniMax invoke blocks containing `]<]minimax[>[` delimiters (e.g., `<invoke name="...">]<]minimax[>[... </invoke>` with optional trailing `]<]minimax[>[</tool_call>`).
@@ -114,6 +119,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
     - **ONLY** when the stripped block targets `render_interactive_card`: parse the XML-like `<title>`, `<description>`, `<fields><item>...</item></fields>`, `<actions><item>...</item></actions>` structure (stripping `]<]minimax[>[` noise), validate strictly against the existing `interactiveCardInputSchema` (Zod schema + field count cap + no-secret checks), and if valid, emit the exact same `uiBlock` that `render_interactive_card` produces. If parsing or validation fails, drop the leaked markup cleanly without polluting the transcript.
 
 #### B2. MiniMax Protocol Alignment & `tool_call` Diagnostics
+
 - **Preset & connection protocol alignment (`src/shared/provider-catalog/presets.json`, `src/main/models/oauth.ts`, `src/main/models/model-compat.ts`)**:
   - Apply a clean endpoint split by auth mode:
     - **API Key connections** for `minimax-cn` / `minimax-global`: default new API-Key connections to OpenAI Chat Completions (`https://api.minimaxi.com/v1` / `https://api.minimax.io/v1`, `protocol: 'openai-completions'`), preserving `minimax_reasoning_split` and reasoning-content continuity in `model-compat.ts`.
@@ -130,6 +136,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
 ### Module C — Guardrail Noise Convergence & Failed Automated-Turn Attribution
 
 #### C1. Eliminate False `browserAuthRequired` Alerts from Speculative/Delegated Web Bypasses
+
 - **Distinguish explicit handoff vs. speculative login wall (`src/main/policy/run-guardrails.ts`, `src/main/domains/object-calls.ts`)**:
   - Add optional `source?: 'browser_handoff' | 'login_wall'` to `RunBrowserAuthRequiredRecord`.
   - In `browser-runner.ts`, set `source: 'browser_handoff'` when an unattended run invokes `browser_handoff`, and `source: 'login_wall'` when passive page signals detect `signals.loginWall`.
@@ -141,6 +148,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
     - Pure web-browsing runs (no matching authenticated MCP activity) and explicit `browser_handoff` attempts remain 100% fail-closed and continue surfacing in Inbox.
 
 #### C2. Automated-Turn Attribution Header & Schedule-Aware Copy on Failed Turns
+
 - **Protocol & DTO enrichment (`packages/remote-protocol`, `src/main/domains/bots/run-lifecycle.ts`, `apps/mobile/src/features/bots/botChatStore.ts`)**:
   - Ensure `failedRun` summaries returned by `conversations.openBot` and live failure stream events include `triggerKind`, `triggerLabel` (e.g., schedule name), `scheduleId`, and `startedAt` / `endedAt` timestamps.
 - **Mobile & Desktop UI rendering (`apps/mobile/src/components/BotChatStreamView.tsx`, `src/renderer/features/bots/ChatTurnErrorCard.tsx`)**:
@@ -155,18 +163,21 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
 ### Module D — Mobile Chat Top Chrome, Gradient Scrim & Cross-Platform Title Deduplication
 
 #### D1. Hide Floating Outline Pill at Bottom (`apps/mobile/src/features/bots/mobileChatNavigationModel.ts`)
+
 - Compute `effectiveContentHeight`, `distanceFromBottom`, and `awayFromBottom` **before** evaluating Layer 1 (`activeReply`).
 - When `!awayFromBottom` (`distanceFromBottom <= MOBILE_NAV_BOTTOM_THRESHOLD`), set `pillMode: 'hidden'` while still computing and returning `activeMessageId`, `activeOutline`, and `activeSectionIndex` (so keyboard shortcuts / menu outline sheets still work).
 - Result: whenever the user lands at or scrolls to the bottom of a conversation (including viewing a trailing compaction divider or `ChatTurnErrorCard`), `MobileChatNavPill` cleanly disappears with **zero text occlusion**. Both BOT chats and Group chats inherit this fix automatically.
 
 #### D2. Retune iOS Top Scrim Opacity Curve (`apps/mobile/modules/tidehand-glass/ios/TideHandGlassModule.swift`, `apps/mobile/app/bots/[botId]/index.tsx`, `apps/mobile/app/groups/[groupId]/index.tsx`)
-- Keep the GPU-native `CAGradientLayer` implementation (zero per-frame offscreen blur overhead) and adjust stops so the entire safe-area + floating button band (`0%`–`70%` of scrim height) is effectively opaque and fades cleanly only *below* the controls:
+
+- Keep the GPU-native `CAGradientLayer` implementation (zero per-frame offscreen blur overhead) and adjust stops so the entire safe-area + floating button band (`0%`–`70%` of scrim height) is effectively opaque and fades cleanly only _below_ the controls:
   - `gradientLayer.locations = [0.0, 0.68, 0.86, 1.0]`
   - `gradientLayer.colors` alpha stops: `[1.0, 0.98, 0.72, 0.0]`
 - Align scrim height across BOT and Group screens to `topChromeHeight + 22` (`topChromeHeight + 18` → `+22`, Group `+10` → `+22`) so the fade transition below the glass buttons is smooth without exposing bold text behind `<` or the avatar.
 - Non-iOS fallback view opacity aligned cleanly (`0.96`).
 
 #### D3. Deduplicate Prefixed Entity Names in Header Title Pills (Mobile & Desktop)
+
 - Export pure helper `formatEntitySessionSubtitle(entityName: string | undefined, sessionTitle: string | undefined): string` in `@tidehand/remote-protocol` (or `@tidehand/composer-kit`):
   - Trims both inputs; returns `''` if `sessionTitle` is empty or matches `entityName` case-insensitively.
   - Strips a leading `${entityName}` followed by standard separators (`·`, `•`, `-`, `—`, `:`, `：`, `/`, with optional surrounding whitespace), returning the remaining subtitle (e.g., `("采采新闻官", "采采新闻官 · 投资社区每日推荐") -> "投资社区每日推荐"`).
@@ -179,6 +190,7 @@ Before finalizing TideHand's changes, we evaluated established architecture patt
 ## Documentation, System Skills & Product Catalog Updates
 
 Per `AGENTS.md`, the implementation batches will keep built-in System Skills and help catalog synchronized and verified via `pnpm check:system-skills`:
+
 - `resources/system-skills/tidehand-browser-automation/SKILL.md`: clarify that speculative web login walls encountered as a fallback when an authenticated MCP server already serves the same ecosystem do not require interactive browser sign-in if MCP handles the primary path.
 - `resources/system-skills/_versions/<date>-route-resilience-and-compat.md`: add monotonic version record covering the removal of the redundant cross-provider handoff setting (custom route `autoFallback` as single source of truth), single-step `5xx` retry / step-relay failover, and MiniMax API-Key protocol alignment.
 - `src/main/capabilities/product-catalog.ts`: update Model Routing & Resilience description to reflect single-toggle route `autoFallback`, single-step `5xx` resilience, and step-relay failover.
@@ -191,6 +203,7 @@ Per `AGENTS.md`, the implementation batches will keep built-in System Skills and
 Recommended execution in **two focused PR/commit batches** (isolated in `.worktree/` branches, reviewed by `TideHand-CR 助手` before merging, built locally without GitHub Actions):
 
 ### Batch 1 — Mobile Top Chrome, Title Deduplication & Failed-Turn Attribution (Modules D + C2)
+
 1. **D1**: Update `mobileChatNavigationModel.ts` (`awayFromBottom` applied to Layer 1) + unit tests in `mobile-conversation-nav.test.ts`.
 2. **D2**: Update `TideHandGlassModule.swift` gradient stops/alphas and `topHeaderScrim` heights in BOT & Group screens.
 3. **D3**: Add `formatEntitySessionSubtitle()` + unit tests; wire into Mobile BOT/Group headers and Desktop `SessionPopover` / `GroupSessionPopover`.
@@ -200,6 +213,7 @@ Recommended execution in **two focused PR/commit batches** (isolated in `.worktr
    - Visual verification on iOS Simulator / rendered build confirms: (a) `MobileChatNavPill` is hidden at bottom with zero overlap on text; (b) scrolled bold headings never bleed behind `<` or avatar; (c) title pill renders `采采新闻官 · 投资社区每日推荐` without double BOT name; (d) failed schedule turn displays trigger boundary (`定时任务 · ... · 08:00`) and schedule-accurate copy.
 
 ### Batch 2 — Route Simplification, Single-Step `5xx` Retry, Step-Relay Failover, MiniMax Hardening & Browser-Auth Guardrail Convergence (Modules A + B + C1)
+
 1. **A1**: Make custom-route `autoFallback` authorize cross-provider switching & bounded history handoff; remove external `routes.handoff` dropdown from `ModelDefaults.tsx` & settings search; update route/handoff unit tests.
 2. **A2**: Add `isTransientUpstreamHttpStatus` / `isTransientSseApiError` in `stream-resilience.ts` and wire pre-header HTTP `5xx` + pre-output SSE `api_error` single-step retries in `pi-proxy.ts` with unit tests.
 3. **A3**: Implement `step-relay.ts` closed-step transcript capture in `pi-proxy.ts` and Pi-to-Pi step-relay failover in `dispatch.ts` with strict zero-unconfirmed-side-effect guards and comprehensive unit tests (including confirmed-mutation preservation without duplicate execution).

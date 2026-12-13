@@ -10,10 +10,7 @@ const ENTITY_PREFIX_SEPARATOR_RE = /^[\s·•\-—:：/]+/u;
  * `entityName`, stripping exact matches and duplicated leading prefixes such as
  * `"BOT · Schedule Name"` -> `"Schedule Name"`.
  */
-export function formatEntitySessionSubtitle(
-  entityName: string | undefined,
-  sessionTitle: string | undefined,
-): string {
+export function formatEntitySessionSubtitle(entityName: string | undefined, sessionTitle: string | undefined): string {
   const title = typeof sessionTitle === 'string' ? sessionTitle.trim() : '';
   if (!title) return '';
   const entity = typeof entityName === 'string' ? entityName.trim() : '';

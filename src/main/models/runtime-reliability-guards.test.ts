@@ -24,6 +24,8 @@ import { isContentFilteredErrorMessage, RunError, type Connection } from './type
 
 function makeRouteStore(dir: string) {
   const store = openWorkspace(dir);
+  // Pin strict_always_ask so these switchOffer assertions verify manual offer behavior when auto-fallback is blocked by policy.
+  store.put('model_settings', { id: 'handoff-policy', version: 1, policy: 'strict_always_ask' });
   for (const [cid, mid, proto] of [
     ['minimax-1', 'MiniMax-M3.1-Flash', 'anthropic-messages'],
     ['deepseek-1', 'deepseek-flash', 'openai-chat'],

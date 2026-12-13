@@ -50,17 +50,22 @@ import {
   summarizeProxyError,
   type PiToolBinding,
 } from './pi-proxy-helpers';
-import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
+import { dispatchPiProxyUpstreamWithRetry, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import {
   buildPiProxyFailureLogData,
   classifyPiProxyStreamFailure,
-  isTransientUpstreamStreamError,
   MAX_TRANSIENT_RUN_RETRIES,
   MAX_TRANSIENT_STEP_RETRIES,
-  runWithPreHeaderTransientRetry,
 } from './stream-resilience';
+import { resolveLogicalToolName } from './dispatch-handoff';
+import {
+  buildStepRelaySnapshot,
+  summarizeRelayToolResult,
+  type StepRelaySnapshot,
+  type StepRelayToolRecord,
+} from './step-relay';
 import { failureCode, record, str, type RuntimeInput } from './types';
 
 export { mergeRunUsage };
@@ -134,6 +139,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let accepted = false;
   let rejectionProven = false;
   const completedTools = new Set<string>();
+  const relayRecords: StepRelayToolRecord[] = [];
+  let lastStepEmittedServerToolUse = false;
   const recoveredToolCalls = new Set<string>();
   const recoveredUnknownToolCalls = new Set<string>();
   const sanitizedLocalErrorContent = new Map<string, string>();
@@ -367,14 +374,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       transientRetryPending = false;
       transientRetryExpectedContinuationSig = undefined;
       inFlightToolCalls += 1;
+      const toolInput = record(content.input);
+      let toolCallFailed = false;
       try {
-        result = await input.callTool(id, tool.name, record(content.input));
+        result = await input.callTool(id, tool.name, toolInput);
       } catch (error) {
         const code = failureCode(error, 'MODEL_TOOL_DENIED');
         if (code === 'EXECUTION_UNKNOWN') {
           providerError = code;
           throw error;
         }
+        toolCallFailed = true;
         result = formatToolErrorPayload(error, code);
       } finally {
         inFlightToolCalls = Math.max(0, inFlightToolCalls - 1);
@@ -384,6 +394,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       completedTools.add(id);
       const canonicalId = normalizePiToolCallId(id, protocol);
       if (canonicalId !== id) completedTools.add(canonicalId);
+      relayRecords.push({
+        stepSeq: usageStepSeq,
+        id: canonicalId,
+        name: tool.name,
+        logicalName: resolveLogicalToolName(tool.name, toolInput),
+        arguments: toolInput,
+        resultSummary: summarizeRelayToolResult(result, toolCallFailed),
+        isError: toolCallFailed,
+        mutatingConfirmed: !toolCallFailed && tool.annotations?.readOnlyHint !== true,
+      });
       if (!clientDisconnected && !response.writableEnded) {
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(safeJsonStringify({ result }));
       }
@@ -731,6 +751,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     let upstreamTerminated = false;
     let emittedToolCall = false;
     let emittedServerToolUse = false;
+    lastStepEmittedServerToolUse = false;
     let emittedVisibleText = false;
     activeStepToolDispatched = false;
     let settledContinuationSig = incomingContinuationSig;
@@ -889,56 +910,52 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             canonId,
           )
         : [];
-      const dispatched = await runWithPreHeaderTransientRetry({
-        run: () =>
-          dispatchPiProxyUpstream({
-            input: effectiveInput,
-            protocol,
-            destination,
-            actionPath: effectiveActionPath,
-            isChatGptSiwc,
-            activeCredentials,
-            mediaBudget,
-            content,
-            continuation,
-            responsesContinuation,
-            anthropicContinuation,
-            geminiContinuation,
-            exposedTools,
-            incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
-            upstreamSignal,
-            accepted,
-          }),
-        canRetry: (connectErr) =>
+      const dispatched = await dispatchPiProxyUpstreamWithRetry({
+        dispatchParams: {
+          input: effectiveInput,
+          protocol,
+          destination,
+          actionPath: effectiveActionPath,
+          isChatGptSiwc,
+          activeCredentials,
+          mediaBudget,
+          content,
+          continuation,
+          responsesContinuation,
+          anthropicContinuation,
+          geminiContinuation,
+          exposedTools,
+          incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+          upstreamSignal,
+          accepted,
+        },
+        canRetry: () =>
           accepted &&
           !closed &&
           !upstreamSignal.aborted &&
           inFlightToolCalls === 0 &&
-          isTransientUpstreamStreamError(connectErr) &&
           transientStepRetries < MAX_TRANSIENT_STEP_RETRIES &&
           transientRunRetries < MAX_TRANSIENT_RUN_RETRIES,
-        delayMsForAttempt: options.transientRetryDelayMs,
-        signal: upstreamSignal,
-        onRetry: (_attempt, delayMs, errorMessage) => {
+        consumeRetryBudget: () => {
           transientStepRetries += 1;
           transientRunRetries += 1;
-          piProxyLogger.warn(
-            'Retrying transient upstream connect failure before response headers',
-            {
-              protocol,
-              modelId: input.modelId,
-              stepRetryAttempt: transientStepRetries,
-              runRetryAttempt: transientRunRetries,
-              delayMs,
-              errorMessage,
-            },
-            activeLogContext,
-          );
-          options.onActivity?.();
+          return { stepRetryAttempt: transientStepRetries, runRetryAttempt: transientRunRetries };
         },
+        delayMsForAttempt: options.transientRetryDelayMs,
+        onRetryLog: (kind, meta) => {
+          const msg =
+            kind === 'connect'
+              ? 'Retrying transient upstream connect failure before response headers'
+              : kind === 'http'
+                ? 'Retrying transient upstream HTTP server error before response headers'
+                : 'Retrying transient pre-output SSE server error before committing headers';
+          piProxyLogger.warn(msg, { protocol, modelId: input.modelId, ...meta }, activeLogContext);
+        },
+        onActivity: options.onActivity,
       });
       activeCredentials = dispatched.activeCredentials;
       mediaBudget = dispatched.mediaBudget;
+      const probedSourceStream = dispatched.probedSourceStream;
       if (dispatched.providerError) providerError = dispatched.providerError;
       const { upstream, readBoundedErrorText } = dispatched;
       if (!upstream.ok || !upstream.body) {
@@ -1010,9 +1027,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         },
         () => {
           emittedServerToolUse = true;
+          lastStepEmittedServerToolUse = true;
         },
       );
-      const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      const sourceStream =
+        probedSourceStream ?? Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
       const onSourceError = (err: unknown) => {
         upstreamStreamError ??= err;
         firstStreamFault ??= 'upstream_stream_error';
@@ -1134,6 +1153,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     canTransientRetry: () => transientRetryPending,
     waitInFlightSettled: () => inFlightDone ?? Promise.resolve(),
     hasUnconfirmedSideEffect: () => inFlightToolCalls > 0,
+    hasEmittedServerToolUse: () => lastStepEmittedServerToolUse,
+    stepRelaySnapshot: (): StepRelaySnapshot | undefined => buildStepRelaySnapshot(relayRecords),
     transientRetryCount: () => transientRunRetries,
     started: () => started,
     markStarted: () => {

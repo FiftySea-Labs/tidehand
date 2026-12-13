@@ -13,15 +13,10 @@ import { routeStrategy } from '../../shared/model-routing';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
-  applyCliWorkspaceInstructionDedupe,
-  clearSessionHandoffApprovals,
-  computeHandoffCharBudget,
   extractDispatchCutoffDetails,
   isDeterministicReadOnlySafeCutoffCode,
   listSessionHandoffApprovals,
   pickDispatchDiagnosticDetails,
-  rememberSessionHandoffApproval,
-  resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
@@ -31,20 +26,18 @@ import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import { resolveAutoCompactTargetTokens } from './metadata-catalog';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
+import { buildEmergencyOverflowMessages, estimatePromptPayloadTokens } from './dispatch-overflow';
 import {
-  applyFallbackCompactionSummary,
-  buildEmergencyOverflowMessages,
-  estimatePromptPayloadTokens,
-  resolveFallbackCompactionSummary,
-} from './dispatch-overflow';
-import {
+  assembleDispatchAttemptMessages,
+  authorizeModelHandoffSwitch,
   buildBoundedHandoffMessages,
+  buildDispatchExhaustedError,
   buildHandoffMessages,
   buildHistorySince,
-  buildModelHandoffApprovalDetails,
-  classifyModelHandoffReason,
   digest,
   evaluateMidTurnAutoFallbackDecision,
+  evaluateStepRelayFallbackDecision,
+  isConnectionRejectingErrorCode,
   NON_SILENT_REPLAY_TOOLS,
   resolveLogicalToolName,
   resolveMessageSequence,
@@ -68,9 +61,14 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
+import {
+  isStepRelayEligibleCutoffCode,
+  MAX_STEP_RELAY_FALLBACKS,
+  readStepRelaySnapshot,
+  type StepRelaySnapshot,
+} from './step-relay';
 import { computeHarnessSessionKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
-import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
 import {
   collectConnectionAvailabilityState,
   collectVerifiedGrantedDirs,
@@ -96,13 +94,12 @@ import {
 
 export {
   applyCliWorkspaceInstructionDedupe,
-  buildEmergencyOverflowMessages,
   clearSessionHandoffApprovals,
   computeHandoffCharBudget,
   rememberSessionHandoffApproval,
-  resolvePromptCacheKey,
   resolveRuntimeSystemSegments,
-};
+} from './dispatch-diagnostics';
+export { buildEmergencyOverflowMessages, resolvePromptCacheKey };
 
 export async function dispatch(
   store: Store,
@@ -279,6 +276,16 @@ export async function dispatch(
     });
   const MAX_MID_TURN_FALLBACKS = 2;
   let midTurnFallbackCount = 0;
+  let stepRelayCount = 0;
+  let pendingStepRelay:
+    | {
+        snapshot: StepRelaySnapshot;
+        code: string;
+        details: Data | undefined;
+        failedCandidate: Candidate;
+        failedConnection: Connection;
+      }
+    | undefined;
   let pendingMidTurnFallback:
     | {
         code: string;
@@ -432,10 +439,11 @@ export async function dispatch(
         providerDataDomain(fromConnRecord) === providerDataDomain(connection),
     );
     const routeTrustedFallback = Boolean(
-      handoffPolicy === 'trust_configured_routes' &&
+      handoffPolicy !== 'strict_always_ask' &&
         selection.kind !== 'direct' &&
         snapshot.route &&
-        !snapshot.route.automatic,
+        !snapshot.route.automatic &&
+        (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
     );
     const switchingAfterAttempt =
       attempted.size > 1 &&
@@ -444,59 +452,39 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
-      if (pendingMidTurnFallback) {
-        // Fail-closed double guard: concurrent routing drift after `peek` must never silently prompt
-        // or park an unattended run; surface the original mid-turn failure with a handoff_policy offer.
-        const failed = pendingMidTurnFallback;
-        pendingMidTurnFallback = undefined;
-        attempted.delete(candidate.key);
-        const driftOffer =
+      const driftStepRelay = pendingStepRelay;
+      const driftMidTurn = pendingMidTurnFallback;
+      pendingStepRelay = undefined;
+      pendingMidTurnFallback = undefined;
+      await authorizeModelHandoffSwitch({
+        run,
+        execution,
+        selection,
+        snapshot,
+        candidate,
+        connection,
+        model,
+        identity,
+        fromConnection,
+        fromConnRecord,
+        attempted,
+        approved,
+        sessionId,
+        nonOwnerOrigin,
+        isGroupChannel,
+        roleSlotFallback:
+          subagentFallbackToBase ||
+          (Boolean(hostedRole) &&
+            isSubagentRoutePrimaryIneligible(store, subagentSlot.selection, connection.id, needsTools)),
+        tools,
+        handoffMessages,
+        pendingStepRelay: driftStepRelay,
+        pendingMidTurnFallback: driftMidTurn,
+        makeDriftOffer: (failedCandidate, failedConnection, code) =>
           selection.kind === 'direct'
             ? undefined
-            : makeSwitchOffer(failed.failedCandidate, failed.failedConnection, failed.code, true, 'handoff_policy');
-        const combined = { ...(failed.details ?? {}), ...(driftOffer ? { switchOffer: driftOffer } : {}) };
-        throw new HostError(failed.code, Object.keys(combined).length > 0 ? combined : undefined);
-      }
-      if (
-        run.request.trigger === 'memory_review' ||
-        run.request.trigger === 'memory_curation' ||
-        run.request.trigger === 'flow_retrospective'
-      ) {
-        throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
-      }
-      const messages = handoffMessages();
-      const canRememberHandoff = Boolean(sessionId && !nonOwnerOrigin && !isGroupChannel);
-      const roleSlotFallback =
-        subagentFallbackToBase ||
-        (Boolean(hostedRole) &&
-          isSubagentRoutePrimaryIneligible(store, subagentSlot.selection, connection.id, needsTools));
-      const handoffReason = classifyModelHandoffReason({
-        attemptedCount: attempted.size,
-        selectionKind: selection.kind,
-        effectiveCandidates: snapshot.effective?.candidates,
-        snapshotCandidates: snapshot.candidates,
-        targetConnectionId: connection.id,
-        roleSlotFallback,
+            : makeSwitchOffer(failedCandidate, failedConnection, code, true, 'handoff_policy'),
       });
-      const handoff = await execution.ask(
-        'approval',
-        buildModelHandoffApprovalDetails({
-          handoffReason,
-          fromConnectionId: fromConnection,
-          fromConnectionName: fromConnRecord?.name,
-          connection,
-          model,
-          canRememberHandoff,
-          executorKind: run.request.executor.kind,
-          messages,
-          tools,
-        }),
-      );
-      if (handoff.decision !== 'allow' && handoff.approved !== true) throw new HostError('MODEL_HANDOFF_DENIED');
-      approved.add(identity);
-      if (canRememberHandoff && handoff.rememberForSession === true && sessionId) {
-        rememberSessionHandoffApproval(sessionId, identity);
-      }
     }
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
@@ -520,39 +508,28 @@ export async function dispatch(
       (changedDestination && !preserveBoundedHistory) || restrictedInitial
         ? sequenceOf(prepared.metadata?.userMessageId)
         : previous?.historyFloor;
-    const { messages, systemSegments: runtimeSystemSegments } = emergencyOverrideMessages
-      ? { messages: emergencyOverrideMessages, systemSegments: undefined }
-      : (() => {
-          const baseMessages = preserveBoundedHistory
-            ? boundedHandoffMessages(model.contextWindow)
-            : changedDestination || restrictedInitial
-              ? handoffMessages()
-              : restrictHistory
-                ? historySince(historyFloor)
-                : prepared.messages;
-          const uiMessages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
-          const withFallback = applyFallbackCompactionSummary({
-            fallbackSummary: resolveFallbackCompactionSummary({
-              wantOwned,
-              emergencyOverride: false,
-              changedDestination,
-              restrictHistory,
-              preserveBoundedHistory,
-              sameProviderFallback,
-              handoffPolicy,
-              rawSummary: prepared.metadata?.fallbackCompactionSummary,
-            }),
-            messages: uiMessages,
-            systemSegments: resolveRuntimeSystemSegments(prepared, uiMessages),
-          });
-          return applyCliWorkspaceInstructionDedupe({
-            runtimeKind: effectiveHarness,
-            executionProfile,
-            prepared,
-            messages: withFallback.messages,
-            systemSegments: withFallback.systemSegments,
-          });
-        })();
+    const activeStepRelay = pendingStepRelay;
+    pendingStepRelay = undefined;
+    const { messages, systemSegments: runtimeSystemSegments } = assembleDispatchAttemptMessages({
+      emergencyOverrideMessages,
+      preserveBoundedHistory,
+      changedDestination,
+      restrictedInitial,
+      restrictHistory,
+      wantOwned,
+      sameProviderFallback,
+      handoffPolicy,
+      historyFloor,
+      modelContextWindow: model.contextWindow,
+      effectiveHarness,
+      executionProfile,
+      prepared,
+      tools,
+      activeStepRelay,
+      boundedHandoffMessages,
+      handoffMessages,
+      historySince,
+    });
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);
@@ -592,7 +569,13 @@ export async function dispatch(
       routeId: snapshot.route?.id,
       routeVersion: snapshot.route?.version,
       selection,
-      decision: isRetry ? 'retry' : attempted.size > 1 ? 'fallback' : 'initial',
+      decision: activeStepRelay ? 'step_relay' : isRetry ? 'retry' : attempted.size > 1 ? 'fallback' : 'initial',
+      ...(activeStepRelay
+        ? {
+            relayedExchanges: activeStepRelay.snapshot.exchangeCount,
+            relayedConfirmedMutations: activeStepRelay.snapshot.confirmedMutations.length,
+          }
+        : {}),
       fromConnection,
       fallbackReason: terminalCode,
       accountPoolId: next.accountPick?.id,
@@ -1037,20 +1020,7 @@ export async function dispatch(
         } else if (effectiveCode === 'MODEL_ACCESS_REVOKED') {
           runtimeRevokedConnectionIds.add(connection.id);
         }
-        if (
-          effectiveCode.startsWith('MODEL_RUNTIME_') ||
-          [
-            'MODEL_AUTH_FAILED',
-            'MODEL_AUTH_REQUIRED',
-            'MODEL_ACCOUNT_CHANGED',
-            'MODEL_RATE_LIMITED',
-            'MODEL_RUNTIME_MISSING',
-            'MODEL_PAYMENT_REQUIRED',
-            'MODEL_CONNECTION_DISABLED',
-            'HOST_OFFLINE',
-            'MODEL_ACCESS_REVOKED',
-          ].includes(effectiveCode)
-        ) {
+        if (isConnectionRejectingErrorCode(effectiveCode)) {
           rejectedConnections.add(connection.id);
         }
         continue;
@@ -1065,57 +1035,107 @@ export async function dispatch(
         selection.kind === 'direct'
           ? undefined
           : makeSwitchOffer(candidate, connection, effectiveCode, true, blockedReason);
-      const evaluateMidTurnAutoFallback = () =>
-        evaluateMidTurnAutoFallbackDecision({
-          store,
-          selection,
-          snapshot,
-          baseOptions,
-          availabilityOptions: resolveAvailabilityOptions(),
-          approved,
-          initialDestination,
-          reservedDestination,
-          permitted,
-          attempted,
-          rejectedConnections,
-          connection,
-          handoffPolicy,
+      const sharedFallbackCtx = {
+        store,
+        selection,
+        snapshot,
+        baseOptions,
+        availabilityOptions: resolveAvailabilityOptions(),
+        approved,
+        initialDestination,
+        reservedDestination,
+        permitted,
+        attempted,
+        rejectedConnections,
+        connection,
+        handoffPolicy,
+        output,
+        nonReplayableActivity,
+      };
+      const tryScheduleMidTurnFallback = (
+        details: Data | undefined,
+        phaseExtra?: Data,
+      ): { continued: true } | { continued: false; blockedReason?: SwitchOffer['autoFallbackBlockedReason'] } => {
+        const decision = evaluateMidTurnAutoFallbackDecision({
+          ...sharedFallbackCtx,
           effectiveCode,
           requiresVerification,
-          output,
-          nonReplayableActivity,
           midTurnFallbackCount,
           maxMidTurnFallbacks: MAX_MID_TURN_FALLBACKS,
         });
+        if (decision.kind !== 'continue') {
+          return { continued: false, blockedReason: decision.kind === 'blocked' ? decision.reason : undefined };
+        }
+        midTurnFallbackCount += 1;
+        lastFailedCandidate = candidate;
+        terminalCode = effectiveCode;
+        lastErrorDetails = details;
+        pendingMidTurnFallback = {
+          code: effectiveCode,
+          details,
+          failedCandidate: candidate,
+          failedConnection: connection,
+        };
+        execution.phase(attemptId, 'terminal', {
+          code: effectiveCode,
+          accepted,
+          output,
+          effect,
+          midTurnFallback: true,
+          ...(phaseExtra ?? {}),
+        });
+        return { continued: true };
+      };
+      const tryScheduleStepRelay = (): boolean => {
+        if (!isStepRelayEligibleCutoffCode(effectiveCode)) return false;
+        const relaySnapshot = readStepRelaySnapshot(error);
+        const canRelay = evaluateStepRelayFallbackDecision({
+          ...sharedFallbackCtx,
+          inFlightNonReadOnlyCount: effectSummary.inFlightNonReadOnlyCount,
+          stepRelayCount,
+          maxStepRelayFallbacks: MAX_STEP_RELAY_FALLBACKS,
+          hasSnapshot: Boolean(relaySnapshot && relaySnapshot.records.length > 0),
+        });
+        if (!canRelay || !relaySnapshot) return false;
+        stepRelayCount += 1;
+        lastFailedCandidate = candidate;
+        terminalCode = effectiveCode;
+        lastErrorDetails = Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails;
+        pendingStepRelay = {
+          snapshot: relaySnapshot,
+          code: effectiveCode,
+          details: lastErrorDetails,
+          failedCandidate: candidate,
+          failedConnection: connection,
+        };
+        execution.phase(attemptId, 'terminal', {
+          code: effectiveCode,
+          accepted,
+          output,
+          effect,
+          stepRelay: true,
+          relayedExchanges: relaySnapshot.exchangeCount,
+          ...extraDetails,
+        });
+        return true;
+      };
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
-          const fallbackDecision = evaluateMidTurnAutoFallback();
-          if (fallbackDecision.kind === 'continue') {
-            midTurnFallbackCount += 1;
-            lastFailedCandidate = candidate;
-            terminalCode = effectiveCode;
-            lastErrorDetails = Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails;
-            pendingMidTurnFallback = {
-              code: effectiveCode,
-              details: lastErrorDetails,
-              failedCandidate: candidate,
-              failedConnection: connection,
-            };
-            execution.phase(attemptId, 'terminal', {
-              code: effectiveCode,
-              accepted,
-              output,
-              effect,
-              midTurnFallback: true,
-              ...extraDetails,
-            });
-            continue;
-          }
-          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
+          const fallback = tryScheduleMidTurnFallback(
+            Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails,
+            extraDetails,
+          );
+          if (fallback.continued) continue;
+          switchOffer = offerSwitch(fallback.blockedReason);
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
+        if (tryScheduleStepRelay()) continue;
+        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
+      }
+      if (effectSummary.inFlightNonReadOnlyCount > 0) {
         execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
@@ -1128,29 +1148,11 @@ export async function dispatch(
           !requiresVerification &&
           (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' || effectiveCode === 'MODEL_CONTENT_FILTERED')
         ) {
-          const fallbackDecision = evaluateMidTurnAutoFallback();
-          if (fallbackDecision.kind === 'continue') {
-            midTurnFallbackCount += 1;
-            lastFailedCandidate = candidate;
-            terminalCode = effectiveCode;
-            lastErrorDetails = effectiveDiagDetails;
-            pendingMidTurnFallback = {
-              code: effectiveCode,
-              details: effectiveDiagDetails,
-              failedCandidate: candidate,
-              failedConnection: connection,
-            };
-            execution.phase(attemptId, 'terminal', {
-              code: effectiveCode,
-              accepted,
-              output,
-              effect,
-              midTurnFallback: true,
-            });
-            continue;
-          }
-          switchOffer = offerSwitch(fallbackDecision.kind === 'blocked' ? fallbackDecision.reason : undefined);
+          const fallback = tryScheduleMidTurnFallback(effectiveDiagDetails);
+          if (fallback.continued) continue;
+          switchOffer = offerSwitch(fallback.blockedReason);
         }
+        if (tryScheduleStepRelay()) continue;
         const observedLimit =
           effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;
         const mergedDiag =
@@ -1162,6 +1164,7 @@ export async function dispatch(
           mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
       }
+      if (tryScheduleStepRelay()) continue;
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {
@@ -1173,27 +1176,15 @@ export async function dispatch(
     }
   }
   if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
-  const retryAt = Math.min(
-    ...snapshot.candidates.flatMap((candidate) => (candidate.retryAt ? [candidate.retryAt] : [])),
-  );
-  const finalCode =
-    terminalCode ?? (Number.isFinite(retryAt) ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_NO_ELIGIBLE_CANDIDATE');
-  if (!switchOffer && !snapshot.autoFallback && selection.kind !== 'direct') {
-    const failedTarget = lastFailedCandidate ?? snapshot.candidates.find((candidate) => candidate.connection);
-    if (failedTarget?.connection) {
-      switchOffer = makeSwitchOffer(failedTarget, failedTarget.connection, finalCode);
-    }
-  }
-  const primaryReason =
-    finalCode === 'MODEL_NO_ELIGIBLE_CANDIDATE'
-      ? snapshot.candidates.find((candidate) => typeof candidate.reason === 'string' && candidate.reason.length > 0)
-          ?.reason
-      : undefined;
-  throw new HostError(finalCode, {
-    ...(lastErrorDetails ?? {}),
-    ...(primaryReason ? { reason: primaryReason } : {}),
-    candidates: snapshot.candidates.map(candidateSummary),
-    retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
-    ...(switchOffer ? { switchOffer } : {}),
+  throw buildDispatchExhaustedError({
+    selection,
+    snapshot,
+    terminalCode,
+    lastErrorDetails,
+    lastFailedCandidate,
+    switchOffer,
+    candidateSummary,
+    makeSwitchOffer: (failedCandidate, failedConnection, code) =>
+      makeSwitchOffer(failedCandidate, failedConnection, code),
   });
 }

@@ -1,12 +1,11 @@
 import { createSignal, For, Show } from 'solid-js';
-import type { CrossProviderHandoffPolicy, ModelSelection } from '../../../shared/host';
+import type { ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
-import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
+import { RemoteLockBox } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, LiveForm, SwitchField } from '../../ui/live';
-import { SelectMenu } from '../../ui/SelectMenu';
 import type { Bot } from '../bots/live-types';
 import { ModelPicker, modelLabel } from './ModelPicker';
 import type { ModelDirectory } from './model-types';
@@ -19,23 +18,9 @@ type Target = 'bot' | 'flow' | Bot | { modelRole: 'subagent' | 'auxiliary'; slot
  */
 export function ModelDefaults(props: { directory?: ModelDirectory; botId?: string }) {
   const { t } = usePreferences();
-  const remote = useRemoteContext();
   const bots = createHostQuery<Bot[]>('bots.list');
-  const handoffPolicy = createHostQuery<{ policy: CrossProviderHandoffPolicy }>(
-    'models.getHandoffPolicy',
-    () => (remote.isRemote() ? undefined : {}),
-    true,
-  );
   const [target, setTarget] = createSignal<Target>();
   const resetAction = createHostAction();
-  const handoffAction = createHostAction();
-
-  function updateHandoffPolicy(policy: CrossProviderHandoffPolicy) {
-    void handoffAction.execute(
-      () => invoke('models.setHandoffPolicy', { policy }),
-      () => handoffPolicy.refresh(),
-    );
-  }
 
   const defaultLabel = (scope: 'bot' | 'flow') =>
     scope === 'bot' ? t('desktop.settingsModels.defaultCompanionModel') : t('desktop.settingsModels.defaultFlowModel');
@@ -96,31 +81,6 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                 );
               }}
             </For>
-            <div class="setting-row" data-setting-target="routes.handoff">
-              <div class="setting-label">
-                <span>{t('desktop.settingsModels.crossProviderHandoff')}</span>
-              </div>
-              <SelectMenu
-                variant="compact"
-                align="end"
-                class="setting-select"
-                ariaLabel={t('desktop.settingsModels.crossProviderHandoffPolicy')}
-                value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
-                disabled={handoffAction.pending()}
-                options={[
-                  { value: 'ask_on_cross_provider', label: t('desktop.settingsModels.askOnlyOnAutomaticCross') },
-                  {
-                    value: 'trust_configured_routes',
-                    label: t('desktop.settingsModels.trustConfiguredRoutesAutomatically'),
-                  },
-                  {
-                    value: 'strict_always_ask',
-                    label: t('desktop.settingsModels.alwaysAskWhenSwitchingConnections'),
-                  },
-                ]}
-                onChange={(next) => updateHandoffPolicy(next as CrossProviderHandoffPolicy)}
-              />
-            </div>
           </div>
         </section>
       </RemoteLockBox>

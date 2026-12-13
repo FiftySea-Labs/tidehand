@@ -130,6 +130,7 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
         {
           profileKey: browserProfile.key,
           profileName: browserProfile.name,
+          source: 'browser_handoff',
           detectedAt: Date.now(),
         },
         { explicitHandoff: true },
@@ -355,6 +356,7 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
         profileName: browserProfile.name,
         ...(resultUrl ? { url: resultUrl } : {}),
         ...(extractDomainFromUrl(resultUrl) ? { domain: extractDomainFromUrl(resultUrl) } : {}),
+        source: 'login_wall',
         detectedAt: Date.now(),
       });
     } else if (

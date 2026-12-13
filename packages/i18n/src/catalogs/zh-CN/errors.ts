@@ -66,8 +66,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_PROTOCOL_UNAVAILABLE': '该模型要求的接口格式暂不可用。',
   'errors.host.MODEL_PROTOCOL_ERROR': '模型服务端返回协议错误，请重试或查看诊断日志。',
   'errors.host.EXECUTION_UNKNOWN': '本轮中有外部操作未能确认执行结果，请先核对是否已生效后再决定是否重试。',
-  'errors.host.EXECUTION_UNKNOWN_SCHEDULE':
-    '本次定时任务中有外部操作未能确认执行结果，手动补跑前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_SCHEDULE': '本次定时任务中有外部操作未能确认执行结果，手动补跑前请先核对是否已生效。',
   'errors.host.EXECUTION_UNKNOWN_RETRY_CLAUSE': '重试前请先核对是否已生效。',
   'errors.host.EXECUTION_UNKNOWN_SCHEDULE_CLAUSE': '手动补跑前请先核对是否已生效。',
   'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP':

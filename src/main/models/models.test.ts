@@ -233,7 +233,7 @@ test('preset ordering never retries an unknown send outcome even when fallback i
   assert.equal(request.approvals.length, 0);
 });
 
-test('a proven rejection only switches with explicit scope approval and never transmits old history', async () => {
+test('a proven rejection only switches with explicit scope approval under strict_always_ask and never transmits old history', async () => {
   const requests: RuntimeInput[] = [];
   const { connection, api, models } = harness(async (input) => {
     requests.push(input);
@@ -243,6 +243,7 @@ test('a proven rejection only switches with explicit scope approval and never tr
     }
     return successful(input);
   });
+  await api('setHandoffPolicy', { policy: 'strict_always_ask' });
   const a = await connection('A', 5301);
   const b = await connection('B', 5302);
   const route = await api<{ id: string }>('saveRoute', {
@@ -706,10 +707,15 @@ test('reusing a Codex account binds the existing login and catalogue without a p
 
 test('Built-in provider presets retain discovery defaults, manual models and an explicit workspace model', async () => {
   const { providerPresets, providerPreset } = await import('../../shared/provider-presets');
+  const { providerOAuthDescriptor } = await import('../../shared/provider-oauth');
   assert.ok(providerPresets.length >= 40);
   assert.equal(new Set(providerPresets.map((item) => item.id)).size, providerPresets.length);
-  assert.equal(providerPreset('minimax-cn')?.baseUrl, 'https://api.minimaxi.com/anthropic');
-  assert.equal(providerPreset('minimax-cn')?.protocol, 'anthropic-messages');
+  assert.equal(providerPreset('minimax-cn')?.baseUrl, 'https://api.minimaxi.com/v1');
+  assert.equal(providerPreset('minimax-cn')?.protocol, 'openai-chat');
+  assert.equal(providerPreset('minimax-global')?.baseUrl, 'https://api.minimax.io/v1');
+  assert.equal(providerPreset('minimax-global')?.protocol, 'openai-chat');
+  assert.equal(providerOAuthDescriptor('minimax-cn')?.subscriptionBaseUrl, 'https://api.minimaxi.com/anthropic');
+  assert.equal(providerOAuthDescriptor('minimax-cn')?.subscriptionProtocol, 'anthropic-messages');
   assert.equal(providerPreset('amazon-bedrock')?.available, true);
   assert.equal(providerPreset('amazon-bedrock')?.protocol, 'bedrock-converse-stream');
   assert.equal(providerPreset('google-vertex')?.available, true);

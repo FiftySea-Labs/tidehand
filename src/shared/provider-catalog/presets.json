@@ -345,9 +345,9 @@
     "region": "cn",
     "docsUrl": "https://platform.minimaxi.com/document",
     "local": false,
-    "baseUrl": "https://api.minimaxi.com/anthropic",
+    "baseUrl": "https://api.minimaxi.com/v1",
     "editable": false,
-    "protocol": "anthropic-messages",
+    "protocol": "openai-chat",
     "models": [
       {
         "modelId": "MiniMax-M3",
@@ -402,9 +402,9 @@
     "region": "global",
     "docsUrl": "https://platform.minimax.io/docs",
     "local": false,
-    "baseUrl": "https://api.minimax.io/anthropic",
+    "baseUrl": "https://api.minimax.io/v1",
     "editable": false,
-    "protocol": "anthropic-messages",
+    "protocol": "openai-chat",
     "models": [
       {
         "modelId": "MiniMax-M3",

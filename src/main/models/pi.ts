@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '../../shared/models/output-limit';
+import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { isPresentationUiToolName } from '../policy/rich-output-prompt';
+import { createLeakedToolMarkupStreamFilter } from './leaked-tool-markup';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
 import { isMagpiePreset, parseMagpieCatalogItems, probeMagpieHello } from './magpie';
@@ -25,6 +27,7 @@ import {
 } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import { mergeRunUsage, piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
+import { attachStepRelaySnapshot } from './step-relay';
 import { MAX_TRANSIENT_STEP_RETRIES } from './stream-resilience';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
@@ -73,6 +76,7 @@ const LOOPBACK_SECONDARY_ERROR_RE =
 const PI_COMPACT_NOOP_RE = /nothing to compact|too small|already compacted/iu;
 const PI_COMPACT_RPC_TIMEOUT_MS = 55_000;
 const PI_SESSION_STATS_TIMEOUT_MS = 2_000;
+const piLogger = createLogger('models:pi', { stream: 'runtime' });
 
 function positiveFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
@@ -517,6 +521,12 @@ export function createPi(
           let settled = false;
           let awaitingAutoRetry = false;
           let pendingAutoRetryDecision = false;
+          const activeLogContext = getLogContext();
+          const exposedToolNames = new Set<string>();
+          for (const binding of resolvePiToolBindings(input.tools)) {
+            exposedToolNames.add(binding.tool.name);
+            exposedToolNames.add(binding.exposedName);
+          }
           let text = '';
           let lastArchivedText = '';
           let needsParagraphBreak = false;
@@ -526,6 +536,41 @@ export function createPi(
           let finalTurnHasThinking = false;
           let finalTurnHasToolCall = false;
           let finalTurnHasText = false;
+          const emitFilteredChunk = (raw: string) => {
+            if (!raw) return;
+            let chunk = raw;
+            if (needsParagraphBreak && chunk.length > 0) {
+              if (!text.endsWith('\n') && !chunk.startsWith('\n')) {
+                chunk = `\n\n${chunk}`;
+              }
+              needsParagraphBreak = false;
+            }
+            text += chunk;
+            if (chunk.trim().length > 0) finalTurnHasText = true;
+            input.delta(chunk);
+          };
+          const leakFilter = createLeakedToolMarkupStreamFilter({
+            exposedToolNames,
+            onRecoveredCard: (block) => {
+              input.recordUiBlock?.(block);
+            },
+            onStripped: (ev) => {
+              piLogger.warn(
+                'Stripped leaked raw tool markup from assistant stream',
+                {
+                  modelId: input.modelId,
+                  toolName: ev.toolName,
+                  bytesStripped: ev.bytesStripped,
+                  recoveredCard: ev.recoveredCard,
+                },
+                activeLogContext,
+              );
+            },
+          });
+          const flushLeakFilter = () => {
+            const flushed = leakFilter.flush();
+            if (flushed) emitFilteredChunk(flushed);
+          };
           let finalAssistantOutputLimit: OutputLimitDetails | undefined;
           let fallbackUsage: RunUsage | undefined;
           let fallbackUsageSeq = 0;
@@ -622,6 +667,7 @@ export function createPi(
                 }),
               );
             } else {
+              flushLeakFilter();
               const usage = proxy.usage() ?? fallbackUsage;
               complete.resolve({
                 text: text.trim().length > 0 ? text : lastArchivedText,
@@ -656,6 +702,7 @@ export function createPi(
                   return;
                 }
                 awaitingAutoRetry = true;
+                leakFilter.reset();
                 failed = false;
                 assistantErrorMessage = undefined;
                 lastAssistantStopReason = undefined;
@@ -773,6 +820,7 @@ export function createPi(
               }
             }
             if (event.type === 'tool_execution_start') {
+              flushLeakFilter();
               finalTurnHasToolCall = true;
               const startedToolName = str(event.toolName);
               const startedToolArgs = record(event.args);
@@ -789,16 +837,7 @@ export function createPi(
             }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
-              let chunk = update.delta;
-              if (needsParagraphBreak && chunk.length > 0) {
-                if (!text.endsWith('\n') && !chunk.startsWith('\n')) {
-                  chunk = `\n\n${chunk}`;
-                }
-                needsParagraphBreak = false;
-              }
-              text += chunk;
-              if (update.delta.trim().length > 0) finalTurnHasText = true;
-              input.delta(chunk);
+              emitFilteredChunk(leakFilter.push(update.delta));
             }
             if (
               event.type === 'message_update' &&
@@ -811,6 +850,7 @@ export function createPi(
             if (event.type === 'message_end') {
               const message = record(event.message);
               if (message.role === 'assistant') {
+                flushLeakFilter();
                 const stopReason = str(message.stopReason);
                 lastAssistantStopReason = stopReason;
                 if (stopReason === 'error') {
@@ -897,7 +937,12 @@ export function createPi(
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               }
             });
-            return await complete.promise;
+            return await complete.promise.catch((err) => {
+              if (!proxy.hasUnconfirmedSideEffect() && !proxy.hasEmittedServerToolUse()) {
+                attachStepRelaySnapshot(err, proxy.stepRelaySnapshot());
+              }
+              throw err;
+            });
           } finally {
             input.onSteerReady?.(undefined);
             complete.clear();

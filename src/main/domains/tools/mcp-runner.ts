@@ -1,6 +1,6 @@
 import { HostError, type Data, type Execution, type ObjectRef, type Run, type Store } from '../../../shared/host';
 import { redactOutboundText } from '../../diagnostics/redact';
-import { recordRunMcpAuthRequired } from '../../policy/run-guardrails';
+import { recordRunMcpAuthRequired, recordRunSucceededMcpDomain } from '../../policy/run-guardrails';
 import { digest } from '../common';
 import type { createMcp } from '../mcp';
 import {
@@ -364,6 +364,9 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
       serverName: found.server.name,
       message: extractMcpErrorText(result),
     });
+  }
+  if (store && found.server.transport === 'http' && found.server.url) {
+    recordRunSucceededMcpDomain(store, execution.run.id, found.server.url);
   }
   if (execution.recordUiBlock) {
     const uiBlocks = await extractToolUiBlocks(found, input, result, mcp, execution.signal, executorKey);

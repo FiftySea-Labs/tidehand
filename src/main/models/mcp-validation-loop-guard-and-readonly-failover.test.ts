@@ -491,7 +491,7 @@ test('AC-4: dispatch auto-fails over on mid-turn read-only zero-output failures 
     }
   }
 
-  // 4c. Cross-provider under default ask_on_cross_provider -> does NOT silently cross; returns switchOffer with handoff_policy reason.
+  // 4c. Cross-provider under strict_always_ask -> does NOT silently cross; returns switchOffer with handoff_policy reason.
   {
     const dir = mkdtempSync(join(tmpdir(), 'tidehand-midturn-handoff-blocked-'));
     const store = makeStoreWithConnections(
@@ -500,7 +500,7 @@ test('AC-4: dispatch auto-fails over on mid-turn read-only zero-output failures 
         { id: 'minimax-1', name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash', presetId: 'minimax-cn' },
         { id: 'deepseek-1', name: 'DeepSeek', modelId: 'deepseek-flash', presetId: 'deepseek' },
       ],
-      { autoFallback: true, handoffPolicy: 'ask_on_cross_provider' },
+      { autoFallback: true, handoffPolicy: 'strict_always_ask' },
     );
     try {
       let askCalls = 0;

@@ -21,6 +21,7 @@ export interface RunBrowserAuthRequiredRecord {
   profileName: string;
   url?: string;
   domain?: string;
+  source?: 'browser_handoff' | 'login_wall';
   detectedAt: number;
 }
 
@@ -36,6 +37,7 @@ type RunGuardrailStageRow = Item & {
   browserAuthRequired?: RunBrowserAuthRequiredRecord;
   browserAuthAlternateNavAfter?: boolean;
   browserAuthExplicitHandoff?: boolean;
+  succeededMcpDomains?: string[];
   mcpAuthRequired?: RunMcpAuthRequiredRecord;
 };
 
@@ -90,6 +92,7 @@ export function recordRunBrowserAuthRequired(
   const resolvedUrl = record.url ?? (sameProfile ? prev.url : undefined);
   const resolvedDomain = record.domain ?? (sameProfile ? prev.domain : undefined);
   const explicitHandoff = Boolean(options?.explicitHandoff || existing?.browserAuthExplicitHandoff);
+  const resolvedSource = record.source ?? (options?.explicitHandoff ? 'browser_handoff' : prev?.source);
   store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, {
     ...(existing ?? { id: runId }),
     id: runId,
@@ -98,10 +101,37 @@ export function recordRunBrowserAuthRequired(
       profileName: record.profileName,
       ...(resolvedUrl ? { url: resolvedUrl } : {}),
       ...(resolvedDomain ? { domain: resolvedDomain } : {}),
+      ...(resolvedSource ? { source: resolvedSource } : {}),
       detectedAt: record.detectedAt,
     },
     browserAuthAlternateNavAfter: false,
     ...(explicitHandoff ? { browserAuthExplicitHandoff: true } : {}),
+  });
+}
+
+/**
+ * Records that an authenticated HTTP MCP server completed a tool call during the
+ * run so settlement can recognize speculative same-ecosystem web login walls
+ * (e.g. a bypass visit to `app.notion.com` while Notion MCP succeeded).
+ */
+export function recordRunSucceededMcpDomain(store: Store, runId: string, rawUrlOrDomain: string | undefined): void {
+  if (!rawUrlOrDomain) return;
+  const extracted =
+    extractDomainFromUrl(rawUrlOrDomain) ??
+    rawUrlOrDomain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//u, '')
+      .split('/')[0];
+  const host = extracted?.replace(/:\d+$/u, '').toLowerCase();
+  if (!host || !host.includes('.')) return;
+  const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
+  const current = existing?.succeededMcpDomains ?? [];
+  if (current.includes(host)) return;
+  store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, {
+    ...(existing ?? { id: runId }),
+    id: runId,
+    succeededMcpDomains: [...current, host],
   });
 }
 
@@ -119,8 +149,9 @@ export function clearRunBrowserAuthForOrigin(store: Store, runId: string, curren
       id: runId,
       ...(existing.unattendedBlocked ? { unattendedBlocked: existing.unattendedBlocked } : {}),
       ...(existing.mcpAuthRequired ? { mcpAuthRequired: existing.mcpAuthRequired } : {}),
+      ...(existing.succeededMcpDomains?.length ? { succeededMcpDomains: existing.succeededMcpDomains } : {}),
     };
-    if (next.unattendedBlocked || next.mcpAuthRequired) {
+    if (next.unattendedBlocked || next.mcpAuthRequired || next.succeededMcpDomains?.length) {
       store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, next);
     } else {
       store.remove(RUN_GUARDRAIL_STAGE_TABLE, runId);
@@ -185,8 +216,9 @@ export function consumeRunMcpAuthRequired(store: Store, runId: string): RunMcpAu
     ...(existing.browserAuthRequired ? { browserAuthRequired: existing.browserAuthRequired } : {}),
     ...(existing.browserAuthAlternateNavAfter ? { browserAuthAlternateNavAfter: true } : {}),
     ...(existing.browserAuthExplicitHandoff ? { browserAuthExplicitHandoff: true } : {}),
+    ...(existing.succeededMcpDomains?.length ? { succeededMcpDomains: existing.succeededMcpDomains } : {}),
   };
-  if (remaining.unattendedBlocked || remaining.browserAuthRequired) {
+  if (remaining.unattendedBlocked || remaining.browserAuthRequired || remaining.succeededMcpDomains?.length) {
     store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, remaining);
   } else {
     store.remove(RUN_GUARDRAIL_STAGE_TABLE, runId);
@@ -205,6 +237,7 @@ export function consumeRunGuardrailNotices(
   browserAuthRequired?: RunBrowserAuthRequiredRecord;
   browserAuthAlternateNavAfter?: boolean;
   browserAuthExplicitHandoff?: boolean;
+  succeededMcpDomains?: string[];
   mcpAuthRequired?: RunMcpAuthRequiredRecord;
 } {
   const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
@@ -215,6 +248,7 @@ export function consumeRunGuardrailNotices(
     ...(existing.browserAuthRequired ? { browserAuthRequired: existing.browserAuthRequired } : {}),
     ...(existing.browserAuthAlternateNavAfter ? { browserAuthAlternateNavAfter: true } : {}),
     ...(existing.browserAuthExplicitHandoff ? { browserAuthExplicitHandoff: true } : {}),
+    ...(existing.succeededMcpDomains?.length ? { succeededMcpDomains: existing.succeededMcpDomains } : {}),
     ...(existing.mcpAuthRequired ? { mcpAuthRequired: existing.mcpAuthRequired } : {}),
   };
 }
@@ -299,14 +333,37 @@ function textReferencesDomain(text: string, rawDomain: string | undefined): bool
   return false;
 }
 
+const ECOSYSTEM_DOMAIN_ALIASES: Readonly<Record<string, string>> = {
+  'notion.so': 'notion.com',
+  'larkoffice.com': 'feishu.cn',
+  'x.com': 'twitter.com',
+};
+
+function canonicalEcosystemDomain(rawDomain: string | undefined): string | undefined {
+  if (!rawDomain) return undefined;
+  const host = rawDomain.trim().replace(/:\d+$/u, '').toLowerCase();
+  if (!host) return undefined;
+  const registrable = extractRegistrableDomain(host) ?? host;
+  return ECOSYSTEM_DOMAIN_ALIASES[registrable] ?? registrable;
+}
+
+export function isSameEcosystemDomain(domainA: string | undefined, domainB: string | undefined): boolean {
+  const a = canonicalEcosystemDomain(domainA);
+  const b = canonicalEcosystemDomain(domainB);
+  return Boolean(a && b && a === b);
+}
+
 /**
  * Determines whether a staged `browserAuthRequired` notice represents a bypassed
  * candidate-site login wall that did not impede the final response.
  *
  * Strictly fail-closed: suppresses ONLY when the run succeeded without a no-update
- * signal, never explicitly attempted `browser_handoff`, subsequently read a non-login
- * page on another origin, and produced substantive final text that mentions neither
- * the blocked domain nor any sign-in / auth blocker.
+ * signal, never explicitly attempted `browser_handoff`, and either:
+ * 1) subsequently read a non-login page on another origin and produced substantive
+ *    final text that mentions neither the blocked domain nor any sign-in / auth blocker; or
+ * 2) completed cleanly via an authenticated HTTP MCP server in the same service
+ *    ecosystem (e.g. `mcp.notion.com` succeeded while a speculative/delegated visit
+ *    touched `app.notion.com`).
  */
 export function shouldSuppressRecoveredBrowserAuth(params: {
   status: Run['status'];
@@ -315,14 +372,22 @@ export function shouldSuppressRecoveredBrowserAuth(params: {
   browserAuth?: RunBrowserAuthRequiredRecord;
   alternateNavAfter?: boolean;
   explicitHandoff?: boolean;
+  succeededMcpDomains?: readonly string[];
 }): boolean {
   if (!params.browserAuth) return false;
   if (params.status !== 'succeeded') return false;
   if (params.hasNoUpdateSignal) return false;
-  if (params.explicitHandoff) return false;
-  if (!params.alternateNavAfter) return false;
+  if (params.explicitHandoff || params.browserAuth.source === 'browser_handoff') return false;
   const trimmed = typeof params.text === 'string' ? params.text.trim() : '';
   if (!trimmed || BARE_NO_UPDATE_RE.test(trimmed)) return false;
+  if (
+    params.succeededMcpDomains?.length &&
+    params.browserAuth.domain &&
+    params.succeededMcpDomains.some((mcpDomain) => isSameEcosystemDomain(params.browserAuth!.domain, mcpDomain))
+  ) {
+    return true;
+  }
+  if (!params.alternateNavAfter) return false;
   if (textReferencesDomain(trimmed, params.browserAuth.domain)) return false;
   if (AUTH_BLOCKER_EN_RE.test(trimmed) || AUTH_BLOCKER_ZH_RE.test(trimmed)) return false;
   return true;
@@ -351,6 +416,7 @@ export function resolveSettledGuardrailNotices(
     browserAuth: notices.browserAuthRequired,
     alternateNavAfter: notices.browserAuthAlternateNavAfter,
     explicitHandoff: notices.browserAuthExplicitHandoff,
+    succeededMcpDomains: notices.succeededMcpDomains,
   })
     ? undefined
     : notices.browserAuthRequired;

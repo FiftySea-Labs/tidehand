@@ -1,0 +1,6 @@
+# 2026-12-13 Route Resilience, MiniMax Compatibility, Guardrails & Mobile Chrome
+
+- Simplified Smart Routing controls by removing the redundant external Cross-Provider Handoff dropdown from Settings -> Smart Routing -> Default Models; enabling "Switch sources automatically" (`autoFallback`) on a custom route now directly authorizes cross-provider failover and bounded history handoff (legacy `strict_always_ask` remains respected).
+- Added bounded single-step upstream HTTP `500/502/503/529` and pre-output SSE `api_error`/`overloaded_error` retries in `pi-proxy`, plus Pi-to-Pi mid-turn `step_relay` failover that preserves confirmed external writes without re-executing them while staying fail-closed on in-flight writes.
+- Added streaming leaked raw tool-markup sanitization with allowlisted, strictly validated `render_interactive_card` recovery, aligned new MiniMax API-Key connections to OpenAI Chat (`/v1`) while keeping MiniMax OAuth on `/anthropic`, and improved `tool_call` serialization-spill diagnostics.
+- Updated `tidehand-browser-automation/SKILL.md` and `product-catalog.ts` to prefer authenticated MCP integrations over browser web apps, distinguish speculative child login walls from explicit `browser_handoff`, and document failed automated-turn attribution and Mobile top-chrome refinements.

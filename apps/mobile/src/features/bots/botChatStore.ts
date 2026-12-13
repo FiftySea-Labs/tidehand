@@ -407,11 +407,7 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
       ? (req.origin as Record<string, unknown>)
       : undefined;
   const startedAt =
-    typeof obj.startedAt === 'number'
-      ? obj.startedAt
-      : typeof obj.createdAt === 'number'
-        ? obj.createdAt
-        : undefined;
+    typeof obj.startedAt === 'number' ? obj.startedAt : typeof obj.createdAt === 'number' ? obj.createdAt : undefined;
   const trigger = normalizeMessageTriggerMeta(obj.trigger) ?? deriveMessageTriggerMeta(obj.request);
   const triggerKind =
     typeof obj.triggerKind === 'string' && obj.triggerKind.trim()
