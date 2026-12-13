@@ -1,5 +1,5 @@
 import type { VectorPen } from './vector';
-import { type AvatarPose, mix, TAU, sin, cos } from './pose';
+import { type AvatarPose, flowInteraction, mix, TAU, sin, cos } from './pose';
 import { studioPen } from './shapes';
 
 export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
@@ -74,10 +74,13 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
     25,
     bg,
   );
+  const interact = flowInteraction(p, idleBreath);
   c.save();
   c.translate(50, 50 - idleBreath * 0.7);
-  const scale = (size <= 32 ? 0.97 : 0.92) * (1 + (success ? 0.08 : err ? -0.05 : 0) * pulse + idleBreath * 0.016);
-  c.rotate(err ? -0.08 * pulse : idleBreath * 0.015);
+  const scale =
+    (size <= 32 ? 0.97 : 0.92) *
+    (1 + (success ? 0.08 : err ? -0.05 : 0) * pulse + idleBreath * 0.016 + interact.scaleDelta);
+  c.rotate((err ? -0.08 * pulse : idleBreath * 0.015) + interact.rotateDelta);
   c.scale(scale, scale);
   c.translate(-50, -50);
   switch (n) {

@@ -149,7 +149,7 @@ test('all 192 BOT and Flow presets animate in hero idle with staggered phases, h
   assert.ok(delayA >= 0 && delayA < AVATAR_AMBIENT_BREATH_MS);
   assert.notEqual(delayA, delayB);
 
-  for (const { id } of [...bots, ...flows]) {
+  for (const { id, entity } of [...bots, ...flows]) {
     // 1. Focused hero idle animates smoothly across all 192 BOT and Flow presets.
     const heroFrames = [0, 0.9, 2.3, 3.4].map((t) =>
       JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'idle', hero: true, t })),
@@ -202,5 +202,81 @@ test('all 192 BOT and Flow presets animate in hero idle with staggered phases, h
       avatarFrame(id, { size: 40, dark: false, state: 'waiting', hero: false, hovered: true, pokeAge: 0.2, t: 0.2 }),
     );
     assert.equal(waitingHovered, waitingBase, `${id} waiting state must not be masked by hover/poke`);
+
+    // 6. Flow outer rounded-square badge frame stays strictly untransformed during hover and poke.
+    if (entity === 'flow') {
+      const flowHoverLayers = avatarFrame(id, {
+        size: 48,
+        dark: false,
+        state: 'idle',
+        hero: false,
+        hovered: true,
+        t: 0.6,
+      });
+      const flowPokeLayers = avatarFrame(id, {
+        size: 68,
+        dark: false,
+        state: 'idle',
+        hero: true,
+        t: 0.2,
+        pokeAge: AVATAR_POKE_DURATION_SECONDS * 0.5,
+      });
+      for (const layerIndex of [0, 1]) {
+        assert.equal(
+          flowHoverLayers[layerIndex]?.transform,
+          'matrix(1 0 0 1 0 0)',
+          `${id} outer badge layer ${layerIndex} must remain steady on hover`,
+        );
+        assert.equal(
+          flowPokeLayers[layerIndex]?.transform,
+          'matrix(1 0 0 1 0 0)',
+          `${id} outer badge layer ${layerIndex} must remain steady on poke`,
+        );
+      }
+    }
+  }
+
+  // 7. Signal BOT hover/poke greeting preserves theme accent instead of semantic green "done".
+  for (const dark of [false, true]) {
+    const semanticDoneGreen = dark ? '#58c48b' : '#329d67';
+    const sigHover = avatarFrame('sig-core', { size: 48, dark, state: 'idle', hovered: true, t: 0.4 });
+    const sigPoke = avatarFrame('sig-core', {
+      size: 68,
+      dark,
+      state: 'idle',
+      hero: true,
+      t: 0.2,
+      pokeAge: AVATAR_POKE_DURATION_SECONDS * 0.5,
+    });
+    assert.ok(
+      !sigHover.some((l) => l.fill === semanticDoneGreen || l.stroke === semanticDoneGreen),
+      `sig-core hover (dark=${dark}) must not light semantic green done LED`,
+    );
+    assert.ok(
+      !sigPoke.some((l) => l.fill === semanticDoneGreen || l.stroke === semanticDoneGreen),
+      `sig-core poke (dark=${dark}) must not light semantic green done LED`,
+    );
+  }
+
+  // 8. Non-default BOT styles do not double-bounce past the 0..100 viewBox at peak poke.
+  for (const id of ['ori-fox', 'geo-mask', 'sig-core', 'ink-architect']) {
+    const peakPoke = avatarFrame(id, {
+      size: 68,
+      dark: false,
+      state: 'idle',
+      hero: true,
+      t: 0,
+      pokeAge: AVATAR_POKE_DURATION_SECONDS * 0.5,
+    });
+    const peakMatrix = peakPoke[0]?.transform ?? '';
+    const match = peakMatrix.match(/^matrix\(([^)]+)\)$/);
+    assert.ok(match, `${id} should emit a valid matrix at peak poke`);
+    const [a, b, c, d, e, f] = match[1].split(' ').map(Number);
+    // Top of artwork around y=14 must remain strictly inside the 0..100 viewBox (y' >= 4).
+    const mappedTopY = b * 50 + d * 14 + f;
+    assert.ok(
+      mappedTopY >= 4 && Math.abs(a) < 1.06 && Math.abs(d) < 1.06,
+      `${id} peak poke should stay within single-hop bounds (mappedTopY=${mappedTopY.toFixed(2)}, scaleY=${d.toFixed(3)}, tx=${e.toFixed(2)}, skew=${c.toFixed(3)})`,
+    );
   }
 });

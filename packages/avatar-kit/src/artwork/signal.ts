@@ -63,7 +63,8 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
   const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
   const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
 
-  const statusLed = off ? '#5a5a60' : err ? danger : done ? ok : wait ? warn : acc;
+  const doneColor = p.greeting ? acc : ok;
+  const statusLed = off ? '#5a5a60' : err ? danger : done ? doneColor : wait ? warn : acc;
 
   c.save();
   c.translate(
@@ -93,8 +94,8 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
         line(59, 37, 67, 45, 2.8, danger);
         line(67, 37, 59, 45, 2.8, danger);
       } else if (done) {
-        path('M32 43L37 38L42 43', ok, 3.0);
-        path('M58 43L63 38L68 43', ok, 3.0);
+        path('M32 43L37 38L42 43', doneColor, 3.0);
+        path('M58 43L63 38L68 43', doneColor, 3.0);
       } else {
         const h = work ? 5 + Math.abs(beat) * 5 : wait ? 14 : 12;
         const col = wait ? warn : keyLight;
@@ -116,7 +117,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       if (!off) {
         const amp = err ? 2 : work ? 11 : think ? 7 : wait ? 9 : done ? 6 : 5 + idleBreath * 2;
         const shift = work ? beat * 6 : think ? sway * 5 : 0;
-        const col = err ? danger : done ? ok : wait ? warn : acc;
+        const col = err ? danger : done ? doneColor : wait ? warn : acc;
         path(
           `M24 41L33 41L${39 + shift * 0.3} ${41 - amp}L${47 + shift * 0.3} ${41 + amp}L${55 + shift * 0.3} ${41 - amp * 0.7}L63 ${41 + amp * 0.4}L76 41`,
           col,
@@ -290,7 +291,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
               ? 0.65 + 0.25 * sin(sway * 2 + i)
               : 0.7 + idleBreath * 0.12;
         const h = Math.max(4, heights[i] * mod);
-        rect(29 + i * 9.5, 44 - h / 2, 5.5, h, 2.75, err ? danger : done ? ok : acc);
+        rect(29 + i * 9.5, 44 - h / 2, 5.5, h, 2.75, err ? danger : done ? doneColor : acc);
       }
       disk(30, 74, 3.5, statusLed);
       rect(42, 71, 28, 6, 3, knob);

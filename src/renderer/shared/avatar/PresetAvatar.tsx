@@ -6,7 +6,7 @@ import {
   type AvatarLayer,
   type AvatarLiveState,
 } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createUniqueId } from 'solid-js';
+import { createEffect, createMemo, createUniqueId, untrack } from 'solid-js';
 import { useAppearance } from '../../theme/context';
 import { isIdleMotionPausedByInactivity, subscribeIdleMotionActivity } from './idle-activity';
 
@@ -73,7 +73,8 @@ export function PresetAvatar(props: {
   const layers: ReturnType<typeof createLayer>[] = [];
   let svg!: SVGSVGElement;
   let prior: { id: string; state: AvatarLiveState } | undefined;
-  let lastPokeToken = 0;
+  let lastPokeToken = untrack(() => props.pokeToken ?? 0);
+  let pokeStartedAtMs: number | undefined;
   let elapsed = 0;
 
   createEffect(
@@ -92,20 +93,38 @@ export function PresetAvatar(props: {
       const { state, hero, id, hovered, pokeToken } = options;
       const changed = prior?.id === id && state !== prior.state;
       const previous = changed ? prior?.state : state;
-      if (prior?.id !== id) elapsed = 0;
+      if (prior?.id !== id) {
+        elapsed = 0;
+        pokeStartedAtMs = undefined;
+      }
       prior = { id, state };
 
       const pokeTriggered = !options.still && state === 'idle' && pokeToken > lastPokeToken;
       lastPokeToken = pokeToken;
+      if (options.still || state !== 'idle') {
+        pokeStartedAtMs = undefined;
+      } else if (pokeTriggered) {
+        pokeStartedAtMs = performance.now();
+      }
 
       const busy = isAnimatedAvatarState(state);
       const idleMotion = state === 'idle' && (hero || hovered);
       const animate = busy || idleMotion;
       const oneShot = state === 'waiting' || state === 'done' || state === 'error';
       let age = changed && !options.still && (animate || oneShot) ? 0 : 100;
-      let pokeAge: number | undefined = pokeTriggered ? 0 : undefined;
 
-      function paint() {
+      function currentPokeAge(now: number): number | undefined {
+        if (pokeStartedAtMs === undefined || options.still || state !== 'idle') return undefined;
+        const next = Math.max(0, (now - pokeStartedAtMs) / 1000);
+        if (next >= AVATAR_POKE_DURATION_SECONDS) {
+          pokeStartedAtMs = undefined;
+          return undefined;
+        }
+        return next;
+      }
+
+      function paint(now = performance.now()) {
+        const pokeAge = currentPokeAge(now);
         const frame = avatarFrame(id, {
           ...options,
           previous,
@@ -120,10 +139,11 @@ export function PresetAvatar(props: {
           layer.update(frame[i]);
         }
         while (layers.length > frame.length) layers.pop()?.remove();
+        return pokeAge;
       }
-      paint();
+      const initialPokeAge = paint();
 
-      const needsLoop = animate || (oneShot && changed) || pokeTriggered;
+      const needsLoop = animate || (oneShot && changed) || initialPokeAge !== undefined;
       if (options.still || !needsLoop) return;
 
       let disposed = false;
@@ -131,12 +151,12 @@ export function PresetAvatar(props: {
       let request: number | undefined;
       let last: number | undefined;
 
-      function shouldPauseIdle() {
-        return !busy && !oneShot && !hovered && pokeAge === undefined && isIdleMotionPausedByInactivity();
+      function shouldPauseIdle(now = performance.now()) {
+        return !busy && !oneShot && !hovered && currentPokeAge(now) === undefined && isIdleMotionPausedByInactivity();
       }
 
-      function currentInterval() {
-        if (busy || (oneShot && age < 0.8) || pokeAge !== undefined) {
+      function currentInterval(now: number) {
+        if (busy || (oneShot && age < 0.8) || currentPokeAge(now) !== undefined) {
           return 1000 / (hero ? 30 : 24);
         }
         return 1000 / 18;
@@ -144,21 +164,18 @@ export function PresetAvatar(props: {
 
       function tick(now: number) {
         request = undefined;
-        if (!visible || document.hidden || shouldPauseIdle()) return;
+        if (!visible || document.hidden || shouldPauseIdle(now)) return;
         if (last === undefined) last = now;
-        const interval = currentInterval();
+        const interval = currentInterval(now);
+        let activePokeAge = currentPokeAge(now);
         if (now - last >= interval - 1) {
           const dt = (now - last) / 1000;
           last = now;
           elapsed += dt;
           age += dt;
-          if (pokeAge !== undefined) {
-            pokeAge += dt;
-            if (pokeAge >= AVATAR_POKE_DURATION_SECONDS) pokeAge = undefined;
-          }
-          paint();
+          activePokeAge = paint(now);
         }
-        if (animate || age < 0.8 || pokeAge !== undefined) {
+        if (animate || age < 0.8 || activePokeAge !== undefined) {
           request = requestAnimationFrame(tick);
         } else {
           dispose();

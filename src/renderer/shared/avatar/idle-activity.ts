@@ -9,7 +9,14 @@ let lastActivityAt = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let attached = false;
 
+function syncDocumentIdlePaused() {
+  if (typeof document === 'undefined') return;
+  if (paused) document.documentElement.dataset.idlePaused = 'true';
+  else delete document.documentElement.dataset.idlePaused;
+}
+
 function notify() {
+  syncDocumentIdlePaused();
   for (const listener of listeners) listener();
 }
 
@@ -39,6 +46,7 @@ function attachWindowListeners() {
   attached = true;
   lastActivityAt = Date.now();
   paused = false;
+  syncDocumentIdlePaused();
   window.addEventListener('pointerdown', onUserActivity, { passive: true });
   window.addEventListener('pointermove', onUserActivity, { passive: true });
   window.addEventListener('keydown', onUserActivity, { passive: true });
@@ -60,6 +68,7 @@ function detachWindowListeners() {
     timer = undefined;
   }
   paused = false;
+  syncDocumentIdlePaused();
 }
 
 /** True when the desktop window has received no pointer or keyboard input for 60s. */
@@ -68,7 +77,7 @@ export function isIdleMotionPausedByInactivity(): boolean {
 }
 
 /**
- * Subscribe to inactivity pause transitions so idle BOT animations yield when
+ * Subscribe to inactivity pause transitions so idle BOT/Flow animations yield when
  * the window is left unattended and resume immediately on the next input.
  */
 export function subscribeIdleMotionActivity(listener: Listener): () => void {

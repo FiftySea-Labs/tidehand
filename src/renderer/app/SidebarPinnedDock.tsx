@@ -211,6 +211,7 @@ export function SidebarPinnedDock(props: {
     const ids = new Set<string>();
     for (const entry of props.rosterItems ?? []) {
       if (entry.kind !== 'bot' || entry.id === props.selectedBot) continue;
+      if (props.entityState('bot', entry.id) !== 'idle') continue;
       ids.add(entry.id);
       if (ids.size >= AVATAR_PINNED_AMBIENT_LIMIT) break;
     }
@@ -221,6 +222,7 @@ export function SidebarPinnedDock(props: {
     const ids = new Set<string>();
     for (const entry of props.flows ?? []) {
       if (entry.id === props.selectedFlow) continue;
+      if (props.entityState('flow', entry.id) !== 'idle') continue;
       ids.add(entry.id);
       if (ids.size >= AVATAR_PINNED_AMBIENT_LIMIT) break;
     }

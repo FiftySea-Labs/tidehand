@@ -356,7 +356,7 @@ describe('Desktop avatars', () => {
   });
 
   it('supports ambient GPU breathing, row hover wake, and click poke while respecting Reduce Motion', async () => {
-    const [reducedMode, setReducedMode] = createSignal<'default' | 'reduce'>('default');
+    let reducedMode: 'default' | 'reduce' = 'default';
     view = renderWithProviders(
       () => (
         <div>
@@ -375,7 +375,7 @@ describe('Desktop avatars', () => {
       {
         handlers: {
           'appearance.get': () => ({
-            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: reducedMode() },
+            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: reducedMode },
             themes: [],
             customThemes: [],
           }),
@@ -414,7 +414,7 @@ describe('Desktop avatars', () => {
 
     // Verify Reduce Motion turns off ambient breath and pokeable affordance.
     view.unmount();
-    setReducedMode('reduce');
+    reducedMode = 'reduce';
     view = renderWithProviders(
       () => (
         <div class="sidebar-row-wrap" data-testid="row-reduced">
@@ -424,7 +424,7 @@ describe('Desktop avatars', () => {
       {
         handlers: {
           'appearance.get': () => ({
-            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: 'reduce' },
+            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: reducedMode },
             themes: [],
             customThemes: [],
           }),
@@ -435,5 +435,66 @@ describe('Desktop avatars', () => {
     const reducedAvatar = view.container.querySelector<HTMLElement>('.entity-avatar')!;
     expect(reducedAvatar.classList.contains('entity-avatar-ambient-breath')).toBe(false);
     expect(reducedAvatar.classList.contains('entity-avatar-pokeable')).toBe(false);
+  });
+
+  it('keeps click poke working after switching emoji to preset, preserves in-flight poke on pointerleave, and pauses CSS ambient breath after 60s idle', async () => {
+    vi.useFakeTimers();
+    const flushFake = async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+    };
+    try {
+      const [config, setConfig] = createSignal<EntityAvatarConfig>({
+        kind: 'emoji',
+        version: 2,
+        emoji: '🌊',
+        tone: 'cobalt',
+      });
+      view = renderWithProviders(() => (
+        <div class="sidebar-row-wrap" data-testid="switch-row">
+          <EntityAvatar entity="bot" config={config()} seed="bot-switch" ambientBreath hoverWake pokeable />
+        </div>
+      ));
+      await flushFake();
+
+      const row = view.container.querySelector<HTMLElement>('[data-testid="switch-row"]')!;
+      const avatar = row.querySelector<HTMLElement>('.entity-avatar')!;
+      expect(avatar.classList.contains('entity-avatar-pokeable')).toBe(false);
+
+      // Switch from emoji to preset after mount: onClick must still trigger poke reactively.
+      setConfig(presetAvatar('breaker'));
+      await flushFake();
+      expect(avatar.classList.contains('entity-avatar-pokeable')).toBe(true);
+      const svg = avatar.querySelector('svg')!;
+      const restMarkup = svg.innerHTML;
+
+      // Hover, click to poke, then immediately leave: in-flight poke must not be cut short.
+      row.dispatchEvent(new Event('pointerenter', { bubbles: false }));
+      await flushFake();
+      avatar.click();
+      await flushFake();
+      row.dispatchEvent(new Event('pointerleave', { bubbles: false }));
+      await flushFake();
+      expect(svg.innerHTML).not.toBe(restMarkup);
+
+      // Switch away to emoji and back to preset: previous pokeToken must NOT replay a false poke on mount.
+      await vi.advanceTimersByTimeAsync(700);
+      setConfig({ kind: 'emoji', version: 2, emoji: '🌊', tone: 'cobalt' });
+      await flushFake();
+      setConfig(presetAvatar('breaker'));
+      await flushFake();
+      const remountedSvg = avatar.querySelector('svg')!;
+      expect(remountedSvg.innerHTML).toBe(restMarkup);
+
+      // 60s of inactivity sets data-idle-paused="true" on :root for CSS ambientBreath; user input clears it.
+      expect(document.documentElement.dataset.idlePaused).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_500);
+      expect(document.documentElement.dataset.idlePaused).toBe('true');
+      window.dispatchEvent(new Event('pointerdown'));
+      expect(document.documentElement.dataset.idlePaused).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

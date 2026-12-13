@@ -12,7 +12,7 @@ import Animated, {
 import { useAvatarVisible } from './AvatarVisibility';
 
 /**
- * Zero-repaint UI-thread ambient breathing wrapper for idle pinned BOT tiles.
+ * Zero-repaint UI-thread ambient breathing wrapper for idle pinned BOT/Flow tiles.
  * Automatically pauses and resets when off-screen, blurred, backgrounded, or under Reduce Motion.
  */
 export function AmbientBreathView(props: { active: boolean; seed: string; children: ReactNode }) {

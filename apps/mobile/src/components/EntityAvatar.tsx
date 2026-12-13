@@ -23,9 +23,9 @@ type AvatarProps = {
   hero?: boolean;
   /** Stable entity ID used to stagger concurrent idle breathing and blink phases. */
   seed?: string;
-  /** Enable zero-repaint UI-thread ambient breathing on idle pinned BOT tiles. */
+  /** Enable zero-repaint UI-thread ambient breathing on idle pinned BOT/Flow tiles. */
   ambientBreath?: boolean;
-  /** Allow tap-to-poke bounce feedback on non-navigation focused BOT avatars. */
+  /** Allow tap-to-poke bounce feedback on non-navigation focused BOT/Flow avatars. */
   pokeable?: boolean;
 };
 
@@ -104,6 +104,7 @@ export const MobileEntityAvatar = memo(function MobileEntityAvatar(
   const state = useAvatarState(props.state ?? 'idle');
   const [pokeToken, setPokeToken] = useState(0);
   const canPoke = Boolean(pokeable && config.kind === 'preset' && !theme.reduceMotion);
+  const mountAmbientWrapper = props.ambientBreath !== undefined;
   const ambientActive = Boolean(ambientBreath && !hero && state === 'idle' && !theme.reduceMotion);
   const initial = (
     <Text
@@ -142,8 +143,8 @@ export const MobileEntityAvatar = memo(function MobileEntityAvatar(
     );
   const body = (
     <View style={[styles.root, { width: size, height: size, opacity: state === 'offline' ? 0.56 : 1 }]}>
-      {ambientActive ? (
-        <AmbientBreathView active={ambientActive} seed={seed ?? name ?? 'bot'}>
+      {mountAmbientWrapper ? (
+        <AmbientBreathView active={ambientActive} seed={seed ?? name ?? entity}>
           {artwork}
         </AmbientBreathView>
       ) : (

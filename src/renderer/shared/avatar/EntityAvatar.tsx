@@ -11,6 +11,7 @@ import {
 import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack } from 'solid-js';
 import { useAppearance } from '../../theme/context';
 import { useAvatarImageSrc } from './avatar-image-cache';
+import { subscribeIdleMotionActivity } from './idle-activity';
 import { PresetAvatar } from './PresetAvatar';
 import './avatar.css';
 
@@ -59,11 +60,11 @@ export function EntityAvatar(props: {
   alive?: boolean;
   /** Stable entity ID used to stagger concurrent idle breathing and blink phases. */
   seed?: string;
-  /** Enable zero-repaint GPU ambient breathing on idle pinned BOT tiles. */
+  /** Enable zero-repaint GPU ambient breathing on idle pinned BOT/Flow tiles. */
   ambientBreath?: boolean;
-  /** Wake an idle BOT avatar with a friendly greeting when hovering its row/container. */
+  /** Wake an idle BOT/Flow avatar with a friendly greeting when hovering its row/container. */
   hoverWake?: boolean;
-  /** Allow click-to-poke bounce feedback on non-navigation focused BOT avatars. */
+  /** Allow click-to-poke bounce feedback on non-navigation focused BOT/Flow avatars. */
   pokeable?: boolean;
   imageSrc?: string;
   class?: string;
@@ -100,6 +101,14 @@ export function EntityAvatar(props: {
   const ambientActive = () =>
     Boolean(props.ambientBreath && !props.alive && !hovered() && state() === 'idle' && !reduced());
   const ambientDelay = createMemo(() => `-${avatarAmbientDelayMs(props.seed ?? presetId() ?? props.name ?? '')}ms`);
+
+  createEffect(
+    () => ambientActive(),
+    (activeAmbient) => {
+      if (!activeAmbient) return;
+      return subscribeIdleMotionActivity(() => {});
+    },
+  );
 
   createEffect(
     () => canHoverWake(),
@@ -155,7 +164,7 @@ export function EntityAvatar(props: {
       style={ambientActive() ? { '--av-ambient-delay': ambientDelay() } : undefined}
       data-state={state()}
       data-hovered={hovered() && state() === 'idle' ? 'true' : undefined}
-      onClick={canPoke() ? handlePoke : undefined}
+      onClick={handlePoke}
       aria-hidden="true"
     >
       <span class="entity-avatar-core">

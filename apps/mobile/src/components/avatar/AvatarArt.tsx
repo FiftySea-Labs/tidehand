@@ -49,8 +49,18 @@ function useAvatarPose({ state: pose, hero, reduceMotion, pokeToken = 0 }: ArtPr
     age: number;
     pokeAge?: number;
   }>({ state: pose, previous: pose, t: 0, age: AVATAR_SETTLED_AGE });
-  const lastPokeToken = useRef(0);
-  const pokeActive = !reduceMotion && pose === 'idle' && pokeToken > lastPokeToken.current;
+  const [seenPokeToken, setSeenPokeToken] = useState(pokeToken);
+  const [pokeStartedAt, setPokeStartedAt] = useState<number | undefined>(undefined);
+  if (pokeToken !== seenPokeToken) {
+    setSeenPokeToken(pokeToken);
+    if (!reduceMotion && pose === 'idle' && pokeToken > seenPokeToken) {
+      setPokeStartedAt(performance.now());
+    }
+  }
+  if (pokeStartedAt !== undefined && (reduceMotion || pose !== 'idle')) {
+    setPokeStartedAt(undefined);
+  }
+  const pokeActive = !reduceMotion && pose === 'idle' && pokeStartedAt !== undefined;
   const visible = useAvatarVisible(!reduceMotion && (pose === 'idle' ? hero || pokeActive : pose !== 'offline'));
   const time = useRef(0);
   const lastVisibleState = useRef<AvatarLiveState>(pose);
@@ -59,22 +69,29 @@ function useAvatarPose({ state: pose, hero, reduceMotion, pokeToken = 0 }: ArtPr
     const previous = lastVisibleState.current;
     const { age: offset, nextLastVisibleState } = resolveAvatarTransitionAge(previous, pose, visible);
     lastVisibleState.current = nextLastVisibleState;
-    const poked = !reduceMotion && pose === 'idle' && pokeToken > lastPokeToken.current;
-    lastPokeToken.current = pokeToken;
     const elapsed = time.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function tick() {
-      const dt = (performance.now() - start) / 1000;
+      const now = performance.now();
+      const dt = (now - start) / 1000;
       const age = dt + offset;
-      const pokeAge = poked && dt < AVATAR_POKE_DURATION_SECONDS ? dt : undefined;
+      let pokeAge: number | undefined;
+      if (pokeStartedAt !== undefined && !reduceMotion && pose === 'idle') {
+        const nextPokeAge = Math.max(0, (now - pokeStartedAt) / 1000);
+        if (nextPokeAge < AVATAR_POKE_DURATION_SECONDS) {
+          pokeAge = nextPokeAge;
+        } else {
+          setPokeStartedAt(undefined);
+        }
+      }
       time.current = elapsed + dt;
       setFrame({ state: pose, previous, t: time.current, age, pokeAge });
       const delay = visible ? avatarFrameDelay(pose, age, hero, pokeAge) : undefined;
       if (delay !== undefined) timer = setTimeout(tick, delay);
     }
-    if (frame.state !== pose || visible || frame.age < 1.2 || poked) tick();
+    if (frame.state !== pose || visible || frame.age < 1.2 || pokeActive) tick();
     return () => clearTimeout(timer);
-  }, [pose, visible, hero, pokeToken, reduceMotion]);
+  }, [pose, visible, hero, pokeStartedAt, pokeActive, reduceMotion]);
   return frame;
 }
 

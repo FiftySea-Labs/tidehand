@@ -48,7 +48,7 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
   const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.selected;
   const ambientEntityIds = new Set<string>();
   for (const entry of items) {
-    if (entry.selected) continue;
+    if (entry.selected || entry.avatarState !== 'idle') continue;
     if (entry.kind === 'bot') {
       ambientEntityIds.add(`bot:${entry.bot.id}`);
     } else if (entry.kind === 'flow') {
@@ -114,7 +114,7 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
                       size={48}
                       state={item.avatarState}
                       hero={selected}
-                      ambientBreath={!selected && ambientEntityIds.has(`bot:${item.bot.id}`)}
+                      ambientBreath={ambientEntityIds.has(`bot:${item.bot.id}`)}
                       cutoutColor={cutoutColor}
                     />
                   ) : item.kind === 'group' ? (
@@ -132,7 +132,7 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
                       size={48}
                       state={item.avatarState}
                       hero={selected}
-                      ambientBreath={!selected && ambientEntityIds.has(`flow:${item.flow.id}`)}
+                      ambientBreath={ambientEntityIds.has(`flow:${item.flow.id}`)}
                       cutoutColor={cutoutColor}
                     />
                   )}

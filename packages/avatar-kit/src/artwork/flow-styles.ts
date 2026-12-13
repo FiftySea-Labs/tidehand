@@ -1,4 +1,4 @@
-import { type AvatarPose, cos, mix, pulseOnce, sin, TAU } from './pose';
+import { type AvatarPose, cos, flowInteraction, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
 
@@ -85,13 +85,17 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
 
   badgeFrame(c, size, rim, paper);
 
+  const interact = flowInteraction(p, idleBreath);
   c.save();
   c.translate(
     50 + shake * 2.5,
     50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
   );
-  c.rotate(err ? -0.06 + shake * 0.05 : 0);
-  c.scale(1 + pop * 0.05 - (off ? 0.04 : 0), 1 + pop * 0.05 - (off ? 0.04 : 0));
+  c.rotate((err ? -0.06 + shake * 0.05 : 0) + interact.rotateDelta);
+  c.scale(
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+  );
   c.translate(-50, -50);
 
   const strokeBox = (x: number, y: number, w: number, h: number, r: number, fill: string) => {
@@ -255,13 +259,17 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
 
   badgeFrame(c, size, rim, bg);
 
+  const interact = flowInteraction(p, idleBreath);
   c.save();
   c.translate(
     50 + shake * 2.6,
     50 - pop * 3.0 - peek * 2.0 - idleBreath * 1.0 + (think ? sway * 1.3 : 0) + (off ? 2.4 : 0),
   );
-  c.rotate(err ? -0.07 + shake * 0.05 : 0);
-  c.scale(1 + pop * 0.05 - (off ? 0.04 : 0), 1 + pop * 0.05 - (off ? 0.04 : 0));
+  c.rotate((err ? -0.07 + shake * 0.05 : 0) + interact.rotateDelta);
+  c.scale(
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+  );
   c.translate(-50, -50);
 
   switch (index) {
@@ -664,13 +672,17 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
 
   badgeFrame(c, size, rim, bg);
 
+  const interact = flowInteraction(p, idleBreath);
   c.save();
   c.translate(
     50 + shake * 2.5,
     50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
   );
-  c.rotate(err ? -0.06 + shake * 0.05 : 0);
-  c.scale(1 + pop * 0.05 - (off ? 0.04 : 0), 1 + pop * 0.05 - (off ? 0.04 : 0));
+  c.rotate((err ? -0.06 + shake * 0.05 : 0) + interact.rotateDelta);
+  c.scale(
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
+  );
   c.translate(-50, -50);
 
   switch (index) {
@@ -791,12 +803,17 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
 
   badgeFrame(c, size, rim, body);
 
+  const interact = flowInteraction(p, idleBreath);
   c.save();
   c.translate(
     50 + shake * 2.5,
     50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
   );
-  c.scale(1 + pop * 0.04 - (off ? 0.04 : 0), 1 + pop * 0.04 - (off ? 0.04 : 0));
+  c.rotate(interact.rotateDelta);
+  c.scale(
+    1 + pop * 0.04 - (off ? 0.04 : 0) + interact.scaleDelta,
+    1 + pop * 0.04 - (off ? 0.04 : 0) + interact.scaleDelta,
+  );
   c.translate(-50, -50);
 
   switch (index) {

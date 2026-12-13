@@ -90,4 +90,62 @@ describe('Desktop sidebar group menu and sort menu', () => {
     expect(trigger.querySelector('.sidebar-sort-active-dot')).not.toBeNull();
     expect(document.querySelector('.sidebar-sort-menu')).toBeNull();
   });
+
+  it('closes SidebarGroupMenu and sort menu on Escape and resets sort menu when hidden', async () => {
+    const onCloseGroupMenu = vi.fn();
+    const group = { id: 'grp-esc', version: 1, name: '研发组', order: 0, createdAt: 1, updatedAt: 1 };
+    const [showSortToggle, setShowSortToggle] = createSignal(true);
+    const [groupMenuOpen, setGroupMenuOpen] = createSignal(true);
+
+    view = renderWithProviders(
+      () => (
+        <div>
+          <SidebarGroupMenu
+            menu={groupMenuOpen() ? { kind: 'bot_group', group, anchorPoint: { x: 120, y: 80 } } : undefined}
+            onClose={() => {
+              onCloseGroupMenu();
+              setGroupMenuOpen(false);
+            }}
+            onRenameGroup={() => {}}
+            onDeleteGroup={() => {}}
+          />
+          <SidebarGroupFilterBar
+            groups={[{ id: 'g1', name: '研发组', count: 2, unreadCount: 0, attentionTier: null }]}
+            activeGroupId={null}
+            onSelectGroup={() => {}}
+            sortMode="recent"
+            showSortToggle={showSortToggle()}
+            onSetSortMode={() => {}}
+          />
+        </div>
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    // Escape closes SidebarGroupMenu via AnchoredMenuPortal capture listener.
+    expect(document.querySelector('.sidebar-group-menu')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flushUi();
+    expect(onCloseGroupMenu).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.sidebar-group-menu')).toBeNull();
+
+    // Open sort menu, verify Escape closes it and restores focus to the trigger button.
+    const trigger = view.container.querySelector<HTMLButtonElement>('.sidebar-sort-icon-btn')!;
+    trigger.click();
+    await flushUi();
+    expect(document.querySelector('.sidebar-sort-menu')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flushUi();
+    expect(document.querySelector('.sidebar-sort-menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open sort menu, then hide showSortToggle: menu must close cleanly.
+    trigger.click();
+    await flushUi();
+    expect(document.querySelector('.sidebar-sort-menu')).not.toBeNull();
+    setShowSortToggle(false);
+    await flushUi();
+    expect(document.querySelector('.sidebar-sort-menu')).toBeNull();
+  });
 });

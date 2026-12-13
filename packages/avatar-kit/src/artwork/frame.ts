@@ -39,9 +39,9 @@ export interface AvatarFrameOptions {
   previous?: AvatarLiveState;
   /** Deterministic per-entity phase offset (seconds) to stagger concurrent idle avatars. */
   phase?: number;
-  /** True when the pointer or keyboard focus is hovering an idle BOT avatar or its row. */
+  /** True when the pointer or keyboard focus is hovering an idle BOT/Flow avatar or its row. */
   hovered?: boolean;
-  /** Elapsed time (seconds) since a user click/tap poke on a focused idle BOT avatar. */
+  /** Elapsed time (seconds) since a user click/tap poke on a focused idle BOT/Flow avatar. */
   pokeAge?: number;
 }
 
@@ -65,7 +65,7 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
   const rawAge = still ? 100 : (options.age ?? 100);
   const rawT = still ? 0 : (options.t ?? 0);
   const t = idleAlive ? rawT + phase : rawT;
-  const age = isBot ? (poking ? (options.pokeAge ?? 0) : hoverGreeting ? 100 : rawAge) : rawAge;
+  const age = isBot && (poking || hoverGreeting) ? 100 : rawAge;
   const effectiveState: AvatarLiveState = isBot && (poking || hoverGreeting) ? 'done' : state;
   const effort = still ? 0 : hero || hoverGreeting || poking ? 1 : 0.63;
   const think = effectiveState === 'thinking',
@@ -112,6 +112,8 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     blink,
     effort,
     previous,
+    greeting: hoverGreeting || poking,
+    pokeAge: poking ? (options.pokeAge ?? 0) : undefined,
   };
   const c = new VectorPen();
   const k = opticalFit[id] ?? 1;
@@ -121,7 +123,7 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     c.translate(-50, -50);
   }
   if (isBot && poking) {
-    const u = age / AVATAR_POKE_DURATION_SECONDS;
+    const u = (options.pokeAge ?? 0) / AVATAR_POKE_DURATION_SECONDS;
     const hop = sin(u * Math.PI);
     c.translate(50, 84);
     c.translate(0, -hop * 4.6);
@@ -142,18 +144,6 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     c.rotate(breath * 0.018);
     c.scale(1 - breath * 0.011, 1 + breath * 0.014);
     c.translate(-50, -84);
-  } else if (!isBot && poking) {
-    const u = (options.pokeAge ?? 0) / AVATAR_POKE_DURATION_SECONDS;
-    const kick = sin(u * Math.PI);
-    c.translate(50, 50);
-    c.rotate(sin(u * TAU) * 0.042);
-    c.scale(1 + kick * 0.055, 1 + kick * 0.055);
-    c.translate(-50, -50);
-  } else if (!isBot && hoverGreeting) {
-    const breath = sin((TAU * t) / 4.6);
-    c.translate(50, 50);
-    c.scale(1.026 + breath * 0.008, 1.026 + breath * 0.008);
-    c.translate(-50, -50);
   }
   switch (group) {
     case 'shore':

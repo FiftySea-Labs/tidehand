@@ -112,6 +112,7 @@
 }
 
 :root[data-app-hidden="true"] .entity-avatar-ambient-breath > .entity-avatar-core,
+:root[data-idle-paused="true"] .entity-avatar-ambient-breath > .entity-avatar-core,
 :root[data-motion="reduce"] .entity-avatar-ambient-breath > .entity-avatar-core {
   animation: none;
   will-change: auto;

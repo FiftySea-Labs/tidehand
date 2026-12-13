@@ -3,13 +3,13 @@ import { fnv1aHash } from './schema';
 /** Macro cycle (seconds) for natural non-uniform idle blinking with occasional double-blinks. */
 export const AVATAR_IDLE_CYCLE_SECONDS = 19.6;
 
-/** Shared ambient breathing cycle (milliseconds) for pinned BOT dock tiles across Desktop and Mobile. */
+/** Shared ambient breathing cycle (milliseconds) for pinned BOT/Flow dock tiles across Desktop and Mobile. */
 export const AVATAR_AMBIENT_BREATH_MS = 4800;
 
-/** Duration (seconds) of the one-shot click/tap poke greeting bounce on focused BOT avatars. */
+/** Duration (seconds) of the one-shot click/tap poke greeting bounce on focused BOT/Flow avatars. */
 export const AVATAR_POKE_DURATION_SECONDS = 0.56;
 
-/** Maximum number of idle pinned BOT tiles that run zero-repaint GPU ambient breathing concurrently. */
+/** Maximum number of idle pinned BOT/Flow tiles that run zero-repaint GPU ambient breathing concurrently. */
 export const AVATAR_PINNED_AMBIENT_LIMIT = 6;
 
 const IDLE_BLINK_BEATS = [2.3, 6.9, 7.18, 12.6, 17.2] as const;

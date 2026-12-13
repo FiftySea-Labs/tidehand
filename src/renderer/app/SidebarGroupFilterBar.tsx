@@ -47,6 +47,13 @@ export function SidebarGroupFilterBar(props: {
   }
 
   createEffect(
+    () => props.showSortToggle,
+    (visible) => {
+      if (!visible) setSortMenuOpen(false);
+    },
+  );
+
+  createEffect(
     () => props.groups.length,
     () => {
       updateOverflow();
