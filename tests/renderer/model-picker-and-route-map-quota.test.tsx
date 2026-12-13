@@ -1,0 +1,351 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { ModelPicker } from '../../src/renderer/features/settings/ModelPicker';
+import { RouteFlowMap } from '../../src/renderer/features/settings/RouteFlowMap';
+import type { ModelDirectory } from '../../src/renderer/features/settings/model-types';
+import { flushUi, renderWithProviders } from './render-helper';
+
+function makeAntigravityDirectory(now: number): ModelDirectory {
+  return {
+    connections: [
+      {
+        id: 'conn-agy',
+        version: 1,
+        name: 'Google · Antigravity',
+        kind: 'antigravity',
+        authMode: 'local',
+        enabled: true,
+        identityEpoch: 1,
+        hasCredential: false,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        reportsQuota: true,
+        quota: {
+          observedAt: now - 60_000,
+          credits: false,
+          blocked: false,
+          windows: [
+            {
+              remaining: 88.5,
+              minutes: 300,
+              resetsAt: now + 2 * 3_600_000,
+              label: 'Gemini 5h',
+              pool: 'gemini',
+            },
+            {
+              remaining: 97.3,
+              minutes: 10_080,
+              resetsAt: now + 6 * 86_400_000,
+              label: 'Gemini 7d',
+              pool: 'gemini',
+            },
+            {
+              remaining: 100,
+              minutes: 300,
+              label: 'Claude/GPT 5h',
+              pool: 'claude_gpt',
+            },
+            {
+              remaining: 100,
+              minutes: 10_080,
+              label: 'Claude/GPT 7d',
+              pool: 'claude_gpt',
+            },
+          ],
+        },
+      },
+    ],
+    models: [
+      {
+        id: 'claude-opus-5-5',
+        connectionId: 'conn-agy',
+        name: 'Claude Opus 5.5',
+        modelKey: 'antigravity/claude-opus-5-5',
+        available: true,
+        tools: true,
+      },
+      {
+        id: 'gemini-pro-orchestrator-argon',
+        connectionId: 'conn-agy',
+        name: 'Orchestrator (Argon)',
+        modelKey: 'antigravity/gemini-pro-orchestrator-argon',
+        available: true,
+        tools: true,
+      },
+      {
+        id: 'gemini-pro-orchestrator',
+        connectionId: 'conn-agy',
+        name: 'Orchestrator (Carbon)',
+        modelKey: 'antigravity/gemini-pro-orchestrator',
+        available: true,
+        tools: true,
+      },
+      {
+        id: 'claude-sonnet-5-5',
+        connectionId: 'conn-agy',
+        name: 'Claude Sonnet 5.5',
+        modelKey: 'antigravity/claude-sonnet-5-5',
+        available: true,
+        tools: true,
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        connectionId: 'conn-agy',
+        name: 'Orchestrator (Neon)',
+        modelKey: 'antigravity/gemini-pro-orchestrator-neon',
+        available: true,
+        tools: true,
+      },
+    ],
+    routes: [
+      {
+        id: 'route-claude-first',
+        version: 1,
+        name: 'Claude Primary Route',
+        kind: 'modelRoute',
+        strategy: 'order',
+        autoFallback: true,
+        enabled: true,
+        candidates: [
+          { connectionId: 'conn-agy', modelId: 'claude-opus-5-5', enabled: true },
+          { connectionId: 'conn-agy', modelId: 'gemini-pro-orchestrator-argon', enabled: true },
+        ],
+      },
+      {
+        id: 'route-agy-pool',
+        version: 1,
+        name: 'Antigravity Pool',
+        kind: 'providerRoute',
+        strategy: 'order',
+        automatic: false,
+        autoFallback: true,
+        enabled: true,
+        candidates: [{ connectionId: 'conn-agy', enabled: true }],
+      },
+    ],
+  };
+}
+
+let unmount: (() => void) | undefined;
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+});
+
+describe('Model-scoped Antigravity quota display', () => {
+  it('displays separate Gemini and Claude/GPT pool percentages in ModelPicker across direct, providerRoute, and modelRoute views', async () => {
+    const now = Date.now();
+    const directory = makeAntigravityDirectory(now);
+
+    const rendered = renderWithProviders(
+      () => (
+        <ModelPicker
+          label="Model"
+          emptyLabel="Default"
+          autoOpen={true}
+          selection={{ kind: 'direct', connectionId: 'conn-agy', modelId: 'claude-opus-5-5' }}
+          onChange={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => directory,
+        },
+      },
+    );
+    unmount = rendered.unmount;
+    await flushUi(4);
+
+    const readRowQuotas = () => {
+      const map = new Map<string, string | undefined>();
+      for (const row of rendered.container.querySelectorAll('.picker-option-row')) {
+        const name = row.querySelector('strong')?.textContent?.trim();
+        const pct = row.querySelector('.picker-option-end small')?.textContent?.trim();
+        if (name) map.set(name, pct);
+      }
+      return map;
+    };
+
+    // Direct Antigravity connection view: Claude models must show 100%, Gemini Orchestrator models 89%.
+    const directQuotas = readRowQuotas();
+    expect(directQuotas.get('Claude Opus 5.5')).toBe('100%');
+    expect(directQuotas.get('Claude Sonnet 5.5')).toBe('100%');
+    expect(directQuotas.get('Orchestrator (Argon)')).toBe('89%');
+    expect(directQuotas.get('Orchestrator (Carbon)')).toBe('89%');
+    expect(directQuotas.get('Orchestrator (Neon)')).toBe('89%');
+
+    // Switch to providerRoute source ("Antigravity Pool") — still scoped per model row.
+    const sourceButtons = [...rendered.container.querySelectorAll<HTMLButtonElement>('.picker-source-btn')];
+    const poolBtn = sourceButtons.find((btn) => btn.textContent?.includes('Antigravity Pool'));
+    expect(poolBtn).toBeTruthy();
+    poolBtn!.click();
+    await flushUi(2);
+
+    const providerRouteQuotas = readRowQuotas();
+    expect(providerRouteQuotas.get('Claude Opus 5.5')).toBe('100%');
+    expect(providerRouteQuotas.get('Orchestrator (Argon)')).toBe('89%');
+
+    // Switch to smart routes tab ("Claude Primary Route" starts with Claude Opus 5.5 → 100%).
+    const routesBtn = sourceButtons.find((btn) => btn.classList.contains('is-route-tab'));
+    expect(routesBtn).toBeTruthy();
+    routesBtn!.click();
+    await flushUi(2);
+
+    const modelRouteQuotas = readRowQuotas();
+    expect(modelRouteQuotas.get('Claude Primary Route')).toBe('100%');
+  });
+
+  it('scopes modelRoute source quotas by candidate modelId while keeping providerRoute sources connection-wide in RouteFlowMap', async () => {
+    const now = Date.now();
+    const directory = makeAntigravityDirectory(now);
+
+    const rendered = renderWithProviders(
+      () => <RouteFlowMap catalog={directory} routes={directory.routes} onSelectRoute={() => {}} />,
+      {},
+    );
+    unmount = rendered.unmount;
+    await flushUi(2);
+
+    const sourceNodes = [...rendered.container.querySelectorAll('.route-flow-source')].map((el) => ({
+      label: el.querySelector('.route-flow-label span')?.textContent?.trim(),
+      pct: el.querySelector('small')?.textContent?.trim(),
+    }));
+
+    expect(sourceNodes).toContainEqual({
+      label: 'Claude Opus 5.5 · Google · Antigravity',
+      pct: '100%',
+    });
+    expect(sourceNodes).toContainEqual({
+      label: 'Orchestrator (Argon) · Google · Antigravity',
+      pct: '89%',
+    });
+    expect(sourceNodes).toContainEqual({
+      label: 'Google · Antigravity',
+      pct: '89%',
+    });
+  });
+
+  it('uses the first connection matching pool in multi-connection providerRoute and omits % when a model pool is absent', async () => {
+    const now = Date.now();
+    const base = makeAntigravityDirectory(now);
+    const directory: ModelDirectory = {
+      connections: [
+        {
+          ...base.connections[0]!,
+          id: 'conn-agy-gemini-only',
+          name: 'Antigravity Account A',
+          quota: {
+            observedAt: now - 30_000,
+            credits: false,
+            blocked: false,
+            windows: [
+              {
+                remaining: 72.4,
+                minutes: 300,
+                resetsAt: now + 3_600_000,
+                label: 'Gemini 5h',
+                pool: 'gemini',
+              },
+            ],
+          },
+        },
+        {
+          ...base.connections[0]!,
+          id: 'conn-agy-b',
+          name: 'Antigravity Account B',
+          quota: {
+            observedAt: now - 30_000,
+            credits: false,
+            blocked: false,
+            windows: [
+              { remaining: 15, minutes: 300, resetsAt: now + 3_600_000, label: 'Gemini 5h', pool: 'gemini' },
+              { remaining: 94, minutes: 300, resetsAt: now + 3_600_000, label: 'Claude/GPT 5h', pool: 'claude_gpt' },
+            ],
+          },
+        },
+      ],
+      models: [
+        {
+          id: 'claude-opus-5-5',
+          connectionId: 'conn-agy-gemini-only',
+          name: 'Claude Opus 5.5',
+          modelKey: 'antigravity/claude-opus-5-5',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator-argon',
+          connectionId: 'conn-agy-gemini-only',
+          name: 'Orchestrator (Argon)',
+          modelKey: 'antigravity/gemini-pro-orchestrator-argon',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'claude-opus-5-5',
+          connectionId: 'conn-agy-b',
+          name: 'Claude Opus 5.5',
+          modelKey: 'antigravity/claude-opus-5-5',
+          available: true,
+          tools: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator-argon',
+          connectionId: 'conn-agy-b',
+          name: 'Orchestrator (Argon)',
+          modelKey: 'antigravity/gemini-pro-orchestrator-argon',
+          available: true,
+          tools: true,
+        },
+      ],
+      routes: [
+        {
+          id: 'route-agy-multi',
+          version: 1,
+          name: 'Antigravity Merged',
+          kind: 'providerRoute',
+          strategy: 'order',
+          automatic: true,
+          autoFallback: true,
+          enabled: true,
+          candidates: [
+            { connectionId: 'conn-agy-gemini-only', enabled: true },
+            { connectionId: 'conn-agy-b', enabled: true },
+          ],
+        },
+      ],
+    };
+
+    const rendered = renderWithProviders(
+      () => (
+        <ModelPicker
+          label="Model"
+          emptyLabel="Default"
+          autoOpen={true}
+          selection={{ kind: 'providerRoute', routeId: 'route-agy-multi', modelKey: 'antigravity/claude-opus-5-5' }}
+          onChange={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => directory,
+        },
+      },
+    );
+    unmount = rendered.unmount;
+    await flushUi(4);
+
+    const rowQuotas = new Map<string, string | undefined>();
+    for (const row of rendered.container.querySelectorAll('.picker-option-row')) {
+      const name = row.querySelector('strong')?.textContent?.trim();
+      const pct = row.querySelector('.picker-option-end small')?.textContent?.trim();
+      if (name) rowQuotas.set(name, pct);
+    }
+
+    // First source (`conn-agy-gemini-only`) only carries a Gemini window (72.4% → 72%):
+    // Gemini models display 72%, while Claude models omit `%` instead of leaking Gemini's 72%.
+    expect(rowQuotas.get('Orchestrator (Argon)')).toBe('72%');
+    expect(rowQuotas.get('Claude Opus 5.5')).toBeUndefined();
+  });
+});

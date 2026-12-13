@@ -1,5 +1,10 @@
 import type { Store } from '../../shared/host';
-import type { RateWindow, RouteQuota, RouteStrategy } from '../../shared/model-routing';
+import {
+  isScopedQuotaWindow,
+  selectQuotaWindowsForModel,
+  type RouteQuota,
+  type RouteStrategy,
+} from '../../shared/model-routing';
 
 export type Member = {
   key: string;
@@ -114,91 +119,10 @@ export function reserveRoutePick(store: Store, id: string, strategy: RouteStrate
   };
 }
 
-type ScopedQuotaWindow = RateWindow & {
-  pool?: 'gemini' | 'claude_gpt';
-  models?: string[];
-};
-
-function inferPoolFromText(raw?: string): 'gemini' | 'claude_gpt' | undefined {
-  if (!raw) return undefined;
-  const lower = raw.trim().toLowerCase();
-  if (!lower) return undefined;
-  if (lower.includes('gemini')) return 'gemini';
-  if (
-    lower.includes('claude') ||
-    lower.includes('gpt') ||
-    lower.includes('openai') ||
-    lower.includes('anthropic') ||
-    lower.includes('3p') ||
-    lower.includes('third-party') ||
-    lower.includes('third party')
-  ) {
-    return 'claude_gpt';
-  }
-  return undefined;
-}
-
-const SCOPED_MODEL_PREFIX_RE = /^(?:antigravity|google|models|anthropic|openai|vertex|publishers\/google\/models)\//u;
-
-function normalizeScopedModelId(raw: string): string {
-  let norm = raw.trim().toLowerCase();
-  while (SCOPED_MODEL_PREFIX_RE.test(norm)) {
-    norm = norm.replace(SCOPED_MODEL_PREFIX_RE, '');
-  }
-  return norm;
-}
-
-function inferModelPool(modelId: string): 'gemini' | 'claude_gpt' | undefined {
-  const norm = normalizeScopedModelId(modelId);
-  if (!norm) return undefined;
-  if (/(?:^|[/\-_.])gemini(?:$|[/\-_.0-9])/u.test(norm) || norm.startsWith('gemini')) return 'gemini';
-  if (
-    /(?:^|[/\-_.])(?:claude|gpt|chatgpt|o[134])(?:$|[/\-_.0-9])/u.test(norm) ||
-    norm.startsWith('claude') ||
-    norm.startsWith('gpt')
-  ) {
-    return 'claude_gpt';
-  }
-  return undefined;
-}
-
-function isScopedWindow(window: ScopedQuotaWindow): boolean {
-  return Boolean(
-    (Array.isArray(window.models) && window.models.length > 0) || window.pool || inferPoolFromText(window.label),
-  );
-}
-
-function matchesExplicitWindowModels(window: ScopedQuotaWindow, normModel: string): boolean {
-  if (!Array.isArray(window.models) || window.models.length === 0) return false;
-  return window.models.some((entry) => {
-    const normEntry = normalizeScopedModelId(entry);
-    if (!normEntry) return false;
-    return normEntry === normModel || normModel.startsWith(`${normEntry}-`) || normEntry.startsWith(`${normModel}-`);
-  });
-}
-
-function selectWindowsForModel(allWindows: readonly ScopedQuotaWindow[], modelId: string): ScopedQuotaWindow[] {
-  const normModel = normalizeScopedModelId(modelId);
-  if (!normModel) return [...allWindows];
-  // Stage 1: match explicit `window.models` entries after stripping provider prefixes.
-  const explicitMatches = allWindows.filter((window) => matchesExplicitWindowModels(window, normModel));
-  if (explicitMatches.length > 0) {
-    const unscoped = allWindows.filter((window) => !isScopedWindow(window));
-    return [...explicitMatches, ...unscoped];
-  }
-  // Stage 2: fall back to matching `window.pool` (or label-inferred pool) against `inferModelPool(modelId)`.
-  const candidatePool = inferModelPool(normModel);
-  if (!candidatePool) return [...allWindows];
-  return allWindows.filter((window) => {
-    const winPool = window.pool ?? inferPoolFromText(window.label);
-    return !winPool || winPool === candidatePool;
-  });
-}
-
 export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId?: string) {
-  const allWindows = (quota?.windows ?? []) as ScopedQuotaWindow[];
-  const hasScopedWindows = allWindows.some(isScopedWindow);
-  const matchedAllWindows = modelId ? selectWindowsForModel(allWindows, modelId) : allWindows;
+  const allWindows = quota?.windows ?? [];
+  const hasScopedWindows = allWindows.some(isScopedQuotaWindow);
+  const matchedAllWindows = modelId ? selectQuotaWindowsForModel(allWindows, modelId) : allWindows;
   const windows = matchedAllWindows.filter((window) => !window.resetsAt || window.resetsAt > now);
   const resetTimes = windows.filter((window) => window.remaining <= 0).map((window) => window.resetsAt);
   const exhausted = windows.some((window) => window.remaining <= 0);

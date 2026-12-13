@@ -21,7 +21,7 @@ import { access, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/pr
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
-import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import { inferQuotaPoolFromText, type QuotaPool, type RateWindow, type RouteQuota } from '../../shared/model-routing';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import {
@@ -118,29 +118,12 @@ function shortWindowLabel(minutes?: number): string {
   return `${Math.round(minutes / 1_440)}d`;
 }
 
-export type AntigravityQuotaPool = 'gemini' | 'claude_gpt';
+export type AntigravityQuotaPool = QuotaPool;
 
-export type ScopedRateWindow = RateWindow & {
-  pool?: AntigravityQuotaPool;
-  models?: string[];
-};
+export type ScopedRateWindow = RateWindow;
 
 function inferPoolFromGroupName(groupName?: string): AntigravityQuotaPool | undefined {
-  const lower = groupName?.trim().toLowerCase();
-  if (!lower) return undefined;
-  if (lower.includes('gemini')) return 'gemini';
-  if (
-    lower.includes('claude') ||
-    lower.includes('gpt') ||
-    lower.includes('openai') ||
-    lower.includes('anthropic') ||
-    lower.includes('3p') ||
-    lower.includes('third-party') ||
-    lower.includes('third party')
-  ) {
-    return 'claude_gpt';
-  }
-  return undefined;
+  return inferQuotaPoolFromText(groupName);
 }
 
 function sanitizeWindowModels(raw: unknown): string[] | undefined {

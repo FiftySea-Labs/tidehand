@@ -1,5 +1,6 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
+import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -376,8 +377,7 @@ export function ModelPicker(props: {
   const quota = (choice: Choice) => {
     const first = choice.models[0];
     const value = catalog.data()?.connections.find((connection) => connection.id === first?.connectionId)?.quota;
-    const active = value?.windows.filter((window) => !window.resetsAt || window.resetsAt > Date.now()) ?? [];
-    return active.length ? Math.min(...active.map((window) => Math.round(window.remaining))) : undefined;
+    return quotaRemainingPercentForModel(value, first?.id);
   };
 
   const isSelected = (choice: Choice) =>
@@ -541,15 +541,15 @@ export function ModelPicker(props: {
             <ul class="model-picker-options" aria-label={t('desktop.base.model')}>
               <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('desktop.base.noModel')}</li>}>
                 {(choice) => {
-                  const q = quota(choice);
-                  const selected = isSelected(choice);
+                  const q = createMemo(() => quota(choice));
+                  const selected = () => isSelected(choice);
                   const starred = () => favoriteIds().has(selectionId(choice.selection));
                   return (
                     <li class="picker-option-row">
                       <button
                         type="button"
                         class="picker-option-btn"
-                        aria-pressed={selected ? 'true' : 'false'}
+                        aria-pressed={selected() ? 'true' : 'false'}
                         onClick={() => pickChoice(choice)}
                       >
                         <span class="picker-option-copy">
@@ -563,15 +563,15 @@ export function ModelPicker(props: {
                           </Show>
                         </span>
                         <span class="picker-option-end">
-                          <Show when={q !== undefined}>
+                          <Show when={q() !== undefined}>
                             <small
-                              class={q! <= 15 ? 'quota-low' : 'muted'}
+                              class={q()! <= 15 ? 'quota-low' : 'muted'}
                               title={t('desktop.settingsModels.remainingQuotaOnTheFirst')}
                             >
-                              {q}%
+                              {q()}%
                             </small>
                           </Show>
-                          <Show when={selected}>
+                          <Show when={selected()}>
                             <Icon name="check" />
                           </Show>
                         </span>
