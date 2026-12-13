@@ -316,7 +316,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'shortcuts.item.switchHost',
   ],
   models: ['models.providers', 'models.defaultModel'],
-  routes: ['routes.defaultModels', 'routes.subagentAuxiliary', 'routes.handoff'],
+  routes: ['routes.defaultModels', 'routes.subagentAuxiliary'],
   runtimes: ['runtimes.list', 'runtimes.autoCheck', 'runtimes.autoUpdate'],
   voice: ['voice.root', 'voice.hotwords', 'voice.microphone'],
   usage: ['usage.summary', 'usage.budget'],

@@ -216,6 +216,8 @@ export type RuntimeInput = {
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;
+  /** Optional effect classifier used by Pi step-relay to mark confirmed external mutations accurately. */
+  isMutatingTool?(name: string, input: Data): boolean;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
   ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;

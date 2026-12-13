@@ -146,10 +146,48 @@ export async function probePreOutputSseStream(
     });
   };
 
+  const inspectFrame = (frame: string): { kind: 'transient_error'; reason: string } | 'pass' | 'continue' => {
+    const dataLines: string[] = [];
+    for (const line of frame.split(/\r?\n/u)) {
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return 'continue';
+    const rawData = dataLines.join('\n').trim();
+    if (!rawData || rawData === '[DONE]') return 'pass';
+    try {
+      const parsed = JSON.parse(rawData) as Record<string, unknown>;
+      if (isTransientSseApiError(parsed)) {
+        const errObj = parsed.error as Record<string, unknown> | undefined;
+        const errType = typeof errObj?.type === 'string' ? errObj.type : 'api_error';
+        const errMsg = typeof errObj?.message === 'string' ? errObj.message : '';
+        return {
+          kind: 'transient_error',
+          reason: redactText(errMsg ? `${errType}: ${errMsg}` : errType, { maxLength: 256 }),
+        };
+      }
+      if (parsed.type === 'error' || parsed.error || isSubstantiveSseEvent(parsed)) {
+        return 'pass';
+      }
+      return 'continue';
+    } catch {
+      return 'pass';
+    }
+  };
+
   try {
     while (totalBytes < maxProbeBytes) {
       const chunk = await reader.read();
       if (chunk.done) {
+        sseBuffer += decoder.decode();
+        if (sseBuffer.trim().length > 0) {
+          const tailVerdict = inspectFrame(sseBuffer);
+          if (tailVerdict !== 'pass' && tailVerdict !== 'continue') {
+            reader.releaseLock();
+            return tailVerdict;
+          }
+        }
         reader.releaseLock();
         return { kind: 'pass', stream: buildPassStream(true) };
       }
@@ -160,35 +198,13 @@ export async function probePreOutputSseStream(
       const frames = sseBuffer.split(/\r?\n\r?\n/u);
       sseBuffer = frames.pop() ?? '';
       for (const frame of frames) {
-        const dataLines: string[] = [];
-        for (const line of frame.split(/\r?\n/u)) {
-          if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trimStart());
-          }
-        }
-        if (dataLines.length === 0) continue;
-        const rawData = dataLines.join('\n').trim();
-        if (!rawData || rawData === '[DONE]') {
+        const verdict = inspectFrame(frame);
+        if (verdict === 'continue') continue;
+        if (verdict === 'pass') {
           return { kind: 'pass', stream: buildPassStream(false) };
         }
-        try {
-          const parsed = JSON.parse(rawData) as Record<string, unknown>;
-          if (isTransientSseApiError(parsed)) {
-            await reader.cancel().catch(() => {});
-            const errObj = parsed.error as Record<string, unknown> | undefined;
-            const errType = typeof errObj?.type === 'string' ? errObj.type : 'api_error';
-            const errMsg = typeof errObj?.message === 'string' ? errObj.message : '';
-            return {
-              kind: 'transient_error',
-              reason: redactText(errMsg ? `${errType}: ${errMsg}` : errType, { maxLength: 256 }),
-            };
-          }
-          if (parsed.type === 'error' || parsed.error || isSubstantiveSseEvent(parsed)) {
-            return { kind: 'pass', stream: buildPassStream(false) };
-          }
-        } catch {
-          return { kind: 'pass', stream: buildPassStream(false) };
-        }
+        await reader.cancel().catch(() => {});
+        return verdict;
       }
     }
     return { kind: 'pass', stream: buildPassStream(false) };

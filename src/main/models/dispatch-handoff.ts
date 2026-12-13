@@ -333,6 +333,10 @@ export function evaluateMidTurnAutoFallbackDecision(params: {
   return nextCandidate.status === 'eligible' ? { kind: 'continue' } : { kind: 'none' };
 }
 
+function isNativePiConnection(conn: Connection): boolean {
+  return conn.kind === 'pi' && conn.executionHarness !== 'claude' && conn.executionHarness !== 'codex';
+}
+
 /**
  * Evaluates whether a failed Pi attempt with completed closed steps and zero
  * in-flight unconfirmed writes can safely relay its remaining work to the next
@@ -387,7 +391,7 @@ export function evaluateStepRelayFallbackDecision(params: {
     !hasSnapshot ||
     !snapshot.autoFallback ||
     selection.kind === 'direct' ||
-    connection.kind !== 'pi' ||
+    !isNativePiConnection(connection) ||
     output ||
     nonReplayableActivity ||
     inFlightNonReadOnlyCount > 0 ||
@@ -409,7 +413,7 @@ export function evaluateStepRelayFallbackDecision(params: {
     reservations: false,
   });
   const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
-  if (!nextCandidate?.connection || !nextCandidate.model || nextCandidate.connection.kind !== 'pi') {
+  if (!nextCandidate?.connection || !nextCandidate.model || !isNativePiConnection(nextCandidate.connection)) {
     return false;
   }
   const nextIdentity = destination(nextCandidate.connection);
@@ -636,6 +640,107 @@ export function buildDispatchExhaustedError(params: {
     retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
     ...(switchOffer ? { switchOffer } : {}),
   });
+}
+
+/** Builds the structured `run_attempts` payload for `execution.attempt()`. */
+export function buildDispatchAttemptRecord(params: {
+  connection: Connection;
+  model: Model;
+  effectiveHarness: Connection['kind'];
+  effort: string | undefined;
+  fastTier: string | undefined;
+  next: ReturnType<typeof resolve>;
+  snapshot: ReturnType<typeof resolve>;
+  selection: ModelSelection;
+  activeStepRelay?: { snapshot: StepRelaySnapshot };
+  isRetry: boolean;
+  attemptedSize: number;
+  fromConnection: string | undefined;
+  terminalCode: string | undefined;
+  toolsCount: number;
+  preparedToolsCount: number;
+  candidateSummary: (candidate: Candidate) => Data;
+  messages: readonly PromptMessage[];
+  changedDestination: boolean;
+  restrictedInitial: boolean;
+}): Data {
+  return {
+    connectionId: params.connection.id,
+    connectionName: params.connection.name,
+    connectionVersion: params.connection.version,
+    identityEpoch: params.connection.identityEpoch,
+    modelId: params.model.modelId,
+    harness: params.effectiveHarness,
+    effort: params.effort,
+    fast: params.fastTier ? true : undefined,
+    routingReason: params.next.ranking,
+    routeName: params.snapshot.route?.name,
+    effectiveRoute: params.snapshot.effective?.name,
+    routeId: params.snapshot.route?.id,
+    routeVersion: params.snapshot.route?.version,
+    selection: params.selection,
+    decision: params.activeStepRelay
+      ? 'step_relay'
+      : params.isRetry
+        ? 'retry'
+        : params.attemptedSize > 1
+          ? 'fallback'
+          : 'initial',
+    ...(params.activeStepRelay
+      ? {
+          relayedExchanges: params.activeStepRelay.snapshot.exchangeCount,
+          relayedConfirmedMutations: params.activeStepRelay.snapshot.confirmedMutations.length,
+        }
+      : {}),
+    fromConnection: params.fromConnection,
+    fallbackReason: params.terminalCode,
+    accountPoolId: params.next.accountPick?.id,
+    exposedToolCount: params.toolsCount,
+    unavailableToolCount: params.preparedToolsCount - params.toolsCount,
+    candidates: params.snapshot.candidates.map(params.candidateSummary),
+    context: {
+      messages: params.messages.length,
+      digest: digest(params.messages),
+      handoff: params.changedDestination,
+      restricted: params.restrictedInitial,
+    },
+  };
+}
+
+/**
+ * Resolves reasoning effort (selection -> candidate -> route -> persisted session -> model default)
+ * and route-binding metadata for a dispatch attempt.
+ */
+export function resolveAttemptEffortAndRouting(params: {
+  selection: ModelSelection;
+  candidate: Candidate;
+  snapshot: ReturnType<typeof resolve>;
+  model: Model;
+  persistedEffort: string | undefined;
+}): {
+  effort: string | undefined;
+  fastTier: string | undefined;
+  routing: { id: string; version: number; effectiveId: string; effectiveVersion: number } | undefined;
+} {
+  const effortChain = [
+    params.selection.effort,
+    params.candidate.effort,
+    params.snapshot.effective?.effort,
+    params.persistedEffort,
+    params.model.overrides?.defaultEffort,
+  ].filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
+  const effort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const fastTier = params.selection.fast ? params.model.fastTier : undefined;
+  const routing =
+    params.snapshot.route && params.snapshot.effective
+      ? {
+          id: params.snapshot.route.id,
+          version: params.snapshot.route.version,
+          effectiveId: params.snapshot.effective.id,
+          effectiveVersion: params.snapshot.effective.version,
+        }
+      : undefined;
+  return { effort, fastTier, routing };
 }
 
 export type ModelHandoffReason = 'fallback' | 'provider_change';

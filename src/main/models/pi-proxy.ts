@@ -60,6 +60,7 @@ import {
   MAX_TRANSIENT_STEP_RETRIES,
 } from './stream-resilience';
 import { resolveLogicalToolName } from './dispatch-handoff';
+import { resolveToolEffectClass } from './tool-effect';
 import {
   buildStepRelaySnapshot,
   summarizeRelayToolResult,
@@ -394,6 +395,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       completedTools.add(id);
       const canonicalId = normalizePiToolCallId(id, protocol);
       if (canonicalId !== id) completedTools.add(canonicalId);
+      const isMutating = input.isMutatingTool
+        ? input.isMutatingTool(tool.name, toolInput)
+        : resolveToolEffectClass(tool, tool.name, toolInput, input.tools) === 'external_mutation';
       relayRecords.push({
         stepSeq: usageStepSeq,
         id: canonicalId,
@@ -402,7 +406,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         arguments: toolInput,
         resultSummary: summarizeRelayToolResult(result, toolCallFailed),
         isError: toolCallFailed,
-        mutatingConfirmed: !toolCallFailed && tool.annotations?.readOnlyHint !== true,
+        mutatingConfirmed: !toolCallFailed && isMutating,
       });
       if (!clientDisconnected && !response.writableEnded) {
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(safeJsonStringify({ result }));

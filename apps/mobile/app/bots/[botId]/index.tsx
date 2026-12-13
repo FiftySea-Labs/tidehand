@@ -1169,7 +1169,7 @@ export default function BotChatScreen() {
                           const baseName = bot?.name ?? botId ?? 'BOT';
                           if (conversations.length <= 1) return baseName;
                           const subtitle = formatEntitySessionSubtitle(bot?.name, activeConversation?.title);
-                          return subtitle ? `${bot?.name ?? 'BOT'} · ${subtitle}` : baseName;
+                          return subtitle ? `${baseName} · ${subtitle}` : baseName;
                         })()}
                       </Text>
                       {runningCount > 0 ? (

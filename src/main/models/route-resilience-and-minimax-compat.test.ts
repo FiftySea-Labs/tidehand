@@ -700,6 +700,268 @@ test('C1: authenticated same-ecosystem MCP suppresses speculative web login wall
     );
     assert.equal(preservedX.browserAuthRequired?.domain, 'x.com');
     assert.equal(preservedX.hasGuardrailNotice, true);
+
+    // 4. CR PoC 6: explicit browser_handoff followed by passive login_wall keeps monotonic source='browser_handoff'.
+    recordRunBrowserAuthRequired(
+      store,
+      'run-monotonic-handoff',
+      {
+        profileKey: 'default',
+        profileName: 'Default',
+        url: 'https://app.notion.com/login',
+        domain: 'app.notion.com',
+        source: 'browser_handoff',
+        detectedAt: Date.now(),
+      },
+      { explicitHandoff: true },
+    );
+    recordRunBrowserAuthRequired(store, 'run-monotonic-handoff', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://app.notion.com/login',
+      domain: 'app.notion.com',
+      source: 'login_wall',
+      detectedAt: Date.now() + 10,
+    });
+    recordRunSucceededMcpDomain(store, 'run-monotonic-handoff', 'https://mcp.notion.com/mcp');
+    const monotonic = resolveSettledGuardrailNotices(
+      store,
+      { id: 'run-monotonic-handoff', status: 'succeeded', text: 'Done' },
+      false,
+    );
+    assert.equal(monotonic.browserAuthRequired?.source, 'browser_handoff');
+    assert.equal(monotonic.hasGuardrailNotice, true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: real AttemptGuards loop relay, archived interim narration, fail-closed backup failure on 3-candidate route, B1 permission gate & double-backtick code, and S-5 EOF SSE frame', async () => {
+  // 1. S-5: EOF SSE api_error frame without trailing blank line is detected as transient_error.
+  const encoder = new TextEncoder();
+  const eofErrBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(encoder.encode('data: {"type":"error","error":{"type":"api_error","message":"eof boom"}}'));
+      ctrl.close();
+    },
+  });
+  const eofProbe = await probePreOutputSseStream(eofErrBody);
+  assert.equal(eofProbe.kind, 'transient_error');
+
+  // 2. B1 PoC 4 & M-1: unexposed render_interactive_card strips leak without emitting card; double-backtick inline code stays untouched.
+  const cardLeak =
+    'Done.\n<invoke name="render_interactive_card">]<]minimax[>[<title>Pick</title>' +
+    '<actions><item><id>ok</id><label>OK</label><style>primary</style></item></actions></invoke>]<]minimax[>[</tool_call>';
+  const unexposed = sanitizeLeakedToolMarkup(cardLeak, {
+    exposedToolNames: new Set(['read_file']),
+  });
+  assert.equal(unexposed.text.trim(), 'Done.');
+  assert.equal(unexposed.recoveredCards.length, 0);
+
+  const doubleTick = 'Use ``<invoke name="shell_exec">demo</invoke>`` in docs.';
+  const doubleTickRes = sanitizeLeakedToolMarkup(doubleTick, {
+    exposedToolNames: new Set(['shell_exec']),
+  });
+  assert.equal(doubleTickRes.text, doubleTick);
+  assert.equal(doubleTickRes.events.length, 0);
+
+  // 3. A3 PoC 1 + PoC 2: real AttemptGuards 3x INVALID_TOOL_ARGUMENTS + archived pre-tool interim narration relays cleanly via rawError snapshot!
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-a3-'));
+  const store = makeStoreWithRoute(dir, { autoFallback: true });
+  try {
+    const tools: ToolDefinition[] = [
+      {
+        name: 'notion_create_pages',
+        description: 'Create Notion pages',
+        inputSchema: { type: 'object', properties: {} },
+      },
+    ];
+    const decisions: string[] = [];
+    const modelsTried: string[] = [];
+    const relayRes = await dispatch(
+      store,
+      { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+      {
+        pi: {
+          tools: true,
+          run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+            modelsTried.push(input.modelId);
+            input.sent();
+            input.accepted();
+            if (input.modelId === 'MiniMax-M3.1-Flash') {
+              // PoC 2: emit pre-tool narration and archive it before tool execution.
+              input.onEvent?.({ kind: 'assistant_turn_start' });
+              input.delta('正在写入第一批 Notion 页面…');
+              input.archiveInterimText?.();
+              await input.callTool('c-ok', 'notion_create_pages', { batch: 1 });
+              // PoC 1: trigger REAL AttemptGuards contract loop (3x INVALID_TOOL_ARGUMENTS) which aborts input.signal.
+              for (let i = 0; i < 3; i += 1) {
+                input.onEvent?.({ kind: 'assistant_turn_start' });
+                await input.callTool(`c-bad-${i}`, 'notion_create_pages', { bad: true }).catch(() => {});
+              }
+              if (!input.signal.aborted) {
+                throw new Error('Expected AttemptGuards to abort signal on 3x contract loop');
+              }
+              const cancelErr = new RunError('EXECUTION_CANCELLED', 'cancelled');
+              attachStepRelaySnapshot(
+                cancelErr,
+                buildStepRelaySnapshot([
+                  {
+                    stepSeq: 1,
+                    id: 'c-ok',
+                    name: 'notion_create_pages',
+                    logicalName: 'notion_create_pages',
+                    arguments: { batch: 1 },
+                    resultSummary: '{"created":6}',
+                    isError: false,
+                    mutatingConfirmed: true,
+                  },
+                ]),
+              );
+              throw cancelErr;
+            }
+            return { text: 'DeepSeek finished remaining batch after real AttemptGuards abort' };
+          },
+        },
+      } as unknown as Parameters<typeof dispatch>[2],
+      {
+        run: makeScheduledRun('run-cr-poc1-poc2'),
+        prepared: {
+          messages: [{ role: 'user', content: 'Publish batches' }],
+          selection: { kind: 'modelRoute', routeId: 'route-md' },
+          sessionMode: 'new_ephemeral',
+          tools,
+        },
+        signal: new AbortController().signal,
+        attempt: (info) => {
+          decisions.push(String(info.decision));
+          return `att-${decisions.length}`;
+        },
+        phase: () => {},
+        delta: () => {},
+        archiveInterimText: () => {},
+        callTool: async (_att, _id, _name, input) => {
+          if (input.bad) {
+            throw new HostError('INVALID_TOOL_ARGUMENTS', { field: 'arguments', reason: 'Unrecognized key: item' });
+          }
+          return { ok: true };
+        },
+        ask: async () => ({ decision: 'deny' }),
+      },
+    );
+    assert.equal(relayRes.text, 'DeepSeek finished remaining batch after real AttemptGuards abort');
+    assert.deepEqual(modelsTried, ['MiniMax-M3.1-Flash', 'deepseek-flash']);
+    assert.deepEqual(decisions, ['initial', 'step_relay']);
+
+    // 4. A3 PoC 3a: 3-candidate route where Attempt 2 (step_relay) fails pre-execution 429 -> MUST fail closed with EXECUTION_UNKNOWN and NEVER launch Attempt 3 from scratch!
+    store.put<Connection>(TABLE.connection, {
+      id: 'conn-oai',
+      version: 1,
+      name: 'OpenAI',
+      kind: 'pi',
+      presetId: 'openai-api',
+      baseUrl: 'https://api.openai.com/v1',
+      protocol: 'openai-responses',
+      authMode: 'api-key',
+      poolMode: 'pooled',
+      acceptTasks: true,
+      enabled: true,
+      identityEpoch: 1,
+      createdAt: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    });
+    store.put<Model>(TABLE.model, {
+      id: 'conn-oai:gpt-5',
+      connectionId: 'conn-oai',
+      identityEpoch: 1,
+      modelId: 'gpt-5',
+      modelKey: 'openai/gpt-5',
+      name: 'gpt-5',
+      source: 'manual',
+      available: true,
+      verified: true,
+      configured: true,
+      tools: true,
+      efforts: [],
+      contextWindow: 128_000,
+    });
+    store.put<Route>(TABLE.route, {
+      id: 'route-3',
+      version: 1,
+      name: 'M+D+O',
+      kind: 'modelRoute',
+      strategy: 'order',
+      enabled: true,
+      autoFallback: true,
+      candidates: [
+        { connectionId: 'conn-mm', modelId: 'MiniMax-M3.1-Flash', enabled: true },
+        { connectionId: 'conn-ds', modelId: 'deepseek-flash', enabled: true },
+        { connectionId: 'conn-oai', modelId: 'gpt-5', enabled: true },
+      ],
+    });
+    const tried3: string[] = [];
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        {
+          pi: {
+            tools: true,
+            run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+              tried3.push(input.modelId);
+              input.sent();
+              if (input.modelId === 'MiniMax-M3.1-Flash') {
+                input.accepted();
+                await input.callTool('c-1', 'notion_create_pages', { batch: 1 });
+                const err = new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
+                attachStepRelaySnapshot(
+                  err,
+                  buildStepRelaySnapshot([
+                    {
+                      stepSeq: 1,
+                      id: 'c-1',
+                      name: 'notion_create_pages',
+                      logicalName: 'notion_create_pages',
+                      arguments: { batch: 1 },
+                      resultSummary: '{"created":6}',
+                      isError: false,
+                      mutatingConfirmed: true,
+                    },
+                  ]),
+                );
+                throw err;
+              }
+              // Attempt 2 (DeepSeek) fails pre-execution with 429!
+              throw new RunError('MODEL_RATE_LIMITED', 'unexecuted', true);
+            },
+          },
+        } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run: makeScheduledRun('run-cr-poc3'),
+          prepared: {
+            messages: [{ role: 'user', content: 'Publish batches' }],
+            selection: { kind: 'modelRoute', routeId: 'route-3' },
+            sessionMode: 'new_ephemeral',
+            tools,
+          },
+          signal: new AbortController().signal,
+          attempt: () => `att3-${tried3.length}`,
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => ({ ok: true }),
+          ask: async () => ({ decision: 'deny' }),
+        },
+      ),
+      { code: 'EXECUTION_UNKNOWN' },
+    );
+    assert.deepEqual(
+      tried3,
+      ['MiniMax-M3.1-Flash', 'deepseek-flash'],
+      'Must NEVER fall through to candidate 3 from scratch',
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

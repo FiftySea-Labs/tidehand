@@ -89,7 +89,10 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     setCopied(false);
   }, [failedRun.runId]);
 
-  const scheduleTurn = isScheduleFailedTurn(failedRun);
+  const scheduleTurn =
+    failedRun.triggerKind === 'schedule' ||
+    failedRun.triggerKind === 'schedule_trial' ||
+    isScheduleFailedTurn(failedRun);
   const formatted = useMemo(
     () =>
       formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined, {

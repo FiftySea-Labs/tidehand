@@ -92,7 +92,7 @@ export function recordRunBrowserAuthRequired(
   const resolvedUrl = record.url ?? (sameProfile ? prev.url : undefined);
   const resolvedDomain = record.domain ?? (sameProfile ? prev.domain : undefined);
   const explicitHandoff = Boolean(options?.explicitHandoff || existing?.browserAuthExplicitHandoff);
-  const resolvedSource = record.source ?? (options?.explicitHandoff ? 'browser_handoff' : prev?.source);
+  const resolvedSource = explicitHandoff ? 'browser_handoff' : (record.source ?? prev?.source);
   store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, {
     ...(existing ?? { id: runId }),
     id: runId,

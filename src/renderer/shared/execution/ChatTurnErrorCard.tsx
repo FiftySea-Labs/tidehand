@@ -67,11 +67,13 @@ export function ChatTurnErrorCard(props: {
   });
 
   const scheduleId = () => resolveDesktopFailedTurnScheduleId(props.run);
+  const isScheduleTurn = () =>
+    Boolean(scheduleId()) || props.run.request.trigger === 'schedule' || props.run.request.trigger === 'schedule_trial';
   const failedTrigger = createMemo(() => deriveMessageTriggerMeta(props.run.request));
   const failedTimestampMs = () => props.run.startedAt ?? props.run.createdAt ?? props.run.endedAt;
   const formatted = () =>
     formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined, {
-      actionMode: scheduleId() ? 'schedule' : 'retry',
+      actionMode: isScheduleTurn() ? 'schedule' : 'retry',
     });
   const errorCode = () => props.run.error ?? '';
   const osPermission = () => props.run.errorDetail?.osPermission;

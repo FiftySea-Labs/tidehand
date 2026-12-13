@@ -11,6 +11,8 @@ test('formatEntitySessionSubtitle strips duplicated entity name prefixes and ret
   assert.equal(formatEntitySessionSubtitle('Harbor', 'Harbor'), '');
   assert.equal(formatEntitySessionSubtitle('Harbor', 'Harbor · '), '');
   assert.equal(formatEntitySessionSubtitle('Harbor', 'Sprint Planning'), 'Sprint Planning');
+  assert.equal(formatEntitySessionSubtitle('AI', 'AI News'), 'AI News');
+  assert.equal(formatEntitySessionSubtitle('App', 'App Store Review'), 'App Store Review');
   assert.equal(formatEntitySessionSubtitle('', 'Sprint Planning'), 'Sprint Planning');
   assert.equal(formatEntitySessionSubtitle('Harbor', '   '), '');
 });

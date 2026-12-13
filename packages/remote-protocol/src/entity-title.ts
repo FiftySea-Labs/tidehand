@@ -3,7 +3,7 @@
  * across Desktop and Mobile.
  */
 
-const ENTITY_PREFIX_SEPARATOR_RE = /^[\s·•\-—:：/]+/u;
+const ENTITY_PREFIX_SEPARATOR_RE = /^\s*[·•\-—:：/]+\s*/u;
 
 /**
  * Computes a clean conversation subtitle for a header pill that already displays

@@ -261,7 +261,7 @@ function shouldStripCandidateBlock(
  */
 function findLeakStartOutsideCode(
   text: string,
-  state: { inFence: boolean; fenceChar: string; fenceLen: number; atLineStart: boolean; inInlineCode: boolean },
+  state: { inFence: boolean; fenceChar: string; fenceLen: number; atLineStart: boolean; inlineTickLen: number },
 ): number {
   const lower = text.toLowerCase();
   let i = 0;
@@ -280,7 +280,7 @@ function findLeakStartOutsideCode(
             state.inFence = true;
             state.fenceChar = fenceCh;
             state.fenceLen = len;
-            state.inInlineCode = false;
+            state.inlineTickLen = 0;
           } else if (state.fenceChar === fenceCh && len >= state.fenceLen) {
             const nl = text.indexOf('\n', end);
             const rest = (nl >= 0 ? text.slice(end, nl) : text.slice(end)).trim();
@@ -312,12 +312,19 @@ function findLeakStartOutsideCode(
     }
 
     if (ch === '`') {
-      state.inInlineCode = !state.inInlineCode;
-      i += 1;
+      let tickEnd = i;
+      while (tickEnd < text.length && text[tickEnd] === '`') tickEnd += 1;
+      const tickLen = tickEnd - i;
+      if (state.inlineTickLen === 0) {
+        state.inlineTickLen = tickLen;
+      } else if (tickLen === state.inlineTickLen) {
+        state.inlineTickLen = 0;
+      }
+      i = tickEnd;
       continue;
     }
 
-    if (state.inInlineCode) {
+    if (state.inlineTickLen > 0) {
       i += 1;
       continue;
     }
@@ -410,14 +417,15 @@ export function createLeakedToolMarkupStreamFilter(
 ): LeakedToolMarkupStreamFilter {
   let pending = '';
   let capturingBlock = false;
-  let codeState = { inFence: false, fenceChar: '', fenceLen: 0, atLineStart: true, inInlineCode: false };
+  let codeState = { inFence: false, fenceChar: '', fenceLen: 0, atLineStart: true, inlineTickLen: 0 };
+  const allowCardRecovery = Boolean(options.exposedToolNames?.has(ALLOWLISTED_RECOVERABLE_UI_TOOL));
 
   const emitBlock = (rawBlock: string): string => {
     const info = extractToolNameFromBlock(rawBlock);
     if (!shouldStripCandidateBlock(info, options.exposedToolNames)) {
       return rawBlock;
     }
-    const recoveredBlock = tryRecoverInteractiveCard(info.toolName, info.inner);
+    const recoveredBlock = allowCardRecovery ? tryRecoverInteractiveCard(info.toolName, info.inner) : undefined;
     if (recoveredBlock) {
       options.onRecoveredCard?.(recoveredBlock);
     }
@@ -455,7 +463,7 @@ export function createLeakedToolMarkupStreamFilter(
           capturingBlock = false;
           const info = extractToolNameFromBlock(rawBlock);
           if (shouldStripCandidateBlock(info, options.exposedToolNames)) {
-            const recoveredBlock = tryRecoverInteractiveCard(info.toolName, info.inner);
+            const recoveredBlock = allowCardRecovery ? tryRecoverInteractiveCard(info.toolName, info.inner) : undefined;
             if (recoveredBlock) options.onRecoveredCard?.(recoveredBlock);
             options.onStripped?.({
               toolName: info.toolName,
@@ -484,7 +492,7 @@ export function createLeakedToolMarkupStreamFilter(
         continue;
       }
 
-      if (isFinal || probeState.inFence || probeState.inInlineCode) {
+      if (isFinal || probeState.inFence || probeState.inlineTickLen > 0) {
         out += pending;
         codeState = probeState;
         pending = '';
@@ -522,7 +530,7 @@ export function createLeakedToolMarkupStreamFilter(
     reset(): void {
       pending = '';
       capturingBlock = false;
-      codeState = { inFence: false, fenceChar: '', fenceLen: 0, atLineStart: true, inInlineCode: false };
+      codeState = { inFence: false, fenceChar: '', fenceLen: 0, atLineStart: true, inlineTickLen: 0 };
     },
   };
 }

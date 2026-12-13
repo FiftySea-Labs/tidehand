@@ -31,14 +31,15 @@ import {
   assembleDispatchAttemptMessages,
   authorizeModelHandoffSwitch,
   buildBoundedHandoffMessages,
+  buildDispatchAttemptRecord,
   buildDispatchExhaustedError,
   buildHandoffMessages,
   buildHistorySince,
-  digest,
   evaluateMidTurnAutoFallbackDecision,
   evaluateStepRelayFallbackDecision,
   isConnectionRejectingErrorCode,
   NON_SILENT_REPLAY_TOOLS,
+  resolveAttemptEffortAndRouting,
   resolveLogicalToolName,
   resolveMessageSequence,
   resolvePromptCacheKey,
@@ -277,6 +278,7 @@ export async function dispatch(
   const MAX_MID_TURN_FALLBACKS = 2;
   let midTurnFallbackCount = 0;
   let stepRelayCount = 0;
+  let priorConfirmedExternalMutation = false;
   let pendingStepRelay:
     | {
         snapshot: StepRelaySnapshot;
@@ -358,6 +360,14 @@ export async function dispatch(
     retry = undefined;
     const candidate = next.candidates.find((item) => item.key === next.picked);
     if (!candidate?.connection || !candidate.model) {
+      if (pendingStepRelay || priorConfirmedExternalMutation) {
+        const failed = pendingStepRelay;
+        pendingStepRelay = undefined;
+        throw new HostError('EXECUTION_UNKNOWN', {
+          code: failed?.code ?? terminalCode ?? 'MODEL_NO_ELIGIBLE_CANDIDATE',
+          ...(failed?.details ?? lastErrorDetails ?? {}),
+        });
+      }
       if (pendingMidTurnFallback) {
         const failed = pendingMidTurnFallback;
         pendingMidTurnFallback = undefined;
@@ -533,62 +543,36 @@ export async function dispatch(
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);
-    // Resolve reasoning effort in strict priority:
-    // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.
-    const persistedEffort = wantOwned ? preferred?.effort : undefined;
-    const effortChain = [
-      selection.effort,
-      candidate.effort,
-      snapshot.effective?.effort,
-      persistedEffort,
-      model.overrides?.defaultEffort,
-    ].filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
-    const effort = effortChain.find((tier) => model.efforts.includes(tier));
-    const fastTier = selection.fast ? model.fastTier : undefined;
-    const routing =
-      snapshot.route && snapshot.effective
-        ? {
-            id: snapshot.route.id,
-            version: snapshot.route.version,
-            effectiveId: snapshot.effective.id,
-            effectiveVersion: snapshot.effective.version,
-          }
-        : undefined;
-    const attemptId = execution.attempt({
-      connectionId: connection.id,
-      connectionName: connection.name,
-      connectionVersion: connection.version,
-      identityEpoch: connection.identityEpoch,
-      modelId: model.modelId,
-      harness: effectiveHarness,
-      effort,
-      fast: fastTier ? true : undefined,
-      routingReason: next.ranking,
-      routeName: snapshot.route?.name,
-      effectiveRoute: snapshot.effective?.name,
-      routeId: snapshot.route?.id,
-      routeVersion: snapshot.route?.version,
+    const { effort, fastTier, routing } = resolveAttemptEffortAndRouting({
       selection,
-      decision: activeStepRelay ? 'step_relay' : isRetry ? 'retry' : attempted.size > 1 ? 'fallback' : 'initial',
-      ...(activeStepRelay
-        ? {
-            relayedExchanges: activeStepRelay.snapshot.exchangeCount,
-            relayedConfirmedMutations: activeStepRelay.snapshot.confirmedMutations.length,
-          }
-        : {}),
-      fromConnection,
-      fallbackReason: terminalCode,
-      accountPoolId: next.accountPick?.id,
-      exposedToolCount: tools.length,
-      unavailableToolCount: (prepared.tools?.length ?? 0) - tools.length,
-      candidates: snapshot.candidates.map(candidateSummary),
-      context: {
-        messages: messages.length,
-        digest: digest(messages),
-        handoff: changedDestination,
-        restricted: restrictedInitial,
-      },
+      candidate,
+      snapshot,
+      model,
+      persistedEffort: wantOwned ? preferred?.effort : undefined,
     });
+    const attemptId = execution.attempt(
+      buildDispatchAttemptRecord({
+        connection,
+        model,
+        effectiveHarness,
+        effort,
+        fastTier,
+        next,
+        snapshot,
+        selection,
+        activeStepRelay,
+        isRetry,
+        attemptedSize: attempted.size,
+        fromConnection,
+        terminalCode,
+        toolsCount: tools.length,
+        preparedToolsCount: prepared.tools?.length ?? 0,
+        candidateSummary,
+        messages,
+        changedDestination,
+        restrictedInitial,
+      }),
+    );
     const strategy = routeStrategy(next.effective?.strategy);
     const outerPick =
       !hostedRole && strategy && next.cursorId && next.outerPicked && next.ranking !== 'continuity'
@@ -623,6 +607,8 @@ export async function dispatch(
       : undefined;
     let effect = false;
     let output = false;
+    let unarchivedTextOutput = false;
+    let committedUiOutput = false;
     let nonReplayableActivity = false;
     let activeSteerHandler: ((message: PromptMessage) => Promise<boolean>) | undefined;
     const requestedMaxOutput =
@@ -709,6 +695,7 @@ export async function dispatch(
           if (!text) return;
           accept();
           output = true;
+          unarchivedTextOutput = true;
           attemptGuards.onAssistantText(text);
           execution.delta(text);
         },
@@ -741,10 +728,14 @@ export async function dispatch(
           attemptGuards.onRuntimeEvent(ev);
           if (ev.kind === 'native_tool_start') effect = true;
         },
-        archiveInterimText: (explicitText) => execution.archiveInterimText?.(explicitText),
+        archiveInterimText: (explicitText) => {
+          if (!explicitText) unarchivedTextOutput = false;
+          execution.archiveInterimText?.(explicitText);
+        },
         recordUiBlock(block) {
           accept();
           output = true;
+          committedUiOutput = true;
           attemptGuards.noteActivity('ui_block');
           execution.recordUiBlock?.(block);
         },
@@ -755,6 +746,14 @@ export async function dispatch(
             }
           : undefined,
         spillToolOutput: execution.spillToolOutput,
+        isMutatingTool: (toolName, toolInput) =>
+          resolveToolEffectClass(
+            tools.find((t) => t.name === toolName),
+            toolName,
+            toolInput,
+            tools,
+            readOnlySafeMcpTools,
+          ) === 'external_mutation',
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
           onSteerReady?.(handler);
@@ -993,6 +992,9 @@ export async function dispatch(
         : diagDetails;
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code: effectiveCode, sent });
+        if (priorConfirmedExternalMutation) {
+          throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...(effectiveDiagDetails ?? {}) });
+        }
         lastFailedCandidate = candidate;
         if (
           snapshot.autoFallback &&
@@ -1088,9 +1090,11 @@ export async function dispatch(
       };
       const tryScheduleStepRelay = (): boolean => {
         if (!isStepRelayEligibleCutoffCode(effectiveCode)) return false;
-        const relaySnapshot = readStepRelaySnapshot(error);
+        const relaySnapshot = readStepRelaySnapshot(error) ?? readStepRelaySnapshot(rawError);
+        const hasCommittedFinalOutput = committedUiOutput || unarchivedTextOutput;
         const canRelay = evaluateStepRelayFallbackDecision({
           ...sharedFallbackCtx,
+          output: hasCommittedFinalOutput,
           inFlightNonReadOnlyCount: effectSummary.inFlightNonReadOnlyCount,
           stepRelayCount,
           maxStepRelayFallbacks: MAX_STEP_RELAY_FALLBACKS,
@@ -1098,6 +1102,9 @@ export async function dispatch(
         });
         if (!canRelay || !relaySnapshot) return false;
         stepRelayCount += 1;
+        if (effectSummary.completedExternalMutation || relaySnapshot.confirmedMutations.length > 0) {
+          priorConfirmedExternalMutation = true;
+        }
         lastFailedCandidate = candidate;
         terminalCode = effectiveCode;
         lastErrorDetails = Object.keys(extraDetails).length > 0 ? extraDetails : effectiveDiagDetails;
@@ -1135,7 +1142,7 @@ export async function dispatch(
         execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
-      if (effectSummary.inFlightNonReadOnlyCount > 0) {
+      if (effectSummary.inFlightNonReadOnlyCount > 0 || priorConfirmedExternalMutation) {
         execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }

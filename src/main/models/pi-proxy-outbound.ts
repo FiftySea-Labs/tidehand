@@ -869,7 +869,26 @@ export async function dispatchPiProxyUpstreamWithRetry(params: {
       contentType.toLowerCase().includes('text/event-stream') &&
       params.canRetry()
     ) {
-      const probed = await probePreOutputSseStream(dispatched.upstream.body);
+      let probed: Awaited<ReturnType<typeof probePreOutputSseStream>>;
+      try {
+        probed = await probePreOutputSseStream(dispatched.upstream.body);
+      } catch (probeErr) {
+        if (params.canRetry() && isTransientUpstreamStreamError(probeErr)) {
+          const counts = params.consumeRetryBudget();
+          const delayMs = params.delayMsForAttempt
+            ? params.delayMsForAttempt(counts.stepRetryAttempt)
+            : computeTransientRetryDelayMs(counts.stepRetryAttempt);
+          params.onRetryLog('sse', {
+            ...counts,
+            delayMs,
+            reason: probeErr instanceof Error ? probeErr.message : String(probeErr),
+          });
+          params.onActivity?.();
+          await waitWithSignal(delayMs, params.dispatchParams.upstreamSignal);
+          continue;
+        }
+        throw probeErr;
+      }
       if (probed.kind === 'transient_error') {
         const counts = params.consumeRetryBudget();
         const delayMs = params.delayMsForAttempt
