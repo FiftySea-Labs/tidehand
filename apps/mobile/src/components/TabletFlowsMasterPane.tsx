@@ -22,6 +22,13 @@ import {
   resolveMobileFlowAvatarState,
   resolveMobileFlowSubtitle,
 } from '../features/groups/mobileListPresentation';
+import {
+  buildFocusedMobileFlowItems,
+  buildMobileFlowGroupFilterPills,
+  buildMobilePinnedFlowDockItems,
+  resolveEffectiveGroupFilter,
+  type MobilePinnedDockItem,
+} from '../features/groups/mobileListRedesignHelpers';
 import { partitionMobileFlows } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
@@ -40,6 +47,8 @@ import {
 } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
+import { MobileGroupFilterBar } from './MobileGroupFilterBar';
+import { MobilePinnedDock } from './MobilePinnedDock';
 import { MobileAttentionSectionHeader, MobileCollapsibleChevron, MobileWaitChip } from './MobileRosterRows';
 import { Reicon } from './Reicon';
 import { TactilePressable } from './TactilePressable';
@@ -47,6 +56,7 @@ import { TactilePressable } from './TactilePressable';
 type FlowMasterRow =
   | { kind: 'attentionHeader'; key: string; label: string; count: number; hasDecide: boolean }
   | { kind: 'sectionLabel'; key: string; label: string }
+  | { kind: 'pinnedDock'; key: string; items: readonly MobilePinnedDockItem[] }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | {
       kind: 'flow';
@@ -91,10 +101,11 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   } = props;
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
-  const { language, connectionState, effectiveAcl, hostCapabilities } = useHostSessionStore(
+  const { language, connectionState, activeHostId, effectiveAcl, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       connectionState: s.connectionState,
+      activeHostId: s.activeHost?.hostId,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
     })),
@@ -115,8 +126,13 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
   const [refreshing, setRefreshing] = useState(false);
   const [flowFilter, setFlowFilter] = useState<'active' | 'archived'>('active');
+  const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
   const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
   const toggleFlowGroupCollapsed = useRosterPrefsStore((s) => s.toggleFlowGroupCollapsed);
+
+  useEffect(() => {
+    setActiveGroupFilter(null);
+  }, [activeHostId]);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
@@ -162,9 +178,50 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     [attentions, unifiedInbox],
   );
   const activeRunsByKey = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
+  const safeFlowGroups = useMemo(() => (Array.isArray(flowGroups) ? flowGroups : []), [flowGroups]);
+
+  const filterPillGroups = useMemo(
+    () =>
+      flowFilter === 'active'
+        ? buildMobileFlowGroupFilterPills({
+            flows: activeFlows,
+            flowGroups: safeFlowGroups,
+            attentionMap,
+            ownerAccess,
+          })
+        : [],
+    [activeFlows, attentionMap, flowFilter, ownerAccess, safeFlowGroups],
+  );
+  const validFilterGroupIds = useMemo(() => new Set(filterPillGroups.map((g) => g.id)), [filterPillGroups]);
+  const effectiveGroupFilter =
+    flowFilter === 'active' ? resolveEffectiveGroupFilter(activeGroupFilter, validFilterGroupIds) : null;
+
+  const partition = useMemo(
+    () =>
+      partitionMobileFlows({
+        flows: activeFlows,
+        flowGroups: safeFlowGroups,
+        sidebarPrefs,
+        attentionMap,
+        ownerAccess,
+      }),
+    [activeFlows, attentionMap, ownerAccess, safeFlowGroups, sidebarPrefs],
+  );
+
+  const pinnedDockItems = useMemo(
+    () =>
+      buildMobilePinnedFlowDockItems({
+        pinnedFlows: partition.pinnedFlows,
+        activeRunsByKey,
+        activeRunByFlow,
+        hostOnline,
+        activeFlowId,
+      }),
+    [activeFlowId, activeRunByFlow, activeRunsByKey, hostOnline, partition.pinnedFlows],
+  );
 
   const rows = useMemo<FlowMasterRow[]>(() => {
-    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, inAttentionSection: boolean): FlowMasterRow => {
+    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, showPinMarkIfPinned: boolean): FlowMasterRow => {
       const attention = attentionMap.get(`flow:${flow.id}`);
       const activeRun = activeRunsByKey.get(`flow:${flow.id}`);
       const liveFlowStream = activeRunByFlow[flow.id];
@@ -193,25 +250,27 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         runnable: canRunFlow(effectiveAcl, flow.id),
         avatarState,
         attention,
-        pinnedMark: inAttentionSection && pinnedFlowIds.has(flow.id),
+        pinnedMark: showPinMarkIfPinned && pinnedFlowIds.has(flow.id),
         subtitle,
       };
     };
-
-    const safeGroups = Array.isArray(flowGroups) ? flowGroups : [];
-    const partition = partitionMobileFlows({
-      flows: activeFlows,
-      flowGroups: safeGroups,
-      sidebarPrefs,
-      attentionMap,
-      ownerAccess,
-    });
 
     const list: FlowMasterRow[] = [];
     if (flowFilter === 'archived') {
       for (const flow of archivedFlows) list.push(toFlowRow(flow, 'archived', false));
       return list;
     }
+
+    if (effectiveGroupFilter) {
+      const focusedFlows = buildFocusedMobileFlowItems({
+        flows: activeFlows,
+        groupId: effectiveGroupFilter,
+        attentionMap,
+      });
+      for (const flow of focusedFlows) list.push(toFlowRow(flow, `focus:${effectiveGroupFilter}`, true));
+      return list;
+    }
+
     if (partition.pendingFlows.length > 0) {
       const hasDecide = partition.pendingFlows.some((f) => attentionMap.get(`flow:${f.id}`)?.tier === 'decide');
       list.push({
@@ -224,13 +283,17 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       for (const flow of partition.pendingFlows) list.push(toFlowRow(flow, 'attention', true));
     }
 
-    if (partition.pinnedFlows.length > 0) {
+    if (pinnedDockItems.length > 0) {
       list.push({
         kind: 'sectionLabel',
         key: 'sec:pinned',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      for (const flow of partition.pinnedFlows) list.push(toFlowRow(flow, 'pinned', false));
+      list.push({
+        kind: 'pinnedDock',
+        key: 'sec:pinnedDock',
+        items: pinnedDockItems,
+      });
     }
 
     if (!partition.hasGroups) {
@@ -273,15 +336,15 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     activeRunsByKey,
     attentionMap,
     collapsedGroups,
-    flowFilter,
     effectiveAcl,
-    flowGroups,
+    effectiveGroupFilter,
+    flowFilter,
     hostOnline,
     language,
-    ownerAccess,
+    partition,
+    pinnedDockItems,
     pinnedFlowIds,
     scheduleCountByFlow,
-    sidebarPrefs,
   ]);
 
   const handleRefresh = useCallback(async () => {
@@ -311,6 +374,27 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     [onOpenFlowRun, onOpenRunInputSheet, onSelectFlow, startFlow],
   );
 
+  const handlePressPinnedFlow = useCallback(
+    (item: MobilePinnedDockItem) => {
+      if (item.kind === 'flow') {
+        onSelectFlow(item.id);
+      }
+    },
+    [onSelectFlow],
+  );
+
+  const handleLongPressPinnedFlow = useCallback(
+    (item: MobilePinnedDockItem) => {
+      if (item.kind === 'flow' && onOpenFlowActions) {
+        onOpenFlowActions(item.flow);
+      }
+    },
+    [onOpenFlowActions],
+  );
+
+  const selectedRowBg = theme.scheme === 'dark' ? theme.colors.selected : theme.colors.surfaceL3;
+  const pressedRowBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.quiet;
+
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowMasterRow>) => {
       if (item.kind === 'attentionHeader') {
@@ -329,6 +413,19 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           <Text style={[styles.sectionLabel, { color: theme.colors.muted }]} numberOfLines={1}>
             {item.label}
           </Text>
+        );
+      }
+      if (item.kind === 'pinnedDock') {
+        return (
+          <MobilePinnedDock
+            items={item.items}
+            variant="tablet"
+            language={language}
+            theme={theme}
+            onPressItem={handlePressPinnedFlow}
+            onLongPressItem={onOpenFlowActions ? handleLongPressPinnedFlow : undefined}
+            testIDPrefix="tabletMaster.flowsPinnedDock"
+          />
         );
       }
       if (item.kind === 'groupHeader') {
@@ -369,16 +466,17 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           style={({ pressed }) => [
             styles.row,
             {
-              backgroundColor: selected ? theme.colors.selected : pressed ? theme.colors.quiet : 'transparent',
+              backgroundColor: selected ? selectedRowBg : pressed ? pressedRowBg : 'transparent',
+              borderColor: selected ? theme.colors.fieldBorder : 'transparent',
             },
           ]}
         >
-          <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
+          {selected ? <View style={[styles.selectedBar, { backgroundColor: theme.colors.accent }]} /> : null}
           <MobileFlowAvatar
             flow={flow}
-            size={32}
+            size={40}
             state={avatarState}
-            cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+            cutoutColor={selected ? selectedRowBg : theme.colors.background}
           />
           <View style={styles.rowBody}>
             <View style={styles.rowTitleLine}>
@@ -434,11 +532,15 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     },
     [
       activeFlowId,
+      handleLongPressPinnedFlow,
+      handlePressPinnedFlow,
       handleQuickRun,
       language,
       onOpenFlowActions,
       onOpenFlowRun,
       onSelectFlow,
+      pressedRowBg,
+      selectedRowBg,
       theme,
       toggleFlowGroupCollapsed,
     ],
@@ -452,7 +554,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       style={[
         styles.container,
         {
-          backgroundColor: theme.colors.surface,
+          backgroundColor: theme.colors.background,
           paddingTop: Math.max(insets.top, 12) + 4,
         },
       ]}
@@ -552,6 +654,17 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         </View>
       ) : null}
 
+      <MobileGroupFilterBar
+        groups={filterPillGroups}
+        activeGroupId={effectiveGroupFilter}
+        onSelectGroup={setActiveGroupFilter}
+        language={language}
+        theme={theme}
+        compact
+        horizontalInset={10}
+        testIDPrefix="tabletMaster.flowsGroupFilter"
+      />
+
       <FlatList
         data={rows}
         keyExtractor={rowKeyExtractor}
@@ -633,23 +746,29 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
   },
   row: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 8,
+    minHeight: 62,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
     borderRadius: 12,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  activeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    flexShrink: 0,
+  selectedBar: {
+    position: 'absolute',
+    left: 0,
+    top: 12,
+    bottom: 12,
+    width: 3,
+    borderRadius: 2,
   },
   rowBody: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
     gap: 2,
   },
   rowTitleLine: {
