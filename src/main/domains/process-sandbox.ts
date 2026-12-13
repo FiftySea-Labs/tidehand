@@ -1,8 +1,14 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../shared/host';
-import { isSensitiveCredentialPath, isSensitiveWorkspacePath } from '../policy/sensitive-paths';
+import {
+  isSensitiveCredentialPath,
+  isSensitiveWorkspacePath,
+  resolveRealOrParent,
+  SENSITIVE_HOME_CREDENTIAL_DIRS,
+  SENSITIVE_HOME_CREDENTIAL_FILES,
+} from '../policy/sensitive-paths';
 
 export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -35,33 +41,6 @@ export interface SandboxedSpawnPlan {
   profile?: string;
 }
 
-const SENSITIVE_HOME_DIRS = [
-  '.ssh',
-  '.aws',
-  '.azure',
-  '.gnupg',
-  '.kube',
-  '.config/gcloud',
-  '.config/gh',
-  '.claude',
-  '.codex',
-  '.cursor',
-  '.gemini',
-  '.terraform.d',
-  'Library/Keychains',
-] as const;
-
-const SENSITIVE_HOME_FILES = [
-  '.npmrc',
-  '.pypirc',
-  '.netrc',
-  '.git-credentials',
-  '.docker/config.json',
-  '.vault-token',
-  '.pgpass',
-  '.my.cnf',
-] as const;
-
 const SENSITIVE_HOME_LIBRARY_SUBTREE_DIRS = [
   'Library/LaunchAgents',
   'Library/Preferences',
@@ -81,8 +60,6 @@ const FIXED_SYSTEM_SUBTREE_ROOTS = [
   '/sbin',
   '/applications',
 ] as const;
-
-const EXTRA_SENSITIVE_SEGMENTS = new Set(['.terraform.d', '.vault-token', '.pgpass', '.my.cnf']);
 
 const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
 const NESTED_NPMRC_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
@@ -114,18 +91,9 @@ function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
 }
 
-function resolveExisting(target: string): string {
-  try {
-    return realpathSync(target);
-  } catch {
-    const parent = dirname(target);
-    return parent === target ? target : join(resolveExisting(parent), basename(target));
-  }
-}
-
 function expandPathVariants(target: string): string[] {
   const abs = resolve(target);
-  return unique([abs, resolveExisting(abs)]);
+  return unique([abs, resolveRealOrParent(abs)]);
 }
 
 function isPathInside(parent: string, child: string): boolean {
@@ -254,8 +222,8 @@ function isUnsafeExtraWritableRoot(
   if (!candidate || !isAbsolute(candidate)) return true;
   const candidateVariants = expandPathVariants(candidate);
   const homeVariants = unique([...expandPathVariants(context.home), ...expandPathVariants(homedir())]);
-  const dataRootReal = context.dataRoot ? resolveExisting(resolve(context.dataRoot)) : undefined;
-  const workspaceReal = resolveExisting(resolve(context.workspacePath));
+  const dataRootReal = context.dataRoot ? resolveRealOrParent(context.dataRoot) : undefined;
+  const workspaceReal = resolveRealOrParent(context.workspacePath);
 
   for (const variant of candidateVariants) {
     const norm = normalizeForRootCheck(variant);
@@ -272,13 +240,13 @@ function isUnsafeExtraWritableRoot(
         return true;
       }
       // Reject both descendants and ancestors of sensitive home dirs/files (blocks `~/.config`, `~/.docker`, `~/Library`, etc.).
-      for (const rel of SENSITIVE_HOME_DIRS) {
+      for (const rel of SENSITIVE_HOME_CREDENTIAL_DIRS) {
         const target = join(homeVariant, rel);
         if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
           return true;
         }
       }
-      for (const rel of SENSITIVE_HOME_FILES) {
+      for (const rel of SENSITIVE_HOME_CREDENTIAL_FILES) {
         const target = join(homeVariant, rel);
         if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
           return true;
@@ -294,12 +262,8 @@ function isUnsafeExtraWritableRoot(
     if (isSensitiveCredentialPath(norm) || isSensitiveWorkspacePath(norm)) {
       return true;
     }
-    const lowerSegments = lower.split('/').filter(Boolean);
-    if (lowerSegments.some((seg) => EXTRA_SENSITIVE_SEGMENTS.has(seg))) {
-      return true;
-    }
     if (dataRootReal) {
-      const variantReal = resolveExisting(resolve(variant));
+      const variantReal = resolveRealOrParent(variant);
       if (variantReal === dataRootReal || isPathInside(variantReal, dataRootReal)) {
         return true;
       }
@@ -373,12 +337,12 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   // When the active workspace itself lives inside `dataRoot` (e.g. default `<dataRoot>/bots/<botId>`),
   // carve out read access strictly for the current workspace subpath and traversal metadata for its
   // ancestor directories after the broad `deny file-read*` rule (SBPL last-match wins).
-  const dataRootReal = options.dataRoot ? resolveExisting(resolve(options.dataRoot)) : undefined;
+  const dataRootReal = options.dataRoot ? resolveRealOrParent(options.dataRoot) : undefined;
   const deniedReadDirs = unique([
-    ...SENSITIVE_HOME_DIRS.flatMap((rel) => expandPathVariants(join(home, rel))),
+    ...SENSITIVE_HOME_CREDENTIAL_DIRS.flatMap((rel) => expandPathVariants(join(home, rel))),
     ...(options.dataRoot ? expandPathVariants(options.dataRoot) : []),
   ]);
-  const deniedReadFiles = unique(SENSITIVE_HOME_FILES.flatMap((rel) => expandPathVariants(join(home, rel))));
+  const deniedReadFiles = unique(SENSITIVE_HOME_CREDENTIAL_FILES.flatMap((rel) => expandPathVariants(join(home, rel))));
   const deniedReadExprs = [
     ...deniedReadDirs.map((p) => `(subpath ${sbplString(p)}) (literal ${sbplString(p)})`),
     ...deniedReadFiles.map((p) => `(literal ${sbplString(p)})`),
@@ -390,7 +354,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   if (options.dataRoot && dataRootReal) {
     const allowedInsideDataRoot = [options.workspacePath, ...safeExtraWritableRoots];
     for (const candidate of allowedInsideDataRoot) {
-      const candidateReal = resolveExisting(resolve(candidate));
+      const candidateReal = resolveRealOrParent(candidate);
       if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {
         carvedReadRoots.push(...expandPathVariants(candidate));
         carvedTraversalAncestors.push(
@@ -403,7 +367,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     // grant `file-read*` strictly on the exact file literals and `file-read-metadata` only on
     // ancestor directories so `cp`/`unzip` can traverse without permitting `ls` or sibling reads.
     for (const fileCandidate of options.extraReadFilePaths ?? []) {
-      const candidateReal = resolveExisting(resolve(fileCandidate));
+      const candidateReal = resolveRealOrParent(fileCandidate);
       if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {
         carvedReadFiles.push(...expandPathVariants(fileCandidate));
         carvedTraversalAncestors.push(

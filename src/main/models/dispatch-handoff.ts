@@ -273,20 +273,12 @@ export function buildHistorySince(params: {
   ];
 }
 
-export type MidTurnAutoFallbackDecision =
-  | { kind: 'continue' }
-  | { kind: 'blocked'; reason: NonNullable<SwitchOffer['autoFallbackBlockedReason']> }
-  | { kind: 'none' };
-
-export function evaluateMidTurnAutoFallbackDecision(params: {
+export interface RouteFallbackContext {
   store: Store;
   selection: ModelSelection;
   snapshot: ReturnType<typeof resolve>;
   baseOptions: Parameters<typeof resolve>[2];
-  availabilityOptions: {
-    unavailableConnectionIds?: Set<string>;
-    revokedConnectionIds?: Set<string>;
-  };
+  availabilityOptions: { unavailableConnectionIds?: Set<string>; revokedConnectionIds?: Set<string> };
   approved: Set<string>;
   initialDestination: string | undefined;
   reservedDestination: string | undefined;
@@ -295,58 +287,65 @@ export function evaluateMidTurnAutoFallbackDecision(params: {
   rejectedConnections: Set<string>;
   connection: Connection;
   handoffPolicy: CrossProviderHandoffPolicy;
-  effectiveCode: string;
-  requiresVerification: boolean;
-  output: boolean;
-  nonReplayableActivity: boolean;
-  midTurnFallbackCount: number;
-  maxMidTurnFallbacks: number;
-}): MidTurnAutoFallbackDecision {
-  const {
-    store,
-    selection,
-    snapshot,
-    baseOptions,
-    availabilityOptions,
-    approved,
-    initialDestination,
-    reservedDestination,
-    permitted,
-    attempted,
-    rejectedConnections,
-    connection,
-    handoffPolicy,
-    effectiveCode,
-    requiresVerification,
-    output,
-    nonReplayableActivity,
-    midTurnFallbackCount,
-    maxMidTurnFallbacks,
-  } = params;
-  if (
-    !snapshot.autoFallback ||
-    selection.kind === 'direct' ||
-    requiresVerification ||
-    !isMidTurnAutoFallbackEligibleCode(effectiveCode)
-  ) {
-    return { kind: 'none' };
-  }
-  if (output) return { kind: 'blocked', reason: 'mid_turn_output' };
-  if (nonReplayableActivity) return { kind: 'none' };
-  if (midTurnFallbackCount >= maxMidTurnFallbacks) {
-    return { kind: 'blocked', reason: 'fallback_limit' };
-  }
-  const peek = resolve(store, selection, {
-    ...baseOptions,
-    ...availabilityOptions,
-    approved,
-    initialDestination,
-    reservedDestination,
-    permitted,
-    excluded: attempted,
-    rejectedConnections,
-    preferredKind: connection.kind,
-    preferredAccount: connection.id,
+}
+
+/**
+ * Evaluates whether switching from `fromConnection` to `targetConnection` is covered by
+ * same-provider affinity, configured-route trust, or prior approval, or requires handoff confirmation.
+ */
+export function evaluateRouteHandoffPolicy(params: {
+  handoffPolicy: CrossProviderHandoffPolicy;
+  selectionKind: ModelSelection['kind'];
+  route: ReturnType<typeof resolve>['route'];
+  fromConnectionId?: string;
+  fromConnection?: Connection;
+  targetConnection: Connection;
+  targetIdentity?: string;
+  targetStatus: Candidate['status'];
+  approved: ReadonlySet<string>;
+  checkConnectionSwitch?: boolean;
+}) {
+  const allowImplicit = params.handoffPolicy !== 'strict_always_ask';
+  const sameProviderFallback = Boolean(
+    allowImplicit &&
+      params.fromConnection &&
+      providerDataDomain(params.fromConnection) === providerDataDomain(params.targetConnection),
+  );
+  const routeTrustedFallback = Boolean(
+    allowImplicit &&
+      params.selectionKind !== 'direct' &&
+      params.route &&
+      !params.route.automatic &&
+      (params.handoffPolicy === 'trust_configured_routes' || params.route.autoFallback === true),
+  );
+  const identity = params.targetIdentity ?? destination(params.targetConnection);
+  const fromId = params.fromConnectionId ?? params.fromConnection?.id;
+  const requiresHandoff =
+    params.targetStatus === 'needs_handoff' ||
+    ((params.checkConnectionSwitch ?? true) &&
+      fromId !== params.targetConnection.id &&
+      !params.approved.has(identity) &&
+      !sameProviderFallback &&
+      !routeTrustedFallback);
+  return { sameProviderFallback, routeTrustedFallback, requiresHandoff };
+}
+
+/** Non-mutating route peek resolving the next candidate and its cross-provider handoff policy. */
+export function peekNextRouteCandidatePolicy(
+  ctx: RouteFallbackContext,
+  preferredKind: Connection['kind'] = ctx.connection.kind,
+) {
+  const peek = resolve(ctx.store, ctx.selection, {
+    ...ctx.baseOptions,
+    ...ctx.availabilityOptions,
+    approved: ctx.approved,
+    initialDestination: ctx.initialDestination,
+    reservedDestination: ctx.reservedDestination,
+    permitted: ctx.permitted,
+    excluded: ctx.attempted,
+    rejectedConnections: ctx.rejectedConnections,
+    preferredKind,
+    preferredAccount: ctx.connection.id,
     reservations: false,
   });
   const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
@@ -355,33 +354,58 @@ export function evaluateMidTurnAutoFallbackDecision(params: {
       (item) =>
         item.connection &&
         item.model &&
-        !attempted.has(item.key) &&
-        !rejectedConnections.has(item.connectionId) &&
+        !ctx.attempted.has(item.key) &&
+        !ctx.rejectedConnections.has(item.connectionId) &&
         item.status === 'needs_handoff' &&
         !item.retryAt,
     );
+    return { nextCandidate: undefined, policy: undefined, hasHandoffCandidate };
+  }
+  const policy = evaluateRouteHandoffPolicy({
+    handoffPolicy: ctx.handoffPolicy,
+    selectionKind: ctx.selection.kind,
+    route: ctx.snapshot.route,
+    fromConnection: ctx.connection,
+    targetConnection: nextCandidate.connection,
+    targetStatus: nextCandidate.status,
+    approved: ctx.approved,
+  });
+  return { nextCandidate, policy, hasHandoffCandidate: false };
+}
+
+export type MidTurnAutoFallbackDecision =
+  | { kind: 'continue' }
+  | { kind: 'blocked'; reason: NonNullable<SwitchOffer['autoFallbackBlockedReason']> }
+  | { kind: 'none' };
+
+export function evaluateMidTurnAutoFallbackDecision(
+  params: RouteFallbackContext & {
+    effectiveCode: string;
+    requiresVerification: boolean;
+    output: boolean;
+    nonReplayableActivity: boolean;
+    midTurnFallbackCount: number;
+    maxMidTurnFallbacks: number;
+  },
+): MidTurnAutoFallbackDecision {
+  if (
+    !params.snapshot.autoFallback ||
+    params.selection.kind === 'direct' ||
+    params.requiresVerification ||
+    !isMidTurnAutoFallbackEligibleCode(params.effectiveCode)
+  ) {
+    return { kind: 'none' };
+  }
+  if (params.output) return { kind: 'blocked', reason: 'mid_turn_output' };
+  if (params.nonReplayableActivity) return { kind: 'none' };
+  if (params.midTurnFallbackCount >= params.maxMidTurnFallbacks) {
+    return { kind: 'blocked', reason: 'fallback_limit' };
+  }
+  const { nextCandidate, policy, hasHandoffCandidate } = peekNextRouteCandidatePolicy(params);
+  if (!nextCandidate || !policy) {
     return hasHandoffCandidate ? { kind: 'blocked', reason: 'handoff_policy' } : { kind: 'none' };
   }
-  const nextIdentity = destination(nextCandidate.connection);
-  const nextSameProvider = Boolean(
-    handoffPolicy !== 'strict_always_ask' &&
-      providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
-  );
-  const nextRouteTrusted = Boolean(
-    handoffPolicy !== 'strict_always_ask' &&
-      snapshot.route &&
-      !snapshot.route.automatic &&
-      (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
-  );
-  const nextRequiresHandoff =
-    nextCandidate.status === 'needs_handoff' ||
-    (nextCandidate.connection.id !== connection.id &&
-      !approved.has(nextIdentity) &&
-      !nextSameProvider &&
-      !nextRouteTrusted);
-  if (nextRequiresHandoff) {
-    return { kind: 'blocked', reason: 'handoff_policy' };
-  }
+  if (policy.requiresHandoff) return { kind: 'blocked', reason: 'handoff_policy' };
   return nextCandidate.status === 'eligible' ? { kind: 'continue' } : { kind: 'none' };
 }
 
@@ -391,102 +415,38 @@ function isNativePiConnection(conn: Connection): boolean {
 
 /**
  * Evaluates whether a failed Pi attempt with completed closed steps and zero
- * in-flight unconfirmed writes can safely relay its remaining work to the next
- * eligible Pi candidate in the route without repeating confirmed external writes.
+ * in-flight unconfirmed writes can safely relay remaining work to the next Pi candidate.
  */
-export function evaluateStepRelayFallbackDecision(params: {
-  store: Store;
-  selection: ModelSelection;
-  snapshot: ReturnType<typeof resolve>;
-  baseOptions: Parameters<typeof resolve>[2];
-  availabilityOptions: {
-    unavailableConnectionIds?: Set<string>;
-    revokedConnectionIds?: Set<string>;
-  };
-  approved: Set<string>;
-  initialDestination: string | undefined;
-  reservedDestination: string | undefined;
-  permitted: Set<string>;
-  attempted: Set<string>;
-  rejectedConnections: Set<string>;
-  connection: Connection;
-  handoffPolicy: CrossProviderHandoffPolicy;
-  output: boolean;
-  nonReplayableActivity: boolean;
-  inFlightNonReadOnlyCount: number;
-  stepRelayCount: number;
-  maxStepRelayFallbacks: number;
-  hasSnapshot: boolean;
-}): boolean {
-  const {
-    store,
-    selection,
-    snapshot,
-    baseOptions,
-    availabilityOptions,
-    approved,
-    initialDestination,
-    reservedDestination,
-    permitted,
-    attempted,
-    rejectedConnections,
-    connection,
-    handoffPolicy,
-    output,
-    nonReplayableActivity,
-    inFlightNonReadOnlyCount,
-    stepRelayCount,
-    maxStepRelayFallbacks,
-    hasSnapshot,
-  } = params;
+export function evaluateStepRelayFallbackDecision(
+  params: RouteFallbackContext & {
+    output: boolean;
+    nonReplayableActivity: boolean;
+    inFlightNonReadOnlyCount: number;
+    stepRelayCount: number;
+    maxStepRelayFallbacks: number;
+    hasSnapshot: boolean;
+  },
+): boolean {
   if (
-    !hasSnapshot ||
-    !snapshot.autoFallback ||
-    selection.kind === 'direct' ||
-    !isNativePiConnection(connection) ||
-    output ||
-    nonReplayableActivity ||
-    inFlightNonReadOnlyCount > 0 ||
-    stepRelayCount >= maxStepRelayFallbacks
+    !params.hasSnapshot ||
+    !params.snapshot.autoFallback ||
+    params.selection.kind === 'direct' ||
+    !isNativePiConnection(params.connection) ||
+    params.output ||
+    params.nonReplayableActivity ||
+    params.inFlightNonReadOnlyCount > 0 ||
+    params.stepRelayCount >= params.maxStepRelayFallbacks
   ) {
     return false;
   }
-  const peek = resolve(store, selection, {
-    ...baseOptions,
-    ...availabilityOptions,
-    approved,
-    initialDestination,
-    reservedDestination,
-    permitted,
-    excluded: attempted,
-    rejectedConnections,
-    preferredKind: 'pi',
-    preferredAccount: connection.id,
-    reservations: false,
-  });
-  const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
-  if (!nextCandidate?.connection || !nextCandidate.model || !isNativePiConnection(nextCandidate.connection)) {
-    return false;
-  }
-  const nextIdentity = destination(nextCandidate.connection);
-  const nextSameProvider = Boolean(
-    handoffPolicy !== 'strict_always_ask' &&
-      providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
+  const { nextCandidate, policy } = peekNextRouteCandidatePolicy(params, 'pi');
+  return Boolean(
+    nextCandidate?.connection &&
+      policy &&
+      isNativePiConnection(nextCandidate.connection) &&
+      !policy.requiresHandoff &&
+      nextCandidate.status === 'eligible',
   );
-  const nextRouteTrusted = Boolean(
-    handoffPolicy !== 'strict_always_ask' &&
-      snapshot.route &&
-      !snapshot.route.automatic &&
-      (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
-  );
-  const nextRequiresHandoff =
-    nextCandidate.status === 'needs_handoff' ||
-    (nextCandidate.connection.id !== connection.id &&
-      !approved.has(nextIdentity) &&
-      !nextSameProvider &&
-      !nextRouteTrusted);
-  if (nextRequiresHandoff) return false;
-  return nextCandidate.status === 'eligible';
 }
 
 /**

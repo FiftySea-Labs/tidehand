@@ -1,9 +1,11 @@
 import { HostError, type Data, type Item, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { computeHarnessSessionKey } from '../../context/session-keys';
 import {
   removeBotWorkspaceDocSnapshots,
   removeSessionWorkspaceDocSnapshots,
 } from '../../context/workspace-instructions-snapshot';
+import { clearSessionHandoffApprovals } from '../../models/dispatch-diagnostics';
 import { resetCompactionGuard } from '../compaction-guard';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
 import { terminal, text, version } from '../common';
@@ -109,6 +111,22 @@ export function previewBotDeletion(deps: BotDeletionDeps, input: Data) {
   };
 }
 
+export function purgeDeletedSessionStoreRows(store: Store, botId: string, sessionId: string): string {
+  const harnessKey = computeHarnessSessionKey(botId, sessionId);
+  store.remove(STORE_TABLES.harness_sessions, harnessKey);
+  if (store.get(STORE_TABLES.harness_sessions, sessionId)) {
+    store.remove(STORE_TABLES.harness_sessions, sessionId);
+  }
+  for (const compaction of store.list<Item & { botId?: string; sessionId?: string }>(
+    STORE_TABLES.session_compactions,
+  )) {
+    if (compaction.botId === botId && compaction.sessionId === sessionId) {
+      store.remove(STORE_TABLES.session_compactions, compaction.id);
+    }
+  }
+  return harnessKey;
+}
+
 export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
   const { store, getBot, dataRoot, onBotDeleted, onSessionDeleted, onScheduleChanged } = deps;
   const botId = text(input.id ?? input.botId, 'botId', 200);
@@ -135,6 +153,7 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
         removedSessionIds.add(sess.id);
         resetCompactionGuard(store, sess.id);
         removeSessionWorkspaceDocSnapshots(store, sess.id);
+        purgeDeletedSessionStoreRows(store, botId, sess.id);
         if (store.get(STORE_TABLES.turn_context_states, sess.id)) {
           store.remove(STORE_TABLES.turn_context_states, sess.id);
         }
@@ -282,6 +301,9 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
     removedBot = row;
   });
 
+  for (const sessionId of removedSessionIds) {
+    clearSessionHandoffApprovals(computeHarnessSessionKey(botId, sessionId));
+  }
   for (const schedId of removedScheduleIds) {
     onScheduleChanged?.(schedId);
   }

@@ -811,41 +811,61 @@ export function createDomains(
       }
       skills.validatePrepared(run, prepared);
     },
-    settle(run, prepared) {
+    settle(
+      run: Run,
+      prepared: PreparedRun | undefined,
+      options?: { commitSettledRun?: (patch?: Partial<Run>) => Run },
+    ): Partial<Run> | undefined {
+      const commit = (patch?: Partial<Run>): Run => {
+        if (options?.commitSettledRun) return options.commitSettledRun(patch);
+        return patch ? store.put<Run>('runs', { ...run, ...patch }) : run;
+      };
       if (run.request.trigger === 'memory_review') {
         reviews.settle(run, prepared);
-        return;
+        commit();
+        return undefined;
       }
       if (run.request.trigger === 'memory_curation') {
         curation.settle(run, prepared);
-        return;
+        commit();
+        return undefined;
       }
       if (run.request.trigger === 'flow_retrospective') {
         flowRetrospective.settle(run, prepared);
-        return;
+        commit();
+        return undefined;
       }
       if (run.request.trigger === 'follow_up') {
         const published = followUps.settle(run);
-        if (published) bots.settle(run, prepared);
-        else {
-          store.put<Run>('runs', { ...run, text: '', result: { followUpPublished: false } });
-          (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
+        if (published) {
+          const patch = bots.settle(run, prepared);
+          commit(patch);
+          return patch;
         }
-        return;
+        const suppressedPatch: Partial<Run> = { text: '', result: { followUpPublished: false } };
+        commit(suppressedPatch);
+        (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
+        return suppressedPatch;
       }
+      let settledRun = run;
+      let patch: Partial<Run> | undefined;
       if (run.request.trigger === 'group_message') {
         turnChanges.finalizeTurn(run);
-        groupChats.settle(run, prepared);
+        // Commit terminal status before groupChats.settle so refreshRoundState sees this run as terminal.
+        settledRun = commit();
+        groupChats.settle(settledRun, prepared);
       } else if (run.request.executor.kind === 'bot') {
         turnChanges.finalizeTurn(run);
-        bots.settle(run, prepared);
+        patch = bots.settle(run, prepared);
+        settledRun = commit(patch);
       } else {
-        flows.settle(run, prepared);
-        const settledRun = store.get<Run>('runs', run.id) ?? run;
+        patch = flows.settle(run, prepared);
+        settledRun = commit(patch);
         flowRetrospective.onFlowRunSettled(settledRun);
       }
-      tools.settle(run);
-      botTasks.settleRun(run);
+      tools.settle(settledRun);
+      botTasks.settleRun(settledRun);
+      return patch;
     },
     callTool: tools.callTool,
     approveNativeTool: tools.approveNativeTool,

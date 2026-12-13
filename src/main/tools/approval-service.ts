@@ -18,6 +18,7 @@ import {
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
+import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import { hasEnabledScheduleForExecutor } from '../policy/schedule-readiness';
 import { isShellAllowed } from '../policy/shell-policy';
 import {
@@ -431,120 +432,139 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     };
   }
 
-  async function approve(
+  type PreApprovalAskContext = {
+    kind: 'ask';
+    bucketKey: string;
+    isGroupChannel: boolean;
+    riskLevel: 'low' | 'medium' | 'high';
+    nonBypassableOnTrustedUpgrade: boolean;
+    sessionApprovalEligible: boolean;
+    disableRulePersistence: boolean;
+    ruleEligible: boolean;
+    effectiveReason: string;
+  };
+
+  type PreApprovalResult =
+    | { kind: 'fail_closed'; reason: string; domain?: string; profileName?: string }
+    | { kind: 'cached'; source: 'session' | 'rule' }
+    | PreApprovalAskContext;
+
+  function evaluatePreApproval(
     execution: Execution,
-    name: string,
-    input: Data,
-    target?: ObjectRef,
-    options?: ToolApprovalOptions & { signal?: AbortSignal },
-  ) {
-    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
-    const local = mcp.find(name);
-    const isBrowser = isAnyBrowserToolName(name);
-    const isComputer = isComputerToolName(name);
+    params: {
+      toolName: string;
+      signal?: AbortSignal;
+      isSafetyFloor: boolean;
+      rawReason?: string;
+      destructive: boolean;
+      requestedRiskLevel?: 'low' | 'medium' | 'high';
+      nonBypassableOnTrustedUpgrade?: boolean;
+      explicitFailClosed?: boolean;
+      scopeKey?: string;
+      disableRulePersistence?: boolean;
+      extraUrl?: string;
+      profileKey?: string;
+      profileName?: string;
+    },
+  ): PreApprovalResult {
+    if (params.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     const isGroupChannel = isExternalGroupChannel(execution.run);
     const isRemoteOrigin =
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
-    const runPolicy = resolveRunPolicy(execution.run);
-    const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const isSafetyFloor = Boolean(options?.safetyFloorCategory);
-    const hasHighRiskReason =
-      typeof options?.sensitiveReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(options.sensitiveReason);
+    const nonOwner = isNonOwnerRun(execution.run, resolveRunPolicy(execution.run));
+    const hasHighRiskReason = typeof params.rawReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(params.rawReason);
     // Invariant: safety-floor, destructive, group-channel, and high-risk-reason calls
     // must NEVER be downgraded below 'high' by caller options, and safety-floor calls are
     // always non-bypassable on trusted upgrade and ineligible for session/rule auto-remembering.
-    const forceHighRisk = isSafetyFloor || options?.destructive === true || isGroupChannel || hasHighRiskReason;
-    const riskLevel: 'low' | 'medium' | 'high' = forceHighRisk ? 'high' : (options?.riskLevel ?? 'medium');
+    const forceHighRisk = params.isSafetyFloor || params.destructive || isGroupChannel || hasHighRiskReason;
+    const riskLevel: 'low' | 'medium' | 'high' = forceHighRisk ? 'high' : (params.requestedRiskLevel ?? 'medium');
     const isHighRisk = riskLevel === 'high' || forceHighRisk;
-    const nonBypassableOnTrustedUpgrade = Boolean(options?.nonBypassableOnTrustedUpgrade || isSafetyFloor);
+    const nonBypassableOnTrustedUpgrade = Boolean(params.nonBypassableOnTrustedUpgrade || params.isSafetyFloor);
+    const effectiveReason =
+      params.rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
 
-    // Unattended fail-closed ALWAYS precedes session memory and persistent approval rules.
-    if (isUnattendedFailClosedRun(execution.run)) {
-      const effectiveReason =
-        options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
-      const extraUrl =
-        typeof options?.extraDetails?.url === 'string'
-          ? options.extraDetails.url
-          : typeof input.url === 'string'
-            ? input.url
-            : undefined;
-      const domain = extractDomainFromUrl(extraUrl);
-      const profileKey =
-        typeof options?.extraDetails?.profileKey === 'string' ? options.extraDetails.profileKey : undefined;
-      const profileName =
-        typeof options?.extraDetails?.profileName === 'string' ? options.extraDetails.profileName : undefined;
-      const provenance = buildUnattendedBlockProvenance(execution.run, {
-        isSafetyFloor,
-        nonBypassableOnTrustedUpgrade,
-        destructive: options?.destructive === true,
-        isGroupChannel,
-        nonOwnerRun: nonOwner,
-        sensitiveReason: options?.sensitiveReason,
-      });
+    // Unattended and detached async fail-closed ALWAYS precedes session memory and persistent approval rules.
+    const isUnattendedRun = isUnattendedFailClosedRun(execution.run);
+    if (shouldFailClosedOnApproval(execution.run) || params.explicitFailClosed === true) {
+      const domain = extractDomainFromUrl(params.extraUrl);
       recordRunUnattendedBlock(store, execution.run.id, {
-        toolName: name,
+        toolName: params.toolName,
         reason: effectiveReason,
         ...(domain ? { domain } : {}),
-        ...(profileKey ? { profileKey } : {}),
-        ...(profileName ? { profileName } : {}),
+        ...(params.profileKey ? { profileKey: params.profileKey } : {}),
+        ...(params.profileName ? { profileName: params.profileName } : {}),
         riskLevel,
-        ...provenance,
+        ...buildUnattendedBlockProvenance(execution.run, {
+          isSafetyFloor: params.isSafetyFloor,
+          nonBypassableOnTrustedUpgrade,
+          destructive: params.destructive,
+          isGroupChannel,
+          nonOwnerRun: nonOwner,
+          sensitiveReason: params.rawReason,
+          allowTrustedUpgrade: isUnattendedRun,
+        }),
         blockedAt: Date.now(),
       });
-      throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED', {
-        toolName: name,
-        reason: effectiveReason,
-        ...(domain ? { domain } : {}),
-        ...(profileName ? { profileName } : {}),
-        hint: 'This run is executing unattended (scheduled/webhook) and cannot pause for interactive approval. Do not retry this blocked tool call. Use a safe read-only alternative if available, or stop and report clearly what requires owner action.',
-      });
+      return { kind: 'fail_closed', reason: effectiveReason, domain, profileName: params.profileName };
     }
 
     const bucketKey = sessionBucketKey(execution.run);
     const sessionApprovalEligible = Boolean(
-      options?.sessionScopeKey && !isSafetyFloor && !isHighRisk && !nonOwner && !isGroupChannel,
+      params.scopeKey && !params.isSafetyFloor && !isHighRisk && !nonOwner && !isGroupChannel,
     );
-    const disableRulePersistence =
-      options?.disableRulePersistence === true || isWorkspaceSkillScopeKey(options?.sessionScopeKey);
-    const executorEntity = readExecutorRecord(store, execution.run.request.executor);
-    const currentWorkspacePath = executorEntity?.workspacePath ?? '';
-    if (sessionApprovalEligible && options?.sessionScopeKey) {
-      if (hasValidSessionApproval(bucketKey, options.sessionScopeKey)) {
+    const disableRulePersistence = params.disableRulePersistence === true || isWorkspaceSkillScopeKey(params.scopeKey);
+    const currentWorkspacePath = readExecutorRecord(store, execution.run.request.executor)?.workspacePath ?? '';
+
+    if (sessionApprovalEligible && params.scopeKey) {
+      if (hasValidSessionApproval(bucketKey, params.scopeKey)) {
         enforceLive(execution);
-        return;
+        return { kind: 'cached', source: 'session' };
       }
       if (
         !disableRulePersistence &&
-        approvalRules?.matches(execution.run.request.executor, options.sessionScopeKey, {
-          workspacePath: currentWorkspacePath,
-        })
+        approvalRules?.matches(execution.run.request.executor, params.scopeKey, { workspacePath: currentWorkspacePath })
       ) {
         enforceLive(execution);
-        return;
+        return { kind: 'cached', source: 'rule' };
       }
     }
 
-    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
-    const advertiseRuleApprovalOption =
-      ruleEligible && (!disableRulePersistence || options?.extraDetails?.workspaceSkillTrustEligible === true);
+    return {
+      kind: 'ask',
+      bucketKey,
+      isGroupChannel,
+      riskLevel,
+      nonBypassableOnTrustedUpgrade,
+      sessionApprovalEligible,
+      disableRulePersistence,
+      ruleEligible: Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin),
+      effectiveReason,
+    };
+  }
 
-    const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
-    const summary = JSON.stringify(input, (key, value) => {
-      if (options?.redactText && (key === 'text' || key === 'value')) return '[REDACTED]';
-      return /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value;
-    });
-    const isNativeGroupChat =
-      execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
+  function buildApprovalPayload(
+    execution: Execution,
+    pre: PreApprovalAskContext,
+    params: {
+      prefixDetails: Data;
+      suffixDetails?: Data;
+      rawInput: Data;
+      redactText?: boolean;
+      scopeKey?: string;
+      scopeLabel?: string;
+      advertiseRuleApprovalOption: boolean;
+      destructive: boolean;
+    },
+  ): Data {
+    const { run } = execution;
+    const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
     const executorBot =
-      execution.run.request.executor.kind === 'bot'
-        ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
+      run.request.executor.kind === 'bot'
+        ? store.get<Item & { name?: string }>('bots', run.request.executor.id)
         : undefined;
     const executorFlow =
-      execution.run.request.executor.kind === 'flow'
-        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
-            'flows',
-            execution.run.request.executor.id,
-          )
+      run.request.executor.kind === 'flow'
+        ? store.get<Item & { name?: string; definition?: { name?: string } }>('flows', run.request.executor.id)
         : undefined;
     const flowName =
       typeof executorFlow?.definition?.name === 'string'
@@ -552,110 +572,186 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         : typeof executorFlow?.name === 'string'
           ? executorFlow.name
           : undefined;
-    const targetSessionId =
-      typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
-    const groupChatId = execution.run.request.target.groupChatId;
+    const targetSessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+    const groupChatId = run.request.target.groupChatId;
     const groupChatName =
-      typeof execution.run.request.origin?.groupChatName === 'string'
-        ? execution.run.request.origin.groupChatName
+      typeof run.request.origin?.groupChatName === 'string'
+        ? run.request.origin.groupChatName
         : groupChatId
           ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
           : undefined;
-    const hasEnabledSchedule = resolveHasEnabledSchedule(execution.run);
     const baseDetails: Data = {
-      type:
-        options?.approvalType ??
-        (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
-      toolName: name,
-      toolLabel: local?.tool.name ?? name,
-      destination:
-        options?.destinationOverride ??
-        local?.server.name ??
-        (isBrowser
-          ? 'Controlled Browser'
-          : isComputer
-            ? 'cua-driver (macOS Desktop)'
-            : typeof subject?.name === 'string'
-              ? subject.name
-              : undefined),
-      argumentDigest: digest(input),
-      argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
-      executor: execution.run.request.executor,
+      ...params.prefixDetails,
+      executor: run.request.executor,
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
       ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
       ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
-      scheduleId: execution.run.request.origin?.scheduleId,
-      ...(hasEnabledSchedule ? { hasEnabledSchedule: true } : {}),
-      target,
-      riskLevel,
-      ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),
-      ...(nonBypassableOnTrustedUpgrade ? { nonBypassableOnTrustedUpgrade: true } : {}),
-      ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
-      ...(sessionApprovalEligible
+      ...(run.request.origin?.scheduleId ? { scheduleId: run.request.origin.scheduleId } : {}),
+      ...(resolveHasEnabledSchedule(run) ? { hasEnabledSchedule: true } : {}),
+      riskLevel: pre.riskLevel,
+      ...(pre.nonBypassableOnTrustedUpgrade ? { nonBypassableOnTrustedUpgrade: true } : {}),
+      ...(pre.isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
+      ...(pre.sessionApprovalEligible && params.scopeKey
         ? {
             sessionApprovalEligible: true,
-            sessionScopeKey: options?.sessionScopeKey,
-            sessionScopeLabel: options?.sessionScopeLabel,
+            sessionScopeKey: params.scopeKey,
+            sessionScopeLabel: params.scopeLabel,
           }
         : {}),
-      ...(advertiseRuleApprovalOption ? { ruleApprovalEligible: true } : {}),
-      ...(options?.destructive ? { destructive: true } : {}),
-      ...(options?.extraDetails ?? {}),
-      reason: options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
+      ...(params.advertiseRuleApprovalOption ? { ruleApprovalEligible: true } : {}),
+      ...(params.destructive ? { destructive: true } : {}),
+      ...(params.suffixDetails ?? {}),
+      reason: pre.effectiveReason,
     };
     const presented = buildAttentionPresentation(baseDetails, 'approval', {
-      executor: execution.run.request.executor,
+      executor: run.request.executor,
       executorName: executorBot?.name ?? flowName,
-      rawInput: options?.presenterRawInput ?? input,
-      redactText: options?.redactText,
-      sessionScopeKey: sessionApprovalEligible ? options?.sessionScopeKey : undefined,
+      rawInput: params.rawInput,
+      redactText: params.redactText,
+      sessionScopeKey: pre.sessionApprovalEligible ? params.scopeKey : undefined,
     });
+    return {
+      ...baseDetails,
+      presentation: presented.presentation,
+      ...(presented.fullRawArguments && presented.presentation.technical.truncated
+        ? { __fullRawArguments: presented.fullRawArguments }
+        : {}),
+    };
+  }
+
+  async function askWithToctouCheck(
+    execution: Execution,
+    payload: Data,
+    signal?: AbortSignal,
+  ): Promise<{ response: Data; policyTightened: boolean }> {
     const preWaitSnapshot = captureApprovalSecuritySnapshot(store, execution.run, resolveRunPolicy);
     const askSignal =
-      options?.signal && options.signal !== execution.signal
-        ? AbortSignal.any([execution.signal, options.signal])
-        : (options?.signal ?? execution.signal);
-    const response = await execution.ask(
-      'approval',
-      {
-        ...baseDetails,
-        presentation: presented.presentation,
-        ...(presented.fullRawArguments && presented.presentation.technical.truncated
-          ? { __fullRawArguments: presented.fullRawArguments }
-          : {}),
-      },
-      askSignal ? { signal: askSignal } : undefined,
-    );
-    if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
-    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      signal && signal !== execution.signal
+        ? AbortSignal.any([execution.signal, signal])
+        : (signal ?? execution.signal);
+    const response = await execution.ask('approval', payload, askSignal ? { signal: askSignal } : undefined);
+    if (signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     enforceLive(execution);
-    if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
-      throw new HostError('TOOL_POLICY_TIGHTENED');
+    const policyTightened =
+      response.decision === 'allow' && hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy);
+    return { response, policyTightened };
+  }
+
+  function commitApprovedMemories(
+    execution: Execution,
+    pre: PreApprovalAskContext,
+    toolName: string,
+    response: Data,
+    scopeKey?: string,
+    scopeLabel?: string,
+  ) {
+    if (!pre.sessionApprovalEligible || !scopeKey) return;
+    const label = scopeLabel ?? toolName;
+    const handledByDedicatedTrust =
+      pre.disableRulePersistence && (response.rememberRule === true || response.trustWorkspace === true);
+    if (response.rememberForSession === true && !handledByDedicatedTrust) {
+      rememberSessionApproval(pre.bucketKey, execution.run.request.executor, scopeKey, label);
     }
+    if (!pre.disableRulePersistence && pre.ruleEligible && response.rememberRule === true && approvalRules) {
+      const postEntity = readExecutorRecord(store, execution.run.request.executor);
+      const execKind = execution.run.request.executor.kind;
+      approvalRules.save({
+        executor: execution.run.request.executor,
+        scopeKey,
+        scopeLabel: label,
+        toolName,
+        workspacePath: postEntity?.workspacePath ?? '',
+        ...(execKind === 'bot' || execKind === 'flow'
+          ? { policySnapshot: normalizeExecutorPermissionPolicy(execKind, postEntity?.permissionPolicy) }
+          : {}),
+      });
+    }
+  }
+
+  async function approve(
+    execution: Execution,
+    name: string,
+    input: Data,
+    target?: ObjectRef,
+    options?: ToolApprovalOptions & { signal?: AbortSignal },
+  ) {
+    const pre = evaluatePreApproval(execution, {
+      toolName: name,
+      signal: options?.signal,
+      isSafetyFloor: Boolean(options?.safetyFloorCategory),
+      rawReason: options?.sensitiveReason,
+      destructive: options?.destructive === true,
+      requestedRiskLevel: options?.riskLevel,
+      nonBypassableOnTrustedUpgrade: options?.nonBypassableOnTrustedUpgrade,
+      scopeKey: options?.sessionScopeKey,
+      disableRulePersistence: options?.disableRulePersistence,
+      extraUrl:
+        typeof options?.extraDetails?.url === 'string'
+          ? options.extraDetails.url
+          : typeof input.url === 'string'
+            ? input.url
+            : undefined,
+      profileKey: typeof options?.extraDetails?.profileKey === 'string' ? options.extraDetails.profileKey : undefined,
+      profileName:
+        typeof options?.extraDetails?.profileName === 'string' ? options.extraDetails.profileName : undefined,
+    });
+    if (pre.kind === 'fail_closed') {
+      throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED', {
+        toolName: name,
+        reason: pre.reason,
+        ...(pre.domain ? { domain: pre.domain } : {}),
+        ...(pre.profileName ? { profileName: pre.profileName } : {}),
+        hint: 'This run is executing unattended (scheduled/webhook/detached async task) and cannot pause for interactive approval. Do not retry this blocked tool call. Use a safe read-only alternative if available, or stop and report clearly what requires owner action.',
+      });
+    }
+    if (pre.kind === 'cached') return;
+
+    const local = mcp.find(name);
+    const isBrowser = isAnyBrowserToolName(name);
+    const isComputer = isComputerToolName(name);
+    const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
+    const summary = JSON.stringify(input, (key, value) => {
+      if (options?.redactText && (key === 'text' || key === 'value')) return '[REDACTED]';
+      return /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value;
+    });
+    const payload = buildApprovalPayload(execution, pre, {
+      prefixDetails: {
+        type:
+          options?.approvalType ??
+          (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
+        toolName: name,
+        toolLabel: local?.tool.name ?? name,
+        destination:
+          options?.destinationOverride ??
+          local?.server.name ??
+          (isBrowser
+            ? 'Controlled Browser'
+            : isComputer
+              ? 'cua-driver (macOS Desktop)'
+              : typeof subject?.name === 'string'
+                ? subject.name
+                : undefined),
+        argumentDigest: digest(input),
+        argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
+        target,
+        ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),
+      },
+      suffixDetails: options?.extraDetails,
+      rawInput: options?.presenterRawInput ?? input,
+      redactText: options?.redactText,
+      scopeKey: options?.sessionScopeKey,
+      scopeLabel: options?.sessionScopeLabel,
+      advertiseRuleApprovalOption:
+        pre.ruleEligible &&
+        (!pre.disableRulePersistence || options?.extraDetails?.workspaceSkillTrustEligible === true),
+      destructive: options?.destructive === true,
+    });
+    const { response, policyTightened } = await askWithToctouCheck(execution, payload, options?.signal);
+    if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
+    if (policyTightened) throw new HostError('TOOL_POLICY_TIGHTENED');
     options?.onApproved?.(response);
-    if (sessionApprovalEligible && options?.sessionScopeKey) {
-      const label = options.sessionScopeLabel ?? name;
-      const handledByDedicatedTrust =
-        disableRulePersistence && (response.rememberRule === true || response.trustWorkspace === true);
-      if (response.rememberForSession === true && !handledByDedicatedTrust) {
-        rememberSessionApproval(bucketKey, execution.run.request.executor, options.sessionScopeKey, label);
-      }
-      if (!disableRulePersistence && ruleEligible && response.rememberRule === true && approvalRules) {
-        const postEntity = readExecutorRecord(store, execution.run.request.executor);
-        const execKind = execution.run.request.executor.kind;
-        approvalRules.save({
-          executor: execution.run.request.executor,
-          scopeKey: options.sessionScopeKey,
-          scopeLabel: label,
-          toolName: name,
-          workspacePath: postEntity?.workspacePath ?? '',
-          ...(execKind === 'bot' || execKind === 'flow'
-            ? { policySnapshot: normalizeExecutorPermissionPolicy(execKind, postEntity?.permissionPolicy) }
-            : {}),
-        });
-      }
-    }
+    commitApprovedMemories(execution, pre, name, response, options?.sessionScopeKey, options?.sessionScopeLabel);
   }
 
   /**
@@ -669,7 +765,6 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     details: Data,
     options?: { signal?: AbortSignal },
   ): Promise<Data> {
-    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     const rawToolName =
       typeof details.toolName === 'string' && details.toolName.trim()
         ? details.toolName.trim()
@@ -679,44 +774,14 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const rawReason = typeof details.reason === 'string' ? details.reason : undefined;
     const isSafetyFloor =
       typeof details.safetyFloorCategory === 'string' && details.safetyFloorCategory.trim().length > 0;
-    const hasHighRiskReason = rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason);
     const isDestructive =
-      details.destructive === true || details.riskLevel === 'high' || isSafetyFloor || hasHighRiskReason;
-    const isGroupChannel = isExternalGroupChannel(execution.run);
-    const isRemoteOrigin =
-      execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
-    const runPolicy = resolveRunPolicy(execution.run);
-    const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const forceHighRisk = isSafetyFloor || isDestructive || isGroupChannel || hasHighRiskReason;
-    const riskLevel: 'low' | 'medium' | 'high' = forceHighRisk
-      ? 'high'
-      : details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
-        ? details.riskLevel
-        : 'medium';
-    const isUnattendedRun = isUnattendedFailClosedRun(execution.run);
-    const failClosed = details.failClosedOnApproval === true || isUnattendedRun;
-    if (failClosed) {
-      const effectiveReason = rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
-      const provenance = buildUnattendedBlockProvenance(execution.run, {
-        isSafetyFloor,
-        nonBypassableOnTrustedUpgrade: Boolean(details.nonBypassableOnTrustedUpgrade === true || isSafetyFloor),
-        destructive: isDestructive,
-        isGroupChannel,
-        nonOwnerRun: nonOwner,
-        sensitiveReason: rawReason,
-        allowTrustedUpgrade: isUnattendedRun,
-      });
-      recordRunUnattendedBlock(store, execution.run.id, {
-        toolName: rawToolName,
-        reason: effectiveReason,
-        riskLevel,
-        ...provenance,
-        blockedAt: Date.now(),
-      });
-      return { decision: 'deny', unattended: true, reason: effectiveReason };
-    }
-
-    const bucketKey = sessionBucketKey(execution.run);
+      details.destructive === true ||
+      details.riskLevel === 'high' ||
+      isSafetyFloor ||
+      (rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason));
+    // Only allow session memory and persistent rules when the caller supplies an explicit
+    // fine-grained `sessionScopeKey` (e.g. `native:shell:<prefixKey>` or `workspace:edit`).
+    // Never fall back to coarse `native:<toolName>` keys such as `native:Bash` or `native:Read`.
     const scopeKey =
       typeof details.sessionScopeKey === 'string' && details.sessionScopeKey.trim()
         ? details.sessionScopeKey.trim()
@@ -725,97 +790,46 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       typeof details.sessionScopeLabel === 'string' && details.sessionScopeLabel.trim()
         ? details.sessionScopeLabel.trim()
         : `Native tool: ${rawToolName}`;
-    // Only allow session memory and persistent rules when the caller supplies an explicit
-    // fine-grained `sessionScopeKey` (e.g. `native:shell:<prefixKey>` or `workspace:edit`).
-    // Never fall back to coarse `native:<toolName>` keys such as `native:Bash` or `native:Read`.
-    const sessionApprovalEligible = Boolean(scopeKey && !isDestructive && !nonOwner && !isGroupChannel);
-    const executorEntity = readExecutorRecord(store, execution.run.request.executor);
-    const currentWorkspacePath = executorEntity?.workspacePath ?? '';
 
-    if (sessionApprovalEligible && scopeKey) {
-      if (hasValidSessionApproval(bucketKey, scopeKey)) {
-        enforceLive(execution);
-        return { decision: 'allow', fromSessionApproval: true };
-      }
-      if (
-        approvalRules?.matches(execution.run.request.executor, scopeKey, {
-          workspacePath: currentWorkspacePath,
-        })
-      ) {
-        enforceLive(execution);
-        return { decision: 'allow', fromApprovalRule: true };
-      }
+    const pre = evaluatePreApproval(execution, {
+      toolName: rawToolName,
+      signal: options?.signal,
+      isSafetyFloor,
+      rawReason,
+      destructive: isDestructive,
+      requestedRiskLevel:
+        details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
+          ? details.riskLevel
+          : undefined,
+      nonBypassableOnTrustedUpgrade: details.nonBypassableOnTrustedUpgrade === true,
+      explicitFailClosed: details.failClosedOnApproval === true,
+      scopeKey,
+    });
+    if (pre.kind === 'fail_closed') return { decision: 'deny', unattended: true, reason: pre.reason };
+    if (pre.kind === 'cached') {
+      return pre.source === 'session'
+        ? { decision: 'allow', fromSessionApproval: true }
+        : { decision: 'allow', fromApprovalRule: true };
     }
 
-    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
-
-    const isNativeGroupChat =
-      execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
-    const executorBot =
-      execution.run.request.executor.kind === 'bot'
-        ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
-        : undefined;
-    const executorFlow =
-      execution.run.request.executor.kind === 'flow'
-        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
-            'flows',
-            execution.run.request.executor.id,
-          )
-        : undefined;
-    const flowName =
-      typeof executorFlow?.definition?.name === 'string'
-        ? executorFlow.definition.name
-        : typeof executorFlow?.name === 'string'
-          ? executorFlow.name
-          : undefined;
-    const targetSessionId =
-      typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
-    const groupChatId = execution.run.request.target.groupChatId;
-    const groupChatName =
-      typeof execution.run.request.origin?.groupChatName === 'string'
-        ? execution.run.request.origin.groupChatName
-        : groupChatId
-          ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
-          : undefined;
     const rawInput =
       details.input && typeof details.input === 'object' && !Array.isArray(details.input)
         ? (details.input as Data)
         : details;
-    const hasEnabledSchedule = resolveHasEnabledSchedule(execution.run);
-    const baseDetails: Data = {
-      ...details,
-      type: typeof details.type === 'string' ? details.type : 'native_tool',
-      toolName: rawToolName,
-      toolLabel: typeof details.toolLabel === 'string' ? details.toolLabel : rawToolName,
-      argumentDigest: digest(rawInput),
-      executor: execution.run.request.executor,
-      ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
-      ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
-      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
-      ...(execution.run.request.origin?.scheduleId ? { scheduleId: execution.run.request.origin.scheduleId } : {}),
-      ...(hasEnabledSchedule ? { hasEnabledSchedule: true } : {}),
-      riskLevel,
-      ...(isSafetyFloor ? { nonBypassableOnTrustedUpgrade: true } : {}),
-      ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
-      ...(sessionApprovalEligible && scopeKey
-        ? {
-            sessionApprovalEligible: true,
-            sessionScopeKey: scopeKey,
-            sessionScopeLabel: scopeLabel,
-          }
-        : {}),
-      ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
-      ...(isDestructive ? { destructive: true } : {}),
-      reason: rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
-    };
-    const presented = buildAttentionPresentation(baseDetails, 'approval', {
-      executor: execution.run.request.executor,
-      executorName: executorBot?.name ?? flowName,
+    const payload = buildApprovalPayload(execution, pre, {
+      prefixDetails: {
+        ...details,
+        type: typeof details.type === 'string' ? details.type : 'native_tool',
+        toolName: rawToolName,
+        toolLabel: typeof details.toolLabel === 'string' ? details.toolLabel : rawToolName,
+        argumentDigest: digest(rawInput),
+      },
       rawInput,
-      sessionScopeKey: sessionApprovalEligible ? scopeKey : undefined,
+      scopeKey,
+      scopeLabel,
+      advertiseRuleApprovalOption: pre.ruleEligible,
+      destructive: isDestructive,
     });
-    const preWaitSnapshot = captureApprovalSecuritySnapshot(store, execution.run, resolveRunPolicy);
     const receiptId = digest(['native_tool', execution.run.id, rawToolName, rawInput, Date.now()]);
     const nativeReceipt = createToolReceiptWriter(store, {
       id: receiptId,
@@ -826,27 +840,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       fingerprint: digest([rawToolName, rawInput]),
     });
     nativeReceipt.markWaiting();
-    const askSignal =
-      options?.signal && options.signal !== execution.signal
-        ? AbortSignal.any([execution.signal, options.signal])
-        : (options?.signal ?? execution.signal);
-    let response: Data;
+    let result: { response: Data; policyTightened: boolean };
     try {
-      response = await execution.ask(
-        'approval',
-        {
-          ...baseDetails,
-          presentation: presented.presentation,
-          ...(presented.fullRawArguments && presented.presentation.technical.truncated
-            ? { __fullRawArguments: presented.fullRawArguments }
-            : {}),
-        },
-        askSignal ? { signal: askSignal } : undefined,
-      );
-      if (options?.signal?.aborted || execution.signal.aborted) {
-        throw new HostError('EXECUTION_CANCELLED');
-      }
-      enforceLive(execution);
+      result = await askWithToctouCheck(execution, payload, options?.signal);
     } catch (error) {
       const code =
         error instanceof HostError
@@ -857,38 +853,17 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       nativeReceipt.markFailed(code);
       throw error;
     }
-    if (
-      response.decision === 'allow' &&
-      hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)
-    ) {
+    if (result.policyTightened) {
       nativeReceipt.markFailed('TOOL_POLICY_TIGHTENED');
       return { decision: 'deny', reason: 'TOOL_POLICY_TIGHTENED' };
     }
-    if (response.decision === 'allow' && sessionApprovalEligible && scopeKey) {
-      if (response.rememberForSession === true) {
-        rememberSessionApproval(bucketKey, execution.run.request.executor, scopeKey, scopeLabel);
-      }
-      if (ruleEligible && response.rememberRule === true && approvalRules) {
-        const postEntity = readExecutorRecord(store, execution.run.request.executor);
-        const execKind = execution.run.request.executor.kind;
-        approvalRules.save({
-          executor: execution.run.request.executor,
-          scopeKey,
-          scopeLabel,
-          toolName: rawToolName,
-          workspacePath: postEntity?.workspacePath ?? '',
-          ...(execKind === 'bot' || execKind === 'flow'
-            ? { policySnapshot: normalizeExecutorPermissionPolicy(execKind, postEntity?.permissionPolicy) }
-            : {}),
-        });
-      }
-    }
-    if (response.decision === 'allow') {
+    if (result.response.decision === 'allow') {
+      commitApprovedMemories(execution, pre, rawToolName, result.response, scopeKey, scopeLabel);
       nativeReceipt.markConfirmed();
     } else {
       nativeReceipt.markFailed('TOOL_APPROVAL_DENIED');
     }
-    return response;
+    return result.response;
   }
 
   return {

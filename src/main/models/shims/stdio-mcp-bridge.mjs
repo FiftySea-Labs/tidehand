@@ -1,155 +1,62 @@
-// Standalone stdio MCP fallback bridge for CLI harnesses that do not support
-// in-process Streamable HTTP MCP directly. Reads its per-run configuration from
-// the sibling `tidehand-mcp-bridge-config.json` (mode 0600) so zero dynamic JS
-// source interpolation is needed.
+// Thin stdio <-> Streamable HTTP `/mcp` JSON-RPC forwarder for CLI harnesses
+// that require stdio MCP transport. Reads its per-run URL and Bearer token from
+// the sibling `tidehand-mcp-bridge-config.json` (mode 0600); all MCP dispatch,
+// tool projection, hybrid discovery, and multimodal formatting live in the host.
 
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { createInterface } from 'node:readline';
 
 const configUrl = new URL('./tidehand-mcp-bridge-config.json', import.meta.url);
 const config = JSON.parse(readFileSync(configUrl, 'utf8'));
-
-const ENDPOINT = new URL(config.endpoint);
-const TOKEN = config.token;
-const DESCRIBE_TOOL_NAME = config.describeToolName;
-const RUN_TOOL_NAME = config.runToolName;
-const LEGACY_DESCRIBE_TOOL_NAME =
-  typeof config.legacyDescribeToolName === 'string' ? config.legacyDescribeToolName : 'tidehand_describe_tool';
-const LEGACY_RUN_TOOL_NAME =
-  typeof config.legacyRunToolName === 'string' ? config.legacyRunToolName : 'tidehand_run_tool';
-const CANONICAL_SEARCH_TOOL_NAME =
-  typeof config.canonicalSearchToolName === 'string' ? config.canonicalSearchToolName : undefined;
-const CANONICAL_DESCRIBE_TOOL_NAME =
-  typeof config.canonicalDescribeToolName === 'string' ? config.canonicalDescribeToolName : undefined;
-const CANONICAL_CALL_TOOL_NAME =
-  typeof config.canonicalCallToolName === 'string' ? config.canonicalCallToolName : undefined;
-const TOOLS = Array.isArray(config.eager) ? config.eager : [];
-const DEFERRED_LIST = Array.isArray(config.deferred) ? config.deferred : [];
-const DEFERRED = new Map(DEFERRED_LIST.map((item) => [item.name, item]));
-const DEFERRED_BY_ORIGINAL = new Map(DEFERRED_LIST.map((item) => [item.originalName, item]));
+const ENDPOINT = new URL(config.mcpUrl ?? config.endpoint);
+const TOKEN = String(config.token ?? '');
 
 const inFlightRequests = new Map();
 const activeHttpReqs = new Set();
 let stdinClosed = false;
+let contentLengthMode = false;
+let stdinBuffer = Buffer.alloc(0);
 
-function isPlainRecord(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseArgumentsObject(value) {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return {};
-    try {
-      const parsed = JSON.parse(trimmed);
-      return isPlainRecord(parsed) ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-  return isPlainRecord(value) ? value : {};
-}
-
-function normalizeBridgeToolCallArgs(rawArgs) {
-  if (!isPlainRecord(rawArgs)) return {};
-  if (rawArgs.arguments !== undefined && rawArgs.arguments !== null) return rawArgs;
-  const hadNullArguments = rawArgs.arguments === null;
-  const { name, input, arguments: _nullArgs, ...rest } = rawArgs;
-  if (typeof name !== 'string' || !name.trim()) return rawArgs;
-  const restKeys = Object.keys(rest);
-  if (restKeys.length === 0) {
-    if (isPlainRecord(input)) {
-      return { name, arguments: input };
-    }
-    return hadNullArguments ? { name, arguments: {} } : rawArgs;
-  }
-  if (input === undefined) {
-    return { name, arguments: rest };
-  }
-  return { name, arguments: { input, ...rest } };
-}
-
-function extractDescribeNames(rawArgs, maxNames = 8) {
-  if (!isPlainRecord(rawArgs)) return [];
-  const out = [];
-  const seen = new Set();
-  const push = (val) => {
-    if (typeof val !== 'string') return;
-    const trimmed = val.trim();
-    if (!trimmed || seen.has(trimmed) || out.length >= maxNames) return;
-    seen.add(trimmed);
-    out.push(trimmed);
-  };
-  if (Array.isArray(rawArgs.names)) {
-    for (const entry of rawArgs.names) push(entry);
-  }
-  push(rawArgs.name);
-  return out;
-}
-
-function splitWords(value) {
-  return String(value ?? '')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/u)
-    .filter((token) => token.length > 0);
-}
-
-function rankDeferredTools(rawArgs) {
-  if (!isPlainRecord(rawArgs) || DEFERRED_LIST.length === 0) return [];
-  const queries = [];
-  if (Array.isArray(rawArgs.queries)) {
-    for (const q of rawArgs.queries) {
-      if (typeof q === 'string' && q.trim()) queries.push(q.trim().toLowerCase());
-    }
-  }
-  if (typeof rawArgs.query === 'string' && rawArgs.query.trim()) {
-    queries.push(rawArgs.query.trim().toLowerCase());
-  }
-  if (queries.length === 0) return [];
-  const terms = new Set(queries.flatMap(splitWords));
-  return DEFERRED_LIST.map((item, index) => {
-    const nameWords = new Set(splitWords(`${item.originalName} ${item.name}`));
-    const descWords = new Set(splitWords(item.description));
-    const origLower = String(item.originalName ?? '').toLowerCase();
-    const exposedLower = String(item.name ?? '').toLowerCase();
-    const exact = queries.some((q) => q === origLower || q === exposedLower);
-    let score = 0;
-    for (const term of terms) {
-      if (nameWords.has(term)) score += 3;
-      else if (descWords.has(term)) score += 1;
-    }
-    return { item, exact, score, index };
-  })
-    .filter((entry) => entry.exact || entry.score > 0)
-    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.index - b.index);
-}
-
-function send(frame) {
+function send(frame, useLsp = contentLengthMode) {
   if (stdinClosed) return;
-  process.stdout.write(`${JSON.stringify(frame)}\n`);
+  const json = JSON.stringify(frame);
+  if (useLsp) {
+    process.stdout.write(`Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`);
+  } else {
+    process.stdout.write(`${json}\n`);
+  }
 }
 
-function resolveDeferred(name) {
-  return DEFERRED.get(name) || DEFERRED_BY_ORIGINAL.get(name);
+function sendTransportError(frame, message, useLsp) {
+  if (frame.id === undefined) return;
+  if (frame.method === 'tools/call') {
+    send(
+      { jsonrpc: '2.0', id: frame.id, result: { isError: true, content: [{ type: 'text', text: message }] } },
+      useLsp,
+    );
+    return;
+  }
+  send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message } }, useLsp);
 }
 
 /**
- * Posts a tool invocation to the local TideHand loopback server via `node:http`
- * with `timeout: 0` (avoiding Node Undici's 300s default fetch headers/body
- * timeout so 24h approval waits and long sub-delegations never disconnect).
+ * Forwards a single JSON-RPC frame to the loopback `/mcp` server via `node:http`
+ * with `timeout: 0` so long human-in-the-loop waits never hit client timeouts.
  */
-function postLoopbackTool(requestKey, payload) {
+function forwardToMcp(frame, rawBody, useLsp) {
+  const requestKey = frame.id !== undefined && frame.id !== null ? String(frame.id) : undefined;
+  const body = Buffer.from(rawBody, 'utf8');
   return new Promise((resolve, reject) => {
-    const body = Buffer.from(JSON.stringify(payload), 'utf8');
     let settled = false;
-    const finish = (err, value) => {
+    const finish = (err) => {
       if (settled) return;
       settled = true;
       activeHttpReqs.delete(req);
-      if (requestKey !== undefined) inFlightRequests.delete(requestKey);
+      if (requestKey !== undefined && inFlightRequests.get(requestKey) === req) {
+        inFlightRequests.delete(requestKey);
+      }
       if (err) reject(err);
-      else resolve(value);
+      else resolve();
     };
     const req = httpRequest(
       {
@@ -162,500 +69,169 @@ function postLoopbackTool(requestKey, payload) {
         headers: {
           'content-type': 'application/json',
           'content-length': String(body.length),
+          accept: 'application/json, text/event-stream',
           authorization: `Bearer ${TOKEN}`,
         },
       },
       (res) => {
+        const status = res.statusCode ?? 500;
+        const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (status === 202 || status === 204) {
+          res.resume();
+          res.on('end', () => finish());
+          res.on('error', finish);
+          return;
+        }
+        if (contentType.includes('text/event-stream')) {
+          let sseBuf = '';
+          const flushSse = (final) => {
+            const parts = sseBuf.replace(/\r\n/g, '\n').split('\n\n');
+            sseBuf = final ? '' : (parts.pop() ?? '');
+            for (const block of parts) {
+              const data = block
+                .split('\n')
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).trimStart())
+                .join('\n')
+                .trim();
+              if (!data) continue;
+              try {
+                send(JSON.parse(data), useLsp);
+              } catch {
+                // Ignore malformed SSE frame.
+              }
+            }
+          };
+          res.on('data', (chunk) => {
+            sseBuf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+            flushSse(false);
+          });
+          res.on('end', () => {
+            flushSse(true);
+            finish();
+          });
+          res.on('error', finish);
+          return;
+        }
         const chunks = [];
         res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
         res.on('end', () => {
-          const status = res.statusCode ?? 500;
-          const rawText = Buffer.concat(chunks).toString('utf8');
-          let parsed = {};
-          try {
-            parsed = rawText ? JSON.parse(rawText) : {};
-          } catch {
-            parsed = {};
+          const text = Buffer.concat(chunks).toString('utf8').trim();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text);
+              if (parsed && typeof parsed === 'object' && parsed.jsonrpc === '2.0') {
+                send(parsed, useLsp);
+              } else if (status < 200 || status >= 300) {
+                sendTransportError(frame, String(parsed?.error || `MCP bridge HTTP ${status}`), useLsp);
+              }
+            } catch {
+              if (status < 200 || status >= 300) {
+                sendTransportError(frame, `MCP bridge HTTP ${status}`, useLsp);
+              }
+            }
           }
-          finish(null, { ok: status >= 200 && status < 300, status, body: parsed });
+          finish();
         });
-        res.on('error', (err) => finish(err));
+        res.on('error', finish);
       },
     );
     req.setTimeout(0);
     activeHttpReqs.add(req);
-    if (requestKey !== undefined) {
-      inFlightRequests.set(requestKey, req);
-    }
-    req.on('error', (err) => finish(err));
+    if (requestKey !== undefined) inFlightRequests.set(requestKey, req);
+    req.on('error', finish);
     req.end(body);
   });
 }
 
-function formatErrorText(body) {
-  const hasDetails =
-    body && typeof body === 'object' && (body.message || body.field || body.reason || body.stepId || body.hint);
-  return hasDetails ? JSON.stringify(body) : String(body?.error || 'Tool call denied by TideHand');
+async function dispatchRawMessage(rawText, useLsp) {
+  let frame;
+  try {
+    frame = JSON.parse(rawText);
+  } catch {
+    return;
+  }
+  if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
+  if (frame.method === 'notifications/cancelled') {
+    const cancelId = frame.params?.requestId;
+    if (cancelId !== undefined && cancelId !== null) {
+      const key = String(cancelId);
+      const activeReq = inFlightRequests.get(key);
+      if (activeReq) {
+        inFlightRequests.delete(key);
+        activeReq.destroy(new Error('Request cancelled'));
+        return;
+      }
+    }
+  }
+  try {
+    await forwardToMcp(frame, rawText, useLsp);
+  } catch (error) {
+    sendTransportError(frame, error instanceof Error ? error.message : 'Tool bridge failed', useLsp);
+  }
 }
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('close', () => {
+function drainStdinBuffer() {
+  while (stdinBuffer.length > 0) {
+    let offset = 0;
+    while (
+      offset < stdinBuffer.length &&
+      (stdinBuffer[offset] === 0x0d ||
+        stdinBuffer[offset] === 0x0a ||
+        stdinBuffer[offset] === 0x20 ||
+        stdinBuffer[offset] === 0x09)
+    ) {
+      offset++;
+    }
+    if (offset > 0) stdinBuffer = stdinBuffer.subarray(offset);
+    if (stdinBuffer.length === 0) return;
+
+    if (stdinBuffer[0] === 0x7b || stdinBuffer[0] === 0x5b) {
+      const nl = stdinBuffer.indexOf(0x0a);
+      if (nl === -1) return;
+      const line = stdinBuffer.subarray(0, nl).toString('utf8').trim();
+      stdinBuffer = stdinBuffer.subarray(nl + 1);
+      if (line) void dispatchRawMessage(line, false);
+      continue;
+    }
+
+    let sepIdx = stdinBuffer.indexOf('\r\n\r\n');
+    let sepLen = 4;
+    if (sepIdx === -1) {
+      sepIdx = stdinBuffer.indexOf('\n\n');
+      sepLen = 2;
+    }
+    if (sepIdx === -1) return;
+    const headers = stdinBuffer.subarray(0, sepIdx).toString('utf8');
+    const match = /^content-length:\s*(\d+)\s*$/im.exec(headers);
+    if (!match) {
+      stdinBuffer = stdinBuffer.subarray(sepIdx + sepLen);
+      continue;
+    }
+    const bodyLen = Number.parseInt(match[1], 10);
+    const bodyStart = sepIdx + sepLen;
+    if (stdinBuffer.length < bodyStart + bodyLen) return;
+    const payload = stdinBuffer.subarray(bodyStart, bodyStart + bodyLen).toString('utf8');
+    stdinBuffer = stdinBuffer.subarray(bodyStart + bodyLen);
+    contentLengthMode = true;
+    if (payload.trim()) void dispatchRawMessage(payload, true);
+  }
+}
+
+function onStdinClosed() {
+  if (stdinClosed) return;
   stdinClosed = true;
   for (const req of activeHttpReqs) {
     req.destroy(new Error('Parent stdin closed'));
   }
   activeHttpReqs.clear();
   inFlightRequests.clear();
+}
+
+process.stdin.on('data', (chunk) => {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+  stdinBuffer = stdinBuffer.length > 0 ? Buffer.concat([stdinBuffer, buf]) : buf;
+  drainStdinBuffer();
 });
-rl.on('line', async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let frame;
-  try {
-    frame = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-  const { id, method, params = {} } = frame;
-  if (method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'tidehand-bridge', version: '0.1.0' },
-      },
-    });
-    return;
-  }
-  if (method === 'notifications/initialized') return;
-  if (method === 'notifications/cancelled') {
-    const cancelId = params?.requestId;
-    if (cancelId !== undefined && cancelId !== null) {
-      const key = String(cancelId);
-      const activeReq = inFlightRequests.get(key);
-      if (activeReq) {
-        inFlightRequests.delete(key);
-        // Destroys the loopback HTTP request so the bridge aborts the tool call;
-        // the catch block emits a prompt `{ isError: true }` cancellation reply
-        // as required by TideHand's stdio bridge cancellation contract.
-        activeReq.destroy(new Error('Request cancelled'));
-      }
-    }
-    return;
-  }
-  if (method === 'ping') {
-    send({ jsonrpc: '2.0', id, result: {} });
-    return;
-  }
-  if (method === 'tools/list') {
-    send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
-    return;
-  }
-  if (method === 'tools/call') {
-    const requestKey = id !== undefined && id !== null ? String(id) : undefined;
-    let targetName = params.name;
-    let targetArgs = isPlainRecord(params.arguments) ? params.arguments : {};
-
-    if (CANONICAL_SEARCH_TOOL_NAME && targetName === CANONICAL_SEARCH_TOOL_NAME && DEFERRED_LIST.length > 0) {
-      try {
-        const limitRaw =
-          typeof targetArgs.limit === 'number' && Number.isFinite(targetArgs.limit) ? targetArgs.limit : 5;
-        const limit = Math.max(1, Math.min(20, Math.floor(limitRaw)));
-        const bridgeRanked = rankDeferredTools(targetArgs);
-        const hostRes = await postLoopbackTool(requestKey, {
-          callId: String(id ?? Date.now()),
-          name: CANONICAL_SEARCH_TOOL_NAME,
-          input: targetArgs,
-        });
-        if (!hostRes.ok) {
-          send({
-            jsonrpc: '2.0',
-            id,
-            result: { isError: true, content: [{ type: 'text', text: formatErrorText(hostRes.body) }] },
-          });
-          return;
-        }
-        const hostData = isPlainRecord(hostRes.body?.result) ? hostRes.body.result : {};
-        const hostTools = Array.isArray(hostData.tools) ? hostData.tools : [];
-        const mergedTools = [];
-        const seenNames = new Set();
-        let bridgeIdx = 0;
-        let hostIdx = 0;
-        while (mergedTools.length < limit && (bridgeIdx < bridgeRanked.length || hostIdx < hostTools.length)) {
-          const nextBridge = bridgeRanked[bridgeIdx];
-          if (nextBridge && (nextBridge.exact || hostIdx >= hostTools.length || bridgeIdx <= hostIdx)) {
-            bridgeIdx++;
-            if (!seenNames.has(nextBridge.item.originalName)) {
-              seenNames.add(nextBridge.item.originalName);
-              mergedTools.push({
-                name: nextBridge.item.originalName,
-                exposedName: nextBridge.item.name,
-                description: nextBridge.item.description,
-                inputSchema: nextBridge.item.inputSchema,
-              });
-            }
-          } else if (hostIdx < hostTools.length) {
-            const hostItem = hostTools[hostIdx++];
-            const hostName = typeof hostItem?.name === 'string' ? hostItem.name : '';
-            if (hostName && !seenNames.has(hostName)) {
-              seenNames.add(hostName);
-              mergedTools.push(hostItem);
-            }
-          }
-        }
-        const hostTotal = typeof hostData.totalDeferred === 'number' ? hostData.totalDeferred : 0;
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  tools: mergedTools,
-                  totalDeferred: hostTotal + DEFERRED_LIST.length,
-                  hint:
-                    mergedTools.length > 0
-                      ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
-                      : 'No matching deferred tool.',
-                }),
-              },
-            ],
-          },
-        });
-      } catch (error) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            isError: true,
-            content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool bridge failed' }],
-          },
-        });
-      }
-      return;
-    }
-
-    if (!CANONICAL_SEARCH_TOOL_NAME && targetName === 'tool_search' && DEFERRED_LIST.length > 0) {
-      const limitRaw = typeof targetArgs.limit === 'number' && Number.isFinite(targetArgs.limit) ? targetArgs.limit : 5;
-      const limit = Math.max(1, Math.min(20, Math.floor(limitRaw)));
-      const matched = rankDeferredTools(targetArgs)
-        .slice(0, limit)
-        .map((entry) => ({
-          name: entry.item.originalName,
-          exposedName: entry.item.name,
-          description: entry.item.description,
-          inputSchema: entry.item.inputSchema,
-        }));
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                tools: matched,
-                totalDeferred: DEFERRED_LIST.length,
-                hint:
-                  matched.length > 0
-                    ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
-                    : 'No matching deferred tool.',
-              }),
-            },
-          ],
-        },
-      });
-      return;
-    }
-
-    if (CANONICAL_DESCRIBE_TOOL_NAME && targetName === CANONICAL_DESCRIBE_TOOL_NAME) {
-      const requestedList = extractDescribeNames(targetArgs);
-      if (requestedList.length > 0) {
-        const bridgeHitByRequest = new Map();
-        const remainingNames = [];
-        for (const reqName of requestedList) {
-          const entry = resolveDeferred(reqName);
-          if (entry) bridgeHitByRequest.set(reqName, entry);
-          else remainingNames.push(reqName);
-        }
-        if (bridgeHitByRequest.size > 0) {
-          try {
-            const hostToolsByName = new Map();
-            const hostNotFound = new Set();
-            if (remainingNames.length > 0) {
-              const hostRes = await postLoopbackTool(requestKey, {
-                callId: String(id ?? Date.now()),
-                name: CANONICAL_DESCRIBE_TOOL_NAME,
-                input: { names: remainingNames },
-              });
-              if (hostRes.ok && isPlainRecord(hostRes.body?.result)) {
-                const resObj = hostRes.body.result;
-                if (Array.isArray(resObj.tools)) {
-                  for (const item of resObj.tools) {
-                    if (isPlainRecord(item) && typeof item.name === 'string') {
-                      hostToolsByName.set(item.name, item);
-                    }
-                  }
-                }
-                if (Array.isArray(resObj.notFound)) {
-                  for (const nf of resObj.notFound) {
-                    if (typeof nf === 'string') hostNotFound.add(nf);
-                  }
-                }
-              } else {
-                for (const nf of remainingNames) hostNotFound.add(nf);
-              }
-            }
-            if (requestedList.length === 1 && remainingNames.length === 0) {
-              const single = bridgeHitByRequest.get(requestedList[0]);
-              const wantsPlural = Array.isArray(targetArgs.names);
-              const payload = wantsPlural
-                ? {
-                    tools: [
-                      {
-                        name: single.originalName,
-                        exposedName: single.name,
-                        description: single.description,
-                        inputSchema: single.inputSchema,
-                      },
-                    ],
-                  }
-                : {
-                    name: single.originalName,
-                    exposedName: single.name,
-                    description: single.description,
-                    inputSchema: single.inputSchema,
-                  };
-              send({
-                jsonrpc: '2.0',
-                id,
-                result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
-              });
-              return;
-            }
-            const mergedTools = [];
-            const notFound = [];
-            const seen = new Set();
-            for (const reqName of requestedList) {
-              const bridgeEntry = bridgeHitByRequest.get(reqName);
-              if (bridgeEntry) {
-                if (!seen.has(bridgeEntry.originalName)) {
-                  seen.add(bridgeEntry.originalName);
-                  mergedTools.push({
-                    name: bridgeEntry.originalName,
-                    exposedName: bridgeEntry.name,
-                    description: bridgeEntry.description,
-                    inputSchema: bridgeEntry.inputSchema,
-                  });
-                }
-                continue;
-              }
-              const hostEntry = hostToolsByName.get(reqName);
-              if (hostEntry) {
-                const hostKey = String(hostEntry.name ?? reqName);
-                if (!seen.has(hostKey)) {
-                  seen.add(hostKey);
-                  mergedTools.push(hostEntry);
-                }
-              } else if (hostNotFound.has(reqName) || !hostToolsByName.size) {
-                notFound.push(reqName);
-              }
-            }
-            for (const [hostName, hostEntry] of hostToolsByName.entries()) {
-              if (!seen.has(hostName)) {
-                seen.add(hostName);
-                mergedTools.push(hostEntry);
-              }
-            }
-            send({
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      tools: mergedTools,
-                      ...(notFound.length > 0 ? { notFound } : {}),
-                    }),
-                  },
-                ],
-              },
-            });
-            return;
-          } catch (error) {
-            send({
-              jsonrpc: '2.0',
-              id,
-              result: {
-                isError: true,
-                content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool bridge failed' }],
-              },
-            });
-            return;
-          }
-        }
-      }
-    }
-
-    if (CANONICAL_CALL_TOOL_NAME && targetName === CANONICAL_CALL_TOOL_NAME) {
-      const normalized = normalizeBridgeToolCallArgs(targetArgs);
-      const requested = typeof normalized.name === 'string' ? normalized.name.trim() : '';
-      const entry = resolveDeferred(requested);
-      if (entry) {
-        targetName = entry.name;
-        targetArgs = parseArgumentsObject(normalized.arguments);
-      } else {
-        targetArgs = normalized;
-      }
-    }
-
-    if (targetName === DESCRIBE_TOOL_NAME || targetName === LEGACY_DESCRIBE_TOOL_NAME) {
-      const requestedList = extractDescribeNames(targetArgs);
-      const wantsPlural = Array.isArray(targetArgs.names) || requestedList.length > 1;
-      if (!wantsPlural) {
-        const requested = requestedList[0] ?? '';
-        const entry = resolveDeferred(requested);
-        if (!entry) {
-          send({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              isError: true,
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({ error: 'DEFERRED_TOOL_NOT_FOUND', available: [...DEFERRED.keys()] }),
-                },
-              ],
-            },
-          });
-          return;
-        }
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  name: entry.name,
-                  originalName: entry.originalName,
-                  description: entry.description,
-                  inputSchema: entry.inputSchema,
-                }),
-              },
-            ],
-          },
-        });
-        return;
-      }
-      const toolsOut = [];
-      const notFound = [];
-      const seen = new Set();
-      for (const reqName of requestedList) {
-        const entry = resolveDeferred(reqName);
-        if (!entry) {
-          notFound.push(reqName);
-          continue;
-        }
-        if (!seen.has(entry.name)) {
-          seen.add(entry.name);
-          toolsOut.push({
-            name: entry.name,
-            originalName: entry.originalName,
-            description: entry.description,
-            inputSchema: entry.inputSchema,
-          });
-        }
-      }
-      if (toolsOut.length === 0) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: 'DEFERRED_TOOL_NOT_FOUND',
-                  notFound,
-                  available: [...DEFERRED.keys()],
-                }),
-              },
-            ],
-          },
-        });
-        return;
-      }
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ tools: toolsOut, ...(notFound.length > 0 ? { notFound } : {}) }),
-            },
-          ],
-        },
-      });
-      return;
-    }
-
-    if (targetName === RUN_TOOL_NAME || targetName === LEGACY_RUN_TOOL_NAME) {
-      const normalized = normalizeBridgeToolCallArgs(targetArgs);
-      const requested = typeof normalized.name === 'string' ? normalized.name.trim() : '';
-      const entry = resolveDeferred(requested);
-      if (!entry) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: { isError: true, content: [{ type: 'text', text: `Deferred tool not found: ${requested}` }] },
-        });
-        return;
-      }
-      targetName = entry.name;
-      targetArgs = parseArgumentsObject(normalized.arguments);
-    }
-
-    try {
-      const response = await postLoopbackTool(requestKey, {
-        callId: String(id ?? Date.now()),
-        name: targetName,
-        input: targetArgs,
-      });
-      if (!response.ok) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: { isError: true, content: [{ type: 'text', text: formatErrorText(response.body) }] },
-        });
-        return;
-      }
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: { content: [{ type: 'text', text: JSON.stringify(response.body?.result ?? null) }] },
-      });
-    } catch (error) {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          isError: true,
-          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool bridge failed' }],
-        },
-      });
-    }
-    return;
-  }
-  if (id !== undefined) {
-    send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
-  }
-});
+process.stdin.on('end', onStdinClosed);
+process.stdin.on('close', onStdinClosed);

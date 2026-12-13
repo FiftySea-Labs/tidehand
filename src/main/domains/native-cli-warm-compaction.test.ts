@@ -996,6 +996,17 @@ test('T4-CACHE-03: manual compact reuses native CLI / warmPrefix paths and rejec
         return 'Summary that must be discarded due to concurrent session.historyEpoch bump.';
       },
     });
+    piCompactor.recordWarmPrefixSnapshot(piSession.id, {
+      botId: bot.id,
+      compactionId: 'root',
+      connectionId: 'conn-pi-m',
+      modelId: 'gpt-5',
+      systemSegments: {
+        stable: [{ id: 'sys:pi', source: 'identity', content: 'Pi manual compact system prompt' }],
+        context: [],
+        volatile: [],
+      },
+    });
 
     await assert.rejects(
       () =>

@@ -37,6 +37,7 @@ import {
   buildHistorySince,
   createFlowStepToolResolver,
   evaluateMidTurnAutoFallbackDecision,
+  evaluateRouteHandoffPolicy,
   evaluateStepRelayFallbackDecision,
   isConnectionRejectingErrorCode,
   NON_SILENT_REPLAY_TOOLS,
@@ -49,7 +50,7 @@ import {
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, roleRoute } from './role-routing';
-import { modelRoutes, providerDataDomain } from './provider-pools';
+import { modelRoutes } from './provider-pools';
 import {
   candidateIdentity,
   candidateSummary,
@@ -445,25 +446,19 @@ export async function dispatch(
     const fresh = latest(candidate, next);
     if (fresh.status === 'ineligible') throw new HostError(fresh.reason ?? 'MODEL_CANDIDATE_UNAVAILABLE');
     const fromConnRecord = fromConnection ? store.get<Connection>(TABLE.connection, fromConnection) : undefined;
-    const sameProviderFallback = Boolean(
-      handoffPolicy !== 'strict_always_ask' &&
-        fromConnRecord &&
-        providerDataDomain(fromConnRecord) === providerDataDomain(connection),
-    );
-    const routeTrustedFallback = Boolean(
-      handoffPolicy !== 'strict_always_ask' &&
-        selection.kind !== 'direct' &&
-        snapshot.route &&
-        !snapshot.route.automatic &&
-        (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
-    );
-    const switchingAfterAttempt =
-      attempted.size > 1 &&
-      fromConnection !== connection.id &&
-      !approved.has(identity) &&
-      !sameProviderFallback &&
-      !routeTrustedFallback;
-    if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
+    const { sameProviderFallback, routeTrustedFallback, requiresHandoff } = evaluateRouteHandoffPolicy({
+      handoffPolicy,
+      selectionKind: selection.kind,
+      route: snapshot.route,
+      fromConnectionId: fromConnection,
+      fromConnection: fromConnRecord,
+      targetConnection: connection,
+      targetIdentity: identity,
+      targetStatus: fresh.status,
+      approved,
+      checkConnectionSwitch: attempted.size > 1,
+    });
+    if (requiresHandoff) {
       const driftStepRelay = pendingStepRelay;
       const driftMidTurn = pendingMidTurnFallback;
       pendingStepRelay = undefined;

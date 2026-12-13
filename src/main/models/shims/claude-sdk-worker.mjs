@@ -17,6 +17,32 @@ import { pathToFileURL } from 'node:url';
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
 
+function buildTidehandMcpServers(frame) {
+  const mcpHttp = frame?.mcpHttp && typeof frame.mcpHttp === 'object' ? frame.mcpHttp : undefined;
+  if (typeof mcpHttp?.url === 'string' && mcpHttp.url.trim()) {
+    const headers =
+      mcpHttp.headers && typeof mcpHttp.headers === 'object' && !Array.isArray(mcpHttp.headers)
+        ? mcpHttp.headers
+        : undefined;
+    return {
+      tidehand: {
+        type: 'http',
+        url: mcpHttp.url.trim(),
+        ...(headers ? { headers } : {}),
+      },
+    };
+  }
+  if (typeof frame?.mcpScript === 'string' && frame.mcpScript.trim()) {
+    return {
+      tidehand: {
+        command: process.execPath,
+        args: [frame.mcpScript.trim()],
+      },
+    };
+  }
+  return {};
+}
+
 function extractGuardToolOutput(content) {
   if (typeof content === 'string') {
     return content.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? content.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : content;
@@ -207,14 +233,11 @@ async function runCliSession(frame, opts) {
   if (Object.keys(settingsPayload).length > 0) {
     args.push('--settings', JSON.stringify(settingsPayload));
   }
-  if (!isCompact && typeof frame.mcpScript === 'string' && frame.mcpScript.trim()) {
+  const cliMcpServers = isCompact ? {} : buildTidehandMcpServers(frame);
+  if (Object.keys(cliMcpServers).length > 0) {
     tempDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-mcp-'));
     const mcpPath = join(tempDir, 'mcp.json');
-    writeFileSync(
-      mcpPath,
-      JSON.stringify({ mcpServers: { tidehand: { command: process.execPath, args: [frame.mcpScript] } } }),
-      { mode: 0o600 },
-    );
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: cliMcpServers }), { mode: 0o600 });
     args.push('--mcp-config', mcpPath);
   }
 
@@ -498,7 +521,7 @@ lines.on('line', async (line) => {
     const deniedMcpServers = Array.isArray(frame.deniedMcpServers)
       ? frame.deniedMcpServers.filter((name) => typeof name === 'string' && name.trim().length > 0)
       : [];
-    const mcpServers = frame.mcpScript ? { tidehand: { command: process.execPath, args: [frame.mcpScript] } } : {};
+    const mcpServers = buildTidehandMcpServers(frame);
     const initialContent =
       Array.isArray(frame.contentBlocks) && frame.contentBlocks.length > 0 ? frame.contentBlocks : frame.prompt;
     const pendingPrompts = [initialContent];

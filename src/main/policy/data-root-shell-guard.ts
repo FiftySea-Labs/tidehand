@@ -1,26 +1,9 @@
-import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
+import { basename, isAbsolute, resolve, sep } from 'node:path';
+import { resolveRealOrParent } from './sensitive-paths';
 import { isSegmentSeparator, tokenizeShell } from './shell-guard/parser';
 
 const TIDEHAND_DB_RE = /\b(?:tidehand\.db|state\.sqlite)(?:-wal|-shm)?\b/i;
-
-function resolveRealOrParent(targetPath: string): string {
-  const abs = resolve(targetPath);
-  try {
-    return realpathSync(abs);
-  } catch {
-    const parent = dirname(abs);
-    if (parent && parent !== abs) {
-      try {
-        return resolve(realpathSync(parent), basename(abs));
-      } catch {
-        return abs;
-      }
-    }
-    return abs;
-  }
-}
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
   const realCandidate = resolveRealOrParent(candidate);

@@ -90,7 +90,20 @@ function isSubstantiveSseEvent(parsed: Record<string, unknown>): boolean {
   return false;
 }
 
+function toAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  if (reason !== undefined) return new DOMException(String(reason), 'AbortError');
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
 export type PreOutputSseProbeResult = { kind: 'transient_error'; reason: string } | { kind: 'pass'; stream: Readable };
+
+export interface ProbePreOutputSseStreamOptions {
+  maxProbeBytes?: number;
+  signal?: AbortSignal;
+  onActivity?: () => void;
+}
 
 /**
  * Inspects only the initial pre-output SSE frame(s) of a `200 text/event-stream`
@@ -101,13 +114,44 @@ export type PreOutputSseProbeResult = { kind: 'transient_error'; reason: string 
  */
 export async function probePreOutputSseStream(
   body: ReadableStream<Uint8Array>,
-  maxProbeBytes = 16_384,
+  maxProbeBytesOrOptions: number | ProbePreOutputSseStreamOptions = 16_384,
+  extraOptions?: Omit<ProbePreOutputSseStreamOptions, 'maxProbeBytes'>,
 ): Promise<PreOutputSseProbeResult> {
+  const opts = typeof maxProbeBytesOrOptions === 'number' ? extraOptions : maxProbeBytesOrOptions;
+  const maxProbeBytes =
+    typeof maxProbeBytesOrOptions === 'number'
+      ? maxProbeBytesOrOptions
+      : (maxProbeBytesOrOptions.maxProbeBytes ?? 16_384);
+  const { signal, onActivity } = opts ?? {};
+
   const reader = body.getReader();
+  if (signal?.aborted) {
+    const abortErr = toAbortError(signal);
+    await reader.cancel(abortErr).catch(() => {});
+    throw abortErr;
+  }
+
   const buffered: Uint8Array[] = [];
   let totalBytes = 0;
   const decoder = new TextDecoder();
   let sseBuffer = '';
+
+  let aborted = false;
+  let rejectAbort: ((err: Error) => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        rejectAbort = reject;
+      })
+    : undefined;
+  abortPromise?.catch(() => {});
+
+  const onAbort = () => {
+    aborted = true;
+    const abortErr = toAbortError(signal);
+    void reader.cancel(abortErr).catch(() => {});
+    rejectAbort?.(abortErr);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   const buildPassStream = (doneAlready: boolean): Readable => {
     let idx = 0;
@@ -178,7 +222,10 @@ export async function probePreOutputSseStream(
 
   try {
     while (totalBytes < maxProbeBytes) {
-      const chunk = await reader.read();
+      const chunk = abortPromise ? await Promise.race([reader.read(), abortPromise]) : await reader.read();
+      if (aborted || signal?.aborted) {
+        throw toAbortError(signal);
+      }
       if (chunk.done) {
         sseBuffer += decoder.decode();
         if (sseBuffer.trim().length > 0) {
@@ -197,9 +244,15 @@ export async function probePreOutputSseStream(
 
       const frames = sseBuffer.split(/\r?\n\r?\n/u);
       sseBuffer = frames.pop() ?? '';
+      if (frames.length === 0 && chunk.value.byteLength > 0) {
+        onActivity?.();
+      }
       for (const frame of frames) {
         const verdict = inspectFrame(frame);
-        if (verdict === 'continue') continue;
+        if (verdict === 'continue') {
+          onActivity?.();
+          continue;
+        }
         if (verdict === 'pass') {
           return { kind: 'pass', stream: buildPassStream(false) };
         }
@@ -209,8 +262,12 @@ export async function probePreOutputSseStream(
     }
     return { kind: 'pass', stream: buildPassStream(false) };
   } catch (err) {
-    await reader.cancel().catch(() => {});
+    if (!aborted) {
+      await reader.cancel().catch(() => {});
+    }
     throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -330,7 +387,7 @@ export function computeTransientRetryDelayMs(attempt: number, random: () => numb
  */
 export function waitWithSignal(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+    return Promise.reject(toAbortError(signal));
   }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -340,7 +397,7 @@ export function waitWithSignal(delayMs: number, signal?: AbortSignal): Promise<v
     timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+      reject(toAbortError(signal));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });

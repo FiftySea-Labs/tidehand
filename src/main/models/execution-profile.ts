@@ -4,7 +4,7 @@ import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, Too
 import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
-import { isUnattendedFailClosedRun } from '../policy/run-origin';
+import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import {
   assessShellCommand,
@@ -239,16 +239,13 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.isOwner === true &&
     run.request.origin?.chatType !== 'group';
 
-  const failClosedOnApproval =
-    isUnattendedFailClosedRun(run) || run.request.origin?.asyncTask === true || run.request.detachFromParent === true;
+  const failClosedOnApproval = shouldFailClosedOnApproval(run);
 
   const isHeadlessOrBackground =
     run.request.trigger === 'flow_manual' ||
     run.request.trigger === 'object_call' ||
-    isUnattendedFailClosedRun(run) ||
-    run.request.origin?.sideThread === true ||
-    run.request.origin?.asyncTask === true ||
-    run.request.detachFromParent === true;
+    failClosedOnApproval ||
+    run.request.origin?.sideThread === true;
 
   const allowedReadFiles = Array.isArray(prepared.metadata?.runReadFilePaths)
     ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
@@ -535,14 +532,6 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'allow' };
     }
     if (profile.permissionPolicy === 'trusted' && !profile.nonOwner) return { action: 'allow' };
-    if (profile.mode === 'native_confined_workspace') {
-      return {
-        action: 'ask',
-        riskLevel: 'medium',
-        reason: `Read outside bound workspace (${outsideReadPath}) requires owner approval.`,
-        argumentSummary: summary,
-      };
-    }
     return {
       action: 'ask',
       riskLevel: 'medium',

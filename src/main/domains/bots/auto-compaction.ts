@@ -3,25 +3,15 @@ import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
   HostError,
   type Data,
-  type ExecutorPermissionPolicy,
   type Item,
   type ModelSelection,
   type PromptMessage,
   type Run,
   type Store,
-  type SystemSegments,
-  type ToolDefinition,
 } from '../../../shared/host';
-import { evaluateCapabilities } from '../../capabilities/registry';
-import { assembleBotSystemContext } from '../../context/assemblers';
 import type { MemorySnapshot } from '../../context/memory-helpers';
-import { appendSystemBlocks, promptBlock } from '../../context/segments';
 import { computeBotSessionPromptCacheKey, computeHarnessSessionKey } from '../../context/session-keys';
-import {
-  removeSessionWorkspaceDocSnapshots,
-  WORKSPACE_DOC_SNAPSHOTS_TABLE,
-  type WorkspaceDocSnapshotRecord,
-} from '../../context/workspace-instructions-snapshot';
+import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
 import type { HarnessCompactionOwnership } from '../../models/harness-descriptors';
 import { defaultSelection } from '../../models/settings';
 import type { NativeMidTurnCompaction } from '../../models/types';
@@ -40,7 +30,6 @@ import {
   inspectSessionContext,
   latestCompaction,
   persistCompaction,
-  readWorkspaceInstructions,
   resolveContextWindow,
   selectEligibleCompactionMessages,
   type CompactionSummarizer,
@@ -49,9 +38,6 @@ import {
   type SessionCompaction,
   type WarmCompactionPrefix,
 } from '../context';
-import { memorySnapshotId } from '../memory-prompt';
-import type { MemorySessionSnapshot } from '../memory-model';
-import { formatWorkspaceRosterPrompt } from '../object-calls';
 import {
   computePostCompactionBaseTokens,
   createLiveWarmPrefixStore,
@@ -61,13 +47,7 @@ import {
   type LiveWarmPrefixMessage,
   type LiveWarmPrefixSnapshot,
 } from './auto-compaction-helpers';
-import {
-  computeBotContextFingerprint,
-  formatRuntimeEnvironmentContext,
-  type Bot,
-  type Message,
-  type Session,
-} from './types';
+import { computeBotContextFingerprint, type Bot, type Message, type Session } from './types';
 
 export {
   EXTENDED_CONTEXT_SOFT_CAP,
@@ -277,7 +257,6 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     eligible: ContextMessage[],
     latest: SessionCompaction | undefined,
     selectionUsed: ModelSelection | undefined,
-    remembered: MemorySnapshot,
   ): CompactionExecutionPlan {
     const beforeHistoryEpoch = bot.historyEpoch;
     const beforeSessionHistoryEpoch = session.historyEpoch ?? 0;
@@ -315,106 +294,17 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       };
     }
 
-    // Never inject owner `m1p1` memory/profile into `shared` or non-owner sessions, and only build a
-    // host warm-prefix payload when the active harness supports `host_warm_session` (or is
-    // unresolved in minimal test harnesses). Skip warm synthesis altogether when affinity failed or
-    // the BOT's warm cache was explicitly invalidated so the summarizer uses the bounded 48KB cold prompt.
+    // Never inject owner `m1p1` memory/profile into `shared` or non-owner sessions, and only attach a
+    // host warm-prefix payload when the active harness supports `host_warm_session` (or is unresolved
+    // in minimal test harnesses) AND a live post-dispatch warm prefix hit exists in memory. On a miss
+    // (for example, after host restart) or explicit invalidation (`cold_fallback`), omit `warmPrefix`
+    // so the summarizer uses the bounded 48KB cold compaction prompt.
     if (isOwnerPrivateSession && (!compactionOwnership || compactionOwnership === 'host_warm_session')) {
       const prefixLookup = getLiveWarmPrefix(session.id, compactionKey, selectionUsed);
-      if (prefixLookup.status !== 'cold_fallback') {
-        const capturedPrefix = prefixLookup.status === 'hit' ? prefixLookup.entry : undefined;
-        let segments: SystemSegments;
-        let capturedTools: ToolDefinition[] | undefined;
-        let capturedCacheKey: string | undefined;
-        if (capturedPrefix) {
-          segments = capturedPrefix.systemSegments;
-          capturedTools = capturedPrefix.tools;
-          capturedCacheKey = capturedPrefix.promptCacheKey;
-        } else {
-          const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
-          const workspaceBound = Boolean(bot.workspacePath);
-          const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
-            STORE_TABLES.memory_session_snapshots,
-            memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
-          );
-          const frozenWsDocRow = bot.workspacePath
-            ? deps.store
-                .list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)
-                .find(
-                  (row) =>
-                    row.scopeKind === 'bot_chat' &&
-                    row.botId === bot.id &&
-                    row.sessionId === session.id &&
-                    row.compactionKey === compactionKey &&
-                    row.workspacePath === bot.workspacePath,
-                )
-            : undefined;
-          const workspaceDoc = frozenWsDocRow
-            ? frozenWsDocRow.present && frozenWsDocRow.fileName && frozenWsDocRow.content
-              ? { fileName: frozenWsDocRow.fileName, content: frozenWsDocRow.content }
-              : undefined
-            : readWorkspaceInstructions(bot.workspacePath);
-          const capSnap = evaluateCapabilities({
-            executorKind: 'bot',
-            executorId: bot.id,
-            trigger: 'bot_message',
-            permissionPolicy: policy,
-            trustedEffective: policy === 'trusted',
-            planMode: session.planMode === true,
-            nonOwner: false,
-            isGroupChannel: false,
-            isNativeGroupChat: false,
-            isReadOnlyHeartbeat: false,
-            workspaceBound,
-            hasWorkspaceRead: workspaceBound,
-            hasWorkspaceWrite: workspaceBound,
-            hasRunOutputDir: false,
-            allowShell: bot.allowShell !== false,
-            memoryAllowed: true,
-            allowHostMcpAndCua: true,
-            browserEnabled: true,
-            browserProfileAvailable: bot.browserProfile?.mode !== 'disabled',
-          });
-          const workspaceRoster = formatWorkspaceRosterPrompt(deps.store, bot.id);
-          const syntheticRun: Run = {
-            id: `compact-env:${session.id}`,
-            request: {
-              requestId: `compact-env:${session.id}`,
-              trigger: 'bot_message',
-              executor: { kind: 'bot', id: bot.id },
-              target: { sessionId: session.id },
-              input: {},
-            },
-            status: 'running',
-            lastSeq: 0,
-            text: '',
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          };
-          segments = assembleBotSystemContext({
-            botName: bot.name,
-            botRole: bot.role,
-            trigger: 'bot_message',
-            planMode: session.planMode === true,
-            snapshot: capSnap,
-            workspacePath: bot.workspacePath,
-            workspaceDoc,
-            runtimeEnvLines: formatRuntimeEnvironmentContext(syntheticRun, Date.now(), frozenSnapshot?.frozenDate),
-            workspaceRosterText: workspaceRoster.text,
-            userProfileText: frozenSnapshot?.renderedProfile,
-            frozenMemoryBlock: frozenSnapshot?.renderedBlock,
-            memoryAllowed: true,
-            searchableMemoryCount: remembered.searchableCount ?? 0,
-          }).segments;
-          if (latest?.summary) {
-            segments = appendSystemBlocks(segments, 'context', [
-              promptBlock('bot:compaction_summary', 'compaction_summary', latest.summary),
-            ]);
-          }
-        }
-
+      if (prefixLookup.status === 'hit') {
+        const capturedPrefix = prefixLookup.entry;
         let warmMessages: PromptMessage[] | undefined;
-        if (capturedPrefix?.messages && capturedPrefix.messages.length > 0) {
+        if (capturedPrefix.messages && capturedPrefix.messages.length > 0) {
           const sliced: LiveWarmPrefixMessage[] = [];
           for (const entry of capturedPrefix.messages) {
             if (typeof entry.maxSeq === 'number' && entry.maxSeq <= targetMaxSeq) {
@@ -447,12 +337,12 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         }
         if (warmMessages.length > 0) {
           warmPrefix = {
-            systemSegments: segments,
+            systemSegments: capturedPrefix.systemSegments,
             messages: warmMessages,
-            promptCacheKey: capturedCacheKey ?? computeBotSessionPromptCacheKey(bot.id, session.id),
-            ...(capturedTools ? { tools: capturedTools } : {}),
-            ...(capturedPrefix?.connectionId ? { connectionId: capturedPrefix.connectionId } : {}),
-            ...(capturedPrefix?.modelId ? { modelId: capturedPrefix.modelId } : {}),
+            promptCacheKey: capturedPrefix.promptCacheKey ?? computeBotSessionPromptCacheKey(bot.id, session.id),
+            ...(capturedPrefix.tools ? { tools: capturedPrefix.tools } : {}),
+            ...(capturedPrefix.connectionId ? { connectionId: capturedPrefix.connectionId } : {}),
+            ...(capturedPrefix.modelId ? { modelId: capturedPrefix.modelId } : {}),
           };
         }
       }
@@ -586,7 +476,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           runtimeTokens: breakdown.categories.runtime ?? 0,
         });
         if (eligible.length < (toolBloatFallback ? 1 : 2)) return;
-        const plan = prepareCompactionPlan(bot, session, eligible, latest, selectionUsed, remembered);
+        const plan = prepareCompactionPlan(bot, session, eligible, latest, selectionUsed);
 
         let summaryOverride: string | undefined;
         let nativeCompacted = false;
@@ -996,7 +886,6 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         eligibleBefore,
         latestBefore,
         botSnapshot.selection,
-        rememberedBefore,
       );
 
       let summaryOverride: string | undefined;

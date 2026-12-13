@@ -592,20 +592,39 @@ export async function* query({ prompt, options }) {
     break;
   }
   const server = options.mcpServers.tidehand;
-  const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  const lines = createInterface({ input: child.stdout });
-  const pending = new Map();
-  lines.on('line', line => {
-    const msg = JSON.parse(line);
-    pending.get(msg.id)?.(msg);
-  });
-  const rpc = (id, method, params) => new Promise(resolve => {
-    pending.set(id, resolve);
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\\n');
-  });
-  await rpc(1, 'initialize', {});
-  const listed = await rpc(2, 'tools/list', {});
-  child.kill();
+  let listed;
+  if (server.type === 'http') {
+    const rpc = async (id, method, params) => {
+      const res = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(server.headers ?? {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      });
+      const text = await res.text();
+      if (res.headers.get('content-type')?.includes('text/event-stream')) {
+        const dataLines = text.split(/\\r?\\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+        return JSON.parse(dataLines[dataLines.length - 1]);
+      }
+      return JSON.parse(text);
+    };
+    await rpc(1, 'initialize', {});
+    listed = await rpc(2, 'tools/list', {});
+  } else {
+    const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const lines = createInterface({ input: child.stdout });
+    const pending = new Map();
+    lines.on('line', line => {
+      const msg = JSON.parse(line);
+      pending.get(msg.id)?.(msg);
+    });
+    const rpc = (id, method, params) => new Promise(resolve => {
+      pending.set(id, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\\n');
+    });
+    await rpc(1, 'initialize', {});
+    listed = await rpc(2, 'tools/list', {});
+    child.kill();
+  }
   writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({
     systemPrompt: options.systemPrompt,
     userMessages,
