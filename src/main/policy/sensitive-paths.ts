@@ -6,6 +6,35 @@ import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
  * workspace inspection, turn-change snapshots, skill packaging, and harness sandboxes.
  */
 
+export const SENSITIVE_HOME_CREDENTIAL_DIRS = [
+  '.ssh',
+  '.aws',
+  '.azure',
+  '.gnupg',
+  '.kube',
+  '.config/gcloud',
+  '.config/gh',
+  '.claude',
+  '.codex',
+  '.cursor',
+  '.gemini',
+  '.terraform.d',
+  'Library/Keychains',
+] as const;
+
+export const SENSITIVE_HOME_CREDENTIAL_FILES = [
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.git-credentials',
+  '.docker/config.json',
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+  '.vault-token',
+  '.pgpass',
+  '.my.cnf',
+] as const;
+
 export const SENSITIVE_WORKSPACE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.git',
   '.ssh',
@@ -18,6 +47,7 @@ export const SENSITIVE_WORKSPACE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.codex',
   '.cursor',
   '.gemini',
+  '.terraform.d',
 ]);
 
 export const SENSITIVE_CREDENTIAL_DIR_SEGMENTS: ReadonlySet<string> = new Set([
@@ -26,10 +56,11 @@ export const SENSITIVE_CREDENTIAL_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.aws',
   '.azure',
   '.kube',
+  '.terraform.d',
 ]);
 
 export const SENSITIVE_FILE_PATTERN =
-  /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|id_rsa(?:\.[^\\/]+)?|id_ed25519(?:\.[^\\/]+)?|id_ecdsa(?:\.[^\\/]+)?|id_dsa(?:\.[^\\/]+)?|credentials\.json|application_default_credentials\.json|service-account[^\\/]*\.json|kubeconfig|secrets\.ya?ml|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
+  /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.vault-token|\.pgpass|\.my\.cnf|id_rsa(?:\.[^\\/]+)?|id_ed25519(?:\.[^\\/]+)?|id_ecdsa(?:\.[^\\/]+)?|id_dsa(?:\.[^\\/]+)?|credentials\.json|application_default_credentials\.json|service-account[^\\/]*\.json|kubeconfig|secrets\.ya?ml|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
 
 const SSH_PRIVATE_KEY_BASENAME_RE =
   /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|id_ecdsa_sk|id_ed25519_sk|authorized_keys|environment|rc)(?:\..+)?$/i;
@@ -41,14 +72,16 @@ const SENSITIVE_CREDENTIAL_DIR_AND_DB_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.azure([\\/]|$)/i,
   /(^|[\\/])\.gnupg([\\/]|$)/i,
   /(^|[\\/])\.kube([\\/]|$)/i,
+  /(^|[\\/])\.terraform\.d([\\/]|$)/i,
   /(^|[\\/])\.config[\\/](?:gh|gcloud)([\\/]|$)/i,
   /(^|[\\/])\.docker[\\/]config\.json$/i,
+  /(^|[\\/])\.claude[\\/]settings(?:\.local)?\.json$/i,
   /(^|[\\/])tidehand\.db(-wal|-shm)?$/i,
   /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
 ];
 
 export const SENSITIVE_SHELL_RE =
-  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.config\/gh|\.config\/gcloud|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
+  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.terraform\.d|\.config\/gh|\.config\/gcloud|\.netrc|\.npmrc|\.pypirc|\.vault-token|\.pgpass|\.my\.cnf|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|\.claude\/settings(?:\.local)?\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
 
 /**
  * Returns true if a workspace-relative path enters sensitive config/credential directories
@@ -133,6 +166,9 @@ const SENSITIVE_BASENAMES = new Set([
   '.pypirc',
   '.git-credentials',
   '.htpasswd',
+  '.vault-token',
+  '.pgpass',
+  '.my.cnf',
   'credentials.json',
   'application_default_credentials.json',
   'kubeconfig',
@@ -155,7 +191,7 @@ function isSafeDotenvTemplateBasename(lowerBase: string): boolean {
 
 const MAX_SYMLINK_RESOLUTION_DEPTH = 16;
 
-function resolveRealOrParentStrict(targetPath: string, depth = 0): string {
+export function resolveRealOrParentStrict(targetPath: string, depth = 0): string {
   if (depth > MAX_SYMLINK_RESOLUTION_DEPTH) {
     throw new Error('ELOOP: symlink depth exceeded');
   }
@@ -265,6 +301,7 @@ export function isSensitivePath(
     if (SENSITIVE_CREDENTIAL_DIR_SEGMENTS.has(lowerSeg)) return true;
     if (lowerSeg === '.config' && (lowerNext === 'gh' || lowerNext === 'gcloud')) return true;
     if (lowerSeg === '.docker' && lowerNext === 'config.json') return true;
+    if (lowerSeg === '.claude' && (lowerNext === 'settings.json' || lowerNext === 'settings.local.json')) return true;
     if (lowerSeg === '.git' && lowerNext === 'hooks') return true;
   }
 

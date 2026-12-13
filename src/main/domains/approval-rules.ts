@@ -16,7 +16,7 @@ import {
   hasFlowTightenedSinceVersion,
 } from '../policy/approval-epochs';
 import { isShellAllowed } from '../policy/shell-policy';
-import { permissionPolicyRank } from '../policy/trusted-policy';
+import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../policy/trusted-policy';
 import { id, optionalText, text } from './common';
 import { checkExecutor, executorRef } from './skills';
 
@@ -71,11 +71,6 @@ function effectiveExpiresAt(row: ApprovalRuleRecord): number {
 function readExecutorEntity(store: Store, executor: ObjectRef): ExecutorPolicyEntity | undefined {
   const table = executor.kind === 'bot' ? 'bots' : executor.kind === 'flow' ? 'flows' : undefined;
   return table ? store.get<ExecutorPolicyEntity>(table, executor.id) : undefined;
-}
-
-function normalizedPolicy(kind: 'bot' | 'flow', policy: string | undefined): ExecutorPermissionPolicy {
-  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
-  return kind === 'bot' ? 'workspace_auto' : 'ask';
 }
 
 function isShellScopeKey(scopeKey: string): boolean {
@@ -266,7 +261,7 @@ export function createApprovalRules(store: Store) {
       const policySnapshot =
         params.policySnapshot ??
         (params.executor.kind === 'bot' || params.executor.kind === 'flow'
-          ? normalizedPolicy(params.executor.kind, entity?.permissionPolicy)
+          ? normalizeExecutorPermissionPolicy(params.executor.kind, entity?.permissionPolicy)
           : undefined);
       const expiresAt = params.expiresAt ?? now + DEFAULT_APPROVAL_RULE_TTL_MS;
       const existing = store

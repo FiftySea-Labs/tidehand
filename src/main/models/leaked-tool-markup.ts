@@ -16,21 +16,22 @@ export interface LeakedToolMarkupOptions {
   readonly onStripped?: (event: LeakedToolMarkupEvent) => void;
 }
 
+const MINIMAX_DELIM_LOWER = ']<]minimax[>[';
 const MINIMAX_DELIM_RE = /\]<\]minimax\[>\[/gu;
 const MINIMAX_OPEN_RE = /<minimax:tool_call\b[^>]*>/iu;
 const INVOKE_OPEN_RE = /<invoke\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>/iu;
 const GENERIC_TOOL_CALL_OPEN_RE = /<tool_call\b[^>]*>/iu;
 const TRAILING_NOISE_RE = /^(?:\s*\]<\]minimax\[>\[|\s*<\/invoke>|\s*<\/tool_call>|\s*<\/minimax:tool_call>)+/iu;
+const JSON_NAME_FIELD_RE = /"name"\s*:\s*"([^"]+)"/u;
 
 const MAX_BUFFERED_LEAK_BYTES = 48_000;
+const MAX_OPEN_TAG_BYTES = 256;
+const MAX_POST_OPEN_WHITESPACE = 32;
 
 function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/&lt;/gu, '<')
-    .replace(/&gt;/gu, '>')
-    .replace(/&quot;/gu, '"')
-    .replace(/&apos;/gu, "'")
-    .replace(/&amp;/gu, '&');
+  return raw.replace(/&(lt|gt|quot|apos|amp);/gu, (_, ent: string) =>
+    ent === 'lt' ? '<' : ent === 'gt' ? '>' : ent === 'quot' ? '"' : ent === 'apos' ? "'" : '&',
+  );
 }
 
 function stripMiniMaxNoise(raw: string): string {
@@ -38,20 +39,19 @@ function stripMiniMaxNoise(raw: string): string {
 }
 
 function extractFirstTagText(xml: string, tag: string): string | undefined {
-  const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'iu');
-  const match = re.exec(xml);
-  if (!match) return undefined;
-  const cleaned = decodeXmlEntities(stripMiniMaxNoise(match[1] ?? ''));
+  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'iu').exec(xml);
+  const cleaned = match ? decodeXmlEntities(stripMiniMaxNoise(match[1] ?? '')) : '';
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function extractAllTagBodies(xml: string, tag: string): string[] {
   const out: string[] = [];
+  const lower = xml.toLowerCase();
   const openToken = `<${tag}`;
   const closeToken = `</${tag}>`;
   let cursor = 0;
   while (cursor < xml.length) {
-    const start = xml.toLowerCase().indexOf(openToken, cursor);
+    const start = lower.indexOf(openToken, cursor);
     if (start < 0) break;
     const afterName = xml[start + openToken.length];
     if (afterName && !/[\s>/]/u.test(afterName)) {
@@ -60,28 +60,22 @@ function extractAllTagBodies(xml: string, tag: string): string[] {
     }
     const openEnd = xml.indexOf('>', start + openToken.length);
     if (openEnd < 0) break;
-    // Depth-aware scan for nested `<item>` tags (e.g., `<fields><item>...<options><item>...</item></options></item></fields>`).
+    // Depth-aware scan for nested `<item>` tags (e.g. `<fields><item>...<options><item>...</item></options></item></fields>`).
     let depth = 1;
     let scan = openEnd + 1;
     let closeStart = -1;
-    const lower = xml.toLowerCase();
     while (scan < xml.length && depth > 0) {
       const nextOpen = lower.indexOf(openToken, scan);
       const nextClose = lower.indexOf(closeToken, scan);
       if (nextClose < 0) break;
       if (nextOpen >= 0 && nextOpen < nextClose) {
         const ch = xml[nextOpen + openToken.length];
-        if (!ch || /[\s>/]/u.test(ch)) {
-          depth += 1;
-        }
+        if (!ch || /[\s>/]/u.test(ch)) depth += 1;
         scan = nextOpen + openToken.length;
       } else {
         depth -= 1;
-        if (depth === 0) {
-          closeStart = nextClose;
-          break;
-        }
-        scan = nextClose + closeToken.length;
+        if (depth === 0) closeStart = nextClose;
+        else scan = nextClose + closeToken.length;
       }
     }
     if (closeStart < 0) break;
@@ -93,9 +87,8 @@ function extractAllTagBodies(xml: string, tag: string): string[] {
 
 function parseParameterTags(xml: string): Data | undefined {
   const result: Data = {};
-  const re = /<parameter\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/parameter>/giu;
   let matched = false;
-  for (const match of xml.matchAll(re)) {
+  for (const match of xml.matchAll(/<parameter\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/parameter>/giu)) {
     matched = true;
     const key = match[1]!.trim();
     const rawVal = decodeXmlEntities(stripMiniMaxNoise(match[2] ?? ''));
@@ -107,11 +100,8 @@ function parseParameterTags(xml: string): Data | undefined {
       } catch {
         // Keep raw string below.
       }
-    } else if (rawVal === 'true' || rawVal === 'false') {
-      result[key] = rawVal === 'true';
-      continue;
     }
-    result[key] = rawVal;
+    result[key] = rawVal === 'true' ? true : rawVal === 'false' ? false : rawVal;
   }
   return matched ? result : undefined;
 }
@@ -144,57 +134,42 @@ function parseLeakedInteractiveCardPayload(inner: string): Data | undefined {
   const title = extractFirstTagText(cleaned, 'title');
   if (!title) return undefined;
   const description = extractFirstTagText(cleaned, 'description');
-  const fieldsContainer = extractAllTagBodies(cleaned, 'fields')[0];
   const fields: Data[] = [];
-  if (fieldsContainer) {
-    for (const itemXml of extractAllTagBodies(fieldsContainer, 'item')) {
-      const id = extractFirstTagText(itemXml, 'id');
-      const type = extractFirstTagText(itemXml, 'type');
-      const label = extractFirstTagText(itemXml, 'label');
-      if (!id || !type || !label) continue;
-      const placeholder = extractFirstTagText(itemXml, 'placeholder');
-      const reqStr = extractFirstTagText(itemXml, 'required');
-      const required = reqStr ? reqStr.toLowerCase() === 'true' : undefined;
-      const defaultRaw = extractFirstTagText(itemXml, 'defaultValue');
-      const optionsContainer = extractAllTagBodies(itemXml, 'options')[0];
-      const options: Array<{ value: string; label?: string }> = [];
-      if (optionsContainer) {
-        for (const optXml of extractAllTagBodies(optionsContainer, 'item')) {
-          const val = extractFirstTagText(optXml, 'value');
-          const lbl = extractFirstTagText(optXml, 'label');
-          if (val) {
-            options.push(lbl ? { value: val, label: lbl } : { value: val });
-          }
-        }
-      }
-      const fieldObj: Data = {
-        id,
-        type,
-        label,
-        ...(placeholder ? { placeholder } : {}),
-        ...(required !== undefined ? { required } : {}),
-        ...(defaultRaw !== undefined ? { defaultValue: defaultRaw } : {}),
-        ...(options.length > 0 ? { options } : {}),
-      };
-      fields.push(fieldObj);
-    }
+  for (const itemXml of extractAllTagBodies(extractAllTagBodies(cleaned, 'fields')[0] ?? '', 'item')) {
+    const [id, type, label] = [
+      extractFirstTagText(itemXml, 'id'),
+      extractFirstTagText(itemXml, 'type'),
+      extractFirstTagText(itemXml, 'label'),
+    ];
+    if (!id || !type || !label) continue;
+    const placeholder = extractFirstTagText(itemXml, 'placeholder');
+    const reqStr = extractFirstTagText(itemXml, 'required');
+    const required = reqStr ? reqStr.toLowerCase() === 'true' : undefined;
+    const defaultRaw = extractFirstTagText(itemXml, 'defaultValue');
+    const options = extractAllTagBodies(extractAllTagBodies(itemXml, 'options')[0] ?? '', 'item').flatMap((optXml) => {
+      const value = extractFirstTagText(optXml, 'value');
+      if (!value) return [];
+      const optLabel = extractFirstTagText(optXml, 'label');
+      return [optLabel ? { value, label: optLabel } : { value }];
+    });
+    fields.push({
+      id,
+      type,
+      label,
+      ...(placeholder ? { placeholder } : {}),
+      ...(required !== undefined ? { required } : {}),
+      ...(defaultRaw !== undefined ? { defaultValue: defaultRaw } : {}),
+      ...(options.length > 0 ? { options } : {}),
+    });
   }
 
-  const actionsContainer = extractAllTagBodies(cleaned, 'actions')[0];
-  const actions: Data[] = [];
-  if (actionsContainer) {
-    for (const actXml of extractAllTagBodies(actionsContainer, 'item')) {
-      const id = extractFirstTagText(actXml, 'id');
-      const label = extractFirstTagText(actXml, 'label');
-      if (!id || !label) continue;
-      const style = extractFirstTagText(actXml, 'style');
-      actions.push({
-        id,
-        label,
-        ...(style ? { style } : {}),
-      });
-    }
-  }
+  const actions = extractAllTagBodies(extractAllTagBodies(cleaned, 'actions')[0] ?? '', 'item').flatMap((actXml) => {
+    const id = extractFirstTagText(actXml, 'id');
+    const label = extractFirstTagText(actXml, 'label');
+    if (!id || !label) return [];
+    const style = extractFirstTagText(actXml, 'style');
+    return [{ id, label, ...(style ? { style } : {}) }];
+  });
 
   return {
     title,
@@ -360,44 +335,95 @@ function trailingPartialTriggerLength(text: string): number {
   return 0;
 }
 
-function findBlockCloseEnd(buf: string): number {
+function findBlockCloseEnd(buf: string, isFinal: boolean): number {
   const lower = buf.toLowerCase();
-  if (lower.startsWith('<minimax:tool_call')) {
-    const idx = lower.indexOf('</minimax:tool_call>');
-    if (idx < 0) return -1;
-    let end = idx + '</minimax:tool_call>'.length;
-    const trailing = TRAILING_NOISE_RE.exec(buf.slice(end));
-    if (trailing) end += trailing[0].length;
-    return end;
-  }
-  if (lower.startsWith('<tool_call')) {
-    const idx = lower.indexOf('</tool_call>');
-    if (idx < 0) return -1;
-    let end = idx + '</tool_call>'.length;
-    const trailing = TRAILING_NOISE_RE.exec(buf.slice(end));
-    if (trailing) end += trailing[0].length;
-    return end;
-  }
-  if (lower.startsWith('<invoke')) {
-    const invokeClose = lower.indexOf('</invoke>');
-    if (invokeClose < 0) return -1;
-    let end = invokeClose + '</invoke>'.length;
-    const rest = buf.slice(end);
+  const closeToken = lower.startsWith('<minimax:tool_call')
+    ? '</minimax:tool_call>'
+    : lower.startsWith('<tool_call')
+      ? '</tool_call>'
+      : lower.startsWith('<invoke')
+        ? '</invoke>'
+        : undefined;
+  if (!closeToken) return -1;
+  const idx = lower.indexOf(closeToken);
+  if (idx < 0) return -1;
+  let end = idx + closeToken.length;
+  const rest = buf.slice(end);
+  if (closeToken === '</invoke>') {
     // If MiniMax delimiter or `</tool_call>` follows immediately, wait for or consume it.
-    const restTrimmed = rest.trimStart();
+    const restTrimmedLower = rest.trimStart().toLowerCase();
     if (
-      restTrimmed.length > 0 &&
-      (']<]minimax[>[</tool_call>'.startsWith(restTrimmed.toLowerCase()) ||
-        '</tool_call>'.startsWith(restTrimmed.toLowerCase())) &&
-      !restTrimmed.toLowerCase().includes('</tool_call>')
+      (!isFinal && restTrimmedLower.length === 0 && lower.includes(MINIMAX_DELIM_LOWER)) ||
+      (restTrimmedLower.length > 0 &&
+        (']<]minimax[>[</tool_call>'.startsWith(restTrimmedLower) || '</tool_call>'.startsWith(restTrimmedLower)) &&
+        !restTrimmedLower.includes('</tool_call>'))
     ) {
       return -1;
     }
-    const trailing = TRAILING_NOISE_RE.exec(rest);
-    if (trailing) end += trailing[0].length;
-    return end;
   }
-  return -1;
+  const trailing = TRAILING_NOISE_RE.exec(rest);
+  if (trailing) end += trailing[0].length;
+  return end;
+}
+
+const NESTED_TOOL_CALL_TRIGGERS = ['<minimax:tool_call', '<invoke ', '<invoke\t', '<invoke\n'];
+
+function matchesPrefixOrStart(text: string, prefix: string): boolean {
+  return text.startsWith(prefix) || (text.length > 0 && prefix.startsWith(text));
+}
+
+/**
+ * Returns the number of leading bytes that can be safely flushed back to prose when a
+ * captured `<invoke ...>` or `<tool_call>` opening tag closes without matching any
+ * exposed tool name or MiniMax delimiter (preventing 48 KB stream stalls on ordinary prose).
+ */
+function canReleaseCapturedPrefix(buf: string, exposedToolNames?: ReadonlySet<string>): number {
+  const lower = buf.toLowerCase();
+  if (lower.startsWith('<minimax:tool_call')) return 0;
+
+  const openEnd = buf.indexOf('>');
+  if (openEnd < 0) {
+    return buf.indexOf('<', 1) >= 0 || buf.length > MAX_OPEN_TAG_BYTES ? 1 : 0;
+  }
+
+  const openTag = buf.slice(0, openEnd + 1);
+  const afterOpen = buf.slice(openEnd + 1);
+  const trimmedAfter = afterOpen.trimStart();
+  const trimmedAfterLower = trimmedAfter.toLowerCase();
+  const maybeMiniMax = matchesPrefixOrStart(trimmedAfterLower, MINIMAX_DELIM_LOWER);
+
+  if (lower.startsWith('<invoke')) {
+    const toolName = INVOKE_OPEN_RE.exec(openTag)?.[1]?.trim();
+    if (toolName && exposedToolNames?.has(toolName)) return 0;
+    if (maybeMiniMax) return 0;
+    if (trimmedAfter.length === 0) return afterOpen.length > MAX_POST_OPEN_WHITESPACE ? openEnd + 1 : 0;
+    return openEnd + 1;
+  }
+
+  if (lower.startsWith('<tool_call')) {
+    if (maybeMiniMax) return 0;
+    if (trimmedAfter.length === 0) return afterOpen.length > MAX_POST_OPEN_WHITESPACE ? openEnd + 1 : 0;
+    if (!exposedToolNames || exposedToolNames.size === 0) {
+      return matchesPrefixOrStart(trimmedAfterLower, '<minimax:tool_call') ? 0 : openEnd + 1;
+    }
+    if (trimmedAfter[0] === '{') {
+      const nameMatch = JSON_NAME_FIELD_RE.exec(trimmedAfter);
+      if (nameMatch) {
+        return exposedToolNames.has(nameMatch[1]!.trim()) ? 0 : openEnd + 1;
+      }
+      return trimmedAfter.length > MAX_OPEN_TAG_BYTES ? openEnd + 1 : 0;
+    }
+    if (trimmedAfter[0] === '<') {
+      if (!NESTED_TOOL_CALL_TRIGGERS.some((trigger) => matchesPrefixOrStart(trimmedAfterLower, trigger))) {
+        return openEnd + 1;
+      }
+      if (trimmedAfterLower.startsWith('<minimax:tool_call')) return 0;
+      return canReleaseCapturedPrefix(trimmedAfter, exposedToolNames) > 0 ? openEnd + 1 : 0;
+    }
+    return openEnd + 1;
+  }
+
+  return 0;
 }
 
 export interface LeakedToolMarkupStreamFilter {
@@ -443,38 +469,34 @@ export function createLeakedToolMarkupStreamFilter(
 
   const drain = (isFinal: boolean): string => {
     let out = '';
+    const emitText = (chunk: string) => {
+      if (!chunk) return;
+      out += chunk;
+      advanceCodeState(chunk);
+    };
     while (pending.length > 0) {
       if (capturingBlock) {
-        const closeEnd = findBlockCloseEnd(pending);
+        const closeEnd = findBlockCloseEnd(pending, isFinal);
         if (closeEnd >= 0) {
           const rawBlock = pending.slice(0, closeEnd);
           pending = pending.slice(closeEnd);
           capturingBlock = false;
-          const result = emitBlock(rawBlock);
-          if (result) {
-            out += result;
-            advanceCodeState(result);
-          }
+          emitText(emitBlock(rawBlock));
+          continue;
+        }
+        const releaseLen = canReleaseCapturedPrefix(pending, options.exposedToolNames);
+        if (releaseLen > 0) {
+          const released = pending.slice(0, releaseLen);
+          pending = pending.slice(releaseLen);
+          capturingBlock = false;
+          emitText(released);
           continue;
         }
         if (isFinal || pending.length >= MAX_BUFFERED_LEAK_BYTES) {
           const rawBlock = pending;
           pending = '';
           capturingBlock = false;
-          const info = extractToolNameFromBlock(rawBlock);
-          if (shouldStripCandidateBlock(info, options.exposedToolNames)) {
-            const recoveredBlock = allowCardRecovery ? tryRecoverInteractiveCard(info.toolName, info.inner) : undefined;
-            if (recoveredBlock) options.onRecoveredCard?.(recoveredBlock);
-            options.onStripped?.({
-              toolName: info.toolName,
-              bytesStripped: rawBlock.length,
-              recoveredCard: Boolean(recoveredBlock),
-            });
-          } else {
-            out += rawBlock;
-            advanceCodeState(rawBlock);
-          }
-          break;
+          emitText(emitBlock(rawBlock));
         }
         break;
       }
@@ -482,11 +504,7 @@ export function createLeakedToolMarkupStreamFilter(
       const probeState = { ...codeState };
       const leakIdx = findLeakStartOutsideCode(pending, probeState);
       if (leakIdx >= 0) {
-        const safePrefix = pending.slice(0, leakIdx);
-        if (safePrefix) {
-          out += safePrefix;
-          advanceCodeState(safePrefix);
-        }
+        emitText(pending.slice(0, leakIdx));
         pending = pending.slice(leakIdx);
         capturingBlock = true;
         continue;
@@ -501,11 +519,7 @@ export function createLeakedToolMarkupStreamFilter(
 
       const holdLen = trailingPartialTriggerLength(pending);
       if (holdLen > 0) {
-        const emitNow = pending.slice(0, pending.length - holdLen);
-        if (emitNow) {
-          out += emitNow;
-          advanceCodeState(emitNow);
-        }
+        emitText(pending.slice(0, pending.length - holdLen));
         pending = pending.slice(pending.length - holdLen);
         break;
       }

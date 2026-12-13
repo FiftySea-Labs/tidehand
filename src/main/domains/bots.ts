@@ -71,6 +71,7 @@ import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import { computeHarnessSessionKey } from '../context/session-keys';
 import { createTurnContextSessionStore } from '../context/turn-context';
+import { clearSessionHandoffApprovals } from '../models/dispatch-diagnostics';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import {
   isEligibleDirectReplyPayload,
@@ -78,7 +79,7 @@ import {
   tryResolvePendingAskUserByMessage,
 } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
-import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
+import { deleteBotCascade, previewBotDeletion, purgeDeletedSessionStoreRows } from './bots/bot-deletion';
 import {
   assertPreparedBotSessionValid,
   bumpSessionHistoryEpoch,
@@ -998,19 +999,18 @@ export function createBots(
       return [...titles, ...messages].slice(0, 100);
     },
     'conversations.deletePreview': (input) => previewBotConversationDeletion(conversationOpsDeps, input),
-    'conversations.delete': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const row = getSession(botId, text(input.sessionId, 'sessionId', 200));
+    'conversations.delete': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const harnessKey = store.transaction(() => {
+        const row = getSession(botId, sessionId);
         version(row, input.expectedVersion);
         if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
         const relatedRuns = store.list<Run>('runs').filter((run) => run.request.target.sessionId === row.id);
         if (relatedRuns.some((run) => !terminal.has(run.status))) throw new HostError('CONVERSATION_BUSY');
         const ids = sourceIds(botId, row.id);
         const { policy: delPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
-        if (canCallerMutateBotMemory(delPolicy, botId)) {
-          invalidateSources(botId, ids);
-        }
+        if (canCallerMutateBotMemory(delPolicy, botId)) invalidateSources(botId, ids);
         invalidateCompactions(store, botId, ids);
         attachments?.removeSessionAttachments(botId, row.id);
         extras?.turnChanges?.removeForSession(botId, row.id);
@@ -1035,8 +1035,11 @@ export function createBots(
         store.remove('bot_sessions', row.id);
         turnContextSessions.delete(row.id);
         autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
-        return { sessionId: row.id };
-      }),
+        return purgeDeletedSessionStoreRows(store, botId, row.id);
+      });
+      clearSessionHandoffApprovals(harnessKey);
+      return { sessionId };
+    },
     'conversations.setPlanMode': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);

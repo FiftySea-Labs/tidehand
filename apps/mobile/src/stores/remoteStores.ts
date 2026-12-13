@@ -283,6 +283,31 @@ function isTerminalRunStatus(status: string | undefined): boolean {
   );
 }
 
+function isSameStructuredValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!isSameStructuredValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  let aDefined = 0;
+  for (const key of Object.keys(aRec)) {
+    if (aRec[key] === undefined) continue;
+    aDefined++;
+    if (!isSameStructuredValue(aRec[key], bRec[key])) return false;
+  }
+  let bDefined = 0;
+  for (const key of Object.keys(bRec)) {
+    if (bRec[key] !== undefined) bDefined++;
+  }
+  return aDefined === bDefined;
+}
+
 /**
  * Guards against stale batched deltas overwriting a newer `catchUpRun` snapshot
  * or regressing an already-settled terminal run state.
@@ -301,9 +326,19 @@ export function shouldApplyRunSnapshot(prev: MobileActiveRunStream | undefined, 
     prev.status === next.status &&
     prev.text === next.text &&
     prev.reasoningText === next.reasoningText &&
-    prev.steps.length === next.steps.length &&
     prev.startedAt === next.startedAt &&
-    isSameMessageTriggerMeta(prev.trigger, next.trigger)
+    prev.endedAt === next.endedAt &&
+    prev.error === next.error &&
+    isSameMessageTriggerMeta(prev.trigger, next.trigger) &&
+    isSameStructuredValue(prev.steps, next.steps) &&
+    isSameStructuredValue(prev.stepNotes, next.stepNotes) &&
+    isSameStructuredValue(prev.stepResults, next.stepResults) &&
+    isSameStructuredValue(prev.uiBlocks, next.uiBlocks) &&
+    isSameStructuredValue(
+      (prev as MobileActiveRunStream & { steeredInputs?: unknown }).steeredInputs,
+      (next as MobileActiveRunStream & { steeredInputs?: unknown }).steeredInputs,
+    ) &&
+    isSameStructuredValue(prev.errorDetail, next.errorDetail)
   ) {
     return false;
   }

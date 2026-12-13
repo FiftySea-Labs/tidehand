@@ -159,11 +159,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
     });
     // Clear only after the transaction commits so a storage failure never drops buffered events.
-    if (entry.pendingEvents === eventsToPersist) {
-      entry.pendingEvents = [];
-    } else {
-      entry.pendingEvents = entry.pendingEvents.slice(eventsToPersist.length);
-    }
+    entry.pendingEvents =
+      entry.pendingEvents === eventsToPersist ? [] : entry.pendingEvents.slice(eventsToPersist.length);
     entry.lastPersistedAt = now();
   }
 
@@ -250,11 +247,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         }
       }
     };
-    if (typeof store.afterCommit === 'function') {
-      store.afterCommit(dispatchEvents);
-    } else {
-      dispatchEvents();
-    }
+    if (typeof store.afterCommit === 'function') store.afterCommit(dispatchEvents);
+    else dispatchEvents();
     return next;
   }
 
@@ -264,37 +258,47 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   }
 
   function finish(id: string, prepared: PreparedRun | undefined, status: RunStatus, patch: Partial<Run> = {}) {
-    // Flush already-broadcast streaming deltas in their own transaction before entering the
-    // terminal settlement transaction so a `domains.settle()` rollback never drops buffered
-    // reasoning/text or regresses `lastSeq` below what live clients have already received.
+    // Pre-flush buffered streaming deltas before the settlement transaction so rollbacks never regress `lastSeq`.
     try {
       flushLiveRunToStore(id);
     } catch {
-      // Best-effort pre-flush; `update()` below will retry inside the settlement path.
+      // Best-effort pre-flush; `update()` retries inside the settlement path.
     }
     let settledOk = false;
     try {
       store.transaction(() => {
         const previous = get(id);
+        if (!previous) throw new HostError('NOT_FOUND');
+        if (terminal(previous.status)) return;
         const mcpAuthRequired = consumeRunMcpAuthRequired(store, id);
         const patchWithMcpAuth =
           mcpAuthRequired && !patch.result?.mcpAuthRequired
-            ? { ...patch, result: { ...(previous?.result ?? {}), ...(patch.result ?? {}), mcpAuthRequired } }
+            ? { ...patch, result: { ...(previous.result ?? {}), ...(patch.result ?? {}), mcpAuthRequired } }
             : patch;
-        const finalizedPatch = previous
-          ? finalizePendingUiBlocks(previous, status, patchWithMcpAuth, now)
-          : patchWithMcpAuth;
-        const next = update(
-          id,
-          'settled',
-          { status, endedAt: now(), ...finalizedPatch },
-          {
+        const basePatch: Partial<Run> = {
+          status,
+          endedAt: now(),
+          ...finalizePendingUiBlocks(previous, status, patchWithMcpAuth, now),
+        };
+        const candidateNext: Run = { ...previous, ...basePatch, id, lastSeq: previous.lastSeq + 1 };
+        let committed: Run | undefined;
+        const commitSettledRun = (settlementPatch?: Partial<Run>): Run => {
+          if (committed) return committed;
+          const merged = settlementPatch ? { ...basePatch, ...settlementPatch } : basePatch;
+          committed = update(id, 'settled', merged, {
             status,
-            ...(finalizedPatch.error ? { error: finalizedPatch.error } : {}),
-            ...(finalizedPatch.errorDetail ? { errorDetail: finalizedPatch.errorDetail } : {}),
-          },
-        );
-        if (next.status === status) domains.settle(next, prepared);
+            ...(merged.error ? { error: merged.error } : {}),
+            ...(merged.errorDetail ? { errorDetail: merged.errorDetail } : {}),
+          });
+          return committed;
+        };
+        const settle = domains.settle as (
+          run: Run,
+          prep: PreparedRun | undefined,
+          opts?: { commitSettledRun?: (p?: Partial<Run>) => Run },
+        ) => Partial<Run> | undefined;
+        const extra = settle(candidateNext, prepared, { commitSettledRun });
+        if (!committed) commitSettledRun(extra);
       });
       settledOk = true;
     } catch {
@@ -313,9 +317,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       );
     }
     liveUsage.finishRun(id, Boolean(patch.usage || patch.result?.usage));
-    if (settledOk) {
-      markRunUsageReceiptsSettled(store.db, id);
-    }
+    if (settledOk) markRunUsageReceiptsSettled(store.db, id);
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
     const settled = get(id);

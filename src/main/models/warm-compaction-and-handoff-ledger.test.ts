@@ -382,6 +382,17 @@ test('S2.4d: pre-expiry auto-compaction isolates shared sessions from owner m1p1
         return 'Compacted summary of the shared conversation without leaking private data.';
       },
     });
+    for (const sid of [sharedSession.id, nativeCliSession.id, piSession.id]) {
+      compactor.recordWarmPrefixSnapshot(sid, {
+        botId: bot.id,
+        compactionId: 'root',
+        systemSegments: {
+          stable: [{ id: `sys:${sid}`, source: 'identity', content: 'Live captured system prompt' }],
+          context: [],
+          volatile: [],
+        },
+      });
+    }
 
     await compactor.runAutoCompactAsync(bot.id, sharedSession.id, { preExpiry: true });
     assert.equal(captured.length, 1);

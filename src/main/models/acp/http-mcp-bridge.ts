@@ -1038,21 +1038,8 @@ export async function createAcpToolBridge(
     const configPath = join(dir, 'tidehand-mcp-bridge-config.json');
     const scriptPath = join(dir, 'tidehand-mcp-bridge.mjs');
     const bridgeConfig = {
-      endpoint: toolUrl,
+      mcpUrl,
       token,
-      describeToolName: 'tool_describe',
-      runToolName: 'tool_call',
-      legacyDescribeToolName: DESCRIBE_TOOL_NAME,
-      legacyRunToolName: RUN_TOOL_NAME,
-      ...(usesCanonicalDiscovery
-        ? {
-            canonicalSearchToolName: originalToExposed.get('tool_search'),
-            canonicalDescribeToolName: originalToExposed.get('tool_describe'),
-            canonicalCallToolName: originalToExposed.get('tool_call'),
-          }
-        : {}),
-      eager,
-      deferred,
     };
     await Promise.all([
       writeFile(configPath, JSON.stringify(bridgeConfig), { mode: 0o600 }),

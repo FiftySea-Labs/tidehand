@@ -856,7 +856,12 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     };
   }
 
-  function settle(run: Run, prepared: PreparedRun | undefined) {
+  function settle(run: Run, prepared: PreparedRun | undefined): Partial<Run> | undefined {
+    let runPatch: Partial<Run> | undefined;
+    const patchRun = (patch: Partial<Run>) => {
+      run = { ...run, ...patch };
+      runPatch = { ...runPatch, ...patch };
+    };
     clearEphemeralRunClientContext(run.id);
     const commitTurnContext = pendingTurnContextCommits.get(run.id);
     pendingTurnContextCommits.delete(run.id);
@@ -883,8 +888,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       rawNoUpdateSignal,
     );
     if (hasGuardrailNotice) {
-      run = store.put<Run>('runs', {
-        ...run,
+      patchRun({
         result: {
           ...(run.result ?? {}),
           ...(unattendedBlocked ? { unattendedBlocked } : {}),
@@ -892,8 +896,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         },
       });
     } else if (rawNoUpdateSignal) {
-      run = store.put<Run>('runs', {
-        ...run,
+      patchRun({
         result: {
           ...(run.result ?? {}),
           noUpdate: true,
@@ -935,7 +938,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           autoCompactor.sessionIdle(run.request.executor.id, silentSessionId);
         }
       }
-      return;
+      return runPatch;
     }
 
     const isInternalProactiveReflection =
@@ -946,19 +949,17 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     });
     if (isInternalProactiveReflection || (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage)) {
       if (run.status === 'succeeded') {
-        store.put<Run>('runs', {
-          ...run,
+        patchRun({
           result: {
             ...(run.result ?? {}),
             ...(proactiveOutcome?.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
           },
         });
       }
-      return;
+      return runPatch;
     }
     if (proactiveOutcome?.feedbackBlock || proactiveOutcome?.urgent) {
-      run = store.put<Run>('runs', {
-        ...run,
+      patchRun({
         ...(proactiveOutcome.feedbackBlock
           ? { uiBlocks: [...(run.uiBlocks ?? []), proactiveOutcome.feedbackBlock] }
           : {}),
@@ -985,7 +986,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const sessionId = run.request.target.sessionId;
     const session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
     if (!session || session.botId !== run.request.executor.id || store.get(STORE_TABLES.messages, 'run:' + run.id))
-      return;
+      return runPatch;
     const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
     const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
     const isWaitWake = run.request.origin?.kind === 'wait_wake';
@@ -1000,7 +1001,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           observeAndMaybeCompact(bot, session, run, prepared);
         }
       }
-      return;
+      return runPatch;
     }
     const shouldMarkSessionUnread =
       (completed ||
@@ -1184,6 +1185,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         });
       }
     }
+    return runPatch;
   }
 
   return { prepare, settle };

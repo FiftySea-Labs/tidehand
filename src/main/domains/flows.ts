@@ -1265,7 +1265,7 @@ export function createFlows(
       },
     };
   }
-  function settle(run: Run, prepared: PreparedRun | undefined) {
+  function settle(run: Run, prepared: PreparedRun | undefined): Partial<Run> | undefined {
     const definitionVersion = prepared?.metadata?.definitionVersion;
     const changeSet = turnChanges?.finalizeTurn(run, {
       onAsyncChangeSet: (asyncChangeSet) => {
@@ -1300,12 +1300,11 @@ export function createFlows(
         }
       },
     });
-    if (typeof definitionVersion !== 'number') return;
+    if (typeof definitionVersion !== 'number') return undefined;
 
     const preRunSkip = prepared?.metadata?.preRunSkip as { mode?: string; reason?: string } | undefined;
     if (preRunSkip) {
-      store.put<Run>('runs', {
-        ...run,
+      return {
         result: {
           ...run.result,
           definitionVersion,
@@ -1314,8 +1313,7 @@ export function createFlows(
           ...(preRunSkip.mode ? { preRunGuardMode: preRunSkip.mode } : {}),
           ...(preRunSkip.reason ? { noUpdateReason: preRunSkip.reason } : {}),
         },
-      });
-      return;
+      };
     }
 
     const stepResults = prepared?.metadata?.stepResults;
@@ -1376,8 +1374,7 @@ export function createFlows(
     const { dagCheckpoint: priorCheckpoint, noUpdate: _priorNoUpdate, ...baseResult } = (run.result ?? {}) as Data;
     const preservedCheckpoint =
       run.status !== 'succeeded' ? (prepared?.metadata?.dagCheckpoint ?? priorCheckpoint) : undefined;
-    store.put<Run>(STORE_TABLES.runs, {
-      ...run,
+    return {
       result: {
         ...baseResult,
         definitionVersion,
@@ -1395,7 +1392,7 @@ export function createFlows(
         ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
         ...(guardrailNotices.browserAuthRequired ? { browserAuthRequired: guardrailNotices.browserAuthRequired } : {}),
       },
-    });
+    };
   }
 
   return {

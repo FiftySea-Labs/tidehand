@@ -19,6 +19,18 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
 }
 
 /**
+ * Canonical predicate for whether a run must fail closed immediately on
+ * implicit tool approval gates instead of pausing in `waiting_approval`.
+ * Covers all unattended origins (schedules, webhooks, watchers, proactive)
+ * as well as detached async background tasks (`asyncTask` / `detachFromParent`).
+ */
+export function shouldFailClosedOnApproval(run: Run): boolean {
+  return (
+    isUnattendedFailClosedRun(run) || run.request.origin?.asyncTask === true || run.request.detachFromParent === true
+  );
+}
+
+/**
  * Returns true only for genuine interactive human-initiated `bot_message` turns
  * (excluding webhook, wait_wake, watcher, schedule, proactive, or unattended runs).
  */
@@ -52,12 +64,5 @@ export function isBrowserHandoffUnavailable(
     readonly isNativeGroupChat: boolean;
   },
 ): boolean {
-  return (
-    isUnattendedFailClosedRun(run) ||
-    ctx.nonOwnerRun ||
-    ctx.isGroupChannel ||
-    ctx.isNativeGroupChat ||
-    run.request.origin?.asyncTask === true ||
-    run.request.detachFromParent === true
-  );
+  return shouldFailClosedOnApproval(run) || ctx.nonOwnerRun || ctx.isGroupChannel || ctx.isNativeGroupChat;
 }

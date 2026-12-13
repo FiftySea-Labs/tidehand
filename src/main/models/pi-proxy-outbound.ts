@@ -871,7 +871,10 @@ export async function dispatchPiProxyUpstreamWithRetry(params: {
     ) {
       let probed: Awaited<ReturnType<typeof probePreOutputSseStream>>;
       try {
-        probed = await probePreOutputSseStream(dispatched.upstream.body);
+        probed = await probePreOutputSseStream(dispatched.upstream.body, {
+          signal: params.dispatchParams.upstreamSignal,
+          onActivity: params.onActivity,
+        });
       } catch (probeErr) {
         if (params.canRetry() && isTransientUpstreamStreamError(probeErr)) {
           const counts = params.consumeRetryBudget();
