@@ -16,6 +16,8 @@ export const CHANNEL_ERROR_HYSTERESIS_MS = 30_000;
 export const INBOX_UNDO_TTL_MS = 5 * 60_000;
 export const INBOX_MAX_UNDO_ENTRIES = 64;
 export const MAX_INBOX_DETAIL_TEXT_LENGTH = 2_000;
+/** Cumulative UTF-8 byte budget for optional `feedback_block` `messageText` payloads per snapshot (well below Relay's 700 KiB frame limit). */
+export const MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES = 180 * 1024;
 
 export function clipInboxText(value: unknown, max = 260): string {
   if (typeof value !== 'string') return '';

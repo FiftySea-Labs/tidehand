@@ -44,6 +44,7 @@ import {
   collectActiveBotSessionReadState,
   formatInboxRunFailureText,
   isReadPureProactiveFeedbackBlock,
+  MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES,
   type InboxProactiveConfigRow as ProactiveConfigRow,
   type InboxSourceContext,
   type InboxSourceProvider,
@@ -830,6 +831,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .slice(0, 120);
 
+    let feedbackDetailBytesUsed = 0;
     for (const msg of recentMsgs) {
       if (!ctx.activeBotIds.has(msg.botId) || !activeSessionIds.has(msg.sessionId)) continue;
       const sessionReadAt = readCursorBySessionId.get(msg.sessionId) ?? 0;
@@ -839,7 +841,17 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
         if (isReadPureProactiveFeedbackBlock(block, msg.createdAt, sessionReadAt)) continue;
         const botName = ctx.botNames.get(msg.botId) ?? msg.botId;
         const at = msg.createdAt ?? ctx.nowMs;
-        const fullMessageText = boundInboxDetailText(msg.text);
+        const rawFullMessageText = boundInboxDetailText(msg.text);
+        const normReason = typeof block.reason === 'string' ? block.reason.replace(/\s+/g, ' ').trim() : '';
+        const normMsg = rawFullMessageText.replace(/\s+/g, ' ').trim();
+        let attachedMessageText: string | undefined;
+        if (rawFullMessageText && !(normReason && normReason.includes(normMsg))) {
+          const msgBytes = Buffer.byteLength(rawFullMessageText, 'utf8');
+          if (feedbackDetailBytesUsed + msgBytes <= MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES) {
+            attachedMessageText = rawFullMessageText;
+            feedbackDetailBytesUsed += msgBytes;
+          }
+        }
         items.push({
           id: makeInboxItemId('proactive_feedback', `${msg.id}:${block.id}`),
           kind: 'proactive_feedback',
@@ -861,7 +873,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
             messageId: msg.id,
             blockId: block.id,
             block,
-            ...(fullMessageText ? { messageText: fullMessageText } : {}),
+            ...(attachedMessageText ? { messageText: attachedMessageText } : {}),
           },
         });
       }

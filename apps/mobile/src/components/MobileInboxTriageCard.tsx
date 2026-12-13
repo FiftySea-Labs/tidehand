@@ -3,6 +3,7 @@ import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View
 import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import {
   estimateInboxCopyOverflow,
+  estimateTextLineOverflow,
   formatInboxDiagnosticDetails,
   formatLocalizedInboxTitle,
   resolveInboxItemFullCopy,
@@ -51,18 +52,17 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   const [expanded, setExpanded] = useState(false);
   const [titleClipped, setTitleClipped] = useState(false);
   const [summaryClipped, setSummaryClipped] = useState(false);
+  const [prevTextClipped, setPrevTextClipped] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
 
-  // Reset per-card local disclosure state when FlatList recycles cells across items.
+  // Reset per-card local disclosure state when FlatList recycles cells across items or hosts.
   useEffect(() => {
     setExpanded(false);
-    setTitleClipped(false);
-    setSummaryClipped(false);
     setDiagOpen(false);
     setSkillDiffOpen(false);
     setReplying(false);
     setReplyDraft('');
-  }, [item.id]);
+  }, [item.entity.hostId, item.id]);
 
   const tInbox = (key: string, params?: Record<string, string | number>) =>
     (tMobile as (l: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(language, key, params);
@@ -104,12 +104,24 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   })();
   const renderedTitle = fullCopy.title;
   const renderedSummary = fullCopy.summary;
+  const renderedPreviousText = fullCopy.previousText ?? '';
+
+  // Reset text-layout overflow measurements whenever displayed copy changes in place.
+  useEffect(() => {
+    setTitleClipped(false);
+    setSummaryClipped(false);
+    setPrevTextClipped(false);
+  }, [item.entity.hostId, item.id, renderedTitle, renderedSummary, renderedPreviousText]);
+
+  const previousTextOverflow =
+    prevTextClipped || (renderedPreviousText ? estimateTextLineOverflow(renderedPreviousText, 1, 48) : false);
   const canExpand =
     expanded ||
     titleClipped ||
     summaryClipped ||
-    estimateInboxCopyOverflow(renderedTitle, renderedSummary) ||
-    Boolean(fullCopy.previousText);
+    previousTextOverflow ||
+    estimateInboxCopyOverflow(renderedTitle, renderedSummary);
+  const isTextSelectable = expanded && !selectMode;
 
   const toggleExpanded = () => {
     if (!theme.reduceMotion && Platform.OS === 'ios') {
@@ -119,8 +131,8 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   };
 
   const handleCopyPress = () => {
-    if (selectMode && canBatch) {
-      onToggleSelect?.(item.id);
+    if (selectMode) {
+      if (canBatch) onToggleSelect?.(item.id);
       return;
     }
     if (canExpand) {
@@ -222,25 +234,40 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </View>
         ) : null}
         <Pressable
-          disabled={!(selectMode && canBatch) && (!canExpand || expanded)}
+          disabled={selectMode ? !canBatch : !canExpand || expanded}
           onPress={handleCopyPress}
-          accessibilityRole={selectMode && canBatch ? 'checkbox' : !expanded && canExpand ? 'button' : undefined}
-          accessibilityState={!selectMode && canExpand && !expanded ? { expanded: false } : undefined}
+          accessibilityRole={
+            selectMode ? (canBatch ? 'checkbox' : undefined) : !expanded && canExpand ? 'button' : undefined
+          }
+          accessibilityState={
+            selectMode
+              ? canBatch
+                ? { checked: Boolean(selected) }
+                : undefined
+              : !expanded && canExpand
+                ? { expanded: false }
+                : undefined
+          }
           style={styles.copyRegion}
         >
-          {fullCopy.previousText ? (
+          {renderedPreviousText ? (
             <Text
               style={[styles.previousText, { color: theme.colors.muted }]}
               numberOfLines={expanded ? undefined : 1}
-              selectable={expanded}
+              selectable={isTextSelectable}
+              onTextLayout={(e) => {
+                if (!expanded && e.nativeEvent.lines.length > 1) {
+                  setPrevTextClipped(true);
+                }
+              }}
             >
-              {fullCopy.previousText}
+              {renderedPreviousText}
             </Text>
           ) : null}
           <Text
             style={[styles.title, { color: theme.colors.text }]}
             numberOfLines={expanded ? undefined : 3}
-            selectable={expanded}
+            selectable={isTextSelectable}
             onTextLayout={(e) => {
               if (!expanded && e.nativeEvent.lines.length > 3) {
                 setTitleClipped(true);
@@ -253,7 +280,7 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
             <Text
               style={[styles.summary, { color: theme.colors.textSecondary }]}
               numberOfLines={expanded ? undefined : 3}
-              selectable={expanded}
+              selectable={isTextSelectable}
               onTextLayout={(e) => {
                 if (!expanded && e.nativeEvent.lines.length > 3) {
                   setSummaryClipped(true);

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { UnifiedInboxItem } from './inbox';
-import { estimateInboxCopyOverflow, formatInboxDiagnosticDetails, resolveInboxItemFullCopy } from './inbox-card-copy';
+import {
+  estimateInboxCopyOverflow,
+  estimateTextLineOverflow,
+  formatInboxDiagnosticDetails,
+  resolveInboxItemFullCopy,
+} from './inbox-card-copy';
 
 function makeItem(overrides: Partial<UnifiedInboxItem>): UnifiedInboxItem {
   return {
@@ -169,4 +174,63 @@ test('resolveInboxItemFullCopy handles memory_candidate, follow_up, failed runs,
   assert.equal(sysAlert.sourceLinkKind, 'none');
   assert.equal(sysAlert.summary, 'API key rejected with HTTP 401');
   assert.equal(estimateInboxCopyOverflow('Short title', 'Short summary'), false);
+});
+
+test('CR regressions: CJK visual width overflow, skill/watcher/privilege full payload, and diagnostic dedup', () => {
+  // 1. CJK 75-char single paragraph and 70-char 2-paragraph summaries overflow 3 lines on iPhone.
+  const cjk75 = '一'.repeat(75);
+  assert.equal(estimateInboxCopyOverflow('Initiative', cjk75), true);
+
+  const cjk2Paragraphs = `${'一'.repeat(35)}\n${'二'.repeat(35)}`;
+  assert.equal(estimateInboxCopyOverflow('Initiative', cjk2Paragraphs), true);
+
+  // AttentionCard 4-line quote box with 92 CJK chars overflows.
+  const quoteCjk92 = '字'.repeat(92);
+  assert.equal(estimateTextLineOverflow(quoteCjk92, 4, 44), true);
+
+  // Desktop 4-line clamp does NOT false-positive on 3 short lines (161 ASCII chars).
+  const desktop3Lines = `${'a'.repeat(53)}\n${'b'.repeat(53)}\n${'c'.repeat(53)}`;
+  assert.equal(estimateTextLineOverflow(desktop3Lines, 4, 84), false);
+
+  // 2. skill_learning_suggestion, schedule_or_watcher_paused, remote_privilege_elevated read full payload fields.
+  const longRationale = `${'Detailed rationale line for updating skill guidance. '.repeat(8)}End.`;
+  const skillItem = resolveInboxItemFullCopy(
+    makeItem({
+      kind: 'skill_learning_suggestion',
+      title: 'Clipped skill summary…',
+      summary: `${longRationale.slice(0, 279)}…`,
+      payload: {
+        targetSkillName: 'release-ops',
+        summary: 'Add pre-flight checksum verification before publishing artifacts',
+        rationale: longRationale,
+      },
+    }),
+  );
+  assert.equal(skillItem.title, 'release-ops · Add pre-flight checksum verification before publishing artifacts');
+  assert.equal(skillItem.summary, longRationale);
+
+  const watcherFull = 'Watcher paused because the target folder generated 120 rapid events in 10 seconds. '
+    .repeat(4)
+    .trim();
+  const pausedItem = resolveInboxItemFullCopy(
+    makeItem({
+      kind: 'schedule_or_watcher_paused',
+      group: 'fix',
+      title: 'Docs Watcher',
+      summary: `${watcherFull.slice(0, 120)}…`,
+      payload: { kind: 'watcher', pausedReason: watcherFull },
+    }),
+  );
+  assert.equal(pausedItem.summary, watcherFull);
+
+  // 3. formatInboxDiagnosticDetails deduplicates repeated error lines.
+  const dedupDiag = formatInboxDiagnosticDetails({
+    error: 'Upstream connection reset by peer',
+    errorDetail: {
+      reason: 'Upstream connection reset by peer',
+      protocolMessage: 'Upstream   connection reset by peer',
+      errRef: 'runtime/NETWORK_RESET',
+    },
+  });
+  assert.equal(dedupDiag, 'Upstream connection reset by peer\nref: runtime/NETWORK_RESET');
 });

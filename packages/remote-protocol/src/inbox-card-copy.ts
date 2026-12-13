@@ -1,7 +1,7 @@
 /**
  * Shared full-copy and diagnostic presentation helpers for Unified Inbox cards.
  * Keeps Mobile and Desktop aligned on unclipped payload fields (deferred briefings,
- * proactive notes, memory candidates, follow-ups, and run failure diagnostics).
+ * proactive notes, memory candidates, follow-ups, skill suggestions, and run failure diagnostics).
  */
 
 import type { UnifiedInboxItem } from './inbox';
@@ -25,6 +25,9 @@ export interface ResolveInboxFullCopyOptions {
   /** Pre-localized summary override (e.g., `switch_offer` error summary). */
   localizedSummary?: string;
 }
+
+const WIDE_CHAR_RE =
+  /[\u1100-\u115F\u2E80-\u303E\u3040-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/;
 
 function cleanMultiline(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -54,6 +57,39 @@ function combineDistinctCopy(primary: string, secondary: string): string {
   if (!normB || normA === normB || normA.includes(normB)) return primary;
   if (normB.includes(normA)) return secondary;
   return `${primary}\n\n${secondary}`;
+}
+
+/**
+ * Computes approximate visual display width of a single line in half-width units:
+ * full-width CJK / East Asian characters count as 2 units, narrow/ASCII characters count as 1.
+ */
+export function visualTextWidth(line: string): number {
+  let width = 0;
+  for (const ch of line) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code > 0xffff || WIDE_CHAR_RE.test(ch)) {
+      width += 2;
+    } else {
+      width += 1;
+    }
+  }
+  return width;
+}
+
+/**
+ * Estimates whether a multiline string visually exceeds `maxLines` given a per-line
+ * half-width character capacity (`weightedCharsPerLine`, e.g., 46 ≈ 23 CJK or 46 Latin chars).
+ */
+export function estimateTextLineOverflow(text: string, maxLines: number, weightedCharsPerLine: number): boolean {
+  const trimmed = cleanMultiline(text);
+  if (!trimmed || maxLines <= 0 || weightedCharsPerLine <= 0) return false;
+  let totalLines = 0;
+  for (const segment of trimmed.split('\n')) {
+    const segWidth = visualTextWidth(segment);
+    totalLines += Math.max(1, Math.ceil(segWidth / weightedCharsPerLine));
+    if (totalLines > maxLines) return true;
+  }
+  return false;
 }
 
 /**
@@ -125,6 +161,45 @@ export function resolveInboxItemFullCopy(
     };
   }
 
+  if (item.kind === 'skill_learning_suggestion') {
+    const targetSkillName = cleanMultiline(payload.targetSkillName);
+    const rawTitle = cleanMultiline(payload.summary) || fallbackTitle;
+    const prefixedTitle =
+      targetSkillName && !rawTitle.startsWith(`${targetSkillName} ·`) ? `${targetSkillName} · ${rawTitle}` : rawTitle;
+    const rawSummary = cleanMultiline(payload.rationale) || fallbackSummary;
+    const summary = normalizeForCompare(rawSummary) === normalizeForCompare(prefixedTitle) ? '' : rawSummary;
+    return {
+      title: prefixedTitle,
+      summary,
+      isDeferredBriefing: false,
+      sourceLinkKind,
+    };
+  }
+
+  if (item.kind === 'schedule_or_watcher_paused') {
+    const detailReason = cleanMultiline(payload.pausedReason) || cleanMultiline(payload.reason);
+    const rawSummary = detailReason.length > fallbackSummary.length ? detailReason : fallbackSummary;
+    const summary = normalizeForCompare(rawSummary) === normalizeForCompare(fallbackTitle) ? '' : rawSummary;
+    return {
+      title: fallbackTitle,
+      summary,
+      isDeferredBriefing: false,
+      sourceLinkKind,
+    };
+  }
+
+  if (item.kind === 'remote_privilege_elevated') {
+    const fullDetail = cleanMultiline(payload.summary);
+    const rawSummary = fullDetail.length > fallbackSummary.length ? fullDetail : fallbackSummary;
+    const summary = normalizeForCompare(rawSummary) === normalizeForCompare(fallbackTitle) ? '' : rawSummary;
+    return {
+      title: fallbackTitle,
+      summary,
+      isDeferredBriefing: false,
+      sourceLinkKind,
+    };
+  }
+
   if (item.kind === 'failed_bot_turn' || item.kind === 'failed_flow_run') {
     const title = fallbackTitle;
     const rawSummary = cleanMultiline(options?.localizedSummary) || cleanMultiline(item.summary);
@@ -160,32 +235,33 @@ export function resolveInboxItemFullCopy(
 }
 
 /**
- * Deterministic overflow heuristic paired with native text-layout checks so expand toggles
- * stay reliable even when platform engines report clamped line counts.
+ * Deterministic CJK-aware visual overflow heuristic paired with native text-layout checks
+ * so expand toggles remain reliable even when platform engines report clamped line counts.
  */
 export function estimateInboxCopyOverflow(
   title: string,
   summary: string,
-  options?: { maxTitleChars?: number; maxSummaryChars?: number; maxLines?: number },
+  options?: {
+    maxLines?: number;
+    maxTitleLines?: number;
+    maxSummaryLines?: number;
+    titleWeightedCharsPerLine?: number;
+    summaryWeightedCharsPerLine?: number;
+  },
 ): boolean {
-  const maxTitleChars = options?.maxTitleChars ?? 68;
-  const maxSummaryChars = options?.maxSummaryChars ?? 84;
-  const maxLines = options?.maxLines ?? 3;
-  const check = (text: string, maxChars: number): boolean => {
-    const trimmed = text.trim();
-    if (!trimmed) return false;
-    const lines = trimmed.split('\n');
-    if (lines.length > maxLines) return true;
-    // Multi-paragraph content often overflows 3 visual lines once line breaks are respected.
-    if (lines.length >= 3 && trimmed.length > Math.floor(maxChars * 0.55)) return true;
-    return trimmed.length > maxChars;
-  };
-  return check(title, maxTitleChars) || check(summary, maxSummaryChars);
+  const maxTitleLines = options?.maxTitleLines ?? options?.maxLines ?? 3;
+  const maxSummaryLines = options?.maxSummaryLines ?? options?.maxLines ?? 3;
+  const titleWeightedCharsPerLine = options?.titleWeightedCharsPerLine ?? 42;
+  const summaryWeightedCharsPerLine = options?.summaryWeightedCharsPerLine ?? 46;
+  return (
+    estimateTextLineOverflow(title, maxTitleLines, titleWeightedCharsPerLine) ||
+    estimateTextLineOverflow(summary, maxSummaryLines, summaryWeightedCharsPerLine)
+  );
 }
 
 /**
- * Formats structured technical diagnostic details from a failed-run Inbox item payload.
- * Shared across Desktop and Mobile to keep failure inspection consistent.
+ * Formats structured technical diagnostic details from a failed-run Inbox item payload,
+ * deduplicating repeated error lines across `error`, `errorDetail.reason`, and `protocolMessage`.
  */
 export function formatInboxDiagnosticDetails(
   payload: Record<string, unknown> | undefined,
@@ -197,12 +273,15 @@ export function formatInboxDiagnosticDetails(
   const reason = typeof errorDetail?.reason === 'string' ? errorDetail.reason.trim() : '';
   const protocolMessage = typeof errorDetail?.protocolMessage === 'string' ? errorDetail.protocolMessage.trim() : '';
   const errRef = typeof errorDetail?.errRef === 'string' ? errorDetail.errRef.trim() : '';
-  const parts = [
-    rawError,
-    reason,
-    toolLoopSummary?.trim() ?? '',
-    protocolMessage,
-    errRef ? `ref: ${errRef}` : '',
-  ].filter(Boolean);
-  return parts.join('\n');
+  const candidates = [rawError, reason, toolLoopSummary?.trim() ?? '', protocolMessage, errRef ? `ref: ${errRef}` : ''];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of candidates) {
+    if (!part) continue;
+    const key = normalizeForCompare(part);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(part);
+  }
+  return unique.join('\n');
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LayoutAnimation, Platform, Pressable, StyleSheet, Text } from 'react-native';
-import { estimateInboxCopyOverflow } from '@tidehand/remote-protocol';
+import { estimateTextLineOverflow } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
@@ -24,10 +24,9 @@ export const ExpandablePreviewQuote = React.memo(function ExpandablePreviewQuote
   useEffect(() => {
     setExpanded(false);
     setClipped(false);
-  }, [props.resetKey]);
+  }, [props.resetKey, props.text]);
 
-  const canExpand =
-    expanded || clipped || estimateInboxCopyOverflow('', props.text, { maxSummaryChars: 112, maxLines });
+  const canExpand = expanded || clipped || estimateTextLineOverflow(props.text, maxLines, 44);
 
   const toggle = () => {
     if (!canExpand) return;

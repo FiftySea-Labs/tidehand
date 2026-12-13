@@ -27,16 +27,16 @@ User feedback and production inspection on iOS (`Inbox → Pending → Suggestio
 
 ## Requirements & Contracts
 
-### 1. Host Full-Copy Preservation (`src/main/domains/inbox-sources.ts`)
+### 1. Host Full-Copy Preservation (`src/main/domains/inbox-sources.ts`, `src/main/domains/inbox-types.ts`)
 
 - Keep `item.title` and `item.summary` backward-compatible for older clients.
-- Define `MAX_INBOX_DETAIL_TEXT_LENGTH = 2000` in `src/main/domains/inbox-sources.ts` (via a newline-preserving helper `boundInboxDetailText(value, max)`).
-- For `proactive_feedback` (`subkind: 'feedback_block'`): add optional `messageText?: string` to `item.payload` (bounded to 2,000 characters, preserving original line breaks) whenever `msg.text` is non-empty, so clients can render the complete proactive note even when `block.reason` is absent or terse.
-- Continue carrying complete structured fields already present in `payload` for `briefing` (`payload.briefing`), `memory_candidate` (`payload.text`, `payload.previousText`), `follow_up` (`payload.followUp`), `failed_bot_turn` / `failed_flow_run` (`payload.error`, `payload.errorDetail`), `switch_offer`, and `skill_learning_suggestion`.
+- Define `MAX_INBOX_DETAIL_TEXT_LENGTH = 2000` and `MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES = 180 * 1024` in `src/main/domains/inbox-types.ts` (via a newline-preserving helper `boundInboxDetailText(value, max)`).
+- For `proactive_feedback` (`subkind: 'feedback_block'`): add optional `messageText?: string` to `item.payload` (bounded to 2,000 characters, preserving original line breaks) whenever `msg.text` is non-empty, is not already covered by `block.reason`, and fits within the cumulative 180 KiB snapshot detail budget (guaranteeing `inbox.snapshot` never breaches the 700 KiB Relay frame ceiling).
+- Continue carrying complete structured fields already present in `payload` for `briefing` (`payload.briefing`), `memory_candidate` (`payload.text`, `payload.previousText`), `follow_up` (`payload.followUp`), `failed_bot_turn` / `failed_flow_run` (`payload.error`, `payload.errorDetail`), `switch_offer`, `schedule_or_watcher_paused`, `remote_privilege_elevated`, and `skill_learning_suggestion` (`payload.summary`, `payload.rationale`, `payload.diffPreview`).
 
 ### 2. Shared Full-Copy Presentation Resolver (`packages/remote-protocol/src/inbox-card-copy.ts`)
 
-Export pure helpers from `@tidehand/remote-protocol` (re-exported via `packages/remote-protocol/src/inbox.ts` and `packages/remote-protocol/src/index.ts`):
+Export pure helpers from `@tidehand/remote-protocol` (re-exported via `packages/remote-protocol/src/index.ts`):
 
 - `resolveInboxItemFullCopy(item, options?: { localizedTitle?: string; localizedSummary?: string }): InboxItemFullCopy`
   - Returns:
@@ -52,12 +52,13 @@ Export pure helpers from `@tidehand/remote-protocol` (re-exported via `packages/
     - `follow_up`: read full `payload.followUp.title` and `payload.followUp.reason` (when distinct from title).
     - `failed_bot_turn` / `failed_flow_run`: preserve `localizedTitle` (from `formatInboxRunFailureMessage`) when provided; omit redundant summary when it duplicates the title.
     - `switch_offer`: preserve `localizedSummary` (from `formatInboxRunFailureMessage`) when provided, falling back to `item.summary`.
-    - `skill_learning_suggestion`: preserve `targetSkillName · title` prefix and full `summary`.
+    - `skill_learning_suggestion`: read full `payload.summary` (prefixed with `targetSkillName ·` when non-redundant) and `payload.rationale`.
+    - `schedule_or_watcher_paused` / `remote_privilege_elevated`: read unclipped `payload.pausedReason` / `payload.reason` / `payload.summary` when fuller than `item.summary`.
     - All other kinds: preserve full `localizedTitle ?? item.title` and distinct `item.summary`.
-- `estimateInboxCopyOverflow(title: string, summary: string, options?: { maxTitleChars?: number; maxSummaryChars?: number }): boolean`
-  - Deterministic heuristic used alongside native layout measurement so expand controls remain reliable even when platform text engines report clamped line counts: returns `true` when `title` or `summary` contains multiple lines (`\n`) or exceeds conservative character thresholds (`maxTitleChars` default `72`, `maxSummaryChars` default `84`).
+- `estimateTextLineOverflow(text: string, maxLines: number, weightedCharsPerLine: number): boolean` & `estimateInboxCopyOverflow(title: string, summary: string, options?): boolean`
+  - CJK-aware visual-width estimator (counting full-width CJK / East Asian codepoints as width 2 and narrow characters as width 1, summing per-paragraph wrapped line estimates) paired with native layout measurement so expand controls trigger reliably on Chinese/English text without false positives (defaults: 3 lines at `titleWeightedCharsPerLine = 42`, `summaryWeightedCharsPerLine = 46` for Mobile cards; 4 lines at `44` for `AttentionCard` quote previews; 4 lines at `84` for Desktop triage cards).
 - `formatInboxDiagnosticDetails(payload: Record<string, unknown>, toolLoopSummary?: string): string`
-  - Shared formatter assembling raw diagnostic lines (`error`, `errorDetail.reason`, `toolLoopSummary`, `errorDetail.protocolMessage`, `ref: <errRef>`) used consistently by both Desktop and Mobile failure cards.
+  - Shared formatter assembling whitespace-deduplicated diagnostic lines (`error`, `errorDetail.reason`, `toolLoopSummary`, `errorDetail.protocolMessage`, `ref: <errRef>`) used consistently by both Desktop and Mobile failure cards.
 
 ### 3. Localization (`packages/i18n/src/catalogs/en/inbox.ts`, `packages/i18n/src/catalogs/zh-CN/inbox.ts`)
 
@@ -70,7 +71,7 @@ Add bilingual keys while reusing existing `inbox.action.openChat` and `inbox.act
 
 ### 4. Mobile Inbox Card Interaction (`apps/mobile/src/components/MobileInboxTriageCard.tsx`, `AttentionCard.tsx`, `app/(tabs)/inbox.tsx`)
 
-- **Header source link**: Replace the bare `>` icon button on `MobileInboxTriageCard` with a quiet labeled action (`Open in chat ›` / `View run ›` via `inbox.action.openChat` / `inbox.action.openRun`). Tapping anywhere else on the card never navigates away.
+- **Header source link**: Replace the bare `>` icon button on `MobileInboxTriageCard` with a quiet labeled action (`Open in chat ›` / `View run ›` via `inbox.action.openChat` / `inbox.action.openRun`). Tapping `View run ›` for a Flow item with `entity.runId` navigates directly to `/flows/[flowId]/runs/[runId]` (falling back to `/flows/[flowId]`). Tapping anywhere else on the card never navigates away.
 - **Deferred briefing transparency**: When `isDeferredBriefing` is true, display a subtle muted indicator (`Pending briefing · not yet posted in chat` / `待投递简报 · 尚未发入对话`) when expanded (or when truncated) so users know the full content is right on the card and not missing from chat.
 - **Inline expand / collapse for all 11 triage card kinds**:
   - In normal mode (`!selectMode`), wrap the copy region in a `<Pressable>` that toggles `expanded` whenever the card has overflow text, hidden `previousText`, or `diagnosticText` (or is already expanded). In `selectMode` for batch-eligible cards, tapping the body toggles selection cleanly.
@@ -95,7 +96,7 @@ Add bilingual keys while reusing existing `inbox.action.openChat` and `inbox.act
 
 ## Acceptance Criteria
 
-1. Tapping a truncated `MobileInboxTriageCard` (including `proactive_feedback` / `Initiative` deferred briefings, `feedback_block`, failed turns/flows, switch offers, memory candidates, follow-ups, skill suggestions, and health alerts) expands the full unclipped text in place with line breaks preserved and `selectable` enabled, and tapping again or tapping `Show less` collapses it back to 3 lines — without navigating to chat.
+1. Tapping a truncated `MobileInboxTriageCard` (including `proactive_feedback` / `Initiative` deferred briefings, `feedback_block`, failed turns/flows, switch offers, memory candidates, follow-ups, skill suggestions, and health alerts) expands the full unclipped text in place with line breaks preserved and `selectable` enabled (disabling the outer copy `Pressable` while expanded so long-press text selection never triggers accidental collapse), and tapping `Show less` collapses it back to 3 lines — without navigating to chat. In multi-select mode, non-batchable cards never expand and `selectable` is disabled so batch toggling stays conflict-free.
 2. Top-right navigation on `MobileInboxTriageCard` displays an explicit localized label (`在聊天中查看 ›` / `查看运行 ›` in zh-CN, `Open in chat ›` / `View run ›` in EN) and is the sole source-navigation trigger on the card.
 3. Deferred `pending_briefings` cards display their full `briefing.summary` (beyond the 260-character `item.summary` clip) on both Mobile and Desktop, and indicate their pending-briefing status so users are never confused if they open the chat.
 4. `feedback_block` cards preserve up to 2,000 characters of original message text in `payload.messageText` and display full copy on both Mobile and Desktop.

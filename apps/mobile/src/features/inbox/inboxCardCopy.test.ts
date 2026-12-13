@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import test from 'node:test';
-import { estimateInboxCopyOverflow, resolveInboxItemFullCopy, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import {
+  estimateInboxCopyOverflow,
+  estimateTextLineOverflow,
+  formatInboxDiagnosticDetails,
+  resolveInboxItemFullCopy,
+  type UnifiedInboxItem,
+} from '@tidehand/remote-protocol';
 import { tMobile } from '../../i18n';
+import { buildMobileEntitySourceRoute } from './inboxSourceRoute';
 
 test('Mobile inbox i18n keys exist for inline expansion, diagnostics, deferred briefing, and explicit source links', () => {
   assert.equal(tMobile('zh-CN', 'inbox.action.showMore'), '展开全文');
@@ -21,7 +26,7 @@ test('Mobile inbox i18n keys exist for inline expansion, diagnostics, deferred b
   assert.match(tMobile('en', 'inbox.status.deferredBriefing'), /Pending briefing/i);
 });
 
-test('MobileInboxTriageCard resolves full deferred briefing copy beyond 260-char host clip and detects overflow', () => {
+test('MobileInboxTriageCard resolves full deferred briefing copy beyond 260-char host clip and detects CJK overflow', () => {
   const longBriefing =
     '昨晚到今早两个例行任务出现新失败且都没有投递报告（持仓同步任务今晨运行失败且当日无运行记录；社区晨报任务运行被中断、会话无投递），当前处于信息缺失状态。\n\n进一步核查发现两项任务共享同一个默认模型路由，建议在确认模型连接恢复后分别手动补跑并核对写入结果。';
   const item: UnifiedInboxItem = {
@@ -61,23 +66,28 @@ test('MobileInboxTriageCard resolves full deferred briefing copy beyond 260-char
   assert.equal(fullCopy.summary, longBriefing);
   assert.equal(estimateInboxCopyOverflow(fullCopy.title, fullCopy.summary), true);
   assert.equal(fullCopy.sourceLinkKind, 'chat');
+
+  // 75-char CJK summary and 92-char AttentionCard quote preview trigger overflow reliably.
+  assert.equal(estimateInboxCopyOverflow('Initiative', '中'.repeat(75)), true);
+  assert.equal(estimateTextLineOverflow('字'.repeat(92), 4, 44), true);
+
+  // Short previousText does not falsely trigger overflow on 1-line check.
+  assert.equal(estimateTextLineOverflow('简短旧记忆', 1, 48), false);
+
+  // Diagnostic formatter deduplicates identical error strings.
+  assert.equal(
+    formatInboxDiagnosticDetails({
+      error: 'Timeout',
+      errorDetail: { reason: 'Timeout', protocolMessage: 'Timeout', errRef: 'runtime/TIMEOUT' },
+    }),
+    'Timeout\nref: runtime/TIMEOUT',
+  );
 });
 
-test('MobileInboxTriageCard wires explicit source link, inline expand toggle, selectable expanded text, and diagnostics', () => {
-  const cardPath = resolve(__dirname, '../../components/MobileInboxTriageCard.tsx');
-  const source = readFileSync(cardPath, 'utf8');
-
-  // Header source navigation uses explicit localized openChat / openRun labels instead of bare chevron.
-  assert.match(source, /inbox\.action\.openRun/);
-  assert.match(source, /inbox\.action\.openChat/);
-
-  // Copy region toggles inline expansion with Show full text / Show less, selectable text, and FlatList reset.
-  assert.match(source, /resolveInboxItemFullCopy/);
-  assert.match(source, /estimateInboxCopyOverflow/);
-  assert.match(source, /inbox\.action\.showMore/);
-  assert.match(source, /inbox\.action\.showLess/);
-  assert.match(source, /selectable=\{expanded\}/);
-  assert.match(source, /setExpanded\(false\)/);
-  assert.match(source, /inbox\.status\.deferredBriefing/);
-  assert.match(source, /inbox\.action\.diagnosticDetails/);
+test('buildMobileEntitySourceRoute navigates Flow items with runId directly to run detail', () => {
+  assert.equal(buildMobileEntitySourceRoute({ flowId: 'flow-1', runId: 'run-42' }), '/flows/flow-1/runs/run-42');
+  assert.equal(buildMobileEntitySourceRoute({ flowId: 'flow-1' }), '/flows/flow-1');
+  assert.equal(buildMobileEntitySourceRoute({ botId: 'bot-1', sessionId: 'sess-9' }), '/bots/bot-1?sessionId=sess-9');
+  assert.equal(buildMobileEntitySourceRoute({ groupId: 'grp-3', sessionId: 'gs-7' }), '/groups/grp-3?sessionId=gs-7');
+  assert.equal(buildMobileEntitySourceRoute({}), null);
 });

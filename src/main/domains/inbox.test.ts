@@ -1579,6 +1579,74 @@ test('proactive_feedback preserves full unclipped text in payload for briefings 
     assert.ok(fbItem);
     assert.ok(fbItem.summary.length <= 260);
     assert.equal(fbItem.payload.messageText, longFeedbackMsg.trim());
+
+    // Redundant messageText already covered by block.reason is omitted.
+    store.put('messages', {
+      id: 'm-dup-fb',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      role: 'assistant',
+      text: 'Exact duplicate notice.',
+      createdAt: now - 7_000,
+      uiBlocks: [
+        {
+          id: 'blk-dup-fb',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b-pro',
+          sourceLabel: 'Initiative',
+          reason: 'Exact duplicate notice.',
+          dataSources: [],
+          actions: [{ id: 'a2', label: 'Ack', prompt: 'Ack' }],
+          feedbackState: 'active',
+          createdAt: now - 7_000,
+        },
+      ],
+    });
+
+    // Cumulative messageText budget caps total bytes well below Relay's 700 KiB frame ceiling.
+    const bigCjkMsg = '详'.repeat(2_000);
+    for (let idx = 0; idx < 60; idx += 1) {
+      store.put('messages', {
+        id: `m-budget-${idx}`,
+        botId: 'b-pro',
+        sessionId: 's-pro',
+        role: 'assistant',
+        text: bigCjkMsg,
+        createdAt: now - 10_000 - idx * 10,
+        uiBlocks: [
+          {
+            id: `blk-budget-${idx}`,
+            kind: 'proactive_feedback',
+            sourceKind: 'heartbeat',
+            sourceKey: 'heartbeat:b-pro',
+            sourceLabel: 'Initiative',
+            dataSources: [],
+            actions: [{ id: `act-${idx}`, label: 'Check', prompt: 'Check' }],
+            feedbackState: 'active',
+            createdAt: now - 10_000 - idx * 10,
+          },
+        ],
+      });
+    }
+
+    const budgetedSnap = inbox.collectSnapshot();
+    const dupItem = budgetedSnap.items.find((i) => i.ref === 'm-dup-fb:blk-dup-fb');
+    assert.ok(dupItem);
+    assert.equal(dupItem.payload.messageText, undefined);
+
+    let totalAttachedBytes = 0;
+    let omittedCount = 0;
+    for (const it of budgetedSnap.items) {
+      if (it.kind !== 'proactive_feedback' || it.payload.subkind !== 'feedback_block') continue;
+      if (typeof it.payload.messageText === 'string') {
+        totalAttachedBytes += Buffer.byteLength(it.payload.messageText, 'utf8');
+      } else if (it.ref.startsWith('m-budget-')) {
+        omittedCount += 1;
+      }
+    }
+    assert.ok(totalAttachedBytes <= 180 * 1024, `expected <= 180 KiB, got ${totalAttachedBytes}`);
+    assert.ok(omittedCount > 0, 'expected older feedback_block items beyond budget to omit messageText');
   } finally {
     cleanup();
   }

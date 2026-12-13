@@ -373,6 +373,7 @@
   line-height: 20px;
   font-weight: 500;
   color: var(--text);
+  white-space: pre-wrap;
   word-break: break-word;
 }
 
