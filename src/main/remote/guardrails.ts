@@ -537,6 +537,27 @@ function inspectPrivilegeElevation(
   return undefined;
 }
 
+function normalizeRemoteCreateShellInput(store: Store, action: string, input: Data): Data {
+  if (action === 'remote.botCreate') {
+    return input.allowShell === true ? input : { ...input, allowShell: false };
+  }
+  if (action === 'remote.flowSave') {
+    const { id: flowId } = resolveEntityIdStrict(input, 'id', 'flowId');
+    const isAvatarOnlyPatch =
+      Boolean(flowId) &&
+      input.avatar !== undefined &&
+      Object.keys(input).every(
+        (key) => key === 'id' || key === 'flowId' || key === 'expectedVersion' || key === 'avatar',
+      );
+    if (isAvatarOnlyPatch) return input;
+    const existing = flowId ? store.get<Item>(STORE_TABLES.flows, flowId) : undefined;
+    if (!existing) {
+      return input.allowShell === true ? input : { ...input, allowShell: false };
+    }
+  }
+  return input;
+}
+
 /**
  * Authoritative host-side remote privilege and anti-misclick guardrail (M16 §2).
  *
@@ -771,12 +792,16 @@ export function evaluateRemoteGuardrail(
         };
       }
       const { confirmedHighRisk: _stripped, ...rest } = input;
-      return { allowed: true, normalizedInput: rest, privilegeElevation: elevation };
+      return {
+        allowed: true,
+        normalizedInput: normalizeRemoteCreateShellInput(store, action, rest),
+        privilegeElevation: elevation,
+      };
     }
-    if (Object.hasOwn(input, 'confirmedHighRisk')) {
-      const { confirmedHighRisk: _stripped, ...rest } = input;
-      return { allowed: true, normalizedInput: rest };
-    }
+    const baseInput = Object.hasOwn(input, 'confirmedHighRisk')
+      ? (({ confirmedHighRisk: _stripped, ...rest }) => rest)(input)
+      : input;
+    return { allowed: true, normalizedInput: normalizeRemoteCreateShellInput(store, action, baseInput) };
   }
 
   // L1: High-risk F10 tool approval requires explicit second confirmation and is always single-use.

@@ -8,6 +8,7 @@ import {
   type Item,
   type ModelSelection,
   type PromptMessage,
+  type PromptPart,
   type Store,
   type SystemSegments,
   type ToolDefinition,
@@ -345,8 +346,84 @@ export function selectHistoryWithinBudget<T extends ContextMessage>(
   };
 }
 
+function isPriorCompactionMessage(msg: ContextMessage): boolean {
+  return msg.role === 'system' && msg.id.startsWith('prior-compaction:') && msg.text.trim().length > 0;
+}
+
+function extractPriorCompactionBody(raw: string): string {
+  const lines = raw
+    .trim()
+    .split('\n')
+    .map((line) => line.trimEnd());
+  while (
+    lines.length > 0 &&
+    (/^(?:Earlier group summary|Earlier summary)\b/i.test(lines[0]!.trim()) ||
+      /^Compacted conversation summary\b/i.test(lines[0]!.trim()))
+  ) {
+    lines.shift();
+  }
+  return lines.join('\n').trim();
+}
+
+/**
+ * Normalizes leading `role: 'assistant'` turns in coalesced history (for example, mirrored
+ * `schedule_push` notices in a fresh or post-compaction IM DM session) so provider payloads
+ * always start with `role: 'user'` while preserving the assistant message text and keeping
+ * `coalescedHistoryIdGroups` and `coalescedHistoryMaxSeqs` aligned 1:1 with `coalescedHistory`.
+ */
+export function normalizeLeadingAssistantHistory(params: {
+  coalescedHistory: PromptMessage[];
+  coalescedHistoryIdGroups: string[][];
+  coalescedHistoryMaxSeqs: number[];
+  current: string;
+  currentParts?: PromptPart[];
+}): { current: string; currentParts?: PromptPart[] } {
+  const { coalescedHistory, coalescedHistoryIdGroups, coalescedHistoryMaxSeqs } = params;
+  let { current, currentParts } = params;
+  if (coalescedHistory[0]?.role !== 'assistant') {
+    return { current, currentParts };
+  }
+  const leadingContents: string[] = [];
+  const leadingIds: string[] = [];
+  let leadingMaxSeq = 0;
+  while (coalescedHistory[0]?.role === 'assistant') {
+    const item = coalescedHistory.shift()!;
+    if (item.content.trim()) leadingContents.push(item.content.trim());
+    leadingIds.push(...(coalescedHistoryIdGroups.shift() ?? []));
+    leadingMaxSeq = Math.max(leadingMaxSeq, coalescedHistoryMaxSeqs.shift() ?? 0);
+  }
+  if (leadingContents.length === 0) {
+    return { current, currentParts };
+  }
+  const wrapped = `<prior_assistant_message>\n${leadingContents.join('\n\n')}\n</prior_assistant_message>`;
+  const next = coalescedHistory[0];
+  if (next && next.role === 'user') {
+    next.content = next.content ? `${wrapped}\n\n${next.content}` : wrapped;
+    if (next.parts?.length) {
+      const updated = next.parts.map((part, idx) =>
+        idx === 0 && part.type === 'text' ? { type: 'text' as const, text: next.content } : part,
+      );
+      if (updated[0]?.type !== 'text') updated.unshift({ type: 'text', text: next.content });
+      next.parts = updated;
+    }
+    coalescedHistoryIdGroups[0] = [...leadingIds, ...(coalescedHistoryIdGroups[0] ?? [])];
+    coalescedHistoryMaxSeqs[0] = Math.max(leadingMaxSeq, coalescedHistoryMaxSeqs[0] ?? 0);
+  } else {
+    current = current ? `${wrapped}\n\n${current}` : wrapped;
+    if (currentParts?.length) {
+      const updated = currentParts.map((part, idx) =>
+        idx === 0 && part.type === 'text' ? { type: 'text' as const, text: current } : part,
+      );
+      if (updated[0]?.type !== 'text') updated.unshift({ type: 'text', text: current });
+      currentParts = updated;
+    }
+  }
+  return { current, currentParts };
+}
+
 /**
  * Builds a deterministic, source-attributed summary when compacting a conversation session.
+ * Preserves any rolling `prior-compaction:` summary entries alongside newly compacted turns.
  */
 export function buildCompactionSummary(messages: ContextMessage[], instructions?: string): string {
   const header = instructions?.trim()
@@ -354,6 +431,20 @@ export function buildCompactionSummary(messages: ContextMessage[], instructions?
     : 'Compacted conversation summary:';
   const lines: string[] = [header];
   let budget = MAX_COMPACTION_SUMMARY_CHARS - header.length - 32;
+  const priorBodies = messages
+    .filter(isPriorCompactionMessage)
+    .map((m) => extractPriorCompactionBody(m.text))
+    .filter(Boolean);
+  if (priorBodies.length > 0) {
+    const priorBudget = Math.max(400, Math.floor(budget * 0.55));
+    const mergedPrior = priorBodies.join('\n');
+    const clippedPrior =
+      mergedPrior.length > priorBudget ? `${mergedPrior.slice(0, priorBudget - 1).trimEnd()}…` : mergedPrior;
+    if (clippedPrior && clippedPrior.length + 1 <= budget) {
+      lines.push(clippedPrior);
+      budget -= clippedPrior.length + 1;
+    }
+  }
   const pairs = messages.filter((m) => m.role === 'user' || m.role === 'assistant');
   const head = pairs.slice(0, 4);
   const tail = pairs.length > 10 ? pairs.slice(-6) : pairs.slice(4);
@@ -639,8 +730,14 @@ export function selectEligibleCompactionMessages(messages: ContextMessage[], kee
  * of compacted turns while redacting obvious secret tokens and keeping the transcript under 48 KB.
  */
 export function buildCompactionPrompt(messages: ContextMessage[], instructions?: string): PromptMessage[] {
+  const priorSummaries = messages
+    .filter(isPriorCompactionMessage)
+    .map((m) => redactInlineSecrets(m.text, '[REDACTED]').trim())
+    .filter(Boolean);
+  const priorBlock =
+    priorSummaries.length > 0 ? priorSummaries.join('\n\n').slice(0, MAX_COMPACTION_SUMMARY_CHARS) : '';
   const kept: string[] = [];
-  let bytes = 0;
+  let bytes = priorBlock ? Buffer.byteLength(priorBlock, 'utf8') + 128 : 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
@@ -655,6 +752,12 @@ export function buildCompactionPrompt(messages: ContextMessage[], instructions?:
     kept.unshift(entry);
   }
   const focus = instructions?.trim() ? `\nExtra user focus: ${instructions.trim().slice(0, 300)}` : '';
+  const priorSection = priorBlock
+    ? `Earlier compacted summary (merge still-relevant facts, decisions, constraints, and unresolved items with the newer turns below rather than dropping them):\n${priorBlock}\n\n`
+    : '';
+  const turnHeading = priorBlock
+    ? `Compact and merge the following ${kept.length} newer conversation turns:${focus}`
+    : `Compact the following ${kept.length} conversation turns:${focus}`;
   return [
     {
       role: 'system',
@@ -669,7 +772,7 @@ export function buildCompactionPrompt(messages: ContextMessage[], instructions?:
     },
     {
       role: 'user',
-      content: `Compact the following ${kept.length} conversation turns:${focus}\n\n${kept.join('\n\n')}`,
+      content: `${priorSection}${turnHeading}\n\n${kept.join('\n\n')}`,
     },
   ];
 }

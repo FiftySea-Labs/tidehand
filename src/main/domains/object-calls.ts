@@ -280,7 +280,7 @@ export const DELEGATE_TO_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   description:
     'Delegate a focused task or question to another active specialist BOT and return its result (runs in an isolated call session with cycle and depth <= 3 protection).',
   guidance:
-    'Call list_bots first to pick the best specialist BOT by its summary. Provide all necessary context in request; never delegate to yourself.',
+    'Call list_bots first to pick the best specialist BOT by its summary. Provide all necessary context in request; never delegate to yourself. When reporting delegated findings back to the user, lead with items requiring user decision, action, or attention (one line each), followed by at most 3 brief points on what is new, omitting routine checks that found nothing and unchanged "all OK" boilerplate unless a full report was requested.',
   searchAlias: 'delegate_to_bot call_bot invoke_bot ask_bot send_message teammate 委托 交给其他bot 协作 调用助手',
   schema: delegateToBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

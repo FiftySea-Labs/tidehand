@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { Run } from '../../../../shared/host';
 import { mapRemoteTopicEventToRendererDispatch } from '../../../../main/desktop/remote-event-router';
 import {
+  applyCatchUpEventsToOverlay,
   applyRemoteRunEventOverlay,
   applySettledOverlay,
   applyStatusOverlay,
@@ -21,25 +22,33 @@ function makeRun(overrides: Partial<Run> = {}): Run {
   } as Run;
 }
 
-test('mergeRemoteRunOverlay handles cumulative, contained, overlapping, and disjoint deltas cleanly', () => {
-  // Cumulative overlay superset replaces older polled snapshot
-  assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hello ' }), { text: 'Hello world' }).text, 'Hello world');
+test('mergeRemoteRunOverlay reconciles sequenced and disjoint deltas without fuzzy overlap guessing', () => {
+  // Authoritative snapshot already caught up to overlay lastSeq trusts snapshot directly (no duplication)
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ text: 'Hello world', lastSeq: 5 }), { text: 'Hello ', lastSeq: 3 }).text,
+    'Hello world',
+  );
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ text: 'Hello world', lastSeq: 5 }), { text: 'world', lastSeq: 5 }).text,
+    'Hello world',
+  );
 
-  // Polled snapshot already contains an earlier prefix or suffix delta (no duplication)
-  assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hello world' }), { text: 'Hello ' }).text, 'Hello world');
-  assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hello world' }), { text: 'world' }).text, 'Hello world');
+  // Strictly-after sequenced delta appends cleanly
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ text: 'Hello world', lastSeq: 5 }), { text: '!', fromSeq: 6, lastSeq: 6 }).text,
+    'Hello world!',
+  );
 
-  // Suffix-prefix overlap merges cleanly without repeating overlapping text
-  assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hello world' }), { text: 'world!' }).text, 'Hello world!');
-
-  // Disjoint suffix appends cleanly, including single-character repeated letters
+  // Disjoint unsequenced suffix appends cleanly, including single-character repeated letters
   assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hello ' }), { text: 'world' }).text, 'Hello world');
   assert.equal(mergeRemoteRunOverlay(makeRun({ text: 'Hel' }), { text: 'lo' }).text, 'Hello');
 
-  // Status and reasoning overlay apply together
-  const merged = mergeRemoteRunOverlay(makeRun({ text: 'Ans', reasoning: 'Step 1 ' }), {
+  // Status and reasoning delta overlay apply together
+  const merged = mergeRemoteRunOverlay(makeRun({ text: 'Ans', reasoning: 'Step 1 ', lastSeq: 2 }), {
     text: 'wer',
-    reasoning: 'Step 1 -> Step 2',
+    reasoning: '-> Step 2',
+    fromSeq: 3,
+    lastSeq: 4,
     status: 'waiting_approval',
   });
   assert.equal(merged.text, 'Answer');
@@ -441,4 +450,201 @@ test('parseOverlayStep maps tool summary to step.summary without leaking it into
   assert.equal(failedStep?.summary, '{"frequency":"daily"}');
   assert.equal(failedStep?.error, 'MISSING_SCHEDULE_INSTRUCTION');
   assert.equal(failedStep?.errorDetail, 'instruction');
+});
+
+test('mergeRemoteRunOverlay preserves repeated suffix deltas without fuzzy suffix truncation', () => {
+  // 1. Repeated blank-line suffix (`base = "foo\n\n"`, `delta = "\n\n"`) must append, never drop.
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-repeat-nl',
+    type: 'run.delta',
+    seq: 3,
+    payload: { text: '\n\n', fromSeq: 3 },
+  });
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-repeat-nl', text: 'foo\n\n', lastSeq: 2 }), overlays['run-repeat-nl'])
+      .text,
+    'foo\n\n\n\n',
+  );
+
+  // 2. Repeated numeric suffix (`base = "100"`, `delta = "000"`) must append full delta ("100000"), never truncate overlap.
+  overlays = applyRemoteRunEventOverlay(
+    {},
+    {
+      runId: 'run-repeat-num',
+      type: 'run.delta',
+      seq: 3,
+      payload: { text: '000', fromSeq: 3 },
+    },
+  );
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-repeat-num', text: '100', lastSeq: 2 }), overlays['run-repeat-num']).text,
+    '100000',
+  );
+
+  // 3. Repeated markdown rule/delimiter (`base = "---"`, `delta = "---"`) must append full delta ("------").
+  overlays = applyRemoteRunEventOverlay(
+    {},
+    {
+      runId: 'run-repeat-dash',
+      type: 'run.delta',
+      seq: 3,
+      payload: { text: '---', fromSeq: 3 },
+    },
+  );
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-repeat-dash', text: '---', lastSeq: 2 }), overlays['run-repeat-dash'])
+      .text,
+    '------',
+  );
+
+  // 4. Reasoning deltas with repeated suffixes must also reconcile without fuzzy truncation.
+  overlays = applyRemoteRunEventOverlay(
+    {},
+    {
+      runId: 'run-repeat-reason',
+      type: 'run.reasoning',
+      seq: 4,
+      payload: { text: '...', fromSeq: 4 },
+    },
+  );
+  assert.equal(
+    mergeRemoteRunOverlay(
+      makeRun({ id: 'run-repeat-reason', reasoning: '...', lastSeq: 3 }),
+      overlays['run-repeat-reason'],
+    ).reasoning,
+    '......',
+  );
+});
+
+test('remote run overlay reconciles exact (fromSeq, seq) ranges and triggers catch-up on partial overlap without corrupting text', () => {
+  // 1. Multi-delta buffer where snapshot advances to an intermediate seq boundary:
+  // delta [4..5] is already covered by snapshot (lastSeq=5), delta [6..6] is strictly after and must append cleanly
+  // even when its text duplicates the snapshot suffix.
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-buf',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: '\n\n', fromSeq: 4 },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-buf',
+    type: 'run.delta',
+    seq: 6,
+    payload: { text: '\n\n', fromSeq: 6 },
+  });
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-buf', text: 'foo\n\n', lastSeq: 5 }), overlays['run-buf']).text,
+    'foo\n\n\n\n',
+  );
+
+  // 2. Partial overlap against existing overlay cursor (`fromSeq <= cur.lastSeq < seq`):
+  // must NOT append corrupt overlapping text and must flag catch-up.
+  const catchUpRuns: string[] = [];
+  let overlapOverlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlapOverlays = applyRemoteRunEventOverlay(overlapOverlays, {
+    runId: 'run-overlap',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Hello', fromSeq: 4 },
+  });
+  overlapOverlays = applyRemoteRunEventOverlay(overlapOverlays, {
+    runId: 'run-overlap',
+    type: 'run.delta',
+    seq: 7,
+    payload: { text: 'lo world', fromSeq: 5 },
+    onCatchUpNeeded: (runId: string) => catchUpRuns.push(runId),
+  });
+  assert.deepEqual(catchUpRuns, ['run-overlap']);
+  assert.equal(overlapOverlays['run-overlap']?.text, 'Hello');
+  assert.equal(overlapOverlays['run-overlap']?.lastSeq, 5);
+  assert.equal(overlapOverlays['run-overlap']?.needsCatchUp, true);
+  assert.equal(overlapOverlays['run-overlap']?.catchUpTargetSeq, 7);
+
+  // Subsequent live delta while catch-up is pending is held cleanly (no mid-stream gap) and bumps target seq.
+  overlapOverlays = applyRemoteRunEventOverlay(overlapOverlays, {
+    runId: 'run-overlap',
+    type: 'run.delta',
+    seq: 8,
+    payload: { text: '!', fromSeq: 8 },
+    onCatchUpNeeded: (runId: string) => catchUpRuns.push(runId),
+  });
+  assert.equal(overlapOverlays['run-overlap']?.text, 'Hello');
+  assert.equal(overlapOverlays['run-overlap']?.catchUpTargetSeq, 8);
+
+  // Replaying exact un-coalesced `runs.events` records heals the stream and clears needsCatchUp.
+  overlapOverlays = applyCatchUpEventsToOverlay(overlapOverlays, 'run-overlap', [
+    { seq: 6, type: 'delta', payload: { text: ' wo' } },
+    { seq: 7, type: 'delta', payload: { text: 'rld' } },
+    { seq: 8, type: 'delta', payload: { text: '!' } },
+  ]);
+  assert.equal(overlapOverlays['run-overlap']?.needsCatchUp, undefined);
+  assert.equal(overlapOverlays['run-overlap']?.catchUpTargetSeq, undefined);
+  assert.equal(overlapOverlays['run-overlap']?.lastSeq, 8);
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-overlap', text: '', lastSeq: 3 }), overlapOverlays['run-overlap']).text,
+    'Hello world!',
+  );
+
+  // 3. Partial overlap against authoritative snapshot cursor (`fromSeq <= item.lastSeq < seq`):
+  // coalesced delta [4..7] straddles snapshot lastSeq=5 -> triggers catch-up and does NOT corrupt text.
+  const authCatchUpRuns: string[] = [];
+  let authOverlap: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  authOverlap = applyRemoteRunEventOverlay(authOverlap, {
+    runId: 'run-auth-overlap',
+    type: 'run.delta',
+    seq: 7,
+    payload: { text: '000999', fromSeq: 4 },
+    authoritativeLastSeq: 5,
+    onCatchUpNeeded: (runId) => authCatchUpRuns.push(runId),
+  });
+  assert.deepEqual(authCatchUpRuns, ['run-auth-overlap']);
+  assert.equal(authOverlap['run-auth-overlap']?.needsCatchUp, true);
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-auth-overlap', text: '100', lastSeq: 5 }), authOverlap['run-auth-overlap'])
+      .text,
+    '100',
+  );
+
+  // 4. Buffered coalesced delta [4..7] when polled snapshot lands mid-range at lastSeq=5:
+  // mergeRemoteRunOverlay refuses fuzzy merge, and pruneSettledOverlays marks needsCatchUp from seq=5.
+  let snapshotOverlap: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  snapshotOverlap = applyRemoteRunEventOverlay(snapshotOverlap, {
+    runId: 'run-snap-overlap',
+    type: 'run.delta',
+    seq: 7,
+    payload: { text: '000999', fromSeq: 4 },
+  });
+  const midSnapshot = makeRun({ id: 'run-snap-overlap', text: '100', lastSeq: 5 });
+  assert.equal(mergeRemoteRunOverlay(midSnapshot, snapshotOverlap['run-snap-overlap']).text, '100');
+
+  const prunedStraddle = pruneSettledOverlays(snapshotOverlap, [midSnapshot]);
+  assert.equal(prunedStraddle['run-snap-overlap']?.needsCatchUp, true);
+  assert.equal(prunedStraddle['run-snap-overlap']?.lastSeq, 5);
+  assert.equal(prunedStraddle['run-snap-overlap']?.catchUpTargetSeq, 7);
+  assert.equal(prunedStraddle['run-snap-overlap']?.text, undefined);
+
+  // Replaying exact un-coalesced events after seq 5 heals cleanly without dropping repeated digits.
+  const healed = applyCatchUpEventsToOverlay(prunedStraddle, 'run-snap-overlap', [
+    { seq: 6, type: 'delta', payload: { text: '00' } },
+    { seq: 7, type: 'delta', payload: { text: '999' } },
+  ]);
+  assert.equal(healed['run-snap-overlap']?.needsCatchUp, undefined);
+  assert.equal(mergeRemoteRunOverlay(midSnapshot, healed['run-snap-overlap']).text, '10000999');
+
+  // 5. Partial prune on clean delta boundary trims persisted deltas while preserving strictly-after deltas.
+  const partiallyPruned = pruneSettledOverlays(overlays, [makeRun({ id: 'run-buf', text: 'foo\n\n', lastSeq: 5 })]);
+  assert.equal(partiallyPruned['run-buf']?.text, '\n\n');
+  assert.equal(partiallyPruned['run-buf']?.fromSeq, 6);
+  assert.equal(partiallyPruned['run-buf']?.lastSeq, 6);
+  // Repeating prune with the same snapshot is a referential no-op.
+  assert.equal(
+    pruneSettledOverlays(partiallyPruned, [makeRun({ id: 'run-buf', text: 'foo\n\n', lastSeq: 5 })]),
+    partiallyPruned,
+  );
+  assert.equal(
+    mergeRemoteRunOverlay(makeRun({ id: 'run-buf', text: 'foo\n\n', lastSeq: 5 }), partiallyPruned['run-buf']).text,
+    'foo\n\n\n\n',
+  );
 });

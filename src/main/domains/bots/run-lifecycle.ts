@@ -23,11 +23,7 @@ import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
 import { readSubagentRoleSlot } from '../../models/role-routing';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
-import {
-  isInteractiveBotMessage,
-  isInteractiveDelegationCall,
-  isUnattendedFailClosedRun,
-} from '../../policy/run-origin';
+import { isInteractiveBotMessage, isInteractiveDelegationCall } from '../../policy/run-origin';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -51,6 +47,7 @@ import { text } from '../common';
 import {
   estimateTokens,
   latestCompaction,
+  normalizeLeadingAssistantHistory,
   readWorkspaceInstructions,
   resolveContextWindow,
   selectHistoryWithinBudget,
@@ -187,8 +184,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-    const isUnattendedObjectCall = run.request.trigger === 'object_call' && isUnattendedFailClosedRun(run);
-    const historyScope = input.historyScope ?? (isUnattendedObjectCall ? 'none' : undefined);
+    const isObjectCall = run.request.trigger === 'object_call';
+    const historyScope = input.historyScope ?? (isObjectCall ? 'none' : undefined);
 
     // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
     if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
@@ -332,7 +329,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       nonOwnerRun ||
       isGroupChannel ||
       isSchedule ||
-      isUnattendedObjectCall ||
+      isObjectCall ||
       run.request.trigger === 'follow_up' ||
       run.request.trigger === 'proactive'
         ? 'new_ephemeral'
@@ -689,7 +686,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ...resolvedAttachments.parts,
       ...resolvedTrailingSteerImages,
     ];
-    const currentParts: PromptPart[] | undefined = mergedCurrentParts.length
+    let currentParts: PromptPart[] | undefined = mergedCurrentParts.length
       ? [{ type: 'text', text: current }, ...mergedCurrentParts]
       : undefined;
 
@@ -751,6 +748,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         coalescedHistoryMaxSeqs.push(message.seq);
       }
     }
+    ({ current, currentParts } = normalizeLeadingAssistantHistory({
+      coalescedHistory,
+      coalescedHistoryIdGroups,
+      coalescedHistoryMaxSeqs,
+      current,
+      currentParts,
+    }));
     const hasImages =
       resolvedAttachments.hasImages ||
       resolvedPriorRunImages.length > 0 ||

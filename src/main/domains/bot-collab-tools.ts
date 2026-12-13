@@ -223,7 +223,7 @@ export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   description:
     'Start a non-blocking background task on another active specialist BOT and immediately return its taskId/childRunId. Automatically wakes up this BOT in the current conversation when finished unless notifyOnComplete is false (you can also check progress with get_bot_task or cancel with cancel_bot_task).',
   guidance:
-    'Use start_bot_task instead of delegate_to_bot when launching long-running or parallel work across multiple specialist BOTs.',
+    'Use start_bot_task instead of delegate_to_bot when launching long-running or parallel work across multiple specialist BOTs. When synthesizing completed results for the user, lead with items needing user decision, action, or attention (one line each), followed by at most 3 brief points on what is new, omitting routine checks that found nothing and unchanged "all OK" boilerplate unless a full report was requested.',
   searchAlias: 'start_bot_task async delegate background bot task 异步委托 后台派活 多bot并行',
   schema: startBotTaskSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -1040,7 +1040,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
           const wakeupInstruction =
             `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
             `Result:\n${outcomeBody}${artifactNote}${siblingNote}\n\n` +
-            'Synthesize this result concisely for the user in this conversation and note any relevant next steps.';
+            'Synthesize this result concisely for the user in this conversation: lead with items requiring user decision, action, or attention (one line each), followed by at most 3 brief points on what is new or produced. Omit routine checks that found nothing and unchanged "all OK" boilerplate unless the user explicitly requested a full format.';
           try {
             const wakeupRun = runs.start({
               requestId: `delegation-wakeup:${task.id}`,

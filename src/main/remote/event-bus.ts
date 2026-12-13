@@ -298,8 +298,19 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     devices.delete(deviceId);
   }
 
+  function hasTopicSubscriber(topic: RemoteTopic): boolean {
+    if (devices.size === 0) return false;
+    for (const state of devices.values()) {
+      if (state.topics.has(topic)) return true;
+    }
+    return false;
+  }
+
   function emitRunEvent(runId: string, seq: number, rawType: string, payload: Record<string, unknown>): void {
+    if (devices.size === 0) return;
     const topic = `run:${runId}` as RemoteTopic;
+    if (!hasTopicSubscriber(topic)) return;
+
     const isTextDelta = rawType === 'delta' || rawType === 'reasoning_delta';
     const mappedType: string | null =
       rawType === 'delta'
@@ -330,23 +341,41 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     if (!mappedType) return;
 
     const sanitizedPayload = projectRemoteResult('runs.events', payload) as Record<string, unknown>;
-    const runRecord = options?.store ? options.store.get<Run>('runs', runId) : undefined;
+    let runRecordLoaded = false;
+    let runRecord: Run | undefined;
+    const getRunRecord = (): Run | undefined => {
+      if (!runRecordLoaded) {
+        runRecordLoaded = true;
+        runRecord = options?.store ? options.store.get<Run>('runs', runId) : undefined;
+      }
+      return runRecord;
+    };
+
     let outboundPayload: Record<string, unknown> = { runId, rawType, ...sanitizedPayload };
     if (mappedType === 'run.status') {
-      const candidateStatus =
+      const payloadStatus =
         (isValidRunStatus(sanitizedPayload.runStatus) ? sanitizedPayload.runStatus : undefined) ??
-        (isValidRunStatus(sanitizedPayload.status) ? sanitizedPayload.status : undefined) ??
-        (isValidRunStatus(runRecord?.status) ? runRecord?.status : undefined);
+        (isValidRunStatus(sanitizedPayload.status) ? sanitizedPayload.status : undefined);
+      let candidateStatus = payloadStatus;
+      if (!candidateStatus) {
+        const rec = getRunRecord();
+        if (isValidRunStatus(rec?.status)) {
+          candidateStatus = rec.status;
+        }
+      }
       if (!candidateStatus) return;
       outboundPayload = { ...outboundPayload, status: candidateStatus };
     }
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
-      if (options?.store && runRecord) {
+      if (options?.store) {
         const policy = resolvePolicyForDevice(deviceId);
-        if (policy && !resolveRunAccess(options.store, policy, runRecord).readable) {
-          continue;
+        if (policy && !isOwnerPolicy(policy)) {
+          const rec = getRunRecord();
+          if (rec && !resolveRunAccess(options.store, policy, rec).readable) {
+            continue;
+          }
         }
       }
       if (isTextDelta && typeof sanitizedPayload.text === 'string') {
@@ -394,14 +423,29 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function emitRunUsage(runId: string): void {
+    if (devices.size === 0) return;
     const topic = `run:${runId}` as RemoteTopic;
-    const runRecord = options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+    if (!hasTopicSubscriber(topic)) return;
+
+    let runRecordLoaded = false;
+    let runRecord: Run | undefined;
+    const getRunRecord = (): Run | undefined => {
+      if (!runRecordLoaded) {
+        runRecordLoaded = true;
+        runRecord = options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+      }
+      return runRecord;
+    };
+
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
-      if (options?.store && runRecord) {
+      if (options?.store) {
         const policy = resolvePolicyForDevice(deviceId);
-        if (policy && !resolveRunAccess(options.store, policy, runRecord).readable) {
-          continue;
+        if (policy && !isOwnerPolicy(policy)) {
+          const rec = getRunRecord();
+          if (rec && !resolveRunAccess(options.store, policy, rec).readable) {
+            continue;
+          }
         }
       }
       state.sink({
@@ -481,14 +525,25 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function emitBotSessionsChanged(botId: string, sessionId?: string): void {
+    if (devices.size === 0) return;
     const topic = `bot:${botId}:sessions` as RemoteTopic;
-    const session =
-      sessionId && options?.store
-        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
-            sessionId,
-          )
-        : undefined;
+    if (!hasTopicSubscriber(topic)) return;
+
+    let sessionLoaded = false;
+    let session: (Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }) | undefined;
+    const getSession = () => {
+      if (!sessionLoaded) {
+        sessionLoaded = true;
+        session =
+          sessionId && options?.store
+            ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'bot_sessions',
+                sessionId,
+              )
+            : undefined;
+      }
+      return session;
+    };
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
@@ -496,7 +551,8 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (policy && !isOwnerPolicy(policy)) {
         const botMode = getBotGrantMode(policy, botId);
         if (!isBotReadable(botMode)) continue;
-        if (session && !canAccessSession(policy, botMode, session)) continue;
+        const sess = getSession();
+        if (sess && !canAccessSession(policy, botMode, sess)) continue;
       }
       let bucket = state.sessionCoalesce.get(topic);
       if (!bucket) {

@@ -68,6 +68,8 @@ function buildGroupCompactionMessages(params: {
 }): ContextMessage[] {
   const { priorCompaction, turnsToCompact, bySeq, botId, isVisible } = params;
   const out: ContextMessage[] = [];
+  // Prefix `prior-compaction:` is recognized by both `buildCompactionPrompt` and `buildCompactionSummary`
+  // so rolling group compactions merge the prior summary with newly compacted turns instead of dropping it.
   if (priorCompaction?.summary.trim()) {
     out.push({
       id: `prior-compaction:${priorCompaction.coveredUntilSeq}`,
@@ -201,7 +203,7 @@ export function createGroupAutoCompactor(
       botId: params.botId,
       isVisible,
     });
-    if (contextMessages.length === 0) {
+    if (!contextMessages.some((m) => m.role === 'user' || m.role === 'assistant')) {
       return priorCompaction;
     }
 

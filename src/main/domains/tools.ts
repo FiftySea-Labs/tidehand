@@ -46,7 +46,7 @@ import {
   buildRedactedInputPreview,
   buildRedactedOutputPreview,
   formatToolStepSummary,
-  unwrapDeferredToolInput,
+  unwrapDeferredToolCall,
 } from '../tools/redaction';
 import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
@@ -382,7 +382,8 @@ export function createTools(
         intent,
         validateCapabilityTargetPrepared,
         validateMcpTargetPrepared,
-        performTarget: perform,
+        performTarget: (targetExecution, targetKey, targetName, targetInput, targetIntent) =>
+          perform(targetExecution, targetKey, targetName, targetInput, targetIntent, beforeExecute),
       });
     }
 
@@ -788,8 +789,17 @@ export function createTools(
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: rawName });
     }
 
-    const rawEffectiveName = name === TOOL_CALL_NAME && typeof input.name === 'string' ? input.name : name;
-    const effectiveName = normalizeDomainPrefixedToolName(rawEffectiveName, availableNames);
+    const resolveFlowStepToolName = (stepId: string): string | undefined => {
+      const steps = execution.prepared.metadata?.steps;
+      if (!Array.isArray(steps)) return undefined;
+      const matched = (steps as Array<{ id?: unknown; kind?: unknown; toolName?: unknown }>).find(
+        (item) => item?.id === stepId && item?.kind === 'tool',
+      );
+      return typeof matched?.toolName === 'string' && matched.toolName.trim() ? matched.toolName.trim() : undefined;
+    };
+    const unwrapped = unwrapDeferredToolCall(name, input, { resolveFlowStepToolName });
+    const effectiveName = normalizeDomainPrefixedToolName(unwrapped.effectiveName, availableNames);
+    const effectiveInput = unwrapped.effectiveInput;
     const effectiveSpec = getPreparedToolIndex(execution)?.byName.get(effectiveName);
     const maxInputChars =
       effectiveSpec?.maxInputChars ??
@@ -825,13 +835,12 @@ export function createTools(
     });
     const foundMeta = mcp.find(effectiveName);
     const startedAt = Date.now();
-    const { effectiveInput } = unwrapDeferredToolInput(name, input);
     const inputPreview = buildRedactedInputPreview(effectiveInput);
     const baseStep = {
       id: key,
       kind: (crossTools.has(effectiveName) ? 'child_run' : 'tool') as 'tool' | 'child_run',
       name: effectiveName,
-      label: formatToolStepLabel(name, input, foundMeta?.server.name, foundMeta?.tool.name),
+      label: formatToolStepLabel(effectiveName, effectiveInput, foundMeta?.server.name, foundMeta?.tool.name),
       startedAt,
       summary: formatToolStepSummary(effectiveName, effectiveInput),
       ...(inputPreview ? { inputPreview } : {}),

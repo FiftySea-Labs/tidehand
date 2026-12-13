@@ -162,7 +162,7 @@ export async function dispatch(
         allowMetadataExplicitSwitch),
   );
   const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
-  const handoffMessages = () => buildHandoffMessages(run, prepared);
+  const handoffMessages = (options?: { preserveFullSystem?: boolean }) => buildHandoffMessages(run, prepared, options);
   const boundedHandoffMessages = (targetContextWindow?: number) =>
     buildBoundedHandoffMessages({
       store,
@@ -528,6 +528,7 @@ export async function dispatch(
       restrictHistory,
       wantOwned,
       sameProviderFallback,
+      routeTrustedFallback,
       handoffPolicy,
       historyFloor,
       modelContextWindow: model.contextWindow,
@@ -1133,6 +1134,7 @@ export async function dispatch(
             extraDetails,
           );
           if (fallback.continued) continue;
+          if (tryScheduleStepRelay()) continue;
           switchOffer = offerSwitch(fallback.blockedReason);
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
