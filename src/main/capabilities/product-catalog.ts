@@ -114,7 +114,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       'Open the BOT or Flow editor and select its avatar. Browse 128 BOT companions and 64 Flow badges across five style packs (Default, Editorial Ink, Origami, Bauhaus, and Signal). You can also shuffle within the active style pack, use an emoji or initial, or choose a photo.',
       'Reset restores the same default used for older profiles. New BOTs and Flows get an unused preset when available. Changing a Flow avatar keeps the current Flow version.',
       'Automatic assignment includes archived BOTs. On a shared host, members can edit their own dedicated BOT avatar when authorized. Use an updated client to choose a new avatar.',
-      'Expressions and symbols show activity. Small marks call out waiting, completion, and errors. Use Reduce Motion in Appearance for static feedback.',
+      'Focused BOT and Flow avatars gently breathe while idle (BOTs also blink and glance softly), pinned tiles breathe softly in the dock, and hovering or poking an idle avatar gives a brief response. Expressions and symbols show live activity, small marks call out waiting, completion, and errors, and Reduce Motion in Appearance switches all avatars to static poses.',
     ].join('\n'),
   },
   {

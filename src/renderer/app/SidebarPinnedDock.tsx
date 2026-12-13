@@ -1,4 +1,4 @@
-import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { AVATAR_PINNED_AMBIENT_LIMIT, type AvatarLiveState } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
@@ -207,6 +207,26 @@ export function SidebarPinnedDock(props: {
     return { key, name: item.name, time, subtitle };
   });
 
+  const ambientBotIds = createMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of props.rosterItems ?? []) {
+      if (entry.kind !== 'bot' || entry.id === props.selectedBot) continue;
+      ids.add(entry.id);
+      if (ids.size >= AVATAR_PINNED_AMBIENT_LIMIT) break;
+    }
+    return ids;
+  });
+
+  const ambientFlowIds = createMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of props.flows ?? []) {
+      if (entry.id === props.selectedFlow) continue;
+      ids.add(entry.id);
+      if (ids.size >= AVATAR_PINNED_AMBIENT_LIMIT) break;
+    }
+    return ids;
+  });
+
   function formatUnreadBadge(count: number): string {
     return count > 99 ? '99+' : String(count);
   }
@@ -288,7 +308,14 @@ export function SidebarPinnedDock(props: {
                       }}
                     >
                       <span class="sidebar-pinned-avatar-wrap">
-                        <FlowAvatar flow={flow()} size="lg" state={state()} />
+                        <FlowAvatar
+                          flow={flow()}
+                          size="lg"
+                          state={state()}
+                          alive={selected()}
+                          ambientBreath={!selected() && ambientFlowIds().has(flow().id)}
+                          hoverWake
+                        />
                       </span>
                       <span class="sidebar-pinned-name">{flow().name}</span>
                     </a>
@@ -405,6 +432,9 @@ export function SidebarPinnedDock(props: {
                           bot={(item() as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot}
                           size="lg"
                           state={state()}
+                          alive={selected()}
+                          ambientBreath={!selected() && ambientBotIds().has(item().id)}
+                          hoverWake
                         />
                       </Show>
                       <Show when={unread() > 0}>

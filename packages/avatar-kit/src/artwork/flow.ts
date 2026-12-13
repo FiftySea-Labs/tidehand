@@ -27,8 +27,9 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
   const t = still ? 0 : p.t,
     ph = still ? 0.44 : (t / 1.68) % 1,
     spin = ph * TAU;
+  const idleBreath = p.hero && s === 'idle' && !still ? sin((t * TAU) / 4.6) : 0;
   const pulse = still || age > 0.58 ? 0 : sin((age / 0.58) * Math.PI) ** 2;
-  const step = work ? ph : think ? 0.5 + 0.25 * sin(t * 1.9) : 0.5;
+  const step = work ? ph : think ? 0.5 + 0.25 * sin(t * 1.9) : 0.5 + 0.06 * idleBreath;
   const f = still
     ? 0
     : work
@@ -39,8 +40,8 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
           ? pulse
           : err
             ? -pulse
-            : 0;
-  const turn = work && !still ? spin : 0;
+            : 0.14 * idleBreath;
+  const turn = work && !still ? spin : idleBreath * 0.08;
   const v = (work || think) && !still ? (work ? 1 : 0.4) * effort : 0;
   const A = (x: number, y: number, r: number, u: number, h: number, color: string, width = 6) => {
     c.beginPath();
@@ -74,9 +75,9 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
     bg,
   );
   c.save();
-  c.translate(50, 50);
-  const scale = (size <= 32 ? 0.97 : 0.92) * (1 + (success ? 0.08 : err ? -0.05 : 0) * pulse);
-  c.rotate(err ? -0.08 * pulse : 0);
+  c.translate(50, 50 - idleBreath * 0.7);
+  const scale = (size <= 32 ? 0.97 : 0.92) * (1 + (success ? 0.08 : err ? -0.05 : 0) * pulse + idleBreath * 0.016);
+  c.rotate(err ? -0.08 * pulse : idleBreath * 0.015);
   c.scale(scale, scale);
   c.translate(-50, -50);
   switch (n) {

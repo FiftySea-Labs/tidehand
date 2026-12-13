@@ -213,7 +213,9 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
           config={props.value}
           name={props.name}
           size={60}
-          hero={props.active && props.entity === 'bot'}
+          seed={props.name}
+          hero={props.active}
+          pokeable={props.active}
           cutoutColor={props.cutoutColor ?? theme.colors.surface}
         />
         <View style={styles.previewActions}>

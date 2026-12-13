@@ -508,10 +508,10 @@ export function FlowPage(props: {
               );
             }}
           >
-            <FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />
+            <FlowAvatar flow={props.flow} size="small" state={flowLiveState()} alive hoverWake />
           </AvatarPickerPopover>
         }
-        mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
+        mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} alive hoverWake />}
         inspectorActions={
           <FlowInspectorActions
             flow={props.flow}

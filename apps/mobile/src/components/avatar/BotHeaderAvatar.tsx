@@ -13,5 +13,5 @@ export function BotHeaderAvatar(props: { bot: MobileBotSummary; running: boolean
   });
   const state =
     pose === 'offline' ? 'offline' : props.waiting || pose === 'waiting' ? 'waiting' : props.failed ? 'error' : pose;
-  return <MobileBotAvatar bot={props.bot} size={26} state={state} />;
+  return <MobileBotAvatar bot={props.bot} size={26} state={state} hero />;
 }

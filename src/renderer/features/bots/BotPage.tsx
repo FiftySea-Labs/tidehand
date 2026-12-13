@@ -1209,16 +1209,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 );
               }}
             >
-              <Avatar bot={props.bot} size="small" state={botLiveState()} />
+              <Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />
             </AvatarPickerPopover>
           }
-          mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
+          mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
           headerCenter={
             <SessionPopover
               triggerVariant="titlePill"
               titleLabel={props.bot.name}
               sessionTitle={session()?.title}
-              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
+              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
               bot={props.bot}
               sessions={sessions.data() ?? []}
               selected={selected()}

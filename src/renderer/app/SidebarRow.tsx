@@ -158,6 +158,8 @@ export function SidebarRosterRow(props: {
             bot={(props.item as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot}
             size="medium"
             state={props.state}
+            alive={props.isSelected}
+            hoverWake
           />
         </Show>
 
@@ -332,7 +334,7 @@ export function SidebarFlowRow(props: {
         aria-current={props.isSelected ? 'page' : undefined}
         onClick={props.onNavigate}
       >
-        <FlowAvatar flow={props.flow} size="medium" state={props.state} />
+        <FlowAvatar flow={props.flow} size="medium" state={props.state} alive={props.isSelected} hoverWake />
 
         <span class="entry-copy">
           <span class="sidebar-entry-title-row">

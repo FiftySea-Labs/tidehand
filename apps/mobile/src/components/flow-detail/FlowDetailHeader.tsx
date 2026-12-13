@@ -46,6 +46,7 @@ export function FlowDetailHeader(props: {
         <MobileFlowAvatar
           flow={flow}
           size={32}
+          hero
           state={resolveMobileFlowAvatarState({ ...activity, flow, isStarting: props.submitting })}
         />
       ) : null}

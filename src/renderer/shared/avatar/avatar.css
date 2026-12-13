@@ -91,6 +91,39 @@
   opacity: 0.56;
 }
 
+.entity-avatar-pokeable {
+  cursor: pointer;
+}
+
+@keyframes entityAvatarAmbientBreath {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -1.2px, 0) scale(1.016);
+  }
+}
+
+.entity-avatar-ambient-breath[data-state="idle"] > .entity-avatar-core {
+  transform-origin: 50% 84%;
+  animation: entityAvatarAmbientBreath 4.8s ease-in-out var(--av-ambient-delay, 0ms) infinite;
+  will-change: transform;
+}
+
+:root[data-app-hidden="true"] .entity-avatar-ambient-breath > .entity-avatar-core,
+:root[data-motion="reduce"] .entity-avatar-ambient-breath > .entity-avatar-core {
+  animation: none;
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .entity-avatar-ambient-breath > .entity-avatar-core {
+    animation: none;
+    will-change: auto;
+  }
+}
+
 .entity-avatar-badge {
   position: absolute;
   left: 86%;

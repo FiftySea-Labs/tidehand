@@ -13,6 +13,15 @@ export {
   presetAvatar,
 } from './presets';
 export { avatarFrame, type AvatarFrameOptions } from './artwork/frame';
+export {
+  AVATAR_AMBIENT_BREATH_MS,
+  AVATAR_IDLE_CYCLE_SECONDS,
+  AVATAR_PINNED_AMBIENT_LIMIT,
+  AVATAR_POKE_DURATION_SECONDS,
+  avatarAmbientDelayMs,
+  avatarPhaseOffset,
+  sampleIdleBlink,
+} from './motion';
 export type { AvatarLayer } from './artwork/vector';
 export {
   allocateAvatarPreset,

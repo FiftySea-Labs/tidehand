@@ -1,5 +1,10 @@
-import { avatarFrame, type AvatarLiveState } from '@tidehand/avatar-kit';
-import { memo, useEffect, useId, useRef, useState } from 'react';
+import {
+  AVATAR_POKE_DURATION_SECONDS,
+  avatarFrame,
+  avatarPhaseOffset,
+  type AvatarLiveState,
+} from '@tidehand/avatar-kit';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Svg, { ClipPath, Defs, G, Path } from 'react-native-svg';
 import {
   avatarFrameDelay,
@@ -17,6 +22,8 @@ type ArtProps = {
   hero: boolean;
   reduceMotion: boolean;
   state: AvatarLiveState;
+  seed?: string;
+  pokeToken?: number;
 };
 
 export function useAvatarState(state: AvatarLiveState) {
@@ -34,9 +41,17 @@ export function useAvatarState(state: AvatarLiveState) {
   return isAvatarBusy(state) ? (isAvatarBusy(display) ? display : 'idle') : state;
 }
 
-function useAvatarPose({ state: pose, hero, reduceMotion }: ArtProps) {
-  const [frame, setFrame] = useState({ state: pose, previous: pose, t: 0, age: AVATAR_SETTLED_AGE });
-  const visible = useAvatarVisible(!reduceMotion && (pose === 'idle' ? hero : pose !== 'offline'));
+function useAvatarPose({ state: pose, hero, reduceMotion, pokeToken = 0 }: ArtProps) {
+  const [frame, setFrame] = useState<{
+    state: AvatarLiveState;
+    previous: AvatarLiveState;
+    t: number;
+    age: number;
+    pokeAge?: number;
+  }>({ state: pose, previous: pose, t: 0, age: AVATAR_SETTLED_AGE });
+  const lastPokeToken = useRef(0);
+  const pokeActive = !reduceMotion && pose === 'idle' && pokeToken > lastPokeToken.current;
+  const visible = useAvatarVisible(!reduceMotion && (pose === 'idle' ? hero || pokeActive : pose !== 'offline'));
   const time = useRef(0);
   const lastVisibleState = useRef<AvatarLiveState>(pose);
   useEffect(() => {
@@ -44,19 +59,22 @@ function useAvatarPose({ state: pose, hero, reduceMotion }: ArtProps) {
     const previous = lastVisibleState.current;
     const { age: offset, nextLastVisibleState } = resolveAvatarTransitionAge(previous, pose, visible);
     lastVisibleState.current = nextLastVisibleState;
+    const poked = !reduceMotion && pose === 'idle' && pokeToken > lastPokeToken.current;
+    lastPokeToken.current = pokeToken;
     const elapsed = time.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function tick() {
       const dt = (performance.now() - start) / 1000;
       const age = dt + offset;
+      const pokeAge = poked && dt < AVATAR_POKE_DURATION_SECONDS ? dt : undefined;
       time.current = elapsed + dt;
-      setFrame({ state: pose, previous, t: time.current, age });
-      const delay = visible ? avatarFrameDelay(pose, age, hero) : undefined;
+      setFrame({ state: pose, previous, t: time.current, age, pokeAge });
+      const delay = visible ? avatarFrameDelay(pose, age, hero, pokeAge) : undefined;
       if (delay !== undefined) timer = setTimeout(tick, delay);
     }
-    if (frame.state !== pose || visible || frame.age < 1.2) tick();
+    if (frame.state !== pose || visible || frame.age < 1.2 || poked) tick();
     return () => clearTimeout(timer);
-  }, [pose, visible, hero]);
+  }, [pose, visible, hero, pokeToken, reduceMotion]);
   return frame;
 }
 
@@ -64,8 +82,10 @@ function useAvatarPose({ state: pose, hero, reduceMotion }: ArtProps) {
 export const AvatarArt = memo(function AvatarArt(props: ArtProps) {
   const frame = useAvatarPose(props);
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const phase = useMemo(() => avatarPhaseOffset(props.seed ?? props.id), [props.seed, props.id]);
   const layers = avatarFrame(props.id, {
     ...frame,
+    phase,
     dark: props.dark,
     size: props.size,
     hero: props.hero,

@@ -7,6 +7,7 @@
 
 import React, { useCallback, useState } from 'react';
 import { type LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AVATAR_PINNED_AMBIENT_LIMIT } from '@tidehand/avatar-kit';
 import * as Haptics from 'expo-haptics';
 import {
   formatMobileUnreadBadgeCount,
@@ -45,6 +46,18 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
   const tileCutoutBase = theme.colors.background;
   const selectedTileBg = theme.scheme === 'dark' ? theme.colors.selected : theme.colors.surfaceL3;
   const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.selected;
+  const ambientEntityIds = new Set<string>();
+  for (const entry of items) {
+    if (entry.selected) continue;
+    if (entry.kind === 'bot') {
+      ambientEntityIds.add(`bot:${entry.bot.id}`);
+    } else if (entry.kind === 'flow') {
+      ambientEntityIds.add(`flow:${entry.flow.id}`);
+    } else {
+      continue;
+    }
+    if (ambientEntityIds.size >= AVATAR_PINNED_AMBIENT_LIMIT) break;
+  }
 
   return (
     <View
@@ -96,7 +109,14 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
               >
                 <View style={styles.avatarWrap}>
                   {item.kind === 'bot' ? (
-                    <MobileBotAvatar bot={item.bot} size={48} state={item.avatarState} cutoutColor={cutoutColor} />
+                    <MobileBotAvatar
+                      bot={item.bot}
+                      size={48}
+                      state={item.avatarState}
+                      hero={selected}
+                      ambientBreath={!selected && ambientEntityIds.has(`bot:${item.bot.id}`)}
+                      cutoutColor={cutoutColor}
+                    />
                   ) : item.kind === 'group' ? (
                     <MobileGroupAvatar
                       members={item.members}
@@ -107,7 +127,14 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
                       cutoutColor={cutoutColor}
                     />
                   ) : (
-                    <MobileFlowAvatar flow={item.flow} size={48} state={item.avatarState} cutoutColor={cutoutColor} />
+                    <MobileFlowAvatar
+                      flow={item.flow}
+                      size={48}
+                      state={item.avatarState}
+                      hero={selected}
+                      ambientBreath={!selected && ambientEntityIds.has(`flow:${item.flow.id}`)}
+                      cutoutColor={cutoutColor}
+                    />
                   )}
 
                   {unreadLabel ? (

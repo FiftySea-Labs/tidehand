@@ -347,6 +347,7 @@ export function FlowEditorModal(props: {
                 avatar,
               }}
               size={48}
+              hero
               cutoutColor={theme.colors.surface}
             />
             <View style={{ gap: 2 }}>

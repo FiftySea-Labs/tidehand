@@ -354,4 +354,86 @@ describe('Desktop avatars', () => {
     await flushUi();
     expect(editor.querySelector('[data-preset]')).toBeNull();
   });
+
+  it('supports ambient GPU breathing, row hover wake, and click poke while respecting Reduce Motion', async () => {
+    const [reducedMode, setReducedMode] = createSignal<'default' | 'reduce'>('default');
+    view = renderWithProviders(
+      () => (
+        <div>
+          <div class="sidebar-row-wrap" data-testid="row">
+            <EntityAvatar
+              entity="bot"
+              config={presetAvatar('breaker')}
+              seed="bot-row"
+              ambientBreath
+              hoverWake
+              pokeable
+            />
+          </div>
+        </div>
+      ),
+      {
+        handlers: {
+          'appearance.get': () => ({
+            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: reducedMode() },
+            themes: [],
+            customThemes: [],
+          }),
+        },
+      },
+    );
+    await flushUi();
+    const row = view.container.querySelector<HTMLElement>('[data-testid="row"]')!;
+    const avatar = row.querySelector<HTMLElement>('.entity-avatar')!;
+    const svg = avatar.querySelector('svg')!;
+    const restMarkup = svg.innerHTML;
+
+    // Ambient breath class and deterministic negative delay are attached when idle and not hovered.
+    expect(avatar.classList.contains('entity-avatar-ambient-breath')).toBe(true);
+    expect(avatar.style.getPropertyValue('--av-ambient-delay')).toMatch(/^-\d+ms$/);
+    expect(avatar.classList.contains('entity-avatar-pokeable')).toBe(true);
+
+    // Hovering the ancestor row wakes the idle BOT with a greeting pose and suspends GPU breath.
+    row.dispatchEvent(new Event('pointerenter', { bubbles: false }));
+    await flushUi();
+    expect(avatar.dataset.hovered).toBe('true');
+    expect(avatar.classList.contains('entity-avatar-ambient-breath')).toBe(false);
+    expect(svg.innerHTML).not.toBe(restMarkup);
+
+    // Leaving the row returns to calm rest + ambient breathing.
+    row.dispatchEvent(new Event('pointerleave', { bubbles: false }));
+    await flushUi();
+    expect(avatar.dataset.hovered).toBeUndefined();
+    expect(avatar.classList.contains('entity-avatar-ambient-breath')).toBe(true);
+
+    // Clicking a pokeable idle avatar triggers a joy reaction without adding a done badge.
+    avatar.click();
+    await flushUi();
+    expect(avatar.querySelector('.entity-avatar-badge')).toBeNull();
+    expect(avatar.dataset.state).toBe('idle');
+
+    // Verify Reduce Motion turns off ambient breath and pokeable affordance.
+    view.unmount();
+    setReducedMode('reduce');
+    view = renderWithProviders(
+      () => (
+        <div class="sidebar-row-wrap" data-testid="row-reduced">
+          <EntityAvatar entity="bot" config={presetAvatar('breaker')} seed="bot-row" ambientBreath hoverWake pokeable />
+        </div>
+      ),
+      {
+        handlers: {
+          'appearance.get': () => ({
+            preference: { ...DEFAULT_APPEARANCE_PREFERENCE, version: 1, motion: 'reduce' },
+            themes: [],
+            customThemes: [],
+          }),
+        },
+      },
+    );
+    await flushUi();
+    const reducedAvatar = view.container.querySelector<HTMLElement>('.entity-avatar')!;
+    expect(reducedAvatar.classList.contains('entity-avatar-ambient-breath')).toBe(false);
+    expect(reducedAvatar.classList.contains('entity-avatar-pokeable')).toBe(false);
+  });
 });

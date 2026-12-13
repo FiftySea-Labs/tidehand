@@ -81,6 +81,7 @@ import SidebarLeft from 'reicon/icons/SidebarLeft';
 import SidebarRight from 'reicon/icons/SidebarRight';
 import Sliders from 'reicon/icons/Sliders';
 import Sparkles from 'reicon/icons/Sparkles';
+import TransferV from 'reicon/icons/TransferV';
 import Star from 'reicon/icons/Star';
 import Stop from 'reicon/icons/Stop';
 import Sun from 'reicon/icons/Sun';
@@ -181,6 +182,7 @@ export const icons = {
   sidebarLeft: SidebarLeft,
   sidebarRight: SidebarRight,
   sliders: Sliders,
+  sort: TransferV,
   sparkles: Sparkles,
   star: Star,
   stop: Stop,
