@@ -2,11 +2,12 @@
  * Shared z-index and scrim height constants for mobile chat floating chrome.
  *
  * Invariant enforced across 1:1 BOT chat and Group chat:
- *   message stream (0) < top gradient scrim < floating glass header < contextual reading nav pill.
+ *   message stream (0) < top gradient scrim < floating glass header < composer dock < contextual reading nav pill.
  */
 export const MOBILE_CHAT_CHROME_Z = {
   topScrim: 8,
   floatingHeader: 12,
+  composerDock: 14,
   navPill: 18,
 } as const;
 

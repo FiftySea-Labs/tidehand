@@ -44,7 +44,7 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
   const isTablet = variant === 'tablet';
   const tileCutoutBase = theme.colors.background;
   const selectedTileBg = theme.scheme === 'dark' ? theme.colors.selected : theme.colors.surfaceL3;
-  const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.quiet;
+  const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.selected;
 
   return (
     <View

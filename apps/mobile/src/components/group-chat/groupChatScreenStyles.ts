@@ -89,6 +89,7 @@ export const groupChatScreenStyles = StyleSheet.create({
     left: 16,
     right: 16,
     gap: 8,
+    zIndex: MOBILE_CHAT_CHROME_Z.composerDock,
   },
   noticePill: {
     alignSelf: 'center',

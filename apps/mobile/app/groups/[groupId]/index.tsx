@@ -733,7 +733,7 @@ export default function GroupChatScreen() {
               <RefreshControl
                 refreshing={refreshing}
                 onRefresh={() => void handleRefresh()}
-                progressViewOffset={topChromeHeight}
+                progressViewOffset={resolveMobileChatTopScrimHeight(topChromeHeight)}
               />
             }
             style={{ flex: 1 }}

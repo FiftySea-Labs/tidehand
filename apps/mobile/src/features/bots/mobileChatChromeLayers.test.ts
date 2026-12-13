@@ -6,10 +6,11 @@ import {
   resolveMobileChatTopScrimHeight,
 } from './mobileChatChromeLayers';
 
-test('MOBILE_CHAT_CHROME_Z keeps floatingHeader strictly above topScrim and below navPill', () => {
+test('MOBILE_CHAT_CHROME_Z keeps topScrim < floatingHeader < composerDock < navPill', () => {
   assert.ok(MOBILE_CHAT_CHROME_Z.topScrim > 0);
   assert.ok(MOBILE_CHAT_CHROME_Z.floatingHeader > MOBILE_CHAT_CHROME_Z.topScrim);
-  assert.ok(MOBILE_CHAT_CHROME_Z.navPill > MOBILE_CHAT_CHROME_Z.floatingHeader);
+  assert.ok(MOBILE_CHAT_CHROME_Z.composerDock > MOBILE_CHAT_CHROME_Z.floatingHeader);
+  assert.ok(MOBILE_CHAT_CHROME_Z.navPill > MOBILE_CHAT_CHROME_Z.composerDock);
   assert.equal(MOBILE_CHAT_TOP_SCRIM_EXTRA_HEIGHT, 18);
 });
 

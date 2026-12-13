@@ -207,7 +207,10 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
             </Text>
             {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
             {readOnly ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+              <Text
+                style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600', flexShrink: 0 }}
+                numberOfLines={1}
+              >
                 {tMobile(language, 'common.state.readOnly')}
               </Text>
             ) : null}
@@ -325,11 +328,17 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
               {gc.name}
             </Text>
             {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={12} boxSize={14} /> : null}
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+            <Text
+              style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600', flexShrink: 0 }}
+              numberOfLines={1}
+            >
               {tMobile(language, 'mobile.bots.bots', { count: gc.memberBotIds.length })}
             </Text>
             {readOnly ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+              <Text
+                style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600', flexShrink: 0 }}
+                numberOfLines={1}
+              >
                 {tMobile(language, 'common.state.readOnly')}
               </Text>
             ) : null}
@@ -563,6 +572,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   waitChip: {
+    flexShrink: 0,
     paddingHorizontal: 6,
     height: 19,
     borderRadius: 6,
