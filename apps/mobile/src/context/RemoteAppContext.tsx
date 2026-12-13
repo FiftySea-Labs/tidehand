@@ -259,7 +259,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const deferredPageWritesRef = useRef<Map<string, Array<() => Promise<void>>>>(new Map());
 
   const appendSecurityEvent = useCallback((hostId: string, route: string, event: string) => {
-    setSecurityEvents((prev) => [{ at: Date.now(), hostId, route, event }, ...prev].slice(0, 10));
+    setSecurityEvents((prev) => [{ at: Date.now(), hostId, route, event }, ...prev].slice(0, 30));
   }, []);
   const nextBeforeSeqRef = useRef<Record<string, number | undefined>>({});
   const pageEtagBySessionRef = useRef<Map<string, string>>(new Map());

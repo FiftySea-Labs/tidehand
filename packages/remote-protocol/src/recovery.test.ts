@@ -15,6 +15,7 @@ import {
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
   RELAY_CLOSE_VERSION_MISMATCH,
   RemoteProtocolError,
+  SLOW_NETWORK_FLOOR_TTL_MS,
   WORKSPACE_CACHE_TTL_MS,
   WorkspaceFrameCache,
   type ConnectionState,
@@ -835,27 +836,27 @@ test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tier
   assert.deepEqual(computeAdaptiveRelayTimeouts(0), {
     relayConnectTimeoutMs: 8_000,
     handshakeTimeoutMs: 8_000,
-    overallTimeoutMs: 15_000,
+    overallTimeoutMs: 18_000,
   });
   assert.deepEqual(computeAdaptiveRelayTimeouts(1), {
     relayConnectTimeoutMs: 12_000,
     handshakeTimeoutMs: 10_000,
-    overallTimeoutMs: 20_000,
+    overallTimeoutMs: 26_000,
   });
   assert.deepEqual(computeAdaptiveRelayTimeouts(2), {
     relayConnectTimeoutMs: 16_000,
     handshakeTimeoutMs: 12_000,
-    overallTimeoutMs: 26_000,
+    overallTimeoutMs: 34_000,
   });
   assert.deepEqual(computeAdaptiveRelayTimeouts(9), {
     relayConnectTimeoutMs: 16_000,
     handshakeTimeoutMs: 12_000,
-    overallTimeoutMs: 26_000,
+    overallTimeoutMs: 34_000,
   });
   assert.deepEqual(computeAdaptiveRelayTimeouts(-1), {
     relayConnectTimeoutMs: 8_000,
     handshakeTimeoutMs: 8_000,
-    overallTimeoutMs: 15_000,
+    overallTimeoutMs: 18_000,
   });
 
   const seenContexts: RecoveryConnectContext[] = [];
@@ -895,4 +896,78 @@ test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tier
   ctrl.cancelInFlightConnect('user_cancelled');
   assert.equal(abortFired, true);
   ctrl.stop();
+});
+
+test('AC-2: slow-network timeout floor persists across manual retry, expires after TTL, and clears on interface change or stable session', async () => {
+  let wall = 1_700_000_000_000;
+  let mono = 10_000;
+  const seenRetryIndexes: number[] = [];
+  let shouldFail = true;
+
+  const ctrl = new ConnectionRecoveryController({
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0,
+    connect: async (_reason, _signal, ctx) => {
+      seenRetryIndexes.push(ctx?.retryIndex ?? -1);
+      if (shouldFail) {
+        throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
+      }
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+  });
+
+  // First connect fails at retryIndex 0 -> raises slowNetworkFloor to 1.
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenRetryIndexes[0], 0);
+
+  // Manual retry via start() resets attempt to 1, but preserves relaxed retryIndex=1 within TTL.
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenRetryIndexes[1], 1);
+
+  // Second timeout escalates floor to cap 2; manual retry stays at retryIndex=2.
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenRetryIndexes[2], 2);
+
+  // Switching to a different network interface clears the slow-network floor back to 0.
+  shouldFail = false;
+  await ctrl.onNetworkChange('cellular');
+  assert.equal(seenRetryIndexes[3], 0);
+
+  // Trigger another timeout on cellular -> floor rises to 1, then advance past TTL -> back to 0.
+  shouldFail = true;
+  ctrl.onTransportClosed(1006, 'drop');
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenRetryIndexes[4], 0);
+  mono += SLOW_NETWORK_FLOOR_TTL_MS + 1;
+  wall += SLOW_NETWORK_FLOOR_TTL_MS + 1;
+  shouldFail = false;
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seenRetryIndexes[5], 0);
+
+  // Also ensure details.retryAfterMs on RemoteProtocolError enforces Retry-After backoff.
+  ctrl.stop();
+  const rateLimitedCtrl = new ConnectionRecoveryController({
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0,
+    connect: async () => {
+      throw new RemoteProtocolError('RATE_LIMITED', { reason: 'http_429', retryAfterMs: 15_000 });
+    },
+    disconnect: () => {},
+  });
+  rateLimitedCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  const rlState = rateLimitedCtrl.currentState;
+  assert.equal(rlState.kind, 'reconnecting');
+  if (rlState.kind === 'reconnecting') {
+    assert.ok(rlState.nextRetryAt - wall >= 15_000, 'RATE_LIMITED details.retryAfterMs must enforce >=15s backoff');
+  }
+  rateLimitedCtrl.stop();
 });

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
-import type https from 'node:https';
+import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
@@ -178,6 +178,14 @@ export function hasCachedMacSystemProxy(): boolean {
 }
 
 /**
+ * Invalidates the cached macOS `scutil --proxy` snapshot so system wake or
+ * network transitions immediately re-evaluate proxy settings.
+ */
+export function resetCachedMacSystemProxy(): void {
+  cachedScutilSnapshot = undefined;
+}
+
+/**
  * Resolves an HTTP(S) CONNECT proxy URL for a target Relay URL while always
  * bypassing loopback and private LAN/overlay addresses.
  */
@@ -351,4 +359,160 @@ class HttpConnectTunnelAgent extends http.Agent {
 export function createRelayProxyAgent(proxyUrl: string, targetWsUrl: string): http.Agent {
   const secureTarget = targetWsUrl.startsWith('wss:') || targetWsUrl.startsWith('https:');
   return new HttpConnectTunnelAgent(proxyUrl, secureTarget);
+}
+
+export interface RelayHttpResponseLike {
+  readonly status: number;
+  readonly ok: boolean;
+  getHeader(name: string): string | null;
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+}
+
+export interface PerformRelayHttpRequestOptions {
+  url: string | URL;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  proxyUrl?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_RELAY_HTTP_TIMEOUT_MS = 12_000;
+const MAX_RELAY_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Performs a bounded-timeout Relay control-plane HTTP request.
+ * Uses standard `fetch` when dialing directly (preserving test mocks) and tunnels
+ * through `HttpConnectTunnelAgent` when an HTTP(S) proxy URL is provided.
+ */
+export async function performRelayHttpRequest(options: PerformRelayHttpRequestOptions): Promise<RelayHttpResponseLike> {
+  const targetUrl = options.url instanceof URL ? options.url : new URL(options.url);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RELAY_HTTP_TIMEOUT_MS;
+
+  if (!options.proxyUrl) {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const ctrl = new AbortController();
+    const onOuterAbort = () => ctrl.abort();
+    if (options.signal?.aborted) {
+      ctrl.abort();
+    } else {
+      options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : undefined;
+    timer?.unref?.();
+    try {
+      const res = await fetchImpl(targetUrl, {
+        method: options.method,
+        headers: options.headers,
+        ...(options.body !== undefined ? { body: options.body } : {}),
+        signal: ctrl.signal,
+      });
+      return {
+        status: res.status,
+        ok: res.ok,
+        getHeader: (name) => res.headers.get(name),
+        json: () => res.json(),
+        text: () => res.text(),
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onOuterAbort);
+    }
+  }
+
+  const isHttps = targetUrl.protocol === 'https:';
+  const agent = createRelayProxyAgent(options.proxyUrl, targetUrl.toString());
+  const transport = isHttps ? https : http;
+  const reqHeaders: Record<string, string> = { ...(options.headers ?? {}) };
+  if (options.body !== undefined) {
+    reqHeaders['content-length'] = String(Buffer.byteLength(options.body, 'utf8'));
+  }
+
+  return new Promise<RelayHttpResponseLike>((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new Error('RELAY_HTTP_ABORTED'));
+      return;
+    }
+
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const req = transport.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: options.method,
+        headers: reqHeaders,
+        agent,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+          totalBytes += buf.byteLength;
+          if (totalBytes > MAX_RELAY_HTTP_RESPONSE_BYTES) {
+            fail(new Error('RELAY_HTTP_RESPONSE_TOO_LARGE'));
+            res.destroy();
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const rawText = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          resolve({
+            status,
+            ok: status >= 200 && status < 300,
+            getHeader: (name) => {
+              const val = res.headers[name.toLowerCase()];
+              if (Array.isArray(val)) return val.join(', ');
+              return typeof val === 'string' ? val : null;
+            },
+            json: async () => JSON.parse(rawText),
+            text: async () => rawText,
+          });
+        });
+        res.on('error', (err) => fail(err));
+      },
+    );
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      options.signal?.removeEventListener('abort', onOuterAbort);
+      agent.destroy();
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      req.destroy();
+      reject(err);
+    };
+
+    const onOuterAbort = () => fail(new Error('RELAY_HTTP_ABORTED'));
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => fail(new Error('RELAY_HTTP_TIMEOUT')), timeoutMs);
+      timer.unref?.();
+    }
+
+    req.on('error', (err) => fail(err));
+    if (options.body !== undefined) {
+      req.write(options.body, 'utf8');
+    }
+    req.end();
+  });
 }

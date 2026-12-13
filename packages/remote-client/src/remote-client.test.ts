@@ -7,13 +7,16 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import {
+  classifyRelaySocketError,
   createMultiHostPool,
+  createRelayTransportLink,
   invokeRemoteMutationSafe,
   reconcileReconnectedHost,
   REMOTE_RESULT_UNKNOWN_CODE,
   RemoteRevisionGate,
   type HostPoolConnectionHandle,
   type HostPoolProfile,
+  type WebSocketLike,
 } from './index';
 
 function createMemoryKv(): KeyValueStorage {
@@ -229,4 +232,90 @@ test('createMultiHostPool switches active host, detects half-open sockets on for
   }
 
   assert.equal(closed.includes('mac-a'), true);
+});
+
+test('AC-1: classifyRelaySocketError categorizes native WebSocket errors safely and enforces 429 retry-after', async () => {
+  assert.deepEqual(classifyRelaySocketError({ message: 'Unexpected server response: 429 Too Many Requests' }), {
+    category: 'rate_limited',
+    httpStatus: 429,
+    retryAfterMs: 15_000,
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'Unexpected server response: 401 Unauthorized' }), {
+    category: 'auth_rejected',
+    httpStatus: 401,
+  });
+  assert.deepEqual(
+    classifyRelaySocketError({ message: 'The operation couldn’t be completed. (NSURLErrorDomain error -1011.)' }),
+    { category: 'http_upgrade_rejected' },
+  );
+  assert.deepEqual(classifyRelaySocketError({ message: 'Proxy CONNECT returned 502 Bad Gateway' }), {
+    category: 'proxy_or_gateway',
+    httpStatus: 502,
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'An SSL error has occurred (code -1202)' }), {
+    category: 'tls_failed',
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'getaddrinfo ENOTFOUND relay.tidehand.app' }), {
+    category: 'dns_failed',
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'The request timed out (-1001)' }), {
+    category: 'timeout',
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'The Internet connection appears to be offline (-1009)' }), {
+    category: 'network_unreachable',
+  });
+  assert.deepEqual(classifyRelaySocketError(undefined), { category: 'transport_error' });
+
+  // Live relay link: 429 must call onRetryAfter and reject RATE_LIMITED.
+  let observedRetryAfter = 0;
+  const makeFailingSocket = (errorMessage: string): WebSocketLike => {
+    const ws: WebSocketLike = {
+      readyState: 0,
+      bufferedAmount: 0,
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      send() {},
+      close() {},
+    };
+    setTimeout(() => {
+      ws.onerror?.({ message: errorMessage });
+    }, 5);
+    return ws;
+  };
+
+  await assert.rejects(
+    createRelayTransportLink({
+      relayUrl: 'https://relay.tidehand.app',
+      relayToken: 'tok_secret_never_leak',
+      hostId: 'host-1',
+      createSocket: () => makeFailingSocket('Unexpected server response: 429'),
+      onRetryAfter: (ms) => {
+        observedRetryAfter = ms;
+      },
+    }),
+    (err: unknown) => {
+      assert.equal((err as { code?: string }).code, 'RATE_LIMITED');
+      assert.equal((err as { details?: { reason?: string } }).details?.reason, 'http_429');
+      assert.equal(JSON.stringify(err).includes('tok_secret_never_leak'), false);
+      return true;
+    },
+  );
+  assert.equal(observedRetryAfter, 15_000);
+
+  // Live relay link: iOS -1011 must reject RELAY_CONNECT_ERROR (http_upgrade_rejected), never DEVICE_REVOKED.
+  await assert.rejects(
+    createRelayTransportLink({
+      relayUrl: 'https://relay.tidehand.app',
+      relayToken: 'tok_secret_never_leak',
+      hostId: 'host-1',
+      createSocket: () => makeFailingSocket('NSURLErrorBadServerResponse -1011'),
+    }),
+    (err: unknown) => {
+      assert.equal((err as { code?: string }).code, 'RELAY_CONNECT_ERROR');
+      assert.equal((err as { details?: { reason?: string } }).details?.reason, 'http_upgrade_rejected');
+      return true;
+    },
+  );
 });

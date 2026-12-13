@@ -88,6 +88,8 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     });
   }
 
+  const createdAt = now();
+  let authenticatedAt = 0;
   let pendingVerifyConfirm:
     | ((confirm: Extract<WirePacket, { kind: 'handshake' }>['message']) => EncryptedSession)
     | undefined;
@@ -128,6 +130,9 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     if (closed) return;
     closed = true;
     const prevDeviceId = deviceCtx?.deviceId;
+    const wasAuthenticated = authenticatedAt > 0 && Boolean(prevDeviceId);
+    const durationMs = wasAuthenticated ? Math.max(0, now() - authenticatedAt) : 0;
+    authenticatedAt = 0;
     session?.close();
     session = undefined;
     pendingVerifyConfirm = undefined;
@@ -135,6 +140,16 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     scheduler.detachLink(false);
     if (code !== undefined) options.link.close(code, reason);
     if (prevDeviceId) options.gateway.disconnectDevice(prevDeviceId);
+    if (wasAuthenticated && prevDeviceId) {
+      const safeDeviceId = parseLoggableDeviceId(prevDeviceId);
+      sessionLog.info('Remote peer disconnected', {
+        mode: options.link.mode,
+        ...(safeDeviceId ? { deviceId: safeDeviceId } : {}),
+        ...(code !== undefined ? { closeCode: code } : {}),
+        ...(reason ? { reason } : {}),
+        durationMs,
+      });
+    }
     options.onClosed?.(prevDeviceId);
   }
 
@@ -147,7 +162,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
         teardown(1011, 'internal_error');
       });
   });
-  const offClose = options.link.onClose(() => teardown());
+  const offClose = options.link.onClose((code, reason) => teardown(code, reason));
 
   async function handleWireText(raw: string): Promise<void> {
     if (closed) return;
@@ -218,7 +233,17 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
           pendingVerifyConfirm = undefined;
           session = verify(packet.message);
           handshakeDeviceId = undefined;
-          if (deviceCtx) options.onAuthenticated?.(deviceCtx);
+          authenticatedAt = now();
+          if (deviceCtx) {
+            const safeDeviceId = parseLoggableDeviceId(deviceCtx.deviceId);
+            sessionLog.info('Remote peer authenticated', {
+              mode: options.link.mode,
+              ...(safeDeviceId ? { deviceId: safeDeviceId } : {}),
+              clientKind: deviceCtx.clientKind,
+              handshakeMs: Math.max(0, authenticatedAt - createdAt),
+            });
+            options.onAuthenticated?.(deviceCtx);
+          }
           return;
         }
 

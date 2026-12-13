@@ -16,6 +16,7 @@ export const CONGESTED_MIN_BACKOFF_MS = 5_000;
 export const HOST_OFFLINE_BASE_BACKOFF_MS = 5_000;
 export const HOST_OFFLINE_MAX_BACKOFF_MS = 5 * 60_000;
 export const MAX_RETRY_AFTER_MS = 10 * 60 * 1000;
+export const SLOW_NETWORK_FLOOR_TTL_MS = 120_000;
 
 export interface AdaptiveRelayTimeouts {
   relayConnectTimeoutMs: number;
@@ -25,8 +26,9 @@ export interface AdaptiveRelayTimeouts {
 
 /**
  * Computes tiered Relay connection deadlines based on the 0-indexed retry count.
- * - Initial/foreground/network-change connect (`retryIndex === 0`) fails fast at 8s/15s;
- * - Subsequent retries relax to 12s/20s and 16s/26s so high-latency or congested links can complete TLS+WS handshakes.
+ * - Initial/foreground/network-change connect (`retryIndex === 0`) fails fast at 8s WS / 18s overall;
+ * - Subsequent retries relax to 12s / 26s and 16s / 34s so high-latency or congested links can complete
+ *   WS upgrade + E2EE handshake + `session.hello` without premature overall deadline aborts.
  */
 export function computeAdaptiveRelayTimeouts(retryIndex: number): AdaptiveRelayTimeouts {
   const normalized = Number.isFinite(retryIndex) ? Math.max(0, Math.floor(retryIndex)) : 0;
@@ -34,20 +36,20 @@ export function computeAdaptiveRelayTimeouts(retryIndex: number): AdaptiveRelayT
     return {
       relayConnectTimeoutMs: 8_000,
       handshakeTimeoutMs: 8_000,
-      overallTimeoutMs: 15_000,
+      overallTimeoutMs: 18_000,
     };
   }
   if (normalized === 1) {
     return {
       relayConnectTimeoutMs: 12_000,
       handshakeTimeoutMs: 10_000,
-      overallTimeoutMs: 20_000,
+      overallTimeoutMs: 26_000,
     };
   }
   return {
     relayConnectTimeoutMs: 16_000,
     handshakeTimeoutMs: 12_000,
-    overallTimeoutMs: 26_000,
+    overallTimeoutMs: 34_000,
   };
 }
 
@@ -137,6 +139,8 @@ export class ConnectionRecoveryController {
   private stopped = true;
   private inHostOfflineStandby = false;
   private onlineSinceMono: number | null = null;
+  private slowNetworkFloor = 0;
+  private slowNetworkFloorExpiresMono = 0;
 
   private readonly now: () => number;
   private readonly mono: () => number;
@@ -215,10 +219,39 @@ export class ConnectionRecoveryController {
     void this.runConnect('initial');
   }
 
+  private activeSlowNetworkFloor(): number {
+    if (this.slowNetworkFloor <= 0) return 0;
+    if (this.mono() >= this.slowNetworkFloorExpiresMono) {
+      this.slowNetworkFloor = 0;
+      this.slowNetworkFloorExpiresMono = 0;
+      return 0;
+    }
+    return this.slowNetworkFloor;
+  }
+
+  private clearSlowNetworkFloor(): void {
+    this.slowNetworkFloor = 0;
+    this.slowNetworkFloorExpiresMono = 0;
+  }
+
+  private recordSlowNetworkFailure(code: string | undefined, usedRetryIndex: number): void {
+    if (
+      code !== 'RELAY_CONNECT_TIMEOUT' &&
+      code !== 'CONNECT_TIMEOUT' &&
+      code !== 'HANDSHAKE_TIMEOUT' &&
+      code !== 'RELAY_CONNECT_ERROR'
+    ) {
+      return;
+    }
+    this.slowNetworkFloor = Math.min(2, Math.max(this.activeSlowNetworkFloor(), usedRetryIndex + 1));
+    this.slowNetworkFloorExpiresMono = this.mono() + SLOW_NETWORK_FLOOR_TTL_MS;
+  }
+
   stop(nextState: ConnectionState = { kind: 'unpaired' }): void {
     this.stopped = true;
     this.inHostOfflineStandby = false;
     this.onlineSinceMono = null;
+    this.clearSlowNetworkFloor();
     this.backgroundedAt = null;
     this.backgroundDisconnectPending = false;
     this.clearRetryTimer();
@@ -327,10 +360,11 @@ export class ConnectionRecoveryController {
     }
 
     if (prev !== next) {
-      // Wi-Fi <-> Cellular or Offline -> Online: skip backoff and rebuild immediately.
+      // Wi-Fi <-> Cellular or Offline -> Online: skip backoff and rebuild immediately on a fresh interface.
       const wasStandby = this.inHostOfflineStandby;
       this.inHostOfflineStandby = false;
       this.onlineSinceMono = null;
+      this.clearSlowNetworkFloor();
       this.clearRetryTimer();
       this.abortInFlightConnect();
       if (wasStandby || prev === 'wifi' || prev === 'cellular') {
@@ -403,6 +437,7 @@ export class ConnectionRecoveryController {
     // or periodic relay congestion (1013 / 4429) kick loops keep escalating instead of spinning.
     if (!congested && wasOnline && onlineForMs >= this.stableResetMs) {
       this.attempt = 1;
+      this.clearSlowNetworkFloor();
     }
 
     if (reason === 'REMOTE_DISABLED') {
@@ -470,11 +505,12 @@ export class ConnectionRecoveryController {
     const abort = new AbortController();
     this.connectAbort = abort;
     this.attempt++;
+    const effectiveRetryIndex = Math.max(0, this.attempt - 1, this.activeSlowNetworkFloor());
     this.setState({ kind: 'connecting', attempt: this.attempt });
     try {
       const result = await this.hooks.connect(reason, abort.signal, {
         attempt: this.attempt,
-        retryIndex: Math.max(0, this.attempt - 1),
+        retryIndex: effectiveRetryIndex,
       });
       if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) {
         // Only tear down transport if no newer connect epoch has taken over the active slot.
@@ -549,9 +585,16 @@ export class ConnectionRecoveryController {
         this.scheduleRetry('host_offline');
         return;
       }
-      if (typeof errObj?.retryAfterMs === 'number' && errObj.retryAfterMs > 0) {
-        this.applyRetryAfter(errObj.retryAfterMs);
+      const retryAfterFromErr =
+        typeof errObj?.retryAfterMs === 'number' && errObj.retryAfterMs > 0
+          ? errObj.retryAfterMs
+          : typeof errObj?.details?.retryAfterMs === 'number' && errObj.details.retryAfterMs > 0
+            ? errObj.details.retryAfterMs
+            : undefined;
+      if (retryAfterFromErr !== undefined) {
+        this.applyRetryAfter(retryAfterFromErr);
       }
+      this.recordSlowNetworkFailure(errObj?.code, effectiveRetryIndex);
       const errCloseCode = typeof errObj?.details?.code === 'number' ? errObj.details.code : undefined;
       this.scheduleRetry(errObj?.code ?? 'connect_failed', undefined, this.isCongestedCloseCode(errCloseCode));
     } finally {

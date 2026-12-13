@@ -25,6 +25,7 @@ import type { HostIdentity } from './identity';
 import {
   createRelayProxyAgent,
   isPrivateOrLoopbackHost,
+  performRelayHttpRequest,
   resolveSystemProxyForUrl,
   type RelayProxyMode,
 } from './proxy-agent';
@@ -37,6 +38,8 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000;
 const DEFAULT_STABLE_RESET_MS = 10_000;
 const DEFAULT_PEER_GRACE_MS = 5_000;
 const DEFAULT_ADMIT_RETRY_BASE_MS = 3_000;
+const DEFAULT_CONTROL_TIMEOUT_MS = 12_000;
+const DEFAULT_RESUME_PROBE_TIMEOUT_MS = 3_000;
 const MAX_ADMIT_RETRIES = 5;
 const MAX_BUFFERED_CONTROL_FRAMES_PER_PEER = 64;
 const FAST_FIRST_RECONNECT_BASE_MS = 300;
@@ -90,6 +93,8 @@ export interface HostRelayClientOptions {
   peerGraceMs?: number;
   /** Base delay for retrying failed `/v1/peers/admit-batch` syncs (default 3s). */
   admitRetryBaseMs?: number;
+  /** Maximum time to wait for Relay HTTP control-plane requests before aborting (default 12s). */
+  controlTimeoutMs?: number;
   /** Controls whether outbound Relay WebSockets bypass or follow the OS system proxy (`direct` by default when omitted). */
   getProxyMode?: () => RelayProxyMode;
   /** Optional custom proxy URL resolver (e.g. Electron `session.defaultSession.resolveProxy`). */
@@ -133,6 +138,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
   const stableResetMs = options.stableResetMs ?? DEFAULT_STABLE_RESET_MS;
   const peerGraceMs = options.peerGraceMs ?? DEFAULT_PEER_GRACE_MS;
   const admitRetryBaseMs = options.admitRetryBaseMs ?? DEFAULT_ADMIT_RETRY_BASE_MS;
+  const controlTimeoutMs = options.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
   const relayOrigin = redactRelayOrigin(options.relayHttpUrl);
 
   let ws: WebSocket | undefined;
@@ -148,6 +154,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   let peerGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let admitRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let resumeProbeTimer: ReturnType<typeof setTimeout> | undefined;
   let admitRetryAttempt = 0;
   let connectSeq = 0;
   let autoUseSystemProxy = false;
@@ -179,6 +186,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     if (admitRetryTimer) {
       clearTimeout(admitRetryTimer);
       admitRetryTimer = undefined;
+    }
+    if (resumeProbeTimer) {
+      clearTimeout(resumeProbeTimer);
+      resumeProbeTimer = undefined;
     }
   }
 
@@ -507,6 +518,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     socket.on('message', (raw) => {
       // Any valid inbound frame proves the socket path is alive.
       missedHeartbeats = 0;
+      if (resumeProbeTimer) {
+        clearTimeout(resumeProbeTimer);
+        resumeProbeTimer = undefined;
+      }
       let env: RelayEnvelope;
       try {
         env = JSON.parse(raw.toString('utf8')) as RelayEnvelope;
@@ -577,7 +592,14 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
 
       if (env.kind === 'presence' && typeof env.payload?.peerId === 'string' && env.payload.online === false) {
         const peer = peerRunners.get(env.payload.peerId);
-        peer?.close(1001, 'peer_offline');
+        if (peer) {
+          relayLog.info('Relay peer went offline', {
+            origin: relayOrigin,
+            deviceId: env.payload.peerId,
+            reason: typeof env.payload.reason === 'string' && env.payload.reason ? env.payload.reason : undefined,
+          });
+          peer.close(1001, 'peer_offline');
+        }
         return;
       }
 
@@ -710,21 +732,68 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       });
   }
 
+  async function resolveControlProxyUrl(forceSystemProxy = false): Promise<string | undefined> {
+    const proxyMode = options.getProxyMode?.() ?? 'direct';
+    let targetIsPrivate = false;
+    try {
+      targetIsPrivate = isPrivateOrLoopbackHost(new URL(options.relayHttpUrl).hostname);
+    } catch {
+      targetIsPrivate = false;
+    }
+    if (targetIsPrivate) return undefined;
+    const shouldResolve = proxyMode === 'system' || (proxyMode === 'auto' && (forceSystemProxy || autoUseSystemProxy));
+    if (!shouldResolve) return undefined;
+    const resolver = options.resolveSystemProxy ?? ((url: string) => resolveSystemProxyForUrl(url));
+    return resolver(options.relayHttpUrl).catch(() => undefined);
+  }
+
   async function relayRequest<T = Record<string, unknown>>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     pathname: string,
     body?: Record<string, unknown>,
   ): Promise<T> {
-    const res = await fetch(new URL(pathname, options.relayHttpUrl), {
-      method,
-      headers: {
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        authorization: `Bearer ${options.hostToken}`,
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const targetUrl = new URL(pathname, options.relayHttpUrl);
+    const headers: Record<string, string> = {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      authorization: `Bearer ${options.hostToken}`,
+    };
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    const initialProxyUrl = await resolveControlProxyUrl(false);
+
+    let res: Awaited<ReturnType<typeof performRelayHttpRequest>>;
+    try {
+      res = await performRelayHttpRequest({
+        url: targetUrl,
+        method,
+        headers,
+        body: serializedBody,
+        timeoutMs: controlTimeoutMs,
+        proxyUrl: initialProxyUrl,
+      });
+    } catch (err) {
+      // In `auto` mode, fall back once to the OS system proxy if direct control-plane HTTP stalls or errors.
+      if (!initialProxyUrl && options.getProxyMode?.() === 'auto') {
+        const fallbackProxyUrl = await resolveControlProxyUrl(true);
+        if (fallbackProxyUrl) {
+          res = await performRelayHttpRequest({
+            url: targetUrl,
+            method,
+            headers,
+            body: serializedBody,
+            timeoutMs: controlTimeoutMs,
+            proxyUrl: fallbackProxyUrl,
+          });
+          autoUseSystemProxy = true;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
     if (res.status === 429) {
-      const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now()) ?? 5_000;
+      const retryMs = parseRetryAfterMs(res.getHeader('retry-after'), now()) ?? 5_000;
       retryAfterUntil = Math.max(retryAfterUntil, now() + Math.min(retryMs, 10 * 60 * 1000));
       relayLog.warn('Relay control request rate limited', {
         origin: relayOrigin,
@@ -821,6 +890,54 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     },
     async admitPeer(deviceId: string, tokenHash: string) {
       await relayPost('/v1/peers/admit', { deviceId, tokenHash });
+    },
+    schedulePeerSync() {
+      if (stopped || !ws || ws.readyState !== WebSocket.OPEN) return;
+      admitRetryAttempt = 0;
+      scheduleAdmitRetry(ws);
+    },
+    probeOrReconnect(reason = 'network_resume', probeTimeoutMs = DEFAULT_RESUME_PROBE_TIMEOUT_MS) {
+      if (stopped) return;
+      if (ws && ws.readyState === WebSocket.CONNECTING) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+        attempt = 0;
+        connectOnce();
+        return;
+      }
+      if (resumeProbeTimer) return;
+      const activeSocket = ws;
+      resumeProbeTimer = setTimeout(() => {
+        resumeProbeTimer = undefined;
+        if (stopped || ws !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
+        relayLog.warn('Relay resume liveness probe timed out; terminating stale socket', {
+          origin: relayOrigin,
+          reason,
+          timeoutMs: probeTimeoutMs,
+          uptimeMs: connectedAt > 0 ? Math.max(0, now() - connectedAt) : 0,
+        });
+        setStatus('error');
+        try {
+          activeSocket.terminate();
+        } catch {
+          activeSocket.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'resume_probe_timeout');
+        }
+      }, probeTimeoutMs);
+      resumeProbeTimer.unref?.();
+      try {
+        activeSocket.send(RELAY_PING_FRAME);
+      } catch {
+        clearTimeout(resumeProbeTimer);
+        resumeProbeTimer = undefined;
+        try {
+          activeSocket.terminate();
+        } catch {
+          activeSocket.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'resume_probe_send_failed');
+        }
+      }
     },
     async revokeDevice(deviceId: string) {
       peerRunners.get(deviceId)?.close(4410, 'revoked');

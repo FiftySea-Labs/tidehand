@@ -153,7 +153,7 @@ export function buildRedactedMobileDiagnostics(input: MobileDiagnosticReportInpu
       reason: input.pushStatus?.reason ?? 'ok',
     },
     ...(input.lastConnectivityProbe ? { lastConnectivityProbe: input.lastConnectivityProbe } : {}),
-    recentEvents: input.events.slice(0, 10).map((ev) => ({
+    recentEvents: input.events.slice(0, 25).map((ev) => ({
       at: new Date(ev.at).toISOString(),
       hostId: ev.hostId,
       route: ev.route,

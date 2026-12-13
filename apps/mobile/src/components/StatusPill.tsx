@@ -13,6 +13,7 @@ const REPEATED_CONNECT_ERROR_REASONS = new Set([
   'RELAY_CONNECT_ERROR',
   'CONNECT_TIMEOUT',
   'HANDSHAKE_TIMEOUT',
+  'RATE_LIMITED',
 ]);
 
 export function StatusPill(props: {

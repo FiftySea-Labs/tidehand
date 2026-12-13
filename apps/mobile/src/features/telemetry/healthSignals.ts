@@ -17,7 +17,20 @@ export function classifyMobileConnectError(error: unknown): {
   failStage: 'dns' | 'ws' | 'auth' | 'e2ee' | 'timeout' | 'unknown';
   failCode: string;
 } {
-  const raw = error instanceof Error ? `${error.name} ${error.message}` : typeof error === 'string' ? error : '';
+  const detailsReason =
+    error &&
+    typeof error === 'object' &&
+    'details' in error &&
+    (error as { details?: { reason?: unknown } }).details &&
+    typeof (error as { details?: { reason?: unknown } }).details?.reason === 'string'
+      ? String((error as { details: { reason: string } }).details.reason)
+      : '';
+  const raw =
+    error instanceof Error
+      ? `${error.name} ${error.message} ${detailsReason}`
+      : typeof error === 'string'
+        ? error
+        : detailsReason;
   const upper = raw.toUpperCase();
   if (upper.includes('DNS') || upper.includes('ENOTFOUND')) {
     return { failStage: 'dns', failCode: 'remote/DNS_FAILED' };
@@ -25,7 +38,13 @@ export function classifyMobileConnectError(error: unknown): {
   if (upper.includes('TIMEOUT') || upper.includes('TIMEDOUT') || upper.includes('ABORT')) {
     return { failStage: 'timeout', failCode: 'remote/CONNECT_TIMEOUT' };
   }
-  if (upper.includes('401') || upper.includes('403') || upper.includes('UNAUTHORIZED') || upper.includes('REVOKED')) {
+  if (
+    upper.includes('401') ||
+    upper.includes('403') ||
+    upper.includes('UNAUTHORIZED') ||
+    upper.includes('REVOKED') ||
+    upper.includes('AUTH_REJECTED')
+  ) {
     return { failStage: 'auth', failCode: 'remote/AUTH_REJECTED' };
   }
   if (
@@ -35,6 +54,12 @@ export function classifyMobileConnectError(error: unknown): {
     upper.includes('E2EE')
   ) {
     return { failStage: 'e2ee', failCode: 'remote/E2EE_HANDSHAKE_FAILED' };
+  }
+  if (upper.includes('RATE_LIMITED') || upper.includes('429')) {
+    return { failStage: 'ws', failCode: 'remote/RATE_LIMITED' };
+  }
+  if (upper.includes('TLS_FAILED') || upper.includes('PROXY_OR_GATEWAY') || upper.includes('HTTP_UPGRADE_REJECTED')) {
+    return { failStage: 'ws', failCode: 'remote/WS_FAILED' };
   }
   if (upper.includes('WS') || upper.includes('SOCKET') || upper.includes('NETWORK')) {
     return { failStage: 'ws', failCode: 'remote/WS_FAILED' };

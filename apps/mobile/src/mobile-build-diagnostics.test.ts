@@ -8,7 +8,9 @@ import {
 } from './features/diagnostics/buildInfo';
 import { buildRedactedMobileDiagnostics } from './features/diagnostics/connectionDiagnostics';
 import { formatHostHealthSummary } from './features/hosts/hostHealth';
+import { classifyMobileConnectError } from './features/telemetry/healthSignals';
 import { createMobileUpdateService } from './features/updates/mobileUpdateService';
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 
 test('resolveMobileBuildInfo handles iOS/Android embedded builds, OTA manifest commit precedence, and safe fallback', () => {
   const iosEmbedded = resolveMobileBuildInfo({
@@ -212,4 +214,49 @@ test('mobile update snapshot and redacted diagnostics distinguish client build/c
   assert.equal(malformedParsed.connection.state, 'reconnecting');
   assert.equal(malformedParsed.connection.nextRetryAt, undefined);
   assert.equal(malformedParsed.connection.reason, 'bad_reason_with_chars_token_secret');
+});
+
+test('AC-2/M1: diagnostics export retains up to 25 recent events and classifyMobileConnectError reads details.reason', () => {
+  const manyEvents = Array.from({ length: 30 }, (_, idx) => ({
+    at: 1_700_000_000_000 + idx * 1000,
+    hostId: 'host-1',
+    route: 'none',
+    event: `connect_failed:RELAY_CONNECT_ERROR:tls_failed:${idx}`,
+  }));
+  const raw = buildRedactedMobileDiagnostics({
+    appVersion: '0.1.2',
+    platform: 'ios',
+    language: 'en',
+    relayEnv: 'production',
+    connectionState: {
+      kind: 'reconnecting',
+      attempt: 3,
+      nextRetryAt: 1_700_000_040_000,
+      reason: 'RELAY_CONNECT_ERROR',
+    },
+    activeHost: null,
+    hostCount: 1,
+    effectiveAcl: null,
+    pushStatus: null,
+    events: manyEvents,
+  });
+  const parsed = JSON.parse(raw) as { recentEvents: Array<{ event: string }> };
+  assert.equal(parsed.recentEvents.length, 25);
+
+  assert.deepEqual(
+    classifyMobileConnectError(new RemoteProtocolError('RELAY_CONNECT_ERROR', { reason: 'dns_failed' })),
+    { failStage: 'dns', failCode: 'remote/DNS_FAILED' },
+  );
+  assert.deepEqual(
+    classifyMobileConnectError(new RemoteProtocolError('RELAY_CONNECT_ERROR', { reason: 'tls_failed' })),
+    { failStage: 'ws', failCode: 'remote/WS_FAILED' },
+  );
+  assert.deepEqual(classifyMobileConnectError(new RemoteProtocolError('RATE_LIMITED', { reason: 'http_429' })), {
+    failStage: 'ws',
+    failCode: 'remote/RATE_LIMITED',
+  });
+  assert.deepEqual(
+    classifyMobileConnectError(new RemoteProtocolError('RELAY_CONNECT_ERROR', { reason: 'auth_rejected', code: 401 })),
+    { failStage: 'auth', failCode: 'remote/AUTH_REJECTED' },
+  );
 });

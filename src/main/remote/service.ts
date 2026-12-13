@@ -56,6 +56,7 @@ import {
   type RelayDiagnosticsSummary,
   type RelayProxyDiagnostics,
 } from './proxy-diagnostics';
+import { resetCachedMacSystemProxy } from './proxy-agent';
 import type { RemotePushService } from './push';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
 import { createRelayHostTokenResolver } from './relay-host-token';
@@ -250,6 +251,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
     getLocalRelay: () => localRelay,
     getIdentity: options.getIdentity,
     secrets: options.secrets,
+    getProxyMode: () => devices.getSettings().relayProxyMode ?? 'auto',
+    resolveSystemProxy: options.resolveSystemProxy,
     now,
     onRateLimited: (retryMs) => scheduleRegisterRetry(retryMs),
   });
@@ -1441,10 +1444,35 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
     async resume(): Promise<void> {
       paused = false;
+      resetCachedMacSystemProxy();
       if (!closed && devices.getSettings().enabled) {
+        const hadRelayClient = Boolean(relayClient);
         await startListeners();
+        if (hadRelayClient) {
+          relayClient?.probeOrReconnect('system_resume');
+        }
       }
       notifyChange();
+    },
+    onNetworkResume(): void {
+      resetCachedMacSystemProxy();
+      if (closed || paused) return;
+      const settings = devices.getSettings();
+      if (!settings.enabled) return;
+      if (settings.allowOverlayDirect !== false) {
+        void overlayDiscovery.refresh(false);
+      }
+      if (relayClient) {
+        relayClient.probeOrReconnect('network_resume');
+        return;
+      }
+      if (settings.relayMode !== 'lan_only') {
+        clearRegisterRetry();
+        registerAttempt = 0;
+        void startListeners()
+          .then(() => notifyChange())
+          .catch(() => {});
+      }
     },
     async close(): Promise<void> {
       closed = true;

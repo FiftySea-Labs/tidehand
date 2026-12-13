@@ -105,21 +105,13 @@ export function createRemotePairingBackend(refs: PairingBackendHostRefs): HostPa
         if (approve && cert && relayToken && activeRelay && activeRelay.status === 'online') {
           const tokenHash = createHash('sha256').update(relayToken, 'utf8').digest('hex');
           await activeRelay.admitPeer(cert.deviceId, tokenHash).catch((err) => {
-            refs.onWarn('Initial relay peer admission failed after LAN pairing; scheduling retry', {
+            refs.onWarn('Initial relay peer admission failed after LAN pairing; scheduling durable peer sync', {
               deviceId: cert.deviceId,
               error: err instanceof Error ? err.message : String(err),
             });
-            const retryTimer = setTimeout(() => {
-              if (refs.isActive() && refs.getRelayClient() === activeRelay && activeRelay.status === 'online') {
-                void activeRelay.admitPeer(cert.deviceId, tokenHash).catch((retryErr) => {
-                  refs.onWarn('Retry relay peer admission failed', {
-                    deviceId: cert.deviceId,
-                    error: retryErr instanceof Error ? retryErr.message : String(retryErr),
-                  });
-                });
-              }
-            }, 3_000);
-            retryTimer.unref?.();
+            if (refs.isActive() && refs.getRelayClient() === activeRelay) {
+              activeRelay.schedulePeerSync();
+            }
           });
         }
         return;
