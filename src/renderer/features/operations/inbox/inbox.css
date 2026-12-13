@@ -381,7 +381,22 @@
   font-size: 13px;
   line-height: 18px;
   color: var(--muted);
+  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.uinbox-inline-sub.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.uinbox-deferred-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
 }
 
 .uinbox-inline-actions {

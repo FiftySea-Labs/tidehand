@@ -127,6 +127,7 @@ export default function InboxTab() {
   const [busy, setBusy] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [expandedHandledKeys, setExpandedHandledKeys] = useState<Set<string>>(() => new Set());
   const [reviewingSuggestion, setReviewingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
   const [undoBanner, setUndoBanner] = useState<{
     message: string;
@@ -301,6 +302,15 @@ export default function InboxTab() {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleHandledExpand = useCallback((key: string) => {
+    setExpandedHandledKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }, []);
@@ -671,6 +681,9 @@ export default function InboxTab() {
       }
 
       const h = row.item;
+      const handledTitle = formatLocalizedInboxTitle(h, tInbox);
+      const handledSummary = h.summary && h.summary.trim() !== handledTitle.trim() ? h.summary.trim() : '';
+      const handledExpanded = expandedHandledKeys.has(row.key);
       return (
         <View
           style={[
@@ -690,14 +703,28 @@ export default function InboxTab() {
             },
           ]}
         >
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5 }} numberOfLines={1}>
-              {formatLocalizedInboxTitle(h, tInbox)}
+          <Pressable
+            onPress={() => toggleHandledExpand(row.key)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: handledExpanded }}
+            style={{ flex: 1, gap: 3 }}
+          >
+            <Text
+              style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 19 }}
+              numberOfLines={handledExpanded ? undefined : 1}
+              selectable={handledExpanded}
+            >
+              {handledTitle}
             </Text>
+            {handledExpanded && handledSummary ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }} selectable>
+                {handledSummary}
+              </Text>
+            ) : null}
             <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
               {h.entity.name} · {tInbox(resolveInboxItemKindLabelKey(h))}
             </Text>
-          </View>
+          </Pressable>
           {h.kind === 'flow_optimization' && h.status === 'applied' ? (
             <Pressable
               disabled={busy}
@@ -824,6 +851,7 @@ export default function InboxTab() {
     },
     [
       busy,
+      expandedHandledKeys,
       getAttentionFullPayload,
       handleOpenEntitySource,
       handleRespondPending,
@@ -837,6 +865,7 @@ export default function InboxTab() {
       showHostAlias,
       showUndo,
       theme,
+      toggleHandledExpand,
       toggleSelect,
       tInbox,
       undismissInboxItems,

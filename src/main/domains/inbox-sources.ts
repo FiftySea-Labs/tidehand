@@ -38,6 +38,7 @@ import {
   extractRunGuardrailSignals,
 } from './inbox-group-and-flow-failures';
 import {
+  boundInboxDetailText,
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
   collectActiveBotSessionReadState,
@@ -838,6 +839,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
         if (isReadPureProactiveFeedbackBlock(block, msg.createdAt, sessionReadAt)) continue;
         const botName = ctx.botNames.get(msg.botId) ?? msg.botId;
         const at = msg.createdAt ?? ctx.nowMs;
+        const fullMessageText = boundInboxDetailText(msg.text);
         items.push({
           id: makeInboxItemId('proactive_feedback', `${msg.id}:${block.id}`),
           kind: 'proactive_feedback',
@@ -859,6 +861,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
             messageId: msg.id,
             blockId: block.id,
             block,
+            ...(fullMessageText ? { messageText: fullMessageText } : {}),
           },
         });
       }

@@ -1512,3 +1512,74 @@ test('Unified Inbox formats failed_bot_turn, failed_flow_run, and switch_offer t
     cleanup();
   }
 });
+
+test('proactive_feedback preserves full unclipped text in payload for briefings and feedback_block messages', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('bots', { id: 'b-pro', version: 1, name: 'Ops BOT', updatedAt: now });
+    store.put('bot_sessions', {
+      id: 's-pro',
+      version: 1,
+      botId: 'b-pro',
+      purpose: 'chat',
+      title: 'Main',
+      lastAssistantMessageAt: now - 5_000,
+      lastReadAt: now - 60_000,
+      updatedAt: now - 5_000,
+    });
+
+    const longBriefingText = `${'Briefing line 1 with detailed portfolio analysis.\n'.repeat(10)}Final actionable tail.`;
+    store.put('pending_briefings', {
+      id: 'br-long',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      sourceKind: 'heartbeat',
+      sourceKey: 'heartbeat:b-pro',
+      sourceLabel: 'Initiative',
+      title: 'Initiative',
+      summary: longBriefingText,
+      dataSources: [],
+      createdAt: now - 10_000,
+      deliverAfterMs: now + 60_000,
+    });
+
+    const longFeedbackMsg = `${'Paragraph A of proactive reminder.\n'.repeat(10)}Final feedback tail.`;
+    store.put('messages', {
+      id: 'm-long-fb',
+      botId: 'b-pro',
+      sessionId: 's-pro',
+      role: 'assistant',
+      text: longFeedbackMsg,
+      createdAt: now - 8_000,
+      uiBlocks: [
+        {
+          id: 'blk-long-fb',
+          kind: 'proactive_feedback',
+          sourceKind: 'heartbeat',
+          sourceKey: 'heartbeat:b-pro',
+          sourceLabel: 'Initiative',
+          dataSources: [],
+          actions: [{ id: 'a1', label: 'Inspect', prompt: 'Inspect now' }],
+          feedbackState: 'active',
+          createdAt: now - 8_000,
+        },
+      ],
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const snap = inbox.collectSnapshot();
+
+    const briefingItem = snap.items.find((i) => i.ref === 'briefing:br-long');
+    assert.ok(briefingItem);
+    assert.ok(briefingItem.summary.length <= 260);
+    assert.equal((briefingItem.payload.briefing as { summary?: string }).summary, longBriefingText);
+
+    const fbItem = snap.items.find((i) => i.ref === 'm-long-fb:blk-long-fb');
+    assert.ok(fbItem);
+    assert.ok(fbItem.summary.length <= 260);
+    assert.equal(fbItem.payload.messageText, longFeedbackMsg.trim());
+  } finally {
+    cleanup();
+  }
+});
