@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
@@ -12,11 +12,13 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { redactOutboundText } from '../diagnostics/redact';
 import { parseImageDimensions } from '../models/image-generation';
 import type { Connection } from '../models/types';
 import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
+import { isSensitiveWorkspacePath, resolveRealOrParentStrict } from '../policy/sensitive-paths';
+import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import type { PrincipalAclPolicy } from '../remote/acl';
-import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
 import {
   recordRunDeliverableAttachment,
   resolveAuthorizedFileForExport,
@@ -27,11 +29,17 @@ import { id } from './common';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { validateImageBuffer } from './image-validation';
 import type { DomainSecrets } from './mcp';
-import { assertPublicUrl, guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
+import { guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun, resolveNonOwnerAclPolicy } from './trusted-policy';
-import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+  resolveNonOwnerAclPolicy,
+} from './trusted-policy';
+import type { TurnChanges } from './turn-changes';
 import { resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
 export const IMAGE_GEN_PROVIDERS = ['auto', 'openai', 'gemini', 'xai'] as const;
@@ -210,6 +218,13 @@ function normalizeBaseUrl(rawBaseUrl: string | undefined, fallback: string): str
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/u, '');
 }
 
+function normalizeGeminiNativeBaseUrl(baseUrl: string): string {
+  return baseUrl
+    .replace(/\/+$/u, '')
+    .replace(/\/openai$/iu, '')
+    .replace(/\/+$/u, '');
+}
+
 /**
  * Resolves the highest-priority enabled API-key model connection supporting
  * direct image generation (OpenAI, Google Gemini, or xAI).
@@ -242,10 +257,11 @@ export async function resolveImageProviderCredentials(
       const apiKey = extractApiKey(raw);
       if (!apiKey) continue;
       const defaults = PROVIDER_DEFAULTS[provider];
+      const normalizedBase = normalizeBaseUrl(conn.baseUrl, defaults.baseUrl);
       return {
         provider,
         apiKey,
-        baseUrl: normalizeBaseUrl(conn.baseUrl, defaults.baseUrl),
+        baseUrl: provider === 'gemini' ? normalizeGeminiNativeBaseUrl(normalizedBase) : normalizedBase,
         defaultModel: defaults.defaultModel,
         connectionId: conn.id,
       };
@@ -311,20 +327,23 @@ function decodeBase64ImagePayload(
   return { bytes, hintedMime };
 }
 
-function extractUpstreamErrorMessage(bodyText: string): string | undefined {
+function extractUpstreamErrorMessage(bodyText: string, apiKey?: string): string | undefined {
   const trimmed = bodyText.trim();
   if (!trimmed) return undefined;
+  const extraSecrets = apiKey ? [apiKey] : [];
+  let rawMessage = trimmed;
   if (trimmed.startsWith('{')) {
     try {
       const parsed = asRecord(JSON.parse(trimmed));
       const nested = asRecord(parsed.error);
       const msg = asString(nested.message) || asString(parsed.message) || asString(parsed.error);
-      if (msg) return msg.slice(0, 400);
+      if (msg) rawMessage = msg;
     } catch {
       // Fall back to raw snippet when upstream error response is not valid JSON.
     }
   }
-  return trimmed.slice(0, 400);
+  const redacted = redactOutboundText(rawMessage.slice(0, 2000), extraSecrets).trim();
+  return redacted ? redacted.slice(0, 400) : undefined;
 }
 
 async function performProviderFetch(
@@ -337,6 +356,7 @@ async function performProviderFetch(
   provider: ResolvedImageProvider,
   signal: AbortSignal,
   fetchImpl?: typeof fetch,
+  apiKey?: string,
 ): Promise<Data> {
   const transportFetch = fetchImpl ?? getRegisteredRuntimeFetch() ?? fetch;
   const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS)]);
@@ -353,9 +373,10 @@ async function performProviderFetch(
   } catch (error) {
     if (signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const rawMessage = error instanceof Error ? error.message : 'Network error';
     throw new HostError(isTimeout ? 'IMAGE_GENERATION_TIMEOUT' : 'IMAGE_GENERATION_NETWORK_ERROR', {
       provider,
-      message: error instanceof Error ? error.message.slice(0, 200) : 'Network error',
+      message: redactOutboundText(rawMessage, apiKey ? [apiKey] : []).slice(0, 200),
     });
   }
 
@@ -372,26 +393,27 @@ async function performProviderFetch(
 
   const { buffer, truncated } = await readBodyLimited(response.body, MAX_API_JSON_BYTES);
   const rawText = buffer.toString('utf8');
+  const upstreamMessage = !response.ok ? extractUpstreamErrorMessage(rawText, apiKey) : undefined;
 
   if (response.status === 401 || response.status === 403) {
     throw new HostError('IMAGE_GENERATION_AUTH_FAILED', {
       provider,
       status: response.status,
-      ...(extractUpstreamErrorMessage(rawText) ? { message: extractUpstreamErrorMessage(rawText) } : {}),
+      ...(upstreamMessage ? { message: upstreamMessage } : {}),
     });
   }
   if (response.status === 429) {
     throw new HostError('IMAGE_GENERATION_RATE_LIMITED', {
       provider,
       status: response.status,
-      ...(extractUpstreamErrorMessage(rawText) ? { message: extractUpstreamErrorMessage(rawText) } : {}),
+      ...(upstreamMessage ? { message: upstreamMessage } : {}),
     });
   }
   if (!response.ok) {
     throw new HostError('IMAGE_GENERATION_FAILED', {
       provider,
       status: response.status,
-      ...(extractUpstreamErrorMessage(rawText) ? { message: extractUpstreamErrorMessage(rawText) } : {}),
+      ...(upstreamMessage ? { message: upstreamMessage } : {}),
     });
   }
   if (truncated) {
@@ -415,13 +437,6 @@ async function downloadGeneratedImageUrl(
   fetchImpl?: typeof fetch,
   lookupImpl?: DnsLookupFn,
 ): Promise<RawGeneratedImage> {
-  const allowProxyFakeIp = Boolean(fetchImpl || getRegisteredRuntimeFetch()) || detectLocalProxyOrTun();
-  await assertPublicUrl(rawUrl, {
-    requireHttps: true,
-    allowProxyFakeIp,
-    lookupImpl,
-  });
-
   const { response } = await guardedFetch(rawUrl, {
     method: 'GET',
     headers: { Accept: 'image/*' },
@@ -429,7 +444,6 @@ async function downloadGeneratedImageUrl(
     timeoutMs: IMAGE_DOWNLOAD_TIMEOUT_MS,
     maxRedirects: 3,
     requireHttps: true,
-    allowProxyFakeIp,
     fetchImpl,
     lookupImpl,
   });
@@ -520,6 +534,7 @@ async function generateWithOpenAi(params: {
       'openai',
       signal,
       fetchImpl,
+      creds.apiKey,
     );
     return extractOpenAiLikeImage(payload, 'openai', signal, fetchImpl, lookupImpl);
   }
@@ -549,6 +564,7 @@ async function generateWithOpenAi(params: {
     'openai',
     signal,
     fetchImpl,
+    creds.apiKey,
   );
   return extractOpenAiLikeImage(payload, 'openai', signal, fetchImpl, lookupImpl);
 }
@@ -583,8 +599,9 @@ async function generateWithGemini(params: {
     },
   };
 
+  const geminiBaseUrl = normalizeGeminiNativeBaseUrl(creds.baseUrl);
   const payload = await performProviderFetch(
-    `${creds.baseUrl}/models/${encodeURIComponent(model)}:generateContent`,
+    `${geminiBaseUrl}/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
       headers: {
@@ -596,6 +613,7 @@ async function generateWithGemini(params: {
     'gemini',
     signal,
     fetchImpl,
+    creds.apiKey,
   );
 
   const promptFeedback = asRecord(payload.promptFeedback);
@@ -683,6 +701,7 @@ async function generateWithXai(params: {
     'xai',
     signal,
     fetchImpl,
+    creds.apiKey,
   );
   return extractOpenAiLikeImage(payload, 'xai', signal, fetchImpl, lookupImpl);
 }
@@ -693,6 +712,16 @@ interface ScopedWorkspaceTarget {
   relPath: string;
   policy: string;
   isEphemeralOutput: boolean;
+  requiresSkillApproval: boolean;
+}
+
+function lstatOrNull(filePath: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 function resolveWorkspaceSaveTarget(
@@ -734,20 +763,92 @@ function resolveWorkspaceSaveTarget(
     throw new HostError('RESOURCE_OUT_OF_SCOPE');
   }
 
-  let probe = existsSync(candidate) ? candidate : dirname(candidate);
-  while (!existsSync(probe)) {
+  // Resolve canonical path (including dangling symlinks) and enforce strict workspace containment.
+  let canonicalCandidate: string;
+  try {
+    canonicalCandidate = resolveRealOrParentStrict(candidate);
+  } catch {
+    // Fail closed on symlink loops or unreadable link targets.
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+  if (!within(realWs, canonicalCandidate)) {
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+
+  // Reject any symbolic link directly at the destination path (including dangling symlinks).
+  let candidateStat: ReturnType<typeof lstatSync> | null;
+  try {
+    candidateStat = lstatOrNull(candidate);
+  } catch {
+    // Fail closed if destination cannot be inspected safely.
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+  if (candidateStat?.isSymbolicLink()) {
+    const canonicalRel = relative(realWs, canonicalCandidate).replace(/\\/gu, '/');
+    if (!canonicalRel || canonicalRel.startsWith('..')) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    if (isSensitiveWorkspacePath(canonicalRel) || isWorkspaceSkillConfigPath(canonicalRel)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+    throw new HostError('RESOURCE_OUT_OF_SCOPE', {
+      reason: 'Refusing to save generated image through a symbolic link.',
+    });
+  }
+
+  // Walk parent directories using lstat + realpath to verify no ancestor escapes the workspace.
+  let probe = dirname(candidate);
+  while (true) {
+    let probeStat: ReturnType<typeof lstatSync> | null;
+    try {
+      probeStat = lstatOrNull(probe);
+    } catch {
+      // Fail closed on unreadable ancestor path.
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    if (probeStat) {
+      let realProbe: string;
+      try {
+        realProbe = realpathSync(probe);
+      } catch {
+        // Dangling symlink ancestor or broken directory chain.
+        throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+      if (!within(realWs, realProbe)) {
+        throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+      const tail = relative(probe, candidate);
+      const resolvedViaParent = tail ? resolve(realProbe, tail) : realProbe;
+      if (!within(realWs, resolvedViaParent)) {
+        throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+      break;
+    }
     const parent = dirname(probe);
     if (parent === probe) break;
     probe = parent;
   }
-  if (!within(realWs, realpathSync(probe))) {
-    throw new HostError('RESOURCE_OUT_OF_SCOPE');
-  }
 
   const relPath = relative(realWs, candidate).replace(/\\/gu, '/');
-  if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+  const resolvedRelPath = relative(realWs, canonicalCandidate).replace(/\\/gu, '/');
+  if (
+    !relPath ||
+    relPath.startsWith('..') ||
+    !resolvedRelPath ||
+    resolvedRelPath.startsWith('..') ||
+    isSensitiveWorkspacePath(relPath) ||
+    isSensitiveWorkspacePath(resolvedRelPath)
+  ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
+
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel: isExternalGroupChannel(execution.run),
+    nonOwnerRun: isNonOwnerRun(execution.run, deps.principalPolicy),
+    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  });
+  const requiresSkillApproval =
+    (isWorkspaceSkillConfigPath(relPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) && !trustedOwnerBypass;
 
   return {
     realWs,
@@ -755,6 +856,7 @@ function resolveWorkspaceSaveTarget(
     relPath,
     policy: ws.policy,
     isEphemeralOutput: Boolean(ws.isEphemeralOutput),
+    requiresSkillApproval,
   };
 }
 
@@ -806,8 +908,9 @@ export async function executeGenerateImage(
   );
 
   // Preflight optional saveToPath before issuing a billed provider API request.
+  let preflightSaveTarget: ScopedWorkspaceTarget | undefined;
   if (args.saveToPath) {
-    resolveWorkspaceSaveTarget(deps, execution, args.saveToPath);
+    preflightSaveTarget = resolveWorkspaceSaveTarget(deps, execution, args.saveToPath);
   }
 
   const creds = deps.resolveCredentials
@@ -856,6 +959,20 @@ export async function executeGenerateImage(
         mimeType: validation.mimeType,
         name: basename(resolved.realPath),
       });
+    }
+  }
+
+  // Obtain workspace write approval BEFORE calling onIntent() or issuing a billed API request.
+  if (preflightSaveTarget) {
+    const needsApproval =
+      (preflightSaveTarget.policy === 'ask' && !preflightSaveTarget.isEphemeralOutput) ||
+      preflightSaveTarget.requiresSkillApproval;
+    if (needsApproval) {
+      if (deps.approveWrite) {
+        await deps.approveWrite(preflightSaveTarget.relPath);
+      } else if (preflightSaveTarget.requiresSkillApproval) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
     }
   }
 
@@ -921,9 +1038,6 @@ export async function executeGenerateImage(
   if (args.saveToPath) {
     // Re-validate containment immediately prior to write to prevent symlink TOCTOU races.
     const target = resolveWorkspaceSaveTarget(deps, execution, args.saveToPath, ext);
-    if (deps.approveWrite && target.policy === 'ask' && !target.isEphemeralOutput) {
-      await deps.approveWrite(target.relPath);
-    }
     if (!target.isEphemeralOutput) {
       deps.turnChanges?.capturePreimage(execution.run.id, target.candidate);
     }

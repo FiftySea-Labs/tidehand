@@ -280,6 +280,7 @@ export function createTools(
     input: Data,
     intent: () => void,
     beforeExecute?: () => Promise<void>,
+    runSignal?: AbortSignal,
   ): Promise<unknown> {
     enforceLive(execution);
 
@@ -321,7 +322,7 @@ export function createTools(
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute);
+      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute, runSignal);
     }
 
     // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
@@ -389,7 +390,7 @@ export function createTools(
         validateCapabilityTargetPrepared,
         validateMcpTargetPrepared,
         performTarget: (targetExecution, targetKey, targetName, targetInput, targetIntent) =>
-          perform(targetExecution, targetKey, targetName, targetInput, targetIntent, beforeExecute),
+          perform(targetExecution, targetKey, targetName, targetInput, targetIntent, beforeExecute, runSignal),
       });
     }
 
@@ -596,17 +597,22 @@ export function createTools(
         beforeExecute,
       };
       if (TERMINAL_TOOL_NAMES.has(name)) {
+        const effectiveRunSignal = runSignal ?? execution.signal;
         return terminalManager.execute({
           name,
           store,
           execution,
+          runSignal: effectiveRunSignal,
           input,
           intent,
           approveShell,
           principalPolicy: runPolicy,
           dataRoot: extras?.dataRoot,
           vault: extras?.vault,
-          options: shellExecOptions,
+          options: {
+            ...shellExecOptions,
+            runSignal: effectiveRunSignal,
+          },
         });
       }
       return executeRunShell(
@@ -712,6 +718,7 @@ export function createTools(
       approve,
       buildAuthorizationMetadata,
       execution,
+      runSignal: runSignal ?? execution.signal,
       ctx,
       effectiveReadGrants,
       key,
@@ -934,6 +941,7 @@ export function createTools(
               receipt.markIntent();
             },
             tccBeforeExecute,
+            execution.signal,
           );
         } finally {
           stopTccWatchdog?.();

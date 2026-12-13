@@ -120,7 +120,7 @@ export function inspectToolTccRequirement(params: {
   if ((params.platform ?? process.platform) !== 'darwin') return null;
 
   // 1. Shell commands invoking `osascript`, `icalBuddy`, or protected user paths.
-  if (params.toolName === 'run_shell') {
+  if (params.toolName === 'run_shell' || params.toolName === 'terminal_start') {
     const command = typeof params.input?.command === 'string' ? params.input.command : '';
     if (!command) return null;
     if (/\bosascript\b/i.test(command)) {

@@ -5,21 +5,13 @@
 
 import { formatHostError, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import { z } from 'zod';
-import {
-  HostError,
-  type Data,
-  type Execution,
-  type Handlers,
-  type Item,
-  type ObjectRef,
-  type Run,
-  type RunErrorDetail,
-  type Runs,
-  type Store,
-} from '../../shared/host';
+import { HostError, type Data, type Execution, type Handlers, type Item, type ObjectRef } from '../../shared/host';
+import type { Run, RunErrorDetail, Runs, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { getBotGrantMode, isBotWritable, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { AttentionRecord } from '../runtime/attention';
+import type { RuntimeRuns } from '../runtime/runs';
 import { queryPendingAttentionRecords } from '../storage/indexed-queries';
 import {
   buildPendingAttentionSummary,
@@ -45,20 +37,21 @@ import type { createGroupChats } from './group-chats';
 import type { createCalls } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import {
-  extractPreservedParentOrigin,
-  formatDelegationSessionTitle,
-  isExternalGroupChannel,
-  isNonOwnerChannelOrigin,
-  isNonOwnerRun,
-  isUnattendedFailClosedRun,
-  resolveDelegationScope,
-  resolveDelegationSessionRef,
-  resolveNonOwnerAclPolicy,
-  type DelegationScope,
-} from './trusted-policy';
+import { extractPreservedParentOrigin, formatDelegationSessionTitle, isExternalGroupChannel } from './trusted-policy';
+import { isNonOwnerChannelOrigin, isNonOwnerRun, isUnattendedFailClosedRun } from './trusted-policy';
+import { resolveDelegationScope, resolveDelegationSessionRef, resolveNonOwnerAclPolicy } from './trusted-policy';
+import type { DelegationScope } from './trusted-policy';
 
-const ASYNC_TASKS_TABLE = 'async_bot_tasks';
+const ASYNC_TASKS_TABLE = STORE_TABLES.async_bot_tasks;
+
+export type PendingSideFollowUp = {
+  text: string;
+  createdAt: number;
+  requestId: string;
+  parentRunId: string;
+  wakeupDepth: number;
+  parentOrigin?: Data;
+};
 
 export type AsyncBotTaskRecord = Item & {
   id: string;
@@ -90,31 +83,19 @@ export type AsyncBotTaskRecord = Item & {
   childSessionId?: string;
   readOnly?: boolean;
   maxOutputChars?: number;
+  pendingFollowUps?: PendingSideFollowUp[];
 };
 
 function deriveLegacyTaskScopeKey(task: AsyncBotTaskRecord, runs: Runs): string {
   const parentRun = runs.get(task.parentRunId);
   if (parentRun) return resolveDelegationScope(parentRun).scopeKey;
   const origin = task.parentOrigin;
-  if (origin?.kind === 'channel') {
-    const isGroup = origin.chatType === 'group';
-    const isOwner = origin.isOwner === true;
-    if (isGroup || !isOwner) {
-      const chDigest = digest([
-        origin.channelId ?? '',
-        origin.chatType ?? '',
-        origin.chatId ?? '',
-        isOwner ? 'owner' : (origin.senderId ?? ''),
-      ]).slice(0, 16);
-      return `ch:${chDigest}`;
-    }
+  if (origin?.kind === 'channel' && (origin.chatType === 'group' || origin.isOwner !== true)) {
+    const sender = origin.isOwner === true ? 'owner' : (origin.senderId ?? '');
+    return `ch:${digest([origin.channelId ?? '', origin.chatType ?? '', origin.chatId ?? '', sender]).slice(0, 16)}`;
   }
-  const fromOrigin = origin?.principalId;
-  if (typeof fromOrigin === 'string' && fromOrigin.trim() && fromOrigin.trim() !== OWNER_PRINCIPAL_ID) {
-    return `p:${fromOrigin.trim()}`;
-  }
-  // Fail-closed for legacy rows without scope provenance: treat as host owner-owned.
-  return 'owner';
+  const fromOrigin = typeof origin?.principalId === 'string' ? origin.principalId.trim() : '';
+  return fromOrigin && fromOrigin !== OWNER_PRINCIPAL_ID ? `p:${fromOrigin}` : 'owner';
 }
 
 function canCallerAccessAsyncTask(
@@ -127,34 +108,108 @@ function canCallerAccessAsyncTask(
 ): boolean {
   if (task.parentBotId !== callerBotId) return false;
   const taskScopeKey = task.callerScopeKey ?? deriveLegacyTaskScopeKey(task, runs);
-  if (callerScope.isIsolatedFromOwner || isGroupChannel) {
-    if (taskScopeKey !== callerScope.scopeKey) return false;
-    if (callerSessionId && task.parentSessionId !== callerSessionId) return false;
-    return true;
-  }
-  return taskScopeKey === 'owner';
+  if (!callerScope.isIsolatedFromOwner && !isGroupChannel) return taskScopeKey === 'owner';
+  return taskScopeKey === callerScope.scopeKey && (!callerSessionId || task.parentSessionId === callerSessionId);
 }
 
 const MAX_DELEGATION_WAKEUP_DEPTH = 2;
 const READ_ONLY_SIDE_DEFAULT_MAX_CHARS = 4_000;
 export const MAX_ACTIVE_SIDE_THREADS = 4;
 
-type SteerableRuns = Runs & {
-  steer?: (runId: string, payload: { text: string; requestId: string }) => Promise<unknown> | unknown;
-};
+type SteerableRuns = Runs & Partial<Pick<RuntimeRuns, 'steer'>>;
 
 function buildSideTaskPrompt(body: string, readOnly: boolean, maxOutputChars?: number): string {
   if (!readOnly) return body;
-  const effectiveMax = maxOutputChars ?? READ_ONLY_SIDE_DEFAULT_MAX_CHARS;
-  return `Respond within ${effectiveMax} characters; read-only research mode — do not attempt edits or shell mutations.\n\n${body}`;
+  const max = maxOutputChars ?? READ_ONLY_SIDE_DEFAULT_MAX_CHARS;
+  return `Respond within ${max} characters; read-only research mode — do not attempt edits or shell mutations.\n\n${body}`;
+}
+
+function assertSideThreadCapacity(store: Store, runs: Runs, parentBotId: string, parentSessionId?: string): void {
+  const active = store
+    .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+    .filter(
+      (r) =>
+        r.isSideTask === true &&
+        r.parentBotId === parentBotId &&
+        (!parentSessionId || r.parentSessionId === parentSessionId) &&
+        !terminal.has(runs.get(r.childRunId)?.status ?? r.status),
+    ).length;
+  if (active >= MAX_ACTIVE_SIDE_THREADS) {
+    throw new HostError('SIDE_THREAD_LIMIT_EXCEEDED', { limit: MAX_ACTIVE_SIDE_THREADS, active });
+  }
+}
+
+function persistSideThreadUserMessage(
+  store: Store,
+  botId: string,
+  sessionId: string,
+  messageId: string,
+  runId: string,
+  body: string,
+): void {
+  store.transaction(() => {
+    if (store.get(STORE_TABLES.messages, messageId)) return;
+    const s = store.get<Item & { botId: string; nextSeq?: number; updatedAt?: number }>(
+      STORE_TABLES.bot_sessions,
+      sessionId,
+    );
+    if (!s || s.botId !== botId) return;
+    const seq = typeof s.nextSeq === 'number' && Number.isFinite(s.nextSeq) ? s.nextSeq : 1;
+    const ts = Math.max(Date.now(), typeof s.updatedAt === 'number' ? s.updatedAt + 1 : 0);
+    store.put(STORE_TABLES.bot_sessions, { ...s, nextSeq: seq + 1, updatedAt: ts });
+    const msg = { id: messageId, botId, sessionId, seq, role: 'user', text: body, runId, createdAt: ts };
+    store.put(STORE_TABLES.messages, msg);
+  });
+}
+
+type SideThreadRunParams = {
+  botId: string;
+  caller: ObjectRef;
+  parentRunId: string;
+  parentSessionId?: string;
+  requestId: string;
+  callId: string;
+  sessionId: string;
+  text: string;
+  readOnly: boolean;
+  maxOutputChars?: number;
+  historyScope?: number;
+  parentOrigin: Data;
+};
+
+function launchSideThreadRun(store: Store, runs: Runs, p: SideThreadRunParams): Run {
+  const effectiveReadOnly = p.readOnly || p.parentOrigin.readOnlyOnly === true;
+  const messageId = `side-msg:${digest([p.requestId, 'user']).slice(0, 24)}`;
+  const childRun = runs.start({
+    requestId: p.requestId,
+    trigger: 'object_call',
+    executor: { kind: 'bot', id: p.botId },
+    target: { sessionId: p.sessionId },
+    input: {
+      text: buildSideTaskPrompt(p.text, effectiveReadOnly, p.maxOutputChars),
+      messageId,
+      ...(p.historyScope !== undefined ? { historyScope: p.historyScope } : {}),
+    },
+    parentRunId: p.parentRunId,
+    detachFromParent: true,
+    origin: {
+      ...p.parentOrigin,
+      callId: p.callId,
+      asyncTask: true,
+      sideThread: true,
+      ...(effectiveReadOnly ? { readOnlyOnly: true } : {}),
+      caller: p.caller,
+      ...(p.parentSessionId ? { parentSessionId: p.parentSessionId } : {}),
+    },
+  });
+  persistSideThreadUserMessage(store, p.botId, p.sessionId, messageId, childRun.id, p.text);
+  return childRun;
 }
 
 function extractParentTaskContext(run: Run): { wakeupDepth: number; preservedParentOrigin: Data } {
   const parentOrigin = run.request.origin ?? {};
-  const wakeupDepth =
-    typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
-      ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
-      : 0;
+  const d = parentOrigin.delegationWakeupDepth;
+  const wakeupDepth = typeof d === 'number' && Number.isFinite(d) ? Math.max(0, Math.trunc(d)) : 0;
   const preservedParentOrigin: Data = {
     ...extractPreservedParentOrigin(parentOrigin),
     ...(isUnattendedFailClosedRun(run) ? { unattended: true } : {}),
@@ -164,30 +219,37 @@ function extractParentTaskContext(run: Run): { wakeupDepth: number; preservedPar
 
 function resetTaskForFollowUp(
   record: AsyncBotTaskRecord,
-  patch: Pick<AsyncBotTaskRecord, 'childSessionId' | 'childRunId' | 'parentRunId' | 'wakeupDepth'>,
+  patch: Pick<AsyncBotTaskRecord, 'childSessionId' | 'childRunId' | 'parentRunId' | 'wakeupDepth' | 'pendingFollowUps'>,
 ): AsyncBotTaskRecord {
   const next: AsyncBotTaskRecord = { ...record, ...patch, status: 'running', updatedAt: Date.now() };
-  next.endedAt = undefined;
-  next.durationMs = undefined;
-  next.resultExcerpt = undefined;
-  next.error = undefined;
-  next.errorDetail = undefined;
-  next.needsVerification = undefined;
-  next.reportedToSession = undefined;
-  next.wakeupRunId = undefined;
+  const keys = 'endedAt durationMs resultExcerpt error errorDetail needsVerification reportedToSession wakeupRunId';
+  for (const k of keys.split(' ') as Array<keyof AsyncBotTaskRecord>) delete next[k];
   return next;
 }
 
-function optionalFailureFields(
-  error?: string,
-  errorDetail?: RunErrorDetail,
-  needsVerification?: boolean,
-): Pick<AsyncBotTaskRecord, 'error' | 'errorDetail' | 'needsVerification'> {
-  return {
-    ...(error ? { error } : {}),
-    ...(errorDetail ? { errorDetail } : {}),
-    ...(needsVerification ? { needsVerification: true } : {}),
-  };
+function isBotSessionActive(store: Store, botId: string, sessionId?: string): boolean {
+  if (!sessionId) return false;
+  const bot = store.get<Item & { archived?: boolean }>(STORE_TABLES.bots, botId);
+  const sess = store.get<Item & { botId?: string; archived?: boolean }>(STORE_TABLES.bot_sessions, sessionId);
+  return Boolean(bot && !bot.archived && sess && sess.botId === botId && !sess.archived);
+}
+
+function clearPendingAndCancelTask(store: Store, runs: Runs, task: AsyncBotTaskRecord, onTerminal?: (r: Run) => void) {
+  const c = runs.cancel(task.childRunId);
+  if (onTerminal && terminal.has(c.status)) onTerminal(c);
+  else {
+    const patch = { ...task, status: c.status, pendingFollowUps: undefined, updatedAt: Date.now() };
+    store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, patch);
+  }
+  return { cancelled: true, taskId: task.id, childRunId: task.childRunId, status: c.status };
+}
+
+function optionalFailureFields(error?: string, errorDetail?: RunErrorDetail, needsVerification?: boolean) {
+  const out: Pick<AsyncBotTaskRecord, 'error' | 'errorDetail' | 'needsVerification'> = {};
+  if (error) out.error = error;
+  if (errorDetail) out.errorDetail = errorDetail;
+  if (needsVerification) out.needsVerification = true;
+  return out;
 }
 
 function resolveTaskLiveTiming(task: AsyncBotTaskRecord, liveRun: Run | undefined, now: number) {
@@ -212,7 +274,7 @@ async function trySteerActiveChildRun(runs: Runs, childRunId: string, textBody: 
   const steerFn = (runs as SteerableRuns).steer;
   if (typeof steerFn !== 'function') return false;
   try {
-    const res = await steerFn(childRunId, { text: textBody, requestId });
+    const res: unknown = await steerFn(childRunId, { text: textBody, requestId });
     if (res === true || res === 'steered') return true;
     const rec = res && typeof res === 'object' ? (res as Data) : undefined;
     return rec?.delivery === 'steered' || rec?.steered === true || rec?.ok === true;
@@ -224,6 +286,8 @@ async function trySteerActiveChildRun(runs: Runs, childRunId: string, textBody: 
 
 const trimmedText = (max: number, desc?: string) =>
   desc ? z.string().trim().min(1).max(max).describe(desc) : z.string().trim().min(1).max(max);
+const optBool = (desc: string) => z.boolean().optional().describe(desc);
+const optInt = (min: number, max: number, desc: string) => z.number().int().min(min).max(max).optional().describe(desc);
 const MUTATE_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 export const startBotTaskSchema = z.strictObject({
@@ -234,46 +298,27 @@ export const startBotTaskSchema = z.strictObject({
     .min(1)
     .max(MAX_HANDOFF_FILES)
     .optional()
-    .describe(
-      'Optional workspace-relative (or authorized) file paths from your own workspace to hand off read-only to the target BOT (max 10 files, <= 50 MiB total). Never pass credentials or sensitive files.',
-    ),
-  notifyOnComplete: z
-    .boolean()
-    .optional()
-    .describe(
-      'Automatically wake up this BOT in the current conversation when the background task finishes to synthesize results for the user (default true).',
-    ),
+    .describe('Optional workspace-relative/authorized file paths to hand off read-only (max 10 files, <= 50 MiB).'),
+  notifyOnComplete: optBool('Automatically wake this conversation when done (default true).'),
 });
 
 export const startSideTaskSchema = z.strictObject({
   request: trimmedText(24_000, 'Self-contained parallel background task prompt for a side thread of this same BOT.'),
   title: trimmedText(80, 'Short label for the side thread.').optional(),
-  readOnly: z
-    .boolean()
-    .optional()
-    .describe('Read-only research mode (blocks edits, shell mutations, nested side tasks).'),
-  maxOutputChars: z
-    .number()
-    .int()
-    .min(500)
-    .max(16_000)
-    .optional()
-    .describe('Optional max characters for the completion wakeup summary (defaults to 4000 in readOnly mode).'),
-  notifyOnComplete: z.boolean().optional().describe('Wake this conversation when done (default true).'),
+  readOnly: optBool('Read-only research mode (blocks edits, shell mutations, nested side tasks).'),
+  maxOutputChars: optInt(500, 16_000, 'Max chars for completion summary (default 4000 in readOnly).'),
+  notifyOnComplete: optBool('Wake this conversation when done (default true).'),
 });
 
 export const messageSideTaskSchema = z.strictObject({
   taskId: trimmedText(200, 'Side task ID returned by start_side_task.'),
   message: trimmedText(8_000, 'Follow-up instruction for the side thread.'),
-  delivery: z
-    .enum(['queue', 'steer'])
-    .default('queue')
-    .describe('Steer an active run when supported, or queue/resume.'),
+  delivery: z.enum(['queue', 'steer']).default('queue').describe('Steer active run when supported, or queue/resume.'),
 });
 
 export const getBotTaskSchema = z.strictObject({
   taskId: trimmedText(200, 'Specific task ID; omit to list recent async tasks started by this BOT.').optional(),
-  limit: z.number().int().min(1).max(20).optional().describe('Max tasks returned when taskId is omitted (default 10).'),
+  limit: optInt(1, 20, 'Max tasks returned when taskId is omitted (default 10).'),
 });
 
 export const cancelBotTaskSchema = z.strictObject({
@@ -284,12 +329,7 @@ export const manageGroupChatSchema = z.strictObject({
   action: z.enum(['list', 'create', 'update_members', 'send']).describe('Group chat action to perform.'),
   groupChatId: trimmedText(200, 'Target group chat ID (required for update_members and send).').optional(),
   name: trimmedText(120, 'Group chat display name (required for create).').optional(),
-  memberBotIds: z
-    .array(trimmedText(200))
-    .min(2)
-    .max(12)
-    .optional()
-    .describe('Ordered list of 2..12 active BOT IDs (for create or update_members).'),
+  memberBotIds: z.array(trimmedText(200)).min(2).max(12).optional().describe('2..12 active BOT IDs.'),
   text: trimmedText(16_000, 'Message text to post into the group chat (for send).').optional(),
 });
 
@@ -427,28 +467,17 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const req = { approvalTier, trustedAutoApprove, ...(includeContextFlags ? { nonOwnerRun, isGroupChannel } : {}) };
     if (shouldRequireToolApproval(req)) await approve(name, previewPayload, options);
   };
+  const putTask = (record: AsyncBotTaskRecord) => store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, record);
   const persistAsyncTaskRecord = (
     childRun: Run,
-    fields: Pick<
-      AsyncBotTaskRecord,
-      | 'targetBotId'
-      | 'targetBotName'
-      | 'requestSummary'
-      | 'notifyOnComplete'
-      | 'wakeupDepth'
-      | 'parentOrigin'
-      | 'isSideTask'
-      | 'childSessionId'
-      | 'readOnly'
-      | 'maxOutputChars'
-    >,
+    fields: Pick<AsyncBotTaskRecord, 'targetBotId' | 'targetBotName' | 'requestSummary'> & Partial<AsyncBotTaskRecord>,
   ): AsyncBotTaskRecord => {
-    const existingTask = store
+    const existing = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
       .find((row) => row.childRunId === childRun.id && row.parentBotId === callerBotId);
-    if (existingTask) return existingTask;
+    if (existing) return existing;
     const now = Date.now();
-    return store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+    return putTask({
       id: `task_${id()}`,
       parentBotId: callerBotId,
       ...(callerSessionId ? { parentSessionId: callerSessionId } : {}),
@@ -462,30 +491,50 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       ...fields,
     });
   };
+  const findAccessibleTask = (taskId: string) => {
+    const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, taskId);
+    if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
+      throw new HostError('RUN_NOT_FOUND', { taskId });
+    }
+    return task;
+  };
+  const pendingAttentionRecords =
+    name === GET_BOT_TASK_SPEC.name ? queryPendingAttentionRecords<AttentionRecord>(store) : [];
+  const projectTask = (task: AsyncBotTaskRecord, liveRun: Run | undefined, now: number) => {
+    const live = resolveTaskLiveTiming(task, liveRun, now);
+    const pendingAttention = !live.isTerminal
+      ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
+      : undefined;
+    return {
+      live,
+      pendingAttention,
+      base: {
+        taskId: task.id,
+        childRunId: task.childRunId,
+        botId: task.targetBotId,
+        botName: task.targetBotName,
+        status: live.status,
+        createdAt: task.createdAt,
+        elapsedMs: live.elapsedMs,
+        ...(pendingAttention ? { pendingAttention } : {}),
+        ...optionalFailureFields(live.error, live.errorDetail, live.needsVerification),
+      },
+    };
+  };
 
   // get_bot_task (L0 read-only)
   if (name === GET_BOT_TASK_SPEC.name) {
     const parsed = parseToolArguments(name, getBotTaskSchema, input, GET_BOT_TASK_SPEC.inputSchema);
     intent();
     const now = Date.now();
-    const pendingAttentionRecords = queryPendingAttentionRecords<AttentionRecord>(store);
     if (parsed.taskId) {
-      const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
-      if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
-        throw new HostError('RUN_NOT_FOUND', { taskId: parsed.taskId });
-      }
+      const task = findAccessibleTask(parsed.taskId);
       const liveRun = runs.get(task.childRunId);
-      const live = resolveTaskLiveTiming(task, liveRun, now);
+      const { live, pendingAttention, base } = projectTask(task, liveRun, now);
       const lastActivityAt = resolveRunLastActivityAt(liveRun, task.updatedAt ?? task.createdAt);
       const currentStep = !live.isTerminal ? buildRunCurrentStepSummary(liveRun) : undefined;
-      const pendingAttention = !live.isTerminal
-        ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
-        : undefined;
-      const isWaiting =
-        live.status === 'waiting_approval' || live.status === 'waiting_input' || Boolean(pendingAttention);
-      const canMirrorDeliverables = live.status === 'succeeded' || live.status === 'partial';
       let artifacts = task.artifacts;
-      if (canMirrorDeliverables && attachments && (!artifacts || artifacts.length === 0)) {
+      if ((live.status === 'succeeded' || live.status === 'partial') && attachments && !artifacts?.length) {
         const mirrored = mirrorChildDeliverablesToCaller({
           store,
           attachments,
@@ -497,13 +546,15 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         });
         if (mirrored.artifacts.length > 0) artifacts = mirrored.artifacts;
       }
-      if (artifacts && artifacts.length > 0) appendRunReadFilePaths(execution, artifacts);
+      if (artifacts?.length) appendRunReadFilePaths(execution, artifacts);
+      const isWaiting =
+        live.status === 'waiting_approval' || live.status === 'waiting_input' || Boolean(pendingAttention);
       const guidance = isWaiting
         ? 'This background task is paused waiting for user confirmation/input (see pendingAttention). Inform the user concisely what needs their action and end your turn — do not sleep-poll or inspect the app UI.'
         : !live.isTerminal && task.notifyOnComplete !== false
           ? 'This background task is still running and will automatically wake this conversation when it finishes. End your turn unless you have independent work to do now.'
           : undefined;
-      const taskErrorSummary =
+      const errorSummary =
         live.error && HOST_ERROR_CODE_PATTERN.test(live.error.trim())
           ? formatHostError(live.error.trim(), 'en', live.errorDetail as HostErrorDetails | undefined).message
           : undefined;
@@ -511,51 +562,31 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         live.isTerminal && live.status !== 'succeeded' ? extractLastFailedStepSummary(liveRun) : undefined;
       return {
         task: {
-          taskId: task.id,
-          childRunId: task.childRunId,
-          botId: task.targetBotId,
-          botName: task.targetBotName,
-          status: live.status,
-          createdAt: task.createdAt,
-          elapsedMs: live.elapsedMs,
+          ...base,
           ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
           ...(liveRun?.endedAt !== undefined ? { endedAt: liveRun.endedAt, durationMs: live.durationMs } : {}),
           ...(currentStep ? { currentStep } : {}),
-          ...(pendingAttention ? { pendingAttention } : {}),
-          ...optionalFailureFields(live.error, live.errorDetail, live.needsVerification),
-          ...(taskErrorSummary ? { errorSummary: taskErrorSummary } : {}),
+          ...(errorSummary ? { errorSummary } : {}),
           ...(lastFailedStep ? { lastFailedStep } : {}),
           ...(liveRun && terminal.has(liveRun.status) ? { result: liveRun.text.slice(0, 24_000) } : {}),
-          ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
+          ...(artifacts?.length ? { artifacts } : {}),
           ...(guidance ? { guidance } : {}),
         },
       };
     }
 
-    const limit = parsed.limit ?? 10;
     const rows = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
       .filter((row) => canCallerAccessAsyncTask(row, callerBotId, callerSessionId, callerScope, isGroupChannel, runs))
       .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, limit)
+      .slice(0, parsed.limit ?? 10)
       .map((task) => {
         const liveRun = runs.get(task.childRunId);
-        const live = resolveTaskLiveTiming(task, liveRun, now);
-        const pendingAttention = !live.isTerminal
-          ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
-          : undefined;
+        const { base } = projectTask(task, liveRun, now);
         return {
-          taskId: task.id,
-          childRunId: task.childRunId,
-          botId: task.targetBotId,
-          botName: task.targetBotName,
-          status: live.status,
+          ...base,
           requestSummary: task.requestSummary,
-          createdAt: task.createdAt,
-          elapsedMs: live.elapsedMs,
-          ...(pendingAttention ? { pendingAttention } : {}),
-          ...(task.artifacts && task.artifacts.length > 0 ? { artifactCount: task.artifacts.length } : {}),
-          ...optionalFailureFields(live.error, live.errorDetail, live.needsVerification),
+          ...(task.artifacts?.length ? { artifactCount: task.artifacts.length } : {}),
           ...(liveRun && terminal.has(liveRun.status) && liveRun.text
             ? { resultExcerpt: liveRun.text.slice(0, 320) }
             : {}),
@@ -564,39 +595,16 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     return { tasks: rows, count: rows.length };
   }
 
-  const startSideThreadRun = (params: {
-    requestId: string;
-    callId: string;
-    sessionId: string;
-    text: string;
-    readOnly: boolean;
-    maxOutputChars?: number;
-    historyScope?: number;
-    parentOrigin: Data;
-  }) =>
-    runs.start({
-      requestId: params.requestId,
-      trigger: 'object_call',
-      executor: { kind: 'bot', id: callerBotId },
-      target: { sessionId: params.sessionId },
-      input: {
-        text: buildSideTaskPrompt(params.text, params.readOnly, params.maxOutputChars),
-        ...(params.historyScope !== undefined ? { historyScope: params.historyScope } : {}),
-      },
+  // start_side_task / message_side_task helpers
+  const launchOwnSide = (p: Omit<SideThreadRunParams, 'botId' | 'caller' | 'parentRunId' | 'parentSessionId'>) =>
+    launchSideThreadRun(store, runs, {
+      botId: callerBotId,
+      caller: run.request.executor,
       parentRunId: run.id,
-      detachFromParent: true,
-      origin: {
-        callId: params.callId,
-        asyncTask: true,
-        sideThread: true,
-        ...(params.readOnly ? { readOnlyOnly: true } : {}),
-        caller: run.request.executor,
-        ...(callerSessionId ? { parentSessionId: callerSessionId } : {}),
-        ...params.parentOrigin,
-      },
+      parentSessionId: callerSessionId,
+      ...p,
     });
 
-  // start_side_task (same-BOT parallel isolated side thread)
   if (name === START_SIDE_TASK_SPEC.name) {
     if (run.request.origin?.sideThread === true) {
       throw new HostError('SIDE_THREAD_NESTING_FORBIDDEN', {
@@ -604,37 +612,22 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       });
     }
     if (isNonOwnerRun(run, principalPolicy) || isGroupChannel || isNativeGroupChat) {
-      throw new HostError('TOOL_NOT_AVAILABLE', {
-        toolName: name,
-        reason: 'Parallel side threads are only available in owner 1:1 conversations.',
-      });
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, reason: 'Owner 1:1 conversations only.' });
     }
     const parsed = parseToolArguments(name, startSideTaskSchema, input, START_SIDE_TASK_SPEC.inputSchema);
-    const activeSideCount = store
-      .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-      .filter(
-        (row) =>
-          row.isSideTask === true &&
-          row.parentBotId === callerBotId &&
-          (!callerSessionId || row.parentSessionId === callerSessionId) &&
-          !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
-      ).length;
-    if (activeSideCount >= MAX_ACTIVE_SIDE_THREADS) {
-      throw new HostError('SIDE_THREAD_LIMIT_EXCEEDED', { limit: MAX_ACTIVE_SIDE_THREADS, active: activeSideCount });
-    }
+    assertSideThreadCapacity(store, runs, callerBotId, callerSessionId);
     const selfBot = bots().active(callerBotId);
     intent();
     const { wakeupDepth, preservedParentOrigin } = extractParentTaskContext(run);
-    const readOnly = parsed.readOnly === true;
+    const readOnly = parsed.readOnly === true || preservedParentOrigin.readOnlyOnly === true;
     const maxOutputChars = parsed.maxOutputChars ?? (readOnly ? READ_ONLY_SIDE_DEFAULT_MAX_CHARS : undefined);
-    const sideLabel = parsed.title?.trim() || parsed.request.slice(0, 48);
     const sideSessionId = bots().ensureSession(
       selfBot.id,
       'call',
       `side:${digest(key).slice(0, 16)}`,
-      `Side Task · ${sideLabel}`,
+      `Side Task · ${parsed.title?.trim() || parsed.request.slice(0, 48)}`,
     );
-    const childRun = startSideThreadRun({
+    const childRun = launchOwnSide({
       requestId: `side-task:${digest(key)}`,
       callId: key,
       sessionId: sideSessionId,
@@ -668,7 +661,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     };
   }
 
-  // message_side_task (steer active or resume settled side thread)
+  // message_side_task (steer active, non-destructively queue while active, or resume settled side thread)
   if (name === MESSAGE_SIDE_TASK_SPEC.name) {
     if (
       run.request.origin?.sideThread === true ||
@@ -691,44 +684,79 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       throw new HostError('NOT_FOUND', { taskId: parsed.taskId });
     }
     const latestChildRun = runs.get(record.childRunId);
-    const rawChildSessionId = record.childSessionId ?? latestChildRun?.request.target.sessionId;
-    const childSessionId =
-      typeof rawChildSessionId === 'string' && rawChildSessionId.trim() ? rawChildSessionId.trim() : undefined;
+    const rawSid = record.childSessionId ?? latestChildRun?.request.target.sessionId;
+    const childSessionId = typeof rawSid === 'string' && rawSid.trim() ? rawSid.trim() : undefined;
     if (!childSessionId) throw new HostError('NOT_FOUND', { taskId: parsed.taskId });
 
     const childActive = Boolean(latestChildRun && !terminal.has(latestChildRun.status));
-    intent();
     const requestId = `side-msg:${digest(key)}`;
-    if (childActive && latestChildRun && parsed.delivery === 'steer') {
-      if (await trySteerActiveChildRun(runs, latestChildRun.id, parsed.message, requestId)) {
-        store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, { ...record, childSessionId, updatedAt: Date.now() });
-        return {
-          ok: true,
-          taskId: record.id,
-          wakeKind: 'steered',
-          childRunId: latestChildRun.id,
-          sessionId: childSessionId,
-        };
-      }
+    if (!childActive) assertSideThreadCapacity(store, runs, callerBotId, callerSessionId);
+    intent();
+    if (
+      childActive &&
+      latestChildRun &&
+      parsed.delivery === 'steer' &&
+      (await trySteerActiveChildRun(runs, latestChildRun.id, parsed.message, requestId))
+    ) {
+      putTask({ ...record, childSessionId, updatedAt: Date.now() });
+      return {
+        ok: true,
+        taskId: record.id,
+        wakeKind: 'steered',
+        childRunId: latestChildRun.id,
+        sessionId: childSessionId,
+      };
     }
 
     const { wakeupDepth, preservedParentOrigin } = extractParentTaskContext(run);
-    const nextRun = startSideThreadRun({
+    const mergedParentOrigin: Data = { ...(record.parentOrigin ?? {}), ...preservedParentOrigin };
+    const refreshedRecord = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, record.id) ?? record;
+    const currentChildRun = runs.get(refreshedRecord.childRunId);
+    if (currentChildRun && !terminal.has(currentChildRun.status)) {
+      const existingQueue = refreshedRecord.pendingFollowUps ?? [];
+      const followUp: PendingSideFollowUp = {
+        text: parsed.message,
+        createdAt: Date.now(),
+        requestId,
+        parentRunId: run.id,
+        wakeupDepth,
+        ...(Object.keys(mergedParentOrigin).length ? { parentOrigin: mergedParentOrigin } : {}),
+      };
+      const nextPending = existingQueue.some((i) => i.requestId === requestId)
+        ? existingQueue
+        : [...existingQueue, followUp];
+      putTask({ ...refreshedRecord, childSessionId, pendingFollowUps: nextPending, updatedAt: Date.now() });
+      const { id: taskId } = record;
+      return {
+        ok: true,
+        taskId,
+        wakeKind: 'queued',
+        childRunId: refreshedRecord.childRunId,
+        sessionId: childSessionId,
+        queuedCount: nextPending.length,
+      };
+    }
+
+    assertSideThreadCapacity(store, runs, callerBotId, callerSessionId);
+    const nextRun = launchOwnSide({
       requestId,
       callId: record.id,
       sessionId: childSessionId,
       text: parsed.message,
-      readOnly: record.readOnly === true,
-      maxOutputChars: record.maxOutputChars,
+      readOnly: refreshedRecord.readOnly === true,
+      maxOutputChars: refreshedRecord.maxOutputChars,
       historyScope: 40,
-      parentOrigin: { ...(record.parentOrigin ?? {}), ...preservedParentOrigin },
+      parentOrigin: mergedParentOrigin,
     });
-    store.put<AsyncBotTaskRecord>(
-      ASYNC_TASKS_TABLE,
-      resetTaskForFollowUp(record, { childSessionId, childRunId: nextRun.id, parentRunId: run.id, wakeupDepth }),
-    );
-    const wakeKind = childActive ? 'queued' : 'resumed';
-    return { ok: true, taskId: record.id, wakeKind, childRunId: nextRun.id, sessionId: childSessionId };
+    const nextRec = resetTaskForFollowUp(refreshedRecord, {
+      childSessionId,
+      childRunId: nextRun.id,
+      parentRunId: run.id,
+      wakeupDepth,
+      pendingFollowUps: undefined,
+    });
+    putTask(nextRec);
+    return { ok: true, taskId: record.id, wakeKind: 'resumed', childRunId: nextRun.id, sessionId: childSessionId };
   }
 
   // start_bot_task (asynchronous background BOT run)
@@ -742,74 +770,59 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       throw new HostError('BOT_NOT_FOUND', { botId: parsed.botId });
     }
     const targetBot = bots().active(parsed.botId);
-    const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
+    const { id: tid, name: tname } = targetBot;
+    const childRef: ObjectRef = { kind: 'bot', id: tid };
     calls.lineage(execution, childRef);
-
-    const hasAttachments = Boolean(parsed.attachmentPaths?.length);
-    if (hasAttachments && !attachments) {
-      throw new HostError('TOOL_NOT_AVAILABLE', {
-        toolName: name,
-        reason: 'Attachment storage is unavailable for cross-BOT file handoff.',
-      });
+    if (parsed.attachmentPaths?.length && !attachments) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, reason: 'Attachment storage unavailable.' });
     }
-    const validatedHandoffFiles = hasAttachments
+    const validated = parsed.attachmentPaths?.length
       ? await validateOutboundHandoffFiles({
           store,
           execution,
           activeGrants: activeGrants ?? [],
-          attachmentPaths: parsed.attachmentPaths!,
+          attachmentPaths: parsed.attachmentPaths,
           principalPolicy,
           dataRoot,
         })
       : [];
-
+    const attPreview = validated.length
+      ? { attachments: validated.map((f) => ({ name: f.name, bytes: f.bytes })), attachmentCount: validated.length }
+      : {};
     await maybeApprove(
       START_BOT_TASK_SPEC.approvalTier,
+      { botId: tid, botName: tname, requestPreview: parsed.request.slice(0, 360), ...attPreview },
       {
-        botId: targetBot.id,
-        botName: targetBot.name,
-        requestPreview: parsed.request.slice(0, 360),
-        ...(validatedHandoffFiles.length > 0
-          ? {
-              attachments: validatedHandoffFiles.map((f) => ({ name: f.name, bytes: f.bytes })),
-              attachmentCount: validatedHandoffFiles.length,
-            }
-          : {}),
-      },
-      {
-        destinationOverride: `Background Delegation · ${targetBot.name}`,
+        destinationOverride: `Background Delegation · ${tname}`,
         riskLevel: 'medium',
         approvalType: 'bot_collab',
-        sessionScopeKey: `object_call:bot:${targetBot.id}`,
-        sessionScopeLabel: `Delegate to BOT · ${targetBot.name}`,
+        sessionScopeKey: `object_call:bot:${tid}`,
+        sessionScopeLabel: `Delegate to BOT · ${tname}`,
       },
       true,
     );
-
     intent();
-    const callerBotRecord = store.get<Item & { name?: string }>('bots', callerBotId);
+    const callerRec = store.get<Item & { name?: string }>(STORE_TABLES.bots, callerBotId);
     const callerBotName =
-      typeof callerBotRecord?.name === 'string' && callerBotRecord.name.trim()
-        ? callerBotRecord.name.trim()
-        : callerBotId;
+      typeof callerRec?.name === 'string' && callerRec.name.trim() ? callerRec.name.trim() : callerBotId;
     const { wakeupDepth, preservedParentOrigin } = extractParentTaskContext(run);
-    const isUnattendedParent = isUnattendedFailClosedRun(run);
+    const unattended = isUnattendedFailClosedRun(run);
     const callOwnership = callerScope.isIsolatedFromOwner
       ? { ownerPrincipalId: callerScope.principalId, visibility: 'private' as const }
       : undefined;
     const callSessionId = bots().ensureSession(
-      targetBot.id,
+      tid,
       'call',
-      resolveDelegationSessionRef(callerBotId, callerScope, isUnattendedParent),
-      formatDelegationSessionTitle('bot', callerBotName, isUnattendedParent),
+      resolveDelegationSessionRef(callerBotId, callerScope, unattended),
+      formatDelegationSessionTitle('bot', callerBotName, unattended),
       callOwnership,
     );
-    const stagedHandoff =
-      validatedHandoffFiles.length > 0 && attachments
+    const staged =
+      validated.length && attachments
         ? stageOutboundHandoffFiles({
             attachments,
-            files: validatedHandoffFiles,
-            targetBotId: targetBot.id,
+            files: validated,
+            targetBotId: tid,
             callerBotName,
             principalId: callerScope.principalId,
           })
@@ -822,7 +835,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         executor: childRef,
         target: { sessionId: callSessionId },
         input: { text: parsed.request },
-        ...(stagedHandoff.length > 0 ? { inputRefs: stagedHandoff.map((m) => m.id) } : {}),
+        ...(staged.length ? { inputRefs: staged.map((m) => m.id) } : {}),
         parentRunId: run.id,
         detachFromParent: true,
         origin: {
@@ -834,45 +847,43 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         },
       });
     } catch (err) {
-      if (stagedHandoff.length > 0 && attachments) cleanupUnboundHandoffFiles(attachments, targetBot.id, stagedHandoff);
+      if (staged.length && attachments) cleanupUnboundHandoffFiles(attachments, tid, staged);
       throw err;
     }
-    if (stagedHandoff.length > 0 && attachments) {
+    if (staged.length && attachments) {
       finalizeStagedHandoffFiles({
         attachments,
-        targetBotId: targetBot.id,
-        staged: stagedHandoff,
+        targetBotId: tid,
+        staged,
         acceptedInputRefs: childRun.request.inputRefs,
         sessionId: callSessionId,
         childRunId: childRun.id,
       });
     }
     const taskRecord = persistAsyncTaskRecord(childRun, {
-      targetBotId: targetBot.id,
-      targetBotName: targetBot.name,
+      targetBotId: tid,
+      targetBotName: tname,
       requestSummary: parsed.request.slice(0, 200),
       notifyOnComplete: parsed.notifyOnComplete !== false,
       wakeupDepth,
       ...(Object.keys(preservedParentOrigin).length ? { parentOrigin: preservedParentOrigin } : {}),
     });
+    const notifyOnComplete = taskRecord.notifyOnComplete !== false;
     return {
       started: true,
       taskId: taskRecord.id,
       childRunId: childRun.id,
-      botId: targetBot.id,
-      botName: targetBot.name,
+      botId: tid,
+      botName: tname,
       status: childRun.status,
-      notifyOnComplete: taskRecord.notifyOnComplete !== false,
+      notifyOnComplete,
     };
   }
 
   // cancel_bot_task
   if (name === CANCEL_BOT_TASK_SPEC.name) {
     const parsed = parseToolArguments(name, cancelBotTaskSchema, input, CANCEL_BOT_TASK_SPEC.inputSchema);
-    const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
-    if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
-      throw new HostError('RUN_NOT_FOUND', { taskId: parsed.taskId });
-    }
+    const task = findAccessibleTask(parsed.taskId);
     const liveRun = runs.get(task.childRunId);
     if (liveRun && terminal.has(liveRun.status)) {
       intent();
@@ -885,110 +896,88 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       true,
     );
     intent();
-    const cancelled = runs.cancel(task.childRunId);
-    store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, { ...task, status: cancelled.status, updatedAt: Date.now() });
-    return { cancelled: true, taskId: task.id, childRunId: task.childRunId, status: cancelled.status };
+    return clearPendingAndCancelTask(store, runs, task);
   }
 
   // manage_group_chat
   if (!groupChats) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   const parsed = parseToolArguments(name, manageGroupChatSchema, input, MANAGE_GROUP_CHAT_SPEC.inputSchema);
-
   if (parsed.action === 'list') {
     intent();
     const list = groupChats.handlers['groupChats.list']({
       includeArchived: false,
       ...(run.request.origin ? { origin: run.request.origin } : {}),
     }) as Array<Data>;
-    const groupChatRows = list.map((gc) => ({
-      id: gc.id,
-      name: gc.name,
-      memberBotIds: gc.memberBotIds,
-      ...(gc.groupId ? { groupId: gc.groupId } : {}),
+    const rows = list.map(({ id: gcId, name: gcName, memberBotIds, groupId }) => ({
+      id: gcId,
+      name: gcName,
+      memberBotIds,
+      ...(groupId ? { groupId } : {}),
     }));
-    return { groupChats: groupChatRows, count: list.length };
+    return { groupChats: rows, count: list.length };
   }
-
   assertNoSecretFields(input);
   assertOwnerSettingsWrite(store, run, nonOwnerRun, 'group_chat');
+  const reqField = (val: string | undefined, field: string, reason = 'Required.'): string => {
+    if (!val) throw new HostError('INVALID_FIELD', { field, reason });
+    return val;
+  };
   const requireMembers = (memberBotIds?: string[]): string[] => {
-    if (!memberBotIds || memberBotIds.length < 2) {
+    if (!memberBotIds || memberBotIds.length < 2)
       throw new HostError('INVALID_FIELD', { field: 'memberBotIds', reason: 'At least 2 active BOT IDs required.' });
-    }
     for (const botId of memberBotIds) bots().active(botId);
     return memberBotIds;
   };
-  const groupChatApproval = (destinationOverride: string) => ({
-    destinationOverride,
-    riskLevel: 'medium' as const,
-    approvalType: 'bot_collab',
-  });
+  const approveGc = (payload: Data, destinationOverride: string) =>
+    maybeApprove(MANAGE_GROUP_CHAT_SPEC.approvalTier, payload, {
+      destinationOverride,
+      riskLevel: 'medium',
+      approvalType: 'bot_collab',
+    });
 
   if (parsed.action === 'create') {
-    if (!parsed.name) throw new HostError('INVALID_FIELD', { field: 'name', reason: 'Required for create.' });
+    const gcName = reqField(parsed.name, 'name', 'Required for create.');
     const members = requireMembers(parsed.memberBotIds);
-    await maybeApprove(
-      MANAGE_GROUP_CHAT_SPEC.approvalTier,
-      { action: 'create', name: parsed.name, memberCount: members.length },
-      groupChatApproval(`Create Group Chat · ${parsed.name}`),
-    );
+    await approveGc({ action: 'create', name: gcName, memberCount: members.length }, `Create Group Chat · ${gcName}`);
     intent();
-    const saved = groupChats.handlers['groupChats.save']({ name: parsed.name, memberBotIds: members }) as Data;
+    const saved = groupChats.handlers['groupChats.save']({ name: gcName, memberBotIds: members }) as Data;
     return { ok: true, action: 'create', groupChatId: String(saved.id ?? ''), groupChat: saved };
   }
-
+  const gcId = reqField(parsed.groupChatId, 'groupChatId', parsed.action === 'send' ? 'Required for send.' : undefined);
+  const existing = groupChats.handlers['groupChats.get']({ groupChatId: gcId }) as Data & {
+    version?: number;
+    name?: string;
+    memberBotIds?: string[];
+  };
   if (parsed.action === 'update_members') {
-    if (!parsed.groupChatId) throw new HostError('INVALID_FIELD', { field: 'groupChatId', reason: 'Required.' });
     const members = requireMembers(parsed.memberBotIds);
-    const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & {
-      version?: number;
-      name?: string;
-      memberBotIds?: string[];
-    };
-    const currentMembers = Array.isArray(existing.memberBotIds) ? existing.memberBotIds : [];
-    const desiredSet = new Set(members);
-    const currentSet = new Set(currentMembers);
-    const addBotIds = members.filter((idVal) => !currentSet.has(idVal));
-    const removeBotIds = currentMembers.filter((idVal) => !desiredSet.has(idVal));
-    await maybeApprove(
-      MANAGE_GROUP_CHAT_SPEC.approvalTier,
-      { action: 'update_members', groupChatId: parsed.groupChatId, name: existing.name, memberCount: members.length },
-      groupChatApproval(`Update Group Chat · ${existing.name ?? parsed.groupChatId}`),
+    const cur = Array.isArray(existing.memberBotIds) ? existing.memberBotIds : [];
+    const [desiredSet, currentSet] = [new Set(members), new Set(cur)];
+    await approveGc(
+      { action: 'update_members', groupChatId: gcId, name: existing.name, memberCount: members.length },
+      `Update Group Chat · ${existing.name ?? gcId}`,
     );
     intent();
     const updated = groupChats.handlers['groupChats.updateMembers']({
-      groupChatId: parsed.groupChatId,
+      groupChatId: gcId,
       expectedVersion: existing.version,
-      addBotIds,
-      removeBotIds,
+      addBotIds: members.filter((v) => !currentSet.has(v)),
+      removeBotIds: cur.filter((v) => !desiredSet.has(v)),
     }) as Data;
-    return {
-      ok: true,
-      action: 'update_members',
-      groupChatId: parsed.groupChatId,
-      memberBotIds: updated.memberBotIds ?? members,
-      groupChat: updated,
-    };
+    const memberBotIds = updated.memberBotIds ?? members;
+    return { ok: true, action: 'update_members', groupChatId: gcId, memberBotIds, groupChat: updated };
   }
-
-  // action === 'send'
-  if (!parsed.groupChatId) throw new HostError('INVALID_FIELD', { field: 'groupChatId', reason: 'Required for send.' });
-  if (!parsed.text) throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Required for send.' });
-  const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & {
-    name?: string;
-  };
-  await maybeApprove(
-    MANAGE_GROUP_CHAT_SPEC.approvalTier,
-    { action: 'send', groupChatId: parsed.groupChatId, name: existing.name, textPreview: parsed.text.slice(0, 300) },
-    groupChatApproval(`Group Chat · ${existing.name ?? parsed.groupChatId}`),
-  );
+  const msgText = reqField(parsed.text, 'text', 'Required for send.');
+  const sendPreview = { action: 'send', groupChatId: gcId, name: existing.name, textPreview: msgText.slice(0, 300) };
+  await approveGc(sendPreview, `Group Chat · ${existing.name ?? gcId}`);
   intent();
-  const sent = groupChats.handlers['groupChats.send']({
-    groupChatId: parsed.groupChatId,
-    requestId: `gc-tool:${digest(key)}`,
-    text: parsed.text,
-  }) as Data;
-  return { ok: true, action: 'send', groupChatId: parsed.groupChatId, result: sent };
+  const sendReq = { groupChatId: gcId, requestId: `gc-tool:${digest(key)}`, text: msgText };
+  return {
+    ok: true,
+    action: 'send',
+    groupChatId: gcId,
+    result: groupChats.handlers['groupChats.send'](sendReq) as Data,
+  };
 }
 
 /**
@@ -1001,22 +990,19 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
     if (run.request.trigger !== 'object_call' || !terminal.has(run.status)) return;
     const matches = store.list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE).filter((row) => row.childRunId === run.id);
     if (!matches.length) return;
-
     const now = Date.now();
     const endedAt = run.endedAt ?? now;
     const error = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
-    const errorDetail = run.errorDetail;
-    const needsVerification = run.needsVerification === true;
+    const failure = optionalFailureFields(error, run.errorDetail, run.needsVerification === true);
 
     for (const task of matches) {
-      const wakeupOutputLimit =
+      const limit =
         typeof task.maxOutputChars === 'number' && Number.isFinite(task.maxOutputChars)
           ? Math.max(500, Math.min(16_000, Math.trunc(task.maxOutputChars)))
           : READ_ONLY_SIDE_DEFAULT_MAX_CHARS;
-      const resultExcerpt = run.text?.trim() ? run.text.trim().slice(0, Math.min(600, wakeupOutputLimit)) : undefined;
+      const trimmedText = run.text?.trim() ?? '';
+      const resultExcerpt = trimmedText ? trimmedText.slice(0, Math.min(600, limit)) : undefined;
       const durationMs = Math.max(0, endedAt - task.createdAt);
-      const taskScopeKey = task.callerScopeKey ?? deriveLegacyTaskScopeKey(task, runs);
-      const allowHostAttachmentPaths = taskScopeKey === 'owner';
       const mirrored =
         run.status === 'succeeded' || run.status === 'partial'
           ? mirrorChildDeliverablesToCaller({
@@ -1026,11 +1012,10 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
               callerBotId: task.parentBotId,
               callerSessionId: task.parentSessionId,
               principalId: task.ownerPrincipalId ?? OWNER_PRINCIPAL_ID,
-              allowHostAttachmentPaths,
+              allowHostAttachmentPaths: (task.callerScopeKey ?? deriveLegacyTaskScopeKey(task, runs)) === 'owner',
             })
           : { artifacts: [] as DelegationArtifactSummary[], mirroredMetas: [] };
       const artifacts = mirrored.artifacts.length > 0 ? mirrored.artifacts : task.artifacts;
-
       let reportedToSession = task.reportedToSession === true;
       if (task.parentSessionId && !reportedToSession) {
         bots.appendDelegationResult(
@@ -1045,93 +1030,116 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
             requestSummary: task.requestSummary,
             ...(resultExcerpt ? { resultExcerpt } : {}),
             durationMs,
-            ...optionalFailureFields(error, errorDetail, needsVerification),
+            ...failure,
           },
-          mirrored.mirroredMetas.length > 0 ? mirrored.mirroredMetas : undefined,
+          mirrored.mirroredMetas.length ? mirrored.mirroredMetas : undefined,
         );
         reportedToSession = true;
       }
-      let wakeupRunId = task.wakeupRunId;
-      const shouldWakeParent =
-        task.notifyOnComplete !== false &&
-        Boolean(task.parentSessionId) &&
-        !wakeupRunId &&
+      // Drain queued side-thread follow-ups sequentially after the prior turn persists its assistant reply.
+      const [nextFollowUp, ...restFollowUps] = task.pendingFollowUps ?? [];
+      const childSessionId = task.childSessionId ?? run.request.target.sessionId;
+      if (
         run.status !== 'cancelled' &&
-        (task.wakeupDepth ?? 0) < MAX_DELEGATION_WAKEUP_DEPTH;
-
-      if (shouldWakeParent && task.parentSessionId) {
-        const parentBot = store.get<Item & { archived?: boolean }>('bots', task.parentBotId);
-        const parentSession = store.get<Item & { botId?: string; archived?: boolean }>(
-          'bot_sessions',
-          task.parentSessionId,
-        );
-        const parentActive =
-          parentBot &&
-          !parentBot.archived &&
-          parentSession &&
-          parentSession.botId === task.parentBotId &&
-          !parentSession.archived;
-        if (parentActive) {
-          const remainingSiblings = store
-            .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-            .filter(
-              (row) =>
-                row.id !== task.id &&
-                row.parentBotId === task.parentBotId &&
-                row.parentSessionId === task.parentSessionId &&
-                !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
-            ).length;
-          const fullOutput = run.text?.trim() ? run.text.trim().slice(0, wakeupOutputLimit) : '';
-          const outcomeBody =
-            run.status === 'succeeded'
-              ? fullOutput || '(completed with no text output)'
-              : formatChildRunFailureForWakeup(run, error);
-          const artifactNote = artifacts?.length
-            ? `\nDeliverable artifacts produced (read-only):\n${artifacts
-                .map((a) => `- ${a.name} (${a.bytes} B)${a.readablePath ? ` -> ${a.readablePath}` : ''}`)
-                .join('\n')}`
-            : '';
-          const siblingNote = remainingSiblings
-            ? `\nNote: ${remainingSiblings} other background task(s) are still running in this conversation; summarize what is ready now without inventing pending results.`
-            : '';
-          const wakeupInstruction =
-            `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
-            `Result:\n${outcomeBody}${artifactNote}${siblingNote}\n\n` +
-            'Synthesize this result concisely for the user in this conversation: lead with items requiring user decision, action, or attention (one line each), followed by at most 3 brief points on what is new or produced. Omit routine checks that found nothing and unchanged "all OK" boilerplate unless the user explicitly requested a full format.';
-          try {
-            const wakeupRun = runs.start({
-              requestId: `delegation-wakeup:${task.id}:${task.childRunId}`,
-              trigger: 'bot_message',
-              executor: { kind: 'bot', id: task.parentBotId },
-              target: { sessionId: task.parentSessionId },
-              input: { instruction: wakeupInstruction },
-              origin: {
-                ...(task.parentOrigin ?? {}),
-                delegationWakeup: true,
-                delegationWakeupDepth: (task.wakeupDepth ?? 0) + 1,
-                parentTaskCreatedAt: task.createdAt,
-                taskId: task.id,
-                childRunId: task.childRunId,
-                targetBotId: task.targetBotId,
-                targetBotName: task.targetBotName,
-              },
-            });
-            wakeupRunId = wakeupRun.id;
-          } catch {
-            // Never fail child run settlement if parent wakeup cannot be queued.
-          }
+        task.isSideTask === true &&
+        nextFollowUp &&
+        childSessionId &&
+        isBotSessionActive(store, task.targetBotId, childSessionId)
+      ) {
+        try {
+          const nextRun = launchSideThreadRun(store, runs, {
+            botId: task.targetBotId,
+            caller: { kind: 'bot', id: task.parentBotId },
+            parentRunId: nextFollowUp.parentRunId,
+            parentSessionId: task.parentSessionId,
+            requestId: nextFollowUp.requestId,
+            callId: task.id,
+            sessionId: childSessionId,
+            text: nextFollowUp.text,
+            readOnly: task.readOnly === true,
+            maxOutputChars: task.maxOutputChars,
+            historyScope: 40,
+            parentOrigin: { ...(task.parentOrigin ?? {}), ...(nextFollowUp.parentOrigin ?? {}) },
+          });
+          store.put<AsyncBotTaskRecord>(
+            ASYNC_TASKS_TABLE,
+            resetTaskForFollowUp(task, {
+              childSessionId,
+              childRunId: nextRun.id,
+              parentRunId: nextFollowUp.parentRunId,
+              wakeupDepth: nextFollowUp.wakeupDepth,
+              pendingFollowUps: restFollowUps.length ? restFollowUps : undefined,
+            }),
+          );
+          continue;
+        } catch {
+          // Fall through to normal settlement if queued follow-up cannot be launched.
         }
       }
-
+      let wakeupRunId = task.wakeupRunId;
+      if (
+        task.notifyOnComplete !== false &&
+        task.parentSessionId &&
+        !wakeupRunId &&
+        run.status !== 'cancelled' &&
+        (task.wakeupDepth ?? 0) < MAX_DELEGATION_WAKEUP_DEPTH &&
+        isBotSessionActive(store, task.parentBotId, task.parentSessionId)
+      ) {
+        const siblings = store
+          .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+          .filter(
+            (row) =>
+              row.id !== task.id &&
+              row.parentBotId === task.parentBotId &&
+              row.parentSessionId === task.parentSessionId &&
+              !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
+          ).length;
+        const outcomeBody =
+          run.status === 'succeeded'
+            ? trimmedText.slice(0, limit) || '(completed with no text output)'
+            : formatChildRunFailureForWakeup(run, error);
+        const artifactNote = artifacts?.length
+          ? `\nDeliverable artifacts produced (read-only):\n${artifacts.map((a) => `- ${a.name} (${a.bytes} B)${a.readablePath ? ` -> ${a.readablePath}` : ''}`).join('\n')}`
+          : '';
+        const siblingNote = siblings
+          ? `\nNote: ${siblings} other background task(s) are still running in this conversation; summarize what is ready now without inventing pending results.`
+          : '';
+        const instruction =
+          `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
+          `Result:\n${outcomeBody}${artifactNote}${siblingNote}\n\n` +
+          'Synthesize this result concisely for the user in this conversation: lead with items requiring user decision, action, or attention (one line each), followed by at most 3 brief points on what is new or produced. Omit routine checks that found nothing and unchanged "all OK" boilerplate unless the user explicitly requested a full format.';
+        try {
+          wakeupRunId = runs.start({
+            requestId: `delegation-wakeup:${task.id}:${task.childRunId}`,
+            trigger: 'bot_message',
+            executor: { kind: 'bot', id: task.parentBotId },
+            target: { sessionId: task.parentSessionId },
+            input: { instruction },
+            origin: {
+              ...(task.parentOrigin ?? {}),
+              delegationWakeup: true,
+              delegationWakeupDepth: (task.wakeupDepth ?? 0) + 1,
+              parentTaskCreatedAt: task.createdAt,
+              taskId: task.id,
+              childRunId: task.childRunId,
+              targetBotId: task.targetBotId,
+              targetBotName: task.targetBotName,
+            },
+          }).id;
+        } catch {
+          // Never fail child run settlement if parent wakeup cannot be queued.
+        }
+      }
       store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
         ...task,
         status: run.status,
         updatedAt: now,
         endedAt,
         durationMs,
+        pendingFollowUps: undefined,
         ...(resultExcerpt ? { resultExcerpt } : {}),
-        ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
-        ...optionalFailureFields(error, errorDetail, needsVerification),
+        ...(artifacts?.length ? { artifacts } : {}),
+        ...failure,
         ...(reportedToSession ? { reportedToSession: true } : {}),
         ...(wakeupRunId ? { wakeupRunId } : {}),
       });
@@ -1142,9 +1150,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
     'botTasks.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
-      const includeTerminal = input.includeTerminal === true;
-      const rawLimit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.trunc(input.limit) : 20;
-      const limit = Math.max(1, Math.min(50, rawLimit));
+      const rawLim = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.trunc(input.limit) : 20;
       const now = Date.now();
       return store
         .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
@@ -1153,22 +1159,23 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
           const liveRun = runs.get(task.childRunId);
           const live = resolveTaskLiveTiming(task, liveRun, now);
           const endedAt = liveRun?.endedAt ?? task.endedAt;
-          const resultExcerpt =
+          const excerpt =
             liveRun && terminal.has(liveRun.status) && liveRun.text?.trim()
               ? liveRun.text.trim().slice(0, 600)
               : task.resultExcerpt;
+          const fail = optionalFailureFields(live.error, live.errorDetail, live.needsVerification);
           return {
             ...task,
             status: live.status,
             ...(endedAt !== undefined ? { endedAt } : {}),
             ...(live.durationMs !== undefined ? { durationMs: live.durationMs } : {}),
-            ...(resultExcerpt ? { resultExcerpt } : {}),
-            ...optionalFailureFields(live.error, live.errorDetail, live.needsVerification),
+            ...(excerpt ? { resultExcerpt: excerpt } : {}),
+            ...fail,
           };
         })
-        .filter((task) => includeTerminal || !terminal.has(task.status))
+        .filter((task) => input.includeTerminal === true || !terminal.has(task.status))
         .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, limit);
+        .slice(0, Math.max(1, Math.min(50, rawLim)));
     },
     'botTasks.cancel': (input) => {
       const taskId = text(input.taskId ?? input.id, 'taskId', 200);
@@ -1177,19 +1184,9 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
       const liveRun = runs.get(task.childRunId);
       if (liveRun && terminal.has(liveRun.status)) {
         settleRun(liveRun);
-        return {
-          cancelled: false,
-          alreadyTerminal: true,
-          taskId: task.id,
-          childRunId: task.childRunId,
-          status: liveRun.status,
-        };
+        return { cancelled: false, alreadyTerminal: true, taskId, childRunId: task.childRunId, status: liveRun.status };
       }
-      const cancelled = runs.cancel(task.childRunId);
-      if (terminal.has(cancelled.status)) settleRun(cancelled);
-      else
-        store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, { ...task, status: cancelled.status, updatedAt: Date.now() });
-      return { cancelled: true, taskId: task.id, childRunId: task.childRunId, status: cancelled.status };
+      return clearPendingAndCancelTask(store, runs, task, settleRun);
     },
   };
   return { handlers, settleRun };

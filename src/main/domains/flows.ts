@@ -45,7 +45,7 @@ import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowR
 import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';
 import { resolveFlowInputAttachments } from './flow-dag-attachments';
-import { evaluatePreRunGuard, recordGuardBaseline, stripUntrustedCheckScriptGuard } from './flow-guard';
+import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
 import { assertSafeDirectoryRootSync } from './workspace/path-policy';
@@ -651,8 +651,7 @@ export function createFlows(
 
       // Strip host-bound directory defaults, presets, unsafe preRunGuard paths, and check_script guards before validation.
       const cleanedBindings = sanitizeFlowDirectoryBindingsForImport(rawFlow);
-      const safeGuard = stripUntrustedCheckScriptGuard(cleanedBindings.preRunGuard);
-      warnings.push(...cleanedBindings.warnings, ...(safeGuard.warning ? [safeGuard.warning] : []));
+      warnings.push(...cleanedBindings.warnings);
 
       // Validate strict imported schema before stripping/normalizing local bindings.
       const preliminary: Data = {
@@ -661,7 +660,7 @@ export function createFlows(
         ...(overrideName ? { name: overrideName } : {}),
         ...(cleanedBindings.inputFields !== undefined ? { inputFields: cleanedBindings.inputFields } : {}),
         ...(cleanedBindings.inputPresets !== undefined ? { inputPresets: cleanedBindings.inputPresets } : {}),
-        ...(rawFlow.preRunGuard !== undefined ? { preRunGuard: safeGuard.preRunGuard } : {}),
+        ...(rawFlow.preRunGuard !== undefined ? { preRunGuard: cleanedBindings.preRunGuard } : {}),
         workspacePath: undefined,
         selection: undefined,
         browserProfile: undefined,

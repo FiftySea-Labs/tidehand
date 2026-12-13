@@ -3,26 +3,45 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HostError, type Data, type Execution, type Item, type Run, type Runs } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Execution,
+  type Item,
+  type Models,
+  type PreparedRun,
+  type Run,
+  type Runs,
+} from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { evaluateRunCapabilities } from '../capabilities/evaluate-run';
+import type { createComputerUse } from '../integrations/computer-use';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import {
   BOT_COLLAB_TOOL_NAMES,
   BOT_COLLAB_TOOL_SPECS,
+  CANCEL_BOT_TASK_SPEC,
   createBotTasksDomain,
   executeBotCollabTool,
+  MAX_ACTIVE_SIDE_THREADS,
   MESSAGE_SIDE_TASK_SPEC,
   START_SIDE_TASK_SPEC,
   type AsyncBotTaskRecord,
 } from './bot-collab-tools';
+import { UPDATE_BOT_SPEC } from './bot-lifecycle-tools';
 import { createBots } from './bots';
 import type { Message } from './bots/types';
 import type { Flows } from './flows';
 import { createDomains } from './index';
+import { createMcp, type McpServerRecord } from './mcp';
+import { createReviews } from './memory-reviews';
 import { createCalls } from './object-calls';
-import { TOOL_CALL_NAME } from './tool-registry';
+import { DOCS_RENDER_PDF_SPEC } from './office-docs-tools';
+import { TERMINAL_TOOL_NAMES } from './terminal-tools';
+import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME } from './tool-registry';
+import { createTools } from './tools';
 import { SESSION_HISTORY_READ_SPEC, SESSION_HISTORY_SEARCH_SPEC } from './tools/memory-tools';
 
 function makeFakeExecution(
@@ -670,6 +689,651 @@ test('message_side_task supports active steer, settled resume on same childSessi
     const secondInstruction = String(secondWakeup.request.input?.instruction ?? '');
     assert.ok(secondInstruction.includes('C'.repeat(650)));
     assert.equal(secondInstruction.includes('DDDD'), false);
+  } finally {
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3A-P0-2 & 3A-P1-6: docs_render_pdf registers on writable runs and readOnlyOnly strips write/shell/collab/CUA/write-MCP tools', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-readonly-reg-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+
+  try {
+    const emptyMemory: Parameters<typeof createBots>[2] = () => ({ epoch: 0, items: [] });
+    const bots = createBots(store, runtime.runs, emptyMemory, () => {}, undefined, { dataRoot: dir });
+    const calls = createCalls(store, runtime.runs, bots, {} as Flows);
+    const mcp = createMcp(store);
+    const reviews = createReviews(store, runtime.runs, bots, {} as Parameters<typeof createReviews>[3]);
+
+    const bot = bots.handlers['bots.save']!({
+      name: 'Research Specialist',
+      role: 'Performs analysis and document generation.',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item & { id: string };
+    const sess = bots.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Workspace Session',
+      visibility: 'private',
+    }) as Item & { id: string };
+
+    // Seed a ready MCP server with one read-only tool and one write/mutating tool.
+    const srv: McpServerRecord = {
+      id: 'srv-demo',
+      version: 1,
+      name: 'Demo MCP',
+      transport: 'stdio',
+      command: 'demo-mcp',
+      commandFingerprint: 'fp-demo',
+      args: [],
+      cwd: dir,
+      env: {},
+      secretNames: [],
+      enabled: true,
+      status: 'ready',
+      tools: [
+        {
+          name: 'list_items',
+          qualifiedName: 'mcp_srv_demo_list_items',
+          description: 'List items (read-only)',
+          inputSchema: { type: 'object', properties: {} },
+          schemaDigest: 'd1',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        },
+        {
+          name: 'delete_item',
+          qualifiedName: 'mcp_srv_demo_delete_item',
+          description: 'Delete an item (mutating)',
+          inputSchema: { type: 'object', properties: {} },
+          schemaDigest: 'd2',
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        },
+      ],
+      updatedAt: Date.now(),
+      environmentIdentity: 'test-env',
+    };
+    store.put(STORE_TABLES.mcp_servers, srv);
+
+    const mockComputer = {
+      isEnabled: () => true,
+      isReady: () => true,
+      listToolDefinitions: () => [
+        { name: 'computer_click', description: 'Click screen', inputSchema: { type: 'object', properties: {} } },
+      ],
+    } as unknown as ReturnType<typeof createComputerUse>;
+
+    const tools = createTools(store, runtime.runs, mcp, calls, reviews, undefined, mockComputer, {
+      bots: () => bots,
+      dataRoot: dir,
+    });
+
+    const collectAllToolNames = (prepared: PreparedRun): Set<string> => {
+      const eager = (prepared.tools ?? []).map((t) => t.name);
+      const deferred = Array.isArray(prepared.metadata?.deferredToolNames)
+        ? (prepared.metadata.deferredToolNames as string[])
+        : [];
+      return new Set([...eager, ...deferred]);
+    };
+
+    // 1. Writable interactive run registers docs_render_pdf, write tools, shell/terminal, CUA, and both MCP tools.
+    const writableRun = runtime.runs.start({
+      requestId: 'req-writable-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: sess.id },
+      input: { text: 'Render PDF and inspect tools' },
+    });
+    const writablePrepared: PreparedRun = { sessionMode: 'new_owned', messages: [] };
+    tools.decorate(writableRun, writablePrepared);
+    const writableDeferred = (writablePrepared.metadata?.deferredToolNames ?? []) as string[];
+    const writableAll = collectAllToolNames(writablePrepared);
+    assert.equal(
+      writableDeferred.includes(DOCS_RENDER_PDF_SPEC.name),
+      true,
+      'Writable run must register docs_render_pdf',
+    );
+    assert.equal(writableAll.has('write_file'), true);
+    assert.equal(writableAll.has('run_shell'), true);
+    assert.equal(writableAll.has('terminal_start'), true);
+    assert.equal(writableAll.has('computer_click'), true);
+    assert.equal(writableAll.has('mcp_srv_demo_list_items'), true);
+    assert.equal(writableAll.has('mcp_srv_demo_delete_item'), true);
+
+    // End-to-end tool_describe confirms docs_render_pdf is discoverable via the real tool registry.
+    const writableExec = makeFakeExecution(writableRun, writablePrepared);
+    const described = (await tools.callTool(writableExec, 'att-desc', 'tc-desc', TOOL_DESCRIBE_NAME, {
+      names: [DOCS_RENDER_PDF_SPEC.name],
+    })) as { tools: Array<{ name: string }> };
+    assert.equal(
+      described.tools.some((t) => t.name === DOCS_RENDER_PDF_SPEC.name),
+      true,
+    );
+
+    // 2. Read-only side-task run strips all write, docs-write, shell/terminal, collab, CUA, and non-read-only MCP tools.
+    const readOnlyRun = runtime.runs.start({
+      requestId: 'req-ro-side-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: sess.id },
+      input: { text: 'Read-only research' },
+      origin: { sideThread: true, readOnlyOnly: true },
+    });
+    const capSnap = evaluateRunCapabilities({
+      store,
+      run: readOnlyRun,
+      probes: { computer: mockComputer, dataRoot: dir },
+    });
+    assert.equal(capSnap.byId.shell.ready, false);
+    assert.equal(capSnap.byId.bot_collab.ready, false);
+    assert.equal(capSnap.byId.computer_use.ready, false);
+
+    const readOnlyPrepared: PreparedRun = { sessionMode: 'new_ephemeral', messages: [] };
+    tools.decorate(readOnlyRun, readOnlyPrepared);
+    const readOnlyAll = collectAllToolNames(readOnlyPrepared);
+
+    for (const forbidden of [
+      'write_file',
+      'edit_file',
+      'docs_make_docx',
+      'docs_make_xlsx',
+      'docs_make_pptx',
+      'docs_render_pdf',
+      'delegate_to_bot',
+      'run_shell',
+      'terminal_start',
+      'terminal_read',
+      'terminal_write',
+      'terminal_stop',
+      'computer_click',
+      'http_request',
+      'generate_image',
+      'invoke_flow',
+      'start_side_task',
+      'message_side_task',
+      'start_bot_task',
+      'cancel_bot_task',
+      'mcp_srv_demo_delete_item',
+    ]) {
+      assert.equal(readOnlyAll.has(forbidden), false, `readOnlyOnly run must NOT register ${forbidden}`);
+    }
+
+    for (const allowed of [
+      'read_file',
+      'search_files',
+      'list_files',
+      'docs_inspect_pdf',
+      'get_bot',
+      'mcp_srv_demo_list_items',
+    ]) {
+      assert.equal(readOnlyAll.has(allowed), true, `readOnlyOnly object_call run MUST register ${allowed}`);
+    }
+    assert.equal(readOnlyPrepared.metadata?.computerUseEnabled, false);
+
+    // 3. Read-only owner bot_message run also retains session_history_* while stripping all write/shell/collab/CUA/write-MCP tools.
+    const readOnlyChatRun = runtime.runs.start({
+      requestId: 'req-ro-chat-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: sess.id },
+      input: { text: 'Read-only owner check' },
+      origin: { readOnlyOnly: true },
+    });
+    const readOnlyChatPrepared: PreparedRun = { sessionMode: 'new_ephemeral', messages: [] };
+    tools.decorate(readOnlyChatRun, readOnlyChatPrepared);
+    const readOnlyChatAll = collectAllToolNames(readOnlyChatPrepared);
+    for (const allowed of [
+      'read_file',
+      'search_files',
+      'list_files',
+      'session_history_search',
+      'session_history_read',
+      'mcp_srv_demo_list_items',
+    ]) {
+      assert.equal(readOnlyChatAll.has(allowed), true, `readOnlyOnly bot_message run MUST register ${allowed}`);
+    }
+    for (const forbidden of [
+      'write_file',
+      'docs_make_docx',
+      'docs_render_pdf',
+      'run_shell',
+      'terminal_start',
+      'delegate_to_bot',
+      'computer_click',
+      'mcp_srv_demo_delete_item',
+    ]) {
+      assert.equal(
+        readOnlyChatAll.has(forbidden),
+        false,
+        `readOnlyOnly bot_message run must NOT register ${forbidden}`,
+      );
+    }
+    tools.close();
+  } finally {
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3A-P2: disabling allowShell mid-run strips run_shell and terminal_* from metadata.deferredToolNames', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-shell-strip-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'Shell Guard Bot',
+      role: 'Tests mid-run shell stripping.',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item & { id: string };
+    const sess = domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Shell Session',
+      visibility: 'private',
+    }) as Item & { id: string };
+
+    const run = runtime.runs.start({
+      requestId: 'req-shell-strip',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: sess.id },
+      input: { text: 'Turn off shell access' },
+    });
+    const prepared = await domains.prepare(run);
+    const beforeDeferred = (prepared.metadata?.deferredToolNames ?? []) as string[];
+    for (const tName of TERMINAL_TOOL_NAMES) {
+      assert.equal(beforeDeferred.includes(tName), true, `Expected ${tName} in deferredToolNames before update`);
+    }
+
+    const exec = makeFakeExecution(run, prepared);
+    await domains.callTool(exec, 'att-sh', 'tc-sh', TOOL_CALL_NAME, {
+      name: UPDATE_BOT_SPEC.name,
+      arguments: { allowShell: false },
+    });
+
+    const afterDeferred = (prepared.metadata?.deferredToolNames ?? []) as string[];
+    assert.equal(afterDeferred.includes('run_shell'), false);
+    for (const tName of TERMINAL_TOOL_NAMES) {
+      assert.equal(afterDeferred.includes(tName), false, `Expected ${tName} stripped from deferredToolNames`);
+    }
+  } finally {
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3A-P1-5: callTool forwards run-level execution.signal (not per-call signal) as runSignal to terminal_start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-term-signal-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'Terminal Signal Bot',
+      role: 'Verifies terminal runSignal binding.',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item & { id: string };
+    const sess = domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Term Session',
+      visibility: 'private',
+    }) as Item & { id: string };
+
+    const run = runtime.runs.start({
+      requestId: 'req-term-sig',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: sess.id },
+      input: { text: 'Start persistent process' },
+    });
+    const prepared = await domains.prepare(run);
+    const runAc = new AbortController();
+    const exec: Execution = { ...makeFakeExecution(run, prepared), signal: runAc.signal };
+    const perCallAc = new AbortController();
+
+    const started = (await domains.callTool(
+      exec,
+      'att-ts',
+      'tc-ts-start',
+      TOOL_CALL_NAME,
+      { name: 'terminal_start', arguments: { command: 'sleep 20', waitMs: 50 } },
+      { signal: perCallAc.signal },
+    )) as { terminalId: string; running: boolean };
+    assert.equal(started.running, true);
+
+    // Aborting the per-call AbortController after start must NOT kill the session bound to runSignal.
+    perCallAc.abort();
+    await new Promise((r) => setTimeout(r, 80));
+    const stillRunning = (await domains.callTool(exec, 'att-ts', 'tc-ts-read-1', TOOL_CALL_NAME, {
+      name: 'terminal_read',
+      arguments: { terminalId: started.terminalId, waitMs: 30 },
+    })) as { running: boolean };
+    assert.equal(stillRunning.running, true, 'Per-call signal abort must not terminate run-scoped terminal');
+
+    // Aborting the run-level signal MUST terminate and dispose the terminal session.
+    runAc.abort();
+    // real-wait: allow spawned child process group kill to settle before re-listing
+    await new Promise((r) => setTimeout(r, 150));
+    const freshExec = makeFakeExecution(run, prepared);
+    const listedAfterAbort = (await domains.callTool(freshExec, 'att-ts', 'tc-ts-read-2', TOOL_CALL_NAME, {
+      name: 'terminal_read',
+      arguments: {},
+    })) as { terminals: Array<{ terminalId: string; running: boolean }> };
+    const remainingRunning = listedAfterAbort.terminals.filter((t) => t.terminalId === started.terminalId && t.running);
+    assert.equal(remainingRunning.length, 0, 'Run-level execution.signal abort must terminate terminal');
+  } finally {
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3A-P0-3 & 3A-P1-8: real createRuntime steer, non-destructive queue drain, history continuity, capacity limit, readOnlyOnly precedence, and follow-up card dedup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-side-runtime-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+  try {
+    assert.equal(typeof runtime.runs.steer, 'function', 'createRuntime().runs.steer must be a real function');
+
+    const bot = domains.handlers['bots.save']!({
+      name: 'Orchestrator Bot',
+      role: 'Runs multi-turn side threads.',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string };
+    const parentSess = domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Parent Chat',
+      visibility: 'private',
+    }) as Item & { id: string };
+
+    // Controlled mock Models adapter to test real live steer and turn-by-turn settlement on real createRuntime!
+    const steerEvents: Array<{ runId: string; content: string }> = [];
+    const executedPrompts: Array<{ runId: string; messages: Array<{ role: string; content: string }> }> = [];
+    const turnGates = new Map<
+      string,
+      { resolve: (text: string) => void; started: Promise<void>; markStarted: () => void }
+    >();
+    const waitTurnStarted = (runId: string) => {
+      let entry = turnGates.get(runId);
+      if (!entry) {
+        let markStarted = () => {};
+        const started = new Promise<void>((r) => {
+          markStarted = r;
+        });
+        entry = { resolve: () => {}, started, markStarted };
+        turnGates.set(runId, entry);
+      }
+      return entry;
+    };
+
+    let steerEnabled = true;
+    const mockModels: Models = {
+      handlers: {},
+      async execute(execution) {
+        const rid = execution.run.id;
+        executedPrompts.push({
+          runId: rid,
+          messages: execution.prepared.messages.map((m) => ({ role: m.role, content: m.content })),
+        });
+        const att = execution.attempt({ harness: 'mock', modelId: 'mock-1' });
+        execution.phase(att, 'send_intent');
+        execution.phase(att, 'accepted');
+        if (execution.run.request.origin?.delegationWakeup === true) {
+          execution.phase(att, 'terminal');
+          return { text: 'Parent synthesized.' };
+        }
+        const gate = waitTurnStarted(rid);
+        gate.markStarted();
+        const text = await new Promise<string>((resolve) => {
+          gate.resolve = resolve;
+          execution.signal.addEventListener('abort', () => resolve(''), { once: true });
+        });
+        if (execution.signal.aborted) {
+          execution.phase(att, 'terminal', { cancelled: true });
+          throw new HostError('EXECUTION_CANCELLED');
+        }
+        execution.phase(att, 'terminal');
+        return { text };
+      },
+      async steer(runId, message) {
+        if (!steerEnabled) return 'unsupported';
+        steerEvents.push({ runId, content: message.content });
+        return 'steered';
+      },
+    };
+    runtime.configure(domains, mockModels);
+    runtime.resume();
+
+    // Parent run intentionally carries `origin.readOnlyOnly: false` to verify readOnly: true cannot be clobbered!
+    const parentRun = runtime.runs.start({
+      requestId: 'req-parent-real-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: parentSess.id },
+      input: { text: 'Run side thread lifecycle test' },
+      origin: { readOnlyOnly: false },
+    });
+    const parentExec = makeFakeExecution(parentRun, await domains.prepare(parentRun));
+
+    // 1. start_side_task persists initial user message in childSessionId and preserves readOnlyOnly: true over parentOrigin.readOnlyOnly: false.
+    const started = (await domains.callTool(parentExec, 'att-1', 'tc-start', TOOL_CALL_NAME, {
+      name: START_SIDE_TASK_SPEC.name,
+      arguments: { request: 'Initial deep dive on auth module', readOnly: true, notifyOnComplete: true },
+    })) as { taskId: string; childRunId: string; sessionId: string };
+
+    const turn1RunId = started.childRunId;
+    const turn1Run = runtime.runs.get(turn1RunId)!;
+    assert.equal(
+      turn1Run.request.origin?.readOnlyOnly,
+      true,
+      'parentOrigin.readOnlyOnly: false must not clobber readOnly: true',
+    );
+    assert.ok(typeof turn1Run.request.input?.messageId === 'string' && turn1Run.request.input.messageId.length > 0);
+    const initialChildMsgs = store
+      .list<Message>(STORE_TABLES.messages)
+      .filter((m) => m.sessionId === started.sessionId && m.role === 'user');
+    assert.equal(initialChildMsgs.length, 1);
+    assert.equal(initialChildMsgs[0]!.text, 'Initial deep dive on auth module');
+
+    // Wait for Turn 1 to enter running state on real runtime.
+    await waitTurnStarted(turn1RunId).started;
+
+    // 2. Real live steer via message_side_task({ delivery: 'steer' }) invokes runtime.runs.steer -> mockModels.steer.
+    const steered = (await domains.callTool(parentExec, 'att-1', 'tc-steer', TOOL_CALL_NAME, {
+      name: MESSAGE_SIDE_TASK_SPEC.name,
+      arguments: { taskId: started.taskId, message: 'Also check OAuth refresh flow', delivery: 'steer' },
+    })) as { ok: boolean; wakeKind: string; childRunId: string };
+    assert.equal(steered.ok, true);
+    assert.equal(steered.wakeKind, 'steered');
+    assert.equal(steered.childRunId, turn1RunId);
+    assert.equal(steerEvents.length, 1);
+    assert.equal(steerEvents[0]!.runId, turn1RunId);
+    assert.equal(steerEvents[0]!.content, 'Also check OAuth refresh flow');
+
+    // 3. Non-destructive queueing: message_side_task({ delivery: 'queue' }) while active MUST NOT overwrite childRunId.
+    steerEnabled = false;
+    const queued = (await domains.callTool(parentExec, 'att-1', 'tc-queue', TOOL_CALL_NAME, {
+      name: MESSAGE_SIDE_TASK_SPEC.name,
+      arguments: { taskId: started.taskId, message: 'Now compare findings with session storage', delivery: 'queue' },
+    })) as { ok: boolean; wakeKind: string; childRunId: string; queuedCount: number };
+    assert.equal(queued.ok, true);
+    assert.equal(queued.wakeKind, 'queued');
+    assert.equal(
+      queued.childRunId,
+      turn1RunId,
+      'Active childRunId must NOT be overwritten while turn 1 is still running',
+    );
+    assert.equal(queued.queuedCount, 1);
+
+    const recordWhileQueued = store.get<AsyncBotTaskRecord>(STORE_TABLES.async_bot_tasks, started.taskId)!;
+    assert.equal(recordWhileQueued.childRunId, turn1RunId);
+    assert.equal(recordWhileQueued.pendingFollowUps?.length, 1);
+
+    // Finish Turn 1 -> Turn 1 persists assistant message, posts delegation card #1, and drains Turn 2 automatically!
+    waitTurnStarted(turn1RunId).resolve('Turn 1 reply: Auth and OAuth refresh verified.');
+    await runtime.runs.wait(turn1RunId);
+
+    const recordAfterTurn1 = store.get<AsyncBotTaskRecord>(STORE_TABLES.async_bot_tasks, started.taskId)!;
+    const turn2RunId = recordAfterTurn1.childRunId;
+    assert.notEqual(turn2RunId, turn1RunId, 'Queued follow-up should launch as Turn 2 after Turn 1 settles');
+    assert.equal(recordAfterTurn1.pendingFollowUps, undefined);
+
+    // Wait for Turn 2 to start executing and verify Turn 2 sees Turn 1's user + steered + assistant messages!
+    await waitTurnStarted(turn2RunId).started;
+    const turn2Prompt = executedPrompts.find((p) => p.runId === turn2RunId);
+    assert.ok(turn2Prompt, 'Turn 2 should have executed on real runtime');
+    assert.ok(
+      turn2Prompt.messages.some((m) => m.role === 'user' && m.content.includes('Initial deep dive on auth module')),
+      'Turn 2 must see Turn 1 initial user message',
+    );
+    assert.ok(
+      turn2Prompt.messages.some(
+        (m) => m.role === 'assistant' && m.content.includes('Turn 1 reply: Auth and OAuth refresh verified.'),
+      ),
+      'Turn 2 must see Turn 1 assistant reply',
+    );
+
+    // Verify Turn 2 user message createdAt > Turn 1 assistant message createdAt.
+    const childMsgs = store
+      .list<Message>(STORE_TABLES.messages)
+      .filter((m) => m.sessionId === started.sessionId)
+      .sort((a, b) => a.seq - b.seq);
+    const turn1Assistant = childMsgs.find((m) => m.role === 'assistant' && m.runId === turn1RunId)!;
+    const turn2User = childMsgs.find((m) => m.role === 'user' && m.runId === turn2RunId)!;
+    assert.ok(turn1Assistant && turn2User);
+    assert.ok(
+      turn2User.createdAt > turn1Assistant.createdAt,
+      'Turn 2 user message timestamp must follow Turn 1 assistant reply',
+    );
+    assert.ok(turn2User.seq > turn1Assistant.seq);
+
+    // Finish Turn 2 -> verify BOTH Turn 1 and Turn 2 delegation_result cards exist in parent session (not swallowed by taskId dedup)!
+    waitTurnStarted(turn2RunId).resolve('Turn 2 reply: Session storage comparison complete.');
+    await runtime.runs.wait(turn2RunId);
+
+    const parentCards = store
+      .list<Message>(STORE_TABLES.messages)
+      .filter(
+        (m) =>
+          m.sessionId === parentSess.id && m.kind === 'delegation_result' && m.delegation?.taskId === started.taskId,
+      );
+    assert.equal(parentCards.length, 2, 'Follow-up turn completion card must NOT be swallowed by taskId-only dedup');
+    assert.deepEqual(parentCards.map((c) => c.delegation?.childRunId).sort(), [turn1RunId, turn2RunId].sort());
+
+    // 4. Test cancel_bot_task cancels active run AND clears pendingFollowUps.
+    const cancelTarget = (await domains.callTool(parentExec, 'att-1', 'tc-start-c', TOOL_CALL_NAME, {
+      name: START_SIDE_TASK_SPEC.name,
+      arguments: { request: 'Task to cancel', notifyOnComplete: false },
+    })) as { taskId: string; childRunId: string };
+    await waitTurnStarted(cancelTarget.childRunId).started;
+    await domains.callTool(parentExec, 'att-1', 'tc-queue-c', TOOL_CALL_NAME, {
+      name: MESSAGE_SIDE_TASK_SPEC.name,
+      arguments: { taskId: cancelTarget.taskId, message: 'Pending follow-up to drop', delivery: 'queue' },
+    });
+    await domains.callTool(parentExec, 'att-1', 'tc-cancel-c', TOOL_CALL_NAME, {
+      name: CANCEL_BOT_TASK_SPEC.name,
+      arguments: { taskId: cancelTarget.taskId },
+    });
+    await runtime.runs.wait(cancelTarget.childRunId);
+    const cancelledRec = store.get<AsyncBotTaskRecord>(STORE_TABLES.async_bot_tasks, cancelTarget.taskId)!;
+    assert.equal(cancelledRec.status, 'cancelled');
+    assert.equal(cancelledRec.pendingFollowUps, undefined, 'cancel_bot_task must clear pendingFollowUps');
+
+    // 5. MAX_ACTIVE_SIDE_THREADS enforced when resuming a settled side task via message_side_task!
+    const activeFillerRuns: string[] = [];
+    for (let i = 0; i < MAX_ACTIVE_SIDE_THREADS; i += 1) {
+      const r = (await domains.callTool(parentExec, 'att-1', `tc-fill-${i}`, TOOL_CALL_NAME, {
+        name: START_SIDE_TASK_SPEC.name,
+        arguments: { request: `Active side filler ${i}`, notifyOnComplete: false },
+      })) as { childRunId: string };
+      activeFillerRuns.push(r.childRunId);
+    }
+    await assert.rejects(
+      domains.callTool(parentExec, 'att-1', 'tc-resume-over-cap', TOOL_CALL_NAME, {
+        name: MESSAGE_SIDE_TASK_SPEC.name,
+        arguments: { taskId: started.taskId, message: 'Try resuming over capacity', delivery: 'queue' },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SIDE_THREAD_LIMIT_EXCEEDED',
+    );
+    for (const rid of activeFillerRuns) runtime.runs.cancel(rid);
+    await Promise.allSettled(activeFillerRuns.map((rid) => runtime.runs.wait(rid)));
+    runtime.runs.cancel(parentRun.id);
+  } finally {
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3A-P2: bots.readSessionHistory accepts includeWorkSteps cleanly and ignores runs belonging to another BOT', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-history-crossbot-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+
+  try {
+    const emptyMemory: Parameters<typeof createBots>[2] = () => ({ epoch: 0, items: [] });
+    const bots = createBots(store, runtime.runs, emptyMemory, () => {});
+    const botA = bots.handlers['bots.save']!({ name: 'Bot A', role: 'A' }) as Item & { id: string };
+    const botB = bots.handlers['bots.save']!({ name: 'Bot B', role: 'B' }) as Item & { id: string };
+    const sessA = bots.handlers['conversations.create']!({ botId: botA.id, title: 'Sess A' }) as Item & { id: string };
+
+    // Seed a run owned by Bot B, referenced from a message row in Bot A's session (defense-in-depth scenario).
+    const foreignRun: Run = {
+      id: 'run-foreign-bot-b',
+      status: 'succeeded',
+      lastSeq: 1,
+      request: {
+        requestId: 'req-foreign-b',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botB.id },
+        target: { sessionId: sessA.id },
+        input: { text: 'Foreign run' },
+      },
+      createdAt: Date.now() - 2_000,
+      text: 'Foreign output',
+      steps: [
+        {
+          id: 'step-foreign-1',
+          kind: 'tool',
+          name: 'read_file',
+          label: 'Sensitive step from Bot B',
+          status: 'confirmed',
+          startedAt: Date.now() - 1_500,
+        },
+      ],
+    };
+    store.put(STORE_TABLES.runs, foreignRun);
+    store.put(STORE_TABLES.messages, {
+      id: 'msg-cross-ref',
+      botId: botA.id,
+      sessionId: sessA.id,
+      seq: 1,
+      role: 'assistant',
+      text: 'Assistant message with foreign runId',
+      runId: foreignRun.id,
+      createdAt: Date.now() - 1_000,
+    } satisfies Message);
+
+    const res = bots.readSessionHistory(botA.id, sessA.id, { includeWorkSteps: true });
+    assert.equal(res.messages.length, 1);
+    assert.equal(
+      res.messages[0]!.workSteps,
+      undefined,
+      'Must not project workSteps from a run owned by a different BOT',
+    );
   } finally {
     await runtime.shutdown();
     store.close();

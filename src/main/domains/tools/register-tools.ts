@@ -90,6 +90,7 @@ import {
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_SHEET_SPEC,
+  DOCS_RENDER_PDF_SPEC,
 } from '../office-docs-tools';
 import {
   isBackgroundProactiveEligibleRun,
@@ -249,7 +250,32 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     },
   });
 
+  const isReadOnlyRun = run.request.origin?.readOnlyOnly === true;
+  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && isReadOnlyRun;
+  const isReadOnlySpecAllowed = (spec: BuiltinToolSpec): boolean => {
+    if (!isReadOnlyRun) return true;
+    if (spec.domain === 'mcp') return true;
+    if (
+      isReadOnlyHeartbeat &&
+      (spec.name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
+        spec.name === PROACTIVE_QUEUE_BRIEFING_SPEC.name ||
+        spec.name === PROACTIVE_STAY_SILENT_SPEC.name)
+    ) {
+      return true;
+    }
+    return (
+      spec.annotations.readOnlyHint === true &&
+      spec.name !== INVOKE_FLOW_SPEC.name &&
+      spec.name !== INVOKE_BOT_SPEC.name &&
+      spec.name !== DELEGATE_TO_BOT_SPEC.name &&
+      spec.name !== START_BOT_TASK_SPEC.name &&
+      spec.name !== START_SIDE_TASK_SPEC.name &&
+      spec.name !== MESSAGE_SIDE_TASK_SPEC.name
+    );
+  };
+
   const registerSpec = (spec: BuiltinToolSpec) => {
+    if (!isReadOnlySpecAllowed(spec)) return;
     allBuiltinSpecs.push(spec);
     if (spec.exposure === 'deferred') {
       deferredSpecs.push(spec);
@@ -257,9 +283,6 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       tools.push(toToolDefinition(spec));
     }
   };
-
-  const isReadOnlyRun = run.request.origin?.readOnlyOnly === true;
-  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && isReadOnlyRun;
 
   if (capSnapshot.byId.web.ready) {
     if (extras?.webSearch) {
@@ -390,10 +413,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
       }
       if (extras?.bots && !isExternalNonOwner) {
-        if (capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat) {
+        if (capSnapshot.byId.bot_collab.ready && !isReadOnlyRun) {
           registerSpec(GET_BOT_SPEC);
           registerSpec(DELEGATE_TO_BOT_SPEC);
-        } else if (isReadOnlyHeartbeat && !nonOwner && !isGroupChannel) {
+        } else if (isReadOnlyRun && !nonOwner && !isGroupChannel) {
           registerSpec(GET_BOT_SPEC);
         }
       }
@@ -478,12 +501,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     } else if (runOutputDir || hasRunBrowserAccess) {
       registerSpec(READ_IMAGE_SPEC);
     }
-    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
+    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyRun) {
       for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
       if (capSnapshot.byId.docs.ready) {
         registerSpec(DOCS_MAKE_XLSX_SPEC);
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
+        registerSpec(DOCS_RENDER_PDF_SPEC);
       }
     }
     if (capSnapshot.byId.skill_runtime.ready && extras?.skills?.hasActiveSkillsFor(run.request.executor, capSnapshot)) {
@@ -529,7 +553,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           nonOwnerRun: nonOwner,
           isNativeGroupChat: isNativeGroupChatRun(run),
         });
-      if (computer && capSnapshot.byId.computer_use.ready) {
+      if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
         const defaultOptOutComputerUse =
           (run.request.executor.kind === 'bot' || trustedFlowOptOut) && !isComputerUseOptedOut(run.request.executor);
@@ -555,7 +579,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               annotations: item.tool.annotations,
               riskEscalated: item.tool.riskEscalated === true,
             })) &&
-          (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
+          (!isReadOnlyRun || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
       );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
       const readOnlySafeMcpToolNames: string[] = [];

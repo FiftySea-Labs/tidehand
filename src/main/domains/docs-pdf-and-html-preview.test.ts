@@ -6,8 +6,11 @@ import test from 'node:test';
 import { HostError, type Execution, type Item, type Store } from '../../shared/host';
 import { extractMcpContentItems, formatCodexToolContentItems } from '../models/mcp-result-format';
 import {
+  computePreviewResizeTarget,
   createElectronOffscreenRenderer,
   isAllowedOffscreenRequestUrl,
+  MAX_PREVIEW_DIMENSION,
+  MAX_PREVIEW_PIXELS,
   renderMarkdownToHtml,
   runSerializedOffscreen,
   wrapEditorialPrintHtml,
@@ -15,7 +18,12 @@ import {
   type HtmlPdfRenderOptions,
   type HtmlPreviewCaptureOptions,
 } from './html-offscreen-renderer';
-import { DOCS_RENDER_PDF_SPEC, executeOfficeDocsTool, OFFICE_DOCS_TOOL_NAMES } from './office-docs-tools';
+import {
+  DOCS_RENDER_PDF_SPEC,
+  executeOfficeDocsTool,
+  MAX_RENDER_PDF_SOURCE_CHARS,
+  OFFICE_DOCS_TOOL_NAMES,
+} from './office-docs-tools';
 import { executeHtmlPreview, HTML_PREVIEW_SPEC, MAX_HTML_PREVIEW_BYTES } from './tools/presentation-tools';
 
 function makeFakeStore(bots: Record<string, Item>): Store {
@@ -526,4 +534,250 @@ test('headless default renderer throws TOOL_NOT_AVAILABLE when process.versions.
     () => executeHtmlPreview({ html: '<p>Hello</p>' }),
     (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
   );
+});
+
+type ElectronMockConfig = {
+  physicalImageSize?: { width: number; height: number };
+  scrollHeight?: number;
+  onLoadUrl?: (url: string, emit: (event: string, ...args: unknown[]) => void, writtenHtml: string) => void;
+};
+
+function makeFakeElectronRuntime(config: ElectronMockConfig = {}) {
+  const printToPdfCalls: Array<Record<string, unknown>> = [];
+  const resizeCalls: Array<{ width: number; height: number; quality?: string }> = [];
+  const webrtcPolicies: string[] = [];
+  const isolatedWorldCalls: Array<{ worldId: number; code: string }> = [];
+  let mainWorldEvalCalls = 0;
+  let lastWrittenHtml = '';
+
+  const fakeSession = {
+    setPermissionRequestHandler: () => {},
+    setPermissionCheckHandler: () => {},
+    on: () => {},
+    removeListener: () => {},
+    webRequest: {
+      onBeforeRequest: () => {},
+      onHeadersReceived: () => {},
+    },
+  };
+
+  class FakeBrowserWindow {
+    private destroyed = false;
+    private listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+
+    webContents = {
+      debugger: {
+        attached: false,
+        attach: () => {
+          this.webContents.debugger.attached = true;
+        },
+        isAttached: () => this.webContents.debugger.attached,
+        detach: () => {
+          this.webContents.debugger.attached = false;
+        },
+        sendCommand: async () => {},
+      },
+      setWebRTCIPHandlingPolicy: (policy: string) => {
+        webrtcPolicies.push(policy);
+      },
+      setWindowOpenHandler: () => {},
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        let set = this.listeners.get(event);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(event, set);
+        }
+        set.add(listener);
+      },
+      removeListener: (event: string, listener: (...args: unknown[]) => void) => {
+        this.listeners.get(event)?.delete(listener);
+      },
+      executeJavaScriptInIsolatedWorld: async (worldId: number, scripts: Array<{ code: string }>) => {
+        const code = scripts[0]?.code ?? '';
+        isolatedWorldCalls.push({ worldId, code });
+        if (code.includes('scrollHeight')) {
+          return config.scrollHeight ?? 600;
+        }
+        return true;
+      },
+      executeJavaScript: async () => {
+        mainWorldEvalCalls++;
+        return true;
+      },
+      printToPDF: async (opts: Record<string, unknown>) => {
+        printToPdfCalls.push(opts);
+        return SAMPLE_LARGE_PDF;
+      },
+      capturePage: async () => {
+        const size = config.physicalImageSize ?? { width: 728, height: 600 };
+        const makeImage = (w: number, h: number) => ({
+          getSize: () => ({ width: w, height: h }),
+          resize: (opts: { width: number; height: number; quality?: string }) => {
+            resizeCalls.push(opts);
+            return makeImage(opts.width, opts.height);
+          },
+          toPNG: () => SAMPLE_PNG_1X1,
+        });
+        return makeImage(size.width, size.height);
+      },
+    };
+
+    emitWebContents = (event: string, ...args: unknown[]) => {
+      for (const listener of this.listeners.get(event) ?? []) {
+        listener(...args);
+      }
+    };
+
+    loadURL = async (url: string) => {
+      const filePath = new URL(url);
+      lastWrittenHtml = readFileSync(filePath, 'utf8');
+      config.onLoadUrl?.(url, this.emitWebContents, lastWrittenHtml);
+    };
+
+    setContentSize = () => {};
+
+    isDestroyed = () => this.destroyed;
+
+    destroy = () => {
+      this.destroyed = true;
+    };
+  }
+
+  const runtime = {
+    session: {
+      fromPartition: () => fakeSession,
+    },
+    BrowserWindow: FakeBrowserWindow,
+  } as unknown as typeof import('electron');
+
+  return {
+    runtime,
+    printToPdfCalls,
+    resizeCalls,
+    webrtcPolicies,
+    isolatedWorldCalls,
+    getMainWorldEvalCalls: () => mainWorldEvalCalls,
+    getLastWrittenHtml: () => lastWrittenHtml,
+  };
+}
+
+test('html_preview scales down Retina 2x captures exceeding 4 MP or 7500 px and ignores subframe did-fail-load', async () => {
+  // Pure helper checks for Retina 2x (1456x11522 -> <= 4 MP and <= 7500 px) and narrow tall (400x10000 -> <= 7500 px).
+  const retinaTarget = computePreviewResizeTarget(1456, 11522);
+  assert.ok(retinaTarget);
+  assert.ok(retinaTarget.width * retinaTarget.height <= MAX_PREVIEW_PIXELS);
+  assert.ok(Math.max(retinaTarget.width, retinaTarget.height) <= MAX_PREVIEW_DIMENSION);
+
+  const tallTarget = computePreviewResizeTarget(400, 10000);
+  assert.ok(tallTarget);
+  assert.ok(tallTarget.width * tallTarget.height <= MAX_PREVIEW_PIXELS);
+  assert.ok(Math.max(tallTarget.width, tallTarget.height) <= MAX_PREVIEW_DIMENSION);
+  assert.equal(computePreviewResizeTarget(728, 1200), null);
+
+  // Full Electron renderer path: Retina 2x resize before toPNG + subframe/ERR_ABORTED did-fail-load ignored.
+  const mock = makeFakeElectronRuntime({
+    physicalImageSize: { width: 1456, height: 11522 },
+    scrollHeight: 5761,
+    onLoadUrl: (_url, emit) => {
+      // Blocked offline iframe subframe failure must NOT abort render.
+      emit('did-fail-load', {}, -20, 'ERR_BLOCKED_BY_CLIENT', 'https://tracker.example/embed', false);
+      // Aborted load (errorCode -3) must NOT abort render.
+      emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'file:///tmp/index.html', true);
+    },
+  });
+  const renderer = createElectronOffscreenRenderer(() => mock.runtime);
+  const res = await renderer.captureHtmlPreview({
+    html: '<html><head></head><body><iframe src="https://tracker.example"></iframe></body></html>',
+  });
+
+  assert.equal(res.pngBuffer.equals(SAMPLE_PNG_1X1), true);
+  assert.equal(mock.resizeCalls.length, 1);
+  assert.equal(mock.resizeCalls[0]!.quality, 'good');
+  assert.ok(mock.resizeCalls[0]!.width * mock.resizeCalls[0]!.height <= MAX_PREVIEW_PIXELS);
+  assert.ok(Math.max(mock.resizeCalls[0]!.width, mock.resizeCalls[0]!.height) <= MAX_PREVIEW_DIMENSION);
+  assert.deepEqual(mock.webrtcPolicies, ['disable_non_proxied_udp']);
+  assert.ok(mock.isolatedWorldCalls.length >= 3);
+  assert.equal(mock.getMainWorldEvalCalls(), 0);
+  assert.match(mock.getLastWrittenHtml(), /http-equiv="Content-Security-Policy"/i);
+
+  // Main-frame load failure still rejects with RENDER_FAILED and redacts secret tokens.
+  const failingMock = makeFakeElectronRuntime({
+    onLoadUrl: (_url, emit) => {
+      emit('did-fail-load', {}, -2, 'ERR_FAILED token=sk-secret1234567890abcdef', 'file:///tmp/index.html', true);
+    },
+  });
+  const failingRenderer = createElectronOffscreenRenderer(() => failingMock.runtime);
+  await assert.rejects(
+    () => failingRenderer.captureHtmlPreview({ html: '<p>Broken</p>' }),
+    (err: unknown) => {
+      assert.ok(err instanceof HostError);
+      assert.equal(err.code, 'RENDER_FAILED');
+      const msg = String(err.details?.message ?? '');
+      assert.ok(!msg.includes('sk-secret1234567890abcdef'));
+      return true;
+    },
+  );
+});
+
+test('wrapEditorialPrintHtml & renderHtmlToPdf respect @page zero Electron margins, escape $& in title, and reject oversized htmlPath', async () => {
+  // 1. Explicit @page rule inside <style> sets templateOwnsMargins = true so Electron uses zero margins.
+  const atPageHtml =
+    '<!doctype html><html><head><style>@page { size: A4; margin: 20mm; } body { color: #222; }</style></head><body>Report</body></html>';
+  const wrappedAtPage = wrapEditorialPrintHtml(atPageHtml);
+  assert.equal(wrappedAtPage.templateOwnsMargins, true);
+  assert.equal(wrappedAtPage.html, atPageHtml);
+
+  const mock = makeFakeElectronRuntime();
+  const renderer = createElectronOffscreenRenderer(() => mock.runtime);
+  await renderer.renderHtmlToPdf({ html: atPageHtml, pageSize: 'A4' });
+  assert.equal(mock.printToPdfCalls.length, 1);
+  assert.deepEqual(mock.printToPdfCalls[0]!.margins, { top: 0, right: 0, bottom: 0, left: 0 });
+  assert.match(mock.getLastWrittenHtml(), /Content-Security-Policy/i);
+  assert.match(
+    mock.getLastWrittenHtml(),
+    /default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;/,
+  );
+  assert.deepEqual(mock.webrtcPolicies, ['disable_non_proxied_udp']);
+
+  // 2. Title containing $& and $$ must NOT trigger regex replacement interpolation of </head>.
+  const withHead = '<!doctype html><html><head><meta charset="utf-8"></head><body>Body</body></html>';
+  const wrappedDollar = wrapEditorialPrintHtml(withHead, { title: 'Q4 $& $$ Revenue' });
+  assert.ok(wrappedDollar.html.includes('<title>Q4 $&amp; $$ Revenue</title>'));
+  assert.equal((wrappedDollar.html.match(/<\/head>/gi) ?? []).length, 1);
+
+  // 3. Oversized htmlPath (> MAX_RENDER_PDF_SOURCE_CHARS) is rejected via stat before reading/rendering.
+  const wsDir = mkdtempSync(join(tmpdir(), 'th-docs-pdf-oversize-'));
+  try {
+    writeFileSync(join(wsDir, 'huge.html'), `<p>${'x'.repeat(MAX_RENDER_PDF_SOURCE_CHARS + 100)}</p>`, 'utf8');
+    const store = makeFakeStore({
+      'bot-auto': { id: 'bot-auto', workspacePath: wsDir, permissionPolicy: 'workspace_auto' },
+    });
+    let renderCalls = 0;
+    const fakeRenderer: HtmlOffscreenRenderer = {
+      async renderHtmlToPdf() {
+        renderCalls++;
+        return SAMPLE_LARGE_PDF;
+      },
+      async captureHtmlPreview() {
+        throw new Error('unused');
+      },
+    };
+    await assert.rejects(
+      () =>
+        executeOfficeDocsTool({
+          store,
+          execution: makeFakeExecution('bot-auto', 'run-oversize'),
+          activeGrants: [],
+          name: 'docs_render_pdf',
+          input: { path: 'out/huge.pdf', htmlPath: 'huge.html' },
+          intent: () => {},
+          approveWrite: async () => {},
+          htmlRenderer: fakeRenderer,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'FILE_TOO_LARGE',
+    );
+    assert.equal(renderCalls, 0);
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+  }
 });

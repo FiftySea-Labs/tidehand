@@ -883,4 +883,328 @@ describe('generate_image validation, access control, and safe workspace saving',
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects dangling symlinks outside workspace, symlinks to .env or .git/hooks, and gates skill config writes', async () => {
+    const dir = makeTempDir('tidehand-img-symlink-');
+    const wsDir = join(dir, 'workspace');
+    const outsideDir = join(dir, 'outside');
+    mkdirSync(join(wsDir, '.git', 'hooks'), { recursive: true });
+    mkdirSync(join(wsDir, '.agents', 'skills', 'demo'), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const outsideTarget = join(outsideDir, 'dangling-escape.png');
+    symlinkSync(outsideTarget, join(wsDir, 'dangling-escape.png'));
+
+    const envFile = join(wsDir, '.env');
+    writeFileSync(envFile, 'SECRET=do-not-overwrite\n', 'utf8');
+    symlinkSync(envFile, join(wsDir, 'cover-env.png'));
+
+    const hookTarget = join(wsDir, '.git', 'hooks', 'pre-commit');
+    symlinkSync(hookTarget, join(wsDir, 'cover-hook.png'));
+
+    const store = openWorkspace(dir);
+    const secrets = memorySecrets();
+    const outPng = makeValidPng(4, 4);
+    setupBotWorkspace(store, 'bot-symlink', wsDir, 'workspace_auto');
+
+    try {
+      await secrets.set('sec-openai', JSON.stringify({ apiKey: 'sk-symlink-test' }));
+      store.put(
+        'model_connections',
+        makeConnection({ id: 'conn-openai', presetId: 'openai-api', secretId: 'sec-openai' }),
+      );
+
+      let fetchCount = 0;
+      const mockFetch: typeof fetch = async () => {
+        fetchCount++;
+        return new Response(JSON.stringify({ data: [{ b64_json: outPng.toString('base64') }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+
+      // (a) Dangling symlink pointing outside workspace must be rejected; outside file must NOT be created.
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            { store, secrets, stageRunAttachment: makeStageAttachment([]), fetchImpl: mockFetch },
+            makeExecution('bot-symlink', 'run-dangling'),
+            { prompt: 'Dangling symlink test', saveToPath: 'dangling-escape.png' },
+          ),
+        { code: 'RESOURCE_OUT_OF_SCOPE' },
+      );
+      assert.equal(existsSync(outsideTarget), false);
+      assert.equal(fetchCount, 0);
+
+      // (b) Symlink pointing to .env inside workspace must be blocked; .env remains untouched.
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            { store, secrets, stageRunAttachment: makeStageAttachment([]), fetchImpl: mockFetch },
+            makeExecution('bot-symlink', 'run-env-sym'),
+            { prompt: 'Overwrite .env via symlink', saveToPath: 'cover-env.png' },
+          ),
+        { code: 'SENSITIVE_PATH_BLOCKED' },
+      );
+      assert.equal(readFileSync(envFile, 'utf8'), 'SECRET=do-not-overwrite\n');
+      assert.equal(fetchCount, 0);
+
+      // (b2) Dangling symlink pointing to .git/hooks/pre-commit must be blocked; hook must NOT be created.
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            { store, secrets, stageRunAttachment: makeStageAttachment([]), fetchImpl: mockFetch },
+            makeExecution('bot-symlink', 'run-hook-sym'),
+            { prompt: 'Create git hook via symlink', saveToPath: 'cover-hook.png' },
+          ),
+        { code: 'SENSITIVE_PATH_BLOCKED' },
+      );
+      assert.equal(existsSync(hookTarget), false);
+      assert.equal(fetchCount, 0);
+
+      // Skill config path under workspace_auto requires approval (blocked if approveWrite absent).
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            { store, secrets, stageRunAttachment: makeStageAttachment([]), fetchImpl: mockFetch },
+            makeExecution('bot-symlink', 'run-skill-no-approve'),
+            { prompt: 'Skill asset', saveToPath: '.agents/skills/demo/icon.png' },
+          ),
+        { code: 'SENSITIVE_PATH_BLOCKED' },
+      );
+      assert.equal(fetchCount, 0);
+
+      const skillApprovals: string[] = [];
+      const skillRes = await executeGenerateImage(
+        {
+          store,
+          secrets,
+          stageRunAttachment: makeStageAttachment([]),
+          approveWrite: async (relPath) => {
+            skillApprovals.push(relPath);
+          },
+          fetchImpl: mockFetch,
+        },
+        makeExecution('bot-symlink', 'run-skill-approved'),
+        { prompt: 'Skill asset', saveToPath: '.agents/skills/demo/icon.png' },
+      );
+      assert.equal(skillRes.ok, true);
+      assert.deepEqual(skillApprovals, ['.agents/skills/demo/icon.png']);
+      assert.equal(fetchCount, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('strips trailing /openai from legacy google-gemini-api baseUrl for native :generateContent requests', async () => {
+    const dir = makeTempDir('tidehand-img-gemini-legacy-');
+    const store = openWorkspace(dir);
+    const secrets = memorySecrets();
+    const outPng = makeValidPng(6, 4);
+
+    try {
+      await secrets.set('sec-gemini-legacy', 'AIza-legacy-gemini-key');
+      store.put(
+        'model_connections',
+        makeConnection({
+          id: 'conn-gemini-legacy',
+          presetId: 'google-gemini-api',
+          protocol: 'openai-chat',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          secretId: 'sec-gemini-legacy',
+        }),
+      );
+
+      const resolved = await resolveImageProviderCredentials(store, secrets, 'gemini');
+      assert.equal(resolved?.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+
+      const requestedUrls: string[] = [];
+      const res = await executeGenerateImage(
+        {
+          store,
+          secrets,
+          stageRunAttachment: makeStageAttachment([]),
+          fetchImpl: async (url) => {
+            requestedUrls.push(String(url));
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  { content: { parts: [{ inlineData: { mimeType: 'image/png', data: outPng.toString('base64') } }] } },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          },
+        },
+        makeExecution('bot-gemini-legacy', 'run-gemini-legacy'),
+        { prompt: 'Minimalist landscape', provider: 'gemini' },
+      );
+
+      assert.equal(res.ok, true);
+      assert.deepEqual(requestedUrls, [
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent',
+      ]);
+
+      // Also verify direct resolveCredentials override containing /v1beta/openai/ is stripped inside generateWithGemini.
+      const overrideUrls: string[] = [];
+      await executeGenerateImage(
+        {
+          store,
+          stageRunAttachment: makeStageAttachment([]),
+          resolveCredentials: async () => ({
+            provider: 'gemini',
+            apiKey: 'AIza-override-key',
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+            defaultModel: 'gemini-2.5-flash-image',
+            connectionId: 'conn-override',
+          }),
+          fetchImpl: async (url) => {
+            overrideUrls.push(String(url));
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  { content: { parts: [{ inlineData: { mimeType: 'image/png', data: outPng.toString('base64') } }] } },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          },
+        },
+        makeExecution('bot-gemini-legacy', 'run-gemini-legacy-override'),
+        { prompt: 'Override baseUrl test', provider: 'gemini' },
+      );
+      assert.deepEqual(overrideUrls, [
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requests write approval before onIntent and provider fetch, and redacts API keys from upstream errors', async () => {
+    const dir = makeTempDir('tidehand-img-order-redact-');
+    const wsDir = join(dir, 'workspace');
+    mkdirSync(wsDir, { recursive: true });
+    const store = openWorkspace(dir);
+    const secrets = memorySecrets();
+    const outPng = makeValidPng(4, 4);
+    setupBotWorkspace(store, 'bot-order', wsDir, 'ask');
+
+    try {
+      const secretApiKey = 'custom-provider-api-secret-99887766';
+      await secrets.set('sec-openai', JSON.stringify({ apiKey: secretApiKey }));
+      store.put(
+        'model_connections',
+        makeConnection({ id: 'conn-openai', presetId: 'openai-api', secretId: 'sec-openai' }),
+      );
+
+      // 1. Declining approval aborts BEFORE onIntent() and BEFORE any billable fetch.
+      let intentCount = 0;
+      let fetchCount = 0;
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            {
+              store,
+              secrets,
+              stageRunAttachment: makeStageAttachment([]),
+              onIntent: () => {
+                intentCount++;
+              },
+              approveWrite: async () => {
+                throw new HostError('APPROVAL_DENIED');
+              },
+              fetchImpl: async () => {
+                fetchCount++;
+                throw new Error('must not call provider');
+              },
+            },
+            makeExecution('bot-order', 'run-denied'),
+            { prompt: 'Should not charge', saveToPath: 'out/denied.png' },
+          ),
+        { code: 'APPROVAL_DENIED' },
+      );
+      assert.equal(intentCount, 0);
+      assert.equal(fetchCount, 0);
+
+      // 2. Approved flow strictly executes approveWrite -> onIntent -> fetch.
+      const order: string[] = [];
+      await executeGenerateImage(
+        {
+          store,
+          secrets,
+          stageRunAttachment: makeStageAttachment([]),
+          approveWrite: async () => {
+            order.push('approveWrite');
+          },
+          onIntent: () => {
+            order.push('onIntent');
+          },
+          fetchImpl: async () => {
+            order.push('fetch');
+            return new Response(JSON.stringify({ data: [{ b64_json: outPng.toString('base64') }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          },
+        },
+        makeExecution('bot-order', 'run-approved-order'),
+        { prompt: 'Ordered execution', saveToPath: 'out/ordered.png' },
+      );
+      assert.deepEqual(order, ['approveWrite', 'onIntent', 'fetch']);
+
+      // 3. Upstream HTTP errors echoing the API key must have the key redacted.
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            {
+              store,
+              secrets,
+              stageRunAttachment: makeStageAttachment([]),
+              fetchImpl: async () =>
+                new Response(JSON.stringify({ error: { message: `Invalid authentication key: ${secretApiKey}` } }), {
+                  status: 401,
+                  headers: { 'content-type': 'application/json' },
+                }),
+            },
+            makeExecution('bot-order', 'run-redact-http'),
+            { prompt: 'Auth error test' },
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof HostError);
+          assert.equal(err.code, 'IMAGE_GENERATION_AUTH_FAILED');
+          const msg = String(err.details?.message ?? '');
+          assert.ok(!msg.includes(secretApiKey), `API key leaked in error message: ${msg}`);
+          assert.ok(msg.includes('[REDACTED]'));
+          return true;
+        },
+      );
+
+      // 4. Network error echoing the API key must also have the key redacted.
+      await assert.rejects(
+        () =>
+          executeGenerateImage(
+            {
+              store,
+              secrets,
+              stageRunAttachment: makeStageAttachment([]),
+              fetchImpl: async () => {
+                throw new Error(`Socket failed with key ${secretApiKey}`);
+              },
+            },
+            makeExecution('bot-order', 'run-redact-net'),
+            { prompt: 'Net error test' },
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof HostError);
+          assert.equal(err.code, 'IMAGE_GENERATION_NETWORK_ERROR');
+          const msg = String(err.details?.message ?? '');
+          assert.ok(!msg.includes(secretApiKey), `API key leaked in network error: ${msg}`);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

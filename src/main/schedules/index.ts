@@ -97,6 +97,7 @@ export function createScheduler(
   let enabled = false;
   const inFlightCheckScripts = new Set<string>();
   const pendingCheckTasks = new Set<Promise<void>>();
+  const activeCheckControllers = new Set<AbortController>();
   function requireObject(ref: ObjectRef) {
     const resource = store.get(ref.kind === 'bot' ? 'bots' : 'flows', ref.id);
     if (!resource || resource.archived === true) throw new HostError('SCHEDULE_TARGET_UNAVAILABLE');
@@ -358,6 +359,8 @@ export function createScheduler(
 
   async function finalizeAsyncCheckScript(pending: PendingCheckScriptClaim): Promise<void> {
     const { rule, occurrence, catchUp, workspacePath, script, allowNetwork } = pending;
+    const controller = new AbortController();
+    activeCheckControllers.add(controller);
     try {
       const result = await evaluateCheckScriptGuard({
         workspacePath,
@@ -367,7 +370,21 @@ export function createScheduler(
         botId: rule.targetId,
         scheduledFor: occurrence.scheduledForUtc,
         dataRoot: options?.dataRoot,
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted) {
+        try {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'SCHEDULER_PAUSED',
+          });
+        } catch {
+          // Ignore store writes if the database already closed during host shutdown.
+        }
+        return;
+      }
 
       store.transaction(() => {
         const latestRule = store.get<Rule>(STORE_TABLES.schedules, rule.id);
@@ -437,6 +454,8 @@ export function createScheduler(
         'Schedule check_script execution failed',
         error instanceof HostError ? error.code : 'CHECK_SCRIPT_FAILED',
       );
+    } finally {
+      activeCheckControllers.delete(controller);
     }
   }
 
@@ -486,8 +505,12 @@ export function createScheduler(
       }
       // Zero-token pre-run guard for BOT schedules (reuses Flow guard engine).
       let preRunGuardFingerprint: string | undefined;
+      let checkScriptOutput: { context?: string; diagnostic?: string } | undefined;
       if (rule.mode === 'bot' && rule.preRunGuard && rule.preRunGuard.mode !== 'none') {
-        const bot = store.get<Item & { workspacePath?: string }>('bots', rule.targetId);
+        const bot = store.get<Item & { workspacePath?: string; allowShell?: boolean }>(
+          STORE_TABLES.bots,
+          rule.targetId,
+        );
         const evaluation = evaluatePreRunGuard(
           store,
           `schedule:${rule.id}`,
@@ -496,7 +519,7 @@ export function createScheduler(
           'schedule',
         );
         if (evaluation.skip) {
-          store.put('schedule_occurrences', {
+          store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
             status: 'skipped',
             reason: 'PRE_GUARD_NO_CHANGE',
@@ -504,25 +527,41 @@ export function createScheduler(
           return undefined;
         }
         if (evaluation.asyncRequired && rule.preRunGuard.mode === 'check_script' && rule.preRunGuard.script) {
-          store.put(STORE_TABLES.schedule_occurrences, {
-            ...occurrence,
-            status: 'skipped',
-            reason: 'PRE_GUARD_CHECKING',
-          });
-          return {
-            rule,
-            occurrence,
-            catchUp,
-            workspacePath: bot?.workspacePath,
-            script: rule.preRunGuard.script,
-            allowNetwork: rule.preRunGuard.allowNetwork,
-          };
+          if (bot?.allowShell === false) {
+            checkScriptOutput = {
+              diagnostic: 'Check script skipped: shell execution is disabled for this BOT (allowShell=false).',
+            };
+          } else {
+            store.put(STORE_TABLES.schedule_occurrences, {
+              ...occurrence,
+              status: 'skipped',
+              reason: 'PRE_GUARD_CHECKING',
+            });
+            return {
+              rule,
+              occurrence,
+              catchUp,
+              workspacePath: bot?.workspacePath,
+              script: rule.preRunGuard.script,
+              allowNetwork: rule.preRunGuard.allowNetwork,
+            };
+          }
         }
         preRunGuardFingerprint = evaluation.fingerprint;
       }
       try {
         store.transaction(() => {
-          const runRequest = request(rule, `schedule:${id}`, occurrence, catchUp, preRunGuardFingerprint);
+          const runRequest = request(
+            rule,
+            `schedule:${id}`,
+            occurrence,
+            catchUp,
+            preRunGuardFingerprint,
+            undefined,
+            undefined,
+            undefined,
+            checkScriptOutput,
+          );
           if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);
@@ -746,6 +785,10 @@ export function createScheduler(
     pause() {
       enabled = false;
       if (timer) clearTimeout(timer);
+      for (const controller of activeCheckControllers) {
+        controller.abort();
+      }
+      activeCheckControllers.clear();
     },
     resume() {
       enabled = true;

@@ -5,7 +5,8 @@ import { access, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { type Data, HostError, type Item, type RunRequest, type Store } from '../../shared/host';
-import { limitProcessOutputDrain } from '../models/process';
+import { redactOutboundText } from '../diagnostics/redact';
+import { limitProcessOutputDrain, resolveNodeExecutable } from '../models/process';
 import { buildStaticSafeGitArgs } from './git-savepoints';
 import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
 import { within } from './skills';
@@ -102,21 +103,28 @@ export function stripUntrustedCheckScriptGuard(preRunGuard: unknown): { preRunGu
 }
 
 /**
- * Formats bounded pre-run check script context/diagnostics for scheduled BOT turn prompts.
+ * Formats bounded, redacted pre-run check script context/diagnostics for scheduled BOT
+ * turn prompts, isolating untrusted script stdout inside an XML data fence.
  */
 export function formatCheckScriptPromptBlock(input: Data | undefined): string | undefined {
   if (!input) return undefined;
   const rawContext =
     typeof input.checkScriptContext === 'string'
-      ? input.checkScriptContext.trim().slice(0, MAX_CHECK_SCRIPT_CONTEXT_CHARS)
+      ? redactOutboundText(input.checkScriptContext.trim()).slice(0, MAX_CHECK_SCRIPT_CONTEXT_CHARS)
       : '';
   const rawDiagnostic =
     typeof input.checkScriptDiagnostic === 'string'
-      ? input.checkScriptDiagnostic.trim().slice(0, MAX_CHECK_SCRIPT_DIAGNOSTIC_CHARS)
+      ? redactOutboundText(input.checkScriptDiagnostic.trim()).slice(0, MAX_CHECK_SCRIPT_DIAGNOSTIC_CHARS)
       : '';
   if (!rawContext && !rawDiagnostic) return undefined;
   const lines = ['[Pre-run check context]'];
-  if (rawContext) lines.push(rawContext);
+  if (rawContext) {
+    const fencedContext = rawContext.replace(
+      /<\/untrusted-check-script-context>/gi,
+      '&lt;/untrusted-check-script-context&gt;',
+    );
+    lines.push('<untrusted-check-script-context>', fencedContext, '</untrusted-check-script-context>');
+  }
   if (rawDiagnostic) lines.push(`Diagnostic: ${rawDiagnostic}`);
   return lines.join('\n');
 }
@@ -376,13 +384,68 @@ function buildCheckScriptEnv(
   };
 }
 
+export type CheckScriptInvocation =
+  | { command: string; args: string[]; extraEnv?: Record<string, string> }
+  | { runtimeMissing: 'node' };
+
+async function resolveCheckScriptNodeBinary(): Promise<string | undefined> {
+  const found = await resolveNodeExecutable();
+  if (found) return found;
+  if (process.platform === 'win32') {
+    const candidates = [
+      ...(process.env.PATH?.split(';')
+        .filter(Boolean)
+        .map((dir) => join(dir.trim(), 'node.exe')) ?? []),
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Program Files (x86)\\nodejs\\node.exe',
+    ];
+    for (const candidate of candidates) {
+      try {
+        if ((await stat(candidate)).isFile()) return candidate;
+      } catch {
+        // Continue probing Windows Node.js installation paths.
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the Node.js invocation for `.js`/`.mjs`/`.cjs` check scripts safely
+ * under packaged Electron (where the `ELECTRON_RUN_AS_NODE` fuse is disabled).
+ */
+export async function resolveCheckScriptNodeInvocation(
+  realScriptPath: string,
+  overrides?: {
+    isElectron?: boolean;
+    defaultApp?: boolean;
+    execPath?: string;
+    resolveNode?: () => Promise<string | undefined>;
+  },
+): Promise<CheckScriptInvocation> {
+  const isElectron = overrides?.isElectron ?? Boolean(process.versions.electron);
+  const defaultApp = overrides?.defaultApp ?? process.defaultApp === true;
+  const execPath = overrides?.execPath ?? process.execPath;
+  if (!isElectron) {
+    return { command: execPath, args: [realScriptPath] };
+  }
+  const realNode = await (overrides?.resolveNode ?? resolveCheckScriptNodeBinary)();
+  if (realNode) {
+    return { command: realNode, args: [realScriptPath] };
+  }
+  if (defaultApp) {
+    return { command: execPath, args: [realScriptPath], extraEnv: { ELECTRON_RUN_AS_NODE: '1' } };
+  }
+  return { runtimeMissing: 'node' };
+}
+
 async function resolveCheckScriptInvocation(
   safeScript: string,
   realScriptPath: string,
-): Promise<{ command: string; args: string[] } | undefined> {
+): Promise<CheckScriptInvocation | undefined> {
   const ext = extname(safeScript).toLowerCase();
   if (NODE_SCRIPT_EXTS.has(ext)) {
-    return { command: process.execPath, args: [realScriptPath] };
+    return resolveCheckScriptNodeInvocation(realScriptPath);
   }
   if (process.platform !== 'win32') {
     try {
@@ -402,6 +465,7 @@ export interface CheckScriptGuardParams {
   workspacePath: string | undefined;
   script: string;
   allowNetwork?: boolean;
+  allowShell?: boolean;
   scheduleId: string;
   botId: string;
   scheduledFor?: number;
@@ -424,6 +488,14 @@ export interface CheckScriptGuardResult {
  * alerts are never silently dropped.
  */
 export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): Promise<CheckScriptGuardResult> {
+  if (params.allowShell === false) {
+    return {
+      shouldRun: true,
+      reason: 'check_script_shell_disabled',
+      diagnostic: 'Check script skipped: shell execution is disabled for this BOT (allowShell=false).',
+    };
+  }
+
   let safeScript: string;
   try {
     safeScript = validateCheckScriptName(params.script);
@@ -536,17 +608,27 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
       diagnostic: `Check script "scripts/${safeScript}" is not executable.`,
     };
   }
+  if ('runtimeMissing' in invocation) {
+    return {
+      shouldRun: true,
+      reason: 'check_script_runtime_missing',
+      diagnostic: `Check script "scripts/${safeScript}" requires a local Node.js runtime, which was not found on this host.`,
+    };
+  }
 
   const plan = wrapWithProcessSandbox(invocation.command, invocation.args, {
     workspacePath: realWorkspace,
     allowNetwork: params.allowNetwork === true,
     dataRoot: params.dataRoot,
   });
-  const env = buildCheckScriptEnv(realWorkspace, {
-    scheduleId: params.scheduleId,
-    botId: params.botId,
-    scheduledFor: params.scheduledFor,
-  });
+  const env = {
+    ...buildCheckScriptEnv(realWorkspace, {
+      scheduleId: params.scheduleId,
+      botId: params.botId,
+      scheduledFor: params.scheduledFor,
+    }),
+    ...(invocation.extraEnv ?? {}),
+  };
   const timeoutMs = Math.max(
     MIN_CHECK_SCRIPT_TIMEOUT_MS,
     Math.min(MAX_CHECK_SCRIPT_TIMEOUT_MS, Math.trunc(params.timeoutMs ?? DEFAULT_CHECK_SCRIPT_TIMEOUT_MS)),
@@ -684,7 +766,7 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
         return;
       }
       if (code !== 0 || signal) {
-        const suffix = stderrText ? ` (${stderrText})` : '';
+        const suffix = stderrText ? ` (${redactOutboundText(stderrText)})` : '';
         resolveResult({
           shouldRun: true,
           reason: 'check_script_error',
@@ -745,7 +827,7 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
       if (record.wakeAgent === true) {
         const context =
           typeof record.context === 'string' && record.context.trim()
-            ? record.context.trim().slice(0, MAX_CHECK_SCRIPT_CONTEXT_CHARS)
+            ? redactOutboundText(record.context.trim()).slice(0, MAX_CHECK_SCRIPT_CONTEXT_CHARS)
             : undefined;
         resolveResult({ shouldRun: true, ...(context ? { context } : {}) });
         return;

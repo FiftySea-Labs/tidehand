@@ -95,6 +95,7 @@ export interface DomainToolDispatchDeps {
   approve: ReturnType<typeof createApprovalService>['approve'];
   buildAuthorizationMetadata: ReturnType<typeof createSecurityStampValidator>['buildAuthorizationMetadata'];
   execution: Execution;
+  runSignal?: AbortSignal;
   ctx: ToolExecutionContext;
   effectiveReadGrants: ReturnType<typeof listRunGrants>;
   key: string;
@@ -328,6 +329,14 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
           if (execution.run?.id) {
             deps.preparedIndicesByRunId?.set(execution.run.id, nextIndex);
           }
+        }
+        if (Array.isArray(execution.prepared.metadata?.deferredToolNames)) {
+          execution.prepared.metadata = {
+            ...execution.prepared.metadata,
+            deferredToolNames: (execution.prepared.metadata.deferredToolNames as string[]).filter(
+              (toolName) => !isShellTool(toolName),
+            ),
+          };
         }
       }
       execution.prepared.metadata = {

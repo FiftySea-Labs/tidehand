@@ -26,9 +26,9 @@ export interface BotSessionHistoryDeps {
   sessionMessages: (botId: string, sessionId: string) => Message[];
 }
 
-function projectRedactedWorkSteps(store: Store, runId: string): SessionHistoryWorkStep[] {
+function projectRedactedWorkSteps(store: Store, botId: string, runId: string): SessionHistoryWorkStep[] {
   const run = store.get<Run>(STORE_TABLES.runs, runId);
-  if (!run) return [];
+  if (!run || run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) return [];
   const { steps } = listAllRunSteps(store as WorkspaceStore, run, { limit: MAX_WORK_STEPS_PER_MESSAGE });
   return steps.map((step) => {
     const rawLabel = (step.label || step.name || 'tool').trim();
@@ -200,7 +200,7 @@ export function readBotSessionHistory(
     const clean = redactSecretTokens(msg.text).slice(0, 4_000);
     const workSteps =
       includeWorkSteps && msg.role === 'assistant' && msg.runId
-        ? projectRedactedWorkSteps(deps.store, msg.runId)
+        ? projectRedactedWorkSteps(deps.store, botId, msg.runId)
         : undefined;
     const item: (typeof messages)[number] = {
       id: msg.id,

@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HostError } from '../../shared/host';
+import { redactOutboundText } from '../diagnostics/redact';
 import { redactSecretTokens } from './bots/types';
 
 type ElectronModule = typeof import('electron');
@@ -75,7 +76,8 @@ export interface WrapEditorialPrintOptions {
 export const DEFAULT_PREVIEW_WIDTH = 728;
 export const MIN_PREVIEW_WIDTH = 320;
 export const MAX_PREVIEW_WIDTH = 1200;
-export const MAX_PREVIEW_PIXELS = 4_194_304;
+export const MAX_PREVIEW_PIXELS = 4_000_000;
+export const MAX_PREVIEW_DIMENSION = 7500;
 export const MAX_CONSOLE_LINES = 30;
 export const MAX_CONSOLE_LINE_CHARS = 400;
 
@@ -83,10 +85,16 @@ const OFFSCREEN_RENDER_TIMEOUT_MS = 30_000;
 const FONTS_READY_TIMEOUT_MS = 5_000;
 const PREVIEW_FONTS_READY_TIMEOUT_MS = 2_000;
 const MIN_CAPTURE_HEIGHT = 120;
+const OFFSCREEN_ISOLATED_WORLD_ID = 1;
+
+const PDF_OFFLINE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;";
+const PREVIEW_OFFLINE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline' data: blob:; script-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:;";
 
 const HAS_STYLE_TAG_RE = /<style\b/i;
 const HAS_STYLESHEET_LINK_RE =
   /<link\b[^>]*\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet\b)/i;
+const HAS_AT_PAGE_RULE_RE = /@page\b/i;
 const CSS_LENGTH_RE = /^\d+(?:\.\d+)?(?:mm|cm|in|pt|px)$/i;
 
 // ---------------------------------------------------------------------------
@@ -434,7 +442,7 @@ export function wrapEditorialPrintHtml(
   options?: WrapEditorialPrintOptions,
 ): { html: string; templateOwnsMargins: boolean } {
   if (HAS_STYLE_TAG_RE.test(html) || HAS_STYLESHEET_LINK_RE.test(html)) {
-    return { html, templateOwnsMargins: false };
+    return { html, templateOwnsMargins: HAS_AT_PAGE_RULE_RE.test(html) };
   }
 
   const css = buildEditorialPrintCss(options);
@@ -442,7 +450,7 @@ export function wrapEditorialPrintHtml(
 
   if (/<\/head>/i.test(html)) {
     const titleInsert = safeTitle && !/<title\b/i.test(html) ? safeTitle : '';
-    const wrapped = html.replace(/<\/head>/i, `${titleInsert}<style>${css}</style></head>`);
+    const wrapped = html.replace(/<\/head>/i, () => `${titleInsert}<style>${css}</style></head>`);
     return { html: wrapped, templateOwnsMargins: true };
   }
 
@@ -472,8 +480,31 @@ export function isAllowedOffscreenRequestUrl(
   return lower.startsWith('data:') || lower.startsWith('blob:') || lower.startsWith('about:');
 }
 
+export function computePreviewResizeTarget(width: number, height: number): { width: number; height: number } | null {
+  if (width <= 0 || height <= 0) return null;
+  const pixels = width * height;
+  const maxDim = Math.max(width, height);
+  if (pixels <= MAX_PREVIEW_PIXELS && maxDim <= MAX_PREVIEW_DIMENSION) return null;
+  const scale = Math.min(Math.sqrt(MAX_PREVIEW_PIXELS / pixels), MAX_PREVIEW_DIMENSION / maxDim);
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+  };
+}
+
+function injectOfflineCspMeta(html: string, csp: string): string {
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (match) => `${match}${metaTag}`);
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, (match) => `${match}<head>${metaTag}</head>`);
+  }
+  return `${metaTag}${html}`;
+}
+
 export function sanitizeConsoleLine(raw: string): string {
-  const redacted = redactSecretTokens(raw).replace(/\s+/g, ' ').trim();
+  const redacted = redactOutboundText(redactSecretTokens(raw)).replace(/\s+/g, ' ').trim();
   if (redacted.length <= MAX_CONSOLE_LINE_CHARS) return redacted;
   return `${redacted.slice(0, MAX_CONSOLE_LINE_CHARS - 1)}…`;
 }
@@ -533,9 +564,10 @@ function createOffscreenWindowHandle(
   htmlContent: string,
   options: { width: number; height: number; appearance: 'light' | 'dark'; captureConsole: boolean },
 ): OffscreenSessionHandle {
+  const csp = options.captureConsole ? PREVIEW_OFFLINE_CSP : PDF_OFFLINE_CSP;
   const tempDir = mkdtempSync(join(tmpdir(), 'th-offscreen-'));
   const entryPath = join(tempDir, 'index.html');
-  writeFileSync(entryPath, htmlContent, 'utf8');
+  writeFileSync(entryPath, injectOfflineCspMeta(htmlContent, csp), 'utf8');
   const entryFileUrl = pathToFileURL(entryPath).href;
 
   const partition = `temp:th-offscreen-${randomUUID()}`;
@@ -551,6 +583,17 @@ function createOffscreenWindowHandle(
     const allowed = isAllowedOffscreenRequestUrl(details.url, details.resourceType, entryFileUrl);
     callback({ cancel: !allowed });
   });
+  const hasHeadersReceived = typeof ses.webRequest.onHeadersReceived === 'function';
+  if (hasHeadersReceived) {
+    ses.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [csp],
+        },
+      });
+    });
+  }
 
   const win = new electron.BrowserWindow({
     width: options.width,
@@ -567,10 +610,15 @@ function createOffscreenWindowHandle(
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
+      allowRunningInsecureContent: false,
+      navigateOnDragDrop: false,
       backgroundThrottling: false,
     },
   });
 
+  if (typeof win.webContents.setWebRTCIPHandlingPolicy === 'function') {
+    win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== entryFileUrl) event.preventDefault();
@@ -621,6 +669,13 @@ function createOffscreenWindowHandle(
       } catch {
         // Best-effort network hook cleanup.
       }
+      if (hasHeadersReceived) {
+        try {
+          ses.webRequest.onHeadersReceived(null);
+        } catch {
+          // Best-effort response-header hook cleanup.
+        }
+      }
       try {
         ses.removeListener('will-download', onWillDownload);
       } catch {
@@ -652,6 +707,13 @@ function createOffscreenWindowHandle(
   return handle;
 }
 
+async function evalInIsolatedWorld<T = unknown>(webContents: Electron.WebContents, code: string): Promise<T> {
+  if (typeof webContents.executeJavaScriptInIsolatedWorld === 'function') {
+    return (await webContents.executeJavaScriptInIsolatedWorld(OFFSCREEN_ISOLATED_WORLD_ID, [{ code }], true)) as T;
+  }
+  return (await webContents.executeJavaScript(code, true)) as T;
+}
+
 async function runWithOffscreenGuards<T>(
   win: Electron.BrowserWindow,
   timeoutMs: number,
@@ -663,7 +725,15 @@ async function runWithOffscreenGuards<T>(
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onFailLoad: ((event: Electron.Event, errorCode: number, errorDescription: string) => void) | undefined;
+  let onFailLoad:
+    | ((
+        event: Electron.Event,
+        errorCode: number,
+        errorDescription: string,
+        validatedURL: string,
+        isMainFrame: boolean,
+      ) => void)
+    | undefined;
   let onGone: ((event: Electron.Event, details: Electron.RenderProcessGoneDetails) => void) | undefined;
   let onAbort: (() => void) | undefined;
 
@@ -673,19 +743,23 @@ async function runWithOffscreenGuards<T>(
     }, timeoutMs);
     timer.unref?.();
 
-    onFailLoad = (_event, errorCode, errorDescription) => {
+    onFailLoad = (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      // Ignore subframe failures (e.g., offline blocked iframes) and aborted loads (ERR_ABORTED = -3).
+      if (isMainFrame === false || errorCode === -3) return;
+      const safeDescription = redactOutboundText(String(errorDescription ?? '')).slice(0, 300);
       reject(
         new HostError('RENDER_FAILED', {
-          message: `Offscreen page failed to load (${errorCode}): ${errorDescription}`,
+          message: `Offscreen page failed to load (${errorCode}): ${safeDescription}`,
         }),
       );
     };
     win.webContents.on('did-fail-load', onFailLoad);
 
     onGone = (_event, details) => {
+      const safeReason = redactOutboundText(String(details?.reason ?? 'unknown')).slice(0, 200);
       reject(
         new HostError('RENDER_FAILED', {
-          message: `Offscreen renderer terminated unexpectedly (${details.reason}).`,
+          message: `Offscreen renderer terminated unexpectedly (${safeReason}).`,
         }),
       );
     };
@@ -699,6 +773,12 @@ async function runWithOffscreenGuards<T>(
 
   try {
     return await Promise.race([task(), guardPromise]);
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    throw new HostError('RENDER_FAILED', {
+      message: redactOutboundText(rawMsg).slice(0, 400),
+    });
   } finally {
     if (timer) clearTimeout(timer);
     if (onFailLoad && !win.isDestroyed()) win.webContents.removeListener('did-fail-load', onFailLoad);
@@ -707,8 +787,8 @@ async function runWithOffscreenGuards<T>(
   }
 }
 
-function requireElectronRuntime(): ElectronModule {
-  const electron = loadElectronRuntime();
+function requireElectronRuntime(loadRuntime: () => ElectronModule | null): ElectronModule {
+  const electron = loadRuntime();
   if (!electron) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       message: 'Offscreen HTML/PDF rendering requires the Desktop runtime.',
@@ -717,10 +797,12 @@ function requireElectronRuntime(): ElectronModule {
   return electron;
 }
 
-export function createElectronOffscreenRenderer(): HtmlOffscreenRenderer {
+export function createElectronOffscreenRenderer(
+  loadRuntime: () => ElectronModule | null = loadElectronRuntime,
+): HtmlOffscreenRenderer {
   return {
     async renderHtmlToPdf(opts: HtmlPdfRenderOptions): Promise<Buffer> {
-      const electron = requireElectronRuntime();
+      const electron = requireElectronRuntime(loadRuntime);
       return runSerializedOffscreen(async () => {
         const { html, templateOwnsMargins } = wrapEditorialPrintHtml(opts.html, {
           title: opts.title,
@@ -739,9 +821,10 @@ export function createElectronOffscreenRenderer(): HtmlOffscreenRenderer {
           return await runWithOffscreenGuards(handle.win, OFFSCREEN_RENDER_TIMEOUT_MS, opts.signal, async () => {
             await handle.win.loadURL(handle.entryFileUrl);
             await Promise.race([
-              handle.win.webContents
-                .executeJavaScript('document.fonts ? document.fonts.ready.then(() => true) : true', true)
-                .catch(() => false),
+              evalInIsolatedWorld(
+                handle.win.webContents,
+                'document.fonts ? document.fonts.ready.then(() => true) : true',
+              ).catch(() => false),
               delay(FONTS_READY_TIMEOUT_MS),
             ]);
 
@@ -770,7 +853,7 @@ export function createElectronOffscreenRenderer(): HtmlOffscreenRenderer {
     },
 
     async captureHtmlPreview(opts: HtmlPreviewCaptureOptions): Promise<HtmlPreviewCaptureResult> {
-      const electron = requireElectronRuntime();
+      const electron = requireElectronRuntime(loadRuntime);
       const width = Math.max(
         MIN_PREVIEW_WIDTH,
         Math.min(MAX_PREVIEW_WIDTH, Math.round(opts.width ?? DEFAULT_PREVIEW_WIDTH)),
@@ -799,22 +882,23 @@ export function createElectronOffscreenRenderer(): HtmlOffscreenRenderer {
 
             await handle.win.loadURL(handle.entryFileUrl);
             await Promise.race([
-              handle.win.webContents
-                .executeJavaScript('document.fonts ? document.fonts.ready.then(() => true) : true', true)
-                .catch(() => false),
+              evalInIsolatedWorld(
+                handle.win.webContents,
+                'document.fonts ? document.fonts.ready.then(() => true) : true',
+              ).catch(() => false),
               delay(PREVIEW_FONTS_READY_TIMEOUT_MS),
             ]);
 
             // Settle layout across two animation frames plus a brief timer tick.
-            await handle.win.webContents.executeJavaScript(
+            await evalInIsolatedWorld(
+              handle.win.webContents,
               'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30))))',
-              true,
             );
 
-            const measuredRaw = (await handle.win.webContents.executeJavaScript(
+            const measuredRaw = await evalInIsolatedWorld<unknown>(
+              handle.win.webContents,
               'Math.ceil(Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, 120))',
-              true,
-            )) as unknown;
+            );
             const measuredHeight =
               typeof measuredRaw === 'number' && Number.isFinite(measuredRaw) && measuredRaw > 0
                 ? Math.ceil(measuredRaw)
@@ -825,18 +909,27 @@ export function createElectronOffscreenRenderer(): HtmlOffscreenRenderer {
             const contentHeight = Math.min(Math.max(MIN_CAPTURE_HEIGHT, measuredHeight), maxHeight);
 
             handle.win.setContentSize(width, contentHeight);
-            await handle.win.webContents.executeJavaScript(
+            await evalInIsolatedWorld(
+              handle.win.webContents,
               'new Promise((r) => requestAnimationFrame(() => setTimeout(r, 25)))',
-              true,
             );
 
-            const nativeImg = await handle.win.webContents.capturePage({
+            const capturedImg = await handle.win.webContents.capturePage({
               x: 0,
               y: 0,
               width,
               height: contentHeight,
             });
-            const pngBuffer = nativeImg.toPNG();
+            const physicalSize = capturedImg.getSize();
+            const resizeTarget = computePreviewResizeTarget(physicalSize.width, physicalSize.height);
+            const finalImg = resizeTarget
+              ? capturedImg.resize({
+                  width: resizeTarget.width,
+                  height: resizeTarget.height,
+                  quality: 'good',
+                })
+              : capturedImg;
+            const pngBuffer = finalImg.toPNG();
 
             return {
               pngBuffer,

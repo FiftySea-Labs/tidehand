@@ -9,7 +9,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
@@ -675,7 +675,7 @@ export const docsMakePptxSchema = z.strictObject({
     .max(50),
 });
 
-const MAX_RENDER_PDF_SOURCE_CHARS = 512_000;
+export const MAX_RENDER_PDF_SOURCE_CHARS = 512_000;
 
 export const docsRenderPdfSchema = z
   .strictObject({
@@ -1132,7 +1132,17 @@ export async function executeOfficeDocsTool(deps: {
       if (htmlExt !== '.html' && htmlExt !== '.htm') {
         throw new HostError('INVALID_FIELD', { field: 'htmlPath', reason: 'Expected an .html or .htm file.' });
       }
-      sourceHtml = readFileSync(resolved.realPath, 'utf8');
+      if (resolved.size > MAX_RENDER_PDF_SOURCE_CHARS) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_RENDER_PDF_SOURCE_CHARS });
+      }
+      sourceHtml = await withFsTimeout(() => readFile(resolved.realPath, 'utf8'), {
+        targetPath: resolved.realPath,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+      if (sourceHtml.length > MAX_RENDER_PDF_SOURCE_CHARS) {
+        throw new HostError('FILE_TOO_LARGE', { maxChars: MAX_RENDER_PDF_SOURCE_CHARS });
+      }
     }
     const renderer = htmlRenderer ?? createElectronOffscreenRenderer();
     const saved = await writeScopedDocument({

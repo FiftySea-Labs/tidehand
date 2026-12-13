@@ -870,7 +870,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     >('flow_no_update_stage', run.id);
     if (noUpdateStage) store.remove('flow_no_update_stage', run.id);
     const failureStage = consumeScheduleFailureStage(store, run.id);
-    if (failureStage && run.status === 'succeeded')
+    if (failureStage && (run.status === 'succeeded' || run.error === 'MODEL_TOOL_LOOP_DETECTED'))
       patchRun(buildScheduleReportedFailurePatch(run, failureStage.reason));
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const isManualTestRun = run.request.trigger === 'schedule_trial' || run.request.origin?.manualTest === true;
@@ -882,7 +882,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
     const trig = run.request.trigger;
     const isAutomated = trig === 'schedule' || trig === 'proactive' || run.request.origin?.kind === 'webhook';
-    const quietTrailingLoop = isQuietTrailingToolLoop(run, Boolean(noUpdateStage));
+    const quietTrailingLoop = !failureStage && isQuietTrailingToolLoop(run, Boolean(noUpdateStage));
     const rawNoUpdateSignal =
       (run.status === 'succeeded' &&
         ((Boolean(noUpdateStage) && isAutomated) || (rawBareNoUpdate && (trig === 'bot_message' || isAutomated)))) ||

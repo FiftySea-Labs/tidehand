@@ -6,11 +6,14 @@ import test from 'node:test';
 import { HostError, type Data, type Execution, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { inspectToolTccRequirement } from '../platform/system-permissions/tcc-error-classifier';
+import { assessShellCommand } from '../policy/shell-guard';
 import { openWorkspace } from '../storage/sqlite';
 import type { DomainSecrets } from './mcp';
 import type { ShellApprovalRequest } from './shell-tool';
 import {
   createTerminalManager,
+  detectInteractiveShellOrRepl,
   MAX_ACTIVE_TERMINALS_PER_RUN,
   MAX_READ_BYTES,
   TERMINAL_READ_SPEC,
@@ -695,4 +698,275 @@ test('SEC-03 non-owner, external group channel, and disabled-shell guards are en
     manager.closeAll();
     cleanup();
   }
+});
+
+test('3A-P0-1: interactive shells require explicit approval even in trusted mode and terminal_write enforces dataRoot, desktop-input, and danger guards', async () => {
+  // Unit checks for interactive shell / REPL detection.
+  for (const interactiveCmd of [
+    'sh',
+    '/bin/bash --login',
+    'zsh -i',
+    'sh -s',
+    'exec sh',
+    'sh -c "sh"',
+    'cmd.exe',
+    'cmd.exe /k dir',
+    'powershell',
+    'pwsh',
+    'python3',
+    'python3 -i script.py',
+    'node',
+    'node -i',
+    'ruby',
+    'perl',
+  ]) {
+    const assessment = assessShellCommand(interactiveCmd);
+    assert.ok(
+      detectInteractiveShellOrRepl(interactiveCmd, assessment.segments),
+      `Expected interactive shell detection for: ${interactiveCmd}`,
+    );
+  }
+  for (const nonInteractiveCmd of [
+    'node -e "console.log(1)"',
+    'node server.js',
+    'sh ./build.sh',
+    'sh -c "echo hi"',
+    'python3 -m http.server 8000',
+    'python3 script.py',
+  ]) {
+    const assessment = assessShellCommand(nonInteractiveCmd);
+    assert.equal(
+      detectInteractiveShellOrRepl(nonInteractiveCmd, assessment.segments),
+      undefined,
+      `Expected non-interactive command for: ${nonInteractiveCmd}`,
+    );
+  }
+
+  const { store, botId, dataDir, cleanup } = setupFixture({ permissionPolicy: 'trusted' });
+  const manager = createTerminalManager();
+  try {
+    const { execution } = makeExecution('run-interactive-bypass', botId);
+    const startApprovals: ShellApprovalRequest[] = [];
+
+    // CR PoC: under trusted mode, terminal_start({ command: "sh" }) MUST require explicit high-risk approval (not 0 approvals).
+    const started = await manager.start({
+      store,
+      execution,
+      input: { command: 'sh', waitMs: 100 },
+      intent: () => {},
+      approveShell: async (req) => {
+        startApprovals.push(req);
+      },
+      dataRoot: dataDir,
+    });
+    assert.equal(startApprovals.length, 1);
+    assert.equal(startApprovals[0]!.assessment.risk, 'dangerous_blocked');
+    assert.equal(startApprovals[0]!.assessment.catastrophic, true);
+    assert.equal(startApprovals[0]!.assessment.prefixKey, undefined);
+
+    const terminalId = String(started.terminalId);
+
+    // 1. terminal_write referencing dataRoot MUST be hard-blocked with SENSITIVE_PATH_BLOCKED.
+    const writeApprovals: ShellApprovalRequest[] = [];
+    await assert.rejects(
+      manager.write({
+        store,
+        execution,
+        input: { terminalId, data: `cat "${dataDir}/secret-db.txt"\n` },
+        approveShell: async (req) => {
+          writeApprovals.push(req);
+        },
+        dataRoot: dataDir,
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+    assert.equal(writeApprovals.length, 0);
+
+    // 2. terminal_write invoking osascript desktop input bypass when computerUseEnabled is false MUST be blocked.
+    await assert.rejects(
+      manager.write({
+        store,
+        execution,
+        input: { terminalId, data: `osascript -e 'tell application "System Events" to keystroke "x"'\n` },
+        approveShell: async (req) => {
+          writeApprovals.push(req);
+        },
+        dataRoot: dataDir,
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'DESKTOP_INPUT_SHELL_BLOCKED',
+    );
+    assert.equal(writeApprovals.length, 0);
+
+    // 3. Writing to an interactive shell without approveShell fails closed with TOOL_APPROVAL_REQUIRED.
+    await assert.rejects(
+      manager.write({
+        store,
+        execution,
+        input: { terminalId, data: 'echo hi\n' },
+        dataRoot: dataDir,
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_REQUIRED',
+    );
+
+    // 4. Chunked stdin dataRoot bypass across two writes is caught before the command executes.
+    await manager.write({
+      store,
+      execution,
+      input: { terminalId, data: 'cat "' },
+      approveShell: async (req) => {
+        writeApprovals.push(req);
+      },
+      dataRoot: dataDir,
+    });
+    assert.equal(writeApprovals.length, 1);
+    await assert.rejects(
+      manager.write({
+        store,
+        execution,
+        input: { terminalId, data: `${dataDir}/state.sqlite"\n` },
+        approveShell: async (req) => {
+          writeApprovals.push(req);
+        },
+        dataRoot: dataDir,
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+  } finally {
+    manager.closeAll();
+    cleanup();
+  }
+});
+
+test('3A-P1-5: split-chunk secret redaction survives child exit and terminal_stop tail is redacted', async () => {
+  const { store, botId, dataDir, vault, cleanup } = setupFixture({ permissionPolicy: 'trusted' });
+  const manager = createTerminalManager();
+  try {
+    const secretVal = 'th-split-boundary-secret-773311';
+    const b64Secret = Buffer.from(secretVal, 'utf8').toString('base64');
+    await vault.handlers['vault.set']!({
+      name: 'SPLIT_TOKEN',
+      scope: 'global',
+      value: secretVal,
+    });
+
+    const { execution } = makeExecution('run-split-secret', botId);
+
+    // 1. Secret split across two delayed stdout writes right before exit.
+    const splitCmd = `node -e "const v = process.env.MY_SECRET; process.stdout.write('PRE=' + v.slice(0, 14)); setTimeout(() => { process.stdout.write(v.slice(14) + '\\n'); process.exit(0); }, 40);"`;
+    const started = await manager.start({
+      store,
+      execution,
+      input: { command: splitCmd, vaultEnv: { MY_SECRET: 'SPLIT_TOKEN' }, waitMs: 0 },
+      intent: () => {},
+      approveShell: async () => {},
+      dataRoot: dataDir,
+      vault,
+    });
+    const terminalId = String(started.terminalId);
+    const exited = await waitForCondition(() => manager.activeCount('run-split-secret') === 0, 3_000);
+    assert.equal(exited, true);
+
+    const afterExitRead = await manager.read({
+      store,
+      execution,
+      input: { terminalId, cursor: 0 },
+      dataRoot: dataDir,
+    });
+    assert.ok(!String(afterExitRead.output).includes(secretVal), 'Split secret must never leak after exit');
+    assert.ok(!String(afterExitRead.output).includes(b64Secret), 'Base64 split secret must never leak after exit');
+    assert.match(String(afterExitRead.output), /\[REDACTED:VAULT:SPLIT_TOKEN\]/);
+
+    const afterExitStop = await manager.stop({
+      store,
+      execution,
+      input: { terminalId },
+      dataRoot: dataDir,
+    });
+    assert.ok(!String(afterExitStop.tail).includes(secretVal), 'Split secret must never leak in stop tail');
+    assert.match(String(afterExitStop.tail), /\[REDACTED:VAULT:SPLIT_TOKEN\]/);
+
+    // 2. Running process emits split vault + static sk- token, then stopped directly via terminal_stop.
+    const staticPart1 = 'sk-testsecretpart1';
+    const staticPart2 = 'part29876543210';
+    const liveSplitCmd = `node -e "const v = process.env.MY_SECRET; process.stdout.write('A=' + v.slice(0, 10)); setTimeout(() => { process.stdout.write(v.slice(10) + ' S=${staticPart1}'); setTimeout(() => { process.stdout.write('${staticPart2}\\nDONE\\n'); }, 30); }, 30); setInterval(() => {}, 60_000);"`;
+    const liveStarted = await manager.start({
+      store,
+      execution,
+      input: { command: liveSplitCmd, vaultEnv: { MY_SECRET: 'SPLIT_TOKEN' }, waitMs: 500 },
+      intent: () => {},
+      approveShell: async () => {},
+      dataRoot: dataDir,
+      vault,
+    });
+    // real-wait: allow child process timed split-secret chunks to flush before stop()
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    const liveStopped = await manager.stop({
+      store,
+      execution,
+      input: { terminalId: String(liveStarted.terminalId) },
+      dataRoot: dataDir,
+    });
+    const tail = String(liveStopped.tail);
+    assert.ok(!tail.includes(secretVal), 'Live split vault secret must never appear in stop tail');
+    assert.ok(!tail.includes(staticPart1 + staticPart2), 'Split static secret must never appear in stop tail');
+    assert.match(tail, /\[REDACTED:VAULT:SPLIT_TOKEN\]/);
+  } finally {
+    manager.closeAll();
+    cleanup();
+  }
+});
+
+test('3A-P1-5: aborting per-call signal preserves session when runSignal is still active, while aborting runSignal disposes it', async () => {
+  const { store, botId, dataDir, workspaceDir, cleanup } = setupFixture();
+  const manager = createTerminalManager({ sigkillGraceMs: 400 });
+  try {
+    const runController = new AbortController();
+    const callController = new AbortController();
+    const pidFile = join(workspaceDir, 'run-signal-child.pid');
+    const { execution: callExec } = makeExecution('run-signal-split', botId, { controller: callController });
+    const cmd = `node -e "const fs = require('node:fs'); fs.writeFileSync('run-signal-child.pid', String(process.pid)); console.log('READY'); setInterval(() => {}, 60_000);"`;
+
+    const started = await manager.start({
+      store,
+      execution: callExec,
+      input: { command: cmd, waitMs: 2_000 },
+      intent: () => {},
+      approveShell: async () => {},
+      dataRoot: dataDir,
+      runSignal: runController.signal,
+    });
+    assert.match(String(started.output), /READY/);
+    const childPid = Number(readFileSync(pidFile, 'utf8').trim());
+    assert.equal(isPidAlive(childPid), true);
+
+    // Aborting only the per-call signal must NOT kill the background terminal.
+    callController.abort();
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    assert.equal(manager.activeCount('run-signal-split'), 1);
+    assert.equal(isPidAlive(childPid), true);
+
+    // Aborting runSignal MUST dispose the run's background terminal cleanly.
+    runController.abort();
+    assert.equal(manager.activeCount('run-signal-split'), 0);
+    const died = await waitForCondition(() => !isPidAlive(childPid), 3_000);
+    assert.equal(died, true);
+  } finally {
+    manager.closeAll();
+    cleanup();
+  }
+});
+
+test('3A-P2: TCC error classifier inspects terminal_start alongside run_shell', () => {
+  const req = inspectToolTccRequirement({
+    toolName: 'terminal_start',
+    input: { command: `osascript -e 'tell application "Calendar" to get name'` },
+    platform: 'darwin',
+  });
+  assert.deepEqual(req, {
+    permissionId: 'calendar',
+    settingsArea: 'calendar',
+    targetBundleId: 'com.apple.iCal',
+    targetApp: 'Calendar',
+    highStallRisk: true,
+  });
 });
