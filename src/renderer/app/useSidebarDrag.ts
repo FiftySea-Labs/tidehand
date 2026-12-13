@@ -1,7 +1,13 @@
 import { createSignal, onCleanup } from 'solid-js';
 import type { FlowGroup } from '../features/flows/live-types';
 import type { BotGroup, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
-import { type DropPlacement, reorderOrderedRefs, reorderPinnedRefs, resolveDropPlacement } from './sidebar-reorder';
+import {
+  type DropPlacement,
+  reorderOrderedRefs,
+  reorderPinnedRefs,
+  resolveDropPlacement,
+  resolveTileDropPlacement,
+} from './sidebar-reorder';
 
 export interface DragRosterItemLike {
   kind: 'bot' | 'group';
@@ -171,7 +177,12 @@ export function useSidebarDrag<TRoster extends DragRosterItemLike>(options: UseS
     }
   }
 
-  function onFlowDragOver(e: DragEvent & { currentTarget: HTMLElement }, flowId: string, waiting: boolean) {
+  function onFlowDragOver(
+    e: DragEvent & { currentTarget: HTMLElement },
+    flowId: string,
+    waiting: boolean,
+    isTile = false,
+  ) {
     if (waiting) return;
     const draggedId = draggingFlowId();
     if (!draggedId || draggedId === flowId) return;
@@ -183,21 +194,28 @@ export function useSidebarDrag<TRoster extends DragRosterItemLike>(options: UseS
     )
       return;
     e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
     setDropIndicator({
       key: `flow:${flowId}`,
-      placement: resolveDropPlacement(e.clientY, e.currentTarget.getBoundingClientRect()),
+      placement: isTile ? resolveTileDropPlacement(e, rect) : resolveDropPlacement(e.clientY, rect),
     });
   }
 
-  function onFlowDrop(e: DragEvent & { currentTarget: HTMLElement }, flowId: string, waiting: boolean) {
+  function onFlowDrop(e: DragEvent & { currentTarget: HTMLElement }, flowId: string, waiting: boolean, isTile = false) {
     if (waiting) return;
     const draggedId = draggingFlowId();
     if (!draggedId || !options.isPinned('flow', draggedId) || !options.isPinned('flow', flowId)) return;
     e.preventDefault();
-    handleDropOnFlow(flowId, resolveDropPlacement(e.clientY, e.currentTarget.getBoundingClientRect()));
+    const rect = e.currentTarget.getBoundingClientRect();
+    handleDropOnFlow(flowId, isTile ? resolveTileDropPlacement(e, rect) : resolveDropPlacement(e.clientY, rect));
   }
 
-  function onRosterDragOver(e: DragEvent & { currentTarget: HTMLElement }, current: TRoster, inAttention: boolean) {
+  function onRosterDragOver(
+    e: DragEvent & { currentTarget: HTMLElement },
+    current: TRoster,
+    inAttention: boolean,
+    isTile = false,
+  ) {
     if (inAttention) return;
     const dragged = draggingItem();
     if (!dragged || (dragged.kind === current.kind && dragged.id === current.id)) return;
@@ -207,19 +225,26 @@ export function useSidebarDrag<TRoster extends DragRosterItemLike>(options: UseS
     if (draggedPinned && (!options.onReorderPins?.() || !options.pinOrder())) return;
     if (!draggedPinned && !options.onReorderItems?.() && !options.canManageGroups()) return;
     e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
     setDropIndicator({
       key: `${current.kind}:${current.id}`,
-      placement: resolveDropPlacement(e.clientY, e.currentTarget.getBoundingClientRect()),
+      placement: isTile ? resolveTileDropPlacement(e, rect) : resolveDropPlacement(e.clientY, rect),
     });
   }
 
-  function onRosterDrop(e: DragEvent & { currentTarget: HTMLElement }, current: TRoster, inAttention: boolean) {
+  function onRosterDrop(
+    e: DragEvent & { currentTarget: HTMLElement },
+    current: TRoster,
+    inAttention: boolean,
+    isTile = false,
+  ) {
     if (inAttention) return;
     const dragged = draggingItem();
     if (!dragged) return;
     if (options.isPinned(dragged.kind, dragged.id) !== options.isPinned(current.kind, current.id)) return;
     e.preventDefault();
-    handleDropOnRosterItem(current, resolveDropPlacement(e.clientY, e.currentTarget.getBoundingClientRect()));
+    const rect = e.currentTarget.getBoundingClientRect();
+    handleDropOnRosterItem(current, isTile ? resolveTileDropPlacement(e, rect) : resolveDropPlacement(e.clientY, rect));
   }
 
   function onRowDragLeave(e: DragEvent & { currentTarget: HTMLElement }, key: string) {

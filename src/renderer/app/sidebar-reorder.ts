@@ -6,6 +6,22 @@ export function resolveDropPlacement(clientY: number, rect: { top: number; heigh
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
 
+/**
+ * Resolves drop placement for horizontal pinned dock tiles while staying compatible with
+ * vertical fallback coordinates (such as keyboard/synthetic tests that only supply clientY).
+ */
+export function resolveTileDropPlacement(
+  point: { clientX: number; clientY: number },
+  rect: { left: number; width: number; top: number; height: number },
+): DropPlacement {
+  const horizontalHit =
+    rect.width > 0 && rect.width < 150 && point.clientX >= rect.left && point.clientX <= rect.left + rect.width;
+  if (horizontalHit) {
+    return point.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+  }
+  return resolveDropPlacement(point.clientY, rect);
+}
+
 export function isSameSidebarItemRef(a: SidebarItemRef, b: SidebarItemRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }

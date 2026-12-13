@@ -83,14 +83,18 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-top: 8px;
-  padding: 4px 6px 4px 4px;
-  border-radius: var(--radius-row);
+  margin-top: 10px;
+  padding: 5px 8px 4px 4px;
+  border-radius: 10px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
   user-select: none;
-  transition: background-color 140ms ease;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.sidebar-folder-header.has-collapsed-unread {
+  background: var(--quiet);
+  padding: 7px 10px 7px 8px;
 }
 .sidebar-folder-header:first-child {
   margin-top: 0;
@@ -108,6 +112,18 @@
   text-align: start;
   color: inherit;
   font: inherit;
+}
+.sidebar-folder-toggle.is-static {
+  padding-left: 4px;
+}
+.sidebar-folder-unread-meta {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
 }
 .sidebar-folder-toggle .icon {
   width: 16px;
@@ -179,22 +195,27 @@
 }
 .sidebar-row-actions {
   position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
+  right: 8px;
+  top: 10px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  pointer-events: none;
+}
+.sidebar-row-actions.is-centered {
+  top: 50%;
+  transform: translateY(-50%);
 }
 .sidebar-row-menu-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   color: var(--muted);
   opacity: 0;
+  pointer-events: none;
   transition:
     opacity var(--motion-fast) var(--ease-out),
     background-color 0ms,
@@ -204,6 +225,7 @@
 .sidebar-row-wrap:focus-within .sidebar-row-menu-btn,
 .sidebar-row-wrap.is-menu-open .sidebar-row-menu-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 .sidebar-row-menu-btn:hover {
   background: var(--quiet);
@@ -213,8 +235,9 @@
 .sidebar-entry-title-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+  height: 20px;
   color: var(--text);
 }
 .sidebar-entry-title-row strong {
