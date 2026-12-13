@@ -43,6 +43,34 @@ function policyRank(policy?: string): number {
 }
 
 /**
+ * Returns whether selecting `candidate` requires privilege elevation beyond `baselinePolicy`.
+ * Selecting `trusted` when the BOT is already `trusted` is NOT an elevation.
+ */
+export function isBotPermissionElevation(
+  candidate: MobilePermissionPolicy,
+  baselinePolicy: MobilePermissionPolicy,
+): boolean {
+  return (
+    policyRank(candidate) > policyRank(baselinePolicy) || (candidate === 'trusted' && baselinePolicy !== 'trusted')
+  );
+}
+
+/**
+ * Returns whether a permission option should be blocked for the current user and host capabilities.
+ */
+export function isBotPermissionOptionBlocked(options: {
+  candidate: MobilePermissionPolicy;
+  baselinePolicy: MobilePermissionPolicy;
+  ownerAccess: boolean;
+  canElevate: boolean;
+}): boolean {
+  if (!options.ownerAccess) {
+    return policyRank(options.candidate) > policyRank(options.baselinePolicy);
+  }
+  return !options.canElevate && isBotPermissionElevation(options.candidate, options.baselinePolicy);
+}
+
+/**
  * Normalizes editable starter prompts into trimmed non-empty strings capped at `MAX_BOT_STARTER_PROMPTS`.
  */
 export function normalizeStarterPrompts(items: readonly string[] | undefined): string[] {
@@ -188,7 +216,8 @@ export function buildBotUpdatePatch(
   const patch: BotEditorUpdatePatch = {
     name: draft.name.trim(),
     role: effectiveRole,
-    summary: draft.summary.trim() || undefined,
+    // Explicitly send empty string when cleared so JSON-RPC preserves the `summary` key and the host clears it.
+    summary: draft.summary.trim(),
     ...(avatarChanged && draft.avatarChoice ? { avatar: draft.avatarChoice } : {}),
     starterPrompts,
   };

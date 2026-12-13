@@ -1,11 +1,17 @@
-import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { CENTERED_MODAL_MIN_WIDTH } from '../../theme/adaptiveLayout';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { useKeyboardHeight } from '../KeyboardAwareBottomSheet';
 
 /**
  * Full-height distraction-free Role & Instructions writing subview rendered inside `BotEditorModal`,
  * avoiding nested scroll traps for long system prompts.
+ *
+ * Uses live `useKeyboardHeight` exclusively on phones (`width < CENTERED_MODAL_MIN_WIDTH`) so
+ * Android tablets (already lifted by `AdaptiveSheetModal`) and iPad floating/hardware keyboards
+ * never suffer double keyboard inset subtraction.
  */
 export function BotEditorRoleSubView(props: {
   language: MobileLanguage;
@@ -14,43 +20,45 @@ export function BotEditorRoleSubView(props: {
   onChange: (value: string) => void;
 }) {
   const { theme } = useMobileTheme();
-  const androidKeyboardLift = useKeyboardHeight(Platform.OS === 'android');
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const isPhone = windowWidth < CENTERED_MODAL_MIN_WIDTH;
+  const keyboardHeight = useKeyboardHeight(isPhone);
+  // On phones, `AdaptiveSheetModal`'s `SafeAreaView` already applies `insets.bottom`, so subtract
+  // it when the docked keyboard covers the home indicator / gesture bar.
+  const bottomLift =
+    isPhone && keyboardHeight > 0
+      ? Platform.OS === 'ios'
+        ? Math.max(0, keyboardHeight - insets.bottom)
+        : keyboardHeight
+      : 0;
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 56 : 0}
-    >
-      <View style={[styles.body, androidKeyboardLift > 0 ? { paddingBottom: 16 + androidKeyboardLift } : null]}>
-        <View style={[styles.editorCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <TextInput
-            autoFocus
-            editable={!props.busy}
-            multiline
-            scrollEnabled
-            value={props.value}
-            onChangeText={props.onChange}
-            placeholder={tMobile(props.language, 'mobile.bots.describeWhatThisBotOwns')}
-            placeholderTextColor={theme.colors.muted}
-            testID="botEditor.roleFullscreenInput"
-            style={[styles.input, { color: theme.colors.text }]}
-          />
-        </View>
-        <View style={styles.metaRow}>
-          <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-            {tMobile(props.language, 'mobile.bots.characterCount', { count: props.value.length })}
-          </Text>
-        </View>
+    <View style={[styles.body, bottomLift > 0 ? { paddingBottom: 16 + bottomLift } : null]}>
+      <View style={[styles.editorCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+        <TextInput
+          autoFocus
+          editable={!props.busy}
+          multiline
+          scrollEnabled
+          value={props.value}
+          onChangeText={props.onChange}
+          placeholder={tMobile(props.language, 'mobile.bots.describeWhatThisBotOwns')}
+          placeholderTextColor={theme.colors.muted}
+          testID="botEditor.roleFullscreenInput"
+          style={[styles.input, { color: theme.colors.text }]}
+        />
       </View>
-    </KeyboardAvoidingView>
+      <View style={styles.metaRow}>
+        <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+          {tMobile(props.language, 'mobile.bots.characterCount', { count: props.value.length })}
+        </Text>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
   body: {
     flex: 1,
     paddingHorizontal: 16,

@@ -10,13 +10,24 @@ import {
   resolveDefaultFlowAvatar,
 } from '@tidehand/avatar-kit';
 import { PresetGrid } from './avatar/PresetGrid';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { pickMobileAvatarPhoto } from '../features/media/avatarCache';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileEntityAvatar } from './EntityAvatar';
-import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
+import { KeyboardAwareBottomSheet, useKeyboardHeight } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
 type SheetTab = 'presets' | 'emoji' | 'photo';
@@ -78,6 +89,7 @@ export interface AvatarPickerContentProps {
   value: EntityAvatarConfig;
   onUploadPhoto?: (dataBase64: string, mimeType?: string) => Promise<{ assetId: string; mimeType: string }>;
   onChange: (next: EntityAvatarConfig) => void;
+  onUploadingChange?: (uploading: boolean) => void;
   fillHeight?: boolean;
   cutoutColor?: string;
 }
@@ -89,11 +101,30 @@ export interface AvatarPickerContentProps {
  */
 export function AvatarPickerContent(props: AvatarPickerContentProps) {
   const { theme } = useMobileTheme();
+  const { width: windowWidth } = useWindowDimensions();
+  const isAndroidPhoneFullScreen =
+    Boolean(props.fillHeight) && Platform.OS === 'android' && windowWidth < CENTERED_MODAL_MIN_WIDTH;
+  const androidKeyboardLift = useKeyboardHeight(isAndroidPhoneFullScreen);
   const [tab, setTab] = useState<SheetTab>(() => initialTabFor(props.value));
   const [style, setStyle] = useState<AvatarStyleId>(() => avatarPresetStyle(props.value));
   const [emojiText, setEmojiText] = useState(props.value.kind === 'emoji' ? props.value.emoji : '');
   const [uploading, setUploading] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const onUploadingChangeRef = useRef(props.onUploadingChange);
+  onUploadingChangeRef.current = props.onUploadingChange;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onUploadingChangeRef.current?.(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    onUploadingChangeRef.current?.(uploading);
+  }, [uploading]);
 
   useEffect(() => {
     if (!props.active) return;
@@ -138,8 +169,9 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
     setErrorText(null);
     try {
       const picked = await pickMobileAvatarPhoto();
-      if (!picked) return;
+      if (!picked || !mountedRef.current) return;
       const uploaded = await props.onUploadPhoto(picked.dataBase64, picked.mimeType);
+      if (!mountedRef.current) return;
       const mimeType: AvatarImageMimeType =
         uploaded.mimeType === 'image/png' || uploaded.mimeType === 'image/jpeg' ? uploaded.mimeType : 'image/webp';
       props.onChange({
@@ -150,6 +182,7 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
         tone: props.value.tone,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       const code = err instanceof Error ? err.message : '';
       if (code === 'PHOTO_PERMISSION_DENIED') {
         setErrorText(tMobile(props.language, 'common.avatar.photoPermissionDenied'));
@@ -159,7 +192,9 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
         setErrorText(tMobile(props.language, 'common.avatar.photoLoadFailed'));
       }
     } finally {
-      setUploading(false);
+      if (mountedRef.current) {
+        setUploading(false);
+      }
     }
   }
 
@@ -240,6 +275,8 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
         <ScrollView
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={androidKeyboardLift > 0 ? { paddingBottom: 16 + androidKeyboardLift } : undefined}
           style={props.fillHeight ? styles.scrollFill : styles.scrollBounded}
         >
           {tab === 'emoji' ? (

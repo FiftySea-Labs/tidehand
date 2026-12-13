@@ -1,20 +1,20 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import type { MobileBotGroup } from '../../features/groups/groupChatStore';
 import type { MobileBotTemplate } from '../../features/onboarding/onboardingTypes';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { CENTERED_MODAL_MIN_WIDTH } from '../../theme/adaptiveLayout';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileBotAvatar } from '../EntityAvatar';
 import { useKeyboardHeight } from '../KeyboardAwareBottomSheet';
 import {
   confirmMobileTrustedMode,
   getMobilePermissionPolicyLabel,
-  mobilePolicyRank,
   type MobilePermissionPolicy,
 } from '../PermissionPolicyPicker';
 import { Reicon } from '../Reicon';
-import { MAX_BOT_STARTER_PROMPTS } from './botEditorHelpers';
+import { isBotPermissionElevation, isBotPermissionOptionBlocked, MAX_BOT_STARTER_PROMPTS } from './botEditorHelpers';
 
 const POLICY_OPTIONS: readonly MobilePermissionPolicy[] = ['ask', 'workspace_auto', 'trusted'];
 
@@ -33,7 +33,7 @@ function policyDescriptionKey(policy: MobilePermissionPolicy) {
  * Primary scrollable form inside `BotEditorModal`:
  * - Create-mode template strip (when creating a new BOT);
  * - Top centered 76px Hero Avatar with unmistakable edit badge (0px scroll);
- * - Three calm L2 grouped sections (Identity, Persona & Starters, Organization & Safety);
+ * - Calm L2 grouped sections (Identity, Role & Instructions, Starter Prompts, Group, Permission Policy);
  * - Isolated bottom Danger Zone for archiving in Edit mode.
  */
 export function BotEditorFormView(props: {
@@ -69,11 +69,16 @@ export function BotEditorFormView(props: {
   onRequestArchive?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const androidKeyboardLift = useKeyboardHeight(Platform.OS === 'android');
+  const { width: windowWidth } = useWindowDimensions();
+  // Android tablets (`width >= 600`) are already lifted by `AdaptiveSheetModal`; only pad Android fullScreen phones.
+  const isAndroidPhoneFullScreen = Platform.OS === 'android' && windowWidth < CENTERED_MODAL_MIN_WIDTH;
+  const androidKeyboardLift = useKeyboardHeight(isAndroidPhoneFullScreen);
+  const summaryInputRef = useRef<TextInput>(null);
   const [policyHint, setPolicyHint] = useState<string | null>(null);
   const selectedGroup = props.botGroups.find((g) => g.id === props.groupId);
   const showNonOwnerDowngrade = !props.ownerAccess && props.isEdit && props.baselinePolicy !== 'ask';
-  const showOrgSafetySection = props.ownerAccess || showNonOwnerDowngrade;
+  const showGroupSection = props.ownerAccess && props.botGroups.length > 0;
+  const showPolicySection = props.ownerAccess || showNonOwnerDowngrade;
   const visiblePolicies: readonly MobilePermissionPolicy[] = props.ownerAccess
     ? POLICY_OPTIONS
     : props.baselinePolicy === 'ask'
@@ -83,15 +88,20 @@ export function BotEditorFormView(props: {
   async function handleSelectPolicy(next: MobilePermissionPolicy) {
     if (props.busy || next === props.permissionPolicy) return;
     setPolicyHint(null);
-    const isElevating = next === 'trusted' || mobilePolicyRank(next) > mobilePolicyRank(props.baselinePolicy);
-    if (isElevating && !props.canElevate) {
-      setPolicyHint(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+    const blocked = isBotPermissionOptionBlocked({
+      candidate: next,
+      baselinePolicy: props.baselinePolicy,
+      ownerAccess: props.ownerAccess,
+      canElevate: props.canElevate,
+    });
+    if (blocked) {
+      if (props.ownerAccess) {
+        setPolicyHint(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+      }
       return;
     }
-    if (!props.ownerAccess && next !== 'ask') {
-      return;
-    }
-    if (next === 'trusted') {
+    const isElevatingToTrusted = next === 'trusted' && isBotPermissionElevation(next, props.baselinePolicy);
+    if (isElevatingToTrusted) {
       const confirmed = await confirmMobileTrustedMode('bot', props.language);
       if (!confirmed) return;
     }
@@ -202,6 +212,8 @@ export function BotEditorFormView(props: {
               placeholder={tMobile(props.language, 'mobile.bots.eGCodeReviewerWeekly')}
               placeholderTextColor={theme.colors.muted}
               returnKeyType="next"
+              blurOnSubmit={false}
+              onSubmitEditing={() => summaryInputRef.current?.focus()}
               testID="botEditor.nameInput"
               style={[styles.inlineInput, { color: theme.colors.text }]}
             />
@@ -212,12 +224,14 @@ export function BotEditorFormView(props: {
               {tMobile(props.language, 'mobile.bots.summary')}
             </Text>
             <TextInput
+              ref={summaryInputRef}
               editable={!props.busy}
               maxLength={240}
               value={props.summary}
               onChangeText={props.onChangeSummary}
               placeholder={tMobile(props.language, 'mobile.bots.shownUnderTitleOptional')}
               placeholderTextColor={theme.colors.muted}
+              returnKeyType="done"
               testID="botEditor.summaryInput"
               style={[styles.inlineInput, { color: theme.colors.text }]}
             />
@@ -225,7 +239,7 @@ export function BotEditorFormView(props: {
         </View>
       </View>
 
-      {/* Section 2: Persona & Starter Prompts */}
+      {/* Section 2: Role & Instructions */}
       <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
@@ -259,10 +273,18 @@ export function BotEditorFormView(props: {
             testID="botEditor.roleInput"
             style={[styles.roleInput, { color: theme.colors.text }]}
           />
+        </View>
+      </View>
 
+      {/* Section 3: Starter Prompts (dedicated label so 4/4 prompts keep clear section ownership) */}
+      <View style={styles.sectionBlock}>
+        <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
+          {tMobile(props.language, 'mobile.bots.starterPrompts')}
+        </Text>
+        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
           {props.starterPrompts.map((prompt, index) => (
             <View key={`starter-${index}`}>
-              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+              {index > 0 ? <View style={[styles.divider, { backgroundColor: theme.colors.border }]} /> : null}
               <View style={styles.starterRow}>
                 <TextInput
                   editable={!props.busy}
@@ -291,7 +313,9 @@ export function BotEditorFormView(props: {
 
           {props.starterPrompts.length < MAX_BOT_STARTER_PROMPTS ? (
             <>
-              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+              {props.starterPrompts.length > 0 ? (
+                <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+              ) : null}
               <Pressable
                 disabled={props.busy}
                 onPress={props.onAddStarterPrompt}
@@ -312,86 +336,87 @@ export function BotEditorFormView(props: {
         </View>
       </View>
 
-      {/* Section 3: Organization & Safety */}
-      {showOrgSafetySection ? (
+      {/* Section 4: Sidebar Group (owner with groups only) */}
+      {showGroupSection ? (
         <View style={styles.sectionBlock}>
           <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
-            {tMobile(props.language, 'mobile.bots.editorSectionOrgSafety')}
+            {tMobile(props.language, 'mobile.bots.group2')}
           </Text>
-
-          {props.ownerAccess && props.botGroups.length > 0 ? (
-            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-              <Pressable
-                disabled={props.busy}
-                onPress={props.onOpenGroupPicker}
-                testID="botEditor.groupRow"
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.navRow, pressed ? styles.pressed : null]}
-              >
-                <Text style={[styles.navRowLabel, { color: theme.colors.text }]} numberOfLines={1}>
-                  {tMobile(props.language, 'mobile.bots.group2')}
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <Pressable
+              disabled={props.busy}
+              onPress={props.onOpenGroupPicker}
+              testID="botEditor.groupRow"
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.navRow, pressed ? styles.pressed : null]}
+            >
+              <Text style={[styles.navRowLabel, { color: theme.colors.text }]} numberOfLines={1}>
+                {tMobile(props.language, 'mobile.bots.group2')}
+              </Text>
+              <View style={styles.navRowTrailing}>
+                <Text style={{ color: theme.colors.muted, fontSize: 14, flexShrink: 1 }} numberOfLines={1}>
+                  {selectedGroup ? selectedGroup.name : tMobile(props.language, 'mobile.bots.ungrouped')}
                 </Text>
-                <View style={styles.navRowTrailing}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 14, flexShrink: 1 }} numberOfLines={1}>
-                    {selectedGroup ? selectedGroup.name : tMobile(props.language, 'mobile.bots.ungrouped')}
-                  </Text>
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                </View>
-              </Pressable>
-            </View>
-          ) : null}
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              </View>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
 
-          <View style={styles.subSectionGap}>
-            <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
-              {tMobile(props.language, 'mobile.bots.permissionPolicy')}
-            </Text>
-            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-              {visiblePolicies.map((option, idx) => {
-                const active = props.permissionPolicy === option;
-                const blockedElevation =
-                  !props.canElevate &&
-                  (option === 'trusted' || mobilePolicyRank(option) > mobilePolicyRank(props.baselinePolicy));
-                return (
-                  <View key={option}>
-                    {idx > 0 ? <View style={[styles.divider, { backgroundColor: theme.colors.border }]} /> : null}
-                    <Pressable
-                      disabled={props.busy}
-                      onPress={() => void handleSelectPolicy(option)}
-                      testID={`permissionPolicy.option.${option}`}
-                      accessibilityRole="radio"
-                      accessibilityState={{ selected: active, disabled: props.busy || blockedElevation }}
-                      style={({ pressed }) => [
-                        styles.policyRow,
-                        active ? { backgroundColor: theme.colors.surfaceL2 } : null,
-                        blockedElevation ? styles.dimmed : null,
-                        pressed ? styles.pressed : null,
+      {/* Section 5: Permission Policy */}
+      {showPolicySection ? (
+        <View style={styles.sectionBlock}>
+          <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
+            {tMobile(props.language, 'mobile.bots.permissionPolicy')}
+          </Text>
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            {visiblePolicies.map((option, idx) => {
+              const active = props.permissionPolicy === option;
+              const blockedElevation = isBotPermissionOptionBlocked({
+                candidate: option,
+                baselinePolicy: props.baselinePolicy,
+                ownerAccess: props.ownerAccess,
+                canElevate: props.canElevate,
+              });
+              return (
+                <View key={option}>
+                  {idx > 0 ? <View style={[styles.divider, { backgroundColor: theme.colors.border }]} /> : null}
+                  <Pressable
+                    disabled={props.busy}
+                    onPress={() => void handleSelectPolicy(option)}
+                    testID={`permissionPolicy.option.${option}`}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active, disabled: props.busy || blockedElevation }}
+                    style={({ pressed }) => [
+                      styles.policyRow,
+                      active ? { backgroundColor: theme.colors.surfaceL2 } : null,
+                      blockedElevation ? styles.dimmed : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    <View style={styles.policyCopy}>
+                      <Text style={[styles.policyTitle, { color: theme.colors.text }]}>
+                        {getMobilePermissionPolicyLabel(option, props.language)}
+                      </Text>
+                      <Text style={[styles.policyDesc, { color: theme.colors.muted }]}>
+                        {tMobile(props.language, policyDescriptionKey(option))}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.radioCircle,
+                        active
+                          ? { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral }
+                          : { borderColor: theme.colors.fieldBorder },
                       ]}
                     >
-                      <View style={styles.policyCopy}>
-                        <Text style={[styles.policyTitle, { color: theme.colors.text }]}>
-                          {getMobilePermissionPolicyLabel(option, props.language)}
-                        </Text>
-                        <Text style={[styles.policyDesc, { color: theme.colors.muted }]}>
-                          {tMobile(props.language, policyDescriptionKey(option))}
-                        </Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.radioCircle,
-                          active
-                            ? { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral }
-                            : { borderColor: theme.colors.fieldBorder },
-                        ]}
-                      >
-                        {active ? (
-                          <Reicon name="check" color={theme.colors.onCtaNeutral} size={11} boxSize={14} />
-                        ) : null}
-                      </View>
-                    </Pressable>
-                  </View>
-                );
-              })}
-            </View>
+                      {active ? <Reicon name="check" color={theme.colors.onCtaNeutral} size={11} boxSize={14} /> : null}
+                    </View>
+                  </Pressable>
+                </View>
+              );
+            })}
           </View>
 
           {policyHint || (props.ownerAccess && !props.canElevate && props.baselinePolicy !== 'trusted') ? (
@@ -453,10 +478,6 @@ const styles = StyleSheet.create({
   },
   sectionBlock: {
     gap: 8,
-  },
-  subSectionGap: {
-    gap: 8,
-    marginTop: 6,
   },
   sectionHeaderRow: {
     flexDirection: 'row',

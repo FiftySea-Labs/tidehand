@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { type EntityAvatarConfig, presetAvatar, resolveBotAvatar } from '@tidehand/avatar-kit';
 import type { MobileBotSummary } from '../../features/bots/botChatStore';
+import { defaultMobileBotFallbackRole } from '../../features/onboarding/onboardingTypes';
 import {
   areAvatarConfigsEqual,
   buildBotCreatePayload,
   buildBotUpdatePatch,
   buildInitialBotEditorDraft,
   isBotEditorDirty,
+  isBotPermissionElevation,
+  isBotPermissionOptionBlocked,
   MAX_BOT_STARTER_PROMPTS,
   normalizeStarterPrompts,
 } from './botEditorHelpers';
@@ -85,10 +88,19 @@ test('buildInitialBotEditorDraft hydrates edit baselines and create defaults', (
   assert.equal(memberCreate.permissionPolicy, 'ask');
 });
 
-test('isBotEditorDirty detects real edits and ignores blank trailing starters or reverted avatars', () => {
+test('isBotEditorDirty detects real edits and ignores whitespace-only edits, blank trailing starters, or reverted avatars', () => {
   const bot = makeBot();
   const base = buildInitialBotEditorDraft({ isEdit: true, bot, ownerAccess: true });
   assert.equal(isBotEditorDirty(base, { isEdit: true, bot, ownerAccess: true }), false);
+
+  // Leading/trailing whitespace edits do not falsely mark the form dirty.
+  assert.equal(
+    isBotEditorDirty(
+      { ...base, name: `  ${bot.name}  `, summary: `  ${bot.summary}  `, role: `  ${bot.role}  ` },
+      { isEdit: true, bot, ownerAccess: true },
+    ),
+    false,
+  );
 
   // Adding an empty starter input row before typing is not dirty.
   assert.equal(
@@ -127,7 +139,7 @@ test('buildBotCreatePayload enforces ACL boundaries and trusted elevation confir
     { language: 'en', ownerAccess: true },
   );
   assert.equal(ownerPayload.name, 'Release Bot');
-  assert.ok(ownerPayload.role.length > 0);
+  assert.equal(ownerPayload.role, defaultMobileBotFallbackRole('en'));
   assert.equal(ownerPayload.summary, 'Handles releases');
   assert.equal(ownerPayload.groupId, 'grp_ops');
   assert.deepEqual(ownerPayload.starterPrompts, ['Draft notes']);
@@ -151,9 +163,19 @@ test('buildBotCreatePayload enforces ACL boundaries and trusted elevation confir
   assert.equal(nonOwnerPayload.groupId, undefined);
 });
 
-test('buildBotUpdatePatch handles elevation, monotonic non-owner tightening, and avatar diffing', () => {
-  const bot = makeBot({ permissionPolicy: 'workspace_auto' });
+test('buildBotUpdatePatch preserves cleared summary over JSON-RPC, falls back blank role, and handles elevation/ACL', () => {
+  const bot = makeBot({ permissionPolicy: 'workspace_auto', summary: 'Existing summary' });
   const base = buildInitialBotEditorDraft({ isEdit: true, bot, ownerAccess: true });
+
+  // Clearing summary must emit an explicit empty string so JSON-RPC serialization retains the `summary` key.
+  const clearedSummaryPatch = buildBotUpdatePatch({ ...base, summary: '   ', role: '   ' }, bot, {
+    language: 'zh-CN',
+    ownerAccess: true,
+  });
+  const wirePayload = JSON.parse(JSON.stringify(clearedSummaryPatch)) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(wirePayload, 'summary'), true);
+  assert.equal(wirePayload.summary, '');
+  assert.equal(clearedSummaryPatch.role, defaultMobileBotFallbackRole('zh-CN'));
 
   // Owner elevating to trusted sets confirmedHighRisk and omits unchanged avatar.
   const elevated = buildBotUpdatePatch(
@@ -181,4 +203,51 @@ test('buildBotUpdatePatch handles elevation, monotonic non-owner tightening, and
     ownerAccess: true,
   });
   assert.deepEqual(withNewAvatar.avatar, presetAvatar('fox'));
+});
+
+test('permission policy helpers allow reverting to baseline before save and do not falsely block already-trusted BOTs', () => {
+  // Already-trusted BOT on a legacy host (canElevate=false) must NOT treat `trusted` as blocked elevation.
+  assert.equal(isBotPermissionElevation('trusted', 'trusted'), false);
+  assert.equal(
+    isBotPermissionOptionBlocked({
+      candidate: 'trusted',
+      baselinePolicy: 'trusted',
+      ownerAccess: true,
+      canElevate: false,
+    }),
+    false,
+  );
+
+  // Escalating from workspace_auto to trusted IS blocked when canElevate=false.
+  assert.equal(isBotPermissionElevation('trusted', 'workspace_auto'), true);
+  assert.equal(
+    isBotPermissionOptionBlocked({
+      candidate: 'trusted',
+      baselinePolicy: 'workspace_auto',
+      ownerAccess: true,
+      canElevate: false,
+    }),
+    true,
+  );
+
+  // Non-owner can toggle between `ask` and their current `workspace_auto` baseline before saving,
+  // while higher tiers remain blocked.
+  assert.equal(
+    isBotPermissionOptionBlocked({
+      candidate: 'workspace_auto',
+      baselinePolicy: 'workspace_auto',
+      ownerAccess: false,
+      canElevate: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isBotPermissionOptionBlocked({
+      candidate: 'trusted',
+      baselinePolicy: 'workspace_auto',
+      ownerAccess: false,
+      canElevate: false,
+    }),
+    true,
+  );
 });
