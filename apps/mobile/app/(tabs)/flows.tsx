@@ -658,8 +658,17 @@ export default function FlowsTab() {
     };
   }, [isFocused, hostOnline, activeHostId, activeFlows.length, fetchModelReadiness]);
 
-  const listEmpty = useMemo(
-    () => (
+  const listEmpty = useMemo(() => {
+    if (effectiveGroupFilter) {
+      return (
+        <View style={styles.emptyWrap}>
+          <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
+            {tMobile(language, 'common.list.emptyGroup')}
+          </Text>
+        </View>
+      );
+    }
+    return (
       <View style={styles.emptyWrap}>
         <HostModelReadinessStrip
           readiness={modelReadiness}
@@ -720,24 +729,26 @@ export default function FlowsTab() {
           </View>
         ) : null}
       </View>
-    ),
-    [
-      activeHostName,
-      allowCreateFlow,
-      connectHostFreeOpenCode,
-      fetchModelReadiness,
-      language,
-      modelReadiness,
-      openDesktopSettings,
-      ownerAccess,
-      theme.colors.accent,
-      theme.colors.border,
-      theme.colors.muted,
-      theme.colors.surface,
-      theme.colors.text,
-      theme.typography.base,
-    ],
-  );
+    );
+  }, [
+    activeHostName,
+    allowCreateFlow,
+    connectHostFreeOpenCode,
+    effectiveGroupFilter,
+    fetchModelReadiness,
+    language,
+    modelReadiness,
+    openDesktopSettings,
+    ownerAccess,
+    theme.colors.accent,
+    theme.colors.action,
+    theme.colors.border,
+    theme.colors.muted,
+    theme.colors.onAction,
+    theme.colors.surface,
+    theme.colors.text,
+    theme.typography.base,
+  ]);
 
   const avatarList = useAvatarList<FlowsTabRow>(renderRow);
 
@@ -857,6 +868,7 @@ export default function FlowsTab() {
             language={language}
             theme={theme}
             horizontalInset={adaptive.horizontalPadding}
+            maxWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
             testIDPrefix="flows.groupFilter"
           />
 

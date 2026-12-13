@@ -726,7 +726,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           style={({ pressed }) => [
             styles.hostPill,
             {
-              backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+              backgroundColor: pressed
+                ? theme.colors.selected
+                : theme.scheme === 'dark'
+                  ? theme.colors.quiet
+                  : theme.colors.surface,
               borderColor: theme.colors.border,
             },
           ]}
@@ -807,7 +811,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
             <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {translateMobile(language, 'emptyBots')}
+              {effectiveGroupFilter
+                ? tMobile(language, 'common.list.emptyGroup')
+                : translateMobile(language, 'emptyBots')}
             </Text>
           </View>
         }

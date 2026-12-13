@@ -425,6 +425,7 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.list.filterAll': '全部',
   'common.list.filterByGroup': '按分组筛选',
   'common.list.collapsedGroupUnread': '{count} 条未读',
+  'common.list.emptyGroup': '该分组下暂无内容',
   'common.list.archivedFlows': '已归档的流程',
   'common.list.yesterday': '昨天',
   'common.list.chip.approval': '审批',

@@ -425,6 +425,7 @@ export const enCommon = defineMessages('common', {
   'common.list.filterAll': 'All',
   'common.list.filterByGroup': 'Filter by group',
   'common.list.collapsedGroupUnread': '{count} unread',
+  'common.list.emptyGroup': 'No items in this group yet',
   'common.list.archivedFlows': 'Archived Flows',
   'common.list.yesterday': 'Yesterday',
   'common.list.chip.approval': 'Approve',

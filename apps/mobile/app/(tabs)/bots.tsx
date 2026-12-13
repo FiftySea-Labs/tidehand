@@ -903,6 +903,7 @@ export default function BotsTab() {
             language={language}
             theme={theme}
             horizontalInset={adaptive.horizontalPadding}
+            maxWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
             testIDPrefix="bots.groupFilter"
           />
 
@@ -911,6 +912,15 @@ export default function BotsTab() {
             keyExtractor={flatRowKeyExtractor}
             {...avatarList}
             ListHeaderComponent={listHeader}
+            ListEmptyComponent={
+              effectiveGroupFilter ? (
+                <View style={styles.emptyWrap}>
+                  <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
+                    {tMobile(language, 'common.list.emptyGroup')}
+                  </Text>
+                </View>
+              ) : null
+            }
             contentContainerStyle={listContentContainerStyle}
             contentInsetAdjustmentBehavior="automatic"
             scrollEventThrottle={32}

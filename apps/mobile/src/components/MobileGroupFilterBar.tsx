@@ -21,6 +21,8 @@ export const MobileGroupFilterBar = React.memo(function MobileGroupFilterBar(pro
   compact?: boolean;
   /** Horizontal inset aligned to the parent list padding. */
   horizontalInset?: number;
+  /** Optional max content width matching centered wide-phone layouts. */
+  maxWidth?: number;
   testIDPrefix?: string;
 }) {
   const {
@@ -31,6 +33,7 @@ export const MobileGroupFilterBar = React.memo(function MobileGroupFilterBar(pro
     theme,
     compact = false,
     horizontalInset = 0,
+    maxWidth,
     testIDPrefix = 'mobileGroupFilter',
   } = props;
 
@@ -43,14 +46,19 @@ export const MobileGroupFilterBar = React.memo(function MobileGroupFilterBar(pro
     onSelectGroup(nextId);
   };
 
-  const inactiveBg = compact ? theme.colors.quiet : theme.colors.surface;
-  const inactiveBorder = compact ? 'transparent' : theme.colors.border;
+  // Both Phone and Tablet master panes sit on `theme.colors.background`; use `surface` in Light
+  // and `quiet` in Dark with a hairline border so inactive pills stay crisp across all 5 presets.
+  const inactiveBg = theme.scheme === 'dark' ? theme.colors.quiet : theme.colors.surface;
+  const inactiveBorder = theme.colors.border;
 
   return (
     <View
-      accessibilityRole="tablist"
       accessibilityLabel={tMobile(language, 'common.list.filterByGroup')}
-      style={[styles.wrap, compact ? styles.wrapCompact : styles.wrapPhone]}
+      style={[
+        styles.wrap,
+        compact ? styles.wrapCompact : styles.wrapPhone,
+        maxWidth ? { maxWidth, alignSelf: 'center' } : null,
+      ]}
     >
       <ScrollView
         horizontal

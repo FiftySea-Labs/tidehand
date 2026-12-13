@@ -517,7 +517,18 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.flows.run')}
-              style={[styles.runMiniBtn, { backgroundColor: isLiveRunning ? theme.colors.action : theme.colors.quiet }]}
+              style={[
+                styles.runMiniBtn,
+                {
+                  backgroundColor: isLiveRunning
+                    ? theme.colors.action
+                    : theme.scheme === 'dark'
+                      ? theme.colors.quiet
+                      : theme.colors.surface,
+                  borderWidth: isLiveRunning ? 0 : StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                },
+              ]}
             >
               <Reicon
                 name="play"
@@ -635,7 +646,13 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
                   paddingHorizontal: 10,
                   paddingVertical: 4,
                   borderRadius: 999,
-                  backgroundColor: selected ? theme.colors.ctaNeutral : theme.colors.quiet,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: selected ? theme.colors.ctaNeutral : theme.colors.border,
+                  backgroundColor: selected
+                    ? theme.colors.ctaNeutral
+                    : theme.scheme === 'dark'
+                      ? theme.colors.quiet
+                      : theme.colors.surface,
                 }}
               >
                 <Text
@@ -675,7 +692,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
             <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {translateMobile(language, 'emptyFlows')}
+              {effectiveGroupFilter
+                ? tMobile(language, 'common.list.emptyGroup')
+                : translateMobile(language, 'emptyFlows')}
             </Text>
           </View>
         }
