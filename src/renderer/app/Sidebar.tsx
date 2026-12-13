@@ -621,7 +621,7 @@ export function Sidebar(props: {
         onSelectGroup={setActiveGroupFilter}
         sortMode={sortMode()}
         showSortToggle={props.kind === 'bots' && allRosterItems().length > 1 && Boolean(props.onSetSortMode)}
-        onToggleSortMode={() => props.onSetSortMode?.(sortMode() === 'recent' ? 'manual' : 'recent')}
+        onSetSortMode={(mode) => props.onSetSortMode?.(mode)}
       />
 
       <nav class="sidebar-scroll" aria-label={t(`desktop.base.${props.kind}`)}>

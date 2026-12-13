@@ -6,12 +6,14 @@ import {
   resolveBotAvatar,
   resolveFlowAvatar,
 } from '@tidehand/avatar-kit';
+import * as Haptics from 'expo-haptics';
 import { Image as ExpoImage } from 'expo-image';
 import { memo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { isAvatarBusy } from '../features/avatar/motion';
 import { useMobileAvatarImageUri } from '../features/media/avatarCache';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { AmbientBreathView } from './avatar/AmbientBreathView';
 import { AvatarArt, useAvatarState } from './avatar/AvatarArt';
 
 type AvatarProps = {
@@ -19,6 +21,12 @@ type AvatarProps = {
   state?: AvatarLiveState;
   cutoutColor?: string;
   hero?: boolean;
+  /** Stable entity ID used to stagger concurrent idle breathing and blink phases. */
+  seed?: string;
+  /** Enable zero-repaint UI-thread ambient breathing on idle pinned BOT/Flow tiles. */
+  ambientBreath?: boolean;
+  /** Allow tap-to-poke bounce feedback on non-navigation focused BOT/Flow avatars. */
+  pokeable?: boolean;
 };
 
 type BotIdentity = { id: string; name?: string; avatarColor?: string; avatar?: EntityAvatarConfig };
@@ -92,8 +100,12 @@ export const MobileEntityAvatar = memo(function MobileEntityAvatar(
   },
 ) {
   const { theme } = useMobileTheme();
-  const { size = 42, hero = false, config, name, entity } = props;
+  const { size = 42, hero = false, ambientBreath = false, pokeable = false, seed, config, name, entity } = props;
   const state = useAvatarState(props.state ?? 'idle');
+  const [pokeToken, setPokeToken] = useState(0);
+  const canPoke = Boolean(pokeable && config.kind === 'preset' && !theme.reduceMotion);
+  const mountAmbientWrapper = props.ambientBreath !== undefined;
+  const ambientActive = Boolean(ambientBreath && !hero && state === 'idle' && !theme.reduceMotion);
   const initial = (
     <Text
       allowFontScaling={false}
@@ -103,30 +115,40 @@ export const MobileEntityAvatar = memo(function MobileEntityAvatar(
       {entityInitial(name, entity === 'bot' ? 'B' : 'F')}
     </Text>
   );
-  return (
+  const artwork =
+    config.kind === 'preset' ? (
+      <AvatarArt
+        key={config.id}
+        id={config.id}
+        size={size}
+        state={state}
+        dark={theme.scheme === 'dark'}
+        hero={hero}
+        reduceMotion={theme.reduceMotion}
+        seed={seed}
+        pokeToken={pokeToken}
+      />
+    ) : config.kind === 'image' ? (
+      <CustomImage key={config.assetId} assetId={config.assetId} size={size} fallback={initial} />
+    ) : config.kind === 'emoji' ? (
+      <Text
+        allowFontScaling={false}
+        numberOfLines={1}
+        style={{ fontSize: Math.round(size * 0.74), lineHeight: size, color: theme.colors.text }}
+      >
+        {config.emoji}
+      </Text>
+    ) : (
+      initial
+    );
+  const body = (
     <View style={[styles.root, { width: size, height: size, opacity: state === 'offline' ? 0.56 : 1 }]}>
-      {config.kind === 'preset' ? (
-        <AvatarArt
-          key={config.id}
-          id={config.id}
-          size={size}
-          state={state}
-          dark={theme.scheme === 'dark'}
-          hero={hero}
-          reduceMotion={theme.reduceMotion}
-        />
-      ) : config.kind === 'image' ? (
-        <CustomImage key={config.assetId} assetId={config.assetId} size={size} fallback={initial} />
-      ) : config.kind === 'emoji' ? (
-        <Text
-          allowFontScaling={false}
-          numberOfLines={1}
-          style={{ fontSize: Math.round(size * 0.74), lineHeight: size, color: theme.colors.text }}
-        >
-          {config.emoji}
-        </Text>
+      {mountAmbientWrapper ? (
+        <AmbientBreathView active={ambientActive} seed={seed ?? name ?? entity}>
+          {artwork}
+        </AmbientBreathView>
       ) : (
-        initial
+        artwork
       )}
       <AvatarBadge
         state={state}
@@ -136,10 +158,34 @@ export const MobileEntityAvatar = memo(function MobileEntityAvatar(
       />
     </View>
   );
+  if (!canPoke) return body;
+  return (
+    <Pressable
+      onPress={() => {
+        if (state !== 'idle') return;
+        if (Platform.OS === 'ios') {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        }
+        setPokeToken((count) => count + 1);
+      }}
+      accessibilityRole="button"
+    >
+      {body}
+    </Pressable>
+  );
 });
 
 export function MobileBotAvatar({ bot, ...props }: AvatarProps & { bot: BotIdentity }) {
-  return <MobileEntityAvatar key={bot.id} {...props} entity="bot" config={resolveBotAvatar(bot)} name={bot.name} />;
+  return (
+    <MobileEntityAvatar
+      key={bot.id}
+      {...props}
+      seed={props.seed ?? bot.id}
+      entity="bot"
+      config={resolveBotAvatar(bot)}
+      name={bot.name}
+    />
+  );
 }
 
 export function MobileFlowAvatar({
@@ -151,6 +197,7 @@ export function MobileFlowAvatar({
     <MobileEntityAvatar
       key={flow.id}
       {...props}
+      seed={props.seed ?? flow.id}
       entity="flow"
       config={resolveFlowAvatar(flow, { hasSchedule })}
       name={flow.name}

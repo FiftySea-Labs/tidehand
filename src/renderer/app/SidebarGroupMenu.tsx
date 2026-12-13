@@ -29,14 +29,14 @@ export function SidebarGroupMenu(props: {
           anchorEl={menu().anchorEl}
           anchorPoint={menu().anchorPoint}
           align="end"
-          minWidth={160}
-          class="context-menu"
+          minWidth={164}
+          class="sidebar-context-popover sidebar-group-menu"
           onClose={props.onClose}
         >
           <button
             type="button"
             role="menuitem"
-            class="context-menu-item"
+            class="nav-link"
             onClick={() => {
               const current = menu();
               props.onClose();
@@ -45,14 +45,14 @@ export function SidebarGroupMenu(props: {
             }}
           >
             <Icon name="edit" size="sm" />
-            <span>
+            <span class="entity-menu-label">
               {menu().kind === 'flow_group' ? t('desktop.nav.renameFlowGroup') : t('desktop.nav.renameGroup')}
             </span>
           </button>
           <button
             type="button"
             role="menuitem"
-            class="context-menu-item danger"
+            class="nav-link danger-link"
             onClick={() => {
               const current = menu();
               props.onClose();
@@ -61,7 +61,7 @@ export function SidebarGroupMenu(props: {
             }}
           >
             <Icon name="trash" size="sm" />
-            <span>{t('desktop.nav.deleteGroup')}</span>
+            <span class="entity-menu-label">{t('desktop.nav.deleteGroup')}</span>
           </button>
         </AnchoredMenuPortal>
       )}

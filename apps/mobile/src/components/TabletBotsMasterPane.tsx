@@ -655,6 +655,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             bot={bot}
             size={40}
             state={item.avatarState}
+            hero={selected}
             cutoutColor={selected ? selectedRowBg : theme.colors.background}
           />
           <View style={styles.rowBody}>

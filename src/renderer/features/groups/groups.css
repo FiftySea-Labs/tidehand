@@ -303,6 +303,28 @@
   gap: 8px;
   font-size: 13px;
 }
+.sidebar-context-popover.sidebar-group-menu,
+.sidebar-context-popover.sidebar-sort-menu {
+  min-width: 164px;
+  padding: 5px;
+  border-radius: 12px;
+}
+.sidebar-context-popover.sidebar-group-menu .nav-link.danger-link {
+  color: var(--status-danger);
+}
+.sidebar-context-popover.sidebar-group-menu .nav-link.danger-link .icon {
+  color: var(--status-danger);
+}
+.sidebar-context-popover.sidebar-group-menu .nav-link.danger-link:hover {
+  background: var(--danger-soft);
+}
+.sidebar-sort-menu .nav-link.is-selected {
+  font-weight: 600;
+  color: var(--text);
+}
+.sidebar-sort-menu .nav-link.is-selected .sidebar-sort-check {
+  color: var(--accent);
+}
 .entity-action-submenu {
   z-index: 65;
   min-width: 196px;

@@ -347,6 +347,7 @@ export function FlowEditorModal(props: {
                 avatar,
               }}
               size={48}
+              hero={props.visible && !avatarPickerOpen}
               cutoutColor={theme.colors.surface}
             />
             <View style={{ gap: 2 }}>

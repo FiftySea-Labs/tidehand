@@ -476,6 +476,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             flow={flow}
             size={40}
             state={avatarState}
+            hero={selected}
             cutoutColor={selected ? selectedRowBg : theme.colors.background}
           />
           <View style={styles.rowBody}>

@@ -99,6 +99,13 @@ export function AnchoredMenuPortal(
         if (anchorEl?.contains(target)) return;
         props.onClose();
       };
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onClose();
+        anchorEl?.focus({ preventScroll: true });
+      };
       const onScroll = (event: Event) => {
         const target = event.target as Node | null;
         if (target && menuRef?.contains(target)) return;
@@ -107,11 +114,13 @@ export function AnchoredMenuPortal(
       const onResize = () => props.onClose();
 
       document.addEventListener('pointerdown', onPointerDown, true);
+      document.addEventListener('keydown', onKeyDown, true);
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('resize', onResize);
       return () => {
         cancelAnimationFrame(raf);
         document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('scroll', onScroll, true);
         window.removeEventListener('resize', onResize);
       };

@@ -86,7 +86,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
               fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
             >
               <div class="starter-empty">
-                <Avatar bot={props.bot} size="large" state={props.botLiveState} alive />
+                <Avatar bot={props.bot} size="large" state={props.botLiveState} alive hoverWake pokeable />
                 <h2>{props.bot.name}</h2>
                 <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
                   <For each={props.bot.starterPrompts}>

@@ -260,7 +260,10 @@ export function AvatarPicker(props: {
           config={props.value}
           name={props.name}
           size="lg"
-          alive={props.entity === 'bot'}
+          seed={props.entityId}
+          alive
+          hoverWake
+          pokeable
         />
         <div class="avatar-picker-actions">
           <button

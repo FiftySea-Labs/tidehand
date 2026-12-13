@@ -486,7 +486,7 @@ export function BotInspectorModal(props: {
           </Pressable>
         ) : (
           <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            {bot ? <MobileBotAvatar bot={bot} size={26} cutoutColor={theme.colors.surface} /> : null}
+            {bot ? <MobileBotAvatar bot={bot} size={26} cutoutColor={theme.colors.surface} hero /> : null}
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
                 {bot?.name ?? 'BOT'}
