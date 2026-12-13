@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Execution, Item, Models, PreparedRun, Run } from '../../shared/host';
+import type { Execution, Item, Models, PreparedRun, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities } from '../capabilities/registry';
 import { assembleBotSystemContext } from '../context/assemblers';
@@ -11,8 +11,9 @@ import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { START_BOT_TASK_SPEC } from './bot-collab-tools';
 import type { Bot } from './bots';
+import { readCompactionGuard } from './compaction-guard';
 import { buildCompactionPrompt, buildCompactionSummary, type ContextMessage } from './context';
-import { createGroupAutoCompactor } from './group-chat-compaction';
+import { createGroupAutoCompactor, groupCompactionGuardKey } from './group-chat-compaction';
 import type { GroupMessage, GroupSession } from './group-chats';
 import { createDomains } from './index';
 import { DELEGATE_TO_BOT_SPEC } from './object-calls';
@@ -76,7 +77,7 @@ test('Item 1-2 (A2): rolling Group Chat compaction preserves priorCompaction.sum
           turnIndex: spec.idx,
           userFact: spec.userFact,
           botReply: spec.botReply,
-          paddingChars: 240,
+          paddingChars: 3400,
         });
         allMessages.push(...created.messages);
         deliveredTurns.push(created.turn);
@@ -116,7 +117,7 @@ test('Item 1-2 (A2): rolling Group Chat compaction preserves priorCompaction.sum
         groupSessionId,
         botId,
         botName: 'Planner',
-        windowTokens: 500,
+        windowTokens: 8192,
         allMessages,
         visibleBotIds: new Set([botId]),
         renderedSystem: priorSummary ? `System\n${priorSummary}` : 'System',
@@ -211,6 +212,228 @@ test('Item 1-2 (A2): rolling Group Chat compaction preserves priorCompaction.sum
       'buildCompactionSummary must preserve prior-compaction summary content',
     );
     assert.ok(directFallback.includes('FACT_TURN_5_DATE_NOV15'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Group Chat auto-compaction wires compaction-guard breaker to stop repeated failing and low-yield retry loops', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-batch1-group-guard-'));
+  const store = openWorkspace(dir);
+  try {
+    const groupChatId = 'gc-guard';
+    const groupSessionId = 'gs-guard';
+    const botA = 'bot-a';
+    const botB = 'bot-b';
+    const allMessages: GroupMessage[] = [];
+    const turnsA: Array<{ messageSeqs: number[]; replySeq: number }> = [];
+    const turnsB: Array<{ messageSeqs: number[]; replySeq: number }> = [];
+
+    for (let idx = 1; idx <= 4; idx += 1) {
+      const created = makeGroupTurn({
+        groupChatId,
+        groupSessionId,
+        botId: botA,
+        turnIndex: idx,
+        userFact: `GUARD_FACT_TURN_${idx}`,
+        botReply: `GUARD_ACK_TURN_${idx}`,
+        paddingChars: 2400,
+      });
+      allMessages.push(...created.messages);
+      turnsA.push(created.turn);
+      turnsB.push(created.turn);
+    }
+
+    const latestSeq = allMessages.at(-1)!.seq;
+    store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      id: groupSessionId,
+      version: 1,
+      groupChatId,
+      title: 'Guard Test Group',
+      archived: false,
+      nextSeq: latestSeq + 1,
+      completedSeq: latestSeq,
+      botCursors: {
+        [botA]: {
+          lastDeliveredSeq: latestSeq,
+          deliveredTurns: [...turnsA],
+          harnessEpoch: 0,
+          summaryVersion: 0,
+        },
+        [botB]: {
+          lastDeliveredSeq: latestSeq,
+          deliveredTurns: [...turnsB],
+          harnessEpoch: 0,
+          summaryVersion: 0,
+        },
+      },
+      createdAt: 1_700_000_000_000,
+      updatedAt: Date.now(),
+    });
+
+    // --- Part A: Repeated failing compactions trip the failure breaker and prevent futile retry loops ---
+    let failCommits = true;
+    let summarizerCalls = 0;
+    const flakyStore: Store = {
+      ...store,
+      transaction<T>(write: () => T): T {
+        if (failCommits) {
+          throw new Error('simulated compaction persist failure');
+        }
+        return store.transaction(write);
+      },
+    };
+    const failingCompactor = createGroupAutoCompactor(flakyStore, () => async () => {
+      summarizerCalls += 1;
+      return 'Summary of earlier multi-BOT group chat turns with key decisions.';
+    });
+
+    const checkBot = (botId: string, renderedSystem = 'System') =>
+      failingCompactor.maybeCompactBeforeTurn({
+        groupSessionId,
+        botId,
+        botName: botId === botA ? 'Planner' : 'Reviewer',
+        windowTokens: 4096,
+        allMessages,
+        visibleBotIds: new Set([botA, botB]),
+        renderedSystem,
+        currentUserText: 'Follow-up turn',
+      });
+
+    const fail1 = await checkBot(botA);
+    assert.equal(fail1.compacted, false);
+    assert.equal(summarizerCalls, 1);
+    const guardAfter1 = readCompactionGuard(store, groupCompactionGuardKey(groupSessionId, botA));
+    assert.equal(guardAfter1.failedCompactions, 1);
+    assert.equal(guardAfter1.trippedReason, undefined);
+
+    const fail2 = await checkBot(botA);
+    assert.equal(fail2.compacted, false);
+    assert.equal(summarizerCalls, 2);
+    const guardAfter2 = readCompactionGuard(store, groupCompactionGuardKey(groupSessionId, botA));
+    assert.equal(guardAfter2.failedCompactions, 2);
+    assert.equal(guardAfter2.trippedReason, 'failed');
+
+    // 3rd attempt must be short-circuited by compaction-guard before invoking the summarizer again.
+    failCommits = false;
+    const blocked3 = await checkBot(botA);
+    assert.equal(blocked3.compacted, false);
+    assert.equal(
+      summarizerCalls,
+      2,
+      'tripped failure breaker must skip compaction without invoking summarizer in a futile retry loop',
+    );
+
+    // Sibling BOT in the same group session has an independent guard key and compacts normally.
+    const siblingRes = await checkBot(botB);
+    assert.equal(siblingRes.compacted, true);
+    assert.equal(summarizerCalls, 3);
+    assert.equal(readCompactionGuard(store, groupCompactionGuardKey(groupSessionId, botB)).failedCompactions, 0);
+
+    // --- Part B: Repeated low-yield (still-pressurized) compactions trip the ineffective breaker ---
+    const ineffSessionId = 'gs-guard-ineff';
+    const ineffMessages: GroupMessage[] = [];
+    const ineffTurns: Array<{ messageSeqs: number[]; replySeq: number }> = [];
+    const addIneffTurns = (indices: number[]) => {
+      for (const idx of indices) {
+        const created = makeGroupTurn({
+          groupChatId,
+          groupSessionId: ineffSessionId,
+          botId: botA,
+          turnIndex: idx,
+          userFact: `INEFF_TURN_${idx}`,
+          botReply: `INEFF_ACK_${idx}`,
+          paddingChars: 2400,
+        });
+        ineffMessages.push(...created.messages);
+        ineffTurns.push(created.turn);
+      }
+      const existing = store.get<GroupSession>(STORE_TABLES.group_sessions, ineffSessionId);
+      const topSeq = ineffMessages.at(-1)!.seq;
+      store.put<GroupSession>(STORE_TABLES.group_sessions, {
+        id: ineffSessionId,
+        version: (existing?.version ?? 0) + 1,
+        groupChatId,
+        title: 'Ineffective Guard Group',
+        archived: false,
+        nextSeq: topSeq + 1,
+        completedSeq: topSeq,
+        botCursors: {
+          [botA]: {
+            ...(existing?.botCursors?.[botA] ?? {}),
+            lastDeliveredSeq: topSeq,
+            deliveredTurns: [
+              ...(existing?.botCursors?.[botA]?.deliveredTurns ?? []),
+              ...ineffTurns.slice(-indices.length),
+            ],
+            harnessEpoch: existing?.botCursors?.[botA]?.harnessEpoch ?? 0,
+            summaryVersion: existing?.botCursors?.[botA]?.summaryVersion ?? 0,
+          },
+        },
+        ...(existing?.botCompactions ? { botCompactions: existing.botCompactions } : {}),
+        createdAt: existing?.createdAt ?? 1_700_000_000_000,
+        updatedAt: Date.now(),
+      });
+    };
+
+    let ineffSummarizerCalls = 0;
+    const ineffCompactor = createGroupAutoCompactor(store, () => async () => {
+      ineffSummarizerCalls += 1;
+      return 'Concise summary that still cannot relieve an oversized system prompt.';
+    });
+    // System prompt alone occupies ~75% of the 4096-token window, so post-compaction usage stays above the 70% relief share.
+    const oversizedSystem = `System ${'s'.repeat(12_000)}`;
+
+    addIneffTurns([1, 2, 3, 4]);
+    const ineff1 = await ineffCompactor.maybeCompactBeforeTurn({
+      groupSessionId: ineffSessionId,
+      botId: botA,
+      botName: 'Planner',
+      windowTokens: 4096,
+      allMessages: ineffMessages,
+      visibleBotIds: new Set([botA]),
+      renderedSystem: oversizedSystem,
+      currentUserText: 'Turn 4 check',
+    });
+    assert.equal(ineff1.compacted, true);
+    assert.equal(ineffSummarizerCalls, 1);
+    assert.equal(readCompactionGuard(store, groupCompactionGuardKey(ineffSessionId, botA)).ineffectiveCompactions, 1);
+
+    addIneffTurns([5, 6]);
+    const ineff2 = await ineffCompactor.maybeCompactBeforeTurn({
+      groupSessionId: ineffSessionId,
+      botId: botA,
+      botName: 'Planner',
+      windowTokens: 4096,
+      allMessages: ineffMessages,
+      visibleBotIds: new Set([botA]),
+      renderedSystem: oversizedSystem,
+      currentUserText: 'Turn 6 check',
+    });
+    assert.equal(ineff2.compacted, true);
+    assert.equal(ineffSummarizerCalls, 2);
+    const ineffGuard = readCompactionGuard(store, groupCompactionGuardKey(ineffSessionId, botA));
+    assert.equal(ineffGuard.ineffectiveCompactions, 2);
+    assert.equal(ineffGuard.trippedReason, 'ineffective');
+
+    addIneffTurns([7, 8]);
+    const ineff3 = await ineffCompactor.maybeCompactBeforeTurn({
+      groupSessionId: ineffSessionId,
+      botId: botA,
+      botName: 'Planner',
+      windowTokens: 4096,
+      allMessages: ineffMessages,
+      visibleBotIds: new Set([botA]),
+      renderedSystem: oversizedSystem,
+      currentUserText: 'Turn 8 check',
+    });
+    assert.equal(ineff3.compacted, false);
+    assert.equal(
+      ineffSummarizerCalls,
+      2,
+      'tripped ineffective breaker must skip further futile zero-yield compactions',
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

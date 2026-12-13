@@ -11,18 +11,14 @@ type RunSteeredInput = NonNullable<Run['steeredInputs']>[number];
 
 export const SETTLED_OVERLAY_GRACE_MS = 3_000;
 
-export interface RemoteRunTextDelta {
-  fromSeq: number;
-  seq: number;
-  text: string;
-}
-
 export interface RemoteRunDeltaOverlay {
   text?: string;
-  textDeltas?: RemoteRunTextDelta[];
+  textFromSeq?: number;
+  textLastSeq?: number;
   textReset?: boolean;
   reasoning?: string;
-  reasoningDeltas?: RemoteRunTextDelta[];
+  reasoningFromSeq?: number;
+  reasoningLastSeq?: number;
   status?: Run['status'];
   steps?: RunStep[];
   stepNotes?: RunStepNote[];
@@ -30,11 +26,39 @@ export interface RemoteRunDeltaOverlay {
   stepResults?: Record<string, FlowStepExecutionState>;
   steeredInputs?: RunSteeredInput[];
   settledAt?: number;
-  fromSeq?: number;
   lastSeq?: number;
   needsCatchUp?: boolean;
   catchUpTargetSeq?: number;
 }
+
+const CLEAR_TEXT_STREAM = { text: undefined, textFromSeq: undefined, textLastSeq: undefined } as const;
+const CLEAR_REASONING_STREAM = {
+  reasoning: undefined,
+  reasoningFromSeq: undefined,
+  reasoningLastSeq: undefined,
+} as const;
+const CLEAR_CATCH_UP = { needsCatchUp: undefined, catchUpTargetSeq: undefined } as const;
+
+const RAW_EVENT_TYPE_MAP: Record<string, string> = {
+  delta: 'run.delta',
+  reasoning_delta: 'run.reasoning',
+  step_note: 'run.stepNote',
+  step: 'run.step',
+  tool_start: 'run.step',
+  tool_end: 'run.step',
+  dag_steps: 'run.dagSteps',
+  ui_block: 'run.uiBlock',
+  steer_injected: 'run.steer',
+  settled: 'run.settled',
+};
+
+const RAW_DEFAULT_STATUS_MAP: Record<string, Run['status']> = {
+  preparing: 'preparing',
+  started: 'running',
+  waiting: 'waiting_approval',
+  resumed: 'running',
+  cancelling: 'cancelling',
+};
 
 function isStaleOverlaySeq(cur: RemoteRunDeltaOverlay | undefined, seq: number | undefined): boolean {
   return typeof seq === 'number' && typeof cur?.lastSeq === 'number' && seq <= cur.lastSeq;
@@ -53,94 +77,81 @@ function parseDeltaFromSeq(payload: Record<string, unknown>, seq: number | undef
   return typeof seq === 'number' ? seq : undefined;
 }
 
-function computeOverlayFromSeq(
-  textDeltas: readonly RemoteRunTextDelta[] | undefined,
-  reasoningDeltas: readonly RemoteRunTextDelta[] | undefined,
-): number | undefined {
-  let minSeq: number | undefined;
-  if (textDeltas && textDeltas.length > 0) {
-    minSeq = textDeltas[0]!.fromSeq;
-  }
-  if (reasoningDeltas && reasoningDeltas.length > 0) {
-    const rSeq = reasoningDeltas[0]!.fromSeq;
-    minSeq = minSeq === undefined ? rSeq : Math.min(minSeq, rSeq);
-  }
-  return minSeq;
-}
-
-function joinDeltaText(deltas: readonly RemoteRunTextDelta[] | undefined): string | undefined {
-  if (!deltas || deltas.length === 0) return undefined;
-  return deltas.map((delta) => delta.text).join('');
+function isResetMatchedByAuthoritative(
+  authoritative: Run | undefined,
+  overlay: RemoteRunDeltaOverlay | undefined,
+): boolean {
+  const latestOverlayNoteId = overlay?.stepNotes?.at(-1)?.id;
+  return Boolean(latestOverlayNoteId && authoritative?.stepNotes?.some((note) => note.id === latestOverlayNoteId));
 }
 
 function hasPendingUnmatchedReset(authoritative: Run | undefined, overlay: RemoteRunDeltaOverlay | undefined): boolean {
   const latestOverlayNoteId = overlay?.stepNotes?.at(-1)?.id;
-  return Boolean(
-    overlay?.textReset &&
-      latestOverlayNoteId &&
-      !authoritative?.stepNotes?.some((note) => note.id === latestOverlayNoteId),
-  );
+  return Boolean(overlay?.textReset && latestOverlayNoteId && !isResetMatchedByAuthoritative(authoritative, overlay));
 }
 
-function hasDeltaOverlapWithSeq(deltas: readonly RemoteRunTextDelta[] | undefined, seq: number): boolean {
-  if (!deltas || deltas.length === 0) return false;
-  return deltas.some((delta) => delta.fromSeq <= seq && delta.seq > seq);
+function resolveSeqPatch(
+  cur: RemoteRunDeltaOverlay | undefined,
+  seq: number | undefined,
+  isCatchUpReplay: boolean,
+): Partial<RemoteRunDeltaOverlay> {
+  const lastSeq = nextOverlaySeq(cur, seq);
+  const catchUpResolved =
+    isCatchUpReplay &&
+    Boolean(cur?.needsCatchUp) &&
+    typeof lastSeq === 'number' &&
+    (cur?.catchUpTargetSeq === undefined || lastSeq >= cur.catchUpTargetSeq);
+  return {
+    ...(lastSeq !== undefined ? { lastSeq } : {}),
+    ...(catchUpResolved ? CLEAR_CATCH_UP : {}),
+  };
+}
+
+function holdOverlayForCatchUp(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  runId: string,
+  cur: RemoteRunDeltaOverlay,
+  seq: number | undefined,
+  onCatchUpNeeded?: (runId: string) => void,
+): Record<string, RemoteRunDeltaOverlay> {
+  const nextTarget = typeof seq === 'number' ? Math.max(cur.catchUpTargetSeq ?? 0, seq) : cur.catchUpTargetSeq;
+  onCatchUpNeeded?.(runId);
+  if (nextTarget === cur.catchUpTargetSeq) return current;
+  return { ...current, [runId]: { ...cur, catchUpTargetSeq: nextTarget } };
 }
 
 /**
- * Reconciles authoritative snapshot text with buffered remote run deltas using exact
- * `(fromSeq, seq)` boundaries rather than fuzzy suffix-overlap heuristics.
+ * Reconciles authoritative snapshot text with a compact `[fromSeq, lastSeq]` buffered overlay
+ * using exact sequence boundaries rather than fuzzy suffix-overlap heuristics.
  */
-function reconcileStreamText(params: {
-  baseText: string | undefined;
-  baseSeq: number | undefined;
-  overlayText: string | undefined;
-  deltas: readonly RemoteRunTextDelta[] | undefined;
-  overlayFromSeq: number | undefined;
-  overlayLastSeq: number | undefined;
-  catchUpTargetSeq: number | undefined;
-  itemCaughtUpBySeq: boolean;
-}): string | undefined {
-  const {
-    baseText,
-    baseSeq,
-    overlayText,
-    deltas,
-    overlayFromSeq,
-    overlayLastSeq,
-    catchUpTargetSeq,
-    itemCaughtUpBySeq,
-  } = params;
-
-  if (itemCaughtUpBySeq) return baseText;
-
-  const hasUnresolvedCatchUp =
-    typeof catchUpTargetSeq === 'number' && (typeof baseSeq !== 'number' || baseSeq < catchUpTargetSeq);
-
-  if (deltas && deltas.length > 0) {
-    let appended = '';
-    for (const delta of deltas) {
-      if (typeof baseSeq === 'number') {
-        if (delta.seq <= baseSeq) continue;
-        // Partial overlap (`fromSeq <= baseSeq < seq`): do not fuzzy-guess or corrupt text; wait for catch-up.
-        if (delta.fromSeq <= baseSeq) break;
-      }
-      if (hasUnresolvedCatchUp && delta.fromSeq >= catchUpTargetSeq!) break;
-      appended += delta.text;
-    }
-    if (!appended) return baseText;
-    return `${baseText ?? ''}${appended}`;
-  }
-
+function reconcileStreamText(
+  baseText: string | undefined,
+  baseSeq: number | undefined,
+  overlayText: string | undefined,
+  fromSeq: number | undefined,
+  lastSeq: number | undefined,
+): string | undefined {
   if (!overlayText) return baseText;
-  if (!baseText) return overlayText;
-
-  if (typeof baseSeq === 'number' && typeof overlayLastSeq === 'number') {
-    if (overlayLastSeq <= baseSeq) return baseText;
-    if (typeof overlayFromSeq === 'number' && overlayFromSeq <= baseSeq) return baseText;
+  if (typeof baseSeq === 'number' && typeof lastSeq === 'number') {
+    if (baseSeq >= lastSeq) return baseText;
+    // Snapshot straddles inside [fromSeq, lastSeq]: wait for catch-up instead of duplicating or corrupting.
+    if (typeof fromSeq === 'number' && baseSeq >= fromSeq) return baseText;
   }
+  return baseText ? `${baseText}${overlayText}` : overlayText;
+}
 
-  return `${baseText}${overlayText}`;
+function streamRangeState(
+  content: string | undefined,
+  fromSeq: number | undefined,
+  streamLastSeq: number | undefined,
+  fallbackLastSeq: number | undefined,
+  authSeq: number,
+) {
+  const hasAny = content !== undefined || fromSeq !== undefined || streamLastSeq !== undefined;
+  const last = streamLastSeq ?? (content !== undefined ? fallbackLastSeq : undefined);
+  const straddles = typeof fromSeq === 'number' && typeof last === 'number' && fromSeq <= authSeq && authSeq < last;
+  const caughtUp = hasAny && typeof last === 'number' && authSeq >= last;
+  return { hasAny, straddles, caughtUp };
 }
 
 function upsertRunStep(existing: RunStep[], incoming: RunStep): RunStep[] {
@@ -162,9 +173,7 @@ function upsertRunStep(existing: RunStep[], incoming: RunStep): RunStep[] {
 function mergeSteps(base: Run['steps'], overlay: RunStep[] | undefined): Run['steps'] {
   if (!overlay || overlay.length === 0) return base;
   let merged = Array.isArray(base) ? [...base] : [];
-  for (const step of overlay) {
-    merged = upsertRunStep(merged, step);
-  }
+  for (const step of overlay) merged = upsertRunStep(merged, step);
   return merged;
 }
 
@@ -172,9 +181,7 @@ function mergeStepNotes(base: Run['stepNotes'], overlay: RunStepNote[] | undefin
   if (!overlay || overlay.length === 0) return base;
   const merged = Array.isArray(base) ? [...base] : [];
   for (const note of overlay) {
-    if (!merged.some((item) => item.id === note.id)) {
-      merged.push(note);
-    }
+    if (!merged.some((item) => item.id === note.id)) merged.push(note);
   }
   return merged.slice(-80);
 }
@@ -208,9 +215,7 @@ function mergeSteeredInputs(base: Run['steeredInputs'], overlay: RunSteeredInput
   if (!overlay || overlay.length === 0) return base;
   const merged = Array.isArray(base) ? [...base] : [];
   for (const entry of overlay) {
-    if (!merged.some((item) => item.id === entry.id)) {
-      merged.push(entry);
-    }
+    if (!merged.some((item) => item.id === entry.id)) merged.push(entry);
   }
   return merged;
 }
@@ -260,6 +265,24 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
   };
 }
 
+function mapRawRunEvent(
+  rawType: string,
+  payload: Record<string, unknown>,
+): { type: string; payload: Record<string, unknown> } | null {
+  if (rawType.startsWith('run.')) return { type: rawType, payload };
+  const mapped = RAW_EVENT_TYPE_MAP[rawType];
+  if (mapped) return { type: mapped, payload };
+  const defaultStatus = RAW_DEFAULT_STATUS_MAP[rawType];
+  if (defaultStatus || (rawType === 'attempt_phase' && typeof payload.runStatus === 'string')) {
+    const hasExplicitStatus = isValidRunStatus(payload.runStatus) || isValidRunStatus(payload.status);
+    return {
+      type: 'run.status',
+      payload: hasExplicitStatus || !defaultStatus ? payload : { ...payload, status: defaultStatus },
+    };
+  }
+  return null;
+}
+
 export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay | undefined): Run {
   if (!overlay) return item;
   const itemTerminal = isTerminalRunStatus(item.status);
@@ -267,46 +290,35 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
   const overlayStatus =
     !itemTerminal && overlay.status && isValidRunStatus(overlay.status) ? overlay.status : undefined;
   const mergedStepNotes = mergeStepNotes(item.stepNotes, overlay.stepNotes);
-  const latestOverlayNoteId = overlay.stepNotes?.at(-1)?.id;
-  const itemCaughtUpToReset =
-    Boolean(latestOverlayNoteId) && Boolean(item.stepNotes?.some((note) => note.id === latestOverlayNoteId));
-  const pendingUnmatchedReset = Boolean(overlay.textReset && latestOverlayNoteId && !itemCaughtUpToReset);
-  const overlayHighWaterSeq =
-    typeof overlay.lastSeq === 'number' && typeof overlay.catchUpTargetSeq === 'number'
-      ? Math.max(overlay.lastSeq, overlay.catchUpTargetSeq)
-      : (overlay.lastSeq ?? overlay.catchUpTargetSeq);
-  const itemCaughtUpBySeq =
-    !pendingUnmatchedReset &&
-    typeof item.lastSeq === 'number' &&
-    typeof overlayHighWaterSeq === 'number' &&
-    item.lastSeq >= overlayHighWaterSeq;
-  const preserveReset = !itemTerminal && Boolean(overlay.textReset) && !itemCaughtUpToReset && !itemCaughtUpBySeq;
+  const itemCaughtUpToReset = isResetMatchedByAuthoritative(item, overlay);
+  const pendingUnmatchedReset = hasPendingUnmatchedReset(item, overlay);
+  const itemCaughtUpToOverlay =
+    typeof item.lastSeq === 'number' && typeof overlay.lastSeq === 'number' && item.lastSeq >= overlay.lastSeq;
+  const preserveReset =
+    !itemTerminal &&
+    Boolean(overlay.textReset) &&
+    (pendingUnmatchedReset || (!itemCaughtUpToReset && !itemCaughtUpToOverlay));
+
   const mergedText = itemTerminal
     ? item.text
     : preserveReset
       ? (overlay.text ?? '')
-      : reconcileStreamText({
-          baseText: item.text,
-          baseSeq: item.lastSeq,
-          overlayText: overlay.text,
-          deltas: overlay.textDeltas,
-          overlayFromSeq: overlay.fromSeq,
-          overlayLastSeq: overlay.lastSeq,
-          catchUpTargetSeq: overlay.catchUpTargetSeq,
-          itemCaughtUpBySeq,
-        });
+      : reconcileStreamText(
+          item.text,
+          item.lastSeq,
+          overlay.text,
+          overlay.textFromSeq,
+          overlay.textLastSeq ?? overlay.lastSeq,
+        );
   const mergedReasoning = itemTerminal
     ? item.reasoning
-    : reconcileStreamText({
-        baseText: item.reasoning,
-        baseSeq: item.lastSeq,
-        overlayText: overlay.reasoning,
-        deltas: overlay.reasoningDeltas,
-        overlayFromSeq: overlay.fromSeq,
-        overlayLastSeq: overlay.lastSeq,
-        catchUpTargetSeq: overlay.catchUpTargetSeq,
-        itemCaughtUpBySeq,
-      });
+    : reconcileStreamText(
+        item.reasoning,
+        item.lastSeq,
+        overlay.reasoning,
+        overlay.reasoningFromSeq,
+        overlay.reasoningLastSeq ?? overlay.lastSeq,
+      );
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
   const mergedUiBlocks = mergeUiBlocks(item.uiBlocks, overlay.uiBlocks);
   const mergedSteered = mergeSteeredInputs(item.steeredInputs, overlay.steeredInputs);
@@ -333,32 +345,21 @@ export function applyStepNoteOverlay(
   runId: string,
   payload: Record<string, unknown>,
   seq?: number,
+  isCatchUpReplay = false,
 ): Record<string, RemoteRunDeltaOverlay> {
   const cur = current[runId];
   if (isStaleOverlaySeq(cur, seq)) return current;
+  if (!isCatchUpReplay && cur?.needsCatchUp) return holdOverlayForCatchUp(current, runId, cur, seq);
   const note = parseOverlayStepNote(payload, seq);
   const resetText = payload.resetText === true;
   if (!note && !resetText) return current;
   const base = cur ?? {};
-  const lastSeq = nextOverlaySeq(base, seq);
-  const catchUpResolved =
-    base.needsCatchUp &&
-    typeof lastSeq === 'number' &&
-    (base.catchUpTargetSeq === undefined || lastSeq >= base.catchUpTargetSeq);
   return {
     ...current,
     [runId]: {
       ...base,
-      ...(lastSeq !== undefined ? { lastSeq } : {}),
-      ...(resetText
-        ? {
-            text: '',
-            textDeltas: undefined,
-            textReset: true,
-            fromSeq: computeOverlayFromSeq(undefined, base.reasoningDeltas),
-          }
-        : {}),
-      ...(catchUpResolved ? { needsCatchUp: undefined, catchUpTargetSeq: undefined } : {}),
+      ...resolveSeqPatch(base, seq, isCatchUpReplay),
+      ...(resetText ? { ...CLEAR_TEXT_STREAM, text: '', textReset: true } : {}),
       ...(note ? { stepNotes: mergeStepNotes(base.stepNotes, [note]) } : {}),
     },
   };
@@ -374,6 +375,7 @@ export function applyStatusOverlay(
   candidate: unknown,
   authoritativeStatus?: Run['status'],
   seq?: number,
+  isCatchUpReplay = false,
 ): Record<string, RemoteRunDeltaOverlay> {
   if (!isValidRunStatus(candidate)) return current;
   if (authoritativeStatus && isTerminalRunStatus(authoritativeStatus) && !isTerminalRunStatus(candidate)) {
@@ -381,20 +383,15 @@ export function applyStatusOverlay(
   }
   const cur = current[runId];
   if (isStaleOverlaySeq(cur, seq)) return current;
+  if (!isCatchUpReplay && cur?.needsCatchUp) return holdOverlayForCatchUp(current, runId, cur, seq);
   if (cur && (cur.settledAt !== undefined || isTerminalRunStatus(cur.status)) && !isTerminalRunStatus(candidate)) {
     return current;
   }
-  const lastSeq = nextOverlaySeq(cur, seq);
-  const catchUpResolved =
-    cur?.needsCatchUp &&
-    typeof lastSeq === 'number' &&
-    (cur.catchUpTargetSeq === undefined || lastSeq >= cur.catchUpTargetSeq);
   return {
     ...current,
     [runId]: {
       ...(cur ?? {}),
-      ...(lastSeq !== undefined ? { lastSeq } : {}),
-      ...(catchUpResolved ? { needsCatchUp: undefined, catchUpTargetSeq: undefined } : {}),
+      ...resolveSeqPatch(cur, seq, isCatchUpReplay),
       status: candidate,
     },
   };
@@ -412,8 +409,7 @@ export function applySettledOverlay(
   seq?: number,
 ): Record<string, RemoteRunDeltaOverlay> {
   const existing = current[runId];
-  if (!existing) return current;
-  if (isStaleOverlaySeq(existing, seq)) return current;
+  if (!existing || isStaleOverlaySeq(existing, seq)) return current;
   const candidateStatus = payload.runStatus ?? payload.status;
   const lastSeq = nextOverlaySeq(existing, seq);
   return {
@@ -422,41 +418,15 @@ export function applySettledOverlay(
       ...existing,
       ...(lastSeq !== undefined ? { lastSeq } : {}),
       ...(isValidRunStatus(candidateStatus) ? { status: candidateStatus } : {}),
-      needsCatchUp: undefined,
-      catchUpTargetSeq: undefined,
+      ...CLEAR_CATCH_UP,
       settledAt: nowMs,
     },
   };
 }
 
-function mapRawRunEventType(rawType: string, payload: Record<string, unknown>): string | null {
-  if (rawType.startsWith('run.')) return rawType;
-  if (rawType === 'delta') return 'run.delta';
-  if (rawType === 'reasoning_delta') return 'run.reasoning';
-  if (rawType === 'step_note') return 'run.stepNote';
-  if (rawType === 'step' || rawType === 'tool_start' || rawType === 'tool_end') return 'run.step';
-  if (rawType === 'dag_steps') return 'run.dagSteps';
-  if (rawType === 'ui_block') return 'run.uiBlock';
-  if (rawType === 'steer_injected') return 'run.steer';
-  if (rawType === 'settled') return 'run.settled';
-  if (
-    rawType === 'preparing' ||
-    rawType === 'started' ||
-    rawType === 'waiting' ||
-    rawType === 'resumed' ||
-    rawType === 'cancelling' ||
-    (rawType === 'attempt_phase' && typeof payload.runStatus === 'string')
-  ) {
-    return 'run.status';
-  }
-  return null;
-}
-
 /**
- * Applies a single remote run stream event (`run.delta`, `run.reasoning`, `run.stepNote`,
- * `run.step`, `run.dagSteps`, `run.uiBlock`, `run.steer`, `run.status`, `run.settled`)
- * onto the ephemeral overlay map while enforcing monotonic `lastSeq` ordering and exact
- * `(fromSeq, seq)` delta reconciliation.
+ * Applies a single remote run stream event onto the ephemeral overlay map while enforcing
+ * monotonic `lastSeq` ordering and exact `[fromSeq, lastSeq]` delta reconciliation.
  */
 export function applyRemoteRunEventOverlay(
   current: Record<string, RemoteRunDeltaOverlay>,
@@ -473,54 +443,28 @@ export function applyRemoteRunEventOverlay(
     isCatchUpReplay?: boolean;
   },
 ): Record<string, RemoteRunDeltaOverlay> {
-  const {
-    runId,
-    type,
-    payload,
-    seq,
-    authoritativeStatus,
-    authoritativeLastSeq,
-    nowMs,
-    onCatchUpNeeded,
-    isCatchUpReplay,
-  } = event;
+  const { runId, type, payload, seq, authoritativeStatus, authoritativeLastSeq, nowMs, onCatchUpNeeded } = event;
+  const isCatchUpReplay = Boolean(event.isCatchUpReplay);
   const cur = current[runId];
-  if (type === 'run.settled') {
-    return applySettledOverlay(current, runId, payload, nowMs, seq);
-  }
+  if (type === 'run.settled') return applySettledOverlay(current, runId, payload, nowMs, seq);
   if (isStaleOverlaySeq(cur, seq)) return current;
-  if (
-    !isCatchUpReplay &&
-    !cur?.textReset &&
-    typeof seq === 'number' &&
-    typeof authoritativeLastSeq === 'number' &&
-    seq <= authoritativeLastSeq
-  ) {
-    return current;
+
+  // Hold ALL live non-settled events while catch-up is pending so non-delta events
+  // never advance `lastSeq` or clear `needsCatchUp` before missing text is replayed.
+  if (!isCatchUpReplay && cur?.needsCatchUp) {
+    return holdOverlayForCatchUp(current, runId, cur, seq, onCatchUpNeeded);
   }
+
+  const authSeq =
+    !isCatchUpReplay && !cur?.textReset && typeof authoritativeLastSeq === 'number' ? authoritativeLastSeq : undefined;
+  if (typeof seq === 'number' && authSeq !== undefined && seq <= authSeq) return current;
+
+  const seqPatch = resolveSeqPatch(cur, seq, isCatchUpReplay);
 
   if ((type === 'run.delta' || type === 'run.reasoning') && typeof payload.text === 'string') {
     const fromSeq = parseDeltaFromSeq(payload, seq);
     const curSeq = typeof cur?.lastSeq === 'number' ? cur.lastSeq : undefined;
-    const authSeq =
-      !isCatchUpReplay && !cur?.textReset && typeof authoritativeLastSeq === 'number'
-        ? authoritativeLastSeq
-        : undefined;
     const baselineSeq = curSeq !== undefined && authSeq !== undefined ? Math.max(curSeq, authSeq) : (curSeq ?? authSeq);
-
-    // While waiting on an in-flight catch-up, hold live deltas rather than creating a gap.
-    if (!isCatchUpReplay && cur?.needsCatchUp) {
-      const nextTarget = typeof seq === 'number' ? Math.max(cur.catchUpTargetSeq ?? 0, seq) : cur.catchUpTargetSeq;
-      onCatchUpNeeded?.(runId);
-      if (nextTarget === cur.catchUpTargetSeq) return current;
-      return {
-        ...current,
-        [runId]: {
-          ...cur,
-          catchUpTargetSeq: nextTarget,
-        },
-      };
-    }
 
     // Partial overlap (`fromSeq <= baselineSeq < seq`): do not concatenate or fuzzy-merge; trigger catch-up.
     if (
@@ -531,79 +475,43 @@ export function applyRemoteRunEventOverlay(
       fromSeq <= baselineSeq &&
       seq > baselineSeq
     ) {
-      const nextTarget = Math.max(cur?.catchUpTargetSeq ?? 0, seq);
       onCatchUpNeeded?.(runId);
       return {
         ...current,
         [runId]: {
           ...(cur ?? {}),
+          ...(cur?.textLastSeq !== undefined && baselineSeq > cur.textLastSeq ? CLEAR_TEXT_STREAM : {}),
+          ...(cur?.reasoningLastSeq !== undefined && baselineSeq > cur.reasoningLastSeq ? CLEAR_REASONING_STREAM : {}),
           lastSeq: baselineSeq,
           needsCatchUp: true,
-          catchUpTargetSeq: nextTarget,
+          catchUpTargetSeq: Math.max(cur?.catchUpTargetSeq ?? 0, seq),
         },
       };
     }
 
-    const lastSeq = nextOverlaySeq(cur, seq);
-    const seqPatch = lastSeq !== undefined ? { lastSeq } : {};
-    const catchUpResolved =
-      isCatchUpReplay &&
-      cur?.needsCatchUp &&
-      typeof lastSeq === 'number' &&
-      (cur.catchUpTargetSeq === undefined || lastSeq >= cur.catchUpTargetSeq);
-    const catchUpPatch = catchUpResolved ? { needsCatchUp: undefined, catchUpTargetSeq: undefined } : {};
-
-    if (type === 'run.delta') {
-      const nextTextDeltas =
-        typeof fromSeq === 'number' && typeof seq === 'number' && payload.text.length > 0
-          ? [...(cur?.textDeltas ?? []), { fromSeq, seq, text: payload.text }]
-          : cur?.textDeltas;
-      const nextFromSeq = computeOverlayFromSeq(nextTextDeltas, cur?.reasoningDeltas) ?? cur?.fromSeq;
-      return {
-        ...current,
-        [runId]: {
-          ...(cur ?? {}),
-          ...seqPatch,
-          ...catchUpPatch,
-          ...(nextFromSeq !== undefined ? { fromSeq: nextFromSeq } : {}),
-          ...(nextTextDeltas ? { textDeltas: nextTextDeltas } : {}),
-          text: (cur?.text ?? '') + payload.text,
-        },
-      };
-    }
-
-    const nextReasoningDeltas =
-      typeof fromSeq === 'number' && typeof seq === 'number' && payload.text.length > 0
-        ? [...(cur?.reasoningDeltas ?? []), { fromSeq, seq, text: payload.text }]
-        : cur?.reasoningDeltas;
-    const nextFromSeq = computeOverlayFromSeq(cur?.textDeltas, nextReasoningDeltas) ?? cur?.fromSeq;
-    return {
-      ...current,
-      [runId]: {
-        ...(cur ?? {}),
-        ...seqPatch,
-        ...catchUpPatch,
-        ...(nextFromSeq !== undefined ? { fromSeq: nextFromSeq } : {}),
-        ...(nextReasoningDeltas ? { reasoningDeltas: nextReasoningDeltas } : {}),
-        reasoning: (cur?.reasoning ?? '') + payload.text,
-      },
-    };
+    const isText = type === 'run.delta';
+    const prevLast = isText ? cur?.textLastSeq : cur?.reasoningLastSeq;
+    const alreadyPersisted = authSeq !== undefined && prevLast !== undefined && authSeq >= prevLast;
+    const prevContent = alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
+    const nextFromSeq = (alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
+    const contentPatch =
+      payload.text.length > 0
+        ? isText
+          ? {
+              text: prevContent + payload.text,
+              ...(nextFromSeq !== undefined ? { textFromSeq: nextFromSeq } : {}),
+              ...(seq !== undefined ? { textLastSeq: seq } : {}),
+            }
+          : {
+              reasoning: prevContent + payload.text,
+              ...(nextFromSeq !== undefined ? { reasoningFromSeq: nextFromSeq } : {}),
+              ...(seq !== undefined ? { reasoningLastSeq: seq } : {}),
+            }
+        : {};
+    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, ...contentPatch } };
   }
 
-  const lastSeq = nextOverlaySeq(cur, seq);
-  const catchUpResolved =
-    isCatchUpReplay &&
-    cur?.needsCatchUp &&
-    typeof lastSeq === 'number' &&
-    (cur.catchUpTargetSeq === undefined || lastSeq >= cur.catchUpTargetSeq);
-  const seqPatch = {
-    ...(lastSeq !== undefined ? { lastSeq } : {}),
-    ...(catchUpResolved ? { needsCatchUp: undefined, catchUpTargetSeq: undefined } : {}),
-  };
-
-  if (type === 'run.stepNote') {
-    return applyStepNoteOverlay(current, runId, payload, seq);
-  }
+  if (type === 'run.stepNote') return applyStepNoteOverlay(current, runId, payload, seq, isCatchUpReplay);
   if (type === 'run.step') {
     const step = parseOverlayStep(payload, seq);
     if (!step) return current;
@@ -636,8 +544,14 @@ export function applyRemoteRunEventOverlay(
     };
   }
   if (type === 'run.status') {
-    const candidate = payload.runStatus ?? payload.status;
-    return applyStatusOverlay(current, runId, candidate, authoritativeStatus, seq);
+    return applyStatusOverlay(
+      current,
+      runId,
+      payload.runStatus ?? payload.status,
+      authoritativeStatus,
+      seq,
+      isCatchUpReplay,
+    );
   }
   return current;
 }
@@ -654,14 +568,13 @@ export function applyCatchUpEventsToOverlay(
 ): Record<string, RemoteRunDeltaOverlay> {
   let next = current;
   for (const item of events) {
-    const rawType = typeof item.type === 'string' ? item.type : '';
     const payload = item.payload && typeof item.payload === 'object' ? item.payload : {};
-    const mappedType = mapRawRunEventType(rawType, payload);
-    if (!mappedType) continue;
+    const mapped = mapRawRunEvent(typeof item.type === 'string' ? item.type : '', payload);
+    if (!mapped) continue;
     next = applyRemoteRunEventOverlay(next, {
       runId,
-      type: mappedType,
-      payload,
+      type: mapped.type,
+      payload: mapped.payload,
       seq: item.seq,
       authoritativeStatus: options?.authoritativeStatus,
       nowMs: options?.nowMs,
@@ -674,14 +587,7 @@ export function applyCatchUpEventsToOverlay(
     typeof updated.lastSeq === 'number' &&
     (updated.catchUpTargetSeq === undefined || updated.lastSeq >= updated.catchUpTargetSeq)
   ) {
-    return {
-      ...next,
-      [runId]: {
-        ...updated,
-        needsCatchUp: undefined,
-        catchUpTargetSeq: undefined,
-      },
-    };
+    return { ...next, [runId]: { ...updated, ...CLEAR_CATCH_UP } };
   }
   return next;
 }
@@ -710,83 +616,80 @@ export function pruneSettledOverlays(
       changed = true;
       continue;
     }
-    if (authoritative && typeof authoritative.lastSeq === 'number') {
-      const pendingUnmatchedReset = hasPendingUnmatchedReset(authoritative, overlay);
-      if (!pendingUnmatchedReset) {
-        const authSeq = authoritative.lastSeq;
-        const overlayMaxSeq = Math.max(overlay.lastSeq ?? -1, overlay.catchUpTargetSeq ?? -1);
-        if (overlayMaxSeq >= 0 && authSeq >= overlayMaxSeq) {
-          const nextLastSeq = Math.max(overlay.lastSeq ?? 0, authSeq);
-          if (
-            overlay.text !== undefined ||
-            overlay.textDeltas !== undefined ||
-            overlay.reasoning !== undefined ||
-            overlay.reasoningDeltas !== undefined ||
-            overlay.textReset ||
-            overlay.fromSeq !== undefined ||
-            overlay.needsCatchUp ||
-            overlay.catchUpTargetSeq !== undefined ||
-            overlay.lastSeq !== nextLastSeq
-          ) {
-            next[runId] = {
-              ...overlay,
-              lastSeq: nextLastSeq,
-              fromSeq: undefined,
-              text: undefined,
-              textDeltas: undefined,
-              reasoning: undefined,
-              reasoningDeltas: undefined,
-              textReset: undefined,
-              needsCatchUp: undefined,
-              catchUpTargetSeq: undefined,
-            };
-            changed = true;
-            continue;
-          }
-        } else if (overlayMaxSeq > authSeq) {
-          // Check if the snapshot landed inside a coalesced delta range (`fromSeq <= authSeq < seq`).
-          const textStraddles = hasDeltaOverlapWithSeq(overlay.textDeltas, authSeq);
-          const reasoningStraddles = hasDeltaOverlapWithSeq(overlay.reasoningDeltas, authSeq);
-          if (textStraddles || reasoningStraddles) {
-            next[runId] = {
-              ...overlay,
-              lastSeq: authSeq,
-              fromSeq: undefined,
-              text: undefined,
-              textDeltas: undefined,
-              reasoning: undefined,
-              reasoningDeltas: undefined,
-              needsCatchUp: true,
-              catchUpTargetSeq: overlayMaxSeq,
-            };
-            changed = true;
-            continue;
-          }
-          // Trim any leading deltas already persisted in `authoritative`.
-          const trimmedTextDeltas = overlay.textDeltas?.filter((d) => d.seq > authSeq);
-          const trimmedReasoningDeltas = overlay.reasoningDeltas?.filter((d) => d.seq > authSeq);
-          const textTrimmed =
-            overlay.textDeltas !== undefined && trimmedTextDeltas!.length !== overlay.textDeltas.length;
-          const reasoningTrimmed =
-            overlay.reasoningDeltas !== undefined && trimmedReasoningDeltas!.length !== overlay.reasoningDeltas.length;
-          const catchUpResolved =
-            overlay.needsCatchUp && typeof overlay.catchUpTargetSeq === 'number' && authSeq >= overlay.catchUpTargetSeq;
-          if (textTrimmed || reasoningTrimmed || catchUpResolved) {
-            const finalTextDeltas = trimmedTextDeltas && trimmedTextDeltas.length > 0 ? trimmedTextDeltas : undefined;
-            const finalReasoningDeltas =
-              trimmedReasoningDeltas && trimmedReasoningDeltas.length > 0 ? trimmedReasoningDeltas : undefined;
-            next[runId] = {
-              ...overlay,
-              ...(textTrimmed ? { textDeltas: finalTextDeltas, text: joinDeltaText(finalTextDeltas) } : {}),
-              ...(reasoningTrimmed
-                ? { reasoningDeltas: finalReasoningDeltas, reasoning: joinDeltaText(finalReasoningDeltas) }
-                : {}),
-              fromSeq: computeOverlayFromSeq(finalTextDeltas, finalReasoningDeltas),
-              ...(catchUpResolved ? { needsCatchUp: undefined, catchUpTargetSeq: undefined } : {}),
-            };
-            changed = true;
-            continue;
-          }
+    if (
+      authoritative &&
+      typeof authoritative.lastSeq === 'number' &&
+      !hasPendingUnmatchedReset(authoritative, overlay)
+    ) {
+      const authSeq = authoritative.lastSeq;
+      const overlayMaxSeq = Math.max(overlay.lastSeq ?? -1, overlay.catchUpTargetSeq ?? -1);
+      const clearTextReset =
+        Boolean(overlay.textReset) &&
+        (isResetMatchedByAuthoritative(authoritative, overlay) ||
+          (typeof overlay.lastSeq === 'number' && authSeq >= overlay.lastSeq));
+      const textState = streamRangeState(
+        overlay.text,
+        overlay.textFromSeq,
+        overlay.textLastSeq,
+        overlay.lastSeq,
+        authSeq,
+      );
+      const reasoningState = streamRangeState(
+        overlay.reasoning,
+        overlay.reasoningFromSeq,
+        overlay.reasoningLastSeq,
+        overlay.lastSeq,
+        authSeq,
+      );
+
+      if (overlayMaxSeq >= 0 && authSeq >= overlayMaxSeq) {
+        const nextLastSeq = Math.max(overlay.lastSeq ?? 0, authSeq);
+        if (
+          textState.hasAny ||
+          reasoningState.hasAny ||
+          overlay.textReset ||
+          overlay.needsCatchUp ||
+          overlay.catchUpTargetSeq !== undefined ||
+          overlay.lastSeq !== nextLastSeq
+        ) {
+          next[runId] = {
+            ...overlay,
+            lastSeq: nextLastSeq,
+            ...CLEAR_TEXT_STREAM,
+            ...CLEAR_REASONING_STREAM,
+            textReset: undefined,
+            ...CLEAR_CATCH_UP,
+          };
+          changed = true;
+          continue;
+        }
+      } else if (textState.straddles || reasoningState.straddles) {
+        next[runId] = {
+          ...overlay,
+          lastSeq: authSeq,
+          ...CLEAR_TEXT_STREAM,
+          ...CLEAR_REASONING_STREAM,
+          ...(clearTextReset ? { textReset: undefined } : {}),
+          needsCatchUp: true,
+          catchUpTargetSeq: overlayMaxSeq,
+        };
+        changed = true;
+        continue;
+      } else {
+        const catchUpResolved =
+          Boolean(overlay.needsCatchUp) &&
+          typeof overlay.catchUpTargetSeq === 'number' &&
+          authSeq >= overlay.catchUpTargetSeq;
+        if (textState.caughtUp || reasoningState.caughtUp || clearTextReset || catchUpResolved) {
+          next[runId] = {
+            ...overlay,
+            ...(textState.caughtUp ? CLEAR_TEXT_STREAM : {}),
+            ...(reasoningState.caughtUp ? CLEAR_REASONING_STREAM : {}),
+            ...(clearTextReset ? { textReset: undefined } : {}),
+            ...(catchUpResolved ? CLEAR_CATCH_UP : {}),
+          };
+          changed = true;
+          continue;
         }
       }
     }
@@ -833,9 +736,7 @@ export function createRemoteTopicRunOverlay(params: {
       inFlightCatchUps.add(runId);
       void Promise.resolve(params.onCatchUpNeeded(runId))
         .catch(() => {})
-        .finally(() => {
-          inFlightCatchUps.delete(runId);
-        });
+        .finally(() => inFlightCatchUps.delete(runId));
       return;
     }
     if (!desktopBridge()) return;
@@ -858,17 +759,12 @@ export function createRemoteTopicRunOverlay(params: {
             }),
           );
         }
-        if (remoteLiveByRun()[runId]?.needsCatchUp) {
-          refreshHostViews();
-        }
+        if (remoteLiveByRun()[runId]?.needsCatchUp) refreshHostViews();
       })
       .catch(() => {
-        if (token !== scopeToken) return;
-        refreshHostViews();
+        if (token === scopeToken) refreshHostViews();
       })
-      .finally(() => {
-        inFlightCatchUps.delete(runId);
-      });
+      .finally(() => inFlightCatchUps.delete(runId));
   };
 
   // Clear stale overlays whenever switching host, remote mode, or viewed entity.
@@ -895,16 +791,12 @@ export function createRemoteTopicRunOverlay(params: {
             if (!pruned[runId]) clearSettledTimer(runId);
           }
           for (const [runId, entry] of Object.entries(pruned)) {
-            if (entry.needsCatchUp && !prev[runId]?.needsCatchUp) {
-              catchUpIds.push(runId);
-            }
+            if (entry.needsCatchUp && !prev[runId]?.needsCatchUp) catchUpIds.push(runId);
           }
         }
         return pruned;
       });
-      for (const runId of catchUpIds) {
-        triggerCatchUp(runId);
-      }
+      for (const runId of catchUpIds) triggerCatchUp(runId);
     },
   );
 
@@ -912,8 +804,7 @@ export function createRemoteTopicRunOverlay(params: {
   // do not repeatedly invoke `remoteClients.setViewedTopics`.
   const topicsKey = createMemo(() => {
     if (!params.isRemote()) return '';
-    const unique = Array.from(new Set(params.topics().filter((topic) => topic.length > 0)));
-    return unique.join('\u0000');
+    return Array.from(new Set(params.topics().filter((topic) => topic.length > 0))).join('\u0000');
   });
 
   createEffect(topicsKey, (key) => {
@@ -932,13 +823,7 @@ export function createRemoteTopicRunOverlay(params: {
 
   const unsubRemoteRunStream = desktopBridge()?.subscribe((event) => {
     const rt = event.runtime as
-      | {
-          kind?: string;
-          hostId?: string;
-          seq?: number;
-          type?: string;
-          payload?: Record<string, unknown>;
-        }
+      | { kind?: string; hostId?: string; seq?: number; type?: string; payload?: Record<string, unknown> }
       | undefined;
     if (rt?.kind !== 'remote_run_event') return;
     if (rt.hostId && rt.hostId !== params.activeHostId()) return;
@@ -992,9 +877,7 @@ export function createRemoteTopicRunOverlay(params: {
         },
       }),
     );
-    if (catchUpRunId) {
-      triggerCatchUp(catchUpRunId);
-    }
+    if (catchUpRunId) triggerCatchUp(catchUpRunId);
   });
   onCleanup(() => unsubRemoteRunStream?.());
 
@@ -1078,9 +961,7 @@ export function createRemoteFlowRunOverlay(params: {
       const viewed = params.selectedRunId?.();
       if (viewed) {
         const matched = params.runs().find((r) => r.id === viewed);
-        if (!matched || activeRunStatuses.has(matched.status)) {
-          ids.add(viewed);
-        }
+        if (!matched || activeRunStatuses.has(matched.status)) ids.add(viewed);
       }
       return ['flows:overview', ...Array.from(ids).map((id) => `run:${id}`)];
     },

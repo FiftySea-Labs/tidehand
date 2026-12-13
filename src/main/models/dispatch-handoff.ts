@@ -44,8 +44,43 @@ export const NON_SILENT_REPLAY_TOOLS = new Set([
   'browser_evaluate',
 ]);
 
-export function resolveLogicalToolName(name: string, input: Data): string {
-  return unwrapDeferredToolCall(name, input).effectiveName;
+export function resolveLogicalToolName(
+  name: string,
+  input: Data,
+  resolveFlowStepToolName?: (stepId: string) => string | undefined,
+): string {
+  return unwrapDeferredToolCall(name, input, resolveFlowStepToolName ? { resolveFlowStepToolName } : undefined)
+    .effectiveName;
+}
+
+export function createFlowStepToolResolver(
+  prepared: PreparedRun,
+): ((stepId: string) => string | undefined) | undefined {
+  const steps = prepared.metadata?.steps;
+  if (!Array.isArray(steps) || steps.length === 0) return undefined;
+  const byStepId = new Map<string, string>();
+  for (const item of steps as Array<{ id?: unknown; kind?: unknown; toolName?: unknown }>) {
+    if (
+      item?.kind === 'tool' &&
+      typeof item.id === 'string' &&
+      item.id.trim() &&
+      typeof item.toolName === 'string' &&
+      item.toolName.trim()
+    ) {
+      byStepId.set(item.id.trim(), item.toolName.trim());
+    }
+  }
+  return byStepId.size > 0 ? (stepId: string) => byStepId.get(stepId) : undefined;
+}
+
+export function resolveReadOnlySafeMcpTools(prepared: PreparedRun): ReadonlySet<string> | undefined {
+  return Array.isArray(prepared.metadata?.readOnlySafeMcpToolNames)
+    ? new Set(
+        (prepared.metadata.readOnlySafeMcpToolNames as unknown[]).filter(
+          (name): name is string => typeof name === 'string' && name.length > 0,
+        ),
+      )
+    : undefined;
 }
 
 export function digest(value: unknown): string {
@@ -221,10 +256,10 @@ export function buildHistorySince(params: {
     : Array.isArray(legacyHistory)
       ? (legacyHistory as unknown[]).map((entry) => (typeof entry === 'string' ? [entry] : []))
       : undefined;
-  if (floor === undefined || !groups) return buildHandoffMessages(run, prepared, { preserveFullSystem: true });
+  if (floor === undefined || !groups) return buildHandoffMessages(run, prepared, { preserveFullSystem: false });
   const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-  if (prior.length !== groups.length) return buildHandoffMessages(run, prepared, { preserveFullSystem: true });
-  const current = buildHandoffMessages(run, prepared, { preserveFullSystem: true });
+  if (prior.length !== groups.length) return buildHandoffMessages(run, prepared, { preserveFullSystem: false });
+  const current = buildHandoffMessages(run, prepared, { preserveFullSystem: false });
   const recent = prior.filter((_, index) =>
     groups[index]!.some((id) => (resolveMessageSequence(store, isOwned, prepared.sessionRef, id) ?? -1) >= floor),
   );
@@ -484,9 +519,8 @@ export function assembleDispatchAttemptMessages(params: {
     return { messages: params.emergencyOverrideMessages, systemSegments: undefined };
   }
   const preserveFullHandoffSystem = Boolean(
-    params.activeStepRelay ||
-      (params.handoffPolicy !== 'strict_always_ask' &&
-        (params.sameProviderFallback || params.routeTrustedFallback === true)),
+    params.handoffPolicy !== 'strict_always_ask' &&
+      (params.activeStepRelay || params.sameProviderFallback || params.routeTrustedFallback === true),
   );
   const baseMessages = params.preserveBoundedHistory
     ? params.boundedHandoffMessages(params.modelContextWindow)

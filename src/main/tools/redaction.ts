@@ -15,6 +15,18 @@ function isPlainRecord(value: unknown): value is Data {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function parseJsonObjectString(raw: unknown): Data | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isPlainRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface UnwrapDeferredToolOptions {
   /** Optional fallback resolver when `invoke_flow_tool` omits `toolName` and binds via `stepId`. */
   resolveFlowStepToolName?: (stepId: string) => string | undefined;
@@ -97,9 +109,13 @@ export function unwrapDeferredToolCall(
     };
   }
 
-  // `invoke_flow_tool` supports `arguments`, `null` arguments, `input` alias, or flattened top-level params.
+  // `invoke_flow_tool` supports `arguments` (object or JSON object string), `null` arguments, `input` alias, or flattened top-level params.
   if (isPlainRecord(input.arguments)) {
     return { effectiveName: innerName, effectiveInput: input.arguments, isWrapper: true };
+  }
+  const parsedFlowArguments = parseJsonObjectString(input.arguments);
+  if (parsedFlowArguments) {
+    return { effectiveName: innerName, effectiveInput: parsedFlowArguments, isWrapper: true };
   }
   if (input.arguments === null) {
     return { effectiveName: innerName, effectiveInput: {}, isWrapper: true };
@@ -107,6 +123,12 @@ export function unwrapDeferredToolCall(
   if (input.arguments === undefined) {
     const { stepId: _s, toolName: _t, arguments: _a, input: aliasInput, ...flattened } = input;
     const flattenedKeys = Object.keys(flattened);
+    if (flattenedKeys.length === 1 && flattenedKeys[0] === 'args' && aliasInput === undefined) {
+      const parsedFlowArgs = parseJsonObjectString(flattened.args);
+      if (parsedFlowArgs) {
+        return { effectiveName: innerName, effectiveInput: parsedFlowArgs, isWrapper: true };
+      }
+    }
     if (isPlainRecord(aliasInput) && flattenedKeys.length === 0) {
       return { effectiveName: innerName, effectiveInput: aliasInput, isWrapper: true };
     }

@@ -579,15 +579,35 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function emitGroupSessionsChanged(groupChatId: string, groupSessionId?: string): void {
+    if (devices.size === 0) return;
     const topic = `group:${groupChatId}:sessions` as RemoteTopic;
-    const groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
-    const session =
-      groupSessionId && options?.store
-        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'group_sessions',
-            groupSessionId,
-          )
-        : undefined;
+    if (!hasTopicSubscriber(topic)) return;
+
+    let groupChatLoaded = false;
+    let groupChat: (Item & { memberBotIds?: string[] }) | undefined;
+    const getGroupChat = () => {
+      if (!groupChatLoaded) {
+        groupChatLoaded = true;
+        groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
+      }
+      return groupChat;
+    };
+
+    let sessionLoaded = false;
+    let session: (Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }) | undefined;
+    const getSession = () => {
+      if (!sessionLoaded) {
+        sessionLoaded = true;
+        session =
+          groupSessionId && options?.store
+            ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'group_sessions',
+                groupSessionId,
+              )
+            : undefined;
+      }
+      return session;
+    };
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
@@ -595,9 +615,10 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (policy && !isOwnerPolicy(policy)) {
         const groupMode = getGroupGrantMode(policy, groupChatId);
         if (!isGroupReadable(groupMode)) continue;
-        if (groupChat && filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], false).length === 0)
-          continue;
-        if (session && !canAccessGroupSession(policy, groupMode, session)) continue;
+        const chat = getGroupChat();
+        if (chat && filterAuthorizedGroupMembers(policy, chat.memberBotIds ?? [], false).length === 0) continue;
+        const sess = getSession();
+        if (sess && !canAccessGroupSession(policy, groupMode, sess)) continue;
       }
       let bucket = state.sessionCoalesce.get(topic);
       if (!bucket) {
@@ -645,17 +666,59 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function emitFlowsOverview(type: 'flow.run.changed' | 'schedule.changed', payload: Record<string, unknown>): void {
+    if (devices.size === 0) return;
+    if (!hasTopicSubscriber('flows:overview')) return;
+
     const { principalId: rawTargetPrincipalId, ...publicPayload } = payload;
     const targetPrincipalId =
       typeof rawTargetPrincipalId === 'string' && rawTargetPrincipalId.trim() ? rawTargetPrincipalId.trim() : undefined;
-    const sanitized = projectRemoteResult('flows.list', publicPayload) as Record<string, unknown>;
     const flowId = typeof publicPayload.flowId === 'string' ? publicPayload.flowId : undefined;
     const scheduleId = typeof publicPayload.scheduleId === 'string' ? publicPayload.scheduleId : undefined;
     const runId =
       typeof publicPayload.runId === 'string' && publicPayload.runId.trim() ? publicPayload.runId.trim() : undefined;
-    const scheduleRule =
-      scheduleId && options?.store ? options.store.get<Item & Data>('schedules', scheduleId) : undefined;
-    const linkedRun = runId && options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+
+    let sanitized: Record<string, unknown> | undefined;
+    const getSanitized = (): Record<string, unknown> => {
+      if (!sanitized) {
+        sanitized = projectRemoteResult('flows.list', publicPayload) as Record<string, unknown>;
+      }
+      return sanitized;
+    };
+
+    let scheduleRuleLoaded = false;
+    let scheduleRule: (Item & Data) | undefined;
+    const getScheduleRule = () => {
+      if (!scheduleRuleLoaded) {
+        scheduleRuleLoaded = true;
+        scheduleRule =
+          scheduleId && options?.store ? options.store.get<Item & Data>('schedules', scheduleId) : undefined;
+      }
+      return scheduleRule;
+    };
+
+    let scheduleSessionLoaded = false;
+    let scheduleSession:
+      | (Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' })
+      | undefined;
+    const getScheduleSession = (sessionId: string) => {
+      if (!scheduleSessionLoaded) {
+        scheduleSessionLoaded = true;
+        scheduleSession = options?.store?.get<
+          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >(STORE_TABLES.bot_sessions, sessionId);
+      }
+      return scheduleSession;
+    };
+
+    let linkedRunLoaded = false;
+    let linkedRun: Run | undefined;
+    const getLinkedRun = () => {
+      if (!linkedRunLoaded) {
+        linkedRunLoaded = true;
+        linkedRun = runId && options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+      }
+      return linkedRun;
+    };
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has('flows:overview')) continue;
@@ -665,17 +728,16 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           continue;
         }
         if (flowId && getFlowGrantMode(policy, flowId) === 'none') continue;
-        if (scheduleRule) {
-          const mode = scheduleRule.mode;
-          const targetId = typeof scheduleRule.targetId === 'string' ? scheduleRule.targetId : '';
+        const rule = getScheduleRule();
+        if (rule) {
+          const mode = rule.mode;
+          const targetId = typeof rule.targetId === 'string' ? rule.targetId : '';
           if (mode === 'flow' && getFlowGrantMode(policy, targetId) === 'none') continue;
           if (mode === 'bot') {
             const botMode = getBotGrantMode(policy, targetId);
             if (!isBotReadable(botMode)) continue;
-            if (typeof scheduleRule.sessionId === 'string' && scheduleRule.sessionId.trim()) {
-              const sess = options?.store?.get<
-                Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-              >(STORE_TABLES.bot_sessions, scheduleRule.sessionId.trim());
+            if (typeof rule.sessionId === 'string' && rule.sessionId.trim()) {
+              const sess = getScheduleSession(rule.sessionId.trim());
               if (!sess || sess.botId !== targetId || !canAccessSession(policy, botMode, sess)) {
                 continue;
               }
@@ -683,18 +745,19 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           }
         }
         if (runId && options?.store) {
-          if (linkedRun) {
-            if (linkedRun.request?.trigger === 'schedule_trial') {
-              const runPrincipal = resolveRunPrincipalId(linkedRun);
+          const run = getLinkedRun();
+          if (run) {
+            if (run.request?.trigger === 'schedule_trial') {
+              const runPrincipal = resolveRunPrincipalId(run);
               if (runPrincipal !== OWNER_PRINCIPAL_ID && runPrincipal !== policy.id) {
                 continue;
               }
             }
-            if (!resolveRunAccess(options.store, policy, linkedRun).readable) {
+            if (!resolveRunAccess(options.store, policy, run).readable) {
               continue;
             }
-          } else if (scheduleRule?.mode === 'bot' && typeof scheduleRule.targetId === 'string') {
-            const botMode = getBotGrantMode(policy, scheduleRule.targetId);
+          } else if (rule?.mode === 'bot' && typeof rule.targetId === 'string') {
+            const botMode = getBotGrantMode(policy, rule.targetId);
             if (!isBotReadable(botMode)) continue;
             if (botMode === 'chat_isolated' && targetPrincipalId !== policy.id) {
               continue;
@@ -702,8 +765,9 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           }
         }
       }
+      const nextPayload = { type, ...getSanitized() };
       if (!state.flowsCoalesce) {
-        state.flowsCoalesce = { payload: { type, ...sanitized } };
+        state.flowsCoalesce = { payload: nextPayload };
         state.flowsCoalesce.timer = setTimeout(() => {
           const current = state.flowsCoalesce;
           state.flowsCoalesce = undefined;
@@ -718,7 +782,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         }, FLOWS_COALESCE_MS);
         state.flowsCoalesce.timer.unref?.();
       } else {
-        state.flowsCoalesce.payload = { type, ...sanitized };
+        state.flowsCoalesce.payload = nextPayload;
       }
     }
   }

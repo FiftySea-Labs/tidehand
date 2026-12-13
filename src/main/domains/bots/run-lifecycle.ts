@@ -20,10 +20,9 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
-import { readSubagentRoleSlot } from '../../models/role-routing';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
-import { isInteractiveBotMessage, isInteractiveDelegationCall } from '../../policy/run-origin';
+import { isInteractiveBotMessage } from '../../policy/run-origin';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -318,11 +317,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
-    const subagentSlot =
-      isInteractiveDelegationCall(run) && !run.request.modelOverride ? readSubagentRoleSlot(store) : { present: false };
-    const explicitSelection = subagentSlot.present
-      ? subagentSlot.selection
-      : (activeSelection ?? savedDefaultSelection(store, 'bot'));
+    const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
@@ -852,10 +847,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...((isInteractiveBotMessage(run) || isInteractiveDelegationCall(run)) &&
-        !nonOwnerRun &&
-        !isGroupChannel &&
-        explicitSelection?.kind === 'direct'
+        ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(hasImages ? { hasImages: true } : {}),

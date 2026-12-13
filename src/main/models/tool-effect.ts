@@ -122,6 +122,7 @@ export function resolveToolEffectClass(
   input?: Data,
   allTools?: readonly ToolDefinition[],
   readOnlySafeMcpTools?: ReadonlySet<string>,
+  resolveFlowStepToolName?: (stepId: string) => string | undefined,
 ): ToolEffectClass {
   const trimmed = rawName.trim();
 
@@ -144,7 +145,11 @@ export function resolveToolEffectClass(
   // Unwrap deferred `tool_call({ name, arguments })` and `invoke_flow_tool({ stepId, toolName, arguments })`
   // so read-only wrapped tools are classified accurately while self-wrapping or malformed payloads fail closed.
   if (name === 'tool_call' || name === 'invoke_flow_tool') {
-    const unwrapped = unwrapDeferredToolCall(name, input ?? {});
+    const unwrapped = unwrapDeferredToolCall(
+      name,
+      input ?? {},
+      resolveFlowStepToolName ? { resolveFlowStepToolName } : undefined,
+    );
     const innerName = unwrapped.effectiveName;
     if (
       !unwrapped.isWrapper ||
