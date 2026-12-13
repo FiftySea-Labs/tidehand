@@ -8,6 +8,7 @@ import {
   type RelayEnvironment,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
+import { computeMobileInboxUnreadCount } from '../features/inbox/inboxListHelpers';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import type {
   MobileActiveRunStream,
@@ -722,14 +723,6 @@ function computeMobileBadgeCount(
     : attentions.filter((a) => a.status === 'pending').length;
 }
 
-function computeMobileUnreadCount(unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>): number {
-  let total = 0;
-  for (const snap of Object.values(unifiedInboxByHost)) {
-    total += Math.max(0, snap.counts.unread ?? 0);
-  }
-  return total;
-}
-
 export const useAttentionStore = create<AttentionStoreState>((set) => ({
   attentions: [],
   allPendingAttentions: [],
@@ -773,7 +766,7 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
             ? (nextByHost[activeHostId] ?? null)
             : snapshot;
       const pendingAttentionCount = computeMobileBadgeCount(state.attentions, state.allPendingAttentions, nextByHost);
-      const inboxUnreadCount = computeMobileUnreadCount(nextByHost);
+      const inboxUnreadCount = computeMobileInboxUnreadCount(nextByHost);
       return {
         unifiedInbox: nextActive,
         unifiedInboxByHost: nextByHost,

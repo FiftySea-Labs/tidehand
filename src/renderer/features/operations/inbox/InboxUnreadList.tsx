@@ -1,5 +1,5 @@
 import type { UnreadConversationItem } from '@tidehand/remote-protocol';
-import { For, Show } from 'solid-js';
+import { For, onCleanup, Show } from 'solid-js';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
@@ -35,6 +35,7 @@ export function InboxUnreadList(props: {
           const leaving = () => Boolean(props.leavingIds?.has(item.id));
           const selected = () => !leaving() && props.selectedIds.has(item.id);
           const focused = () => !leaving() && props.focusedId === item.id;
+          onCleanup(() => props.setRowRef(item.id, undefined));
           return (
             <div
               ref={(el) => props.setRowRef(item.id, el)}

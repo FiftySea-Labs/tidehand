@@ -26,7 +26,7 @@ import { InboxHandledList } from './InboxHandledList';
 import type { InboxItemHandlers } from './InboxItemBody';
 import { InboxTriageCard, sourceLinkForItem } from './InboxTriageCard';
 import { InboxUnreadList } from './InboxUnreadList';
-import { createLeavingTracker } from './useLeaving';
+import { createLeavingTracker, mergeWithLeavingInPlace } from './useLeaving';
 import './inbox.css';
 
 type InboxTab = 'pending' | 'handled';
@@ -138,31 +138,13 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   const leavingUnreadMap = createLeavingTracker(displayBaseUnread);
   const leavingUnreadIds = createMemo(() => new Set(leavingUnreadMap().keys()));
 
-  const visibleWithLeaving = createMemo<UnifiedInboxItem[]>(() => {
-    const base = displayBaseItems();
-    const seen = new Set(base.map((i) => i.id));
-    const merged: UnifiedInboxItem[] = [...base];
-    for (const gone of leavingMap().values()) {
-      if (!seen.has(gone.id)) {
-        seen.add(gone.id);
-        merged.push(gone);
-      }
-    }
-    return merged;
-  });
+  const visibleWithLeaving = createMemo<UnifiedInboxItem[]>(() =>
+    mergeWithLeavingInPlace(displayBaseItems(), leavingMap()),
+  );
 
-  const visibleUnreadWithLeaving = createMemo<UnreadConversationItem[]>(() => {
-    const base = displayBaseUnread();
-    const seen = new Set(base.map((i) => i.id));
-    const merged: UnreadConversationItem[] = [...base];
-    for (const gone of leavingUnreadMap().values()) {
-      if (!seen.has(gone.id)) {
-        seen.add(gone.id);
-        merged.push(gone);
-      }
-    }
-    return merged;
-  });
+  const visibleUnreadWithLeaving = createMemo<UnreadConversationItem[]>(() =>
+    mergeWithLeavingInPlace(displayBaseUnread(), leavingUnreadMap()),
+  );
 
   // Dynamic source filter pills aggregating both triage items and unread conversations
   const sourceOptions = createMemo(() => {
@@ -194,9 +176,16 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   );
 
   createEffect(
-    () => ({ activeGroup: groupFilter(), c: counts() }),
-    ({ activeGroup, c }) => {
-      if (activeGroup !== 'all' && c[activeGroup] === 0) {
+    () => ({
+      activeGroup: groupFilter(),
+      items: visibleWithLeaving(),
+      unread: visibleUnreadWithLeaving(),
+    }),
+    ({ activeGroup, items, unread }) => {
+      if (activeGroup === 'all') return;
+      const hasVisible =
+        activeGroup === 'unread' ? unread.length > 0 : items.some((item) => item.group === activeGroup);
+      if (!hasVisible) {
         setGroupFilter('all');
       }
     },
@@ -609,10 +598,11 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   function handleMarkVisibleUnreadRead() {
     const visible = liveFilteredUnread();
     if (visible.length === 0) return;
-    const isFilteredBySource = sourceFilter() !== 'all';
+    // When filtered by source or frozen on hover (hiding deferred new unread rows), only mark visible rows read.
+    const markVisibleSubset = sourceFilter() !== 'all' || Boolean(hoverFrozen());
     void action.execute(
       async () => {
-        if (!isFilteredBySource) {
+        if (!markVisibleSubset) {
           const res = await invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope: 'all' });
           if (res.markedCount > 0) {
             showUndoToast(translate('inbox.batch.markedAllRead', { count: res.markedCount }), res.undoToken);
@@ -847,7 +837,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     }
 
     const activeId = focusedId();
-    if (!activeId) return;
+    if (!activeId || !ids.includes(activeId)) return;
 
     if (key === 'x' || key === 'X') {
       event.preventDefault();
@@ -881,10 +871,12 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       }
       const entry = unreadItems().find((u) => u.id === activeId);
       if (!entry) return;
+      const isEnterOnRow =
+        key === 'Enter' && !(event.target instanceof Element && event.target.closest('button, a, input'));
       if (key === 'e' || key === 'E') {
         event.preventDefault();
         handleMarkOneRead(entry);
-      } else if (key === 'o' || key === 'O' || key === 'Enter') {
+      } else if (key === 'o' || key === 'O' || isEnterOnRow) {
         event.preventDefault();
         const route =
           entry.entityKind === 'group'

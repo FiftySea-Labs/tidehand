@@ -136,15 +136,18 @@ export function buildMobileInboxRows(params: {
     }
 
     if (unread.length > 0) {
-      out.push({ kind: 'group_header', key: 'hdr:unread', group: 'unread', count: unread.length });
-      unread.forEach((entry, idx) => {
+      const sortedUnread = [...unread].sort(
+        (a, b) => b.item.lastMessageAt - a.item.lastMessageAt || a.item.id.localeCompare(b.item.id),
+      );
+      out.push({ kind: 'group_header', key: 'hdr:unread', group: 'unread', count: sortedUnread.length });
+      sortedUnread.forEach((entry, idx) => {
         out.push({
           kind: 'unread_item',
           key: `unr:${entry.hostId}:${entry.item.id}`,
           item: entry.item,
           hostId: entry.hostId,
           isFirst: idx === 0,
-          isLast: idx === unread.length - 1,
+          isLast: idx === sortedUnread.length - 1,
         });
       });
     }

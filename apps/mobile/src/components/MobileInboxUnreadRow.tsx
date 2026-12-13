@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
@@ -47,26 +47,37 @@ export const MobileInboxUnreadRow = React.memo(function MobileInboxUnreadRow({
   const reducedMotion = useReducedMotion();
   const swipeableRef = useRef<SwipeableMethods | null>(null);
   const swipeTriggeredRef = useRef(false);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    swipeTriggeredRef.current = false;
+  }, [item.id, selectMode]);
 
   const markReadLabel = tMobile(language, 'inbox.action.markRead');
   const relativeTime = formatMobileUnreadTimestamp(item.lastMessageAt, language);
   const showSessionTitle = Boolean(item.sessionTitle?.trim() && item.sessionTitle !== item.entityName);
 
-  const triggerMarkRead = useCallback(() => {
-    if (busy) return;
+  const triggerMarkRead = useCallback(async () => {
+    if (busy || inFlightRef.current) return;
+    inFlightRef.current = true;
     swipeableRef.current?.close();
     if (Platform.OS === 'ios') {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
-    void onMarkRead();
+    try {
+      await onMarkRead();
+    } finally {
+      inFlightRef.current = false;
+      swipeTriggeredRef.current = false;
+    }
   }, [busy, onMarkRead]);
 
   const handleSwipeOpen = useCallback(
     (direction: 'left' | 'right') => {
       // Swiping left reveals the right action panel and emits direction === 'left' in RNGH ReanimatedSwipeable.
-      if (direction !== 'left' || swipeTriggeredRef.current || busy) return;
+      if (direction !== 'left' || swipeTriggeredRef.current || busy || inFlightRef.current) return;
       swipeTriggeredRef.current = true;
-      triggerMarkRead();
+      void triggerMarkRead();
     },
     [busy, triggerMarkRead],
   );
@@ -79,7 +90,7 @@ export const MobileInboxUnreadRow = React.memo(function MobileInboxUnreadRow({
     () => (
       <Pressable
         disabled={busy}
-        onPress={triggerMarkRead}
+        onPress={() => void triggerMarkRead()}
         accessibilityRole="button"
         accessibilityLabel={markReadLabel}
         style={[
@@ -186,7 +197,7 @@ export const MobileInboxUnreadRow = React.memo(function MobileInboxUnreadRow({
           hitSlop={6}
           onPress={(e) => {
             e.stopPropagation();
-            triggerMarkRead();
+            void triggerMarkRead();
           }}
           accessibilityRole="button"
           accessibilityLabel={markReadLabel}
@@ -209,10 +220,10 @@ export const MobileInboxUnreadRow = React.memo(function MobileInboxUnreadRow({
         enabled={!busy}
         friction={2}
         rightThreshold={48}
+        dragOffsetFromRightEdge={16}
+        dragOffsetFromLeftEdge={9999}
         overshootRight={false}
-        activeOffsetX={[-16, 16]}
-        failOffsetY={[-12, 12]}
-        animationOptions={reducedMotion ? { duration: 120 } : undefined}
+        animationOptions={reducedMotion ? { duration: 120, dampingRatio: 1 } : undefined}
         renderRightActions={renderRightActions}
         onSwipeableOpen={handleSwipeOpen}
         onSwipeableClose={handleSwipeClose}

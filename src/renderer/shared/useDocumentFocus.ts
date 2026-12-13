@@ -22,13 +22,15 @@ export function useDocumentVisibleFocused(): () => boolean {
 
   if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     const sync = () => setActive(isDocumentVisibleAndFocused(document));
+    // Chromium/Electron may still report document.hasFocus() === true synchronously inside `blur`.
+    const handleBlur = () => setActive(false);
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('focus', sync);
-    window.addEventListener('blur', sync);
+    window.addEventListener('blur', handleBlur);
     onCleanup(() => {
       document.removeEventListener('visibilitychange', sync);
       window.removeEventListener('focus', sync);
-      window.removeEventListener('blur', sync);
+      window.removeEventListener('blur', handleBlur);
     });
   }
 

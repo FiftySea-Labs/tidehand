@@ -237,10 +237,14 @@ export function GroupChatPage(props: {
     () => {
       const sid = selectedSessionId();
       const activeSession = (sessions.data() ?? []).find((s) => s.id === sid);
+      const hasLegacyUnread = Boolean(
+        activeSession?.lastBotMessageAt &&
+          (!activeSession.lastReadAt || activeSession.lastBotMessageAt > activeSession.lastReadAt),
+      );
       const unread =
         typeof activeSession?.runtimeSummary?.hasUnreadMessage === 'boolean'
           ? activeSession.runtimeSummary.hasUnreadMessage
-          : Boolean(activeSession?.runtimeSummary?.unreadDone);
+          : Boolean(activeSession?.runtimeSummary?.unreadDone) || hasLegacyUnread;
       return {
         sid,
         unread,

@@ -292,7 +292,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       const resolved = resolveHostRpc(targetHostId);
       if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
       const res = await resolved.rpc.invoke<InboxBatchActionResponse>('inbox.batchAction', { action, targets });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
+      await fetchUnifiedInbox(resolved.resolvedHostId).catch(() => {});
       return res;
     },
     [fetchUnifiedInbox, resolveHostRpc],
@@ -303,7 +303,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       const resolved = resolveHostRpc(targetHostId);
       if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
       const res = await resolved.rpc.invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
+      await fetchUnifiedInbox(resolved.resolvedHostId).catch(() => {});
       return res;
     },
     [fetchUnifiedInbox, resolveHostRpc],

@@ -75,6 +75,24 @@ test('buildMobileInboxRows merges unread replies as the 4th section in Pending (
   assert.equal(unreadRows[1]!.isLast, true);
 });
 
+test('buildMobileInboxRows sorts multi-host unread replies newest-first across hosts', () => {
+  const rows = buildMobileInboxRows({
+    tab: 'pending',
+    items: [],
+    unread: [
+      { item: makeUnread('u-old', 1_000), hostId: 'host-a' },
+      { item: makeUnread('u-newest', 5_000), hostId: 'host-b' },
+      { item: makeUnread('u-mid', 3_000), hostId: 'host-a' },
+    ],
+    resolved: [],
+    emptyPendingLabel: 'Empty',
+    emptyHandledLabel: 'Empty handled',
+  });
+
+  const unreadIds = rows.filter((r) => r.kind === 'unread_item').map((r) => r.item.id);
+  assert.deepEqual(unreadIds, ['u-newest', 'u-mid', 'u-old']);
+});
+
 test('buildMobileInboxRows renders unread-only Pending without empty placeholder', () => {
   const rows = buildMobileInboxRows({
     tab: 'pending',

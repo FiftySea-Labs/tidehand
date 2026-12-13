@@ -10,6 +10,7 @@ export function useAppIsActive(): boolean {
   const [active, setActive] = useState<boolean>(() => isForegroundAppState(AppState.currentState));
 
   useEffect(() => {
+    setActive(isForegroundAppState(AppState.currentState));
     const sub = AppState.addEventListener('change', (nextState) => {
       setActive(isForegroundAppState(nextState));
     });

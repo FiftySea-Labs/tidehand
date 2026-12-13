@@ -30,6 +30,7 @@ import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
+import { MobileInboxFloatingDock, type MobileInboxUndoBannerState } from '../../src/components/MobileInboxFloatingDock';
 import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
 import { MobileInboxUnreadRow } from '../../src/components/MobileInboxUnreadRow';
 import {
@@ -38,10 +39,7 @@ import {
   type MobileInboxTab,
 } from '../../src/features/inbox/inboxListHelpers';
 import { buildMobileEntitySourceRoute } from '../../src/features/inbox/inboxSourceRoute';
-import {
-  useMobileInboxItemActions,
-  type MobileInboxUndoKind,
-} from '../../src/features/inbox/useMobileInboxItemActions';
+import { useMobileInboxItemActions } from '../../src/features/inbox/useMobileInboxItemActions';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
@@ -117,13 +115,7 @@ export default function InboxTab() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [expandedHandledKeys, setExpandedHandledKeys] = useState<Set<string>>(() => new Set());
   const [reviewingSuggestion, setReviewingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
-  const [undoBanner, setUndoBanner] = useState<{
-    message: string;
-    undoToken?: string;
-    undoKind?: MobileInboxUndoKind;
-    hostId?: string;
-    secondaryAction?: { label: string; onPress: () => void };
-  } | null>(null);
+  const [undoBanner, setUndoBanner] = useState<MobileInboxUndoBannerState | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyboardHeight = useKeyboardHeight();
 
@@ -167,6 +159,7 @@ export default function InboxTab() {
   );
 
   const hasUnifiedCap = hostCapabilities.has('unified-inbox-v1');
+  const hasAnyUnifiedCap = hasUnifiedCap || (scope === 'all' && Object.keys(unifiedInboxByHost).length > 0);
   const multiHost = hostPoolEntries.length > 1;
   const activeHostId = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : '');
   const activeHostAlias = activeHost?.hostName ?? (demoMode ? tMobile(language, 'mobile.demo.hostAlias') : 'Mac');
@@ -398,22 +391,37 @@ export default function InboxTab() {
           : [activeHostId].filter(Boolean);
       let totalMarked = 0;
       let singleUndo: { token: string; hostId: string } | undefined;
+      let succeededHosts = 0;
+      let firstError: unknown;
       for (const hid of targetHosts) {
-        const res = await markAllInboxRead('all', hid);
-        totalMarked += res.markedCount;
-        if (res.undoToken && targetHosts.length === 1) {
-          singleUndo = { token: res.undoToken, hostId: hid };
+        try {
+          const res = await markAllInboxRead('all', hid);
+          if (res.markedCount > 0) {
+            totalMarked += res.markedCount;
+            succeededHosts += 1;
+            if (res.undoToken) singleUndo = { token: res.undoToken, hostId: hid };
+          }
+        } catch (err) {
+          if (firstError === undefined) firstError = err;
         }
       }
       if (totalMarked > 0) {
-        showUndo(tInbox('inbox.batch.markedAllRead', { count: totalMarked }), singleUndo?.token, singleUndo?.hostId);
+        showUndo(
+          tInbox('inbox.batch.markedAllRead', { count: totalMarked }),
+          succeededHosts === 1 ? singleUndo?.token : undefined,
+          succeededHosts === 1 ? singleUndo?.hostId : undefined,
+        );
+      }
+      if (firstError !== undefined) {
+        Alert.alert(tInbox('inbox.action.markAllRead'), formatRemoteErrorMessage(firstError, language));
       }
     } finally {
       setBusy(false);
     }
-  }, [activeHostId, effectiveSnapshot.unread, markAllInboxRead, multiHost, scope, showUndo, tInbox]);
+  }, [activeHostId, effectiveSnapshot.unread, language, markAllInboxRead, multiHost, scope, showUndo, tInbox]);
 
   const removeFromSelection = useCallback((actedKeys: ReadonlySet<string>) => {
+    if (actedKeys.size === 0) return;
     setSelectedIds((prev) => {
       const next = new Set<string>();
       for (const id of prev) {
@@ -426,40 +434,76 @@ export default function InboxTab() {
 
   const handleBatchMobile = useCallback(
     async (actionType: InboxBatchActionType) => {
+      const collectAppliedKeys = (
+        hostId: string,
+        targets: ReadonlyArray<{ itemId: string }>,
+        res: { results?: ReadonlyArray<{ itemId: string; ok: boolean }>; appliedCount: number },
+        actedKeys: Set<string>,
+      ) => {
+        if (Array.isArray(res.results) && res.results.length > 0) {
+          for (const r of res.results) {
+            if (r.ok) actedKeys.add(selectionKey(hostId, r.itemId));
+          }
+        } else if (res.appliedCount > 0) {
+          for (const t of targets) actedKeys.add(selectionKey(hostId, t.itemId));
+        }
+      };
+
       if (actionType === 'mark_read') {
         if (selectedUnreadList.length === 0) return;
         setBusy(true);
         try {
           let totalApplied = 0;
+          let totalFailed = 0;
+          let totalTargeted = 0;
           let lastUndo: { token: string; hostId: string } | undefined;
           let undoHostCount = 0;
+          let firstError: unknown;
           const actedKeys = new Set<string>();
 
           const byHost = new Map<string, Array<{ itemId: string }>>();
           for (const entry of selectedUnreadList) {
             const hid = entry.hostId || activeHostId;
-            actedKeys.add(selectionKey(entry.hostId, entry.item.id));
             const list = byHost.get(hid);
             if (list) list.push({ itemId: entry.item.id });
             else byHost.set(hid, [{ itemId: entry.item.id }]);
           }
 
           for (const [hid, targets] of byHost) {
-            const res = await runInboxBatchAction('mark_read', targets, hid);
-            totalApplied += res.appliedCount;
-            if (res.undoToken) {
-              if (!lastUndo || lastUndo.hostId !== hid) undoHostCount += 1;
-              lastUndo = { token: res.undoToken, hostId: hid };
+            totalTargeted += targets.length;
+            try {
+              const res = await runInboxBatchAction('mark_read', targets, hid);
+              totalApplied += res.appliedCount;
+              totalFailed += res.failedCount;
+              collectAppliedKeys(hid, targets, res, actedKeys);
+              if (res.undoToken) {
+                if (!lastUndo || lastUndo.hostId !== hid) undoHostCount += 1;
+                lastUndo = { token: res.undoToken, hostId: hid };
+              }
+            } catch (err) {
+              totalFailed += targets.length;
+              if (firstError === undefined) firstError = err;
             }
           }
 
           removeFromSelection(actedKeys);
           if (totalApplied > 0) {
+            const undoToken = undoHostCount === 1 ? lastUndo?.token : undefined;
+            const undoHostId = undoHostCount === 1 ? lastUndo?.hostId : undefined;
             showUndo(
-              tInbox('inbox.batch.markedAllRead', { count: totalApplied }),
-              undoHostCount === 1 ? lastUndo?.token : undefined,
-              undoHostCount === 1 ? lastUndo?.hostId : undefined,
+              totalFailed > 0
+                ? tInbox('inbox.batch.partialSummary', {
+                    applied: totalApplied,
+                    total: totalTargeted,
+                    failed: totalFailed,
+                  })
+                : tInbox('inbox.batch.markedAllRead', { count: totalApplied }),
+              undoToken,
+              undoHostId,
             );
+          }
+          if (firstError !== undefined) {
+            Alert.alert(tInbox('inbox.action.markRead'), formatRemoteErrorMessage(firstError, language));
           }
         } finally {
           setBusy(false);
@@ -472,8 +516,11 @@ export default function InboxTab() {
       try {
         // Group eligible selected items by hostId so multi-host selection dispatches to each item's real host.
         let totalApplied = 0;
+        let totalFailed = 0;
+        let totalTargeted = 0;
         let lastUndo: { token: string; hostId: string } | undefined;
         let undoHostCount = 0;
+        let firstError: unknown;
         const actedKeys = new Set<string>();
 
         const dispatchForHost = async (
@@ -482,11 +529,19 @@ export default function InboxTab() {
           targets: Array<{ itemId: string; expectedVersion?: number }>,
         ) => {
           if (targets.length === 0) return;
-          const res = await runInboxBatchAction(act, targets, hostId);
-          totalApplied += res.appliedCount;
-          if (res.undoToken) {
-            if (!lastUndo || lastUndo.hostId !== hostId) undoHostCount += 1;
-            lastUndo = { token: res.undoToken, hostId };
+          totalTargeted += targets.length;
+          try {
+            const res = await runInboxBatchAction(act, targets, hostId);
+            totalApplied += res.appliedCount;
+            totalFailed += res.failedCount;
+            collectAppliedKeys(hostId, targets, res, actedKeys);
+            if (res.undoToken) {
+              if (!lastUndo || lastUndo.hostId !== hostId) undoHostCount += 1;
+              lastUndo = { token: res.undoToken, hostId };
+            }
+          } catch (err) {
+            totalFailed += targets.length;
+            if (firstError === undefined) firstError = err;
           }
         };
 
@@ -502,49 +557,57 @@ export default function InboxTab() {
           if (actionType === 'dismiss') {
             const dismissTargets = entries
               .filter((e) => e.item.batchActions.includes('dismiss'))
-              .map((e) => {
-                actedKeys.add(selectionKey(e.hostId, e.item.id));
-                return { itemId: e.item.id, expectedVersion: e.item.version };
-              });
+              .map((e) => ({ itemId: e.item.id, expectedVersion: e.item.version }));
             const followUpTargets = entries
               .filter((e) => e.item.batchActions.includes('close_follow_up'))
-              .map((e) => {
-                actedKeys.add(selectionKey(e.hostId, e.item.id));
-                return { itemId: e.item.id, expectedVersion: e.item.version };
-              });
+              .map((e) => ({ itemId: e.item.id, expectedVersion: e.item.version }));
             const proactiveTargets = entries
               .filter((e) => e.item.batchActions.includes('dismiss_proactive'))
-              .map((e) => {
-                actedKeys.add(selectionKey(e.hostId, e.item.id));
-                return { itemId: e.item.id, expectedVersion: e.item.version };
-              });
+              .map((e) => ({ itemId: e.item.id, expectedVersion: e.item.version }));
             await dispatchForHost(hid, 'dismiss', dismissTargets);
             await dispatchForHost(hid, 'close_follow_up', followUpTargets);
             await dispatchForHost(hid, 'dismiss_proactive', proactiveTargets);
           } else {
             const targets = entries
               .filter((e) => (e.item.batchActions as readonly string[]).includes(actionType))
-              .map((e) => {
-                actedKeys.add(selectionKey(e.hostId, e.item.id));
-                return { itemId: e.item.id, expectedVersion: e.item.version };
-              });
+              .map((e) => ({ itemId: e.item.id, expectedVersion: e.item.version }));
             await dispatchForHost(hid, actionType, targets);
           }
         }
 
         removeFromSelection(actedKeys);
         if (totalApplied > 0) {
+          const undoToken = undoHostCount === 1 ? lastUndo?.token : undefined;
+          const undoHostId = undoHostCount === 1 ? lastUndo?.hostId : undefined;
           showUndo(
-            tInbox('inbox.batch.doneSummary', { count: totalApplied }),
-            undoHostCount === 1 ? lastUndo?.token : undefined,
-            undoHostCount === 1 ? lastUndo?.hostId : undefined,
+            totalFailed > 0
+              ? tInbox('inbox.batch.partialSummary', {
+                  applied: totalApplied,
+                  total: totalTargeted,
+                  failed: totalFailed,
+                })
+              : tInbox('inbox.batch.doneSummary', { count: totalApplied }),
+            undoToken,
+            undoHostId,
           );
+        }
+        if (firstError !== undefined) {
+          Alert.alert(tInbox('inbox.action.dismiss'), formatRemoteErrorMessage(firstError, language));
         }
       } finally {
         setBusy(false);
       }
     },
-    [activeHostId, removeFromSelection, runInboxBatchAction, selectedItemsList, selectedUnreadList, showUndo, tInbox],
+    [
+      activeHostId,
+      language,
+      removeFromSelection,
+      runInboxBatchAction,
+      selectedItemsList,
+      selectedUnreadList,
+      showUndo,
+      tInbox,
+    ],
   );
 
   const rows = useMemo<MobileInboxRow[]>(
@@ -600,7 +663,7 @@ export default function InboxTab() {
                 {row.count}
               </Text>
             </View>
-            {row.group === 'unread' && hasUnifiedCap && !selectMode ? (
+            {row.group === 'unread' && hasAnyUnifiedCap && !selectMode ? (
               <Pressable
                 disabled={busy}
                 hitSlop={6}
@@ -694,6 +757,8 @@ export default function InboxTab() {
                 if (res.appliedCount > 0) {
                   showUndo(tInbox('inbox.batch.markedAllRead', { count: 1 }), res.undoToken, row.hostId);
                 }
+              } catch (err) {
+                Alert.alert(tInbox('inbox.action.markRead'), formatRemoteErrorMessage(err, language));
               } finally {
                 setBusy(false);
               }
@@ -895,7 +960,7 @@ export default function InboxTab() {
       handleMarkAllUnread,
       handleOpenEntitySource,
       handleRespondPending,
-      hasUnifiedCap,
+      hasAnyUnifiedCap,
       itemActions,
       language,
       respondSwitchOffer,
@@ -924,7 +989,7 @@ export default function InboxTab() {
             {translateMobile(language, 'tabInbox')}
           </Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            {tab === 'pending' && hasBatchEligible && hasUnifiedCap ? (
+            {tab === 'pending' && hasBatchEligible && hasAnyUnifiedCap ? (
               <Pressable
                 onPress={() => {
                   if (selectMode) clearSelection();
@@ -984,7 +1049,10 @@ export default function InboxTab() {
               return (
                 <Pressable
                   key={key}
-                  onPress={() => setScope(key)}
+                  onPress={() => {
+                    setScope(key);
+                    clearSelection();
+                  }}
                   style={[
                     styles.scopeBtn,
                     {
@@ -1011,8 +1079,8 @@ export default function InboxTab() {
     ),
     [
       clearSelection,
+      hasAnyUnifiedCap,
       hasBatchEligible,
-      hasUnifiedCap,
       language,
       multiHost,
       pendingTabCount,
@@ -1049,6 +1117,7 @@ export default function InboxTab() {
           paddingTop: theme.space.lg,
           paddingBottom:
             (shell.geometry.showRail ? 32 : FLOATING_TAB_BAR_CLEARANCE) +
+            (undoBanner ? 64 : 0) +
             (selectMode && totalSelectedCount > 0 ? 72 : 0) +
             (keyboardHeight > 0 ? keyboardHeight + 16 : 0),
           ...(adaptive.isWide ? { maxWidth: 720, width: '100%', alignSelf: 'center' as const } : null),
@@ -1060,146 +1129,44 @@ export default function InboxTab() {
         }
       />
 
-      {undoBanner ? (
-        <View
-          style={[
-            styles.floatingBar,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              bottom: (shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE) + 10,
-            },
-          ]}
-        >
-          <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }}>{undoBanner.message}</Text>
-          {undoBanner.secondaryAction ? (
-            <Pressable
-              disabled={busy}
-              onPress={() => {
-                const fn = undoBanner.secondaryAction?.onPress;
-                setUndoBanner(null);
-                fn?.();
-              }}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                {undoBanner.secondaryAction.label}
-              </Text>
-            </Pressable>
-          ) : null}
-          {undoBanner.undoToken ? (
-            <Pressable
-              disabled={busy}
-              onPress={async () => {
-                const token = undoBanner.undoToken!;
-                const kind = undoBanner.undoKind ?? 'inbox';
-                const targetHost = undoBanner.hostId ?? activeHostId;
-                setUndoBanner(null);
-                try {
-                  if (kind === 'flow_retro') {
-                    await undoFlowOptimization(token, targetHost);
-                  } else if (kind === 'control_action') {
-                    await undoInboxControlAction(token, targetHost);
-                  } else {
-                    await undoInboxAction(token, targetHost);
-                  }
-                } catch (err) {
-                  Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
-                }
-              }}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                {tInbox('inbox.action.undo')}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-
-      {selectMode && totalSelectedCount > 0 ? (
-        <View
-          style={[
-            styles.floatingBar,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              bottom: (shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE) + 10,
-            },
-          ]}
-        >
-          <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-            {tInbox('inbox.batch.selected', { count: totalSelectedCount })}
-          </Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {selectedUnreadList.length > 0 ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleBatchMobile('mark_read')}
-                style={
-                  selectedItemsList.length === 0
-                    ? [styles.batchPrimary, { backgroundColor: theme.colors.action }]
-                    : [styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]
-                }
-              >
-                <Text
-                  style={{
-                    color: selectedItemsList.length === 0 ? theme.colors.onAction : theme.colors.text,
-                    fontSize: 12.5,
-                    fontWeight: '600',
-                  }}
-                >
-                  {tInbox('inbox.batch.markRead', { count: selectedUnreadList.length })}
-                </Text>
-              </Pressable>
-            ) : null}
-            {selectedMemoryCount > 0 ? (
-              <>
-                <Pressable
-                  disabled={busy}
-                  onPress={() => void handleBatchMobile('apply_memory')}
-                  style={[styles.batchPrimary, { backgroundColor: theme.colors.action }]}
-                >
-                  <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                    {tInbox('inbox.batch.applyMemory', { count: selectedMemoryCount })}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  disabled={busy}
-                  onPress={() => void handleBatchMobile('reject_memory')}
-                  style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                    {tInbox('inbox.batch.rejectMemory', { count: selectedMemoryCount })}
-                  </Text>
-                </Pressable>
-              </>
-            ) : null}
-            {selectedRetryCount > 0 ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleBatchMobile('retry_run')}
-                style={[styles.batchPrimary, { backgroundColor: theme.colors.action }]}
-              >
-                <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                  {tInbox('inbox.batch.retryRuns', { count: Math.min(selectedRetryCount, 5) })}
-                </Text>
-              </Pressable>
-            ) : null}
-            {selectedDismissCount > 0 ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleBatchMobile('dismiss')}
-                style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {tInbox('inbox.batch.dismiss', { count: selectedDismissCount })}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
+      <MobileInboxFloatingDock
+        bottomOffset={(shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE) + 10}
+        language={language}
+        busy={busy}
+        undoBanner={undoBanner}
+        selectMode={selectMode}
+        totalSelectedCount={totalSelectedCount}
+        selectedUnreadCount={selectedUnreadList.length}
+        selectedItemsCount={selectedItemsList.length}
+        selectedMemoryCount={selectedMemoryCount}
+        selectedRetryCount={selectedRetryCount}
+        selectedDismissCount={selectedDismissCount}
+        onPressSecondaryUndo={(action) => {
+          setUndoBanner(null);
+          action();
+        }}
+        onPressUndo={(banner) => {
+          const token = banner.undoToken;
+          if (!token) return;
+          const kind = banner.undoKind ?? 'inbox';
+          const targetHost = banner.hostId ?? activeHostId;
+          setUndoBanner(null);
+          void (async () => {
+            try {
+              if (kind === 'flow_retro') {
+                await undoFlowOptimization(token, targetHost);
+              } else if (kind === 'control_action') {
+                await undoInboxControlAction(token, targetHost);
+              } else {
+                await undoInboxAction(token, targetHost);
+              }
+            } catch (err) {
+              Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
+            }
+          })();
+        }}
+        onBatchAction={(action) => void handleBatchMobile(action)}
+      />
       <FlowSuggestionReviewSheet
         visible={Boolean(reviewingSuggestion)}
         language={language}
@@ -1327,25 +1294,5 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  batchPrimary: {
-    minHeight: 32,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  floatingBar: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
   },
 });

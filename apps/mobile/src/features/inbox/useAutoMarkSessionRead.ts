@@ -1,10 +1,12 @@
 import { useEffect } from 'react';
+import { useAppLockLocked } from '../../components/AppLockGate';
 import { shouldAutoMarkSessionRead } from './unreadSyncHelpers';
 import { useAppIsActive } from './useAppIsActive';
 
 /**
  * Automatically marks a BOT or Group Chat session read when the screen is active in the
- * foreground (`AppState === 'active'`), navigation-focused, and online.
+ * foreground (`AppState === 'active'`), unlocked (biometric AppLock veil dismissed),
+ * navigation-focused, and online.
  */
 export function useAutoMarkSessionRead(params: {
   isFocused: boolean;
@@ -15,11 +17,12 @@ export function useAutoMarkSessionRead(params: {
   markRead: (entityId: string, sessionId: string) => Promise<void> | void;
 }): void {
   const appIsActive = useAppIsActive();
+  const appLocked = useAppLockLocked();
   const shouldMark = shouldAutoMarkSessionRead(params.session);
   const { isFocused, online, entityId, sessionId, markRead } = params;
 
   useEffect(() => {
-    if (!appIsActive || !isFocused || !online || !entityId || !sessionId || !shouldMark) return;
+    if (!appIsActive || appLocked || !isFocused || !online || !entityId || !sessionId || !shouldMark) return;
     void markRead(entityId, sessionId);
-  }, [appIsActive, entityId, isFocused, markRead, online, sessionId, shouldMark]);
+  }, [appIsActive, appLocked, entityId, isFocused, markRead, online, sessionId, shouldMark]);
 }

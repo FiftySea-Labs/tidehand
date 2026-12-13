@@ -178,6 +178,14 @@ export function useAppLock(): AppLockContextValue {
   return ctx;
 }
 
+/**
+ * Safe reader for whether the biometric lock veil is currently active.
+ * Returns `false` outside `AppLockProvider` so headless tests remain unaffected.
+ */
+export function useAppLockLocked(): boolean {
+  return useContext(AppLockContext)?.locked ?? false;
+}
+
 const styles = StyleSheet.create({
   veil: {
     ...StyleSheet.absoluteFillObject,

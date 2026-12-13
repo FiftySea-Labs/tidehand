@@ -111,7 +111,7 @@ function makeSnapshot(): UnifiedInboxSnapshot {
       suggest: 1,
       actionable: 2,
       totalPending: 3,
-      unread: 2,
+      unread: 1,
     },
   };
 }
@@ -171,10 +171,10 @@ describe('InboxPage', () => {
     });
     await flushUi(5);
 
-    // Two top-level tabs: Pending (3 triage + 2 unread = 5) and Handled.
+    // Two top-level tabs: Pending (3 triage + 1 unread = 4) and Handled.
     const tabButtons = Array.from(view.container.querySelectorAll('.uinbox-title-group button')) as HTMLButtonElement[];
     expect(tabButtons).toHaveLength(2);
-    expect(tabButtons[0]!.textContent).toContain('5');
+    expect(tabButtons[0]!.textContent).toContain('4');
 
     // Unread replies render directly in Pending after decide > fix > suggest.
     const sectionHeads = Array.from(view.container.querySelectorAll('section.uinbox-section h2.uinbox-section-head'));
@@ -730,5 +730,98 @@ describe('InboxPage', () => {
     await flushUi();
     expect(view.container.querySelector('.sidebar-inbox-badge')).toBeNull();
     expect(view.container.querySelector('.sidebar-inbox-dot')).toBeNull();
+  });
+
+  it('guards keyboard Enter on buttons, ignores hidden filtered focus on E, and preserves in-place order during 900ms leaving settle', async () => {
+    const now = Date.now();
+    const calls: Array<{ action: string; payload: unknown }> = [];
+    let currentUnread = [
+      {
+        id: 'unread:bot:bot-1:sess-1',
+        entityKind: 'bot' as const,
+        entityId: 'bot-1',
+        entityName: 'Alpha BOT',
+        sessionId: 'sess-1',
+        sessionTitle: 'First chat',
+        unreadCount: 1,
+        lastMessageAt: now - 1_000,
+        preview: 'Alpha reply',
+      },
+      {
+        id: 'unread:bot:bot-2:sess-2',
+        entityKind: 'bot' as const,
+        entityId: 'bot-2',
+        entityName: 'Beta BOT',
+        sessionId: 'sess-2',
+        sessionTitle: 'Second chat',
+        unreadCount: 1,
+        lastMessageAt: now - 2_000,
+        preview: 'Beta reply',
+      },
+    ];
+
+    window.location.hash = '#/inbox';
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => ({
+          schemaVersion: 1,
+          revision: 1,
+          generatedAt: now,
+          items: [],
+          unreadConversations: currentUnread,
+          resolved: [],
+          counts: { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: currentUnread.length },
+        }),
+        'bots.list': () => [
+          { id: 'bot-1', name: 'Alpha BOT', archived: false },
+          { id: 'bot-2', name: 'Beta BOT', archived: false },
+        ],
+        'inbox.batchAction': (payload) => {
+          calls.push({ action: 'inbox.batchAction', payload });
+          const targets = (payload?.targets as Array<{ itemId: string }> | undefined) ?? [];
+          const removed = new Set(targets.map((t) => t.itemId));
+          currentUnread = currentUnread.filter((u) => !removed.has(u.id));
+          return { action: 'mark_read', results: [], appliedCount: removed.size, failedCount: 0, undoToken: 'undo-1' };
+        },
+      },
+    });
+    await flushUi(5);
+
+    // 1. Focus first unread row, then press Enter while target is a button (e.g., Handled tab): must NOT hijack navigation.
+    const firstRow = view.container.querySelector(
+      '.uinbox-unread-row[data-item-id="unread:bot:bot-1:sess-1"]',
+    ) as HTMLElement;
+    firstRow.focus();
+    await flushUi();
+    const handledTabBtn = Array.from(
+      view.container.querySelectorAll('.uinbox-title-group button'),
+    )[1] as HTMLButtonElement;
+    handledTabBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi();
+    expect(window.location.hash).toBe('#/inbox');
+
+    // 2. Filter to Beta BOT while Alpha row was last focused, then press E: must NOT mark hidden Alpha row read.
+    const betaFilter = Array.from(view.container.querySelectorAll('.uinbox-filter-pill')).find((el) =>
+      el.textContent?.includes('Beta BOT'),
+    ) as HTMLButtonElement;
+    betaFilter.click();
+    await flushUi();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }));
+    await flushUi();
+    expect(calls).toHaveLength(0);
+
+    // 3. Clear filter and mark the first row read: row 1 must stay in place at index 0 as `leaving` above row 2.
+    betaFilter.click();
+    await flushUi();
+    const markReadBtn = view.container.querySelector(
+      '.uinbox-unread-row[data-item-id="unread:bot:bot-1:sess-1"] .uinbox-unread-hover-btn button',
+    ) as HTMLButtonElement;
+    markReadBtn.click();
+    await flushUi(5);
+
+    const orderedRows = Array.from(view.container.querySelectorAll('.uinbox-unread-row')) as HTMLElement[];
+    expect(orderedRows.map((r) => r.dataset.itemId)).toEqual(['unread:bot:bot-1:sess-1', 'unread:bot:bot-2:sess-2']);
+    expect(orderedRows[0]!.dataset.leaving).toBe('true');
+    expect(orderedRows[1]!.dataset.leaving).toBeUndefined();
   });
 });
