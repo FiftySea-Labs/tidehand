@@ -869,18 +869,14 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(res.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
         };
       }
-      if (res.delivery === 'steered') {
-        const messageId =
-          'messageId' in res && typeof (res as { messageId?: unknown }).messageId === 'string'
-            ? (res as { messageId: string }).messageId
-            : undefined;
+      const projectDeliveredUserTurn = (deliveredRunId?: string, messageId?: string) => {
         setMessagesBySession((prev) => {
           const current = prev[sessionId] ?? [];
           const next = appendOptimisticSteeredMessage(current, {
             messageId,
             requestId: clientRequestId,
             text: trimmed,
-            runId: res.runId,
+            runId: deliveredRunId,
           });
           if (next === current) return prev;
           return { ...prev, [sessionId]: next };
@@ -889,15 +885,18 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           void ctrl
             .loadPage(botId, sessionId)
             .then((page) => {
-              if (activeHostRef.current?.hostId !== hostId) return;
+              if (activeHostRef.current?.hostId !== hostId || chatCtrlRef.current !== ctrl) return;
               nextBeforeSeqRef.current[sessionId] = page.nextBeforeSeq;
               setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
               setProjectedSessionMessages(sessionId, page.messages);
             })
             .catch(() => {
-              // Best-effort post-steer history refresh.
+              // Best-effort post-steer/queue history refresh.
             });
         }
+      };
+      if (res.delivery === 'steered') {
+        projectDeliveredUserTurn(res.runId, res.messageId);
         return res;
       }
       if (res.delivery === 'queued' && res.runId) {
@@ -906,6 +905,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...prev,
           [sessionId]: [...(prev[sessionId] ?? []), { runId: res.runId!, text: trimmed }],
         }));
+        projectDeliveredUserTurn(res.runId, res.messageId);
       }
       return res;
     },

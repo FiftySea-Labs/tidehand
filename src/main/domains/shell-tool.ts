@@ -8,6 +8,7 @@ import {
   buildDesktopInputShellBlockedDetails,
   detectDesktopInputShellBypass,
 } from '../capabilities/desktop-input-guard';
+import { limitProcessOutputDrain } from '../models/process';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
@@ -414,6 +415,8 @@ export async function executeRunShell(
       // Scrub temporary env map references immediately after spawning the child process.
       scrubInjectedEnv();
     }
+
+    limitProcessOutputDrain(child);
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];

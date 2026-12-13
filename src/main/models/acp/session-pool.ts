@@ -41,15 +41,27 @@ const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 export class AcpSessionPool {
   private readonly entries = new Map<string, WarmAcpSession>();
   private readonly maxEntries: number;
+  private readonly sweepIntervalMs: number;
   private readonly now: () => number;
-  private readonly timer: NodeJS.Timeout;
+  private timer?: NodeJS.Timeout;
 
   constructor(options: AcpSessionPoolOptions = {}) {
     this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_WARM_SESSIONS);
     this.now = options.now ?? (() => Date.now());
-    const interval = Math.max(1_000, options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS);
-    this.timer = setInterval(() => this.sweepIdle(), interval);
+    this.sweepIntervalMs = Math.max(1_000, options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS);
+  }
+
+  private ensureTimer(): void {
+    if (this.timer || this.entries.size === 0) return;
+    this.timer = setInterval(() => this.sweepIdle(), this.sweepIntervalMs);
     this.timer.unref();
+  }
+
+  private stopTimerIfEmpty(): void {
+    if (this.timer && this.entries.size === 0) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
   }
 
   get size(): number {
@@ -62,6 +74,7 @@ export class AcpSessionPool {
 
     if (!entry.client.isAlive()) {
       this.entries.delete(key);
+      this.stopTimerIfEmpty();
       this.disposeEntry(entry);
       return undefined;
     }
@@ -70,6 +83,7 @@ export class AcpSessionPool {
       return undefined;
     }
     this.entries.delete(key);
+    this.stopTimerIfEmpty();
     // Clear idle disconnect handler before handing ownership back to the caller.
     entry.client.disconnect = undefined;
     return entry;
@@ -103,11 +117,13 @@ export class AcpSessionPool {
     entry.client.disconnect = () => {
       if (this.entries.get(entry.key) === entry) {
         this.entries.delete(entry.key);
+        this.stopTimerIfEmpty();
         this.disposeEntry(entry);
       }
     };
     entry.lastUsedAt = this.now();
     this.entries.set(entry.key, entry);
+    this.ensureTimer();
   }
 
   sweepIdle(): number {
@@ -126,6 +142,7 @@ export class AcpSessionPool {
         evicted += 1;
       }
     }
+    this.stopTimerIfEmpty();
     return evicted;
   }
 
@@ -136,10 +153,28 @@ export class AcpSessionPool {
         this.disposeEntry(entry);
       }
     }
+    this.stopTimerIfEmpty();
+  }
+
+  evictSession(sessionId: string): number {
+    if (!sessionId) return 0;
+    let evicted = 0;
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (entry.sessionId === sessionId) {
+        this.entries.delete(key);
+        this.disposeEntry(entry);
+        evicted += 1;
+      }
+    }
+    this.stopTimerIfEmpty();
+    return evicted;
   }
 
   close(): void {
-    clearInterval(this.timer);
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
     for (const entry of this.entries.values()) {
       this.disposeEntry(entry);
     }

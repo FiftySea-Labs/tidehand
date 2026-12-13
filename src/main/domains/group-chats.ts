@@ -480,7 +480,7 @@ export function createGroupChats(
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
-    const windowTokens = resolveContextWindow(store, activeSelection);
+    const windowTokens = resolveContextWindow(store, explicitSelection);
     const remembered = memory(bot.id);
     const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
     const essentialPool = memoryAllowed
@@ -698,6 +698,7 @@ export function createGroupChats(
         allowShell: groupCapabilitySnapshot.allowShell,
         computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
+        capabilitySnapshot: groupCapabilitySnapshot,
         rosterFingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(groupProbes?.dataRoot ? { dataRoot: groupProbes.dataRoot } : {}),
@@ -783,9 +784,7 @@ export function createGroupChats(
       });
     }
 
-    if (groupRoundId) {
-      refreshRoundState(groupRoundId);
-    }
+    if (groupRoundId) refreshRoundState(groupRoundId);
 
     extras?.onGroupChanged?.(groupChatId, groupSessionId);
   }

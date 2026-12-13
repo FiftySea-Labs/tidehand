@@ -45,6 +45,22 @@ import {
   type RuntimeOutput,
 } from './types';
 
+const PI_VALID_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+/**
+ * Normalizes and clamps reasoning effort tiers for Pi RPC (`set_thinking_level`)
+ * and outbound provider compatibility. Codex-only tiers such as `persistent` clamp
+ * to `xhigh` on Responses/Anthropic protocols and `high` on Chat/other protocols.
+ */
+export function normalizePiEffort(effort: string | undefined, protocol?: ModelProtocol): string | undefined {
+  const trimmed = effort?.trim().toLowerCase();
+  if (!trimmed || trimmed === 'none') return undefined;
+  if (trimmed === 'persistent') {
+    return protocol === 'openai-responses' || protocol === 'anthropic-messages' ? 'xhigh' : 'high';
+  }
+  return PI_VALID_EFFORTS.has(trimmed) ? trimmed : undefined;
+}
+
 export function bridgeSource(
   baseUrl: string,
   tools: { name: string; description?: string; inputSchema: Data }[],
@@ -361,8 +377,15 @@ export function createPi(
           Number.isFinite(input.autoCompactTargetTokens) &&
           input.autoCompactTargetTokens > 0 &&
           modelWindow > 1024;
+        const effectiveEffort = normalizePiEffort(input.effort, protocol);
+        const proxyInput =
+          input.effort === 'none'
+            ? input
+            : effectiveEffort !== input.effort
+              ? { ...input, effort: effectiveEffort }
+              : input;
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
-        const proxy = await piProxy(input, {
+        const proxy = await piProxy(proxyInput, {
           onActivity: () => activeComplete?.touch(),
           holdIdle: () => (activeComplete ? activeComplete.hold() : () => {}),
           nativeAutoCompactionEnabled: enableAutoCompaction,
@@ -400,7 +423,7 @@ export function createPi(
                       name: input.modelId,
                       type: 'chat',
                       input: ['text', 'image'],
-                      reasoning: Boolean(input.effort && input.effort !== 'none'),
+                      reasoning: Boolean(effectiveEffort),
                       contextWindow: modelWindow,
                       maxTokens: effectiveMaxTokens,
                       compat: {
@@ -409,7 +432,7 @@ export function createPi(
                         requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
                         ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
                       },
-                      ...(input.effort && input.effort !== 'none'
+                      ...(effectiveEffort
                         ? {
                             thinkingLevelMap: {
                               low: 'low',
@@ -509,8 +532,8 @@ export function createPi(
           } else {
             await client.call('set_auto_compaction', { enabled: false });
           }
-          if (input.effort && input.effort !== 'none') {
-            await client.call('set_thinking_level', { level: input.effort });
+          if (effectiveEffort) {
+            await client.call('set_thinking_level', { level: effectiveEffort });
           }
 
           const complete = completion<RuntimeOutput>(input.signal, () => {

@@ -211,6 +211,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   const allBuiltinSpecs: BuiltinToolSpec[] = [];
   const mcpToolServerMap: Record<string, string> = {};
   const trackedToolsByServer = new Map<string, string[]>();
+  const eagerMcpServerIds = new Set<string>();
 
   const runOutputDir = typeof prepared.metadata?.runOutputDir === 'string' ? prepared.metadata.runOutputDir : undefined;
   const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths)
@@ -350,7 +351,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             registerSpec(SEARCH_SKILL_REGISTRY_SPEC);
             registerSpec(INSTALL_SKILL_SPEC);
           }
-          if (!extras.skills.hasActiveSkillsFor(run.request.executor)) {
+          if (!extras.skills.hasActiveSkillsFor(run.request.executor, capSnapshot)) {
             registerSpec(READ_SKILL_SPEC);
             registerSpec(READ_SKILL_FILE_SPEC);
           }
@@ -465,7 +466,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
     }
-    if (capSnapshot.byId.skill_runtime.ready && extras?.skills?.hasActiveSkillsFor(run.request.executor)) {
+    if (capSnapshot.byId.skill_runtime.ready && extras?.skills?.hasActiveSkillsFor(run.request.executor, capSnapshot)) {
       // Only promote `read_skill` to direct exposure when the executor has global/managed
       // skills or skills from an explicitly trusted workspace (never solely from untrusted repos).
       const hasTrustedUserSkills =
@@ -572,6 +573,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (shouldDefer) {
           registerSpec(mcpSpec);
         } else {
+          eagerMcpServerIds.add(item.server.id);
           allBuiltinSpecs.push(mcpSpec);
           tools.push({
             name: item.tool.qualifiedName,
@@ -738,6 +740,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   for (const serverId of [...trackedToolsByServer.keys()].sort()) {
     mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
   }
+  const eagerMcpServerStamps: Record<string, string> = {};
+  for (const serverId of [...eagerMcpServerIds].sort()) {
+    eagerMcpServerStamps[serverId] = mcpServerStamps[serverId]!;
+  }
   const deferredToolNames = deferredSpecs.map((spec) => spec.name);
   const runtimeComputerReady = capSnapshot.byId.computer_use.ready;
   const computerUseEnabledForRun =
@@ -752,12 +758,15 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     deferredToolNames,
     computerUseEnabled: computerUseEnabledForRun,
   };
+  // Scope contextFingerprint to the eager/prompt-visible tool and MCP surface so
+  // internal schema/version churn on hidden deferred MCP servers does not bust
+  // owned-session KV caches, while `mcpServerStamps` retains full runtime checks.
   appendContextFingerprintStamp(prepared, [
-    tools.map((tool) => tool.name),
-    deferredToolNames,
+    tools.map((tool) => [tool.name, tool.description, tool.inputSchema ?? null]),
+    deferredSpecs.filter((spec) => spec.domain !== 'mcp').map((spec) => spec.name),
     authMeta.authorizationStamp,
     Object.entries(authMeta.nonMcpGrantsSnapshot).sort(),
     authMeta.capabilityStamps.browserProfileDigest,
-    mcpServerStamps,
+    eagerMcpServerStamps,
   ]);
 }

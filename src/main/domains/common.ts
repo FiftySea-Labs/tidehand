@@ -3,6 +3,7 @@ import { HostError, type Data, type Item, type ModelSelection, type Store } from
 
 export const terminal = new Set(['succeeded', 'partial', 'failed', 'cancelled', 'interrupted']);
 export const id = randomUUID;
+export const MAX_CONVERSATION_MESSAGE_CHARS = 100_000;
 
 function valueType(value: unknown): string {
   if (value === null) return 'null';

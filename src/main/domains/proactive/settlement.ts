@@ -84,21 +84,49 @@ export function applyOpenLoopUpdates(
   return pruneOpenLoops(updated, nowMs);
 }
 
+const QUIET_NO_UPDATE_TOOL_NAMES = new Set(['schedule_report_no_update', 'proactive_stay_silent']);
+
+/**
+ * Returns true when an automated scheduled/proactive/webhook run already recorded an
+ * explicit quiet `noUpdate` via `schedule_report_no_update` or `proactive_stay_silent`,
+ * received zero user steers, and only hit `MODEL_TOOL_LOOP_DETECTED` on a trailing spin.
+ */
+export function isQuietTrailingToolLoop(
+  run: Pick<Run, 'status' | 'error' | 'request' | 'result' | 'steps' | 'steeredInputs'>,
+  hasStagedNoUpdate: boolean,
+): boolean {
+  if (run.status !== 'failed' || run.error !== 'MODEL_TOOL_LOOP_DETECTED') return false;
+  if (Array.isArray(run.steeredInputs) && run.steeredInputs.length > 0) return false;
+  const trigger = run.request.trigger;
+  if (trigger === 'schedule_trial' || run.request.origin?.manualTest === true) return false;
+  const isAutomated = trigger === 'schedule' || trigger === 'proactive' || run.request.origin?.kind === 'webhook';
+  if (!isAutomated) return false;
+  if (hasStagedNoUpdate || run.result?.noUpdate === true) return true;
+  return Boolean(
+    run.steps?.some(
+      (step) => step.kind === 'tool' && step.status === 'confirmed' && QUIET_NO_UPDATE_TOOL_NAMES.has(step.name),
+    ),
+  );
+}
+
 export interface SettleProactiveRunOptions {
   hasDeliverableAttachments?: boolean;
+}
+
+export interface ProactiveSettleOutcome {
+  suppressChatMessage?: boolean;
+  deferredToBriefing?: boolean;
+  feedbackBlock?: ProactiveFeedbackUiBlock;
+  urgent?: boolean;
+  nextDigest?: string;
+  runPatch?: Partial<Run>;
 }
 
 export function settleProactiveRun(
   deps: SettlementDeps,
   run: Run,
   options?: SettleProactiveRunOptions,
-): {
-  suppressChatMessage?: boolean;
-  deferredToBriefing?: boolean;
-  feedbackBlock?: ProactiveFeedbackUiBlock;
-  urgent?: boolean;
-  nextDigest?: string;
-} {
+): ProactiveSettleOutcome {
   const {
     store,
     nowFn,
@@ -353,8 +381,34 @@ export function settleProactiveRun(
     Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: ProactiveLoopUpdate[] }
   >(STORE_TABLES.flow_no_update_stage, run.id);
   const hasGuardrailAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);
+  const quietTrailingLoop = !hasGuardrailAlert && isQuietTrailingToolLoop(run, Boolean(silentStage));
+  const effectiveFailed = failed && !quietTrailingLoop;
   const silentByDefault = run.request.input?.silentByDefault === true;
-  const noUpdate = run.result?.noUpdate === true;
+  const noUpdate = run.result?.noUpdate === true || quietTrailingLoop;
+
+  const quietLoopRunPatch: Partial<Run> | undefined = quietTrailingLoop
+    ? {
+        status: 'succeeded',
+        error: undefined,
+        errorDetail: undefined,
+        switchOffer: undefined,
+        needsVerification: undefined,
+        modelRetryAt: undefined,
+        result: {
+          ...(run.result ?? {}),
+          noUpdate: true,
+          ...(silentStage?.reason ? { noUpdateReason: silentStage.reason } : {}),
+          ...(silentStage?.nextDigest ? { nextDigest: silentStage.nextDigest } : {}),
+          ...(silentStage?.innerJournal ? { proactiveInnerJournal: silentStage.innerJournal } : {}),
+          ...(Array.isArray(silentStage?.loopUpdates) && silentStage.loopUpdates.length > 0
+            ? { proactiveLoopUpdates: silentStage.loopUpdates }
+            : {}),
+        },
+      }
+    : undefined;
+  if (quietTrailingLoop && silentStage) {
+    store.remove(STORE_TABLES.flow_no_update_stage, run.id);
+  }
 
   // Persist innerJournal / lastCheckDigest, loopUpdates, and advance checked overdue open loops
   // so remaining open loops follow natural rhythm instead of re-triggering every 5 minutes.
@@ -376,7 +430,7 @@ export function settleProactiveRun(
     store.transaction(() => {
       const cfg = getConfig(botId);
       const qh = effectiveQuietHours(botId);
-      if (failed && !isManualRun) {
+      if (effectiveFailed && !isManualRun) {
         const failures = (cfg.consecutiveFailures ?? 0) + 1;
         let backoffTarget = nowMs + computeFailureBackoffMs(failures);
         if (qh.enabled && isInQuietHours(backoffTarget, qh)) {
@@ -399,7 +453,7 @@ export function settleProactiveRun(
       });
       let nextLoops = applyOpenLoopUpdates(cfg.openLoops ?? [], loopUpdates, nowMs);
       let advancedOverdue = false;
-      if (!failed) {
+      if (!effectiveFailed) {
         nextLoops = nextLoops.map((loop) => {
           if (loop.status === 'open' && loop.revisitAt <= nowMs) {
             advancedOverdue = true;
@@ -412,7 +466,7 @@ export function settleProactiveRun(
           return loop;
         });
       }
-      const needsResetFailures = !failed && (cfg.consecutiveFailures ?? 0) > 0;
+      const needsResetFailures = !effectiveFailed && (cfg.consecutiveFailures ?? 0) > 0;
       if (nextJournal || loopUpdates?.length || advancedOverdue || needsResetFailures) {
         const updatedCfg: ProactiveConfigRecord = {
           ...cfg,
@@ -421,7 +475,7 @@ export function settleProactiveRun(
             ? { innerJournal: nextJournal.slice(0, 1500), lastCheckDigest: nextJournal.slice(0, 1500) }
             : {}),
           openLoops: nextLoops,
-          ...(!failed ? { consecutiveFailures: 0 } : {}),
+          ...(!effectiveFailed ? { consecutiveFailures: 0 } : {}),
           updatedAt: nowMs,
         };
         if (loopUpdates?.length || advancedOverdue) {
@@ -432,7 +486,7 @@ export function settleProactiveRun(
     });
   }
 
-  if (failed || hasGuardrailAlert) {
+  if (effectiveFailed || hasGuardrailAlert) {
     recordAudit({
       botId,
       runId: run.id,
@@ -482,7 +536,11 @@ export function settleProactiveRun(
       dataSources: queuedBriefing.dataSources,
       tokensUsed,
     });
-    return { suppressChatMessage: true, deferredToBriefing: true };
+    return {
+      suppressChatMessage: true,
+      deferredToBriefing: true,
+      ...(quietLoopRunPatch ? { runPatch: quietLoopRunPatch } : {}),
+    };
   }
 
   const hasSubstantiveScheduleOutput =
@@ -513,7 +571,7 @@ export function settleProactiveRun(
       dataSources: staged?.dataSources ?? [],
       tokensUsed,
     });
-    return { suppressChatMessage: true };
+    return { suppressChatMessage: true, ...(quietLoopRunPatch ? { runPatch: quietLoopRunPatch } : {}) };
   }
 
   const urgent = staged?.urgent === true || run.request.origin?.urgent === true;

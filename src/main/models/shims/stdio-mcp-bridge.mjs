@@ -130,6 +130,8 @@ function forwardToMcp(frame, rawBody, useLsp) {
                 sendTransportError(frame, `MCP bridge HTTP ${status}`, useLsp);
               }
             }
+          } else if (status < 200 || status >= 300) {
+            sendTransportError(frame, `MCP bridge HTTP ${status}`, useLsp);
           }
           finish();
         });

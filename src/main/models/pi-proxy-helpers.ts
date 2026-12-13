@@ -5,7 +5,13 @@ import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../contex
 import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError } from './chatgpt-siwc-adapter';
 import { parseRetryAfterMs } from './model-compat';
-import { isContentFilteredErrorMessage, isContextOverflowErrorMessage, record, type RuntimeInput } from './types';
+import {
+  isContentFilteredErrorMessage,
+  isContextOverflowErrorMessage,
+  isQuotaExhaustedErrorMessage,
+  record,
+  type RuntimeInput,
+} from './types';
 
 export interface SummarizedProxyError {
   errorName?: string;
@@ -325,6 +331,7 @@ export function classifyPiProxyHttpError(params: {
   let siwcErrorCode: string | undefined;
   let overflowErrorText: string | undefined;
   let contentFilteredErrorText: string | undefined;
+  let quotaExhaustedErrorText: string | undefined;
   if (!ok) {
     if (isChatGptSiwc) {
       siwcErrorCode = isContextOverflowErrorMessage(rawErrorBody)
@@ -338,6 +345,11 @@ export function classifyPiProxyHttpError(params: {
       overflowErrorText = rawErrorBody;
     } else if ((status === 400 || status === 422 || status === 451) && isContentFilteredErrorMessage(rawErrorBody)) {
       contentFilteredErrorText = rawErrorBody;
+    } else if (
+      (status === 400 || status === 402 || status === 403 || status === 429 || status === 500) &&
+      isQuotaExhaustedErrorMessage(rawErrorBody)
+    ) {
+      quotaExhaustedErrorText = rawErrorBody;
     }
   }
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
@@ -347,27 +359,35 @@ export function classifyPiProxyHttpError(params: {
       ? 'MODEL_CONTEXT_OVERFLOW'
       : contentFilteredErrorText
         ? 'MODEL_CONTENT_FILTERED'
-        : status >= 300 && status < 400
-          ? 'MODEL_REDIRECT_BLOCKED'
-          : status === 401 || status === 403
-            ? 'MODEL_AUTH_FAILED'
-            : status === 402
-              ? 'MODEL_PAYMENT_REQUIRED'
-              : status === 404
-                ? 'MODEL_NOT_FOUND'
-                : status === 429
-                  ? retryAfterHeader === '0'
-                    ? 'MODEL_UPSTREAM_TEMPORARY'
-                    : 'MODEL_RATE_LIMITED'
-                  : status === 502 || status === 503 || status === 529
-                    ? 'MODEL_UPSTREAM_TEMPORARY'
-                    : 'MODEL_ENDPOINT_FAILED');
+        : quotaExhaustedErrorText
+          ? 'MODEL_QUOTA_EXHAUSTED'
+          : status >= 300 && status < 400
+            ? 'MODEL_REDIRECT_BLOCKED'
+            : status === 401 || status === 403
+              ? 'MODEL_AUTH_FAILED'
+              : status === 402
+                ? 'MODEL_PAYMENT_REQUIRED'
+                : status === 404
+                  ? 'MODEL_NOT_FOUND'
+                  : status === 429
+                    ? retryAfterHeader === '0'
+                      ? 'MODEL_UPSTREAM_TEMPORARY'
+                      : 'MODEL_RATE_LIMITED'
+                    : status === 502 || status === 503 || status === 529
+                      ? 'MODEL_UPSTREAM_TEMPORARY'
+                      : 'MODEL_ENDPOINT_FAILED');
   const rejectionProven =
     !accepted &&
     (providerError === 'MODEL_CONTEXT_OVERFLOW' ||
       providerError === 'MODEL_CONTENT_FILTERED' ||
+      providerError === 'MODEL_QUOTA_EXHAUSTED' ||
       [400, 401, 402, 403, 404, 429, 500, 502, 503, 529].includes(status));
-  const sanitizedErrorText = (overflowErrorText ?? contentFilteredErrorText ?? rawErrorBody).trim();
+  const sanitizedErrorText = (
+    overflowErrorText ??
+    contentFilteredErrorText ??
+    quotaExhaustedErrorText ??
+    rawErrorBody
+  ).trim();
   return {
     providerError,
     rejectionProven,
@@ -377,9 +397,11 @@ export function classifyPiProxyHttpError(params: {
         ? 'CONTEXT_LENGTH_EXCEEDED'
         : contentFilteredErrorText
           ? 'CONTENT_FILTERED'
-          : ok
-            ? 'EMPTY_UPSTREAM_BODY'
-            : `HTTP_${status}`,
+          : quotaExhaustedErrorText
+            ? 'QUOTA_EXHAUSTED'
+            : ok
+              ? 'EMPTY_UPSTREAM_BODY'
+              : `HTTP_${status}`,
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
     },

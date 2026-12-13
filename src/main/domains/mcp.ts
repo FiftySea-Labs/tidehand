@@ -15,7 +15,13 @@ import {
 import { buildModelProxyEnv } from '../models/proxy-env';
 import { redactText } from '../diagnostics/redact';
 import { bool, digest, id, object, optionalText, sortByCodeUnit, text, version } from './common';
-import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
+import {
+  createHttpSessionPool,
+  HttpMcpConnection,
+  normalizeRemoteMcpUrl,
+  sanitizeUrlForLog,
+  type McpTransport,
+} from './mcp-http';
 import type { DnsLookupFn } from './net-guard';
 import {
   discoverLocalCliMcpConfigs,
@@ -276,15 +282,19 @@ function logMcpDiagnostic(stage: string, server: McpServerRecord, error: unknown
   });
 }
 
-async function initializeConnection(connection: McpTransport): Promise<{ protocol: string; capabilities: Data }> {
+async function initializeConnection(
+  connection: McpTransport,
+  signal?: AbortSignal,
+): Promise<{ protocol: string; capabilities: Data }> {
   let lastError: unknown;
   for (const candidate of REQUESTED_PROTOCOLS) {
     try {
-      const hello = await connection.request('initialize', {
-        protocolVersion: candidate,
-        clientInfo: { name: 'tidehand', version: '0.1' },
-        capabilities: {},
-      });
+      const hello = await connection.request(
+        'initialize',
+        { protocolVersion: candidate, clientInfo: { name: 'tidehand', version: '0.1' }, capabilities: {} },
+        undefined,
+        signal,
+      );
       const protocol = hello.protocolVersion;
       if (typeof protocol !== 'string' || !ACCEPTED_PROTOCOLS.has(protocol)) {
         throw new HostError('MCP_PROTOCOL_UNSUPPORTED', {
@@ -397,9 +407,9 @@ async function listServerTools(
   throw new HostError('MCP_DIRECTORY_LIMIT', { maxPages: MAX_TOOL_PAGES });
 }
 
-async function discover(connection: McpTransport, serverId: string) {
-  const { protocol, capabilities } = await initializeConnection(connection);
-  const tools = await listServerTools(connection, serverId, Boolean(capabilities.tools));
+async function discover(connection: McpTransport, serverId: string, signal?: AbortSignal) {
+  const { protocol, capabilities } = await initializeConnection(connection, signal);
+  const tools = await listServerTools(connection, serverId, Boolean(capabilities.tools), signal);
   return { tools, protocol, hasToolsCapability: Boolean(capabilities.tools) };
 }
 
@@ -409,31 +419,25 @@ function normalizeServerRow(row: McpServerRecord): McpServerRecord {
 }
 
 const DEFAULT_STDIO_IDLE_MS = 120_000;
+const DEFAULT_HTTP_IDLE_MS = 120_000;
 const DEFAULT_HTTP_DISCOVER_CACHE_MS = 5 * 60 * 1000;
-
-interface CachedHttpDirectory {
-  serverVersion: number;
-  environmentIdentity: string;
-  protocol: string;
-  tools: McpToolEntry[];
-  fetchedAt: number;
-}
 
 export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
   lookupImpl?: DnsLookupFn;
   oauthCallbackPort?: number;
   stdioIdleMs?: number;
+  httpIdleMs?: number;
   httpDiscoverCacheMs?: number;
 }
 
 export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackProcess, options?: CreateMcpOptions) {
   const table = 'mcp_servers';
   const connections = new Map<string, Set<McpTransport>>();
-  const httpDiscoverCache = new Map<string, CachedHttpDirectory>();
   const serverRefreshLocks = new Map<string, Promise<void>>();
   const testingServerIds = new Set<string>();
   const stdioIdleMs = options?.stdioIdleMs ?? DEFAULT_STDIO_IDLE_MS;
+  const httpIdleMs = options?.httpIdleMs ?? DEFAULT_HTTP_IDLE_MS;
   const httpDiscoverCacheMs = options?.httpDiscoverCacheMs ?? DEFAULT_HTTP_DISCOVER_CACHE_MS;
   const fetchImpl = options?.fetchImpl;
 
@@ -560,21 +564,47 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
-  const stdioPool = createStdioPool({
-    stdioIdleMs,
-    track,
-    buildStdioEnv,
-    discover,
-    requireCurrent,
-  });
-
-  function evictPooledStdio(serverId: string, reason = 'MCP_SERVER_CHANGED') {
-    stdioPool.evict(serverId, reason);
+  function createHttpConnection(
+    server: McpServerRecord,
+    signal?: AbortSignal,
+    allowDisabled = false,
+  ): HttpMcpConnection {
+    requireCurrent(server, allowDisabled);
+    if (!server.url || !server.accountKey) throw new HostError('MCP_URL_INVALID');
+    if (server.authKind === 'oauth' || server.authKind === 'headers' || server.secretRef) {
+      // Inject secret headers and OAuth bearer tokens directly in-process with
+      // single-retry 401 refresh so upstream credentials never leave the host process.
+      const authorizedFetch = createAuthorizedMcpFetch(
+        () => resolveAuthorizedHttpTarget(server.id, allowDisabled),
+        oauth,
+        fetchImpl,
+        options?.lookupImpl ? { lookupImpl: options.lookupImpl } : undefined,
+      );
+      return new HttpMcpConnection(server.url, {}, signal, authorizedFetch, options?.lookupImpl);
+    }
+    return new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl, options?.lookupImpl);
   }
 
+  const httpPoolTarget = (server: McpServerRecord) => ({
+    serverId: server.id,
+    fingerprint: `${server.version}:${server.environmentIdentity}`,
+    server,
+  });
+  const httpPool = createHttpSessionPool<ReturnType<typeof httpPoolTarget>, McpToolEntry>({
+    httpIdleMs,
+    createConnection: ({ server }) => createHttpConnection(server, undefined, false),
+    discover: (connection, { server }, signal) => discover(connection, server.id, signal),
+    requireCurrent: ({ server }) => requireCurrent(server),
+  });
+  const stdioPool = createStdioPool({ stdioIdleMs, track, buildStdioEnv, discover, requireCurrent });
+  const orphanPendingBoots = (serverId: string) => {
+    stdioPool.orphanPendingBoot(serverId, 'MCP_SERVER_CHANGED');
+    httpPool.orphanPendingBoot(serverId, 'MCP_SERVER_CHANGED');
+  };
+
   function stop(serverId: string) {
-    httpDiscoverCache.delete(serverId);
-    evictPooledStdio(serverId, 'MCP_SERVER_CHANGED');
+    httpPool.evict(serverId, 'MCP_SERVER_CHANGED');
+    stdioPool.evict(serverId, 'MCP_SERVER_CHANGED');
     for (const connection of connections.get(serverId) ?? []) connection.stop('MCP_SERVER_CHANGED');
     connections.delete(serverId);
   }
@@ -605,21 +635,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   ) {
     let connection: McpTransport;
     if (server.transport === 'http') {
-      requireCurrent(server, allowDisabled);
-      if (!server.url || !server.accountKey) throw new HostError('MCP_URL_INVALID');
-      if (server.authKind === 'oauth' || server.authKind === 'headers' || server.secretRef) {
-        // Inject secret headers and OAuth bearer tokens directly in-process with
-        // single-retry 401 refresh so upstream credentials never leave the host process.
-        const authorizedFetch = createAuthorizedMcpFetch(
-          () => resolveAuthorizedHttpTarget(server.id, allowDisabled),
-          oauth,
-          fetchImpl,
-          options?.lookupImpl ? { lookupImpl: options.lookupImpl } : undefined,
-        );
-        connection = new HttpMcpConnection(server.url, {}, signal, authorizedFetch, options?.lookupImpl);
-      } else {
-        connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl, options?.lookupImpl);
-      }
+      connection = createHttpConnection(server, signal, allowDisabled);
     } else {
       const env = await buildStdioEnv(server, allowDisabled);
       connection = new StdioConnection(server.command, server.args, server.cwd, env, signal, track);
@@ -987,7 +1003,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       if (nextDisabled.length > 0) updated.disabledTools = nextDisabled;
       else delete updated.disabledTools;
       const saved = store.put<McpServerRecord>(table, updated);
-      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      orphanPendingBoots(server.id);
       return publicView(saved);
     },
 
@@ -1003,7 +1019,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         version: server.version + 1,
         updatedAt: Date.now(),
       });
-      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      orphanPendingBoots(server.id);
       return publicView(saved);
     },
 
@@ -1018,7 +1034,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       if (trusted) updated.trustReadOnlyHint = true;
       else delete updated.trustReadOnlyHint;
       const saved = store.put<McpServerRecord>(table, updated);
-      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      orphanPendingBoots(server.id);
       return publicView(saved);
     },
 
@@ -1048,8 +1064,8 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
     'tools.testConnection': async (input) => {
       const server = requested(input);
-      httpDiscoverCache.delete(server.id);
-      evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
+      httpPool.evict(server.id, 'MCP_SERVER_CHANGED');
+      stdioPool.evict(server.id, 'MCP_SERVER_CHANGED');
       testingServerIds.add(server.id);
       try {
         const found = await connect(server, undefined, 'test', (connection) => discover(connection, server.id), true);
@@ -1409,7 +1425,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         }
       }
       if (!match) {
-        httpDiscoverCache.delete(server.id);
+        httpPool.invalidateToolsCache(server.id);
         return { match: undefined as McpToolEntry | undefined, prevMatch };
       }
       if (tool.schemaDigest !== match.schemaDigest && match.riskEscalated !== true) {
@@ -1492,12 +1508,34 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  function withServerPool<T>(
+    server: McpServerRecord,
+    signal: AbortSignal | undefined,
+    work: (
+      session: {
+        connection: McpTransport;
+        protocol: string;
+        hasToolsCapability: boolean;
+        tools: McpToolEntry[];
+        directoryVersion: number;
+        toolsFetchedAt?: number;
+      },
+      freshlyDiscovered: boolean,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return server.transport === 'stdio'
+      ? stdioPool.withPooled(server, signal, (session) => work(session, false))
+      : httpPool.withPooledRetry(httpPoolTarget(server), signal, (session, meta) =>
+          work(session, meta.freshlyDiscovered),
+        );
+  }
+
   async function invoke(
     found: NonNullable<ReturnType<typeof find>>,
     data: Data,
     signal: AbortSignal,
     revalidate: (context?: { driftApproved?: boolean; trustedBypass?: boolean }) => void,
-    executorKey = 'host',
+    _executorKey = 'host',
     onRiskEscalated?: (
       updatedTool: McpToolEntry,
       driftSummary: McpToolDriftSummary,
@@ -1506,77 +1544,40 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     const { server, tool } = found;
     if (signal.aborted) throw new HostError('RUN_CANCELLED');
     try {
-      if (server.transport === 'stdio') {
-        return await stdioPool.withPooled(server, signal, async (session) => {
-          if (
-            session.directoryVersion !== session.connection.directoryVersion ||
-            isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
-          ) {
-            const refreshedTools = await listServerTools(
-              session.connection,
-              server.id,
-              session.hasToolsCapability,
-              signal,
-            );
-            session.tools = refreshedTools;
-            session.directoryVersion = session.connection.directoryVersion;
-          }
-          if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          const args = await reconcileDiscoveredTool(
-            server,
-            tool,
-            session.tools,
-            session.protocol,
-            data,
-            revalidate,
-            onRiskEscalated,
-          );
-          if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          return await session.connection.request('tools/call', { name: tool.name, arguments: args }, 60_000, signal);
-        });
-      }
-
-      return await connect(server, signal, executorKey, async (connection) => {
-        const cached = httpDiscoverCache.get(server.id);
-        let currentTools: McpToolEntry[];
-        let currentProtocol: string;
-        const cacheHit =
-          httpDiscoverCacheMs > 0 &&
-          Boolean(cached) &&
-          cached!.serverVersion === server.version &&
-          cached!.environmentIdentity === server.environmentIdentity &&
-          Date.now() - cached!.fetchedAt < httpDiscoverCacheMs;
-        if (cacheHit && cached && !isArgumentsInvalidForCachedMatch(cached.tools, tool.name, data)) {
-          const init = await initializeConnection(connection);
-          currentProtocol = init.protocol;
-          currentTools = cached.tools;
-        } else {
-          if (cacheHit) {
-            httpDiscoverCache.delete(server.id);
-          }
-          const current = await discover(connection, server.id);
-          currentProtocol = current.protocol;
-          currentTools = current.tools;
-          if (httpDiscoverCacheMs > 0) {
-            httpDiscoverCache.set(server.id, {
-              serverVersion: server.version,
-              environmentIdentity: server.environmentIdentity,
-              protocol: current.protocol,
-              tools: current.tools,
-              fetchedAt: Date.now(),
-            });
-          }
+      const discovered = await withServerPool(server, signal, async (session, freshlyDiscovered) => {
+        const needsRefresh =
+          server.transport === 'stdio'
+            ? session.directoryVersion !== session.connection.directoryVersion ||
+              isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
+            : !freshlyDiscovered &&
+              (httpDiscoverCacheMs <= 0 ||
+                session.directoryVersion !== session.connection.directoryVersion ||
+                Date.now() - (session.toolsFetchedAt ?? 0) >= httpDiscoverCacheMs ||
+                !session.tools.some((item) => item.name === tool.name) ||
+                isArgumentsInvalidForCachedMatch(session.tools, tool.name, data));
+        if (needsRefresh) {
+          session.tools = await listServerTools(session.connection, server.id, session.hasToolsCapability, signal);
+          session.directoryVersion = session.connection.directoryVersion;
+          if (server.transport === 'http') session.toolsFetchedAt = Date.now();
         }
-        const args = await reconcileDiscoveredTool(
-          server,
-          tool,
-          currentTools,
-          currentProtocol,
-          data,
-          revalidate,
-          onRiskEscalated,
-        );
-        return connection.request('tools/call', { name: tool.name, arguments: args }, 60_000, signal);
+        return { tools: session.tools, protocol: session.protocol };
+      });
+      if (signal.aborted) throw new HostError('RUN_CANCELLED');
+      // Release the discovery pool lease BEFORE reconcileDiscoveredTool / onRiskEscalated so
+      // potentially long human approval waits never pin a pooled stdio or HTTP session slot.
+      const args = await reconcileDiscoveredTool(
+        server,
+        tool,
+        discovered.tools,
+        discovered.protocol,
+        data,
+        revalidate,
+        onRiskEscalated,
+      );
+      if (signal.aborted) throw new HostError('RUN_CANCELLED');
+      return await withServerPool(server, signal, async (session) => {
+        if (signal.aborted) throw new HostError('RUN_CANCELLED');
+        return await session.connection.request('tools/call', { name: tool.name, arguments: args }, 60_000, signal);
       });
     } catch (error) {
       let enriched: unknown = error;
@@ -1614,20 +1615,13 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     serverId: string,
     uri: string,
     signal: AbortSignal | undefined,
-    executorKey = 'host',
+    _executorKey = 'host',
   ): Promise<{ uri: string; mimeType: string; html: string }> {
     if (!uri.startsWith('ui://') || uri.length > 2000) throw new HostError('MCP_RESOURCE_URI_INVALID');
     const server = get(serverId);
     requireCurrent(server);
-    if (server.transport === 'stdio') {
-      return stdioPool.withPooled(server, signal, async (session) => {
-        const res = await session.connection.request('resources/read', { uri }, 15_000, signal);
-        return parseUiResourceResponse(uri, res);
-      });
-    }
-    return connect(server, signal, executorKey, async (connection) => {
-      await initializeConnection(connection);
-      const res = await connection.request('resources/read', { uri }, 15_000, signal);
+    return withServerPool(server, signal, async (session) => {
+      const res = await session.connection.request('resources/read', { uri }, 15_000, signal);
       return parseUiResourceResponse(uri, res);
     });
   }
@@ -1667,6 +1661,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   }
 
   function close() {
+    httpPool.closeAll();
     stdioPool.closeAll();
     for (const key of [...connections.keys()]) stop(key);
     oauth.close();

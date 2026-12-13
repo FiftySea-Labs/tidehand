@@ -744,6 +744,7 @@ test('R8-P2-1: buildClaudeSandboxSettings enables sandbox for non-trusted shell 
     allowUnsandboxedCommands: false,
     failIfUnavailable: true,
     filesystem: { allowWrite: [ws, extra] },
+    network: { allowedDomains: [] },
   });
 
   const linuxSandbox = buildClaudeSandboxSettings(baseProfile, { platform: 'linux' });

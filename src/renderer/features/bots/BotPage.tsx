@@ -82,6 +82,13 @@ import type {
 import '../../shared/execution/execution.css';
 import './bots.css';
 
+const UNCERTAIN_STEER_ERROR_RE =
+  /^(?:TRANSPORT_(?:CLOSED|ABORTED|DISCONNECTED)|SESSION_CLOSED|RPC_TIMEOUT|TIMEOUT|REMOTE_RESULT_UNKNOWN|HOST_OFFLINE|REMOTE_(?:HOST_)?OFFLINE|RELAY_UNAVAILABLE|NETWORK_ERROR|SOCKET_CLOSED|CONNECTION_(?:CLOSED|LOST)|DISCONNECTED|RECONNECTING|NOT_CONNECTED|SERVICE_UNAVAILABLE|UNAVAILABLE|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)$/;
+const isUncertainSteerError = (err: unknown): boolean => {
+  const code = err instanceof HostFailure ? err.code : (err as { code?: unknown } | null)?.code;
+  return typeof code !== 'string' || !code.trim() || UNCERTAIN_STEER_ERROR_RE.test(code.trim().toUpperCase());
+};
+
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
@@ -681,16 +688,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     );
   }
 
-  function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
+  async function send(
+    messageText: string,
+    attachmentIds: string[],
+    contextRefs?: StructuredContextRef[],
+  ): Promise<boolean> {
     if (
       (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
       props.bot.archived ||
       session()?.archived ||
       burningAnnotations()
     )
-      return;
+      return false;
     const replyId = replyTo()?.id;
-    void action.execute(
+    let succeeded = false;
+    await action.execute(
       async () => {
         let finalIds = attachmentIds;
         try {
@@ -711,6 +723,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         });
       },
       (result) => {
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
@@ -721,12 +734,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         refreshHostViews();
       },
     );
+    return succeeded;
   }
 
-  function steer(messageText: string, attachmentIds: string[]) {
+  const steerOutbox = new Map<string, string>();
+  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
     const sid = selected();
-    if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(
+    if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
+    const steerKey = `${props.bot.id}:${sid}:${messageText}:${attachmentIds.join(',')}`;
+    let succeeded = false;
+    await action.execute(
       async () => {
         let finalIds = attachmentIds;
         try {
@@ -735,30 +752,46 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           showNotice(t('desktop.bots.failedToRenderImageAnnotations2'), undefined, 'error');
           throw new Error('ANNOTATION_BURN_FAILED');
         }
+        const reqId = steerOutbox.get(steerKey) ?? requestId();
+        if (!steerOutbox.has(steerKey)) {
+          if (steerOutbox.size >= 32) steerOutbox.delete(steerOutbox.keys().next().value!);
+          steerOutbox.set(steerKey, reqId);
+        }
         return invoke<SteerDeliveryResult>('runs.steerActive', {
           botId: props.bot.id,
           sessionId: sid,
+          requestId: reqId,
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+        }).catch((err) => {
+          if (!isUncertainSteerError(err)) steerOutbox.delete(steerKey);
+          throw err;
         });
       },
       (result) => {
+        steerOutbox.delete(steerKey);
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
         refreshHostViews();
-        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
-        else if (result.delivery === 'queued')
+        if (result.delivery === 'steered') {
+          showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
+        } else if (result.delivery === 'queued' && result.reason === 'STEER_UNSUPPORTED') {
           showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
+        } else if (result.delivery === 'queued') {
+          showNotice(t('desktop.bots.queuedFirstForNextTurn'));
+        }
       },
     );
+    return succeeded;
   }
 
   function sendStarterPrompt(promptText: string) {
     if (starterSending() || action.pending() || inProgress() || props.bot.archived || session()?.archived) return;
     setStarterSending(true);
-    send(promptText, []);
+    void send(promptText, []);
   }
 
   const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);

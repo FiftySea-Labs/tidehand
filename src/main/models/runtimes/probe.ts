@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
@@ -8,13 +8,18 @@ import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import { compareSemver, parseSemverString, type ManagedRuntime } from '../../../shared/model-runtimes';
 import { assertCodexThreadPermissions, codexThreadPermissions } from '../codex-permissions';
-import { type ChildProcesses, processEnv, ProtocolClient, workspace } from '../process';
+import { type ChildProcesses, limitProcessOutputDrain, processEnv, ProtocolClient, workspace } from '../process';
 import type { RuntimeAsset } from './assets';
 import { MANAGED_RUNTIME_PROBE_SPECS, MIN_SUPPORTED_RUNTIME_VERSIONS, piRpcArguments } from './probe-specs';
 
 export { MIN_SUPPORTED_RUNTIME_VERSIONS, piRpcArguments };
 
-const execute = promisify(execFile);
+const execFileAsync = promisify(execFile);
+function execute(file: string, args: readonly string[], options: ExecFileOptions & { encoding?: BufferEncoding }) {
+  const promise = execFileAsync(file, args, options);
+  limitProcessOutputDrain(promise.child);
+  return promise;
+}
 const shellPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
 
 export async function fileDigest(file: string) {

@@ -211,7 +211,7 @@ test('R5-18: Mobile botChatController propagates resolvedAttentionId for queue-o
   assert.equal(nativeRes.delivery, 'answered_input');
   assert.equal(nativeRes.resolvedAttentionId, 'att-ask-2');
 
-  // 4. P1-3: steerOrQueue forwards caller-provided requestId (native steer + queue-only fallback) and cleans steerOutbox on error.
+  // 4. P1-3: steerOrQueue preserves steerOutbox requestId across transient error retries and clears it only on success.
   const seenSteerReqIds: string[] = [];
   let failNextSteer = true;
   let seq = 0;
@@ -229,13 +229,16 @@ test('R5-18: Mobile botChatController propagates resolvedAttentionId for queue-o
     }) as never,
     () => `gen-id-${++seq}`,
   );
-  // Without explicit requestId, transient error cleans steerOutbox so next call gets a fresh generated id.
+  // Without explicit requestId, retry after transient error reuses the same steerOutbox requestId;
+  // only after success is steerOutbox cleared so a subsequent distinct steer gets a fresh id.
   await assert.rejects(() =>
     idempotentSteerCtrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry fresh' }),
   );
   await idempotentSteerCtrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry fresh' });
-  assert.equal(seenSteerReqIds.length, 2);
-  assert.notEqual(seenSteerReqIds[0], seenSteerReqIds[1]);
+  await idempotentSteerCtrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry fresh' });
+  assert.equal(seenSteerReqIds.length, 3);
+  assert.equal(seenSteerReqIds[0], seenSteerReqIds[1]);
+  assert.notEqual(seenSteerReqIds[1], seenSteerReqIds[2]);
 
   // With explicit clientRequestId, failed live steer + outbox flush reuse the exact same requestId.
   const explicitClientReqId = 'req-fixed-steer-1';

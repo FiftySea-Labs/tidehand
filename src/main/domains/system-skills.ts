@@ -13,12 +13,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import type { CapabilityId } from '../capabilities/registry';
+import type { Data, Item, ObjectRef, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import type { CapabilityId, CapabilityReadinessCode, CapabilitySnapshot } from '../capabilities/registry';
 import { createLogger } from '../diagnostics/logger';
 import { parseSkillFrontmatter as parseCanonicalSkillFrontmatter } from '../skills/frontmatter';
 import { readSystemSkillReference, resolveSystemSkillsSourceDir } from '../skills/system-skill-references';
 
 export { readSystemSkillReference, resolveSystemSkillsSourceDir };
+
+const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
 
 const systemSkillsLog = createLogger('domains:system-skills');
 
@@ -72,6 +76,24 @@ export const SYSTEM_SKILL_MANIFEST: readonly SystemSkillDeclaration[] = [
 ] as const;
 
 const MANIFEST_BY_SLUG = new Map(SYSTEM_SKILL_MANIFEST.map((item) => [item.slug, item]));
+
+export const SYSTEM_SKILL_CAPABILITY_MAP: Readonly<Record<string, CapabilityId>> = Object.freeze(
+  Object.fromEntries(SYSTEM_SKILL_MANIFEST.map((item) => [item.slug, item.capabilityId])) as Record<
+    string,
+    CapabilityId
+  >,
+);
+
+/**
+ * Capability readiness states where the user has explicitly enabled the capability
+ * but OS permissions or local driver setup are still pending; retaining the matching
+ * System Skill lets the assistant guide troubleshooting and deep-link to Settings.
+ */
+const SETUP_GUIDANCE_READINESS_STATUSES: ReadonlySet<CapabilityReadinessCode> = new Set([
+  'missing_os_permission',
+  'driver_not_installed',
+  'driver_not_running',
+]);
 
 export interface MaterializedSystemSkill {
   id: string;
@@ -734,12 +756,134 @@ export function materializeSystemSkills(options?: {
 }
 
 /**
- * Checks whether a materialized System Skill should be visible on the current OS
- * and for the given executor kind.
+ * Checks whether a materialized System Skill is allowed by the current run's
+ * `CapabilitySnapshot`. Filters out skills whose mapped capability is explicitly
+ * not ready (`disabled_globally`, `opted_out_for_executor`, `unsupported_platform`,
+ * `blocked_by_origin`, `blocked_by_plan_mode`, `missing_workspace`), while keeping
+ * skills whose capability is user-enabled and awaiting OS permissions or driver setup.
+ */
+export function isSystemSkillAllowedByCapabilities(
+  skill: Pick<MaterializedSystemSkill, 'slug'> & { capabilityId?: CapabilityId },
+  capabilitySnapshot?: CapabilitySnapshot,
+): boolean {
+  if (!capabilitySnapshot?.byId) return true;
+  const capabilityId = skill.capabilityId ?? SYSTEM_SKILL_CAPABILITY_MAP[skill.slug];
+  if (!capabilityId) return true;
+  const evaluation = capabilitySnapshot.byId[capabilityId];
+  if (!evaluation || evaluation.ready) return true;
+  return SETUP_GUIDANCE_READINESS_STATUSES.has(evaluation.status);
+}
+
+/**
+ * Extracts a validated `CapabilitySnapshot` from `prepared.metadata` when present.
+ */
+export function resolvePreparedCapabilitySnapshot(metadata?: Data): CapabilitySnapshot | undefined {
+  const raw = metadata?.capabilitySnapshot;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const byId = (raw as { byId?: unknown }).byId;
+  if (!byId || typeof byId !== 'object' || Array.isArray(byId)) return undefined;
+  return raw as CapabilitySnapshot;
+}
+
+/**
+ * Filters system skill candidates for `skills.decorate`, honoring an explicit
+ * `CapabilitySnapshot` when attached on `prepared.metadata`, or falling back to
+ * `computerUseEnabled === false` + store settings when callers omit the snapshot.
+ */
+export function filterSystemSkillsForPrepared(
+  store: Store,
+  executor: ObjectRef,
+  candidates: readonly MaterializedSystemSkill[],
+  metadata?: Data,
+): MaterializedSystemSkill[] {
+  const snapshot = resolvePreparedCapabilitySnapshot(metadata);
+  if (snapshot) {
+    return candidates.filter((entry) => isSystemSkillAllowedByCapabilities(entry, snapshot));
+  }
+  if (metadata?.computerUseEnabled !== false) return [...candidates];
+  const stored = store.get<Item & { enabled?: boolean }>(STORE_TABLES.computer_use_settings, 'computer-use');
+  const computerUseUnavailable =
+    stored?.enabled !== true || Boolean(store.get(COMPUTER_USE_OPTOUTS_TABLE, `${executor.kind}:${executor.id}`));
+  return computerUseUnavailable ? candidates.filter((entry) => entry.capabilityId !== 'computer_use') : [...candidates];
+}
+
+export type SkillCatalogSource = 'system' | 'managed' | 'linked' | 'shared_home' | 'workspace';
+
+export type SkillFingerprintEntry =
+  | { id: string; mode: 'inline'; name: string; digest: string }
+  | {
+      id: string;
+      mode: 'catalog';
+      source: SkillCatalogSource;
+      name: string;
+      description: string;
+      capabilityRefs: string[];
+    };
+
+export interface SkillCatalogCandidate {
+  id: string;
+  version: number;
+  digest: string;
+  source: SkillCatalogSource;
+  name: string;
+  description: string;
+  capabilityRefs?: string[];
+}
+
+/**
+ * Formats and budgets catalog-only skills, recording prompt-scoped metadata
+ * fingerprints (omitting full body digests so body-only edits preserve KV cache).
+ */
+export function collectSkillCatalogEntries(
+  candidates: readonly SkillCatalogCandidate[],
+  maxCatalogChars: number,
+): {
+  trustedCatalogLines: string[];
+  workspaceCatalogLines: string[];
+  active: Array<{ id: string; version: number; digest: string; mode: 'catalog' }>;
+  fingerprintSkills: SkillFingerprintEntry[];
+  diagnostics: Data[];
+} {
+  const trustedCatalogLines: string[] = [];
+  const workspaceCatalogLines: string[] = [];
+  const active: Array<{ id: string; version: number; digest: string; mode: 'catalog' }> = [];
+  const fingerprintSkills: SkillFingerprintEntry[] = [];
+  const diagnostics: Data[] = [];
+  let remaining = maxCatalogChars;
+
+  for (const item of candidates) {
+    const tag = item.source === 'system' ? ' [system]' : item.source === 'workspace' ? ' [workspace]' : '';
+    const line = item.description
+      ? `- [${item.id}] ${item.name}${tag}: ${item.description}`
+      : `- [${item.id}] ${item.name}${tag}`;
+    if (line.length + 1 > remaining) {
+      diagnostics.push({ id: item.id, reason: 'SKILL_CATALOG_LIMIT' });
+      continue;
+    }
+    remaining -= line.length + 1;
+    if (item.source === 'workspace') workspaceCatalogLines.push(line);
+    else trustedCatalogLines.push(line);
+    active.push({ id: item.id, version: item.version, digest: item.digest, mode: 'catalog' });
+    fingerprintSkills.push({
+      id: item.id,
+      mode: 'catalog',
+      source: item.source,
+      name: item.name,
+      description: item.description,
+      capabilityRefs: item.capabilityRefs ?? [],
+    });
+  }
+
+  return { trustedCatalogLines, workspaceCatalogLines, active, fingerprintSkills, diagnostics };
+}
+
+/**
+ * Checks whether a materialized System Skill should be visible on the current OS,
+ * for the given executor kind, and (when provided) under the active `CapabilitySnapshot`.
  */
 export function isSystemSkillEligible(
-  skill: Pick<MaterializedSystemSkill, 'slug' | 'platforms' | 'interactiveOnly'>,
-  options?: { platform?: NodeJS.Platform; executorKind?: 'bot' | 'flow' },
+  skill: Pick<MaterializedSystemSkill, 'slug' | 'platforms' | 'interactiveOnly'> & { capabilityId?: CapabilityId },
+  options?: { platform?: NodeJS.Platform; executorKind?: 'bot' | 'flow'; capabilitySnapshot?: CapabilitySnapshot },
 ): boolean {
   const platform = options?.platform ?? process.platform;
   const decl = MANIFEST_BY_SLUG.get(skill.slug);
@@ -747,6 +891,12 @@ export function isSystemSkillEligible(
   if (platforms?.length && !platforms.includes(platform)) return false;
   if (options?.executorKind === 'flow' && (skill.interactiveOnly ?? decl?.interactiveOnly)) {
     return false;
+  }
+  if (options?.capabilitySnapshot) {
+    return isSystemSkillAllowedByCapabilities(
+      { slug: skill.slug, capabilityId: skill.capabilityId ?? decl?.capabilityId },
+      options.capabilitySnapshot,
+    );
   }
   return true;
 }

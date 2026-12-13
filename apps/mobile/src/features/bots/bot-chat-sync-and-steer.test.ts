@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RemoteRpcClient } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
 import { createBotChatController, normalizeActiveBotRuns } from './botChatStore';
 import { isRunStatusActive } from '../../stores/remoteStores';
 
@@ -248,6 +248,165 @@ test('mobile botChatStore composite bot loader forwards ifNoneMatch/ifNoneMatchS
     const secondCall = mock.calls.at(-1);
     assert.equal(secondCall?.input?.ifNoneMatch, 'etag-s1');
     assert.equal(secondCall?.input?.ifNoneMatchSessionId, 'sess-1');
+  } finally {
+    ctrl.dispose();
+  }
+});
+
+test('mobile botChatStore steerOrQueue preserves steerOutbox requestId across transient errors and returns messageId', async () => {
+  let failOnce = true;
+  let seqId = 0;
+  const mock = createMockRpc(async (action) => {
+    if (action === 'runs.steerCapability') return { mode: 'native', supported: true };
+    if (action === 'runs.steerActive') {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('TRANSIENT_SOCKET_DROP');
+      }
+      return {
+        delivery: 'queued',
+        runId: 'run-steer-retry-1',
+        messageId: 'msg-steer-retry-1',
+        reason: 'ACTIVE_TURN_SETTLED',
+      };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client, () => `steer-id-${++seqId}`);
+  try {
+    await assert.rejects(
+      () => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' }),
+      /TRANSIENT_SOCKET_DROP/,
+    );
+    const retried = await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' });
+    const steerCalls = mock.calls.filter((c) => c.action === 'runs.steerActive');
+    assert.equal(steerCalls.length, 2);
+    assert.equal(
+      steerCalls[0]?.input?.requestId,
+      steerCalls[1]?.input?.requestId,
+      'retry after transient steerActive failure must reuse the same steerOutbox requestId',
+    );
+    assert.equal(retried.delivery, 'queued');
+    assert.equal(retried.runId, 'run-steer-retry-1');
+    assert.equal((retried as { messageId?: string }).messageId, 'msg-steer-retry-1');
+
+    // After success, steerOutbox entry is cleared so a later identical message gets a fresh requestId.
+    await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' });
+    const allSteerCalls = mock.calls.filter((c) => c.action === 'runs.steerActive');
+    assert.equal(allSteerCalls.length, 3);
+    assert.notEqual(allSteerCalls[2]?.input?.requestId, allSteerCalls[1]?.input?.requestId);
+  } finally {
+    ctrl.dispose();
+  }
+});
+
+test('mobile botChatStore steerOrQueue preserves messageId on queue-only conversations.send path', async () => {
+  const mock = createMockRpc(async (action) => {
+    if (action === 'runs.steerCapability') return { mode: 'queue-only', supported: false };
+    if (action === 'conversations.send') {
+      return { runId: 'run-queue-only-1', messageId: 'msg-queue-only-1' };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client, () => 'req-qonly-1');
+  try {
+    const res = await ctrl.steerOrQueue({
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      text: 'Queue while active',
+    });
+    assert.equal(res.delivery, 'queued');
+    assert.equal(res.runId, 'run-queue-only-1');
+    assert.equal(res.messageId, 'msg-queue-only-1');
+  } finally {
+    ctrl.dispose();
+  }
+});
+
+test('mobile botChatStore steerOutbox keeps requestId on transient errors, clears on deterministic host errors, and bounds size', async () => {
+  let seqId = 0;
+  let nextError: Error | undefined;
+  const mock = createMockRpc(async (action) => {
+    if (action === 'runs.steerCapability') return { mode: 'native', supported: true };
+    if (action === 'runs.steerActive') {
+      if (nextError) {
+        const err = nextError;
+        nextError = undefined;
+        throw err;
+      }
+      return { delivery: 'steered', runId: 'run-steer-ok', messageId: 'msg-steer-ok' };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client, () => `steer-req-${++seqId}`);
+  try {
+    // 1. Transient TRANSPORT_CLOSED and REMOTE_RESULT_UNKNOWN preserve the same requestId across retries.
+    nextError = new RemoteProtocolError('TRANSPORT_CLOSED');
+    await assert.rejects(
+      () => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Keep requestId on transient' }),
+      /TRANSPORT_CLOSED/,
+    );
+    nextError = new RemoteProtocolError('REMOTE_RESULT_UNKNOWN');
+    await assert.rejects(
+      () => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Keep requestId on transient' }),
+      /REMOTE_RESULT_UNKNOWN/,
+    );
+    await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Keep requestId on transient' });
+    const transientCalls = mock.calls.filter(
+      (c) => c.action === 'runs.steerActive' && c.input?.text === 'Keep requestId on transient',
+    );
+    assert.equal(transientCalls.length, 3);
+    assert.equal(transientCalls[0]?.input?.requestId, transientCalls[1]?.input?.requestId);
+    assert.equal(transientCalls[1]?.input?.requestId, transientCalls[2]?.input?.requestId);
+
+    // 2. Deterministic host errors immediately delete steerOutbox entry so retry gets a fresh requestId.
+    for (const code of ['INVALID_INPUT', 'ACL_FORBIDDEN', 'BOT_ARCHIVED'] as const) {
+      const text = `Deterministic failure ${code}`;
+      nextError = new RemoteProtocolError(code);
+      await assert.rejects(() => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text }), new RegExp(code));
+      await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text });
+      const callsForCode = mock.calls.filter((c) => c.action === 'runs.steerActive' && c.input?.text === text);
+      assert.equal(callsForCode.length, 2);
+      assert.notEqual(
+        callsForCode[0]?.input?.requestId,
+        callsForCode[1]?.input?.requestId,
+        `deterministic ${code} must clear steerOutbox entry so retry gets a fresh requestId`,
+      );
+    }
+
+    // 3. steerOutbox stays bounded (64 entries max) under many distinct transient failures.
+    const totalDistinct = 70;
+    const firstAttemptIds = new Map<string, string>();
+    for (let i = 0; i < totalDistinct; i += 1) {
+      const text = `Distinct transient steer ${i}`;
+      nextError = new RemoteProtocolError('TRANSPORT_CLOSED');
+      await assert.rejects(() => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text }), /TRANSPORT_CLOSED/);
+      const lastCall = mock.calls.at(-1);
+      firstAttemptIds.set(text, String(lastCall?.input?.requestId));
+    }
+
+    // Oldest entry (index 0) must have been evicted once cap (64) was exceeded -> fresh requestId.
+    const oldestText = 'Distinct transient steer 0';
+    await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: oldestText });
+    const oldestRetryId = String(mock.calls.at(-1)?.input?.requestId);
+    assert.notEqual(
+      oldestRetryId,
+      firstAttemptIds.get(oldestText),
+      'oldest steerOutbox entry must be evicted once cap is reached',
+    );
+
+    // Most recent entry (index 69) must still be retained -> same requestId.
+    const newestText = `Distinct transient steer ${totalDistinct - 1}`;
+    await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: newestText });
+    const newestRetryId = String(mock.calls.at(-1)?.input?.requestId);
+    assert.equal(
+      newestRetryId,
+      firstAttemptIds.get(newestText),
+      'most recent steerOutbox entry must remain cached for idempotent retry',
+    );
   } finally {
     ctrl.dispose();
   }

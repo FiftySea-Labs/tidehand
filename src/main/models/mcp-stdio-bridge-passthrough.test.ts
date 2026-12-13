@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -556,6 +558,73 @@ test('stdio-mcp-bridge streams SSE notifications/progress and cancels in-flight 
     }
   } finally {
     bridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stdio-mcp-bridge emits JSON-RPC transport error immediately on empty-body non-2xx HTTP responses', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-stdio-empty-non2xx-'));
+  let nextStatus = 502;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(nextStatus);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+
+  try {
+    const scriptPath = join(dir, 'stdio-mcp-bridge.mjs');
+    const configPath = join(dir, 'tidehand-mcp-bridge-config.json');
+    writeFileSync(scriptPath, loadModelShim('stdio-mcp-bridge.mjs'), { mode: 0o600 });
+    writeFileSync(configPath, JSON.stringify({ mcpUrl: `http://127.0.0.1:${port}/mcp`, token: 'empty-non2xx-token' }), {
+      mode: 0o600,
+    });
+
+    const child = spawn(process.execPath, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl = createInterface({ input: child.stdout });
+    const nextLine = () =>
+      new Promise<Data>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for empty-body non-2xx error reply')),
+          1_500,
+        );
+        rl.once('line', (line) => {
+          clearTimeout(timer);
+          resolve(JSON.parse(line) as Data);
+        });
+      });
+
+    try {
+      // 1. Non-tool JSON-RPC request hitting empty-body 502 must return JSON-RPC error immediately.
+      nextStatus = 502;
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 41, method: 'tools/list', params: {} })}\n`);
+      const reply502 = await nextLine();
+      assert.equal(reply502.jsonrpc, '2.0');
+      assert.equal(reply502.id, 41);
+      assert.deepEqual(reply502.error, { code: -32000, message: 'MCP bridge HTTP 502' });
+
+      // 2. tools/call hitting empty-body 500 must return an isError tool result immediately.
+      nextStatus = 500;
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'demo', arguments: {} } })}\n`,
+      );
+      const reply500 = await nextLine();
+      assert.equal(reply500.jsonrpc, '2.0');
+      assert.equal(reply500.id, 42);
+      assert.deepEqual(reply500.result, {
+        isError: true,
+        content: [{ type: 'text', text: 'MCP bridge HTTP 500' }],
+      });
+    } finally {
+      rl.close();
+      child.kill('SIGTERM');
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
   }
 });
