@@ -134,9 +134,21 @@ test('Mobile Nav (Layer 1): contextual outline pill visibility, section tracking
   assert.equal(inSec2.pillMode, 'reply-outline');
   assert.equal(inSec2.activeSectionIndex, 1);
 
-  // Scrolled to bottom of newly finished long reply -> still visible in section 3!
+  // Scrolled into section 3 while still away from bottom -> visible in section 3.
+  const inSec3AwayFromBottom = computeMobileChatNavState({
+    ...baseInput,
+    contentHeight: 2300,
+    scrollY: 1120,
+  });
+  assert.equal(inSec3AwayFromBottom.pillMode, 'reply-outline');
+  assert.equal(inSec3AwayFromBottom.activeSectionIndex, 2);
+
+  // Scrolled to the very bottom -> floating capsule hides so it never covers final lines,
+  // while preserving activeOutline / activeSectionIndex for keyboard & menu actions.
   const atReplyBottom = computeMobileChatNavState({ ...baseInput, scrollY: 1120 });
-  assert.equal(atReplyBottom.pillMode, 'reply-outline');
+  assert.equal(atReplyBottom.pillMode, 'hidden');
+  assert.equal(atReplyBottom.activeMessageId, 'a1');
+  assert.equal(atReplyBottom.activeOutline.length, 3);
   assert.equal(atReplyBottom.activeSectionIndex, 2);
 
   // Folding the assistant reply hides the capsule immediately.

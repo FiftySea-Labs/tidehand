@@ -258,6 +258,10 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
     break;
   }
 
+  const effectiveContentHeight = Math.max(contentHeight, cursor);
+  const distanceFromBottom = effectiveContentHeight - (scrollY + viewportHeight);
+  const awayFromBottom = distanceFromBottom > MOBILE_NAV_BOTTOM_THRESHOLD;
+
   if (activeReply) {
     const hasOutline = activeReply.outline.length >= 2;
     let sectionIndex = -1;
@@ -287,7 +291,9 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
     }
 
     return {
-      pillMode: keyboardVisible ? 'hidden' : hasOutline ? 'reply-outline' : 'reply-top',
+      // Hide floating contextual pill when keyboard is open or user is anchored at the bottom
+      // of the transcript so trailing cards/lines suffer zero occlusion while preserving outline metadata.
+      pillMode: keyboardVisible || !awayFromBottom ? 'hidden' : hasOutline ? 'reply-outline' : 'reply-top',
       activeMessageId: activeReply.id,
       activeMessageIndex: activeReply.index,
       activeOutline: activeReply.outline,
@@ -299,10 +305,6 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
   }
 
   // Layer 2 contextual fallback: show lightweight turn index pill while browsing history.
-  const effectiveContentHeight = Math.max(contentHeight, cursor);
-  const distanceFromBottom = effectiveContentHeight - (scrollY + viewportHeight);
-  const awayFromBottom = distanceFromBottom > MOBILE_NAV_BOTTOM_THRESHOLD;
-
   if (!keyboardVisible && canShowTurns && activeTurnIndex >= 0 && awayFromBottom && turnPillAwake) {
     return {
       pillMode: 'turn-index',

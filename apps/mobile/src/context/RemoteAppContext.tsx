@@ -416,6 +416,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             status: caught.status,
             error: caught.error || 'EXECUTION_FAILED',
             ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+            ...(typeof caught.startedAt === 'number' ? { startedAt: caught.startedAt } : {}),
             endedAt: caught.endedAt ?? Date.now(),
             ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
             ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),

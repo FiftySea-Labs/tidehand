@@ -72,6 +72,10 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_PROTOCOL_ERROR': 'The model provider returned a protocol error. Retry or check provider logs.',
   'errors.host.EXECUTION_UNKNOWN':
     'One or more external actions could not be verified before this turn ended. Check whether the action already took effect before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_SCHEDULE':
+    'One or more external actions could not be verified before this scheduled run ended. Check whether the action already took effect before running this schedule again.',
+  'errors.host.EXECUTION_UNKNOWN_RETRY_CLAUSE': 'before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_SCHEDULE_CLAUSE': 'before running this schedule again.',
   'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP':
     'Stopped automatically after the model got stuck repeating tool calls. Earlier external actions may have already taken effect—verify before retrying.',
   'errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE':

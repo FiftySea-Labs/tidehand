@@ -38,6 +38,7 @@ export function MessageTriggerAttribution(props: {
   trigger?: MessageTriggerMeta;
   runId?: string;
   stopPropagation?: boolean;
+  omitLeadingSeparator?: boolean;
 }) {
   const { t } = usePreferences();
   const safeTrigger = createMemo(() => normalizeMessageTriggerMeta(props.trigger));
@@ -60,9 +61,11 @@ export function MessageTriggerAttribution(props: {
 
         return (
           <>
-            <span class="message-author-sep" aria-hidden="true">
-              ·
-            </span>
+            <Show when={!props.omitLeadingSeparator}>
+              <span class="message-author-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
             <Show
               when={targetHref()}
               fallback={

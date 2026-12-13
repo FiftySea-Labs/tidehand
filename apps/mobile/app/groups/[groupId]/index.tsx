@@ -745,9 +745,9 @@ export default function GroupChatScreen() {
             top: 0,
             left: 0,
             right: 0,
-            height: topChromeHeight + 10,
+            height: topChromeHeight + 22,
             backgroundColor: theme.colors.background,
-            opacity: 0.92,
+            opacity: 0.96,
           }}
         />
 

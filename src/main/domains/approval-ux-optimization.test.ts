@@ -283,8 +283,9 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
   assert.equal(receivedPrompts[0]?.connectionId, connB.id);
   assert.ok(receivedPrompts[0]?.messages.some((m) => m.content.includes('EARLIER_HISTORY_FACT')));
 
-  // 3. Unsolicited automatic fallback on a fresh session -> prompts model_handoff with minimal history,
+  // 3. Under strict_always_ask, cross-provider fallback prompts model_handoff with minimal history,
   //    and rememberForSession skips re-prompting on subsequent fallbacks in the same session!
+  await api('setHandoffPolicy', { policy: 'strict_always_ask' });
   const session2 = 'sess-fallback';
   const seed2 = makeExec({ kind: 'modelRoute', routeId: route.id }, { sessionId: session2 });
   await models.execute(seed2.exec);
@@ -314,8 +315,8 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
   await models.execute(fb2.exec);
   assert.equal(fb2.approvals.length, 0);
 
-  // 4. trust_configured_routes policy skips cross-provider fallback approval even on a brand new session
-  await api('setHandoffPolicy', { policy: 'trust_configured_routes' });
+  // 4. Default policy with custom route autoFallback enabled skips cross-provider fallback approval even on a brand new session
+  await api('setHandoffPolicy', { policy: 'ask_on_cross_provider' });
   failConnA = false;
   const session3 = 'sess-trust-route';
   await models.execute(makeExec({ kind: 'modelRoute', routeId: route.id }, { sessionId: session3 }).exec);

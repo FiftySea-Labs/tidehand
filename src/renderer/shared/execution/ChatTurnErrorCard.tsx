@@ -1,11 +1,14 @@
 import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
+import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
+import { MessageTriggerAttribution } from '../../features/bots/MessageTriggerAttribution';
 import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
 import { useI18n } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { timestamp } from '../../ui/live';
 import { resolveDesktopFailedTurnScheduleId } from './failedTurnRecovery';
 import { MessageSteps } from './MessageSteps';
 import './chat-turn-error-card.css';
@@ -49,7 +52,7 @@ export function ChatTurnErrorCard(props: {
   onDismiss?: () => void;
   onSwitched?: (runId: string) => void;
 }) {
-  const { t, formatError } = useI18n();
+  const { t, language, formatError } = useI18n();
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [copiedSummary, setCopiedSummary] = createSignal(false);
   let cardRef: HTMLElement | undefined;
@@ -63,7 +66,15 @@ export function ChatTurnErrorCard(props: {
     setCopiedSummary(false);
   });
 
-  const formatted = () => formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined);
+  const scheduleId = () => resolveDesktopFailedTurnScheduleId(props.run);
+  const isScheduleTurn = () =>
+    Boolean(scheduleId()) || props.run.request.trigger === 'schedule' || props.run.request.trigger === 'schedule_trial';
+  const failedTrigger = createMemo(() => deriveMessageTriggerMeta(props.run.request));
+  const failedTimestampMs = () => props.run.startedAt ?? props.run.createdAt ?? props.run.endedAt;
+  const formatted = () =>
+    formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined, {
+      actionMode: isScheduleTurn() ? 'schedule' : 'retry',
+    });
   const errorCode = () => props.run.error ?? '';
   const osPermission = () => props.run.errorDetail?.osPermission;
   const isOsPermissionError = () => Boolean(osPermission() || errorCode() === 'OS_PERMISSION_REQUIRED');
@@ -73,7 +84,6 @@ export function ChatTurnErrorCard(props: {
   const isRetryableTrigger = () => props.run.request.trigger === 'bot_message';
   const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted() && isRetryableTrigger());
   const showEditAndResendAction = () => Boolean(props.onEditAndResend && isRetryableTrigger());
-  const scheduleId = () => resolveDesktopFailedTurnScheduleId(props.run);
 
   const titleText = () =>
     props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
@@ -139,7 +149,18 @@ export function ChatTurnErrorCard(props: {
   }
 
   return (
-    <div class="chat-error-wrap">
+    <div class={['chat-error-wrap', { 'has-trigger-boundary': Boolean(failedTrigger()) }]}>
+      <Show when={failedTrigger()}>
+        {(trigger) => (
+          <div class="chat-error-trigger-bar">
+            <MessageTriggerAttribution trigger={trigger()} runId={props.run.id} omitLeadingSeparator />
+            <Show when={failedTimestampMs()}>
+              {(ts) => <time class="chat-error-trigger-time">{timestamp(ts(), language())}</time>}
+            </Show>
+          </div>
+        )}
+      </Show>
+
       <Show when={hasPriorActivity()}>
         <div class="chat-error-prior-steps">
           <MessageSteps run={props.run} hideRunDetailsLink />

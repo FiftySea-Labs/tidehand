@@ -1,22 +1,37 @@
 import { createHash } from 'node:crypto';
-import type {
-  CrossProviderHandoffPolicy,
-  Data,
-  ModelSelection,
-  PreparedRun,
-  PromptMessage,
-  Run,
-  Store,
-  SwitchOffer,
-  ToolDefinition,
+import {
+  HostError,
+  type CrossProviderHandoffPolicy,
+  type Data,
+  type Execution,
+  type ModelSelection,
+  type PreparedRun,
+  type PromptMessage,
+  type Run,
+  type Store,
+  type SwitchOffer,
+  type ToolDefinition,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { computeSessionPromptCacheKey } from '../context/session-keys';
-import { computeHandoffCharBudget, isMidTurnAutoFallbackEligibleCode } from './dispatch-diagnostics';
-import { redactHandoffText } from './dispatch-overflow';
+import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
+import type { ToolExecutionProfile } from './execution-profile';
+import {
+  applyCliWorkspaceInstructionDedupe,
+  computeHandoffCharBudget,
+  isMidTurnAutoFallbackEligibleCode,
+  rememberSessionHandoffApproval,
+  resolveRuntimeSystemSegments,
+} from './dispatch-diagnostics';
+import {
+  applyFallbackCompactionSummary,
+  redactHandoffText,
+  resolveFallbackCompactionSummary,
+} from './dispatch-overflow';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import { providerDataDomain } from './provider-pools';
 import { destination, resolve, type Candidate } from './routes';
+import { buildStepRelayMessages, type StepRelaySnapshot } from './step-relay';
 import type { CandidateConfig, Connection, Model } from './types';
 
 export const NON_SILENT_REPLAY_TOOLS = new Set([
@@ -301,7 +316,10 @@ export function evaluateMidTurnAutoFallbackDecision(params: {
       providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
   );
   const nextRouteTrusted = Boolean(
-    handoffPolicy === 'trust_configured_routes' && snapshot.route && !snapshot.route.automatic,
+    handoffPolicy !== 'strict_always_ask' &&
+      snapshot.route &&
+      !snapshot.route.automatic &&
+      (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
   );
   const nextRequiresHandoff =
     nextCandidate.status === 'needs_handoff' ||
@@ -313,6 +331,416 @@ export function evaluateMidTurnAutoFallbackDecision(params: {
     return { kind: 'blocked', reason: 'handoff_policy' };
   }
   return nextCandidate.status === 'eligible' ? { kind: 'continue' } : { kind: 'none' };
+}
+
+function isNativePiConnection(conn: Connection): boolean {
+  return conn.kind === 'pi' && conn.executionHarness !== 'claude' && conn.executionHarness !== 'codex';
+}
+
+/**
+ * Evaluates whether a failed Pi attempt with completed closed steps and zero
+ * in-flight unconfirmed writes can safely relay its remaining work to the next
+ * eligible Pi candidate in the route without repeating confirmed external writes.
+ */
+export function evaluateStepRelayFallbackDecision(params: {
+  store: Store;
+  selection: ModelSelection;
+  snapshot: ReturnType<typeof resolve>;
+  baseOptions: Parameters<typeof resolve>[2];
+  availabilityOptions: {
+    unavailableConnectionIds?: Set<string>;
+    revokedConnectionIds?: Set<string>;
+  };
+  approved: Set<string>;
+  initialDestination: string | undefined;
+  reservedDestination: string | undefined;
+  permitted: Set<string>;
+  attempted: Set<string>;
+  rejectedConnections: Set<string>;
+  connection: Connection;
+  handoffPolicy: CrossProviderHandoffPolicy;
+  output: boolean;
+  nonReplayableActivity: boolean;
+  inFlightNonReadOnlyCount: number;
+  stepRelayCount: number;
+  maxStepRelayFallbacks: number;
+  hasSnapshot: boolean;
+}): boolean {
+  const {
+    store,
+    selection,
+    snapshot,
+    baseOptions,
+    availabilityOptions,
+    approved,
+    initialDestination,
+    reservedDestination,
+    permitted,
+    attempted,
+    rejectedConnections,
+    connection,
+    handoffPolicy,
+    output,
+    nonReplayableActivity,
+    inFlightNonReadOnlyCount,
+    stepRelayCount,
+    maxStepRelayFallbacks,
+    hasSnapshot,
+  } = params;
+  if (
+    !hasSnapshot ||
+    !snapshot.autoFallback ||
+    selection.kind === 'direct' ||
+    !isNativePiConnection(connection) ||
+    output ||
+    nonReplayableActivity ||
+    inFlightNonReadOnlyCount > 0 ||
+    stepRelayCount >= maxStepRelayFallbacks
+  ) {
+    return false;
+  }
+  const peek = resolve(store, selection, {
+    ...baseOptions,
+    ...availabilityOptions,
+    approved,
+    initialDestination,
+    reservedDestination,
+    permitted,
+    excluded: attempted,
+    rejectedConnections,
+    preferredKind: 'pi',
+    preferredAccount: connection.id,
+    reservations: false,
+  });
+  const nextCandidate = peek.candidates.find((item) => item.key === peek.picked);
+  if (!nextCandidate?.connection || !nextCandidate.model || !isNativePiConnection(nextCandidate.connection)) {
+    return false;
+  }
+  const nextIdentity = destination(nextCandidate.connection);
+  const nextSameProvider = Boolean(
+    handoffPolicy !== 'strict_always_ask' &&
+      providerDataDomain(connection) === providerDataDomain(nextCandidate.connection),
+  );
+  const nextRouteTrusted = Boolean(
+    handoffPolicy !== 'strict_always_ask' &&
+      snapshot.route &&
+      !snapshot.route.automatic &&
+      (handoffPolicy === 'trust_configured_routes' || snapshot.route.autoFallback === true),
+  );
+  const nextRequiresHandoff =
+    nextCandidate.status === 'needs_handoff' ||
+    (nextCandidate.connection.id !== connection.id &&
+      !approved.has(nextIdentity) &&
+      !nextSameProvider &&
+      !nextRouteTrusted);
+  if (nextRequiresHandoff) return false;
+  return nextCandidate.status === 'eligible';
+}
+
+/**
+ * Assembles the final prompt messages and optional structured system segments
+ * for a dispatch attempt, applying bounded handoff history, fallback compaction
+ * summaries, optional Pi-to-Pi step-relay context, and CLI instruction dedupe.
+ */
+export function assembleDispatchAttemptMessages(params: {
+  emergencyOverrideMessages?: PromptMessage[];
+  preserveBoundedHistory: boolean;
+  changedDestination: boolean;
+  restrictedInitial: boolean;
+  restrictHistory: boolean;
+  wantOwned: boolean;
+  sameProviderFallback: boolean;
+  handoffPolicy: CrossProviderHandoffPolicy;
+  historyFloor: number | undefined;
+  modelContextWindow: number | undefined;
+  effectiveHarness: Connection['kind'];
+  executionProfile: ToolExecutionProfile;
+  prepared: PreparedRun;
+  tools: ToolDefinition[];
+  activeStepRelay?: { snapshot: StepRelaySnapshot; code: string };
+  boundedHandoffMessages: (targetContextWindow?: number) => PromptMessage[];
+  handoffMessages: () => PromptMessage[];
+  historySince: (floor: number | undefined) => PromptMessage[];
+}): { messages: PromptMessage[]; systemSegments?: ReturnType<typeof resolveRuntimeSystemSegments> } {
+  if (params.emergencyOverrideMessages) {
+    return { messages: params.emergencyOverrideMessages, systemSegments: undefined };
+  }
+  const baseMessages = params.preserveBoundedHistory
+    ? params.boundedHandoffMessages(params.modelContextWindow)
+    : params.changedDestination || params.restrictedInitial
+      ? params.handoffMessages()
+      : params.restrictHistory
+        ? params.historySince(params.historyFloor)
+        : params.prepared.messages;
+  const uiMessages = applyNoUiToolsFallback(baseMessages, params.prepared.tools, params.tools);
+  const withFallback = applyFallbackCompactionSummary({
+    fallbackSummary: resolveFallbackCompactionSummary({
+      wantOwned: params.wantOwned,
+      emergencyOverride: false,
+      changedDestination: params.changedDestination,
+      restrictHistory: params.restrictHistory,
+      preserveBoundedHistory: params.preserveBoundedHistory,
+      sameProviderFallback: params.sameProviderFallback,
+      handoffPolicy: params.handoffPolicy,
+      rawSummary: params.prepared.metadata?.fallbackCompactionSummary,
+    }),
+    messages: uiMessages,
+    systemSegments: resolveRuntimeSystemSegments(params.prepared, uiMessages),
+  });
+  const relayedMessages = params.activeStepRelay
+    ? buildStepRelayMessages({
+        baseMessages: withFallback.messages,
+        snapshot: params.activeStepRelay.snapshot,
+        reasonCode: params.activeStepRelay.code,
+        targetContextWindow: params.modelContextWindow,
+      })
+    : withFallback.messages;
+  return applyCliWorkspaceInstructionDedupe({
+    runtimeKind: params.effectiveHarness,
+    executionProfile: params.executionProfile,
+    prepared: params.prepared,
+    messages: relayedMessages,
+    systemSegments: withFallback.systemSegments,
+  });
+}
+
+/**
+ * Prompts the user for explicit cross-provider model handoff approval (or fails closed
+ * when concurrent routing drift invalidated a pending mid-turn fallback / step relay).
+ */
+export async function authorizeModelHandoffSwitch(params: {
+  run: Run;
+  execution: Execution;
+  selection: ModelSelection;
+  snapshot: ReturnType<typeof resolve>;
+  candidate: Candidate;
+  connection: Connection;
+  model: Model;
+  identity: string;
+  fromConnection: string | undefined;
+  fromConnRecord: Connection | undefined;
+  attempted: Set<string>;
+  approved: Set<string>;
+  sessionId: string | undefined;
+  nonOwnerOrigin: boolean;
+  isGroupChannel: boolean;
+  roleSlotFallback: boolean;
+  tools: readonly ToolDefinition[];
+  handoffMessages: () => PromptMessage[];
+  pendingStepRelay?: { code: string; details: Data | undefined };
+  pendingMidTurnFallback?: {
+    code: string;
+    details: Data | undefined;
+    failedCandidate: Candidate;
+    failedConnection: Connection;
+  };
+  makeDriftOffer: (failedCandidate: Candidate, failedConnection: Connection, code: string) => SwitchOffer | undefined;
+}): Promise<void> {
+  if (params.pendingStepRelay) {
+    params.attempted.delete(params.candidate.key);
+    throw new HostError('EXECUTION_UNKNOWN', {
+      code: params.pendingStepRelay.code,
+      ...(params.pendingStepRelay.details ?? {}),
+    });
+  }
+  if (params.pendingMidTurnFallback) {
+    const failed = params.pendingMidTurnFallback;
+    params.attempted.delete(params.candidate.key);
+    const driftOffer = params.makeDriftOffer(failed.failedCandidate, failed.failedConnection, failed.code);
+    const combined = { ...(failed.details ?? {}), ...(driftOffer ? { switchOffer: driftOffer } : {}) };
+    throw new HostError(failed.code, Object.keys(combined).length > 0 ? combined : undefined);
+  }
+  if (
+    params.run.request.trigger === 'memory_review' ||
+    params.run.request.trigger === 'memory_curation' ||
+    params.run.request.trigger === 'flow_retrospective'
+  ) {
+    throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
+  }
+  const messages = params.handoffMessages();
+  const canRememberHandoff = Boolean(params.sessionId && !params.nonOwnerOrigin && !params.isGroupChannel);
+  const handoffReason = classifyModelHandoffReason({
+    attemptedCount: params.attempted.size,
+    selectionKind: params.selection.kind,
+    effectiveCandidates: params.snapshot.effective?.candidates,
+    snapshotCandidates: params.snapshot.candidates,
+    targetConnectionId: params.connection.id,
+    roleSlotFallback: params.roleSlotFallback,
+  });
+  const handoff = await params.execution.ask(
+    'approval',
+    buildModelHandoffApprovalDetails({
+      handoffReason,
+      fromConnectionId: params.fromConnection,
+      fromConnectionName: params.fromConnRecord?.name,
+      connection: params.connection,
+      model: params.model,
+      canRememberHandoff,
+      executorKind: params.run.request.executor.kind,
+      messages,
+      tools: params.tools,
+    }),
+  );
+  if (handoff.decision !== 'allow' && handoff.approved !== true) throw new HostError('MODEL_HANDOFF_DENIED');
+  params.approved.add(params.identity);
+  if (canRememberHandoff && handoff.rememberForSession === true && params.sessionId) {
+    rememberSessionHandoffApproval(params.sessionId, params.identity);
+  }
+}
+
+const CONNECTION_REJECTING_ERROR_CODES = new Set([
+  'MODEL_AUTH_FAILED',
+  'MODEL_AUTH_REQUIRED',
+  'MODEL_ACCOUNT_CHANGED',
+  'MODEL_RATE_LIMITED',
+  'MODEL_RUNTIME_MISSING',
+  'MODEL_PAYMENT_REQUIRED',
+  'MODEL_CONNECTION_DISABLED',
+  'HOST_OFFLINE',
+  'MODEL_ACCESS_REVOKED',
+]);
+
+export function isConnectionRejectingErrorCode(code: string): boolean {
+  return code.startsWith('MODEL_RUNTIME_') || CONNECTION_REJECTING_ERROR_CODES.has(code);
+}
+
+/**
+ * Builds the terminal `HostError` thrown when `dispatch()` exhausts all route candidates.
+ */
+export function buildDispatchExhaustedError(params: {
+  selection: ModelSelection;
+  snapshot: ReturnType<typeof resolve>;
+  terminalCode: string | undefined;
+  lastErrorDetails: Data | undefined;
+  lastFailedCandidate: Candidate | undefined;
+  switchOffer: SwitchOffer | undefined;
+  candidateSummary: (candidate: Candidate) => Data;
+  makeSwitchOffer: (failedCandidate: Candidate, failedConnection: Connection, code: string) => SwitchOffer | undefined;
+}): HostError {
+  const retryAt = Math.min(
+    ...params.snapshot.candidates.flatMap((candidate) => (candidate.retryAt ? [candidate.retryAt] : [])),
+  );
+  const finalCode =
+    params.terminalCode ?? (Number.isFinite(retryAt) ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_NO_ELIGIBLE_CANDIDATE');
+  let switchOffer = params.switchOffer;
+  if (!switchOffer && !params.snapshot.autoFallback && params.selection.kind !== 'direct') {
+    const failedTarget = params.lastFailedCandidate ?? params.snapshot.candidates.find((c) => c.connection);
+    if (failedTarget?.connection) {
+      switchOffer = params.makeSwitchOffer(failedTarget, failedTarget.connection, finalCode);
+    }
+  }
+  const primaryReason =
+    finalCode === 'MODEL_NO_ELIGIBLE_CANDIDATE'
+      ? params.snapshot.candidates.find((c) => typeof c.reason === 'string' && c.reason.length > 0)?.reason
+      : undefined;
+  return new HostError(finalCode, {
+    ...(params.lastErrorDetails ?? {}),
+    ...(primaryReason ? { reason: primaryReason } : {}),
+    candidates: params.snapshot.candidates.map(params.candidateSummary),
+    retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
+    ...(switchOffer ? { switchOffer } : {}),
+  });
+}
+
+/** Builds the structured `run_attempts` payload for `execution.attempt()`. */
+export function buildDispatchAttemptRecord(params: {
+  connection: Connection;
+  model: Model;
+  effectiveHarness: Connection['kind'];
+  effort: string | undefined;
+  fastTier: string | undefined;
+  next: ReturnType<typeof resolve>;
+  snapshot: ReturnType<typeof resolve>;
+  selection: ModelSelection;
+  activeStepRelay?: { snapshot: StepRelaySnapshot };
+  isRetry: boolean;
+  attemptedSize: number;
+  fromConnection: string | undefined;
+  terminalCode: string | undefined;
+  toolsCount: number;
+  preparedToolsCount: number;
+  candidateSummary: (candidate: Candidate) => Data;
+  messages: readonly PromptMessage[];
+  changedDestination: boolean;
+  restrictedInitial: boolean;
+}): Data {
+  return {
+    connectionId: params.connection.id,
+    connectionName: params.connection.name,
+    connectionVersion: params.connection.version,
+    identityEpoch: params.connection.identityEpoch,
+    modelId: params.model.modelId,
+    harness: params.effectiveHarness,
+    effort: params.effort,
+    fast: params.fastTier ? true : undefined,
+    routingReason: params.next.ranking,
+    routeName: params.snapshot.route?.name,
+    effectiveRoute: params.snapshot.effective?.name,
+    routeId: params.snapshot.route?.id,
+    routeVersion: params.snapshot.route?.version,
+    selection: params.selection,
+    decision: params.activeStepRelay
+      ? 'step_relay'
+      : params.isRetry
+        ? 'retry'
+        : params.attemptedSize > 1
+          ? 'fallback'
+          : 'initial',
+    ...(params.activeStepRelay
+      ? {
+          relayedExchanges: params.activeStepRelay.snapshot.exchangeCount,
+          relayedConfirmedMutations: params.activeStepRelay.snapshot.confirmedMutations.length,
+        }
+      : {}),
+    fromConnection: params.fromConnection,
+    fallbackReason: params.terminalCode,
+    accountPoolId: params.next.accountPick?.id,
+    exposedToolCount: params.toolsCount,
+    unavailableToolCount: params.preparedToolsCount - params.toolsCount,
+    candidates: params.snapshot.candidates.map(params.candidateSummary),
+    context: {
+      messages: params.messages.length,
+      digest: digest(params.messages),
+      handoff: params.changedDestination,
+      restricted: params.restrictedInitial,
+    },
+  };
+}
+
+/**
+ * Resolves reasoning effort (selection -> candidate -> route -> persisted session -> model default)
+ * and route-binding metadata for a dispatch attempt.
+ */
+export function resolveAttemptEffortAndRouting(params: {
+  selection: ModelSelection;
+  candidate: Candidate;
+  snapshot: ReturnType<typeof resolve>;
+  model: Model;
+  persistedEffort: string | undefined;
+}): {
+  effort: string | undefined;
+  fastTier: string | undefined;
+  routing: { id: string; version: number; effectiveId: string; effectiveVersion: number } | undefined;
+} {
+  const effortChain = [
+    params.selection.effort,
+    params.candidate.effort,
+    params.snapshot.effective?.effort,
+    params.persistedEffort,
+    params.model.overrides?.defaultEffort,
+  ].filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
+  const effort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const fastTier = params.selection.fast ? params.model.fastTier : undefined;
+  const routing =
+    params.snapshot.route && params.snapshot.effective
+      ? {
+          id: params.snapshot.route.id,
+          version: params.snapshot.route.version,
+          effectiveId: params.snapshot.effective.id,
+          effectiveVersion: params.snapshot.effective.version,
+        }
+      : undefined;
+  return { effort, fastTier, routing };
 }
 
 export type ModelHandoffReason = 'fallback' | 'provider_change';

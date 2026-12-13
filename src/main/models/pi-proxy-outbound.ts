@@ -1,5 +1,15 @@
+import type { Readable } from 'node:stream';
 import type { ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
+import {
+  computeTransientRetryDelayMs,
+  isTransientUpstreamHttpStatus,
+  isTransientUpstreamStreamError,
+  parseBoundedRetryAfterMs,
+  probePreOutputSseStream,
+  runWithPreHeaderTransientRetry,
+  waitWithSignal,
+} from './stream-resilience';
 import {
   DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
   defaultInlineImagePreprocessor,
@@ -795,4 +805,103 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   }
 
   return { upstream, activeCredentials, mediaBudget, providerError, readBoundedErrorText };
+}
+
+export interface PiProxyRetryDispatchResult extends PiProxyDispatchResult {
+  probedSourceStream?: Readable;
+}
+
+/**
+ * Wraps `dispatchPiProxyUpstream` with bounded single-step pre-header retries for
+ * transient connect errors, HTTP 500/502/503/529 responses, and pre-output SSE
+ * `api_error` / `overloaded_error` frames before any headers are committed to Pi.
+ */
+export async function dispatchPiProxyUpstreamWithRetry(params: {
+  dispatchParams: PiProxyDispatchParams;
+  canRetry: () => boolean;
+  consumeRetryBudget: () => { stepRetryAttempt: number; runRetryAttempt: number };
+  delayMsForAttempt?: (attempt: number) => number;
+  onRetryLog: (kind: 'connect' | 'http' | 'sse', meta: Record<string, unknown>) => void;
+  onActivity?: () => void;
+}): Promise<PiProxyRetryDispatchResult> {
+  let activeCredentials = params.dispatchParams.activeCredentials;
+  let mediaBudget = params.dispatchParams.mediaBudget;
+
+  while (true) {
+    const dispatched = await runWithPreHeaderTransientRetry({
+      run: () =>
+        dispatchPiProxyUpstream({
+          ...params.dispatchParams,
+          activeCredentials,
+          mediaBudget,
+        }),
+      canRetry: (connectErr) => params.canRetry() && isTransientUpstreamStreamError(connectErr),
+      delayMsForAttempt: params.delayMsForAttempt,
+      signal: params.dispatchParams.upstreamSignal,
+      onRetry: (_attempt, delayMs, errorMessage) => {
+        const counts = params.consumeRetryBudget();
+        params.onRetryLog('connect', { ...counts, delayMs, errorMessage });
+        params.onActivity?.();
+      },
+    });
+    activeCredentials = dispatched.activeCredentials;
+    mediaBudget = dispatched.mediaBudget;
+
+    if (!dispatched.upstream.ok && isTransientUpstreamHttpStatus(dispatched.upstream.status) && params.canRetry()) {
+      const retryAfterMs = parseBoundedRetryAfterMs(dispatched.upstream.headers.get('retry-after'));
+      safeCancelBody(dispatched.upstream);
+      const counts = params.consumeRetryBudget();
+      const delayMs =
+        retryAfterMs ??
+        (params.delayMsForAttempt
+          ? params.delayMsForAttempt(counts.stepRetryAttempt)
+          : computeTransientRetryDelayMs(counts.stepRetryAttempt));
+      params.onRetryLog('http', { status: dispatched.upstream.status, ...counts, delayMs });
+      params.onActivity?.();
+      await waitWithSignal(delayMs, params.dispatchParams.upstreamSignal);
+      continue;
+    }
+
+    const contentType = dispatched.upstream.headers.get('Content-Type') || 'application/json';
+    if (
+      dispatched.upstream.ok &&
+      dispatched.upstream.body &&
+      contentType.toLowerCase().includes('text/event-stream') &&
+      params.canRetry()
+    ) {
+      let probed: Awaited<ReturnType<typeof probePreOutputSseStream>>;
+      try {
+        probed = await probePreOutputSseStream(dispatched.upstream.body);
+      } catch (probeErr) {
+        if (params.canRetry() && isTransientUpstreamStreamError(probeErr)) {
+          const counts = params.consumeRetryBudget();
+          const delayMs = params.delayMsForAttempt
+            ? params.delayMsForAttempt(counts.stepRetryAttempt)
+            : computeTransientRetryDelayMs(counts.stepRetryAttempt);
+          params.onRetryLog('sse', {
+            ...counts,
+            delayMs,
+            reason: probeErr instanceof Error ? probeErr.message : String(probeErr),
+          });
+          params.onActivity?.();
+          await waitWithSignal(delayMs, params.dispatchParams.upstreamSignal);
+          continue;
+        }
+        throw probeErr;
+      }
+      if (probed.kind === 'transient_error') {
+        const counts = params.consumeRetryBudget();
+        const delayMs = params.delayMsForAttempt
+          ? params.delayMsForAttempt(counts.stepRetryAttempt)
+          : computeTransientRetryDelayMs(counts.stepRetryAttempt);
+        params.onRetryLog('sse', { ...counts, delayMs, reason: probed.reason });
+        params.onActivity?.();
+        await waitWithSignal(delayMs, params.dispatchParams.upstreamSignal);
+        continue;
+      }
+      return { ...dispatched, probedSourceStream: probed.stream };
+    }
+
+    return dispatched;
+  }
 }

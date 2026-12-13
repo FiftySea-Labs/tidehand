@@ -389,7 +389,8 @@ test('object_call explicit direct model switches avoid false model_handoff while
     assert.equal(externalGroupPrepared.metadata?.explicitModelSwitch, undefined);
     assert.equal(externalGroupPrepared.sessionMode, 'new_ephemeral');
 
-    // 7. Multi-provider modelRoute fallback on interactive object_call MUST still prompt model_handoff (fallback).
+    // 7. Under strict_always_ask, multi-provider modelRoute fallback on interactive object_call MUST still prompt model_handoff (fallback).
+    await modelApi('setHandoffPolicy', { policy: 'strict_always_ask' });
     const route = await modelApi<{ id: string }>('saveRoute', {
       name: 'Fallback Route',
       kind: 'modelRoute',

@@ -1033,9 +1033,10 @@ export function createCalls(
           profileName: browserAuth.profileName,
           ...(browserAuth.url ? { url: browserAuth.url } : {}),
           ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
+          ...(browserAuth.source ? { source: browserAuth.source } : {}),
           detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
         },
-        { explicitHandoff: true },
+        { explicitHandoff: browserAuth.source === 'browser_handoff' },
       );
     }
     const row = store.get<Call>(table, key);

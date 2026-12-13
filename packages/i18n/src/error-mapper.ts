@@ -42,6 +42,11 @@ export interface FormattedHostError {
   readonly technicalCode?: string;
 }
 
+export interface FormatHostErrorOptions {
+  /** Selects recovery phrasing when the surface shows a schedule link instead of a direct Retry button. */
+  readonly actionMode?: 'retry' | 'schedule';
+}
+
 /**
  * Alias table collapsing equivalent host error codes onto canonical catalog keys.
  */
@@ -271,10 +276,24 @@ function resolveWrappedUnknownCutoffCode(details: HostErrorDetails | undefined):
   return undefined;
 }
 
+function adaptExecutionUnknownMessage(
+  message: string,
+  t: ReturnType<typeof createTranslate<typeof enErrors>>,
+  actionMode: 'retry' | 'schedule' | undefined,
+): string {
+  if (actionMode !== 'schedule') return message;
+  const retryClause = t('errors.host.EXECUTION_UNKNOWN_RETRY_CLAUSE');
+  const scheduleClause = t('errors.host.EXECUTION_UNKNOWN_SCHEDULE_CLAUSE');
+  return message.endsWith(retryClause)
+    ? `${message.slice(0, message.length - retryClause.length)}${scheduleClause}`
+    : message;
+}
+
 export function formatHostError(
   error: unknown,
   locale: SupportedLocale,
   explicitDetails?: HostErrorDetails,
+  options?: FormatHostErrorOptions,
 ): FormattedHostError {
   const t = errorTranslator(locale);
   const code = extractErrorCode(error);
@@ -380,6 +399,7 @@ export function formatHostError(
   }
 
   if (code === 'EXECUTION_UNKNOWN') {
+    const actionMode = options?.actionMode;
     const underlying = resolveWrappedUnknownCutoffCode(details);
     if (underlying === 'MODEL_TOOL_LOOP_DETECTED') {
       const tl = details?.toolLoop && typeof details.toolLoop === 'object' ? details.toolLoop : undefined;
@@ -390,53 +410,76 @@ export function formatHostError(
         if (tl.kind === 'contract') {
           return {
             code,
-            message: tool
-              ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT_NAMED', { tool, count: String(count) })
-              : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT', { count: String(count) }),
+            message: adaptExecutionUnknownMessage(
+              tool
+                ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT_NAMED', { tool, count: String(count) })
+                : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONTRACT', { count: String(count) }),
+              t,
+              actionMode,
+            ),
             technicalCode: code,
           };
         }
         if (tl.kind === 'consecutive') {
           return {
             code,
-            message: tool
-              ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE_NAMED', { tool, count: String(count) })
-              : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE', { count: String(count) }),
+            message: adaptExecutionUnknownMessage(
+              tool
+                ? t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE_NAMED', { tool, count: String(count) })
+                : t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_CONSECUTIVE', { count: String(count) }),
+              t,
+              actionMode,
+            ),
             technicalCode: code,
           };
         }
         if (tl.kind === 'pingpong') {
           return {
             code,
-            message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_PINGPONG', { count: String(count) }),
+            message: adaptExecutionUnknownMessage(
+              t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_PINGPONG', { count: String(count) }),
+              t,
+              actionMode,
+            ),
             technicalCode: code,
           };
         }
         if (tl.kind === 'rotation') {
           return {
             code,
-            message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_ROTATION', { count: String(count) }),
+            message: adaptExecutionUnknownMessage(
+              t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP_ROTATION', { count: String(count) }),
+              t,
+              actionMode,
+            ),
             technicalCode: code,
           };
         }
       }
       return {
         code,
-        message: t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP'),
+        message: adaptExecutionUnknownMessage(t('errors.host.EXECUTION_UNKNOWN_TOOL_LOOP'), t, actionMode),
         technicalCode: code,
       };
     }
     if (underlying === 'MODEL_PROTOCOL_TIMEOUT') {
       return {
         code,
-        message: t('errors.host.EXECUTION_UNKNOWN_PROTOCOL_TIMEOUT'),
+        message: adaptExecutionUnknownMessage(t('errors.host.EXECUTION_UNKNOWN_PROTOCOL_TIMEOUT'), t, actionMode),
         technicalCode: code,
       };
     }
     if (underlying === 'MODEL_TURN_STALL_TIMEOUT') {
       return {
         code,
-        message: t('errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT'),
+        message: adaptExecutionUnknownMessage(t('errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT'), t, actionMode),
+        technicalCode: code,
+      };
+    }
+    if (actionMode === 'schedule') {
+      return {
+        code,
+        message: t('errors.host.EXECUTION_UNKNOWN_SCHEDULE'),
         technicalCode: code,
       };
     }

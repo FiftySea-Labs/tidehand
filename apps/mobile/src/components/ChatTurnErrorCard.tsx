@@ -89,9 +89,16 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     setCopied(false);
   }, [failedRun.runId]);
 
+  const scheduleTurn =
+    failedRun.triggerKind === 'schedule' ||
+    failedRun.triggerKind === 'schedule_trial' ||
+    isScheduleFailedTurn(failedRun);
   const formatted = useMemo(
-    () => formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined),
-    [failedRun.error, failedRun.errorDetail, language],
+    () =>
+      formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined, {
+        actionMode: scheduleTurn ? 'schedule' : 'retry',
+      }),
+    [failedRun.error, failedRun.errorDetail, language, scheduleTurn],
   );
   const osPermissionHint = useMemo(() => {
     const raw = failedRun.errorDetail?.osPermission;

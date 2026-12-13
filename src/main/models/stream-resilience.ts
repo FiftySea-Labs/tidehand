@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { HostError } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { summarizeProxyError } from './pi-proxy-helpers';
@@ -5,6 +6,213 @@ import { summarizeProxyError } from './pi-proxy-helpers';
 export const MAX_TRANSIENT_STEP_RETRIES = 2;
 export const MAX_TRANSIENT_RUN_RETRIES = 3;
 export const TRANSIENT_RETRY_BASE_DELAYS_MS = [1_500, 3_500] as const;
+export const TRANSIENT_UPSTREAM_HTTP_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 529]);
+
+const TRANSIENT_SSE_ERROR_TYPES = new Set(['api_error', 'overloaded_error', 'server_error']);
+const TRANSIENT_SSE_ERROR_MESSAGE_RE =
+  /\b(?:internal\s+server\s+error|overloaded|temporarily\s+unavailable|server\s+error|service\s+unavailable)\b/iu;
+
+export function isTransientUpstreamHttpStatus(status: number): boolean {
+  return TRANSIENT_UPSTREAM_HTTP_STATUSES.has(status);
+}
+
+/**
+ * Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) clamped to `maxMs`.
+ */
+export function parseBoundedRetryAfterMs(header: string | null | undefined, maxMs = 5_000): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(maxMs, Math.max(0, Math.round(seconds * 1_000)));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    const delta = timestamp - Date.now();
+    if (delta > 0) return Math.min(maxMs, delta);
+  }
+  return undefined;
+}
+
+/**
+ * Identifies transient server-side SSE error frames (`api_error`, `overloaded_error`,
+ * `server_error`) emitted before any visible output or tool dispatch.
+ */
+export function isTransientSseApiError(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const rec = payload as Record<string, unknown>;
+  const err =
+    rec.error && typeof rec.error === 'object' && !Array.isArray(rec.error)
+      ? (rec.error as Record<string, unknown>)
+      : undefined;
+  if (!err) return false;
+  const errType = typeof err.type === 'string' ? err.type.trim().toLowerCase() : '';
+  const errCode = typeof err.code === 'string' ? err.code.trim().toLowerCase() : '';
+  if (TRANSIENT_SSE_ERROR_TYPES.has(errType) || TRANSIENT_SSE_ERROR_TYPES.has(errCode)) {
+    return true;
+  }
+  const message = typeof err.message === 'string' ? err.message : '';
+  return message.length > 0 && TRANSIENT_SSE_ERROR_MESSAGE_RE.test(message);
+}
+
+function isSubstantiveSseEvent(parsed: Record<string, unknown>): boolean {
+  const type = typeof parsed.type === 'string' ? parsed.type : '';
+  if (
+    type === 'content_block_start' ||
+    type === 'content_block_delta' ||
+    type === 'response.output_item.added' ||
+    type === 'response.output_text.delta' ||
+    type === 'response.function_call_arguments.delta' ||
+    type === 'response.reasoning_summary_text.delta'
+  ) {
+    return true;
+  }
+  if (Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+    const first = parsed.choices[0];
+    if (first && typeof first === 'object') {
+      const delta = (first as Record<string, unknown>).delta;
+      if (delta && typeof delta === 'object') {
+        const d = delta as Record<string, unknown>;
+        if (
+          (typeof d.content === 'string' && d.content.length > 0) ||
+          (typeof d.reasoning_content === 'string' && d.reasoning_content.length > 0) ||
+          (Array.isArray(d.tool_calls) && d.tool_calls.length > 0)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  if (Array.isArray(parsed.candidates) && parsed.candidates.length > 0) {
+    return true;
+  }
+  return false;
+}
+
+export type PreOutputSseProbeResult = { kind: 'transient_error'; reason: string } | { kind: 'pass'; stream: Readable };
+
+/**
+ * Inspects only the initial pre-output SSE frame(s) of a `200 text/event-stream`
+ * upstream response before headers are committed downstream. If the provider emits
+ * a transient `api_error` / `overloaded_error` before any substantive text, thinking,
+ * or tool call event, cancels the upstream reader so the caller can retry cleanly;
+ * otherwise replays buffered bytes seamlessly into a Node `Readable` stream.
+ */
+export async function probePreOutputSseStream(
+  body: ReadableStream<Uint8Array>,
+  maxProbeBytes = 16_384,
+): Promise<PreOutputSseProbeResult> {
+  const reader = body.getReader();
+  const buffered: Uint8Array[] = [];
+  let totalBytes = 0;
+  const decoder = new TextDecoder();
+  let sseBuffer = '';
+
+  const buildPassStream = (doneAlready: boolean): Readable => {
+    let idx = 0;
+    let finished = doneAlready;
+    return new Readable({
+      async read() {
+        try {
+          if (idx < buffered.length) {
+            this.push(Buffer.from(buffered[idx]!));
+            idx += 1;
+            return;
+          }
+          if (finished) {
+            this.push(null);
+            return;
+          }
+          const next = await reader.read();
+          if (next.done) {
+            finished = true;
+            reader.releaseLock();
+            this.push(null);
+            return;
+          }
+          this.push(Buffer.from(next.value));
+        } catch (err) {
+          this.destroy(err instanceof Error ? err : new Error(String(err)));
+        }
+      },
+      destroy(err, cb) {
+        if (!finished) {
+          finished = true;
+          void reader.cancel(err ?? undefined).catch(() => {});
+        }
+        cb(err);
+      },
+    });
+  };
+
+  const inspectFrame = (frame: string): { kind: 'transient_error'; reason: string } | 'pass' | 'continue' => {
+    const dataLines: string[] = [];
+    for (const line of frame.split(/\r?\n/u)) {
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return 'continue';
+    const rawData = dataLines.join('\n').trim();
+    if (!rawData || rawData === '[DONE]') return 'pass';
+    try {
+      const parsed = JSON.parse(rawData) as Record<string, unknown>;
+      if (isTransientSseApiError(parsed)) {
+        const errObj = parsed.error as Record<string, unknown> | undefined;
+        const errType = typeof errObj?.type === 'string' ? errObj.type : 'api_error';
+        const errMsg = typeof errObj?.message === 'string' ? errObj.message : '';
+        return {
+          kind: 'transient_error',
+          reason: redactText(errMsg ? `${errType}: ${errMsg}` : errType, { maxLength: 256 }),
+        };
+      }
+      if (parsed.type === 'error' || parsed.error || isSubstantiveSseEvent(parsed)) {
+        return 'pass';
+      }
+      return 'continue';
+    } catch {
+      return 'pass';
+    }
+  };
+
+  try {
+    while (totalBytes < maxProbeBytes) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        sseBuffer += decoder.decode();
+        if (sseBuffer.trim().length > 0) {
+          const tailVerdict = inspectFrame(sseBuffer);
+          if (tailVerdict !== 'pass' && tailVerdict !== 'continue') {
+            reader.releaseLock();
+            return tailVerdict;
+          }
+        }
+        reader.releaseLock();
+        return { kind: 'pass', stream: buildPassStream(true) };
+      }
+      buffered.push(chunk.value);
+      totalBytes += chunk.value.byteLength;
+      sseBuffer += decoder.decode(chunk.value, { stream: true });
+
+      const frames = sseBuffer.split(/\r?\n\r?\n/u);
+      sseBuffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        const verdict = inspectFrame(frame);
+        if (verdict === 'continue') continue;
+        if (verdict === 'pass') {
+          return { kind: 'pass', stream: buildPassStream(false) };
+        }
+        await reader.cancel().catch(() => {});
+        return verdict;
+      }
+    }
+    return { kind: 'pass', stream: buildPassStream(false) };
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+}
 
 const TRANSIENT_ERROR_CODES = new Set([
   'ECONNRESET',

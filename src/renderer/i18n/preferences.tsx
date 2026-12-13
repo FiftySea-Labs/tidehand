@@ -1,6 +1,7 @@
 import {
   type AppFormat,
   createFormat,
+  type FormatHostErrorOptions,
   formatHostError,
   formatStatusLabel,
   type HostErrorDetails,
@@ -137,7 +138,8 @@ function createPreferences() {
   const desktopTranslator = createMemo(() => translateForDesktop(language()));
   const t: DesktopTranslate = (key, ...params) => desktopTranslator()(key, ...params);
   const format = createMemo<AppFormat>(() => createFormat(language()));
-  const formatError = (error: unknown, details?: HostErrorDetails) => formatHostError(error, language(), details);
+  const formatError = (error: unknown, details?: HostErrorDetails, options?: FormatHostErrorOptions) =>
+    formatHostError(error, language(), details, options);
   const formatStatus = (value: string) => formatStatusLabel(value, language());
 
   createEffect(
@@ -196,7 +198,8 @@ export function useI18n() {
       setLanguage: (_next: Language) => {},
       t: fallbackT,
       format: () => fallbackFmt,
-      formatError: (error: unknown, details?: HostErrorDetails) => formatHostError(error, 'en', details),
+      formatError: (error: unknown, details?: HostErrorDetails, options?: FormatHostErrorOptions) =>
+        formatHostError(error, 'en', details, options),
       formatStatus: (value: string) => formatStatusLabel(value, 'en'),
     };
   }

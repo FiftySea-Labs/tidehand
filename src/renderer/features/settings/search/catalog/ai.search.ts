@@ -53,15 +53,6 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.routes',
     synonymKeys: ['desktop.search.synonyms.models'],
   },
-  {
-    id: 'routes.handoff',
-    placeId: 'routes',
-    anchorId: 'routes.handoff',
-    fallbackAnchorId: 'routes.defaultModels',
-    titleKey: 'desktop.settingsModels.crossProviderHandoffPolicy',
-    sectionKey: 'desktop.base.routes',
-    synonymKeys: ['desktop.search.synonyms.models'],
-  },
   // Model Runtimes
   {
     id: 'runtimes.list',

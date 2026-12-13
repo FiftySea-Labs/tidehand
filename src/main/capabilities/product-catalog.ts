@@ -49,7 +49,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Persistent-profile Chromium browser (browser_* tools) with snapshot refs, Vault secret fill, and interactive human handoff.',
     detail:
-      'TideHand includes a built-in Chromium browser with persistent named profiles managed in Settings -> Apps -> Local. Use browser_open, browser_snapshot, and browser_act (preferring snapshot refs r<rev>:e<N> over CSS selectors). On login walls, captchas, or payment screens, call browser_handoff for human takeover or browser_fill_secret for saved Vault entries instead of asking for passwords in chat.',
+      'TideHand includes a built-in Chromium browser with persistent named profiles managed in Settings -> Apps -> Local. Prefer connected authenticated MCP integrations when reading or updating supported services instead of automating their web UI. Use browser_open, browser_snapshot, and browser_act (preferring snapshot refs r<rev>:e<N> over CSS selectors). On login walls, captchas, or payment screens, call browser_handoff for human takeover or browser_fill_secret for saved Vault entries instead of asking for passwords in chat.',
   },
   {
     key: 'skills',
@@ -90,6 +90,14 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
       'Inline image attachments, pixel-validated image delivery, static SVG/HTML/Mermaid/Chart/Math previews, and unified Office/PDF/code inspection across Desktop and Mobile.',
     detail:
       'Attachments delivered via attach_file render inline for images across Desktop and Mobile (including group chats) with pixel-decode validation on read_image and attach_file to block corrupt raster outputs. Static SVG fences default to direct visual preview while interactive HTML/SVG artifacts run inside zero-egress sandboxes with host theme tokens and dynamic height. Desktop and Mobile share unified in-app previews for PDF, spreadsheets (XLSX/CSV/TSV), DOCX, PPTX, Markdown, HTML, SVG, code, workspace-relative Markdown images, inline charts, Mermaid diagrams, and tiered display math.',
+  },
+  {
+    key: 'smart-routes-and-resilience',
+    title: 'Smart Routing, Single-Step Retries & Step-Relay Failover',
+    oneLiner:
+      'Custom routes with autoFallback switch sources automatically, retry transient 5xx steps in place, and relay mid-turn Pi work without duplicating confirmed writes.',
+    detail:
+      'Enabling "Switch sources automatically" (autoFallback) on a custom Smart Route directly authorizes cross-provider switching and bounded history handoff without a separate global handoff toggle (system automatic pools still confirm cross-provider switches by default). During multi-step Pi runs, TideHand retries transient upstream HTTP 500/502/503/529 and pre-output SSE server errors in place before failing a step, and can perform a bounded Pi-to-Pi step relay to the next route candidate while preserving confirmed external mutations without re-executing them (staying fail-closed if a mutating tool is still in flight). New MiniMax API-Key connections default to OpenAI Chat (/v1), while MiniMax OAuth connections use the Anthropic endpoint (/anthropic).',
   },
 ];
 

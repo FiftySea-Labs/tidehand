@@ -11,6 +11,7 @@ Use this Skill for dynamic web apps, SPAs, authenticated websites, or multi-step
 ## Choosing the Right Tool
 
 - Use `web_search` for live factual lookups and `web_fetch` for static public pages.
+- Prefer an already-connected authenticated MCP integration (e.g., Notion, GitHub, Linear MCP) over opening that service's web app in the browser.
 - Use `browser_open`, `browser_snapshot`, and `browser_act` when a site requires JavaScript rendering, interaction, or saved login cookies from a persistent Browser Profile.
 - Discover secondary browser tools on demand via `tool_search` / `tool_call`: `browser_read`, `browser_screenshot`, `browser_tabs`, `browser_dialog`, `browser_console_network`, `browser_evaluate`, `browser_handoff`, `browser_upload`, `browser_fill_secret`, `browser_run_script`, and `browser_export_pdf`.
 

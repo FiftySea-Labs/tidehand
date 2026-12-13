@@ -170,6 +170,13 @@ export function modelSettings(
         ? preset
         : undefined;
     }
+    if (
+      (preset.id === 'minimax-cn' || preset.id === 'minimax-global') &&
+      connection.protocol === 'anthropic-messages' &&
+      isTrustedCloudPresetHost(preset.id, connection.baseUrl)
+    ) {
+      return preset;
+    }
     return preset.id === 'google-gemini-api' && isLegacyGemini ? preset : undefined;
   }
   function modelFacts(connection: Connection, entry: ListedModel): ListedModel {
