@@ -1,4 +1,4 @@
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { resolveClientConnectionIndicator, resolveInboxNavBadge } from '@tidehand/remote-protocol';
 import { For, Show } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
@@ -15,6 +15,7 @@ export function SidebarFooter(props: {
   desktop: boolean;
   examples: boolean;
   attentionCount: number;
+  inboxUnreadCount?: number;
   activeHostId: string | 'local';
   remoteHosts: readonly RemoteHostPublicEntry[];
   onSelectHost?: (hostId: string | 'local') => void;
@@ -27,6 +28,8 @@ export function SidebarFooter(props: {
   const activeRemoteHost = () =>
     props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
   const totalRemotePending = () => props.remoteHosts.reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
+  const inboxBadge = () =>
+    resolveInboxNavBadge({ actionable: props.attentionCount, unread: props.inboxUnreadCount ?? 0 });
 
   let menu!: HTMLDivElement;
   let hostMenu!: HTMLDivElement;
@@ -149,10 +152,19 @@ export function SidebarFooter(props: {
         <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
           <Icon name="layers" />
           <span>{t('desktop.base.workspaceMenu')}</span>
-          <Show when={props.attentionCount}>
-            <span class="nav-count" aria-label={`${t('desktop.base.inbox')} ${props.attentionCount}`}>
-              {props.attentionCount}
-            </span>
+          <Show
+            when={inboxBadge().count}
+            fallback={
+              <Show when={inboxBadge().dot}>
+                <span class="nav-unread-dot" aria-hidden="true" />
+              </Show>
+            }
+          >
+            {(count) => (
+              <span class="nav-count" aria-label={`${t('desktop.base.inbox')} ${count()}`}>
+                {count()}
+              </span>
+            )}
           </Show>
           <Icon name="down" />
         </button>
@@ -167,8 +179,15 @@ export function SidebarFooter(props: {
               >
                 <Icon name={item.icon} />
                 <span>{t(`desktop.base.${item.key}`)}</span>
-                <Show when={item.key === 'inbox' && props.attentionCount}>
-                  <span class="nav-count">{props.attentionCount}</span>
+                <Show
+                  when={item.key === 'inbox' && inboxBadge().count}
+                  fallback={
+                    <Show when={item.key === 'inbox' && inboxBadge().dot}>
+                      <span class="nav-unread-dot" aria-hidden="true" />
+                    </Show>
+                  }
+                >
+                  <span class="nav-count">{inboxBadge().count}</span>
                 </Show>
               </a>
             )}

@@ -1,5 +1,5 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { compareEntityAttention, type EntityAttentionEntry } from '@tidehand/remote-protocol';
+import { compareEntityAttention, resolveInboxNavBadge, type EntityAttentionEntry } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
@@ -107,6 +107,7 @@ export function Sidebar(props: {
   sortMode?: SidebarSortMode;
   desktop: boolean;
   attentionCount: number;
+  inboxUnreadCount?: number;
   archivedRosterCount?: number;
   archivedFlowsCount?: number;
   examples: boolean;
@@ -138,6 +139,14 @@ export function Sidebar(props: {
 }) {
   const { t, language } = usePreferences();
   const attention = () => props.attentionCount;
+  const inboxUnread = () => props.inboxUnreadCount ?? 0;
+  const inboxBadge = () => resolveInboxNavBadge({ actionable: attention(), unread: inboxUnread() });
+  const inboxAriaLabel = () => {
+    const b = inboxBadge();
+    if (b.count) return t('inbox.badge.aria', { count: b.count });
+    if (b.dot) return t('inbox.badge.unreadAria', { count: b.unread });
+    return t('inbox.badge.emptyAria');
+  };
   const remoteHosts = () => props.remoteHosts ?? [];
   const activeHostId = () => props.activeHostId ?? 'local';
   const canManageGroups = () => props.canCreate !== false && Boolean(props.onAssignGroup);
@@ -692,17 +701,26 @@ export function Sidebar(props: {
             id="workspace-inbox"
             class="icon-button outlined sidebar-inbox-btn"
             href={href('inbox')}
-            aria-label={attention() > 0 ? t('inbox.badge.aria', { count: attention() }) : t('inbox.badge.emptyAria')}
+            aria-label={inboxAriaLabel()}
             aria-keyshortcuts="Meta+Shift+I Control+Shift+I"
             aria-current={props.page === 'inbox' ? 'page' : undefined}
-            title={attention() > 0 ? t('inbox.badge.aria', { count: attention() }) : t('desktop.base.inbox')}
+            title={inboxBadge().count || inboxBadge().dot ? inboxAriaLabel() : t('desktop.base.inbox')}
             onClick={props.onNavigate}
           >
             <Icon name="inbox" />
-            <Show when={attention() > 0}>
-              <span class="sidebar-inbox-badge" aria-hidden="true">
-                {attention() > 99 ? '99+' : attention()}
-              </span>
+            <Show
+              when={inboxBadge().count}
+              fallback={
+                <Show when={inboxBadge().dot}>
+                  <span class="sidebar-inbox-dot" aria-hidden="true" />
+                </Show>
+              }
+            >
+              {(count) => (
+                <span class="sidebar-inbox-badge" aria-hidden="true">
+                  {count() > 99 ? '99+' : count()}
+                </span>
+              )}
             </Show>
           </a>
           <Show when={props.canCreate !== false}>
@@ -1162,6 +1180,7 @@ export function Sidebar(props: {
         desktop={props.desktop}
         examples={props.examples}
         attentionCount={attention()}
+        inboxUnreadCount={inboxUnread()}
         activeHostId={activeHostId()}
         remoteHosts={remoteHosts()}
         onSelectHost={props.onSelectHost}

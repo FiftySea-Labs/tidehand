@@ -172,6 +172,20 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '6. Without a Mac nearby, mobile users can tap Explore Demo Mode on the unpaired screen to preview sample BOTs, Flows, approvals, and read-only settings offline without affecting paired host credentials.',
     ].join('\n'),
   },
+  {
+    key: 'unified-inbox',
+    title: 'Unified Inbox (Pending, Unread Replies & Handled)',
+    summary:
+      'Review approvals, failures, suggestions, and unread BOT/group replies together inside one prioritized Pending list across Desktop and Mobile.',
+    aliases: ['inbox', 'pending', 'unread', 'attention', 'mark read', '待处理', '收件箱', '未读', '全部已读'],
+    content: [
+      '1. Open Inbox from the top-left sidebar icon (Cmd+Shift+I / Ctrl+Shift+I on Desktop) or the Inbox tab on Mobile/iPad.',
+      '2. Inbox uses two tabs: Pending (showing all waiting items and unread replies together) and Handled (recent audit trail with Restore/Rollback).',
+      '3. Pending is ordered strictly by urgency: Your call (approvals, inputs, handoffs, pairing) -> Needs a fix (failures, auth/channel issues) -> Suggestions & follow-ups -> Unread replies.',
+      '4. Clear unread replies by opening the conversation (auto-marks read while the window/app is active in the foreground), tapping Mark read, swiping left on Mobile, clicking Mark all read on the Unread replies section header, or multi-selecting non-high-risk and unread items together (with 5-second Undo).',
+      '5. Outer navigation badges show a numeric count when urgent items (Your call / Needs a fix) need attention, and a quiet indicator dot when only unread replies are waiting.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

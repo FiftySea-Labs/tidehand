@@ -204,6 +204,24 @@
   user-select: none;
   -webkit-user-select: none;
 }
+.sidebar-inbox-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--action);
+  box-shadow: 0 0 0 1.5px var(--sidebar);
+  pointer-events: none;
+}
+.nav-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--action);
+  flex: none;
+}
 .sidebar > .choices {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -8,6 +8,7 @@ import {
   type RelayEnvironment,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
+import { computeMobileInboxUnreadCount } from '../features/inbox/inboxListHelpers';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import type {
   MobileActiveRunStream,
@@ -685,6 +686,7 @@ export interface AttentionStoreState {
   attentions: MobileAttentionItem[];
   allPendingAttentions: RemoteCrossHostAttentionItem[];
   pendingAttentionCount: number;
+  inboxUnreadCount: number;
   unifiedInbox: UnifiedInboxSnapshot | null;
   unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>;
   syncAttentions: (attentions: MobileAttentionItem[], allPendingAttentions: RemoteCrossHostAttentionItem[]) => void;
@@ -725,6 +727,7 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
   attentions: [],
   allPendingAttentions: [],
   pendingAttentionCount: 0,
+  inboxUnreadCount: 0,
   unifiedInbox: null,
   unifiedInboxByHost: {},
   syncAttentions: (attentions, allPendingAttentions) =>
@@ -763,10 +766,12 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
             ? (nextByHost[activeHostId] ?? null)
             : snapshot;
       const pendingAttentionCount = computeMobileBadgeCount(state.attentions, state.allPendingAttentions, nextByHost);
+      const inboxUnreadCount = computeMobileInboxUnreadCount(nextByHost);
       return {
         unifiedInbox: nextActive,
         unifiedInboxByHost: nextByHost,
         pendingAttentionCount,
+        inboxUnreadCount,
       };
     }),
   setActiveHostUnifiedInbox: (activeHostId) =>
@@ -778,12 +783,14 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
       unifiedInbox: null,
       unifiedInboxByHost: {},
       pendingAttentionCount: computeMobileBadgeCount(state.attentions, state.allPendingAttentions, {}),
+      inboxUnreadCount: 0,
     })),
 }));
 
 /** Fine-grained selector hooks for screens and leaf components. */
 export const useMobileLanguage = () => useHostSessionStore((s) => s.language);
 export const usePendingAttentionCount = () => useAttentionStore((s) => s.pendingAttentionCount);
+export const useInboxUnreadCount = () => useAttentionStore((s) => s.inboxUnreadCount);
 export const useSessionMessages = (sessionId: string | undefined): readonly MobileChatMessage[] =>
   useChatStore((s) => (sessionId ? (s.messagesBySession[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
 export const useSessionHasMore = (sessionId: string | undefined): boolean =>
@@ -869,6 +876,7 @@ export function resetAllRemoteStores(): void {
     attentions: [],
     allPendingAttentions: [],
     pendingAttentionCount: 0,
+    inboxUnreadCount: 0,
     unifiedInbox: null,
     unifiedInboxByHost: {},
   });

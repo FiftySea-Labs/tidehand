@@ -498,6 +498,7 @@ export function App() {
     if (inboxData) return inboxData.counts.actionable;
     return liveAttention.data()?.filter(isPending).length ?? 0;
   };
+  const inboxUnreadCount = () => (desktop ? (liveInbox.data()?.counts.unread ?? 0) : 0);
   const attentionMap = createMemo(() =>
     computeEntityAttentionMap({
       desktop: Boolean(desktop),
@@ -824,6 +825,7 @@ export function App() {
             desktop={Boolean(desktop)}
             examples={examples()}
             attentionCount={attentionCount()}
+            inboxUnreadCount={inboxUnreadCount()}
             archivedRosterCount={
               desktop
                 ? (liveBots.data() ?? []).filter((b) => b.archived).length +

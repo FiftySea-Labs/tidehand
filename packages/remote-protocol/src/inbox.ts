@@ -13,6 +13,20 @@ export const DEFAULT_INBOX_SNAPSHOT_LIMIT = 200;
 export const UNIFIED_INBOX_GROUPS = ['decide', 'fix', 'suggest'] as const;
 export type UnifiedInboxGroup = (typeof UNIFIED_INBOX_GROUPS)[number];
 
+export const UNIFIED_INBOX_DISPLAY_GROUPS = ['decide', 'fix', 'suggest', 'unread'] as const;
+export type UnifiedInboxDisplayGroup = (typeof UNIFIED_INBOX_DISPLAY_GROUPS)[number];
+
+export interface InboxNavBadgeState {
+  /** Numeric badge count for urgent items (`decide + fix`); undefined when dot-only or hidden. */
+  count?: number;
+  /** Quiet indicator dot when `actionable === 0` and `unread > 0`. */
+  dot: boolean;
+  /** Underlying urgent actionable count for accessibility labels. */
+  actionable: number;
+  /** Underlying unread conversation count for accessibility labels. */
+  unread: number;
+}
+
 export type UnifiedInboxItemKind =
   | 'attention_approval'
   | 'attention_input'
@@ -331,6 +345,29 @@ export function computeUnifiedInboxCounts(
     totalPending: decide + fix + suggest,
     unread: unreadConversations.length,
   };
+}
+
+/** Total items rendered inside the unified Pending tab (`decide + fix + suggest + unread`). */
+export function computeUnifiedInboxPendingCount(counts: Pick<UnifiedInboxCounts, 'totalPending' | 'unread'>): number {
+  return Math.max(0, counts.totalPending) + Math.max(0, counts.unread);
+}
+
+/**
+ * Two-tier outer navigation badge policy shared across Desktop Sidebar, Mobile Tab Bar, and iPad Rail:
+ * - Coral numeric badge when urgent actionable items exist (`decide + fix > 0`)
+ * - Quiet indicator dot when no urgent items exist but unread replies are waiting (`unread > 0`)
+ * - Hidden otherwise (`suggest`-only or completely clear)
+ */
+export function resolveInboxNavBadge(counts: Pick<UnifiedInboxCounts, 'actionable' | 'unread'>): InboxNavBadgeState {
+  const actionable = Math.max(0, counts.actionable);
+  const unread = Math.max(0, counts.unread);
+  if (actionable > 0) {
+    return { count: actionable, dot: false, actionable, unread };
+  }
+  if (unread > 0) {
+    return { dot: true, actionable: 0, unread };
+  }
+  return { dot: false, actionable: 0, unread: 0 };
 }
 
 export interface LegacyAttentionInput {

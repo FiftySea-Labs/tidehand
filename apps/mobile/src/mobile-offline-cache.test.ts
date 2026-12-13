@@ -569,13 +569,16 @@ test('Offline projection strips transient Flow running statuses, PlainMmkv clear
   };
   useAttentionStore.getState().syncUnifiedInbox('host-revoked', snap, 'host-revoked');
   assert.equal(useAttentionStore.getState().pendingAttentionCount, 3);
+  assert.equal(useAttentionStore.getState().inboxUnreadCount, 1);
   useAttentionStore.getState().syncUnifiedInbox('host-revoked', null, 'host-other');
   assert.equal(useAttentionStore.getState().unifiedInboxByHost['host-revoked'], undefined);
   assert.equal(useAttentionStore.getState().pendingAttentionCount, 0);
+  assert.equal(useAttentionStore.getState().inboxUnreadCount, 0);
 
   useAttentionStore.getState().syncUnifiedInbox('host-a', snap, 'host-a');
   useAttentionStore.getState().clearAllUnifiedInbox();
   assert.deepEqual(useAttentionStore.getState().unifiedInboxByHost, {});
   assert.equal(useAttentionStore.getState().unifiedInbox, null);
   assert.equal(useAttentionStore.getState().pendingAttentionCount, 0);
+  assert.equal(useAttentionStore.getState().inboxUnreadCount, 0);
 });
