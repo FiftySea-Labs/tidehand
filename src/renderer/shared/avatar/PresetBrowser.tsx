@@ -19,8 +19,21 @@ export function PresetBrowser(props: {
 }) {
   const { t } = usePreferences();
   let list!: HTMLDivElement;
+  let styleBar: HTMLDivElement | undefined;
   const packs = () => avatarStylePacks(props.entity);
   const sections = () => groupedAvatarPresets(props.entity, props.style);
+
+  createEffect(
+    () => props.style,
+    () => {
+      const revealPill = () => {
+        const active = styleBar?.querySelector<HTMLElement>('[aria-pressed="true"]');
+        active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      };
+      const raf = requestAnimationFrame(revealPill);
+      return () => cancelAnimationFrame(raf);
+    },
+  );
 
   // Move only this list. Scrolling the entire editor would displace its header.
   createEffect(
@@ -53,7 +66,20 @@ export function PresetBrowser(props: {
   return (
     <div class="avatar-picker-presets">
       <Show when={packs().length > 1}>
-        <div class="avatar-picker-style-bar" role="group" aria-label={t('common.avatar.styleLabel')}>
+        <div
+          ref={styleBar}
+          class="avatar-picker-style-bar"
+          role="group"
+          aria-label={t('common.avatar.styleLabel')}
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY;
+              e.preventDefault();
+            }
+          }}
+        >
           <For each={packs()}>
             {(pack) => (
               <button

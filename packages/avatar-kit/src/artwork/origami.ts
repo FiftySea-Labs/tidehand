@@ -1,4 +1,4 @@
-import { type AvatarPose, mix, sin, TAU } from './pose';
+import { type AvatarPose, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
 
@@ -20,11 +20,6 @@ const ORIGAMI_BASES = [
   '#c98324', // ori-crown (amber)
   '#ba436f', // ori-star (rose)
 ] as const;
-
-function pulseOnce(still: boolean, age: number, duration: number, cycles = 1) {
-  if (still || age >= duration || age < 0) return 0;
-  return sin((age / duration) * Math.PI * cycles) * sin((age / duration) * Math.PI);
-}
 
 function facet(c: VectorPen, d: string, fill: string) {
   c.fillStyle = fill;

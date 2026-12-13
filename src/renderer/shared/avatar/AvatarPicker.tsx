@@ -11,7 +11,7 @@ import {
   resolveDefaultFlowAvatar,
 } from '@tidehand/avatar-kit';
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { PresetBrowser } from './PresetBrowser';
@@ -78,9 +78,10 @@ export function AvatarPicker(props: {
   disabled?: boolean;
 }) {
   const { t } = usePreferences();
-  const [tab, setTab] = createSignal<PickerTab>(initialTabFor(props.value));
-  const [style, setStyle] = createSignal<AvatarStyleId>(avatarPresetStyle(props.value));
-  const [emojiInput, setEmojiInput] = createSignal(props.value.kind === 'emoji' ? props.value.emoji : '');
+  const initialValue = untrack(() => props.value);
+  const [tab, setTab] = createSignal<PickerTab>(initialTabFor(initialValue));
+  const [style, setStyle] = createSignal<AvatarStyleId>(avatarPresetStyle(initialValue));
+  const [emojiInput, setEmojiInput] = createSignal(initialValue.kind === 'emoji' ? initialValue.emoji : '');
   const [pendingImg, setPendingImg] = createSignal<{ image: HTMLImageElement; previewUrl: string } | undefined>();
   const [zoom, setZoom] = createSignal(1);
   const [offsetX, setOffsetX] = createSignal(0);

@@ -96,25 +96,48 @@ export function PresetGrid({
   const current = value.kind === 'preset' ? value.id : undefined;
   const active = sections.findIndex((section) => section.items.some((item) => item.id === current));
   const viewport = useRef<FlatList<PresetSection>>(null);
+  const styleBar = useRef<ScrollView>(null);
+  const styleBarWidth = useRef(0);
+  const stylePillLayouts = useRef<Partial<Record<AvatarStyleId, { x: number; width: number }>>>({});
   const chosenInGrid = useRef<string | undefined>(undefined);
+  const prevStyle = useRef(style);
+
+  function revealStylePill(target: AvatarStyleId) {
+    const layout = stylePillLayouts.current[target];
+    if (!layout || styleBarWidth.current <= 0) return;
+    const x = Math.max(0, layout.x - Math.max(0, (styleBarWidth.current - layout.width) / 2));
+    styleBar.current?.scrollTo({ x, animated: false });
+  }
+
   // Reveal externally selected presets on open, style switch, reset, or shuffle. Tapping a tile keeps the scroll position.
   useEffect(() => {
-    if (chosenInGrid.current !== current) {
+    const styleChanged = prevStyle.current !== style;
+    prevStyle.current = style;
+    if (styleChanged || chosenInGrid.current !== current) {
       viewport.current?.scrollToOffset({ offset: Math.max(active, 0) * SECTION_HEIGHT, animated: false });
     }
     chosenInGrid.current = undefined;
   }, [active, current, style]);
 
+  useEffect(() => {
+    revealStylePill(style);
+  }, [style]);
+
   return (
     <View style={styles.container}>
       {packs.length > 1 ? (
         <ScrollView
+          ref={styleBar}
           horizontal
           showsHorizontalScrollIndicator={false}
           accessibilityRole="radiogroup"
           accessibilityLabel={tMobile(language, 'common.avatar.styleLabel')}
           style={styles.styleScroll}
           contentContainerStyle={styles.styleBar}
+          onLayout={(event) => {
+            styleBarWidth.current = event.nativeEvent.layout.width;
+            revealStylePill(style);
+          }}
         >
           {packs.map((pack) => {
             const isSelected = style === pack.id;
@@ -123,6 +146,13 @@ export function PresetGrid({
                 key={pack.id}
                 accessibilityRole="radio"
                 accessibilityState={{ selected: isSelected }}
+                onLayout={(event) => {
+                  stylePillLayouts.current[pack.id] = {
+                    x: event.nativeEvent.layout.x,
+                    width: event.nativeEvent.layout.width,
+                  };
+                  if (pack.id === style) revealStylePill(style);
+                }}
                 onPress={() => onStyleChange(pack.id)}
                 style={[
                   styles.stylePill,

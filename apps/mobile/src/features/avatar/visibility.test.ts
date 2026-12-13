@@ -31,3 +31,32 @@ test('unreported rows default to visible, pause when scrolled off-screen, and re
 
   unsub();
 });
+
+test('unmounting clears stale off-screen markers and prunes unbounded unsubscribed keys', () => {
+  const viewport = createAvatarViewport({ maxCachedKeys: 3 });
+
+  // Off-screen attention row unmounts (e.g. list empties or row is re-promoted); remounting starts visible.
+  const promoted = viewport.row('attention:bot:alpha');
+  const unsubPromoted = promoted.subscribe(() => {});
+  viewport.onViewableItemsChanged({ changed: [{ key: 'attention:bot:alpha', isViewable: false }] });
+  assert.equal(promoted.visible(), false);
+  unsubPromoted();
+  assert.equal(viewport.row('attention:bot:alpha').visible(), true);
+
+  // Subscribed active row stays pinned while unsubscribed idle/header keys are evicted past the budget.
+  const active = viewport.row('bot:active');
+  const unsubActive = active.subscribe(() => {});
+  viewport.onViewableItemsChanged({ changed: [{ key: 'bot:active', isViewable: false }] });
+  const idleFirst = viewport.row('bot:idle-1');
+  viewport.onViewableItemsChanged({ changed: [{ key: 'bot:idle-1', isViewable: false }] });
+  viewport.row('bot:idle-2');
+  viewport.row('bot:idle-3');
+  viewport.row('bot:idle-4');
+
+  assert.equal(viewport.row('bot:active'), active);
+  assert.equal(active.visible(), false);
+  assert.notEqual(viewport.row('bot:idle-1'), idleFirst);
+  assert.equal(viewport.row('bot:idle-1').visible(), true);
+
+  unsubActive();
+});

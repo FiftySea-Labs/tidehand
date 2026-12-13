@@ -1,4 +1,4 @@
-import { type AvatarPose, mix, sin, TAU } from './pose';
+import { type AvatarPose, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
 
@@ -41,11 +41,6 @@ function paletteFor(p: AvatarPose, slot: number): EditorialPalette {
     sw: p.size <= 24 ? 3.5 : 3.0,
     small: p.size <= 24,
   };
-}
-
-function pulseOnce(still: boolean, age: number, duration: number, cycles = 1) {
-  if (still || age >= duration || age < 0) return 0;
-  return sin((age / duration) * Math.PI * cycles) * sin((age / duration) * Math.PI);
 }
 
 function strokeAndFill(c: VectorPen, d: string, fill: string, stroke: string, sw: number) {

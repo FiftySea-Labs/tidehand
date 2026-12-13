@@ -95,11 +95,13 @@ export function AvatarPickerSheet(props: {
     setErrorText(null);
   }, [props.visible, props.entity]);
 
+  const selectedPresetId = props.value.kind === 'preset' ? props.value.id : undefined;
+
   useEffect(() => {
-    if (props.value.kind === 'preset') {
-      setStyle(avatarPresetStyle(props.value));
+    if (selectedPresetId) {
+      setStyle(avatarPresetStyle(selectedPresetId));
     }
-  }, [props.value]);
+  }, [selectedPresetId]);
 
   const tabs: Array<{ id: SheetTab; label: string }> = [
     { id: 'presets', label: tMobile(props.language, 'common.avatar.tab.presets') },

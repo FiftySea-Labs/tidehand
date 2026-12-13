@@ -1,4 +1,4 @@
-import { type AvatarPose, cos, mix, sin, TAU } from './pose';
+import { type AvatarPose, cos, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
 
@@ -20,11 +20,6 @@ const BAUHAUS_ACCENTS = [
   '#ba436f', // geo-pendulum (rose)
   '#3b6ec2', // geo-twin (cobalt)
 ] as const;
-
-function pulseOnce(still: boolean, age: number, duration: number, cycles = 1) {
-  if (still || age >= duration || age < 0) return 0;
-  return sin((age / duration) * Math.PI * cycles) * sin((age / duration) * Math.PI);
-}
 
 function drawGeoPupil(c: VectorPen, x: number, y: number, r: number, p: AvatarPose, ink: string) {
   const { state: s, blink } = p;

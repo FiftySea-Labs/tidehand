@@ -1,4 +1,4 @@
-import { type AvatarPose, cos, mix, sin, TAU } from './pose';
+import { type AvatarPose, cos, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
 
@@ -20,11 +20,6 @@ const SIGNAL_ACCENTS = [
   '#6c53b8', // sig-sensor (violet)
   '#3b6ec2', // sig-chip (cobalt)
 ] as const;
-
-function pulseOnce(still: boolean, age: number, duration: number, cycles = 1) {
-  if (still || age >= duration || age < 0) return 0;
-  return sin((age / duration) * Math.PI * cycles) * sin((age / duration) * Math.PI);
-}
 
 function chassis(c: VectorPen, x: number, y: number, w: number, h: number, r: number, fill: string, stroke: string) {
   c.beginPath();

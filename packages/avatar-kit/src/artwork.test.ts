@@ -101,13 +101,15 @@ test('all 96 new style-pack presets animate across every state (hero idle, activ
         assert.ok(new Set(heroIdleFrames).size > 1, `${id} hero idle should animate`);
 
         for (const transition of ['waiting', 'done', 'error'] as const) {
-          const arrival = JSON.stringify(
-            avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 0.14 }),
-          );
-          const settled = JSON.stringify(
-            avatarFrame(id, { size: 48, dark: false, state: transition, hero: true, t: 0.2, age: 100 }),
-          );
-          assert.notEqual(arrival, settled, `${id} ${transition} should play an entrance animation`);
+          for (const hero of [true, false]) {
+            const arrival = JSON.stringify(
+              avatarFrame(id, { size: hero ? 48 : 28, dark: false, state: transition, hero, t: 0.2, age: 0.14 }),
+            );
+            const settled = JSON.stringify(
+              avatarFrame(id, { size: hero ? 48 : 28, dark: false, state: transition, hero, t: 0.2, age: 100 }),
+            );
+            assert.notEqual(arrival, settled, `${id} ${transition} (hero=${hero}) should play an entrance animation`);
+          }
         }
 
         const idle = JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'idle', still: true }));
