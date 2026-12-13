@@ -449,14 +449,6 @@
   background: var(--line);
 }
 
-.run-inline-toast {
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--quiet);
-  color: var(--text);
-  font-size: 13px;
-}
-
 /* Quiet status banners */
 .run-quiet-banner {
   display: flex;

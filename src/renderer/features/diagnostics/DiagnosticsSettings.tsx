@@ -22,6 +22,7 @@ import {
 import { Action, ChoiceGroup, KeyValues, Modal, PageHead } from '../../ui/components';
 import { ConnectionDot, connectionStatusLabel } from '../../ui/ConnectionDot';
 import { CommandButton, ErrorNotice, Loading, SwitchField } from '../../ui/live';
+import { toast } from '../../ui/toast';
 import { FeedbackBundleModal } from './FeedbackBundleModal';
 import { LiveLogViewer } from './LiveLogViewer';
 import './diagnostics.css';
@@ -52,7 +53,6 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [recentReportsOpen, setRecentReportsOpen] = createSignal(false);
   const [reportsCopied, setReportsCopied] = createSignal(false);
-  const [toast, setToast] = createSignal('');
 
   const previewRemoteMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewRemoteHosts') : null;
@@ -136,8 +136,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
-    setToast(t('desktop.usage.buildVersionCopied'));
-    setTimeout(() => setToast(''), 2_000);
+    toast.success(t('desktop.usage.buildVersionCopied'));
   }
 
   function formatRemoteRoute(host: RemoteHostPublicEntry): string {
@@ -169,8 +168,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke<TelemetryPublicState>('telemetry.updatePreferences', patch as Record<string, unknown>),
       () => {
         telemetryQuery.refresh();
-        setToast(t('desktop.usage.diagnosticsPreferencesSaved'));
-        setTimeout(() => setToast(''), 2_000);
+        toast.success(t('desktop.usage.diagnosticsPreferencesSaved'));
       },
     );
   }
@@ -181,8 +179,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke<TelemetryPublicState>('telemetry.resetInstallId', {}),
       () => {
         telemetryQuery.refresh();
-        setToast(t('desktop.usage.anonymousIdReset'));
-        setTimeout(() => setToast(''), 2_000);
+        toast.success(t('desktop.usage.anonymousIdReset'));
       },
     );
   }
@@ -198,8 +195,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke<DiagnosticsState>('diagnostics.updateConfig', patch),
       () => {
         stateQuery.refresh();
-        setToast(t('desktop.usage.diagnosticsPreferencesSaved'));
-        setTimeout(() => setToast(''), 2_000);
+        toast.success(t('desktop.usage.diagnosticsPreferencesSaved'));
       },
     );
   }
@@ -273,9 +269,6 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
             <div class="diag-section" data-setting-target="diagnostics.health">
               <div class="diag-section-head">
                 <h3>{t('desktop.usage.healthLocalStorage')}</h3>
-                <Show when={toast()}>
-                  <span class="diag-status-note">{toast()}</span>
-                </Show>
               </div>
               <KeyValues
                 items={(() => {

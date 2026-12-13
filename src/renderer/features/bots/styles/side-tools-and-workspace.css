@@ -403,21 +403,6 @@
 .split-transcript {
   width: min(var(--workspace-measure), calc(100% - 32px));
 }
-.chat-toast-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.chat-toast-btn {
-  border: 0;
-  padding: 2px 8px;
-  border-radius: 99px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--accent);
-  color: var(--on-action);
-  cursor: pointer;
-}
 
 /* Batch C: Composer voice dictation bar & mic button */
 .dictation-mic-btn.is-recording {

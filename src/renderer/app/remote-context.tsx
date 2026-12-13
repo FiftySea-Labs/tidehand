@@ -3,10 +3,10 @@ import {
   canEnableWorkspaceSkillTrustForHost,
   canManageWorkspaceSkillTrustForHost,
 } from './remote-privilege-gates';
-import { createContext, createSignal, onCleanup, Show, useContext, type ParentProps } from 'solid-js';
+import { createContext, onCleanup, useContext, type ParentProps } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
-import { Icon } from '../ui/icons';
+import { toast } from '../ui/toast';
 
 export interface RemoteContextValue {
   isRemote: () => boolean;
@@ -44,21 +44,15 @@ export function RemoteContextProvider(
   }>,
 ) {
   const { t } = usePreferences();
-  const [toastMessage, setToastMessage] = createSignal<string>();
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
-
-  onCleanup(() => {
-    if (toastTimer) clearTimeout(toastTimer);
-  });
 
   function notifyRemoteReadOnly(reason?: string) {
     const text = reason?.trim() || t('desktop.nav.notEditableOverRelayRemote');
-    setToastMessage(text);
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastTimer = undefined;
-      setToastMessage(undefined);
-    }, 2_800);
+    toast.warning(text, {
+      id: 'remote-locked',
+      icon: 'shield',
+      testId: 'remote-locked-toast',
+      duration: 2800,
+    });
   }
 
   const value: RemoteContextValue = {
@@ -81,19 +75,7 @@ export function RemoteContextProvider(
     },
   };
 
-  return (
-    <RemoteContext value={value}>
-      {props.children}
-      <Show when={toastMessage()}>
-        {(msg) => (
-          <div class="remote-locked-toast" role="status" aria-live="polite" data-testid="remote-locked-toast">
-            <Icon name="shield" />
-            <span>{msg()}</span>
-          </div>
-        )}
-      </Show>
-    </RemoteContext>
-  );
+  return <RemoteContext value={value}>{props.children}</RemoteContext>;
 }
 
 export function useRemoteContext(): RemoteContextValue {

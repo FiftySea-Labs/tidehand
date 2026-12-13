@@ -964,7 +964,7 @@
   color: var(--status-danger-fg);
 }
 
-/* Floating batch action bar & 5s undo toast */
+/* Floating batch action bar */
 .uinbox-dock-wrap {
   position: sticky;
   bottom: 20px;
@@ -976,8 +976,7 @@
   pointer-events: none;
 }
 
-.uinbox-batch-bar,
-.uinbox-undo-toast {
+.uinbox-batch-bar {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;

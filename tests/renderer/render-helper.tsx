@@ -3,6 +3,7 @@ import type { JSX } from '@solidjs/web';
 import { AppearanceProvider } from '../../src/renderer/theme/context';
 import { PreferencesProvider } from '../../src/renderer/i18n/preferences';
 import { RemoteContextProvider } from '../../src/renderer/app/remote-context';
+import { ToastHost, toast } from '../../src/renderer/ui/toast';
 import { clearAllQueryCache, setQueryCacheHostScope } from '../../src/renderer/app/query-cache';
 import type { RemoteHostPublicEntry } from '../../src/renderer/features/remote/remote-clients-types';
 import { DEFAULT_APPEARANCE_PREFERENCE, listAllThemeSummaries } from '../../src/shared/appearance';
@@ -212,6 +213,7 @@ export function renderWithProviders(
             onSwitchToLocal={async () => {}}
           >
             {ui()}
+            <ToastHost inline />
           </RemoteContextProvider>
         </PreferencesProvider>
       </AppearanceProvider>
@@ -224,6 +226,7 @@ export function renderWithProviders(
     bridge,
     unmount() {
       dispose();
+      toast.reset();
       container.remove();
       bridge.restore();
     },

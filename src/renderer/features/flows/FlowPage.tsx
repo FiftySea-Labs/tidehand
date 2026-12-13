@@ -19,6 +19,7 @@ import { Action, ChoiceGroup, Empty } from '../../ui/components';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
+import { toast } from '../../ui/toast';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -109,7 +110,6 @@ export function FlowPage(props: {
   const [handoffTarget, setHandoffTarget] = createSignal<Run>();
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
-  const [notice, setNotice] = createSignal<string>();
   const [retroExpanded, setRetroExpanded] = createSignal(false);
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
@@ -233,10 +233,7 @@ export function FlowPage(props: {
   });
 
   function showNotice(text: string) {
-    setNotice(text);
-    setTimeout(() => {
-      if (notice() === text) setNotice(undefined);
-    }, 3200);
+    toast.success(text);
   }
 
   function focusRun(runId: string, switchToRuns: boolean) {
@@ -546,14 +543,6 @@ export function FlowPage(props: {
         }
       >
         <div class="flow-workspace-shell">
-          <Show when={notice()}>
-            {(msg) => (
-              <div class="chat-toast" role="status">
-                {msg()}
-              </div>
-            )}
-          </Show>
-
           <Show when={graphSaveError() ?? quickAction.error()}>
             <div class="flow-error-banner">
               <ErrorNotice error={graphSaveError() ?? quickAction.error()} />

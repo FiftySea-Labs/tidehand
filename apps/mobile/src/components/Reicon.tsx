@@ -54,6 +54,8 @@ export type ReiconName =
   | 'folder'
   | 'download'
   | 'alertCircle'
+  | 'checkCircle'
+  | 'closeCircle'
   | 'refresh'
   | 'reply'
   | 'fork'
@@ -536,6 +538,29 @@ export const Reicon = React.memo(function Reicon({
             <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
             <Line x1={12} y1={8} x2={12} y2={12.4} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
             <Circle cx={12} cy={16} r={0.9} fill={color} />
+          </>
+        )}
+        {name === 'checkCircle' && (
+          <>
+            <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M8.5 12.4 10.8 14.7 15.6 9.6"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'closeCircle' && (
+          <>
+            <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M9.2 9.2 14.8 14.8M14.8 9.2 9.2 14.8"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
           </>
         )}
         {name === 'refresh' && (

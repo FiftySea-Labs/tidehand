@@ -20,6 +20,7 @@ import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/Worksp
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
@@ -162,7 +163,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [findOpen, setFindOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal('');
   const [findIndex, setFindIndex] = createSignal(0);
-  const [notice, setNotice] = createSignal<{ text: string; actionLabel?: string; onAction?: () => void }>();
   const [rightRailMode, setRightRailMode] = createSignal<'inspector' | 'side_question'>('inspector');
   const [sideEntries, setSideEntries] = createSignal<SideQuestionEntry[]>([]);
   const [sideQuote, setSideQuote] = createSignal<string>();
@@ -488,12 +488,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
-  function showNotice(text: string, action?: { label: string; onClick: () => void }) {
-    const entry = { text, actionLabel: action?.label, onAction: action?.onClick };
-    setNotice(entry);
-    setTimeout(() => {
-      if (notice() === entry) setNotice(undefined);
-    }, 4200);
+  function showNotice(text: string, action?: { label: string; onClick: () => void }, tone: ToastTone = 'neutral') {
+    toast.show(text, {
+      tone,
+      ...(action ? { action: { label: action.label, onClick: action.onClick, accent: true } } : {}),
+    });
   }
 
   function openSideQuestion(options?: { quote?: string; question?: string }) {
@@ -698,7 +697,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
         } catch {
           setStarterSending(false);
-          showNotice(t('desktop.bots.failedToRenderImageAnnotations'));
+          showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
           throw new Error('ANNOTATION_BURN_FAILED');
         }
         return invoke<{ sessionId: string; runId: string }>('conversations.send', {
@@ -733,7 +732,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         try {
           finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
         } catch {
-          showNotice(t('desktop.bots.failedToRenderImageAnnotations2'));
+          showNotice(t('desktop.bots.failedToRenderImageAnnotations2'), undefined, 'error');
           throw new Error('ANNOTATION_BURN_FAILED');
         }
         return invoke<SteerDeliveryResult>('runs.steerActive', {
@@ -749,8 +748,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setStagedAnnotations({});
         setReplyTo(undefined);
         refreshHostViews();
-        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'));
-        else if (result.delivery === 'queued') showNotice(t('desktop.bots.engineDoesNotSupportMid'));
+        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
+        else if (result.delivery === 'queued')
+          showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
       },
     );
   }
@@ -830,6 +830,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         showNotice(
           t('desktop.bots.forkedInto', { title: forked.title }),
           canSplit() ? { label: t('desktop.bots.compareSideBySide'), onClick: () => openSplitSession(sid) } : undefined,
+          'success',
         );
       },
     );
@@ -856,9 +857,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 before: formatCompactTokens(result.beforeTokens),
                 after: formatCompactTokens(result.afterTokens),
               }),
+              undefined,
+              'success',
             );
           } else {
-            showNotice(t('desktop.bots.contextCompacted'));
+            showNotice(t('desktop.bots.contextCompacted'), undefined, 'success');
           }
         },
       )
@@ -878,9 +881,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
       });
       if (outcome.destination === 'file') {
-        showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }));
+        showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }), undefined, 'success');
       } else {
-        showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'));
+        showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'), undefined, 'success');
       }
     });
   }
@@ -951,27 +954,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   const renderPrimaryFooter = () => (
     <>
-      <Show when={notice()}>
-        {(msg) => (
-          <div class="chat-toast" role="status">
-            <span class="chat-toast-row">
-              <span>{msg().text}</span>
-              <Show when={msg().actionLabel && msg().onAction}>
-                <button
-                  type="button"
-                  class="chat-toast-btn"
-                  onClick={() => {
-                    msg().onAction?.();
-                    setNotice(undefined);
-                  }}
-                >
-                  {msg().actionLabel}
-                </button>
-              </Show>
-            </span>
-          </div>
-        )}
-      </Show>
       <InlineAttentionCard
         sessionRuns={sessionRuns()}
         bot={props.bot}

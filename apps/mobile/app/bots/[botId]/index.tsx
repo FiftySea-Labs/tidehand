@@ -26,6 +26,7 @@ import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotC
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
+import { mobileToast, useMobileToastClearance } from '../../../src/components/toast';
 import {
   collectScopedSessionRunIds,
   filterInlineBotAttentions,
@@ -234,7 +235,6 @@ export default function BotChatScreen() {
     [theme.typography.base],
   );
   const [showAttachSheet, setShowAttachSheet] = useState(false);
-  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
   const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -400,9 +400,10 @@ export default function BotChatScreen() {
     [botId, editingSchedule],
   );
 
+  useMobileToastClearance('bot-chat', isFocused ? Math.max(insets.bottom, 12) + 84 : 0);
+
   const flashNotice = useCallback((text: string) => {
-    setFeedbackNotice(text);
-    setTimeout(() => setFeedbackNotice((cur) => (cur === text ? null : cur)), 2_400);
+    mobileToast.neutral(text);
   }, []);
 
   const {
@@ -1227,7 +1228,6 @@ export default function BotChatScreen() {
                 stagedAttachmentMimeById={stagedAttachmentMimeById}
                 quotedMessage={quotedMessage}
                 editingMessageId={editingMessageId}
-                feedbackNotice={feedbackNotice}
                 voiceListening={voiceListening}
                 showScreenshotPill={showScreenshotPill}
                 attachedLocation={attachedLocation}

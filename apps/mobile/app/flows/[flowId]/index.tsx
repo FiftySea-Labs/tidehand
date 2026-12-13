@@ -17,8 +17,8 @@ import { FlowAddStepSheet } from '../../../src/components/flow-detail/FlowAddSte
 import { FlowArchivedBanner } from '../../../src/components/flow-detail/FlowArchivedBanner';
 import { FlowDetailHeader } from '../../../src/components/flow-detail/FlowDetailHeader';
 import { FlowOverviewMetaSection } from '../../../src/components/flow-detail/FlowOverviewMetaSection';
-import { FlowRetroToast, type FlowRetroToastState } from '../../../src/components/flow-detail/FlowRetroToast';
 import { FlowRunsTab } from '../../../src/components/flow-detail/FlowRunsTab';
+import { mobileToast } from '../../../src/components/toast';
 import { FlowSchedulesSheet } from '../../../src/components/flow-detail/FlowSchedulesSheet';
 import { flowDetailStyles as styles } from '../../../src/components/flow-detail/flowDetailStyles';
 import { FlowDagCanvas } from '../../../src/components/FlowDagCanvas';
@@ -211,23 +211,47 @@ export default function FlowDetailScreen() {
   const pollErrorCountRef = useRef(0);
   const lastInboxGeneratedAtRef = useRef<number | undefined>(unifiedInboxGeneratedAt);
   const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
-  const [retroToast, setRetroToast] = useState<FlowRetroToastState | null>(null);
-  const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearRetroToast = useCallback(() => {
-    if (retroToastTimerRef.current) {
-      clearTimeout(retroToastTimerRef.current);
-      retroToastTimerRef.current = null;
-    }
-    setRetroToast(null);
-  }, []);
-  const showRetroToast = useCallback((message: string, options?: { undoToken?: string; canRerun?: boolean }) => {
-    if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
-    setRetroToast({ message, undoToken: options?.undoToken, canRerun: options?.canRerun });
-    retroToastTimerRef.current = setTimeout(() => {
-      retroToastTimerRef.current = null;
-      setRetroToast(null);
-    }, 5_000);
-  }, []);
+  const launchRunRef = useRef<() => void>(() => {});
+  const loadDetailRef = useRef<() => void>(() => {});
+  const showRetroToast = useCallback(
+    (message: string, options?: { undoToken?: string; canRerun?: boolean }) => {
+      mobileToast.show(message, {
+        id: 'flow-retro',
+        tone: 'success',
+        duration: 5_000,
+        ...(options?.canRerun
+          ? {
+              secondaryAction: {
+                label: tMobile(language, 'inbox.flowOpt.runNow'),
+                onPress: () => launchRunRef.current(),
+              },
+            }
+          : {}),
+        ...(options?.undoToken
+          ? {
+              action: {
+                label: tMobile(language, 'inbox.action.undo'),
+                icon: 'undo',
+                accent: true,
+                onPress: () => {
+                  const token = options.undoToken!;
+                  void (async () => {
+                    try {
+                      const res = await undoFlowOptimization(token);
+                      if (res.flow) setFlow(res.flow);
+                      loadDetailRef.current();
+                    } catch (err) {
+                      setErrorBanner(formatRemoteErrorMessage(err, language));
+                    }
+                  })();
+                },
+              },
+            }
+          : {}),
+      });
+    },
+    [language, undoFlowOptimization],
+  );
   const insets = useSafeAreaInsets();
   const unmountedRef = useRef(false);
   const loadSeqRef = useRef(0);
@@ -239,7 +263,6 @@ export default function FlowDetailScreen() {
       unmountedRef.current = true;
       flowSchedulesTransitionRef.current.cancel();
       addStepTransitionRef.current.cancel();
-      if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
     };
   }, []);
 
@@ -527,6 +550,13 @@ export default function FlowDetailScreen() {
       setSubmitting(false);
     }
   }
+
+  launchRunRef.current = () => {
+    void launchRun();
+  };
+  loadDetailRef.current = () => {
+    void loadDetail();
+  };
 
   async function handleApplyGraphOps(ops: readonly FlowGraphOp[]) {
     if (!flow || canvasBusy) return;
@@ -1084,28 +1114,6 @@ export default function FlowDetailScreen() {
         }}
         onClose={() => setShowSuggestionSheet(false)}
       />
-
-      {retroToast ? (
-        <FlowRetroToast
-          toast={retroToast}
-          language={language}
-          bottomInset={insets.bottom}
-          onRerun={() => {
-            clearRetroToast();
-            void launchRun();
-          }}
-          onUndo={async (token) => {
-            clearRetroToast();
-            try {
-              const res = await undoFlowOptimization(token);
-              if (res.flow) setFlow(res.flow);
-              void loadDetail();
-            } catch (err) {
-              setErrorBanner(formatRemoteErrorMessage(err, language));
-            }
-          }}
-        />
-      ) : null}
 
       <FlowNodeSheetModal
         visible={Boolean(selectedStep)}

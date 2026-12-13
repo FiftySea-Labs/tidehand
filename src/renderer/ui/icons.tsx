@@ -12,11 +12,13 @@ import Calendar from 'reicon/icons/Calendar';
 import ChartBar from 'reicon/icons/ChartBar';
 import ChatRound from 'reicon/icons/ChatRound';
 import Check from 'reicon/icons/Check';
+import CheckCircle from 'reicon/icons/CheckCircle';
 import Checklist from 'reicon/icons/Checklist';
 import ChevronDown from 'reicon/icons/ChevronDown';
 import ChevronRight from 'reicon/icons/ChevronRight';
 import ChevronUp from 'reicon/icons/ChevronUp';
 import Clock from 'reicon/icons/Clock';
+import CloseCircle from 'reicon/icons/CloseCircle';
 import Cloud from 'reicon/icons/Cloud';
 import CodeFile from 'reicon/icons/CodeFile';
 import Compass from 'reicon/icons/Compass';
@@ -109,7 +111,9 @@ export const icons = {
   chart: ChartBar,
   chat: ChatRound,
   check: Check,
+  checkCircle: CheckCircle,
   checklist: Checklist,
+  closeCircle: CloseCircle,
   down: ChevronDown,
   next: ChevronRight,
   up: ChevronUp,
