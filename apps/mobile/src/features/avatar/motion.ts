@@ -5,6 +5,36 @@ export const AVATAR_SETTLED_AGE = 60;
 
 export { isAvatarBusy };
 
+export function isAvatarOneShotState(state: AvatarLiveState): boolean {
+  return state === 'waiting' || state === 'done' || state === 'error';
+}
+
+/**
+ * Computes the starting transition age for a pose update without swallowing one-shot
+ * entrance animations when a row is briefly marked non-visible on the transition frame.
+ */
+export function resolveAvatarTransitionAge(
+  lastVisibleState: AvatarLiveState,
+  nextState: AvatarLiveState,
+  visible: boolean,
+): { age: number; nextLastVisibleState: AvatarLiveState } {
+  if (nextState === 'idle' || nextState === 'offline') {
+    return { age: AVATAR_SETTLED_AGE, nextLastVisibleState: nextState };
+  }
+  if (!visible) {
+    // Keep the previous visible state armed so a pending one-shot transition plays once visible.
+    return {
+      age: AVATAR_SETTLED_AGE,
+      nextLastVisibleState: isAvatarOneShotState(nextState) ? lastVisibleState : nextState,
+    };
+  }
+  const entered = lastVisibleState !== nextState;
+  return {
+    age: entered ? 0 : AVATAR_SETTLED_AGE,
+    nextLastVisibleState: nextState,
+  };
+}
+
 /** Use the same deadlines for the last one-shot pose and the next scheduled frame. */
 export function avatarFrameDelay(state: AvatarLiveState, age: number, hero: boolean): number | undefined {
   if (state === 'offline' || (state === 'idle' && !hero)) return;

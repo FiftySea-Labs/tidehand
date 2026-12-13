@@ -1,9 +1,14 @@
 export {
+  avatarPresetStyle,
+  avatarStylePacks,
   groupedAvatarPresets,
   shufflePreset,
   avatarPreset,
   avatarPresets,
   type AvatarPreset,
+  type AvatarStyleId,
+  type AvatarStylePack,
+  type PresetSection,
   isAvatarPreset,
   presetAvatar,
 } from './presets';

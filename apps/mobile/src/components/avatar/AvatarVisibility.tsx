@@ -1,45 +1,27 @@
 import { NavigationContext } from '@react-navigation/native';
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
-import { AppState, type ListRenderItem, type ViewToken } from 'react-native';
+import { AppState, type ListRenderItem, type ViewabilityConfig } from 'react-native';
+import { createAvatarViewport, type AvatarRowVisibilityHandle } from '../../features/avatar/visibility';
 
-// Keep FlatList's overscan for smooth scrolling. Only avatars in the viewport need frames.
-function createViewport() {
-  const visible = new Set<string>();
-  const observers = new Map<string, Set<() => void>>();
-  return {
-    onViewableItemsChanged({ changed }: { changed: ViewToken[] }) {
-      for (const { key, isViewable } of changed) {
-        if (isViewable) visible.add(key);
-        else visible.delete(key);
-        for (const notify of observers.get(key) ?? []) notify();
-      }
-    },
-    row(key: string) {
-      return {
-        visible: () => visible.has(key),
-        subscribe(notify: () => void) {
-          const listeners = observers.get(key) ?? new Set<() => void>();
-          listeners.add(notify);
-          observers.set(key, listeners);
-          return () => {
-            listeners.delete(notify);
-            if (!listeners.size) observers.delete(key);
-          };
-        },
-      };
-    },
-  };
-}
+const RowContext = createContext<AvatarRowVisibilityHandle | null>(null);
 
-const RowContext = createContext<ReturnType<ReturnType<typeof createViewport>['row']> | null>(null);
+// Keep reference identity stable across renders; FlatList forbids changing viewabilityConfig dynamically.
+const AVATAR_LIST_VIEWABILITY_CONFIG: ViewabilityConfig = {
+  itemVisiblePercentThreshold: 1,
+  minimumViewTime: 0,
+};
 
 export function useAvatarList<T extends { key: string }>(render: ListRenderItem<T>) {
-  const viewport = useMemo(createViewport, []);
+  const viewport = useMemo(createAvatarViewport, []);
   const renderItem = useCallback<ListRenderItem<T>>(
     (info) => <RowContext.Provider value={viewport.row(info.item.key)}>{render(info)}</RowContext.Provider>,
     [render, viewport],
   );
-  return { renderItem, onViewableItemsChanged: viewport.onViewableItemsChanged };
+  return {
+    renderItem,
+    onViewableItemsChanged: viewport.onViewableItemsChanged,
+    viewabilityConfig: AVATAR_LIST_VIEWABILITY_CONFIG,
+  };
 }
 
 export function useAvatarVisible(enabled: boolean) {

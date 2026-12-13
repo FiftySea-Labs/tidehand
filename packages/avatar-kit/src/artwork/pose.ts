@@ -32,3 +32,7 @@ export function mix(a: string, b: string, u: number) {
       .join('')
   );
 }
+export function pulseOnce(still: boolean, age: number, duration: number, cycles = 1) {
+  if (still || age >= duration || age < 0) return 0;
+  return sin((age / duration) * Math.PI * cycles) * sin((age / duration) * Math.PI);
+}

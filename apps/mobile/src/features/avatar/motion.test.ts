@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { avatarFrameDelay, AVATAR_SETTLED_AGE, AVATAR_START_DELAY_MS } from './motion';
+import { avatarFrameDelay, AVATAR_SETTLED_AGE, AVATAR_START_DELAY_MS, resolveAvatarTransitionAge } from './motion';
 
 test('idle rows never schedule frames and focused idle avatars can blink', () => {
   assert.equal(avatarFrameDelay('idle', 0, false), undefined);
@@ -20,4 +20,32 @@ test('decisions and results settle once while active poses keep moving', () => {
       assert.ok(avatarFrameDelay(state, AVATAR_SETTLED_AGE, hero));
     }
   }
+});
+
+test('one-shot entrance transitions are deferred while off-screen instead of swallowed, and settled mounts do not replay', () => {
+  // Already settled on mount: no replay.
+  assert.deepEqual(resolveAvatarTransitionAge('done', 'done', true), {
+    age: AVATAR_SETTLED_AGE,
+    nextLastVisibleState: 'done',
+  });
+
+  // Transition happens while row is briefly off-screen: keep previous visible state armed.
+  const whileHidden = resolveAvatarTransitionAge('working', 'waiting', false);
+  assert.deepEqual(whileHidden, {
+    age: AVATAR_SETTLED_AGE,
+    nextLastVisibleState: 'working',
+  });
+
+  // Once row becomes visible, entrance animation plays from age 0 and disarms.
+  const onceVisible = resolveAvatarTransitionAge(whileHidden.nextLastVisibleState, 'waiting', true);
+  assert.deepEqual(onceVisible, {
+    age: 0,
+    nextLastVisibleState: 'waiting',
+  });
+
+  // Returning to idle clears armed state without replaying anything.
+  assert.deepEqual(resolveAvatarTransitionAge('working', 'idle', false), {
+    age: AVATAR_SETTLED_AGE,
+    nextLastVisibleState: 'idle',
+  });
 });

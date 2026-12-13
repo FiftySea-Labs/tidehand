@@ -1,11 +1,13 @@
 import {
+  avatarStylePacks,
   groupedAvatarPresets,
   presetAvatar,
   type AvatarEntityKind,
+  type AvatarStyleId,
   type EntityAvatarConfig,
 } from '@tidehand/avatar-kit';
 import { memo, useEffect, useRef } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileEntityAvatar } from '../EntityAvatar';
@@ -75,55 +77,144 @@ const PresetSectionView = memo(function PresetSectionView({
 
 export function PresetGrid({
   entity,
+  style,
+  onStyleChange,
   language,
   value,
   onSelect,
 }: {
   entity: AvatarEntityKind;
+  style: AvatarStyleId;
+  onStyleChange: (next: AvatarStyleId) => void;
   language: MobileLanguage;
   value: EntityAvatarConfig;
   onSelect: (config: EntityAvatarConfig) => void;
 }) {
-  const sections = groupedAvatarPresets(entity);
+  const { theme } = useMobileTheme();
+  const packs = avatarStylePacks(entity);
+  const sections = groupedAvatarPresets(entity, style);
   const current = value.kind === 'preset' ? value.id : undefined;
   const active = sections.findIndex((section) => section.items.some((item) => item.id === current));
   const viewport = useRef<FlatList<PresetSection>>(null);
+  const styleBar = useRef<ScrollView>(null);
+  const styleBarWidth = useRef(0);
+  const stylePillLayouts = useRef<Partial<Record<AvatarStyleId, { x: number; width: number }>>>({});
   const chosenInGrid = useRef<string | undefined>(undefined);
-  // Reveal externally selected presets on open, reset, or shuffle. Tapping a tile keeps the scroll position.
+  const prevStyle = useRef(style);
+
+  function revealStylePill(target: AvatarStyleId) {
+    const layout = stylePillLayouts.current[target];
+    if (!layout || styleBarWidth.current <= 0) return;
+    const x = Math.max(0, layout.x - Math.max(0, (styleBarWidth.current - layout.width) / 2));
+    styleBar.current?.scrollTo({ x, animated: false });
+  }
+
+  // Reveal externally selected presets on open, style switch, reset, or shuffle. Tapping a tile keeps the scroll position.
   useEffect(() => {
-    if (active >= 0 && chosenInGrid.current !== current) {
-      viewport.current?.scrollToOffset({ offset: active * SECTION_HEIGHT, animated: false });
+    const styleChanged = prevStyle.current !== style;
+    prevStyle.current = style;
+    if (styleChanged || chosenInGrid.current !== current) {
+      viewport.current?.scrollToOffset({ offset: Math.max(active, 0) * SECTION_HEIGHT, animated: false });
     }
     chosenInGrid.current = undefined;
-  }, [active, current]);
+  }, [active, current, style]);
+
+  useEffect(() => {
+    revealStylePill(style);
+  }, [style]);
+
   return (
-    <FlatList
-      ref={viewport}
-      data={sections}
-      initialNumToRender={2}
-      initialScrollIndex={Math.max(active, 0)}
-      keyExtractor={(item) => item.group}
-      getItemLayout={(_, index) => ({ length: SECTION_HEIGHT, offset: index * SECTION_HEIGHT, index })}
-      windowSize={3}
-      style={styles.list}
-      renderItem={({ item, index }) => (
-        <PresetSectionView
-          section={item}
-          entity={entity}
-          language={language}
-          selected={index === active ? current : undefined}
-          onSelect={(config) => {
-            chosenInGrid.current = config.kind === 'preset' ? config.id : undefined;
-            onSelect(config);
+    <View style={styles.container}>
+      {packs.length > 1 ? (
+        <ScrollView
+          ref={styleBar}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          accessibilityRole="radiogroup"
+          accessibilityLabel={tMobile(language, 'common.avatar.styleLabel')}
+          style={styles.styleScroll}
+          contentContainerStyle={styles.styleBar}
+          onLayout={(event) => {
+            styleBarWidth.current = event.nativeEvent.layout.width;
+            revealStylePill(style);
           }}
-        />
-      )}
-    />
+        >
+          {packs.map((pack) => {
+            const isSelected = style === pack.id;
+            return (
+              <Pressable
+                key={pack.id}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: isSelected }}
+                onLayout={(event) => {
+                  stylePillLayouts.current[pack.id] = {
+                    x: event.nativeEvent.layout.x,
+                    width: event.nativeEvent.layout.width,
+                  };
+                  if (pack.id === style) revealStylePill(style);
+                }}
+                onPress={() => onStyleChange(pack.id)}
+                style={[
+                  styles.stylePill,
+                  {
+                    backgroundColor: isSelected ? theme.colors.ctaNeutral : 'transparent',
+                    borderColor: isSelected ? 'transparent' : theme.colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: isSelected ? '600' : '500',
+                    color: isSelected ? theme.colors.onCtaNeutral : theme.colors.textSecondary,
+                  }}
+                >
+                  {tMobile(language, pack.title)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+      <FlatList
+        ref={viewport}
+        data={sections}
+        initialNumToRender={2}
+        initialScrollIndex={Math.max(active, 0)}
+        keyExtractor={(item) => item.group}
+        getItemLayout={(_, index) => ({ length: SECTION_HEIGHT, offset: index * SECTION_HEIGHT, index })}
+        windowSize={3}
+        style={styles.list}
+        renderItem={({ item, index }) => (
+          <PresetSectionView
+            section={item}
+            entity={entity}
+            language={language}
+            selected={index === active ? current : undefined}
+            onSelect={(config) => {
+              chosenInGrid.current = config.kind === 'preset' ? config.id : undefined;
+              onSelect(config);
+            }}
+          />
+        )}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  list: { maxHeight: 392, flexShrink: 1 },
+  container: { flexShrink: 1, gap: 10 },
+  styleScroll: { flexGrow: 0 },
+  styleBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 },
+  stylePill: {
+    height: 30,
+    paddingHorizontal: 14,
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  list: { maxHeight: 356, flexShrink: 1 },
   title: { fontSize: 14, fontWeight: '600', lineHeight: 32, height: 32 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: {

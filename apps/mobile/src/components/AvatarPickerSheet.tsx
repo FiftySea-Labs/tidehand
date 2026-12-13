@@ -1,6 +1,8 @@
 import {
   type AvatarEntityKind,
   type AvatarImageMimeType,
+  type AvatarStyleId,
+  avatarPresetStyle,
   type EntityAvatarConfig,
   isSingleGrapheme,
   shufflePreset,
@@ -80,6 +82,7 @@ export function AvatarPickerSheet(props: {
 }) {
   const { theme } = useMobileTheme();
   const [tab, setTab] = useState<SheetTab>(() => initialTabFor(props.value));
+  const [style, setStyle] = useState<AvatarStyleId>(() => avatarPresetStyle(props.value));
   const [emojiText, setEmojiText] = useState(props.value.kind === 'emoji' ? props.value.emoji : '');
   const [uploading, setUploading] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -87,9 +90,18 @@ export function AvatarPickerSheet(props: {
   useEffect(() => {
     if (!props.visible) return;
     setTab(initialTabFor(props.value));
+    setStyle(avatarPresetStyle(props.value));
     setEmojiText(props.value.kind === 'emoji' ? props.value.emoji : '');
     setErrorText(null);
   }, [props.visible, props.entity]);
+
+  const selectedPresetId = props.value.kind === 'preset' ? props.value.id : undefined;
+
+  useEffect(() => {
+    if (selectedPresetId) {
+      setStyle(avatarPresetStyle(selectedPresetId));
+    }
+  }, [selectedPresetId]);
 
   const tabs: Array<{ id: SheetTab; label: string }> = [
     { id: 'presets', label: tMobile(props.language, 'common.avatar.tab.presets') },
@@ -101,13 +113,14 @@ export function AvatarPickerSheet(props: {
 
   function handleShuffle() {
     setTab('presets');
-    props.onChange(shufflePreset(props.entity, props.value));
+    props.onChange(shufflePreset(props.entity, props.value, style));
   }
 
   function handleReset() {
     const fallback =
       props.entity === 'flow' ? resolveDefaultFlowAvatar(props.entityId) : resolveDefaultBotAvatar(props.entityId);
     setTab(initialTabFor(fallback));
+    setStyle(avatarPresetStyle(fallback));
     props.onChange(fallback);
   }
 
@@ -214,7 +227,14 @@ export function AvatarPickerSheet(props: {
         </View>
 
         {tab === 'presets' ? (
-          <PresetGrid entity={props.entity} language={props.language} value={props.value} onSelect={props.onChange} />
+          <PresetGrid
+            entity={props.entity}
+            style={style}
+            onStyleChange={setStyle}
+            language={props.language}
+            value={props.value}
+            onSelect={props.onChange}
+          />
         ) : (
           <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 324, flexShrink: 1 }}>
             {tab === 'emoji' ? (

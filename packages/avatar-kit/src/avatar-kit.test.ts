@@ -4,6 +4,8 @@ import {
   AVATAR_TONE_IDS,
   AVATAR_TONE_PALETTES,
   aggregateAvatarStates,
+  avatarPresetStyle,
+  avatarStylePacks,
   entityInitial,
   avatarPresets,
   allocateAvatarPreset,
@@ -33,15 +35,34 @@ describe('@tidehand/avatar-kit', () => {
     assert.equal(normalizeAvatarTone(''), undefined);
   });
 
-  it('keeps all 96 IDs unique and allocates unused presets before reusing one', () => {
+  it('keeps all 192 IDs unique, exposes five unified style packs, and allocates unused default presets before reusing one', () => {
+    const expectedStyles = ['default', 'editorial', 'origami', 'bauhaus', 'signal'] as const;
     const bots = avatarPresets('bot');
+    const defaultBots = avatarPresets('bot', 'default');
     const flows = avatarPresets('flow');
-    assert.equal(bots.length, 64);
-    assert.equal(flows.length, 32);
-    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 96);
+    const defaultFlows = avatarPresets('flow', 'default');
+    assert.equal(bots.length, 128);
+    assert.equal(defaultBots.length, 64);
+    assert.equal(flows.length, 64);
+    assert.equal(defaultFlows.length, 32);
+    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 192);
     for (const kind of ['bot', 'flow'] as const) {
+      assert.deepEqual(
+        avatarStylePacks(kind).map((pack) => pack.id),
+        expectedStyles,
+      );
+      for (const style of expectedStyles.slice(1)) {
+        const items = avatarPresets(kind, style);
+        assert.equal(items.length, kind === 'bot' ? 16 : 8);
+        for (const preset of items) {
+          const avatar = presetAvatar(preset.id);
+          assert.equal(avatarPresetStyle(avatar), style);
+          assert.deepEqual(normalizeEntityAvatarConfig(avatar, kind), avatar);
+          assert.throws(() => normalizeEntityAvatarConfig(avatar, kind === 'bot' ? 'flow' : 'bot'), /INVALID_AVATAR/);
+        }
+      }
       const rows: { avatar: ReturnType<typeof presetAvatar> }[] = [];
-      for (const preset of avatarPresets(kind)) {
+      for (const preset of avatarPresets(kind, 'default')) {
         const avatar = allocateAvatarPreset(kind, rows);
         assert.deepEqual(avatar, presetAvatar(preset.id));
         assert.deepEqual(normalizeEntityAvatarConfig(avatar, kind), avatar);
@@ -51,6 +72,9 @@ describe('@tidehand/avatar-kit', () => {
       rows.push(rows[0]!);
       assert.deepEqual(allocateAvatarPreset(kind, rows), rows[1]!.avatar);
     }
+    assert.equal(avatarPresetStyle(presetAvatar('breaker')), 'default');
+    assert.equal(avatarPresetStyle(presetAvatar('sequence')), 'default');
+    assert.equal(avatarPresetStyle(undefined), 'default');
   });
 
   it('discards obsolete or invalid records, including unversioned custom images', () => {

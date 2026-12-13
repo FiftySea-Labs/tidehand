@@ -74,7 +74,7 @@ describe('Desktop avatars', () => {
       await flushUi();
       const { container } = view;
       const cells = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-cell'));
-      const catalog = avatarPresets(entity);
+      const catalog = avatarPresets(entity, 'default');
       expect(cells).toHaveLength(entity === 'bot' ? 64 : 32);
       expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(cells.length / 8);
       expect(cells.map((cell) => cell.querySelector('svg')?.getAttribute('data-preset'))).toEqual(
@@ -83,7 +83,37 @@ describe('Desktop avatars', () => {
       expect(cells.every((cell) => cell.getAttribute('aria-label') && cell.querySelector('path[d]'))).toBe(true);
       expect(container.querySelector('.entity-avatar-ring, .avatar-tone-chip')).toBeNull();
       expect(cells[0]?.getAttribute('aria-pressed')).toBe('true');
-      const last = cells.at(-1)!;
+      const styleButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-style-pill'));
+      expect(styleButtons).toHaveLength(5);
+      expect(styleButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+      styleButtons[1]?.click();
+      await flushUi();
+      const editorialCatalog = avatarPresets(entity, 'editorial');
+      const editorialCells = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-cell'));
+      expect(editorialCells).toHaveLength(entity === 'bot' ? 16 : 8);
+      expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(entity === 'bot' ? 2 : 1);
+      expect(editorialCells.map((cell) => cell.querySelector('svg')?.getAttribute('data-preset'))).toEqual(
+        editorialCatalog.map((preset) => preset.id),
+      );
+      const expectedFirstEditorial = entity === 'bot' ? 'ink-architect' : 'f-ink-blueprint';
+      editorialCells[0]?.click();
+      await flushUi();
+      expect(config()).toEqual(presetAvatar(expectedFirstEditorial));
+      expect(editorialCells[0]?.getAttribute('aria-pressed')).toBe('true');
+      const [shuffleBtn, resetBtn] = container.querySelectorAll<HTMLButtonElement>('.avatar-picker-actions button');
+      shuffleBtn.click();
+      await flushUi();
+      const shuffled = config();
+      expect(shuffled.kind).toBe('preset');
+      expect(shuffled.kind === 'preset' && editorialCatalog.some((preset) => preset.id === shuffled.id)).toBe(true);
+      resetBtn.click();
+      await flushUi();
+      expect(config()).toEqual(defaultAvatar);
+      expect(
+        container.querySelector<HTMLButtonElement>('[data-avatar-style="default"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+      const activeCells = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-cell'));
+      const last = activeCells.at(-1)!;
       last.click();
       await flushUi();
       const chosen = presetAvatar(catalog.at(-1)!.id);

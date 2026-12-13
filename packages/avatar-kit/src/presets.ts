@@ -1,10 +1,13 @@
 import type { AvatarEntityKind, EntityAvatarConfig } from './schema';
 import type { AvatarToneId } from './tones';
 
+export type AvatarStyleId = 'default' | 'editorial' | 'origami' | 'bauhaus' | 'signal';
+
 // Keep the order within each family stable. The artwork uses the family-local index.
 const families = [
   {
     group: 'shore',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['breaker', 'coral'],
@@ -19,6 +22,7 @@ const families = [
   },
   {
     group: 'woods',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['fox', 'coral'],
@@ -33,6 +37,7 @@ const families = [
   },
   {
     group: 'ocean',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['sea-otter', 'amber'],
@@ -47,6 +52,7 @@ const families = [
   },
   {
     group: 'garden',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['toadstool', 'coral'],
@@ -61,6 +67,7 @@ const families = [
   },
   {
     group: 'breakfast',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['croissant', 'amber'],
@@ -75,6 +82,7 @@ const families = [
   },
   {
     group: 'retro',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['radio', 'amber'],
@@ -89,6 +97,7 @@ const families = [
   },
   {
     group: 'space',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['astronaut', 'cobalt'],
@@ -103,6 +112,7 @@ const families = [
   },
   {
     group: 'pixel',
+    style: 'default',
     entity: 'bot',
     entries: [
       ['rex', 'sage'],
@@ -116,7 +126,128 @@ const families = [
     ],
   },
   {
+    group: 'editorial-people',
+    style: 'editorial',
+    entity: 'bot',
+    entries: [
+      ['ink-architect', 'cobalt'],
+      ['ink-editor', 'coral'],
+      ['ink-analyst', 'sage'],
+      ['ink-curator', 'amber'],
+      ['ink-operator', 'teal'],
+      ['ink-scholar', 'violet'],
+      ['ink-artisan', 'coral'],
+      ['ink-steward', 'ink'],
+    ],
+  },
+  {
+    group: 'editorial-desk',
+    style: 'editorial',
+    entity: 'bot',
+    entries: [
+      ['ink-nib', 'amber'],
+      ['ink-compass', 'cobalt'],
+      ['ink-hourglass', 'coral'],
+      ['ink-lamp', 'amber'],
+      ['ink-crane', 'teal'],
+      ['ink-mug', 'sage'],
+      ['ink-prism', 'violet'],
+      ['ink-seal', 'rose'],
+    ],
+  },
+  {
+    group: 'origami-fauna',
+    style: 'origami',
+    entity: 'bot',
+    entries: [
+      ['ori-fox', 'coral'],
+      ['ori-whale', 'cobalt'],
+      ['ori-owl', 'sage'],
+      ['ori-turtle', 'teal'],
+      ['ori-crane', 'coral'],
+      ['ori-deer', 'amber'],
+      ['ori-penguin', 'cobalt'],
+      ['ori-butterfly', 'violet'],
+    ],
+  },
+  {
+    group: 'origami-craft',
+    style: 'origami',
+    entity: 'bot',
+    entries: [
+      ['ori-boat', 'teal'],
+      ['ori-plane', 'cobalt'],
+      ['ori-rocket', 'coral'],
+      ['ori-peak', 'sage'],
+      ['ori-diamond', 'violet'],
+      ['ori-pinwheel', 'amber'],
+      ['ori-crown', 'amber'],
+      ['ori-star', 'rose'],
+    ],
+  },
+  {
+    group: 'bauhaus-masks',
+    style: 'bauhaus',
+    entity: 'bot',
+    entries: [
+      ['geo-mask', 'coral'],
+      ['geo-arch', 'cobalt'],
+      ['geo-totem', 'coral'],
+      ['geo-owl', 'sage'],
+      ['geo-monolith', 'violet'],
+      ['geo-crescent', 'amber'],
+      ['geo-knight', 'rose'],
+      ['geo-cyclops', 'teal'],
+    ],
+  },
+  {
+    group: 'bauhaus-totems',
+    style: 'bauhaus',
+    entity: 'bot',
+    entries: [
+      ['geo-orbit', 'violet'],
+      ['geo-prism', 'cobalt'],
+      ['geo-portal', 'sage'],
+      ['geo-tower', 'amber'],
+      ['geo-balance', 'coral'],
+      ['geo-arcade', 'teal'],
+      ['geo-pendulum', 'rose'],
+      ['geo-twin', 'cobalt'],
+    ],
+  },
+  {
+    group: 'signal-modules',
+    style: 'signal',
+    entity: 'bot',
+    entries: [
+      ['sig-core', 'coral'],
+      ['sig-scope', 'teal'],
+      ['sig-radar', 'sage'],
+      ['sig-deck', 'coral'],
+      ['sig-lens', 'cobalt'],
+      ['sig-relay', 'amber'],
+      ['sig-cube', 'violet'],
+      ['sig-dial', 'ink'],
+    ],
+  },
+  {
+    group: 'signal-meters',
+    style: 'signal',
+    entity: 'bot',
+    entries: [
+      ['sig-tape', 'amber'],
+      ['sig-wave', 'teal'],
+      ['sig-spectrum', 'sage'],
+      ['sig-gyro', 'cobalt'],
+      ['sig-metro', 'coral'],
+      ['sig-term', 'rose'],
+      ['sig-sensor', 'violet'],
+      ['sig-chip', 'cobalt'],
+    ],
+  },
+  {
     group: 'control',
+    style: 'default',
     entity: 'flow',
     entries: [
       ['sequence', 'cobalt'],
@@ -131,6 +262,7 @@ const families = [
   },
   {
     group: 'triggers',
+    style: 'default',
     entity: 'flow',
     entries: [
       ['timer', 'cobalt'],
@@ -145,6 +277,7 @@ const families = [
   },
   {
     group: 'content',
+    style: 'default',
     entity: 'flow',
     entries: [
       ['report', 'teal'],
@@ -159,6 +292,7 @@ const families = [
   },
   {
     group: 'delivery',
+    style: 'default',
     entity: 'flow',
     entries: [
       ['database', 'violet'],
@@ -171,6 +305,66 @@ const families = [
       ['flag', 'coral'],
     ],
   },
+  {
+    group: 'flow-editorial',
+    style: 'editorial',
+    entity: 'flow',
+    entries: [
+      ['f-ink-blueprint', 'cobalt'],
+      ['f-ink-clock', 'amber'],
+      ['f-ink-envelope', 'coral'],
+      ['f-ink-funnel', 'sage'],
+      ['f-ink-notebook', 'teal'],
+      ['f-ink-magnifier', 'violet'],
+      ['f-ink-stamp', 'rose'],
+      ['f-ink-beacon', 'coral'],
+    ],
+  },
+  {
+    group: 'flow-origami',
+    style: 'origami',
+    entity: 'flow',
+    entries: [
+      ['f-ori-plane', 'cobalt'],
+      ['f-ori-pinwheel', 'coral'],
+      ['f-ori-ribbon', 'sage'],
+      ['f-ori-prism', 'violet'],
+      ['f-ori-mountain', 'teal'],
+      ['f-ori-diamond', 'amber'],
+      ['f-ori-box', 'coral'],
+      ['f-ori-compass', 'cobalt'],
+    ],
+  },
+  {
+    group: 'flow-bauhaus',
+    style: 'bauhaus',
+    entity: 'flow',
+    entries: [
+      ['f-geo-pipeline', 'cobalt'],
+      ['f-geo-fork', 'coral'],
+      ['f-geo-merge', 'sage'],
+      ['f-geo-cycle', 'amber'],
+      ['f-geo-gate', 'violet'],
+      ['f-geo-grid', 'teal'],
+      ['f-geo-balance', 'rose'],
+      ['f-geo-pulse', 'coral'],
+    ],
+  },
+  {
+    group: 'flow-signal',
+    style: 'signal',
+    entity: 'flow',
+    entries: [
+      ['f-sig-cron', 'cobalt'],
+      ['f-sig-wave', 'teal'],
+      ['f-sig-switch', 'amber'],
+      ['f-sig-meter', 'sage'],
+      ['f-sig-bus', 'violet'],
+      ['f-sig-trigger', 'coral'],
+      ['f-sig-console', 'rose'],
+      ['f-sig-sync', 'cobalt'],
+    ],
+  },
 ] as const;
 
 type Family = (typeof families)[number];
@@ -178,6 +372,8 @@ type PresetId = Family['entries'][number][0];
 export interface AvatarPreset {
   readonly id: PresetId;
   readonly entity: AvatarEntityKind;
+  readonly style: AvatarStyleId;
+  readonly styleKey: `common.avatar.style.${AvatarStyleId}`;
   readonly group: Family['group'];
   readonly groupKey: `common.avatar.group.${Family['group']}`;
   readonly nameKey: `common.avatar.preset.${PresetId}`;
@@ -185,22 +381,52 @@ export interface AvatarPreset {
   readonly tone: AvatarToneId;
 }
 
-interface PresetSection {
-  group: AvatarPreset['group'];
-  title: AvatarPreset['groupKey'];
-  items: readonly AvatarPreset[];
+export interface PresetSection {
+  readonly style: AvatarStyleId;
+  readonly group: AvatarPreset['group'];
+  readonly title: AvatarPreset['groupKey'];
+  readonly items: readonly AvatarPreset[];
 }
+
+export interface AvatarStylePack {
+  readonly id: AvatarStyleId;
+  readonly entity: AvatarEntityKind;
+  readonly title: `common.avatar.style.${AvatarStyleId}`;
+  readonly sections: readonly PresetSection[];
+}
+
 const sections: Record<AvatarEntityKind, PresetSection[]> = { bot: [], flow: [] };
+const packs: Record<AvatarEntityKind, AvatarStylePack[]> = { bot: [], flow: [] };
+const packMap: Record<AvatarEntityKind, Map<AvatarStyleId, { sections: PresetSection[]; items: AvatarPreset[] }>> = {
+  bot: new Map(),
+  flow: new Map(),
+};
 const directory = new Map<string, AvatarPreset>();
 const byEntity: Record<AvatarEntityKind, AvatarPreset[]> = { bot: [], flow: [] };
-for (const { group, entity, entries } of families) {
+
+for (const { group, style, entity, entries } of families) {
+  let bucket = packMap[entity].get(style);
+  if (!bucket) {
+    bucket = { sections: [], items: [] };
+    packMap[entity].set(style, bucket);
+    packs[entity].push({
+      id: style,
+      entity,
+      title: `common.avatar.style.${style}`,
+      sections: bucket.sections,
+    });
+  }
   const items: AvatarPreset[] = [];
   const title = `common.avatar.group.${group}` as const;
-  sections[entity].push({ group, title, items });
+  const section: PresetSection = { style, group, title, items };
+  sections[entity].push(section);
+  bucket.sections.push(section);
   for (const [index, [id, tone]] of entries.entries()) {
     const entry: AvatarPreset = {
       id,
       entity,
+      style,
+      styleKey: `common.avatar.style.${style}`,
       group,
       index,
       tone,
@@ -209,21 +435,36 @@ for (const { group, entity, entries } of families) {
     };
     directory.set(id, entry);
     items.push(entry);
+    bucket.items.push(entry);
     byEntity[entity].push(entry);
   }
 }
 
-export function groupedAvatarPresets(entity: AvatarEntityKind): readonly PresetSection[] {
-  return sections[entity];
+export function avatarStylePacks(entity: AvatarEntityKind): readonly AvatarStylePack[] {
+  return packs[entity];
 }
 
-export function shufflePreset(entity: AvatarEntityKind, current: EntityAvatarConfig) {
-  const options = byEntity[entity].filter((item) => current.kind !== 'preset' || item.id !== current.id);
-  return presetAvatar(options[Math.floor(Math.random() * options.length)].id);
+export function avatarPresetStyle(value: EntityAvatarConfig | string | undefined): AvatarStyleId {
+  if (!value) return 'default';
+  const id = typeof value === 'string' ? value : value.kind === 'preset' ? value.id : undefined;
+  return (id ? directory.get(id)?.style : undefined) ?? 'default';
 }
 
-export function avatarPresets(entity: AvatarEntityKind): readonly AvatarPreset[] {
-  return byEntity[entity];
+export function groupedAvatarPresets(entity: AvatarEntityKind, style?: AvatarStyleId): readonly PresetSection[] {
+  if (!style) return sections[entity];
+  return packMap[entity].get(style)?.sections ?? [];
+}
+
+export function shufflePreset(entity: AvatarEntityKind, current: EntityAvatarConfig, style?: AvatarStyleId) {
+  const pool = style ? (packMap[entity].get(style)?.items ?? byEntity[entity]) : byEntity[entity];
+  const options = pool.filter((item) => current.kind !== 'preset' || item.id !== current.id);
+  const candidates = options.length > 0 ? options : pool;
+  return presetAvatar(candidates[Math.floor(Math.random() * candidates.length)].id);
+}
+
+export function avatarPresets(entity: AvatarEntityKind, style?: AvatarStyleId): readonly AvatarPreset[] {
+  if (!style) return byEntity[entity];
+  return packMap[entity].get(style)?.items ?? [];
 }
 
 export function avatarPreset(id: string): AvatarPreset | undefined {

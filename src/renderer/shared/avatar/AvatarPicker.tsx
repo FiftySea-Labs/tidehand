@@ -1,6 +1,8 @@
 import {
   type AvatarEntityKind,
   type AvatarImageMimeType,
+  type AvatarStyleId,
+  avatarPresetStyle,
   type EntityAvatarConfig,
   shufflePreset,
   isSingleGrapheme,
@@ -9,7 +11,7 @@ import {
   resolveDefaultFlowAvatar,
 } from '@tidehand/avatar-kit';
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { PresetBrowser } from './PresetBrowser';
@@ -76,8 +78,10 @@ export function AvatarPicker(props: {
   disabled?: boolean;
 }) {
   const { t } = usePreferences();
-  const [tab, setTab] = createSignal<PickerTab>(initialTabFor(props.value));
-  const [emojiInput, setEmojiInput] = createSignal(props.value.kind === 'emoji' ? props.value.emoji : '');
+  const initialValue = untrack(() => props.value);
+  const [tab, setTab] = createSignal<PickerTab>(initialTabFor(initialValue));
+  const [style, setStyle] = createSignal<AvatarStyleId>(avatarPresetStyle(initialValue));
+  const [emojiInput, setEmojiInput] = createSignal(initialValue.kind === 'emoji' ? initialValue.emoji : '');
   const [pendingImg, setPendingImg] = createSignal<{ image: HTMLImageElement; previewUrl: string } | undefined>();
   const [zoom, setZoom] = createSignal(1);
   const [offsetX, setOffsetX] = createSignal(0);
@@ -91,6 +95,13 @@ export function AvatarPicker(props: {
     () => (props.value.kind === 'emoji' ? props.value.emoji : undefined),
     (emoji) => {
       if (emoji) setEmojiInput(emoji);
+    },
+  );
+
+  createEffect(
+    () => (props.value.kind === 'preset' ? props.value.id : undefined),
+    (presetId) => {
+      if (presetId) setStyle(avatarPresetStyle(presetId));
     },
   );
 
@@ -130,7 +141,7 @@ export function AvatarPicker(props: {
 
   function handleShuffle() {
     if (props.disabled) return;
-    pickPreset(shufflePreset(props.entity, props.value).id);
+    pickPreset(shufflePreset(props.entity, props.value, style()).id);
   }
 
   function handleReset() {
@@ -139,6 +150,7 @@ export function AvatarPicker(props: {
     const fallback =
       props.entity === 'flow' ? resolveDefaultFlowAvatar(props.entityId) : resolveDefaultBotAvatar(props.entityId);
     setTab(initialTabFor(fallback));
+    setStyle(avatarPresetStyle(fallback));
     props.onChange(fallback);
   }
 
@@ -292,7 +304,14 @@ export function AvatarPicker(props: {
       <div class="avatar-picker-panel">
         <Switch>
           <Match when={tab() === 'presets'}>
-            <PresetBrowser entity={props.entity} selected={selected()} disabled={props.disabled} onPick={pickPreset} />
+            <PresetBrowser
+              entity={props.entity}
+              style={style()}
+              onStyleChange={setStyle}
+              selected={selected()}
+              disabled={props.disabled}
+              onPick={pickPreset}
+            />
           </Match>
 
           <Match when={tab() === 'emoji'}>

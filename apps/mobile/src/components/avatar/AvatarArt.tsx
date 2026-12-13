@@ -6,6 +6,7 @@ import {
   AVATAR_SETTLED_AGE,
   AVATAR_START_DELAY_MS,
   isAvatarBusy,
+  resolveAvatarTransitionAge,
 } from '../../features/avatar/motion';
 import { useAvatarVisible } from './AvatarVisibility';
 
@@ -37,10 +38,12 @@ function useAvatarPose({ state: pose, hero, reduceMotion }: ArtProps) {
   const [frame, setFrame] = useState({ state: pose, previous: pose, t: 0, age: AVATAR_SETTLED_AGE });
   const visible = useAvatarVisible(!reduceMotion && (pose === 'idle' ? hero : pose !== 'offline'));
   const time = useRef(0);
+  const lastVisibleState = useRef<AvatarLiveState>(pose);
   useEffect(() => {
     const start = performance.now();
-    const previous = frame.state;
-    const offset = previous !== pose && visible ? 0 : AVATAR_SETTLED_AGE;
+    const previous = lastVisibleState.current;
+    const { age: offset, nextLastVisibleState } = resolveAvatarTransitionAge(previous, pose, visible);
+    lastVisibleState.current = nextLastVisibleState;
     const elapsed = time.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function tick() {

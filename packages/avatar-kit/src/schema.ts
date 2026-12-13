@@ -171,7 +171,7 @@ export function allocateAvatarPreset(entity: AvatarEntityKind, existing: readonl
   }
   let best = entity === 'bot' ? 'breaker' : 'sequence';
   let fewest = Infinity;
-  for (const { id } of avatarPresets(entity)) {
+  for (const { id } of avatarPresets(entity, 'default')) {
     const count = counts.get(id) ?? 0;
     if (count < fewest) {
       best = id;
