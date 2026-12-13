@@ -1,5 +1,5 @@
 import { useAvatarList } from './avatar/AvatarVisibility';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Platform,
@@ -28,6 +28,16 @@ import {
   resolveMobileBotSubtitle,
   resolveMobileGroupAvatarState,
 } from '../features/groups/mobileListPresentation';
+import {
+  buildFocusedMobileRosterEntries,
+  buildMobilePinnedRosterDockItems,
+  buildMobileRosterGroupFilterPills,
+  countMobileRosterEntriesUnread,
+  indexMobileUnreadCounts,
+  resolveEffectiveGroupFilter,
+  resolveMobileEntityUnreadCount,
+  type MobilePinnedDockItem,
+} from '../features/groups/mobileListRedesignHelpers';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import { findPreferredUnreadSessionId } from '../features/inbox/unreadSyncHelpers';
@@ -43,7 +53,15 @@ import { useAttentionStore, useHostSessionStore, useRosterStore, useRunStreamSto
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
 import { MobileBotAvatar, MobileGroupAvatar } from './EntityAvatar';
-import { MobileAttentionSectionHeader, MobileCollapsibleChevron, MobileWaitChip } from './MobileRosterRows';
+import { MobileGroupFilterBar } from './MobileGroupFilterBar';
+import { MobilePinnedDock } from './MobilePinnedDock';
+import {
+  MobileAttentionSectionHeader,
+  MobileCollapsedGroupUnreadPill,
+  MobileCollapsibleChevron,
+  MobileUnreadBadge,
+  MobileWaitChip,
+} from './MobileRosterRows';
 import { Reicon } from './Reicon';
 
 function formatHostPillLabel(raw?: string): string {
@@ -60,7 +78,16 @@ function formatHostPillLabel(raw?: string): string {
 type MasterRow =
   | { key: string; kind: 'attentionHeader'; label: string; count: number; hasDecide: boolean }
   | { key: string; kind: 'sectionLabel'; label: string }
-  | { key: string; kind: 'groupHeader'; groupId: string; title: string; count: number; collapsed: boolean }
+  | { key: string; kind: 'pinnedDock'; items: readonly MobilePinnedDockItem[] }
+  | {
+      key: string;
+      kind: 'groupHeader';
+      groupId: string;
+      title: string;
+      count: number;
+      collapsed: boolean;
+      unreadCount: number;
+    }
   | {
       key: string;
       kind: 'bot';
@@ -69,6 +96,7 @@ type MasterRow =
       attention?: EntityAttentionEntry;
       subtitle: string;
       timeLabel: string;
+      unreadCount: number;
       pinnedMark: boolean;
       readOnly: boolean;
     }
@@ -81,6 +109,7 @@ type MasterRow =
       attention?: EntityAttentionEntry;
       subtitle: string;
       timeLabel: string;
+      unreadCount: number;
       pinnedMark: boolean;
       readOnly: boolean;
     };
@@ -144,8 +173,13 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   const { refreshWorkspace } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
+  const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
   const collapsedGroups = useRosterPrefsStore((s) => s.collapsedBotGroupIds);
   const toggleBotGroupCollapsed = useRosterPrefsStore((s) => s.toggleBotGroupCollapsed);
+
+  useEffect(() => {
+    setActiveGroupFilter(null);
+  }, [activeHost?.hostId]);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
@@ -171,6 +205,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     return set;
   }, [sidebarPrefs]);
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const hasAuthoritativeInbox = Boolean(unifiedInbox);
+  const inboxUnreadCounts = useMemo(
+    () => indexMobileUnreadCounts(unifiedInbox?.unreadConversations),
+    [unifiedInbox?.unreadConversations],
+  );
 
   const roster = useMemo(
     () =>
@@ -185,9 +224,54 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     [attentionMap, botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
   );
 
+  const filterPillGroups = useMemo(
+    () =>
+      buildMobileRosterGroupFilterPills({
+        allEntries: roster.allEntries,
+        botGroups,
+        attentionMap,
+        inboxUnreadCounts,
+        hasAuthoritativeInbox,
+        ownerAccess,
+      }),
+    [attentionMap, botGroups, hasAuthoritativeInbox, inboxUnreadCounts, ownerAccess, roster.allEntries],
+  );
+  const validFilterGroupIds = useMemo(() => new Set(filterPillGroups.map((g) => g.id)), [filterPillGroups]);
+  const effectiveGroupFilter = resolveEffectiveGroupFilter(activeGroupFilter, validFilterGroupIds);
+  const entryByKey = useMemo(
+    () => new Map(roster.allEntries.map((entry) => [`${entry.kind}:${entry.id}`, entry])),
+    [roster.allEntries],
+  );
+
+  const pinnedDockItems = useMemo(
+    () =>
+      buildMobilePinnedRosterDockItems({
+        pinnedEntries: roster.pinnedEntries,
+        botsById,
+        activeRunsByKey,
+        activeBotIds: activeBotSet,
+        hostOnline,
+        inboxUnreadCounts,
+        hasAuthoritativeInbox,
+        activeEntityKind,
+        activeEntityId,
+      }),
+    [
+      activeBotSet,
+      activeEntityId,
+      activeEntityKind,
+      activeRunsByKey,
+      botsById,
+      hasAuthoritativeInbox,
+      hostOnline,
+      inboxUnreadCounts,
+      roster.pinnedEntries,
+    ],
+  );
+
   const flatRows = useMemo<MasterRow[]>(() => {
     const rows: MasterRow[] = [];
-    const appendEntries = (entries: readonly MobileRosterEntry[], sectionKey: string, inAttentionSection: boolean) => {
+    const appendEntries = (entries: readonly MobileRosterEntry[], sectionKey: string, showPinMarkIfPinned: boolean) => {
       for (const entry of entries) {
         if (entry.kind === 'group') {
           const gc = entry.groupChat;
@@ -221,6 +305,13 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             attention || avatarState === 'working' || avatarState === 'thinking'
               ? ''
               : formatMobileListTime(gc.lastActivityAt ?? gc.updatedAt, language);
+          const unreadCount = resolveMobileEntityUnreadCount({
+            entityKind: 'group',
+            entityId: gc.id,
+            entityUnreadCount: gc.unreadCount,
+            inboxUnreadCounts,
+            hasAuthoritativeInbox,
+          });
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
             kind: 'groupChat',
@@ -230,7 +321,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             attention,
             subtitle,
             timeLabel,
-            pinnedMark: inAttentionSection && pinnedKeySet.has(`group:${gc.id}`),
+            unreadCount,
+            pinnedMark: showPinMarkIfPinned && pinnedKeySet.has(`group:${gc.id}`),
             readOnly: getGroupAclMode(effectiveAcl, gc.id) === 'read_only',
           });
         } else {
@@ -255,6 +347,13 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             attention || avatarState === 'working' || avatarState === 'thinking'
               ? ''
               : formatMobileListTime(bot.lastActivityAt ?? bot.updatedAt, language);
+          const unreadCount = resolveMobileEntityUnreadCount({
+            entityKind: 'bot',
+            entityId: bot.id,
+            entityUnreadCount: bot.unreadCount,
+            inboxUnreadCounts,
+            hasAuthoritativeInbox,
+          });
           rows.push({
             key: `${sectionKey}:bot:${bot.id}`,
             kind: 'bot',
@@ -263,12 +362,24 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             attention,
             subtitle,
             timeLabel,
-            pinnedMark: inAttentionSection && pinnedKeySet.has(`bot:${bot.id}`),
+            unreadCount,
+            pinnedMark: showPinMarkIfPinned && pinnedKeySet.has(`bot:${bot.id}`),
             readOnly: getBotAclMode(effectiveAcl, bot.id) === 'read_only',
           });
         }
       }
     };
+
+    if (effectiveGroupFilter) {
+      const focusedEntries = buildFocusedMobileRosterEntries({
+        allEntries: roster.allEntries,
+        groupId: effectiveGroupFilter,
+        sidebarPrefs,
+        attentionMap,
+      });
+      appendEntries(focusedEntries, `focus:${effectiveGroupFilter}`, true);
+      return rows;
+    }
 
     if (roster.pendingEntries.length > 0) {
       const hasDecide = roster.pendingEntries.some(
@@ -284,13 +395,17 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       appendEntries(roster.pendingEntries, 'attention', true);
     }
 
-    if (roster.pinnedEntries.length > 0) {
+    if (pinnedDockItems.length > 0) {
       rows.push({
         key: 'sec:pinned',
         kind: 'sectionLabel',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      appendEntries(roster.pinnedEntries, 'pinned', false);
+      rows.push({
+        key: 'sec:pinnedDock',
+        kind: 'pinnedDock',
+        items: pinnedDockItems,
+      });
     }
 
     if (!roster.hasGroups) {
@@ -305,6 +420,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           title: group.name,
           count: items.length,
           collapsed,
+          unreadCount: collapsed ? countMobileRosterEntriesUnread(items, inboxUnreadCounts, hasAuthoritativeInbox) : 0,
         });
         if (!collapsed) appendEntries(items, `grp:${group.id}`, false);
       }
@@ -317,6 +433,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           title: tMobile(language, 'mobile.bots.ungrouped'),
           count: roster.ungroupedEntries.length,
           collapsed,
+          unreadCount: collapsed
+            ? countMobileRosterEntriesUnread(roster.ungroupedEntries, inboxUnreadCounts, hasAuthoritativeInbox)
+            : 0,
         });
         if (!collapsed) appendEntries(roster.ungroupedEntries, 'ungrouped', false);
       }
@@ -329,10 +448,15 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     botsById,
     collapsedGroups,
     effectiveAcl,
+    effectiveGroupFilter,
+    hasAuthoritativeInbox,
     hostOnline,
+    inboxUnreadCounts,
     language,
+    pinnedDockItems,
     pinnedKeySet,
     roster,
+    sidebarPrefs,
   ]);
 
   const handleRefresh = useCallback(async () => {
@@ -343,6 +467,28 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       setRefreshing(false);
     }
   }, [refreshWorkspace]);
+
+  const handlePressPinnedItem = useCallback(
+    (item: MobilePinnedDockItem) => {
+      if (item.kind === 'group') {
+        onSelectGroup(item.id, findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'group', item.id));
+      } else if (item.kind === 'bot') {
+        onSelectBot(item.id, findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'bot', item.id));
+      }
+    },
+    [onSelectBot, onSelectGroup, unifiedInbox?.unreadConversations],
+  );
+
+  const handleLongPressPinnedItem = useCallback(
+    (item: MobilePinnedDockItem) => {
+      const entry = entryByKey.get(`${item.kind}:${item.id}`);
+      if (entry) onOpenEntryActions(entry);
+    },
+    [entryByKey, onOpenEntryActions],
+  );
+
+  const selectedRowBg = theme.scheme === 'dark' ? theme.colors.selected : theme.colors.surfaceL3;
+  const pressedRowBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.quiet;
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<MasterRow>) => {
@@ -364,6 +510,19 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           </Text>
         );
       }
+      if (item.kind === 'pinnedDock') {
+        return (
+          <MobilePinnedDock
+            items={item.items}
+            variant="tablet"
+            language={language}
+            theme={theme}
+            onPressItem={handlePressPinnedItem}
+            onLongPressItem={handleLongPressPinnedItem}
+            testIDPrefix="tabletMaster.pinnedDock"
+          />
+        );
+      }
       if (item.kind === 'groupHeader') {
         return (
           <Pressable onPress={() => toggleBotGroupCollapsed(item.groupId)} style={styles.groupHeader}>
@@ -376,6 +535,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             <Text style={[styles.groupHeaderTitle, { color: theme.colors.muted }]} numberOfLines={1}>
               {item.title}
             </Text>
+            {item.collapsed && item.unreadCount > 0 ? (
+              <MobileCollapsedGroupUnreadPill count={item.unreadCount} language={language} theme={theme} />
+            ) : null}
             <Text style={[styles.groupHeaderCount, { color: theme.colors.muted }]}>{item.count}</Text>
           </Pressable>
         );
@@ -384,6 +546,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       if (item.kind === 'groupChat') {
         const gc = item.entry.groupChat;
         const selected = activeEntityKind === 'group' && activeEntityId === gc.id;
+        const showTrailing = Boolean(item.attention || item.timeLabel || item.unreadCount > 0);
         return (
           <Pressable
             testID={`tabletMaster.group.${gc.id}`}
@@ -403,18 +566,19 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             style={({ pressed }) => [
               styles.row,
               {
-                backgroundColor: selected ? theme.colors.selected : pressed ? theme.colors.quiet : 'transparent',
+                backgroundColor: selected ? selectedRowBg : pressed ? pressedRowBg : 'transparent',
+                borderColor: selected ? theme.colors.fieldBorder : 'transparent',
               },
             ]}
           >
-            <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
+            {selected ? <View style={[styles.selectedBar, { backgroundColor: theme.colors.accent }]} /> : null}
             <MobileGroupAvatar
               members={item.members}
               fallbackId={gc.id}
               fallbackName={gc.name}
-              size={34}
+              size={40}
               state={item.avatarState}
-              cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+              cutoutColor={selected ? selectedRowBg : theme.colors.background}
             />
             <View style={styles.rowBody}>
               <View style={styles.rowTitleLine}>
@@ -425,27 +589,39 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
                   {gc.name}
                 </Text>
                 {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
-                <View style={styles.rowTrailing}>
-                  {item.attention ? (
-                    <MobileWaitChip attention={item.attention} language={language} theme={theme} />
-                  ) : item.timeLabel ? (
-                    <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
-                  ) : null}
-                </View>
               </View>
-              <Text
-                style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
-                numberOfLines={1}
-              >
-                {item.subtitle}
-              </Text>
+              {item.subtitle ? (
+                <Text
+                  style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
+                  numberOfLines={1}
+                >
+                  {item.subtitle}
+                </Text>
+              ) : null}
             </View>
+            {showTrailing ? (
+              <View style={styles.rowTrailingColumn}>
+                {item.attention ? (
+                  <MobileWaitChip attention={item.attention} language={language} theme={theme} />
+                ) : (
+                  <>
+                    {item.timeLabel ? (
+                      <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
+                    ) : null}
+                    {item.unreadCount > 0 ? (
+                      <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                    ) : null}
+                  </>
+                )}
+              </View>
+            ) : null}
           </Pressable>
         );
       }
 
       const bot = item.entry.bot;
       const selected = activeEntityKind === 'bot' && activeEntityId === bot.id;
+      const showTrailing = Boolean(item.attention || item.timeLabel || item.unreadCount > 0);
 
       return (
         <Pressable
@@ -464,16 +640,17 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           style={({ pressed }) => [
             styles.row,
             {
-              backgroundColor: selected ? theme.colors.selected : pressed ? theme.colors.quiet : 'transparent',
+              backgroundColor: selected ? selectedRowBg : pressed ? pressedRowBg : 'transparent',
+              borderColor: selected ? theme.colors.fieldBorder : 'transparent',
             },
           ]}
         >
-          <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
+          {selected ? <View style={[styles.selectedBar, { backgroundColor: theme.colors.accent }]} /> : null}
           <MobileBotAvatar
             bot={bot}
-            size={34}
+            size={40}
             state={item.avatarState}
-            cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+            cutoutColor={selected ? selectedRowBg : theme.colors.background}
           />
           <View style={styles.rowBody}>
             <View style={styles.rowTitleLine}>
@@ -484,13 +661,6 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
                 {bot.name}
               </Text>
               {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
-              <View style={styles.rowTrailing}>
-                {item.attention ? (
-                  <MobileWaitChip attention={item.attention} language={language} theme={theme} />
-                ) : item.timeLabel ? (
-                  <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
-                ) : null}
-              </View>
             </View>
             {item.subtitle ? (
               <Text
@@ -501,16 +671,36 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
               </Text>
             ) : null}
           </View>
+          {showTrailing ? (
+            <View style={styles.rowTrailingColumn}>
+              {item.attention ? (
+                <MobileWaitChip attention={item.attention} language={language} theme={theme} />
+              ) : (
+                <>
+                  {item.timeLabel ? (
+                    <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
+                  ) : null}
+                  {item.unreadCount > 0 ? (
+                    <MobileUnreadBadge count={item.unreadCount} language={language} theme={theme} />
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : null}
         </Pressable>
       );
     },
     [
       activeEntityId,
       activeEntityKind,
+      handleLongPressPinnedItem,
+      handlePressPinnedItem,
       language,
       onOpenEntryActions,
       onSelectBot,
       onSelectGroup,
+      pressedRowBg,
+      selectedRowBg,
       theme,
       toggleBotGroupCollapsed,
       unifiedInbox?.unreadConversations,
@@ -525,7 +715,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       style={[
         styles.container,
         {
-          backgroundColor: theme.colors.surface,
+          backgroundColor: theme.colors.background,
           paddingTop: Math.max(insets.top, 12) + 4,
         },
       ]}
@@ -536,7 +726,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           style={({ pressed }) => [
             styles.hostPill,
             {
-              backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+              backgroundColor: pressed
+                ? theme.colors.selected
+                : theme.scheme === 'dark'
+                  ? theme.colors.quiet
+                  : theme.colors.surface,
               borderColor: theme.colors.border,
             },
           ]}
@@ -596,6 +790,17 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         </View>
       </View>
 
+      <MobileGroupFilterBar
+        groups={filterPillGroups}
+        activeGroupId={effectiveGroupFilter}
+        onSelectGroup={setActiveGroupFilter}
+        language={language}
+        theme={theme}
+        compact
+        horizontalInset={10}
+        testIDPrefix="tabletMaster.groupFilter"
+      />
+
       <FlatList
         data={flatRows}
         keyExtractor={masterRowKeyExtractor}
@@ -606,7 +811,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
             <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {translateMobile(language, 'emptyBots')}
+              {effectiveGroupFilter
+                ? tMobile(language, 'common.list.emptyGroup')
+                : translateMobile(language, 'emptyBots')}
             </Text>
           </View>
         }
@@ -693,23 +900,29 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   row: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 8,
+    minHeight: 62,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
     borderRadius: 12,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  activeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    flexShrink: 0,
+  selectedBar: {
+    position: 'absolute',
+    left: 0,
+    top: 12,
+    bottom: 12,
+    width: 3,
+    borderRadius: 2,
   },
   rowBody: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
     gap: 2,
   },
   rowTitleLine: {
@@ -722,11 +935,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     flexShrink: 1,
   },
-  rowTrailing: {
-    marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
+  rowTrailingColumn: {
     flexShrink: 0,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 4,
+    minWidth: 32,
   },
   rowTime: {
     fontSize: 11,

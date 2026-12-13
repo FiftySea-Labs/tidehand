@@ -11,7 +11,9 @@ import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import type { EntityAttentionEntry } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileFlowSummary } from '../features/flows/flowStore';
+import type { MobileGroupChat } from '../features/groups/groupChatStore';
 import { formatMobileAttentionChip } from '../features/groups/mobileListPresentation';
+import { formatMobileUnreadBadgeCount } from '../features/groups/mobileListRedesignHelpers';
 import type { MobileRosterEntry } from '../features/groups/rosterLayout';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
@@ -95,6 +97,44 @@ export const MobileWaitChip = React.memo(function MobileWaitChip(props: {
   );
 });
 
+/** Compact coral unread count pill (`99+` cap) aligned inside the dedicated trailing column. */
+export const MobileUnreadBadge = React.memo(function MobileUnreadBadge(props: {
+  count: number;
+  language: MobileLanguage;
+  theme: MobileTheme;
+}) {
+  const { count, language, theme } = props;
+  const label = formatMobileUnreadBadgeCount(count);
+  if (!label) return null;
+  return (
+    <View
+      accessibilityLabel={tMobile(language, 'common.list.collapsedGroupUnread', { count })}
+      style={[styles.unreadBadge, { backgroundColor: theme.colors.action }]}
+    >
+      <Text style={[styles.unreadBadgeText, { color: theme.colors.onAction }]} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
+  );
+});
+
+/** Compact collapsed-folder unread count pill (`3 unread` / `3 条未读`). */
+export const MobileCollapsedGroupUnreadPill = React.memo(function MobileCollapsedGroupUnreadPill(props: {
+  count: number;
+  language: MobileLanguage;
+  theme: MobileTheme;
+}) {
+  const { count, language, theme } = props;
+  if (!Number.isFinite(count) || count <= 0) return null;
+  return (
+    <View style={[styles.collapsedUnreadPill, { backgroundColor: theme.colors.accentWash }]}>
+      <Text style={[styles.collapsedUnreadText, { color: theme.colors.accent }]} numberOfLines={1}>
+        {tMobile(language, 'common.list.collapsedGroupUnread', { count })}
+      </Text>
+    </View>
+  );
+});
+
 export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
   entry: Extract<MobileRosterEntry, { kind: 'bot' }>;
   isFirst: boolean;
@@ -103,6 +143,7 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
   attention?: EntityAttentionEntry;
   subtitle: string;
   timeLabel: string;
+  unreadCount?: number;
   pinnedMark: boolean;
   readOnly: boolean;
   language: MobileLanguage;
@@ -110,9 +151,22 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
   onPressBot: (botId: string, sessionId?: string) => void;
   onLongPressEntry: (entry: MobileRosterEntry) => void;
 }) {
-  const { entry, isFirst, isLast, avatarState, attention, subtitle, timeLabel, pinnedMark, readOnly, language, theme } =
-    props;
+  const {
+    entry,
+    isFirst,
+    isLast,
+    avatarState,
+    attention,
+    subtitle,
+    timeLabel,
+    unreadCount = 0,
+    pinnedMark,
+    readOnly,
+    language,
+    theme,
+  } = props;
   const bot = entry.bot;
+  const showTrailingColumn = Boolean(attention || timeLabel || unreadCount > 0);
 
   return (
     <Pressable
@@ -121,7 +175,6 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
       style={({ pressed }) => [
         styles.phoneRow,
         styles.cardRowFrame,
-        !subtitle && styles.phoneRowSingleLine,
         {
           backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
           borderColor: theme.colors.border,
@@ -156,13 +209,6 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
               {tMobile(language, 'common.state.readOnly')}
             </Text>
           ) : null}
-          <View style={styles.titleTrailing}>
-            {attention ? (
-              <MobileWaitChip attention={attention} language={language} theme={theme} />
-            ) : timeLabel ? (
-              <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text>
-            ) : null}
-          </View>
         </View>
         {subtitle ? (
           <Text
@@ -170,7 +216,7 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
               color: attention ? theme.colors.textSecondary : theme.colors.muted,
               fontSize: theme.typography.base - 0.5,
               lineHeight: 19,
-              marginTop: 3,
+              marginTop: 2,
             }}
             numberOfLines={1}
           >
@@ -178,6 +224,19 @@ export const PhoneBotRosterRow = React.memo(function PhoneBotRosterRow(props: {
           </Text>
         ) : null}
       </View>
+
+      {showTrailingColumn ? (
+        <View style={styles.trailingColumn}>
+          {attention ? (
+            <MobileWaitChip attention={attention} language={language} theme={theme} />
+          ) : (
+            <>
+              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
+              {unreadCount > 0 ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
+            </>
+          )}
+        </View>
+      ) : null}
 
       <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
     </Pressable>
@@ -193,6 +252,7 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
   attention?: EntityAttentionEntry;
   subtitle: string;
   timeLabel: string;
+  unreadCount?: number;
   pinnedMark: boolean;
   readOnly: boolean;
   language: MobileLanguage;
@@ -209,12 +269,14 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
     attention,
     subtitle,
     timeLabel,
+    unreadCount = 0,
     pinnedMark,
     readOnly,
     language,
     theme,
   } = props;
   const gc = entry.groupChat;
+  const showTrailingColumn = Boolean(attention || timeLabel || unreadCount > 0);
 
   return (
     <Pressable
@@ -267,26 +329,34 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
               {tMobile(language, 'common.state.readOnly')}
             </Text>
           ) : null}
-          <View style={styles.titleTrailing}>
-            {attention ? (
-              <MobileWaitChip attention={attention} language={language} theme={theme} />
-            ) : timeLabel ? (
-              <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text>
-            ) : null}
-          </View>
         </View>
-        <Text
-          style={{
-            color: attention ? theme.colors.textSecondary : theme.colors.muted,
-            fontSize: theme.typography.base - 0.5,
-            lineHeight: 19,
-            marginTop: 3,
-          }}
-          numberOfLines={1}
-        >
-          {subtitle}
-        </Text>
+        {subtitle ? (
+          <Text
+            style={{
+              color: attention ? theme.colors.textSecondary : theme.colors.muted,
+              fontSize: theme.typography.base - 0.5,
+              lineHeight: 19,
+              marginTop: 2,
+            }}
+            numberOfLines={1}
+          >
+            {subtitle}
+          </Text>
+        ) : null}
       </View>
+
+      {showTrailingColumn ? (
+        <View style={styles.trailingColumn}>
+          {attention ? (
+            <MobileWaitChip attention={attention} language={language} theme={theme} />
+          ) : (
+            <>
+              {timeLabel ? <Text style={[styles.timeText, { color: theme.colors.muted }]}>{timeLabel}</Text> : null}
+              {unreadCount > 0 ? <MobileUnreadBadge count={unreadCount} language={language} theme={theme} /> : null}
+            </>
+          )}
+        </View>
+      ) : null}
 
       <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
     </Pressable>
@@ -424,6 +494,43 @@ export const PhoneFlowListRow = React.memo(function PhoneFlowListRow(props: {
   );
 });
 
+export const PhoneArchivedEntityRow = React.memo(function PhoneArchivedEntityRow(props: {
+  name: string;
+  subtitle: string;
+  language: MobileLanguage;
+  theme: MobileTheme;
+  onRestore: () => void;
+  onDelete: () => void;
+}) {
+  const { name, subtitle, language, theme, onRestore, onDelete } = props;
+  return (
+    <View style={[styles.archivedRow, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+      <View style={styles.rowCopy}>
+        <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
+          {name}
+        </Text>
+        <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+      <View style={styles.archivedActions}>
+        <Pressable onPress={onRestore} style={[styles.archivedBtn, { backgroundColor: theme.colors.quiet }]}>
+          <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+            {tMobile(language, 'common.action.restore')}
+          </Text>
+        </Pressable>
+        <Pressable onPress={onDelete} style={[styles.archivedBtn, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '500' }}>
+            {tMobile(language, 'common.action.delete')}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+});
+
+export type { MobileGroupChat };
+
 const styles = StyleSheet.create({
   attentionHeaderRow: {
     flexDirection: 'row',
@@ -463,22 +570,47 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
+  unreadBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 999,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    lineHeight: 13,
+  },
+  collapsedUnreadPill: {
+    paddingHorizontal: 7,
+    height: 19,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  collapsedUnreadText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   phoneRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
+    gap: 12,
+    minHeight: 72,
     paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  phoneRowSingleLine: {
     paddingVertical: 12,
   },
   flowRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
+    gap: 12,
+    minHeight: 72,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 12,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,
   },
@@ -490,6 +622,7 @@ const styles = StyleSheet.create({
   rowCopy: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
   },
   titleLine: {
     flexDirection: 'row',
@@ -504,6 +637,13 @@ const styles = StyleSheet.create({
     gap: 6,
     flexShrink: 0,
   },
+  trailingColumn: {
+    flexShrink: 0,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 4,
+    minWidth: 36,
+  },
   timeText: {
     fontSize: 11.5,
     fontWeight: '500',
@@ -516,5 +656,24 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  archivedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 8,
+  },
+  archivedActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  archivedBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
 });

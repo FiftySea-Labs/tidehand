@@ -22,6 +22,8 @@ import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTa
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
 import { FlowRunInputSheet } from '../../src/components/FlowRunInputSheet';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
+import { MobileGroupFilterBar } from '../../src/components/MobileGroupFilterBar';
+import { MobilePinnedDock } from '../../src/components/MobilePinnedDock';
 import {
   MobileAttentionSectionHeader,
   MobileCollapsibleChevron,
@@ -48,6 +50,13 @@ import {
   resolveMobileFlowAvatarState,
   resolveMobileFlowSubtitle,
 } from '../../src/features/groups/mobileListPresentation';
+import {
+  buildFocusedMobileFlowItems,
+  buildMobileFlowGroupFilterPills,
+  buildMobilePinnedFlowDockItems,
+  resolveEffectiveGroupFilter,
+  type MobilePinnedDockItem,
+} from '../../src/features/groups/mobileListRedesignHelpers';
 import { listOrderedPinnedFlowItems, partitionMobileFlows } from '../../src/features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
@@ -78,6 +87,7 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 type FlowsTabRow =
   | { kind: 'attentionHeader'; key: string; label: string; count: number; hasDecide: boolean }
   | { kind: 'sectionLabel'; key: string; label: string }
+  | { kind: 'pinnedDock'; key: string; items: readonly MobilePinnedDockItem[] }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | {
       kind: 'flow';
@@ -142,6 +152,7 @@ export default function FlowsTab() {
   } = useRemoteActions();
 
   const [flowFilter, setFlowFilter] = useState<'active' | 'archived'>('active');
+  const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -237,13 +248,57 @@ export default function FlowsTab() {
   );
   const activeRunsByKey = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
 
+  useEffect(() => {
+    setActiveGroupFilter(null);
+  }, [activeHostId]);
+
+  const filterPillGroups = useMemo(
+    () =>
+      flowFilter === 'active'
+        ? buildMobileFlowGroupFilterPills({
+            flows: activeFlows,
+            flowGroups: safeFlowGroups,
+            attentionMap,
+            ownerAccess,
+          })
+        : [],
+    [activeFlows, attentionMap, flowFilter, ownerAccess, safeFlowGroups],
+  );
+  const validFilterGroupIds = useMemo(() => new Set(filterPillGroups.map((g) => g.id)), [filterPillGroups]);
+  const effectiveGroupFilter =
+    flowFilter === 'active' ? resolveEffectiveGroupFilter(activeGroupFilter, validFilterGroupIds) : null;
+
+  const partition = useMemo(
+    () =>
+      partitionMobileFlows({
+        flows: visibleFlows,
+        flowGroups: safeFlowGroups,
+        sidebarPrefs,
+        attentionMap,
+        ownerAccess,
+      }),
+    [attentionMap, ownerAccess, safeFlowGroups, sidebarPrefs, visibleFlows],
+  );
+
+  const pinnedDockItems = useMemo(
+    () =>
+      buildMobilePinnedFlowDockItems({
+        pinnedFlows: partition.pinnedFlows,
+        activeRunsByKey,
+        activeRunByFlow,
+        hostOnline,
+        runningFlowId: runningId,
+      }),
+    [activeRunByFlow, activeRunsByKey, hostOnline, partition.pinnedFlows, runningId],
+  );
+
   const listRows = useMemo<FlowsTabRow[]>(() => {
     const toFlowRow = (
       flow: MobileFlowSummary,
       keyPrefix: string,
       idx: number,
       total: number,
-      inAttentionSection: boolean,
+      showPinMarkIfPinned: boolean,
     ): FlowsTabRow => {
       const attention = attentionMap.get(`flow:${flow.id}`);
       const activeRun = activeRunsByKey.get(`flow:${flow.id}`);
@@ -274,7 +329,7 @@ export default function FlowsTab() {
         runnable: !flow.archived && canRunFlow(effectiveAcl, flow.id),
         avatarState,
         attention,
-        pinnedMark: inAttentionSection && pinnedFlowIds.has(flow.id),
+        pinnedMark: showPinMarkIfPinned && pinnedFlowIds.has(flow.id),
         subtitle,
         isFirst: idx === 0,
         isLast: idx === total - 1,
@@ -285,13 +340,16 @@ export default function FlowsTab() {
       return visibleFlows.map((flow, idx) => toFlowRow(flow, 'archived', idx, visibleFlows.length, false));
     }
 
-    const partition = partitionMobileFlows({
-      flows: visibleFlows,
-      flowGroups: safeFlowGroups,
-      sidebarPrefs,
-      attentionMap,
-      ownerAccess,
-    });
+    if (effectiveGroupFilter) {
+      const focusedFlows = buildFocusedMobileFlowItems({
+        flows: activeFlows,
+        groupId: effectiveGroupFilter,
+        attentionMap,
+      });
+      return focusedFlows.map((flow, idx) =>
+        toFlowRow(flow, `focus:${effectiveGroupFilter}`, idx, focusedFlows.length, true),
+      );
+    }
 
     const rows: FlowsTabRow[] = [];
     if (partition.pendingFlows.length > 0) {
@@ -308,15 +366,17 @@ export default function FlowsTab() {
       }
     }
 
-    if (partition.pinnedFlows.length > 0) {
+    if (pinnedDockItems.length > 0) {
       rows.push({
         kind: 'sectionLabel',
         key: 'sec:pinned',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      for (let idx = 0; idx < partition.pinnedFlows.length; idx++) {
-        rows.push(toFlowRow(partition.pinnedFlows[idx]!, 'pinned', idx, partition.pinnedFlows.length, false));
-      }
+      rows.push({
+        kind: 'pinnedDock',
+        key: 'sec:pinnedDock',
+        items: pinnedDockItems,
+      });
     }
 
     if (!partition.hasGroups) {
@@ -361,20 +421,21 @@ export default function FlowsTab() {
     }
     return rows;
   }, [
+    activeFlows,
     activeRunByFlow,
     activeRunsByKey,
     attentionMap,
     collapsedGroups,
     effectiveAcl,
+    effectiveGroupFilter,
     flowFilter,
     hostOnline,
     language,
-    ownerAccess,
+    partition,
+    pinnedDockItems,
     pinnedFlowIds,
     runningId,
-    safeFlowGroups,
     scheduleCountByFlow,
-    sidebarPrefs,
     visibleFlows,
   ]);
 
@@ -432,6 +493,22 @@ export default function FlowsTab() {
     [language, router, startFlow],
   );
 
+  const handlePressPinnedFlow = useCallback(
+    (item: MobilePinnedDockItem) => {
+      if (item.kind === 'flow') handleOpenFlow(item.id);
+    },
+    [handleOpenFlow],
+  );
+
+  const handleLongPressPinnedFlow = useCallback(
+    (item: MobilePinnedDockItem) => {
+      if (item.kind === 'flow' && (!item.flow.archived || ownerAccess)) {
+        setActionFlow(item.flow);
+      }
+    },
+    [ownerAccess],
+  );
+
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowsTabRow>) => {
       if (item.kind === 'attentionHeader') {
@@ -451,6 +528,19 @@ export default function FlowsTab() {
               {item.label}
             </Text>
           </View>
+        );
+      }
+      if (item.kind === 'pinnedDock') {
+        return (
+          <MobilePinnedDock
+            items={item.items}
+            variant="phone"
+            language={language}
+            theme={theme}
+            onPressItem={handlePressPinnedFlow}
+            onLongPressItem={handleLongPressPinnedFlow}
+            testIDPrefix="flows.pinnedDock"
+          />
         );
       }
       if (item.kind === 'groupHeader') {
@@ -489,7 +579,17 @@ export default function FlowsTab() {
         />
       );
     },
-    [handleOpenFlow, handleRunFlow, language, ownerAccess, runningId, theme, toggleFlowGroupCollapsed],
+    [
+      handleLongPressPinnedFlow,
+      handleOpenFlow,
+      handlePressPinnedFlow,
+      handleRunFlow,
+      language,
+      ownerAccess,
+      runningId,
+      theme,
+      toggleFlowGroupCollapsed,
+    ],
   );
 
   const keyExtractor = useCallback((item: FlowsTabRow) => item.key, []);
@@ -558,8 +658,17 @@ export default function FlowsTab() {
     };
   }, [isFocused, hostOnline, activeHostId, activeFlows.length, fetchModelReadiness]);
 
-  const listEmpty = useMemo(
-    () => (
+  const listEmpty = useMemo(() => {
+    if (effectiveGroupFilter) {
+      return (
+        <View style={styles.emptyWrap}>
+          <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
+            {tMobile(language, 'common.list.emptyGroup')}
+          </Text>
+        </View>
+      );
+    }
+    return (
       <View style={styles.emptyWrap}>
         <HostModelReadinessStrip
           readiness={modelReadiness}
@@ -620,24 +729,26 @@ export default function FlowsTab() {
           </View>
         ) : null}
       </View>
-    ),
-    [
-      activeHostName,
-      allowCreateFlow,
-      connectHostFreeOpenCode,
-      fetchModelReadiness,
-      language,
-      modelReadiness,
-      openDesktopSettings,
-      ownerAccess,
-      theme.colors.accent,
-      theme.colors.border,
-      theme.colors.muted,
-      theme.colors.surface,
-      theme.colors.text,
-      theme.typography.base,
-    ],
-  );
+    );
+  }, [
+    activeHostName,
+    allowCreateFlow,
+    connectHostFreeOpenCode,
+    effectiveGroupFilter,
+    fetchModelReadiness,
+    language,
+    modelReadiness,
+    openDesktopSettings,
+    ownerAccess,
+    theme.colors.accent,
+    theme.colors.action,
+    theme.colors.border,
+    theme.colors.muted,
+    theme.colors.onAction,
+    theme.colors.surface,
+    theme.colors.text,
+    theme.typography.base,
+  ]);
 
   const avatarList = useAvatarList<FlowsTabRow>(renderRow);
 
@@ -749,6 +860,17 @@ export default function FlowsTab() {
               ) : null}
             </View>
           </View>
+
+          <MobileGroupFilterBar
+            groups={filterPillGroups}
+            activeGroupId={effectiveGroupFilter}
+            onSelectGroup={setActiveGroupFilter}
+            language={language}
+            theme={theme}
+            horizontalInset={adaptive.horizontalPadding}
+            maxWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
+            testIDPrefix="flows.groupFilter"
+          />
 
           <FlatList
             data={listRows}
