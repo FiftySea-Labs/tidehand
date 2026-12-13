@@ -42,26 +42,15 @@ export const MobilePinnedDock = React.memo(function MobilePinnedDock(props: {
   const columns = resolveMobilePinnedDockColumns(variant, containerWidth);
   const tileWidthPercent = `${100 / columns}%` as const;
   const isTablet = variant === 'tablet';
-  const tileCutoutBase = isTablet ? theme.colors.background : theme.colors.surface;
+  const tileCutoutBase = theme.colors.background;
   const selectedTileBg = theme.scheme === 'dark' ? theme.colors.selected : theme.colors.surfaceL3;
-  const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.quiet;
+  const pressedTileBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.selected;
 
   return (
     <View
       onLayout={handleLayout}
       testID={`${testIDPrefix}.container`}
-      style={[
-        styles.dockFrame,
-        isTablet
-          ? styles.dockFrameTablet
-          : [
-              styles.dockFramePhone,
-              {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-              },
-            ],
-      ]}
+      style={[styles.dockFrame, isTablet ? styles.dockFrameTablet : styles.dockFramePhone]}
     >
       <View style={styles.grid}>
         {items.map((item) => {
@@ -165,12 +154,10 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   dockFramePhone: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 8,
-    paddingVertical: 10,
-    marginBottom: 14,
+    paddingHorizontal: 2,
+    paddingTop: 2,
+    paddingBottom: 10,
+    marginBottom: 4,
   },
   dockFrameTablet: {
     paddingHorizontal: 2,

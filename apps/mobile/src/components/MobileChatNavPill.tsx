@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { MOBILE_CHAT_CHROME_Z } from '../features/bots/mobileChatChromeLayers';
 import { MOBILE_NAV_PILL_GAP, MOBILE_NAV_PILL_HEIGHT } from '../features/bots/mobileChatNavigationModel';
 import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
 import { tMobile, type MobileLanguage } from '../i18n';
@@ -213,7 +214,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    zIndex: 18,
+    zIndex: MOBILE_CHAT_CHROME_Z.navPill,
     alignItems: 'center',
   },
   column: {

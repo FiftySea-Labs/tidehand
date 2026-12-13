@@ -33,6 +33,8 @@ import { groupChatScreenStyles as styles } from '../../../src/components/group-c
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
+import { MobileChatTopScrim } from '../../../src/components/MobileChatTopScrim';
+import { resolveMobileChatTopScrimHeight } from '../../../src/features/bots/mobileChatChromeLayers';
 import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
@@ -731,7 +733,7 @@ export default function GroupChatScreen() {
               <RefreshControl
                 refreshing={refreshing}
                 onRefresh={() => void handleRefresh()}
-                progressViewOffset={topChromeHeight}
+                progressViewOffset={resolveMobileChatTopScrimHeight(topChromeHeight)}
               />
             }
             style={{ flex: 1 }}
@@ -740,19 +742,8 @@ export default function GroupChatScreen() {
           />
         </View>
 
-        {/* Lightweight top edge scrim (no full-width SVG gradient over scrolling list) */}
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            height: topChromeHeight + 22,
-            backgroundColor: theme.colors.background,
-            opacity: 0.96,
-          }}
-        />
+        {/* Lightweight top scrim matching 1:1 BOT chat */}
+        <MobileChatTopScrim height={resolveMobileChatTopScrimHeight(topChromeHeight)} />
 
         {/* Floating glass top chrome matching 1:1 BOT chat */}
         <View pointerEvents="box-none" style={[styles.floatingHeader, { top: insets.top + 8 }]}>

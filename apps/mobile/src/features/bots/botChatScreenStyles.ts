@@ -1,6 +1,7 @@
 import { StyleSheet } from 'react-native';
 import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import type { PickedMobileAssetMeta } from '../media/pickerClient';
+import { MOBILE_CHAT_CHROME_Z } from './mobileChatChromeLayers';
 
 export interface NativeProgressiveBlurProps {
   colorScheme?: 'light' | 'dark';
@@ -25,12 +26,6 @@ export const botChatScreenStyles = StyleSheet.create({
   screen: { flex: 1 },
   stream: { flex: 1 },
   messageRow: { marginBottom: 18 },
-  topHeaderScrim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-  },
   floatingHeader: {
     position: 'absolute',
     left: 16,
@@ -39,6 +34,7 @@ export const botChatScreenStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    zIndex: MOBILE_CHAT_CHROME_Z.floatingHeader,
   },
   headerEdgeControl: {
     zIndex: 2,
@@ -142,6 +138,7 @@ export const botChatScreenStyles = StyleSheet.create({
     left: 16,
     right: 16,
     gap: 8,
+    zIndex: MOBILE_CHAT_CHROME_Z.composerDock,
   },
   noticePill: {
     alignSelf: 'center',

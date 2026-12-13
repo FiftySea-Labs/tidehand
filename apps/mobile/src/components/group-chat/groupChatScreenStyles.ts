@@ -1,4 +1,5 @@
 import { StyleSheet } from 'react-native';
+import { MOBILE_CHAT_CHROME_Z } from '../../features/bots/mobileChatChromeLayers';
 
 export const groupChatScreenStyles = StyleSheet.create({
   screen: { flex: 1 },
@@ -10,6 +11,7 @@ export const groupChatScreenStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    zIndex: MOBILE_CHAT_CHROME_Z.floatingHeader,
   },
   headerEdgeControl: { zIndex: 2 },
   circleGlassBtn: {
@@ -87,6 +89,7 @@ export const groupChatScreenStyles = StyleSheet.create({
     left: 16,
     right: 16,
     gap: 8,
+    zIndex: MOBILE_CHAT_CHROME_Z.composerDock,
   },
   noticePill: {
     alignSelf: 'center',

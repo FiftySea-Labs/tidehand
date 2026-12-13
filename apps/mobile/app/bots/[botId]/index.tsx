@@ -104,6 +104,7 @@ import {
 import { tMobile } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 import { MobileChatTopScrim } from '../../../src/components/MobileChatTopScrim';
+import { resolveMobileChatTopScrimHeight } from '../../../src/features/bots/mobileChatChromeLayers';
 import { botChatScreenStyles as styles } from '../../../src/features/bots/botChatScreenStyles';
 
 export default function BotChatScreen() {
@@ -1085,7 +1086,7 @@ export default function BotChatScreen() {
         </View>
 
         {/* Lightweight top scrim (GPU-native CAGradientLayer on iOS, solid fade fallback elsewhere) */}
-        <MobileChatTopScrim height={topChromeHeight + 22} />
+        <MobileChatTopScrim height={resolveMobileChatTopScrimHeight(topChromeHeight)} />
 
         {/* Floating iOS Liquid Glass top bar: back + geometrically centered BOT pill + right actions (P2) */}
         <View pointerEvents="box-none" style={[styles.floatingHeader, { top: insets.top + 8 }]}>
