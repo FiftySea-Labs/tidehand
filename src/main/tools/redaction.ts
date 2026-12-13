@@ -7,45 +7,150 @@ const MAX_STEP_SUMMARY_CHARS = 400;
 const MAX_SCRIPT_SUMMARY_CHARS = 140;
 const MAX_URL_SUMMARY_CHARS = 180;
 const TOOL_CALL_WRAPPER = 'tool_call';
+const META_TOOL_CALL_WRAPPER = 'meta.tool_call';
 const FLOW_TOOL_WRAPPER = 'invoke_flow_tool';
-const MAX_UNWRAP_DEPTH = 4;
+const WRAPPER_TOOL_NAMES = new Set([TOOL_CALL_WRAPPER, META_TOOL_CALL_WRAPPER, FLOW_TOOL_WRAPPER]);
 
 function isPlainRecord(value: unknown): value is Data {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function parseJsonObjectString(raw: unknown): Data | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isPlainRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface UnwrapDeferredToolOptions {
+  /** Optional fallback resolver when `invoke_flow_tool` omits `toolName` and binds via `stepId`. */
+  resolveFlowStepToolName?: (stepId: string) => string | undefined;
+}
+
+export interface UnwrappedDeferredToolCall {
+  readonly effectiveName: string;
+  readonly effectiveInput: Data;
+  readonly isWrapper: boolean;
+  readonly malformedArguments?: boolean;
+}
+
 /**
- * Recursively unwraps deferred `tool_call` and `invoke_flow_tool` argument wrappers
+ * Unwraps deferred `tool_call` and `invoke_flow_tool` wrappers into their logical
+ * target tool name and input payload. Guards against self/cross-wrapper loops and
+ * preserves malformed payloads (e.g. non-object `arguments`) for validation/debugging.
+ */
+export function unwrapDeferredToolCall(
+  name: string,
+  input: Data,
+  options?: UnwrapDeferredToolOptions,
+): UnwrappedDeferredToolCall {
+  const trimmed = name.trim();
+  const wrapperKind =
+    trimmed === TOOL_CALL_WRAPPER || trimmed === META_TOOL_CALL_WRAPPER
+      ? TOOL_CALL_WRAPPER
+      : trimmed === FLOW_TOOL_WRAPPER
+        ? FLOW_TOOL_WRAPPER
+        : undefined;
+  if (!wrapperKind) {
+    return { effectiveName: name, effectiveInput: input, isWrapper: false };
+  }
+
+  let rawInnerName: unknown;
+  if (wrapperKind === TOOL_CALL_WRAPPER) {
+    rawInnerName =
+      typeof input.name === 'string' && input.name.trim()
+        ? input.name
+        : typeof input.tool === 'string' && input.tool.trim()
+          ? input.tool
+          : undefined;
+  } else {
+    rawInnerName =
+      typeof input.toolName === 'string' && input.toolName.trim()
+        ? input.toolName
+        : typeof input.stepId === 'string' && input.stepId.trim()
+          ? options?.resolveFlowStepToolName?.(input.stepId.trim())
+          : undefined;
+  }
+
+  if (typeof rawInnerName !== 'string' || !rawInnerName.trim()) {
+    return { effectiveName: name, effectiveInput: input, isWrapper: true };
+  }
+  const innerName = rawInnerName.trim();
+  // Guard against self-wrapping or cross-wrapper nesting (`tool_call` <-> `invoke_flow_tool`).
+  if (WRAPPER_TOOL_NAMES.has(innerName)) {
+    return { effectiveName: name, effectiveInput: input, isWrapper: true };
+  }
+
+  if (wrapperKind === TOOL_CALL_WRAPPER) {
+    if (isPlainRecord(input.arguments)) {
+      return { effectiveName: innerName, effectiveInput: input.arguments, isWrapper: true };
+    }
+    if (isPlainRecord(input.args)) {
+      return { effectiveName: innerName, effectiveInput: input.args, isWrapper: true };
+    }
+    if (input.arguments === undefined && input.args === undefined) {
+      const hasUnexpectedSiblingKeys = Object.keys(input).some(
+        (key) => key !== 'name' && key !== 'tool' && key !== 'arguments' && key !== 'args',
+      );
+      if (!hasUnexpectedSiblingKeys) {
+        return { effectiveName: innerName, effectiveInput: {}, isWrapper: true };
+      }
+    }
+    return {
+      effectiveName: innerName,
+      effectiveInput: input,
+      isWrapper: true,
+      malformedArguments: input.arguments !== undefined || input.args !== undefined,
+    };
+  }
+
+  // `invoke_flow_tool` supports `arguments` (object or JSON object string), `null` arguments, `input` alias, or flattened top-level params.
+  if (isPlainRecord(input.arguments)) {
+    return { effectiveName: innerName, effectiveInput: input.arguments, isWrapper: true };
+  }
+  const parsedFlowArguments = parseJsonObjectString(input.arguments);
+  if (parsedFlowArguments) {
+    return { effectiveName: innerName, effectiveInput: parsedFlowArguments, isWrapper: true };
+  }
+  if (input.arguments === null) {
+    return { effectiveName: innerName, effectiveInput: {}, isWrapper: true };
+  }
+  if (input.arguments === undefined) {
+    const { stepId: _s, toolName: _t, arguments: _a, input: aliasInput, ...flattened } = input;
+    const flattenedKeys = Object.keys(flattened);
+    if (flattenedKeys.length === 1 && flattenedKeys[0] === 'args' && aliasInput === undefined) {
+      const parsedFlowArgs = parseJsonObjectString(flattened.args);
+      if (parsedFlowArgs) {
+        return { effectiveName: innerName, effectiveInput: parsedFlowArgs, isWrapper: true };
+      }
+    }
+    if (isPlainRecord(aliasInput) && flattenedKeys.length === 0) {
+      return { effectiveName: innerName, effectiveInput: aliasInput, isWrapper: true };
+    }
+    if (aliasInput === undefined) {
+      return { effectiveName: innerName, effectiveInput: flattenedKeys.length > 0 ? flattened : {}, isWrapper: true };
+    }
+    return { effectiveName: innerName, effectiveInput: { input: aliasInput, ...flattened }, isWrapper: true };
+  }
+  return { effectiveName: innerName, effectiveInput: input, isWrapper: true, malformedArguments: true };
+}
+
+/**
+ * Unwraps deferred `tool_call` and `invoke_flow_tool` argument wrappers
  * so step summaries and previews display the underlying tool arguments directly.
- * Preserves malformed payloads (e.g. stringified `arguments` or extra top-level keys)
- * so Run Detail still shows what failed validation.
  */
 export function unwrapDeferredToolInput(
   name: string,
   input: Data,
-  depth = 0,
+  options?: UnwrapDeferredToolOptions,
 ): { effectiveName: string; effectiveInput: Data } {
-  if (depth >= MAX_UNWRAP_DEPTH) {
-    return { effectiveName: name, effectiveInput: input };
-  }
-  const innerNameKey = name === TOOL_CALL_WRAPPER ? 'name' : name === FLOW_TOOL_WRAPPER ? 'toolName' : undefined;
-  if (!innerNameKey) {
-    return { effectiveName: name, effectiveInput: input };
-  }
-  const rawInnerName = input[innerNameKey];
-  if (typeof rawInnerName !== 'string' || !rawInnerName.trim()) {
-    return { effectiveName: name, effectiveInput: input };
-  }
-  if (isPlainRecord(input.arguments)) {
-    return unwrapDeferredToolInput(rawInnerName.trim(), input.arguments, depth + 1);
-  }
-  if (input.arguments === undefined) {
-    const hasUnexpectedSiblingKeys = Object.keys(input).some((key) => key !== innerNameKey && key !== 'arguments');
-    if (!hasUnexpectedSiblingKeys) {
-      return unwrapDeferredToolInput(rawInnerName.trim(), {}, depth + 1);
-    }
-  }
-  return { effectiveName: rawInnerName.trim(), effectiveInput: input };
+  const { effectiveName, effectiveInput } = unwrapDeferredToolCall(name, input, options);
+  return { effectiveName, effectiveInput };
 }
 
 function clipSingleLineSummary(raw: string, maxChars: number): string | undefined {

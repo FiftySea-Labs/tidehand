@@ -84,7 +84,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       role: input.role,
       ...remoteAvatarFields(input, 'bot'),
       permissionPolicy: safePolicy,
-      allowShell: owner ? input.allowShell !== false : false,
+      allowShell: owner ? input.allowShell === true : false,
     };
     if (typeof input.summary === 'string') payload.summary = input.summary;
     if (Array.isArray(input.starterPrompts)) payload.starterPrompts = input.starterPrompts;
@@ -392,7 +392,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
           ? input.allowShell
           : existing
             ? existing.allowShell !== false
-            : true
+            : false
         : existing
           ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
             ? false

@@ -35,6 +35,7 @@ import {
   buildDispatchExhaustedError,
   buildHandoffMessages,
   buildHistorySince,
+  createFlowStepToolResolver,
   evaluateMidTurnAutoFallbackDecision,
   evaluateStepRelayFallbackDecision,
   isConnectionRejectingErrorCode,
@@ -43,6 +44,7 @@ import {
   resolveLogicalToolName,
   resolveMessageSequence,
   resolvePromptCacheKey,
+  resolveReadOnlySafeMcpTools,
 } from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -162,7 +164,7 @@ export async function dispatch(
         allowMetadataExplicitSwitch),
   );
   const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
-  const handoffMessages = () => buildHandoffMessages(run, prepared);
+  const handoffMessages = (options?: { preserveFullSystem?: boolean }) => buildHandoffMessages(run, prepared, options);
   const boundedHandoffMessages = (targetContextWindow?: number) =>
     buildBoundedHandoffMessages({
       store,
@@ -528,6 +530,7 @@ export async function dispatch(
       restrictHistory,
       wantOwned,
       sameProviderFallback,
+      routeTrustedFallback,
       handoffPolicy,
       historyFloor,
       modelContextWindow: model.contextWindow,
@@ -596,15 +599,10 @@ export async function dispatch(
       outerPick?.accept();
       innerPick?.accept();
     }
-    const readOnlySafeMcpTools: ReadonlySet<string> | undefined = Array.isArray(
-      prepared.metadata?.readOnlySafeMcpToolNames,
-    )
-      ? new Set(
-          (prepared.metadata.readOnlySafeMcpToolNames as unknown[]).filter(
-            (name): name is string => typeof name === 'string' && name.length > 0,
-          ),
-        )
-      : undefined;
+    const readOnlySafeMcpTools = resolveReadOnlySafeMcpTools(prepared);
+    const resolveFlowStepToolName = createFlowStepToolResolver(prepared);
+    const classifyToolEffect = (tool: (typeof tools)[number] | undefined, toolName: string, toolInput: Data) =>
+      resolveToolEffectClass(tool, toolName, toolInput, tools, readOnlySafeMcpTools, resolveFlowStepToolName);
     let effect = false;
     let output = false;
     let unarchivedTextOutput = false;
@@ -747,12 +745,10 @@ export async function dispatch(
           : undefined,
         spillToolOutput: execution.spillToolOutput,
         isMutatingTool: (toolName, toolInput) =>
-          resolveToolEffectClass(
+          classifyToolEffect(
             tools.find((t) => t.name === toolName),
             toolName,
             toolInput,
-            tools,
-            readOnlySafeMcpTools,
           ) === 'external_mutation',
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
@@ -771,8 +767,8 @@ export async function dispatch(
           if (!destinationNow?.enabled || destinationNow.identityEpoch !== connection.identityEpoch) {
             throw new HostError('MODEL_TOOL_DENIED');
           }
-          const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
-          const logicalToolName = resolveLogicalToolName(name, input);
+          const effectClass = classifyToolEffect(matchedTool, name, input);
+          const logicalToolName = resolveLogicalToolName(name, input, resolveFlowStepToolName);
           const marksNonReplayable = effectClass === 'ephemeral_ui' || NON_SILENT_REPLAY_TOOLS.has(logicalToolName);
           effect = true;
           attemptGuards.onToolStart(callId, name, input, effectClass);
@@ -1133,6 +1129,7 @@ export async function dispatch(
             extraDetails,
           );
           if (fallback.continued) continue;
+          if (tryScheduleStepRelay()) continue;
           switchOffer = offerSwitch(fallback.blockedReason);
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };

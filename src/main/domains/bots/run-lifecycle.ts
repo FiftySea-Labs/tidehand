@@ -20,14 +20,9 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
-import { readSubagentRoleSlot } from '../../models/role-routing';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
-import {
-  isInteractiveBotMessage,
-  isInteractiveDelegationCall,
-  isUnattendedFailClosedRun,
-} from '../../policy/run-origin';
+import { isInteractiveBotMessage } from '../../policy/run-origin';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -51,6 +46,7 @@ import { text } from '../common';
 import {
   estimateTokens,
   latestCompaction,
+  normalizeLeadingAssistantHistory,
   readWorkspaceInstructions,
   resolveContextWindow,
   selectHistoryWithinBudget,
@@ -187,8 +183,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-    const isUnattendedObjectCall = run.request.trigger === 'object_call' && isUnattendedFailClosedRun(run);
-    const historyScope = input.historyScope ?? (isUnattendedObjectCall ? 'none' : undefined);
+    const isObjectCall = run.request.trigger === 'object_call';
+    const historyScope = input.historyScope ?? (isObjectCall ? 'none' : undefined);
 
     // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
     if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
@@ -321,18 +317,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
-    const subagentSlot =
-      isInteractiveDelegationCall(run) && !run.request.modelOverride ? readSubagentRoleSlot(store) : { present: false };
-    const explicitSelection = subagentSlot.present
-      ? subagentSlot.selection
-      : (activeSelection ?? savedDefaultSelection(store, 'bot'));
+    const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
       nonOwnerRun ||
       isGroupChannel ||
       isSchedule ||
-      isUnattendedObjectCall ||
+      isObjectCall ||
       run.request.trigger === 'follow_up' ||
       run.request.trigger === 'proactive'
         ? 'new_ephemeral'
@@ -689,7 +681,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ...resolvedAttachments.parts,
       ...resolvedTrailingSteerImages,
     ];
-    const currentParts: PromptPart[] | undefined = mergedCurrentParts.length
+    let currentParts: PromptPart[] | undefined = mergedCurrentParts.length
       ? [{ type: 'text', text: current }, ...mergedCurrentParts]
       : undefined;
 
@@ -751,6 +743,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         coalescedHistoryMaxSeqs.push(message.seq);
       }
     }
+    ({ current, currentParts } = normalizeLeadingAssistantHistory({
+      coalescedHistory,
+      coalescedHistoryIdGroups,
+      coalescedHistoryMaxSeqs,
+      current,
+      currentParts,
+    }));
     const hasImages =
       resolvedAttachments.hasImages ||
       resolvedPriorRunImages.length > 0 ||
@@ -848,10 +847,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...((isInteractiveBotMessage(run) || isInteractiveDelegationCall(run)) &&
-        !nonOwnerRun &&
-        !isGroupChannel &&
-        explicitSelection?.kind === 'direct'
+        ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(hasImages ? { hasImages: true } : {}),

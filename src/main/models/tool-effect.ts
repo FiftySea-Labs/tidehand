@@ -1,5 +1,6 @@
 import type { Data, ToolDefinition } from '../../shared/host';
 import { isReadOnlySafeMcpTool } from '../policy/tool-risk';
+import { unwrapDeferredToolCall } from '../tools/redaction';
 
 /**
  * Three-tier side-effect classification for tool invocations:
@@ -121,6 +122,7 @@ export function resolveToolEffectClass(
   input?: Data,
   allTools?: readonly ToolDefinition[],
   readOnlySafeMcpTools?: ReadonlySet<string>,
+  resolveFlowStepToolName?: (stepId: string) => string | undefined,
 ): ToolEffectClass {
   const trimmed = rawName.trim();
 
@@ -140,22 +142,25 @@ export function resolveToolEffectClass(
 
   const name = normalizeBuiltinToolName(trimmed);
 
-  // Unwrap deferred `tool_call({ name, arguments })` so read-only deferred tools
-  // (such as `read_tool_result` or deferred read-only MCP tools) are classified accurately.
-  if (name === 'tool_call') {
-    const innerName =
-      typeof input?.name === 'string' ? input.name.trim() : typeof input?.tool === 'string' ? input.tool.trim() : '';
-    if (!innerName || normalizeBuiltinToolName(innerName) === 'tool_call') {
+  // Unwrap deferred `tool_call({ name, arguments })` and `invoke_flow_tool({ stepId, toolName, arguments })`
+  // so read-only wrapped tools are classified accurately while self-wrapping or malformed payloads fail closed.
+  if (name === 'tool_call' || name === 'invoke_flow_tool') {
+    const unwrapped = unwrapDeferredToolCall(
+      name,
+      input ?? {},
+      resolveFlowStepToolName ? { resolveFlowStepToolName } : undefined,
+    );
+    const innerName = unwrapped.effectiveName;
+    if (
+      !unwrapped.isWrapper ||
+      unwrapped.malformedArguments ||
+      innerName === name ||
+      normalizeBuiltinToolName(innerName) === name
+    ) {
       return 'external_mutation';
     }
-    const innerArgs =
-      input?.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
-        ? (input.arguments as Data)
-        : input?.args && typeof input.args === 'object' && !Array.isArray(input.args)
-          ? (input.args as Data)
-          : undefined;
     const innerDef = allTools?.find((t) => t.name === innerName);
-    return resolveToolEffectClass(innerDef, innerName, innerArgs, undefined, readOnlySafeMcpTools);
+    return resolveToolEffectClass(innerDef, innerName, unwrapped.effectiveInput, undefined, readOnlySafeMcpTools);
   }
 
   if (name === 'http_request') {

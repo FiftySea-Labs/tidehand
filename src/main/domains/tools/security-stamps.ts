@@ -18,6 +18,7 @@ import {
   isNonOwnerRun,
   isTrustedOwnerBypass,
   permissionPolicyRank,
+  resolveEffectiveExecutorPolicy,
 } from '../../policy/trusted-policy';
 import { principalSecurityDigest, type PrincipalAclPolicy } from '../../remote/acl';
 import { digest } from '../common';
@@ -102,13 +103,11 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
         browserProfile?: unknown;
       }
     >(entityTable, run.request.executor.id);
-    const rawPolicy = entity?.permissionPolicy;
-    const permissionPolicy: ExecutorPermissionPolicy =
-      rawPolicy === 'ask' || rawPolicy === 'workspace_auto' || rawPolicy === 'trusted'
-        ? rawPolicy
-        : executorKind === 'bot'
-          ? 'workspace_auto'
-          : 'ask';
+    const permissionPolicy: ExecutorPermissionPolicy = resolveEffectiveExecutorPolicy(
+      executorKind === 'flow' ? 'flow' : 'bot',
+      entity?.permissionPolicy,
+      run.request.origin,
+    );
     const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
     const planMode =
       executorKind === 'bot' && sessionId

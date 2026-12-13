@@ -1,4 +1,12 @@
-import { HostError, type Data, type PreparedRun, type PromptMessage, type SystemSegments } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type PreparedRun,
+  type PromptBlockSource,
+  type PromptMessage,
+  type PromptSegmentBlock,
+  type SystemSegments,
+} from '../../shared/host';
 import { parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
@@ -185,11 +193,45 @@ export function applyCliWorkspaceInstructionDedupe(params: {
   return { messages: nextMessages, systemSegments: filteredSegments };
 }
 
+const PRIVATE_HANDOFF_BLOCK_SOURCES = new Set<PromptBlockSource>([
+  'user_profile',
+  'memory',
+  'compaction_summary',
+  'handoff',
+  'delegations',
+]);
+
+/**
+ * Strips owner-private or prior-conversation segments (`user_profile`, `memory`,
+ * `compaction_summary`, `handoff`, `delegations`) when crossing an untrusted or
+ * `strict_always_ask` provider boundary while preserving operational BOT instructions
+ * (identity, anchor, capabilities, workspace policy/path, `AGENTS.md`, Plan Mode, skills).
+ */
+export function filterMinimizedHandoffSystemSegments(segments: SystemSegments): SystemSegments {
+  const keep = (block: PromptSegmentBlock) => !PRIVATE_HANDOFF_BLOCK_SOURCES.has(block.source);
+  return {
+    stable: segments.stable.filter(keep),
+    context: segments.context.filter(keep),
+    volatile: segments.volatile.filter(keep),
+  };
+}
+
+function matchSegmentsToSystemContent(segments: SystemSegments, actual: string): SystemSegments | undefined {
+  const rendered = renderSystemSegments(segments);
+  if (actual === rendered) return segments;
+  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
+    return appendSystemBlocks(segments, 'volatile', [
+      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
+    ]);
+  }
+  return undefined;
+}
+
 /**
  * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
- * system message sent in `messages` (returning `undefined` whenever handoff or another
- * rewrite replaced the primary system prompt, and appending any no-UI fallback note
- * to the volatile tier so cacheable prefixes remain intact).
+ * system message sent in `messages` (matching either full or minimized handoff segments,
+ * returning `undefined` whenever another rewrite replaced the primary system prompt, and
+ * appending any no-UI fallback note to the volatile tier so cacheable prefixes remain intact).
  */
 export function resolveRuntimeSystemSegments(
   prepared: PreparedRun,
@@ -198,13 +240,8 @@ export function resolveRuntimeSystemSegments(
   if (!prepared.systemSegments) return undefined;
   const systemMessages = messages.filter((item) => item.role === 'system');
   if (systemMessages.length !== 1) return undefined;
-  const rendered = renderSystemSegments(prepared.systemSegments);
   const actual = systemMessages[0]!.content;
-  if (actual === rendered) return prepared.systemSegments;
-  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
-    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
-      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
-    ]);
-  }
-  return undefined;
+  const fullMatch = matchSegmentsToSystemContent(prepared.systemSegments, actual);
+  if (fullMatch) return fullMatch;
+  return matchSegmentsToSystemContent(filterMinimizedHandoffSystemSegments(prepared.systemSegments), actual);
 }

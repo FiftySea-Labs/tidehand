@@ -1,6 +1,7 @@
 import type { AttentionDelegationHop } from '@tidehand/remote-protocol';
 import type { ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 
 const MAX_LINEAGE_DEPTH = 8;
 
@@ -41,12 +42,14 @@ function resolveExecutorName(store: Store, executor: ObjectRef): string {
   return executor.id;
 }
 
-function resolveExecutorPolicy(store: Store, executor: ObjectRef): ExecutorPermissionPolicy | undefined {
+function resolveExecutorPolicy(
+  store: Store,
+  executor: ObjectRef,
+  origin?: Run['request']['origin'],
+): ExecutorPermissionPolicy | undefined {
   if (executor.kind !== 'bot' && executor.kind !== 'flow') return undefined;
   const row = readExecutorEntity(store, executor);
-  const raw = row?.permissionPolicy;
-  if (raw === 'ask' || raw === 'workspace_auto' || raw === 'trusted') return raw;
-  return executor.kind === 'bot' ? 'workspace_auto' : 'ask';
+  return resolveEffectiveExecutorPolicy(executor.kind, row?.permissionPolicy, origin);
 }
 
 /**
@@ -59,7 +62,7 @@ export function resolveAttentionRunLineage(
   run: Run,
   getRun: (id: string) => Run | undefined,
 ): AttentionRunLineageDetails {
-  const executorPermissionPolicy = resolveExecutorPolicy(store, run.request.executor);
+  const executorPermissionPolicy = resolveExecutorPolicy(store, run.request.executor, run.request.origin);
   const directParentId =
     typeof run.request.parentRunId === 'string' && run.request.parentRunId.trim().length > 0
       ? run.request.parentRunId.trim()

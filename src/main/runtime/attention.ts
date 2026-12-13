@@ -6,7 +6,11 @@ import {
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { isNonOwnerChannelOrigin, isUnattendedFailClosedRun } from '../policy/trusted-policy';
+import {
+  isNonOwnerChannelOrigin,
+  isUnattendedFailClosedRun,
+  resolveEffectiveExecutorPolicy,
+} from '../policy/trusted-policy';
 import { resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl/grants';
 import { resolveAttentionRunLineage } from './attention-lineage';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
@@ -334,6 +338,9 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         continue;
       }
       if (isUnattendedFailClosedRun(run)) continue;
+      // Honor parent-Flow policy caps (`origin.maxPermissionPolicyRank`): never auto-settle
+      // pending approvals when upgrading to `trusted` still clamps below `trusted`.
+      if (resolveEffectiveExecutorPolicy(kind, 'trusted', run.request.origin) !== 'trusted') continue;
       // Never auto-settle group or non-owner runs.
       const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
       const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);

@@ -39,7 +39,7 @@ function makeDomainHarness(dir: string, execute: Models['execute']) {
   };
 }
 
-test('object_call explicit direct model switches avoid false model_handoff while preserving safety boundaries', async () => {
+test('object_call uses isolated per-call new_ephemeral context across model switches and preserves safety boundaries', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-object-call-handoff-'));
   const dataDir = join(dir, 'data');
   const coordWs = join(dir, 'coord-ws');
@@ -236,7 +236,8 @@ test('object_call explicit direct model switches avoid false model_handoff while
     assert.equal(seenApprovals.length, 0);
 
     // 2. Owner explicitly changes Specialist's direct bot.selection to MiniMax (CN) (connB).
-    //    Next interactive object_call must NOT prompt model_handoff and should preserve bounded history.
+    //    Next interactive object_call runs isolated (`new_ephemeral`, `historyScope: 'none'`),
+    //    never prompts model_handoff, and never carries assistant-only prior delegation blobs.
     harness.domains.handlers['bots.save']({
       id: specialist.id,
       expectedVersion: specialist.version,
@@ -259,13 +260,14 @@ test('object_call explicit direct model switches avoid false model_handoff while
     assert.equal((await harness.runtime.runs.wait(switchedCall.id)).status, 'succeeded');
     assert.equal(seenApprovals.length, 0, 'interactive object_call with explicit direct bot.selection must not prompt');
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
     assert.ok(
-      receivedPrompts[0]?.messages.some((m) => m.content.includes('PRIOR_DELEGATION_FACT')),
-      'interactive direct switch on object_call should carry bounded delegation history',
+      !receivedPrompts[0]?.messages.some((m) => m.content.includes('PRIOR_DELEGATION_FACT')),
+      'interactive object_call must isolate per-call context instead of carrying assistant-only history',
     );
 
     // 3. Inherited specialist BOT: seed under saved default connA, switch workspace default to connB,
-    //    verify interactive object_call switches without model_handoff.
+    //    verify interactive object_call switches cleanly with isolated per-call context.
     const inheritedCallSessionId = harness.domains.ensureSession(
       inheritedBot.id,
       'call',
@@ -296,12 +298,15 @@ test('object_call explicit direct model switches avoid false model_handoff while
     assert.equal((await harness.runtime.runs.wait(inheritedSwitched.id)).status, 'succeeded');
     assert.equal(seenApprovals.length, 0, 'interactive object_call inheriting saved direct default must not prompt');
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
-    assert.ok(receivedPrompts[0]?.messages.some((m) => m.content.includes('INHERITED_DELEGATION_FACT')));
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
+    assert.ok(!receivedPrompts[0]?.messages.some((m) => m.content.includes('INHERITED_DELEGATION_FACT')));
 
-    // 4. strict_always_ask MUST still prompt model_handoff on interactive object_call with provider_change metadata.
+    // 4. Under strict_always_ask, isolated per-call object_call has no owned provider session or prior history
+    //    to hand off, so switching back to connA succeeds cleanly with zero leaked history.
     await modelApi('setHandoffPolicy', { policy: 'strict_always_ask' });
     await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
     seenApprovals.length = 0;
+    receivedPrompts.length = 0;
 
     const strictCall = harness.runtime.runs.start({
       requestId: 'req-obj-strict-3',
@@ -312,13 +317,13 @@ test('object_call explicit direct model switches avoid false model_handoff while
       origin: { callId: 'call-inh-3', caller: { kind: 'bot', id: coordinator.id } },
     });
     assert.equal((await harness.runtime.runs.wait(strictCall.id)).status, 'succeeded');
-    assert.equal(seenApprovals.length, 1, 'strict_always_ask must still prompt model_handoff on object_call');
-    assert.equal(seenApprovals[0]?.type, 'model_handoff');
-    assert.equal(seenApprovals[0]?.handoffReason, 'provider_change');
-    assert.equal(seenApprovals[0]?.fromName, 'MiniMax (CN)');
+    assert.equal(seenApprovals.length, 0, 'ephemeral per-call object_call has no owned history to hand off');
+    assert.equal(receivedPrompts[0]?.connectionId, connA.id);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
+    assert.ok(!receivedPrompts[0]?.messages.some((m) => m.content.includes('INHERITED_DELEGATION_FACT')));
 
-    // 5. Reset policy to ask_on_cross_provider: unsaved automaticDefault drift MUST still prompt
-    //    and MUST NOT leak prior delegation history to the drifted provider.
+    // 5. Reset policy to ask_on_cross_provider: unsaved automaticDefault drift on object_call
+    //    runs isolated (`new_ephemeral`) and MUST NOT leak prior delegation history to the drifted provider.
     await modelApi('setHandoffPolicy', { policy: 'ask_on_cross_provider' });
     harness.store.remove(TABLE.settings, 'default');
     harness.store.remove(TABLE.settings, 'bot-default');
@@ -357,12 +362,11 @@ test('object_call explicit direct model switches avoid false model_handoff while
       origin: { callId: 'call-auto-2', caller: { kind: 'bot', id: coordinator.id } },
     });
     assert.equal((await harness.runtime.runs.wait(autoTurn2.id)).status, 'succeeded');
-    assert.equal(seenApprovals.length, 1, 'unsaved automaticDefault drift on object_call must still prompt');
-    assert.equal(seenApprovals[0]?.type, 'model_handoff');
     assert.equal(receivedPrompts[0]?.connectionId, otherConnId);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
     assert.ok(
       !receivedPrompts[0]?.messages.some((m) => m.content.includes('PRIVATE_AUTO_DELEGATION_HISTORY')),
-      'automaticDefault drift handoff must not leak prior delegation history',
+      'automaticDefault drift on object_call must not leak prior delegation history',
     );
 
     // Restore connection auth status for remaining checks.
@@ -389,7 +393,8 @@ test('object_call explicit direct model switches avoid false model_handoff while
     assert.equal(externalGroupPrepared.metadata?.explicitModelSwitch, undefined);
     assert.equal(externalGroupPrepared.sessionMode, 'new_ephemeral');
 
-    // 7. Under strict_always_ask, multi-provider modelRoute fallback on interactive object_call MUST still prompt model_handoff (fallback).
+    // 7. Under strict_always_ask, multi-provider modelRoute fallback on isolated object_call
+    //    fails over cleanly without leaking prior delegation history.
     await modelApi('setHandoffPolicy', { policy: 'strict_always_ask' });
     const route = await modelApi<{ id: string }>('saveRoute', {
       name: 'Fallback Route',
@@ -437,9 +442,9 @@ test('object_call explicit direct model switches avoid false model_handoff while
       origin: { callId: 'call-r2', caller: { kind: 'bot', id: coordinator.id } },
     });
     assert.equal((await harness.runtime.runs.wait(routeTurn2.id)).status, 'succeeded');
-    assert.equal(seenApprovals.length, 1, 'runtime route fallback on object_call must still prompt model_handoff');
-    assert.equal(seenApprovals[0]?.handoffReason, 'fallback');
-    assert.equal(seenApprovals[0]?.fromName, 'DeepSeek');
+    assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
+    assert.ok(!receivedPrompts[0]?.messages.some((m) => m.content.includes('ROUTE_INITIAL_CONTEXT')));
     failConnA = false;
   } finally {
     await harness.cleanup();
@@ -893,8 +898,8 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
     specialistIdRef = specialist.id;
 
     // 1. P0-1a: Direct `role-defaults.subagent = DeepSeek` + workspace default direct `MiniMax (CN)`.
-    //    When DeepSeek loses auth and roleRoute passively falls back to base MiniMax,
-    //    dispatch MUST prompt model_handoff (handoffReason='fallback') and MUST NOT leak prior history.
+    //    When DeepSeek loses auth and roleRoute falls back to base MiniMax, isolated per-call object_call
+    //    MUST NOT leak prior delegation history.
     await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
     const roleV1 = await modelApi<{ version: number }>('setRoleDefault', {
       role: 'subagent',
@@ -932,11 +937,8 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
       origin: { callId: 'c-sub-2', caller: { kind: 'bot', id: coordinator.id } },
     });
     assert.equal((await harness.runtime.runs.wait(subTurn2.id)).status, 'succeeded');
-    assert.equal(seenApprovals.length, 1, 'passive fallback from failed subagent slot MUST prompt model_handoff');
-    assert.equal(seenApprovals[0]?.type, 'model_handoff');
-    assert.equal(seenApprovals[0]?.handoffReason, 'fallback');
-    assert.equal(seenApprovals[0]?.fromName, 'DeepSeek');
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
     assert.ok(
       !receivedPrompts[0]?.messages.some((m) => m.content.includes('SECRET_SUBAGENT_DIRECT_HISTORY')),
       'passive fallback from failed subagent slot MUST NOT leak prior delegation history',
@@ -946,7 +948,7 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
     harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'passed' });
 
     // 2. P0-1b: Multi-provider `modelRoute [DeepSeek, MiniMax]` as `role-defaults.subagent` + direct default MiniMax.
-    //    When DeepSeek loses auth and roleRoute skips to MiniMax, MUST prompt model_handoff (fallback) with 0 leak.
+    //    When DeepSeek loses auth and roleRoute skips to MiniMax, isolated per-call object_call has 0 history leak.
     const abRoute = await modelApi<{ id: string }>('saveRoute', {
       name: 'Subagent Route AB',
       kind: 'modelRoute',
@@ -993,10 +995,8 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
       origin: { callId: 'c-subr-2', caller: { kind: 'bot', id: coordinator.id } },
     });
     assert.equal((await harness.runtime.runs.wait(subRouteTurn2.id)).status, 'succeeded');
-    assert.equal(seenApprovals.length, 1, 'subagent modelRoute primary failure MUST prompt model_handoff');
-    assert.equal(seenApprovals[0]?.handoffReason, 'fallback');
-    assert.equal(seenApprovals[0]?.fromName, 'DeepSeek');
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
     assert.ok(
       !receivedPrompts[0]?.messages.some((m) => m.content.includes('SECRET_SUBAGENT_ROUTE_HISTORY')),
       'subagent modelRoute fallback MUST NOT leak prior delegation history',
@@ -1006,7 +1006,7 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
     harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'passed' });
 
     // 3. P0-1c: Workspace default is `modelRoute`, owner explicitly switches direct `role-defaults.subagent`
-    //    from DeepSeek -> MiniMax (CN). Must switch with 0 prompts under ask_on_cross_provider and carry history.
+    //    from DeepSeek -> MiniMax (CN). Must switch with 0 prompts and isolated per-call context.
     await modelApi('setDefault', { selection: { kind: 'modelRoute', routeId: abRoute.id } });
     const roleV3 = await modelApi<{ version: number }>('setRoleDefault', {
       role: 'subagent',
@@ -1047,7 +1047,8 @@ test('CR regressions: role-defaults.subagent passive fallback blocks handoff, di
     assert.equal((await harness.runtime.runs.wait(subSw2.id)).status, 'succeeded');
     assert.equal(seenApprovals.length, 0, 'explicit direct role-defaults.subagent switch must not prompt');
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
-    assert.ok(receivedPrompts[0]?.messages.some((m) => m.content.includes('SUBAGENT_EXPLICIT_CONTEXT')));
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
+    assert.ok(!receivedPrompts[0]?.messages.some((m) => m.content.includes('SUBAGENT_EXPLICIT_CONTEXT')));
 
     // Clear subagent slot for Flow & group/non-owner tests.
     await modelApi('setRoleDefault', { role: 'subagent', expectedVersion: roleV4.version, selection: null });

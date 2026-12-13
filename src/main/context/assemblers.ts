@@ -9,6 +9,9 @@ import {
 import type { CapabilityId, CapabilitySnapshot } from '../capabilities/registry';
 import { createSystemSegments, promptBlock } from './segments';
 
+const USER_FIRST_REPORTING_RULE =
+  'Reporting style: Lead with items requiring user decision, action, or attention (one concise line each), followed by at most 3 brief points on what is new or changed. Omit routine checks that found nothing and unchanged "all OK" boilerplate unless the user or task explicitly asks for a full report format.';
+
 const NOTABLE_UNAVAILABLE_IDS: readonly CapabilityId[] = [
   'workspace',
   'shell',
@@ -155,6 +158,7 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
       stable.push(promptBlock(`cap:bot:${index}`, 'capability', block));
     });
   } else if (isSchedule) {
+    stable.push(promptBlock('cap:reporting_concise', 'capability', USER_FIRST_REPORTING_RULE));
     if (input.scheduleRichOutputPrompt) {
       stable.push(promptBlock('cap:schedule_output', 'capability', input.scheduleRichOutputPrompt));
     }
@@ -176,6 +180,8 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
         ),
       );
     }
+  } else if (trigger === 'proactive') {
+    stable.push(promptBlock('cap:reporting_concise', 'capability', USER_FIRST_REPORTING_RULE));
   } else if (trigger === 'object_call') {
     if (snapshot.byId.bot_collab?.ready) {
       stable.push(

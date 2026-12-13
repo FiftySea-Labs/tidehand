@@ -2,6 +2,11 @@ import { HostError, type ModelSelection, type Run, type Store } from '../../shar
 import { STORE_TABLES } from '../../shared/store-tables';
 import { estimateTokens } from '../context/tokens';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import {
+  evaluateAutoCompactionGuard,
+  recordAutoCompactionFailure,
+  recordAutoCompactionSuccess,
+} from './compaction-guard';
 import { buildCompactionSummary, type CompactionSummarizer, type ContextMessage } from './context';
 import { turnBoundarySeq, type GroupBotCursor, type GroupDeliveredTurn } from './group-chat-history';
 import type { GroupMessage, GroupSession } from './group-chats';
@@ -21,6 +26,10 @@ export const GROUP_COMPACTION_THRESHOLD_RATIO = 0.8;
 const KEEP_RECENT_GROUP_TURNS = 2;
 const MIN_SEMANTIC_SUMMARY_CHARS = 24;
 const MAX_SUMMARY_CHARS = 6_000;
+
+export function groupCompactionGuardKey(groupSessionId: string, botId: string): string {
+  return `group:${groupSessionId}:${botId}`;
+}
 
 const RETRYABLE_GROUP_RUN_STATUSES = new Set<Run['status']>(['failed', 'cancelled', 'interrupted']);
 
@@ -68,6 +77,8 @@ function buildGroupCompactionMessages(params: {
 }): ContextMessage[] {
   const { priorCompaction, turnsToCompact, bySeq, botId, isVisible } = params;
   const out: ContextMessage[] = [];
+  // Prefix `prior-compaction:` is recognized by both `buildCompactionPrompt` and `buildCompactionSummary`
+  // so rolling group compactions merge the prior summary with newly compacted turns instead of dropping it.
   if (priorCompaction?.summary.trim()) {
     out.push({
       id: `prior-compaction:${priorCompaction.coveredUntilSeq}`,
@@ -160,10 +171,12 @@ export function createGroupAutoCompactor(
       params.allowExtendedContextWindow === true
         ? params.windowTokens
         : Math.min(params.windowTokens, GROUP_COMPACTION_SOFT_CAP_TOKENS);
+    if (!Number.isFinite(effectiveWindow) || effectiveWindow <= 0) {
+      return priorCompaction;
+    }
     const thresholdTokens = Math.floor(effectiveWindow * GROUP_COMPACTION_THRESHOLD_RATIO);
 
-    let historyTokens = 0;
-    for (const turn of uncoveredTurns) {
+    const turnTokens = uncoveredTurns.map((turn) => {
       const turnMsgs = turn.messageSeqs
         .map((seq) => bySeq.get(seq))
         .filter((m): m is GroupMessage => Boolean(m && isVisible(m)));
@@ -171,15 +184,25 @@ export function createGroupAutoCompactor(
       const replyText = replyMsg && !replyMsg.hiddenNoReply ? replyMsg.text : 'NO_REPLY';
       if (turnMsgs.length > 0) {
         const block = `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
-        historyTokens += estimateTokens(block) + estimateTokens(replyText);
-      } else if (replyMsg && !replyMsg.hiddenNoReply) {
-        historyTokens += estimateTokens(replyMsg.text);
+        return estimateTokens(block) + estimateTokens(replyText);
       }
-    }
-    const estimatedTotal =
-      estimateTokens(params.renderedSystem) + estimateTokens(params.currentUserText) + historyTokens;
+      if (replyMsg && !replyMsg.hiddenNoReply) {
+        return estimateTokens(replyMsg.text);
+      }
+      return 0;
+    });
+    const historyTokens = turnTokens.reduce((sum, tokens) => sum + tokens, 0);
+    const systemTokens = estimateTokens(params.renderedSystem);
+    const currentUserTokens = estimateTokens(params.currentUserText);
+    const estimatedTotal = systemTokens + currentUserTokens + historyTokens;
 
-    if (estimatedTotal < thresholdTokens) {
+    const guardKey = groupCompactionGuardKey(params.groupSessionId, params.botId);
+    const guardCheck = evaluateAutoCompactionGuard(store, guardKey, {
+      usedTokens: estimatedTotal,
+      windowTokens: effectiveWindow,
+      threshold: GROUP_COMPACTION_THRESHOLD_RATIO,
+    });
+    if (estimatedTotal < thresholdTokens || !guardCheck.allowed) {
       return priorCompaction;
     }
 
@@ -201,80 +224,102 @@ export function createGroupAutoCompactor(
       botId: params.botId,
       isVisible,
     });
-    if (contextMessages.length === 0) {
+    if (!contextMessages.some((m) => m.role === 'user' || m.role === 'assistant')) {
       return priorCompaction;
     }
 
-    const instructions =
-      'Summarize the earlier multi-BOT group chat turns concisely. Preserve participant display names, key decisions, constraints, and unresolved items.';
-    let summaryText: string | undefined;
-    const summarizer = getCompactionSummarizer?.();
-    if (summarizer) {
-      try {
-        const semantic = await summarizer({
-          botId: params.botId,
-          botName: params.botName,
-          sessionId: params.groupSessionId,
-          selection: params.selection,
-          messages: contextMessages,
-          instructions,
-        });
-        if (semantic && semantic.trim().length >= MIN_SEMANTIC_SUMMARY_CHARS) {
-          summaryText = semantic.trim().slice(0, MAX_SUMMARY_CHARS);
+    try {
+      const instructions =
+        'Summarize the earlier multi-BOT group chat turns concisely. Preserve participant display names, key decisions, constraints, and unresolved items.';
+      let summaryText: string | undefined;
+      const summarizer = getCompactionSummarizer?.();
+      if (summarizer) {
+        try {
+          const semantic = await summarizer({
+            botId: params.botId,
+            botName: params.botName,
+            sessionId: params.groupSessionId,
+            selection: params.selection,
+            messages: contextMessages,
+            instructions,
+          });
+          if (semantic && semantic.trim().length >= MIN_SEMANTIC_SUMMARY_CHARS) {
+            summaryText = semantic.trim().slice(0, MAX_SUMMARY_CHARS);
+          }
+        } catch {
+          // Fall back to deterministic summary below if the semantic summarizer fails.
         }
-      } catch {
-        // Fall back to deterministic summary below if the semantic summarizer fails.
       }
-    }
-    const finalSummary =
-      summaryText ?? buildCompactionSummary(contextMessages, instructions).slice(0, MAX_SUMMARY_CHARS);
-    const afterTokens =
-      estimateTokens(params.renderedSystem) + estimateTokens(finalSummary) + estimateTokens(params.currentUserText);
+      const finalSummary =
+        summaryText ?? buildCompactionSummary(contextMessages, instructions).slice(0, MAX_SUMMARY_CHARS);
+      const keptHistoryTokens = turnTokens.slice(turnsToCompact.length).reduce((sum, tokens) => sum + tokens, 0);
+      const priorSummaryTrimmed = priorCompaction?.summary.trim() ?? '';
+      const baseSystemTokens =
+        priorSummaryTrimmed && params.renderedSystem.includes(priorSummaryTrimmed)
+          ? Math.max(0, systemTokens - estimateTokens(priorSummaryTrimmed))
+          : systemTokens;
+      const afterTokens = baseSystemTokens + estimateTokens(finalSummary) + currentUserTokens + keptHistoryTokens;
 
-    const nextCompaction: GroupBotCompaction = {
-      summary: finalSummary,
-      coveredUntilSeq: newCoveredUntilSeq,
-      compactedTurnCount: (priorCompaction?.compactedTurnCount ?? 0) + turnsToCompact.length,
-      beforeTokens: estimatedTotal,
-      afterTokens,
-      updatedAt: Date.now(),
-    };
-
-    return store.transaction(() => {
-      const fresh = store.get<GroupSession>(STORE_TABLES.group_sessions, params.groupSessionId);
-      if (!fresh || fresh.archived) return undefined;
-      const existing = fresh.botCompactions?.[params.botId];
-      if (existing && existing.coveredUntilSeq >= newCoveredUntilSeq) {
-        return existing;
-      }
-      const freshCursor = fresh.botCursors?.[params.botId];
-      if (!freshCursor || (freshCursor.harnessEpoch ?? 0) !== beforeHarnessEpoch) {
-        return fresh.botCompactions?.[params.botId];
-      }
-      const nextBotCursors = {
-        ...fresh.botCursors,
-        [params.botId]: {
-          ...freshCursor,
-          summaryVersion: (freshCursor.summaryVersion ?? 0) + 1,
-          harnessEpoch: (freshCursor.harnessEpoch ?? 0) + 1,
-          ...(freshCursor.deliveredTurns
-            ? {
-                deliveredTurns: freshCursor.deliveredTurns.filter((turn) => turnBoundarySeq(turn) > newCoveredUntilSeq),
-              }
-            : {}),
-        },
-      };
-      store.put<GroupSession>(STORE_TABLES.group_sessions, {
-        ...fresh,
-        botCursors: nextBotCursors,
-        botCompactions: {
-          ...(fresh.botCompactions ?? {}),
-          [params.botId]: nextCompaction,
-        },
+      const nextCompaction: GroupBotCompaction = {
+        summary: finalSummary,
+        coveredUntilSeq: newCoveredUntilSeq,
+        compactedTurnCount: (priorCompaction?.compactedTurnCount ?? 0) + turnsToCompact.length,
+        beforeTokens: estimatedTotal,
+        afterTokens,
         updatedAt: Date.now(),
+      };
+
+      return store.transaction(() => {
+        const fresh = store.get<GroupSession>(STORE_TABLES.group_sessions, params.groupSessionId);
+        if (!fresh || fresh.archived) return undefined;
+        const existing = fresh.botCompactions?.[params.botId];
+        if (existing && existing.coveredUntilSeq >= newCoveredUntilSeq) {
+          return existing;
+        }
+        const freshCursor = fresh.botCursors?.[params.botId];
+        if (!freshCursor || (freshCursor.harnessEpoch ?? 0) !== beforeHarnessEpoch) {
+          return fresh.botCompactions?.[params.botId];
+        }
+        const nextBotCursors = {
+          ...fresh.botCursors,
+          [params.botId]: {
+            ...freshCursor,
+            summaryVersion: (freshCursor.summaryVersion ?? 0) + 1,
+            harnessEpoch: (freshCursor.harnessEpoch ?? 0) + 1,
+            ...(freshCursor.deliveredTurns
+              ? {
+                  deliveredTurns: freshCursor.deliveredTurns.filter(
+                    (turn) => turnBoundarySeq(turn) > newCoveredUntilSeq,
+                  ),
+                }
+              : {}),
+          },
+        };
+        store.put<GroupSession>(STORE_TABLES.group_sessions, {
+          ...fresh,
+          botCursors: nextBotCursors,
+          botCompactions: {
+            ...(fresh.botCompactions ?? {}),
+            [params.botId]: nextCompaction,
+          },
+          updatedAt: Date.now(),
+        });
+        recordAutoCompactionSuccess(store, guardKey, {
+          beforeTokens: estimatedTotal,
+          afterTokens,
+          windowTokens: effectiveWindow,
+          threshold: GROUP_COMPACTION_THRESHOLD_RATIO,
+        });
+        return nextCompaction;
       });
-      return nextCompaction;
-    });
+    } catch {
+      try {
+        recordAutoCompactionFailure(store, guardKey);
+      } catch {
+        // Best-effort failure recording when storage itself is unavailable.
+      }
+      return priorCompaction;
+    }
   }
 
   return {
