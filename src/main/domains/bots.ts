@@ -53,6 +53,7 @@ import {
   id,
   integer,
   lookupText,
+  MAX_CONVERSATION_MESSAGE_CHARS,
   optionalText,
   read,
   requestId,
@@ -298,7 +299,8 @@ export function createBots(
     const contextRefs = retry
       ? sanitizeContextRefsInput(retry.request.input?.contextRefs)
       : sanitizeContextRefsInput(input.contextRefs);
-    const rawText = retry ? optionalText(retry.request.input?.text, 'text') : optionalText(input.text, 'text');
+    const inputText = retry ? retry.request.input?.text : input.text;
+    const rawText = optionalText(inputText, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
     if (!rawText && !rawAttachments.length && !contextRefs.length)
       throw new HostError('INVALID_FIELD', { field: 'text' });
     const messageText =
@@ -466,7 +468,7 @@ export function createBots(
     const rawAttachments = Array.isArray(params.attachmentIds)
       ? params.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : [];
-    const rawText = optionalText(params.text, 'text');
+    const rawText = optionalText(params.text, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
     if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
     const messageText = rawText ?? 'Please inspect the attached files.';
     return store.transaction(() => {
@@ -778,11 +780,7 @@ export function createBots(
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
         const allowWebSearch = input.allowWebSearch === true;
-        const next: Bot = {
-          ...bot,
-          version: bot.version + 1,
-          updatedAt: Date.now(),
-        };
+        const next: Bot = { ...bot, version: bot.version + 1, updatedAt: Date.now() };
         if (allowWebSearch) next.allowWebSearch = true;
         else delete next.allowWebSearch;
         return store.put<Bot>('bots', next);

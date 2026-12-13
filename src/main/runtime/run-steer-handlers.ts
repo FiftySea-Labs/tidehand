@@ -22,6 +22,8 @@ import type { WorkspaceStore } from '../storage/sqlite';
 import { findEligibleAskUserForMessage } from './attention';
 
 const MAX_DIRECT_REPLY_CHARS = 16_000;
+/** Matches `MAX_CONVERSATION_MESSAGE_CHARS` in `domains/common.ts` without importing domain modules. */
+const MAX_CONVERSATION_MESSAGE_CHARS = 100_000;
 
 const steerLog = createLogger('runtime:steer');
 
@@ -167,7 +169,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     'runs.updateQueued': (input) => {
       const id = runId(input);
       const nextText = typeof input.text === 'string' ? input.text.trim() : '';
-      if (!nextText || nextText.length > 100_000) throw new HostError('INVALID_INPUT');
+      if (!nextText || nextText.length > MAX_CONVERSATION_MESSAGE_CHARS) throw new HostError('INVALID_INPUT');
       return store.transaction(() => {
         const current = get(id);
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
@@ -297,7 +299,8 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
             .map((v) => v.trim())
         : [];
-      if (!botId || !sessionId || !steerText || steerText.length > 100_000) throw new HostError('INVALID_INPUT');
+      if (!botId || !sessionId || !steerText || steerText.length > MAX_CONVERSATION_MESSAGE_CHARS)
+        throw new HostError('INVALID_INPUT');
       const explicitOrigin =
         input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
           ? (input.origin as Data)

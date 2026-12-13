@@ -1253,7 +1253,7 @@ export function createBotChatController(
       runId?: string;
       text: string;
       requestId?: string;
-    }): Promise<NormalizedSteerDelivery<SteerFallbackReason | string>> {
+    }): Promise<NormalizedSteerDelivery<SteerFallbackReason | string> & { messageId?: string }> {
       const cap = await client
         .invoke<{ mode?: string; supported?: boolean }>('runs.steerCapability', {
           botId: params.botId,
@@ -1268,24 +1268,28 @@ export function createBotChatController(
           reqId = makeId();
           steerOutbox.set(steerKey, reqId);
         }
-        let res:
-          | { delivery?: string; runId?: string; resolvedAttentionId?: string; reason?: SteerFallbackReason | string }
-          | undefined;
-        try {
-          res = await client.invoke('runs.steerActive', {
-            botId: params.botId,
-            sessionId: params.sessionId,
-            ...(params.runId ? { runId: params.runId } : {}),
-            text: params.text,
-            requestId: reqId,
-          });
-        } finally {
-          steerOutbox.delete(steerKey);
-        }
+        const res = await client.invoke<
+          | {
+              delivery?: string;
+              runId?: string;
+              messageId?: string;
+              resolvedAttentionId?: string;
+              reason?: SteerFallbackReason | string;
+            }
+          | undefined
+        >('runs.steerActive', {
+          botId: params.botId,
+          sessionId: params.sessionId,
+          ...(params.runId ? { runId: params.runId } : {}),
+          text: params.text,
+          requestId: reqId,
+        });
+        steerOutbox.delete(steerKey);
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
           void client.subscribe([`run:${res.runId}`]).catch(() => {});
         }
-        return normalizeSteerDeliveryResult(res);
+        const normalized = normalizeSteerDeliveryResult(res);
+        return typeof res?.messageId === 'string' ? { ...normalized, messageId: res.messageId } : normalized;
       }
 
       const sent = await this.sendMessage({
@@ -1294,11 +1298,12 @@ export function createBotChatController(
         text: params.text,
         ...(params.requestId ? { requestId: params.requestId } : {}),
       });
-      return normalizeSteerDeliveryResult({
+      const normalized = normalizeSteerDeliveryResult({
         delivery: 'queued',
         runId: sent.runId,
         resolvedAttentionId: sent.resolvedAttentionId,
       });
+      return typeof sent.messageId === 'string' ? { ...normalized, messageId: sent.messageId } : normalized;
     },
 
     async selectModel(botId: string, selection: Record<string, unknown>, expectedVersion?: number) {

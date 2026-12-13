@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { access, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
@@ -24,6 +24,62 @@ const modelProcLog = createLogger('models:process');
 const modelStderrLog = createLogger('child:model', { stream: 'runtime', proc: 'child' });
 const STDERR_WARN_RE =
   /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout|timed out)\b/i;
+const NON_ERROR_JSON_STDERR_LEVELS = new Set(['trace', 'debug', 'info', 'warn', 'warning']);
+
+/**
+ * Classifies whether a child stderr line should be logged at `warn` level.
+ * Structured JSON log lines whose `level` or `severity` is non-error
+ * (`trace`/`debug`/`info`/`warn`/`warning`) are downgraded to `debug` even
+ * when their message mentions words like `"error"` or `"timeout"`.
+ */
+export function shouldWarnStderrLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const rawLevel =
+          (typeof obj.level === 'string' && obj.level.trim()) ||
+          (typeof obj.severity === 'string' && obj.severity.trim()) ||
+          '';
+        if (rawLevel && NON_ERROR_JSON_STDERR_LEVELS.has(rawLevel.toLowerCase())) {
+          return false;
+        }
+      }
+    } catch {
+      // Fall through to plain-text pattern matching when the line is not valid JSON.
+    }
+  }
+  return STDERR_WARN_RE.test(line);
+}
+
+/**
+ * Caps how long a parent waits for stdio pipes to drain after a child exits.
+ * Prevents `close` from hanging until the full command timeout when a detached
+ * grandchild inherits the child's stdout/stderr descriptors.
+ */
+export function limitProcessOutputDrain(child: Pick<ChildProcess, 'once' | 'stdout' | 'stderr'>, drainMs = 250): void {
+  let timer: NodeJS.Timeout | undefined;
+  let closed = false;
+  const clear = () => {
+    closed = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  child.once('close', clear);
+  child.once('exit', () => {
+    if (closed || timer) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, drainMs);
+    timer.unref();
+  });
+}
 
 export const MAX_INBOUND_FRAME = 64 * 1024 * 1024;
 export const MAX_OUTBOUND_FRAME = 16 * 1024 * 1024;
@@ -128,6 +184,7 @@ export class ChildProcesses {
     this.track?.('model', child);
     this.children.add(child);
     withoutLogContext(() => {
+      limitProcessOutputDrain(child);
       child.once('close', () => this.children.delete(child));
     });
     return child;
@@ -257,7 +314,7 @@ async function readLoginShellPaths(): Promise<string[]> {
   cachedLoginShellPaths = (async () => {
     if (process.platform !== 'darwin') return [];
     try {
-      const { stdout } = await execFileAsync('/bin/zsh', ['-lc', 'printf "\\nTIDEHAND_PATH=%s\\n" "$PATH"'], {
+      const probe = execFileAsync('/bin/zsh', ['-lc', 'printf "\\nTIDEHAND_PATH=%s\\n" "$PATH"'], {
         timeout: 1_500,
         maxBuffer: 64 * 1024,
         cwd: homedir(),
@@ -267,6 +324,8 @@ async function readLoginShellPaths(): Promise<string[]> {
           PATH: [...LOGIN_SHELL_FALLBACK_PATHS, process.env.PATH ?? ''].filter(Boolean).join(':'),
         },
       });
+      limitProcessOutputDrain(probe.child);
+      const { stdout } = await probe;
       const raw =
         stdout
           .split('\n')
@@ -437,7 +496,7 @@ export class ProtocolClient {
     this.activeLogContext = getLogContext();
     this.stderrStream = createDiagnosticStream({
       emit: (line) => {
-        if (STDERR_WARN_RE.test(line)) {
+        if (shouldWarnStderrLine(line)) {
           modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid }, this.activeLogContext);
         } else {
           modelStderrLog.debug(line, { protocol: this.protocol, pid: child.pid }, this.activeLogContext);

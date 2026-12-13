@@ -98,6 +98,21 @@ export function codexFastTier(model: Data): string | undefined {
   return legacy.includes('fast') ? 'fast' : undefined;
 }
 
+const isCodexOptInEffort = (e: string) => e.trim().toLowerCase() === 'persistent';
+export function parseCodexSupportedEfforts(model: Data): string[] {
+  const levels = Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [];
+  const uniq = levels
+    .flatMap((l) => str(record(l).reasoningEffort)?.trim() ?? [])
+    .filter((e, i, a) => a.findIndex((x) => x.toLowerCase() === e.toLowerCase()) === i);
+  return [...uniq.filter((e) => !isCodexOptInEffort(e)), ...uniq.filter(isCodexOptInEffort)];
+}
+export function selectDefaultCodexEffort(efforts: readonly string[], reportedDefault?: string): string | undefined {
+  const eligible = efforts.filter((t) => !isCodexOptInEffort(t));
+  const def = reportedDefault?.trim();
+  if (def && eligible.includes(def)) return def;
+  return ['medium', 'high', 'low', 'xhigh', 'minimal'].find((t) => eligible.includes(t)) ?? eligible[0];
+}
+
 export function createCodex(
   processes: ChildProcesses,
   root: string,
@@ -240,8 +255,7 @@ export function createCodex(
             const model = record(raw);
             const modelId = str(model.model);
             if (!modelId) continue;
-            const levels = Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [];
-            const efforts = levels.flatMap((level) => str(record(level).reasoningEffort) ?? []);
+            const efforts = parseCodexSupportedEfforts(model);
             models.push({
               modelId,
               name: str(model.displayName) ?? modelId,
@@ -469,10 +483,12 @@ export function createCodex(
           const isStaleRetryItem = (rawItemId: string | undefined): boolean =>
             rawItemId !== undefined && staleRetryItemIds.has(rawItemId);
           const resetRetriedAttempt = () => {
+            const hadStaleText = currentSegmentOrder.some((staleId) => (itemBuffers.get(staleId) ?? '').length > 0);
             for (const staleId of currentSegmentOrder) itemBuffers.delete(staleId);
             currentSegmentOrder = [];
             activeFallbackItemId = undefined;
             retrySeenSinceLastAnswer = false;
+            if (hadStaleText) input.archiveInterimText?.();
           };
           const ensureAnswerBucket = (rawItemId: string | undefined): string => {
             if (retrySeenSinceLastAnswer) {

@@ -69,6 +69,7 @@ import { formatWorkspaceRosterPrompt } from '../object-calls';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
 import { resolveSettledGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
+import { isQuietTrailingToolLoop } from '../proactive/settlement';
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
@@ -149,9 +150,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     getCapabilityProbes,
   } = deps;
   const turnContextSessions = deps.turnContextSessions ?? createTurnContextSessionStore();
-  const pendingTurnContextCommits = new Map<string, () => void>();
+  const pendingTurnContextCommits = new Map<string, (syncWatermark?: SessionSyncWatermark) => void>();
   const observeAndMaybeCompact = createSettledUsageCompactor({ store, autoCompactor });
-  const stageTurnContextCommit = (runId: string, commit: () => void) => {
+  const stageTurnContextCommit = (runId: string, commit: (syncWatermark?: SessionSyncWatermark) => void) => {
     if (pendingTurnContextCommits.size >= 512) {
       const oldest = pendingTurnContextCommits.keys().next().value;
       if (oldest !== undefined) pendingTurnContextCommits.delete(oldest);
@@ -173,7 +174,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const instruction = input.text ?? input.instruction ?? input.request;
     let current =
       typeof instruction === 'string'
-        ? renderMentionDisplayText(text(instruction, 'instruction'))
+        ? renderMentionDisplayText(text(instruction, 'instruction', 100_000))
         : JSON.stringify(input);
     if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
       current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
@@ -460,7 +461,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       historyScope === 'none'
         ? []
         : messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
-    const watermark = session.syncWatermark;
+    const watermark = turnContextSessions.getSyncWatermark(session.id, session.syncWatermark);
     const watermarkAnchorKey = watermark?.snapshotAnchorKey ?? watermark?.compactionId ?? 'root';
     const sameCompactionSegmentForDoc = Boolean(
       watermark &&
@@ -879,9 +880,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
     const trig = run.request.trigger;
     const isAutomated = trig === 'schedule' || trig === 'proactive' || run.request.origin?.kind === 'webhook';
+    const quietTrailingLoop = isQuietTrailingToolLoop(run, Boolean(noUpdateStage));
     const rawNoUpdateSignal =
-      run.status === 'succeeded' &&
-      ((Boolean(noUpdateStage) && isAutomated) || (rawBareNoUpdate && (trig === 'bot_message' || isAutomated)));
+      (run.status === 'succeeded' &&
+        ((Boolean(noUpdateStage) && isAutomated) || (rawBareNoUpdate && (trig === 'bot_message' || isAutomated)))) ||
+      quietTrailingLoop;
     const { unattendedBlocked, browserAuthRequired, hasGuardrailNotice } = resolveSettledGuardrailNotices(
       store,
       run,
@@ -897,6 +900,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       });
     } else if (rawNoUpdateSignal) {
       patchRun({
+        ...(quietTrailingLoop
+          ? { status: 'succeeded' as const, error: undefined, errorDetail: undefined, switchOffer: undefined }
+          : {}),
         result: {
           ...(run.result ?? {}),
           noUpdate: true,
@@ -1035,13 +1041,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     if (completed || shouldMarkSessionUnread) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
       const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
+      const { syncWatermark: _legacySyncWatermark, ...cleanSession } = freshSession;
       store.put<Session>('bot_sessions', {
-        ...freshSession,
+        ...(completed ? cleanSession : freshSession),
         lastAssistantMessageAt: Date.now(),
-        ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
       });
       if (completed) {
-        commitTurnContext?.();
+        if (commitTurnContext) commitTurnContext(syncSnap);
+        else if (syncSnap && typeof syncSnap === 'object') turnContextSessions.setSyncWatermark(session.id, syncSnap);
         const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
         if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
           scheduleDigests.markScheduleDigestsConsumed(

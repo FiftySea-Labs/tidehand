@@ -305,6 +305,9 @@ const CONTEXT_OVERFLOW_RE =
 const CONTENT_FILTERED_RE =
   /\b(?:output|input)\s+new_sensitive\b|\bnew_sensitive\s*\(\s*102[67]\s*\)|\bcontent_filter(?:ed)?\b|\bcontent_policy_violation\b|\bcontent_moderation\b|\bsafety_filter\b|\bPROHIBITED_CONTENT\b|output\s+blocked\s+by\s+content\s+filtering\s+policy|blocked\s+by\s+(?:the\s+)?(?:provider'?s\s+)?(?:content|safety)\s+(?:filter|policy|moderation)|flagged\s+by\s+(?:our\s+)?(?:content|safety)\s+(?:filter|moderation)/iu;
 
+const QUOTA_EXHAUSTED_RE =
+  /\b(?:insufficient[ _-]?(?:account\s+)?(?:quota|credits?|balance|funds)|out\s+of\s+(?:credits?|quota)|exceeded\s+(?:your\s+)?(?:current\s+)?quota|quota\s+(?:exceeded|exhausted|reached|depleted)|usage\s+limit\s+reached|used\s+up\s+(?!to\b)(?:all\s+(?:of\s+)?)?(?:your|the|my|our)?\s*(?:free\s+|monthly\s+|daily\s+|weekly\s+|api\s+|plan\s+|account\s+)?(?:quota|credits?|balance|allowance|usage\s+limit))\b|\u4f59\u989d\u4e0d\u8db3|\u989d\u5ea6\u5df2\u7528\u5b8c|\u914d\u989d\u5df2\u7528\u5b8c/iu;
+
 /**
  * Identifies upstream provider errors indicating that a persisted native session handle
  * can no longer accept turns and should be rotated to a fresh session with history replay.
@@ -333,6 +336,16 @@ export function isContextOverflowErrorMessage(raw?: string): boolean {
  */
 export function isContentFilteredErrorMessage(raw?: string): boolean {
   return typeof raw === 'string' && raw.length > 0 && CONTENT_FILTERED_RE.test(raw);
+}
+
+/**
+ * Identifies upstream provider quota, credit, or balance exhaustion messages
+ * (including Chinese provider responses such as `余额不足或无可用资源包` and
+ * `额度已用完`, and English `used up your quota` while excluding progress prose
+ * like `used up to 80%`).
+ */
+export function isQuotaExhaustedErrorMessage(raw?: string): boolean {
+  return typeof raw === 'string' && raw.length > 0 && QUOTA_EXHAUSTED_RE.test(raw);
 }
 
 const INVALID_MODEL_ID_CHARS_RE = /[^\S ]|[\r\n\t\u0000-\u001f\u007f]/u;

@@ -286,7 +286,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           if (committed) return committed;
           const merged = settlementPatch ? { ...basePatch, ...settlementPatch } : basePatch;
           committed = update(id, 'settled', merged, {
-            status,
+            status: merged.status ?? status,
             ...(merged.error ? { error: merged.error } : {}),
             ...(merged.errorDetail ? { errorDetail: merged.errorDetail } : {}),
           });

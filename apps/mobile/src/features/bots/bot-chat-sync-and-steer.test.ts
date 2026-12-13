@@ -252,3 +252,75 @@ test('mobile botChatStore composite bot loader forwards ifNoneMatch/ifNoneMatchS
     ctrl.dispose();
   }
 });
+
+test('mobile botChatStore steerOrQueue preserves steerOutbox requestId across transient errors and returns messageId', async () => {
+  let failOnce = true;
+  let seqId = 0;
+  const mock = createMockRpc(async (action) => {
+    if (action === 'runs.steerCapability') return { mode: 'native', supported: true };
+    if (action === 'runs.steerActive') {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('TRANSIENT_SOCKET_DROP');
+      }
+      return {
+        delivery: 'queued',
+        runId: 'run-steer-retry-1',
+        messageId: 'msg-steer-retry-1',
+        reason: 'ACTIVE_TURN_SETTLED',
+      };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client, () => `steer-id-${++seqId}`);
+  try {
+    await assert.rejects(
+      () => ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' }),
+      /TRANSIENT_SOCKET_DROP/,
+    );
+    const retried = await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' });
+    const steerCalls = mock.calls.filter((c) => c.action === 'runs.steerActive');
+    assert.equal(steerCalls.length, 2);
+    assert.equal(
+      steerCalls[0]?.input?.requestId,
+      steerCalls[1]?.input?.requestId,
+      'retry after transient steerActive failure must reuse the same steerOutbox requestId',
+    );
+    assert.equal(retried.delivery, 'queued');
+    assert.equal(retried.runId, 'run-steer-retry-1');
+    assert.equal((retried as { messageId?: string }).messageId, 'msg-steer-retry-1');
+
+    // After success, steerOutbox entry is cleared so a later identical message gets a fresh requestId.
+    await ctrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry steer safely' });
+    const allSteerCalls = mock.calls.filter((c) => c.action === 'runs.steerActive');
+    assert.equal(allSteerCalls.length, 3);
+    assert.notEqual(allSteerCalls[2]?.input?.requestId, allSteerCalls[1]?.input?.requestId);
+  } finally {
+    ctrl.dispose();
+  }
+});
+
+test('mobile botChatStore steerOrQueue preserves messageId on queue-only conversations.send path', async () => {
+  const mock = createMockRpc(async (action) => {
+    if (action === 'runs.steerCapability') return { mode: 'queue-only', supported: false };
+    if (action === 'conversations.send') {
+      return { runId: 'run-queue-only-1', messageId: 'msg-queue-only-1' };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client, () => 'req-qonly-1');
+  try {
+    const res = await ctrl.steerOrQueue({
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      text: 'Queue while active',
+    });
+    assert.equal(res.delivery, 'queued');
+    assert.equal(res.runId, 'run-queue-only-1');
+    assert.equal(res.messageId, 'msg-queue-only-1');
+  } finally {
+    ctrl.dispose();
+  }
+});

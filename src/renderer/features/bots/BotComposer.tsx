@@ -62,6 +62,7 @@ import { resolveBotComposerPrimaryMode } from './page/session-attention-state';
 
 const LONG_PASTE_CHARS = 4_000;
 const LONG_PASTE_LINES = 24;
+type ComposerSubmitResult = void | boolean | Promise<boolean | void>;
 
 /**
  * Floating minimalist pill composer for single-BOT conversations.
@@ -85,8 +86,8 @@ export function BotComposer(props: {
   onRemoveAttachment?: (attachmentId: string) => void;
   replyTo?: ConversationMessage;
   onClearReply: () => void;
-  onSend: (text: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) => void;
-  onSteer?: (text: string, attachmentIds: string[]) => void;
+  onSend: (text: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) => ComposerSubmitResult;
+  onSteer?: (text: string, attachmentIds: string[]) => ComposerSubmitResult;
   onStop: () => void;
   onNewConversation: () => void;
   onCompact?: (focus?: string) => void;
@@ -549,7 +550,7 @@ export function BotComposer(props: {
     else if (cmdId === 'to-flow') {
       const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
       if (arg) {
-        props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, []);
+        void props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, []);
       } else {
         lastDraftSeen = base;
         props.setDraft(base);
@@ -609,6 +610,30 @@ export function BotComposer(props: {
     setDrillDir(slash > 0 ? cur.slice(0, slash) : undefined);
   }
 
+  function buildPayload(draftText = props.draft, tracked = trackedMentions(), tray = trayContextRefs()) {
+    const { wireText, contextRefs } = serializeDraftToWire(draftText, tracked, tray);
+    return {
+      combined: [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n'),
+      attachmentIds: props.stagedAttachments.map((item) => item.id),
+      contextRefs,
+    };
+  }
+
+  function finalizeSubmit(result: ComposerSubmitResult) {
+    const clear = () => {
+      setPastes([]);
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
+      setHistoryIndex(-1);
+    };
+    if (result === false) return;
+    if (result && typeof result === 'object' && typeof result.then === 'function') {
+      void result.then((ok) => ok !== false && clear()).catch(() => undefined);
+      return;
+    }
+    clear();
+  }
+
   function submit(event?: Event) {
     event?.preventDefault();
     if (disabled() || props.pending || uploading() || !hasPayload()) return;
@@ -643,55 +668,29 @@ export function BotComposer(props: {
                 subtitle: parsedSkill.skill.name !== parsedSkill.skill.slug ? parsedSkill.skill.name : undefined,
               },
             ];
-        const stripped = removeTriggerRange(props.draft, trackedMentions(), {
-          start: 0,
-          end: parsedSkill.prefixEnd,
-        });
-        const { wireText, contextRefs } = serializeDraftToWire(stripped.text, stripped.tracked, nextTray);
-        const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
-        const attachmentIds = props.stagedAttachments.map((item) => item.id);
-        setPastes([]);
-        setTrackedMentions([]);
-        setTrayContextRefs([]);
-        setHistoryIndex(-1);
-        props.onSend(
-          combined || `Use the "${parsedSkill.skill.name}" skill for this request.`,
-          attachmentIds,
-          contextRefs,
-        );
+        const stripped = removeTriggerRange(props.draft, trackedMentions(), { start: 0, end: parsedSkill.prefixEnd });
+        const { combined, attachmentIds, contextRefs } = buildPayload(stripped.text, stripped.tracked, nextTray);
+        const fallback = `Use the "${parsedSkill.skill.name}" skill for this request.`;
+        finalizeSubmit(props.onSend(combined || fallback, attachmentIds, contextRefs));
         return;
       }
     }
-    const { wireText, contextRefs } = serializeDraftToWire(props.draft, trackedMentions(), trayContextRefs());
-    const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
-    const attachmentIds = props.stagedAttachments.map((item) => item.id);
-    setPastes([]);
-    setTrackedMentions([]);
-    setTrayContextRefs([]);
-    setHistoryIndex(-1);
-    props.onSend(
-      combined || (contextRefs.length ? 'Please inspect the referenced context.' : ''),
-      attachmentIds,
-      contextRefs,
-    );
+    const { combined, attachmentIds, contextRefs } = buildPayload();
+    const fallback = contextRefs.length ? 'Please inspect the referenced context.' : '';
+    finalizeSubmit(props.onSend(combined || fallback, attachmentIds, contextRefs));
   }
 
   function submitSteer() {
     if (disabled() || props.pending || uploading() || !hasPayload() || !inProgress()) return;
-    const { wireText, contextRefs } = serializeDraftToWire(props.draft, trackedMentions(), trayContextRefs());
-    const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
-    const attachmentIds = props.stagedAttachments.map((item) => item.id);
+    const { combined, attachmentIds, contextRefs } = buildPayload();
     if (!combined && contextRefs.length === 0) return;
-    setPastes([]);
-    setTrackedMentions([]);
-    setTrayContextRefs([]);
-    setHistoryIndex(-1);
     // Mid-turn steer does not carry structured contextRefs; queue via onSend when contextRefs are present.
-    if (props.onSteer && contextRefs.length === 0) {
-      props.onSteer(combined, attachmentIds);
-    } else {
-      props.onSend(combined || 'Please inspect the referenced context.', attachmentIds, contextRefs);
-    }
+    const fallback = combined || 'Please inspect the referenced context.';
+    finalizeSubmit(
+      props.onSteer && contextRefs.length === 0
+        ? props.onSteer(combined, attachmentIds)
+        : props.onSend(fallback, attachmentIds, contextRefs),
+    );
   }
 
   function handleKeyDown(event: KeyboardEvent) {

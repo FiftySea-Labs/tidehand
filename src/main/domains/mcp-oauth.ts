@@ -5,12 +5,21 @@ import {
   dispatchSafeMcpFetch,
   fetchSameOriginSafe,
   isLoopbackHostname,
+  MCP_PREVALIDATED_FETCH,
   normalizeRemoteMcpUrl,
   readBoundedText,
+  type PreValidatedMcpFetch,
   type SafeMcpEndpointOptions,
 } from './mcp-http';
 import { isIP } from 'node:net';
-import { isCloudMetadataIp, isLocalHostname, isLoopbackIp, isPrivateOrReservedIp, type DnsLookupFn } from './net-guard';
+import {
+  isCloudMetadataIp,
+  isLocalHostname,
+  isLoopbackIp,
+  isPrivateOrReservedIp,
+  type DnsLookupFn,
+  type ValidatedPublicUrl,
+} from './net-guard';
 
 export interface OAuthSecrets {
   get(id: string): Promise<string | undefined>;
@@ -867,7 +876,11 @@ export function createAuthorizedMcpFetch(
   fetchImpl?: typeof fetch,
   options?: { lookupImpl?: DnsLookupFn },
 ): typeof fetch {
-  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const execute = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+    preValidated?: ValidatedPublicUrl,
+  ): Promise<Response> => {
     const target = await resolveTarget();
     if (!target) {
       throw new HostError('MCP_SERVER_CHANGED');
@@ -890,6 +903,12 @@ export function createAuthorizedMcpFetch(
       ...(options?.lookupImpl ? { lookupImpl: options.lookupImpl } : {}),
     };
     const callerHandlesRedirects = init?.redirect === 'manual';
+    const initialPreValidated =
+      preValidated &&
+      preValidated.url.origin === upstreamUrlParsed.origin &&
+      (allowLoopback || !isLoopbackHostname(preValidated.url.hostname))
+        ? preValidated
+        : undefined;
 
     let lastAccessToken: string | undefined;
     const sendOnce = async (forceRefresh: boolean, failedAccessToken?: string): Promise<Response> => {
@@ -918,7 +937,15 @@ export function createAuthorizedMcpFetch(
         headers: mergedHeaders,
       };
       if (callerHandlesRedirects) {
-        return dispatchSafeMcpFetch(url, nextInit, fetchImpl, endpointOptions);
+        // Reuse the caller's validated endpoint on the initial attempt to avoid double DNS lookup,
+        // while forcing a fresh DNS-aware SSRF check on 401 token-refresh retries.
+        return dispatchSafeMcpFetch(
+          url,
+          nextInit,
+          fetchImpl,
+          endpointOptions,
+          forceRefresh ? undefined : initialPreValidated,
+        );
       }
       return fetchSameOriginSafe(url, nextInit, fetchImpl, endpointOptions);
     };
@@ -931,4 +958,8 @@ export function createAuthorizedMcpFetch(
     }
     return response;
   };
+
+  const wrapped: PreValidatedMcpFetch = (input, init) => execute(input, init);
+  wrapped[MCP_PREVALIDATED_FETCH] = (url, init, preValidated) => execute(url, init, preValidated);
+  return wrapped;
 }

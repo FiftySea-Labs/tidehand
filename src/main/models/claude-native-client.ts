@@ -2,7 +2,8 @@ import type { ChildProcess } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { HostError, type Data } from '../../shared/host';
+import { HostError, type Data, type SystemSegments } from '../../shared/host';
+import type { ToolExecutionProfile } from './execution-profile';
 import type { ChildProcesses } from './process';
 import { record, str } from './types';
 
@@ -28,7 +29,84 @@ type NativeMcpHttpSpec = {
 };
 
 const PRE_TOOL_USE_CALLBACK_ID = 'tidehand-pre-tool-use';
+const SESSION_START_COMPACT_CALLBACK_ID = 'tidehand-session-start-compact';
 const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
+const MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS = 2_400;
+const CLAUDE_VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const CLAUDE_HAIKU_EFFORTS = ['low', 'medium', 'high'] as const;
+
+/**
+ * Normalizes and clamps reasoning effort tiers to what Claude Code CLI supports for
+ * the target model so Codex-only tiers such as `persistent` never pass raw to `--effort`.
+ */
+export function normalizeClaudeEffort(effort: string | undefined, modelId?: string): string | undefined {
+  const trimmed = effort?.trim().toLowerCase();
+  if (!trimmed || trimmed === 'none') return undefined;
+  const supported: readonly string[] =
+    modelId && /\bhaiku\b/iu.test(modelId) ? CLAUDE_HAIKU_EFFORTS : CLAUDE_VALID_EFFORTS;
+  if (supported.includes(trimmed)) return trimmed;
+  if (trimmed === 'minimal') return supported[0] ?? 'low';
+  if (trimmed === 'persistent' || trimmed === 'max' || trimmed === 'xhigh') {
+    return supported[supported.length - 1] ?? 'max';
+  }
+  return undefined;
+}
+
+/**
+ * Builds a concise post-compaction anchor injected via Claude Code's `SessionStart` (`compact`)
+ * hook so mid-turn compaction preserves active workspace policy/instructions and reply language.
+ */
+export function buildClaudePostCompactContext(params: {
+  systemPrompt?: string;
+  systemSegments?: SystemSegments;
+  executionProfile?: ToolExecutionProfile;
+}): string | undefined {
+  const { systemPrompt, systemSegments, executionProfile } = params;
+  const hasSystem =
+    Boolean(systemPrompt?.trim()) ||
+    Boolean(
+      systemSegments &&
+        (systemSegments.stable.length > 0 || systemSegments.context.length > 0 || systemSegments.volatile.length > 0),
+    );
+  if (!hasSystem) return undefined;
+
+  const lines: string[] = [
+    'Post-compaction reminder: stay aligned with the active TideHand session rules.',
+    '- Reply in the same language the user is using unless they ask otherwise.',
+  ];
+
+  if (executionProfile) {
+    if (executionProfile.planMode) {
+      lines.push('- Plan Mode is active (read-only): do not modify files or execute mutating shell commands.');
+    } else if (executionProfile.workspacePath && executionProfile.mode !== 'host_controlled_strict') {
+      lines.push(
+        `- Active workspace: ${executionProfile.workspacePath} (permission policy: ${executionProfile.permissionPolicy}). Follow workspace boundaries and TideHand host tool policies.`,
+      );
+    }
+  }
+
+  const allBlocks = systemSegments
+    ? [...systemSegments.stable, ...systemSegments.context, ...systemSegments.volatile]
+    : [];
+  const workspaceInstructions = allBlocks
+    .filter((block) => block.source === 'workspace_instructions' || block.source === 'plan_mode')
+    .map((block) => block.content.trim())
+    .filter(Boolean);
+
+  if (workspaceInstructions.length > 0) {
+    const joined = workspaceInstructions.join('\n\n');
+    const budget = Math.max(256, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS - lines.join('\n').length - 48);
+    const clipped = joined.length > budget ? `${joined.slice(0, budget)}…` : joined;
+    lines.push(`Active workspace instructions:\n${clipped}`);
+  } else if (systemPrompt?.trim()) {
+    const trimmed = systemPrompt.trim();
+    const budget = Math.max(256, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS - lines.join('\n').length - 48);
+    const clipped = trimmed.length > budget ? `${trimmed.slice(0, budget)}…` : trimmed;
+    lines.push(`Active session instructions:\n${clipped}`);
+  }
+
+  return lines.join('\n').slice(0, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS);
+}
 
 function extractGuardToolOutput(content: unknown): string | undefined {
   if (typeof content === 'string') {
@@ -82,6 +160,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let modelStep: 'idle' | 'working' | 'reply' = 'idle';
   let stepHasToolUse = false;
   let turnFinishing = false;
+  let activeCompactContext: string | undefined;
   const pendingToolInputs = new Map<string, Data>();
   const pendingRequestKind = new Map<string, 'can_use_tool' | 'hook_callback'>();
 
@@ -195,6 +274,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       modelStep = 'idle';
       stepHasToolUse = false;
       turnFinishing = true;
+      activeCompactContext = undefined;
       pendingToolInputs.clear();
       pendingRequestKind.clear();
       stopActiveChild();
@@ -293,6 +373,29 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
               requestId: reqId,
               toolName,
               input: toolInput,
+            });
+            return;
+          }
+          const hookSource = str(hookInput.source);
+          if (
+            callbackId === SESSION_START_COMPACT_CALLBACK_ID ||
+            (hookEventName === 'SessionStart' && (!hookSource || hookSource === 'compact'))
+          ) {
+            sendLine({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: reqId,
+                response: activeCompactContext
+                  ? {
+                      continue: true,
+                      hookSpecificOutput: {
+                        hookEventName: 'SessionStart',
+                        additionalContext: activeCompactContext,
+                      },
+                    }
+                  : { continue: true },
+              },
             });
             return;
           }
@@ -582,6 +685,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    activeCompactContext = str(params.compactContext)?.trim();
     sessionId = str(params.resume);
 
     const args: string[] = [
@@ -615,8 +719,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     }
     const model = str(params.model);
     if (model) args.push('--model', model);
-    const effort = str(params.effort);
-    if (effort && effort !== 'none') args.push('--effort', effort);
+    const effort = normalizeClaudeEffort(str(params.effort), model);
+    if (effort) args.push('--effort', effort);
     if (sessionId) args.push('--resume', sessionId);
     if (params.persist === false) args.push('--no-session-persistence');
     const systemPrompt = str(params.systemPrompt);
@@ -663,15 +767,15 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     const proc = options.processes.start(options.binary, args, cwd, options.env);
     wireChildProcess(proc);
 
+    const hooks: Data = {};
+    if (params.nativeToolsEnabled === true) {
+      hooks.PreToolUse = [{ hookCallbackIds: [PRE_TOOL_USE_CALLBACK_ID] }];
+    }
+    if (activeCompactContext) {
+      hooks.SessionStart = [{ matcher: 'compact', hookCallbackIds: [SESSION_START_COMPACT_CALLBACK_ID] }];
+    }
     const initRequest: Data =
-      params.nativeToolsEnabled === true
-        ? {
-            subtype: 'initialize',
-            hooks: {
-              PreToolUse: [{ hookCallbackIds: [PRE_TOOL_USE_CALLBACK_ID] }],
-            },
-          }
-        : { subtype: 'initialize' };
+      Object.keys(hooks).length > 0 ? { subtype: 'initialize', hooks } : { subtype: 'initialize' };
     sendLine({
       type: 'control_request',
       request_id: `req-${++requestCounter}`,
@@ -703,6 +807,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    activeCompactContext = undefined;
     sessionId = str(params.resume);
 
     const args: string[] = [

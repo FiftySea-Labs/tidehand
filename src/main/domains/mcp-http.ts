@@ -19,7 +19,58 @@ import {
 export const MAX_MCP_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 30_000;
+const SESSION_DELETE_TIMEOUT_MS = 5_000;
 const NATIVE_FETCH = globalThis.fetch;
+const SESSION_EXPIRED_BODY_RE = /\b(session|mcp-session-id|not initialized|server not initialized)\b/i;
+
+/**
+ * Internal symbol allowing `dispatchSafeMcpFetch` to forward an already
+ * DNS-validated endpoint record into `createAuthorizedMcpFetch` so
+ * `fetchSameOriginSafe` + `authorizedFetch` perform only one DNS lookup per hop.
+ */
+export const MCP_PREVALIDATED_FETCH = Symbol('mcpPrevalidatedFetch');
+
+export interface PreValidatedMcpFetch {
+  (input: string | URL | Request, init?: RequestInit): Promise<Response>;
+  [MCP_PREVALIDATED_FETCH]?: (url: string, init: RequestInit, preValidated: ValidatedPublicUrl) => Promise<Response>;
+}
+
+export interface McpWafChallengeInfo {
+  provider: 'cloudflare' | 'vercel';
+  action: 'challenge' | 'deny';
+}
+
+/**
+ * Detects Cloudflare (`cf-mitigated: challenge`) or Vercel
+ * (`x-vercel-mitigated: challenge|deny`) WAF/bot-protection responses on HTTP
+ * 403/429 so they classify as network/WAF errors rather than auth failures.
+ */
+export function detectWafChallenge(response: Response): McpWafChallengeInfo | undefined {
+  const cfMitigated = response.headers.get('cf-mitigated')?.trim().toLowerCase();
+  if (cfMitigated?.split(',').some((part) => part.trim() === 'challenge')) {
+    return { provider: 'cloudflare', action: 'challenge' };
+  }
+  const vercelMitigated = response.headers.get('x-vercel-mitigated')?.trim().toLowerCase();
+  if (vercelMitigated) {
+    const action = vercelMitigated
+      .split(',')
+      .map((part) => part.trim())
+      .find((part): part is 'challenge' | 'deny' => part === 'challenge' || part === 'deny');
+    if (action) {
+      return { provider: 'vercel', action };
+    }
+  }
+  return undefined;
+}
+
+function isExpiredSessionHttpError(status: number, hadSessionId: boolean, bodyPreview?: string): boolean {
+  if (!hadSessionId) return false;
+  if (status === 404) return true;
+  if (status === 400) {
+    return !bodyPreview || SESSION_EXPIRED_BODY_RE.test(bodyPreview);
+  }
+  return false;
+}
 
 export interface SafeMcpEndpointOptions {
   lookupImpl?: DnsLookupFn;
@@ -158,6 +209,10 @@ export async function dispatchSafeMcpFetch(
 ): Promise<Response> {
   const validated = preValidated ?? (await resolveSafeMcpEndpointUrl(url, options));
   const explicitCustomFetch = fetchImpl && fetchImpl !== NATIVE_FETCH ? fetchImpl : undefined;
+  const preValidatedDispatch = (explicitCustomFetch as PreValidatedMcpFetch | undefined)?.[MCP_PREVALIDATED_FETCH];
+  if (preValidatedDispatch) {
+    return preValidatedDispatch(validated.url.href, init, validated);
+  }
   const registeredFetch = getRegisteredRuntimeFetch();
   const registeredKind = getRegisteredRuntimeFetchKind();
   const nonElectronCustomFetch =
@@ -476,15 +531,57 @@ export class HttpMcpConnection implements McpTransport {
     this.protocolVersion = version;
   }
 
-  private buildHeaders(): Record<string, string> {
+  get isClosed(): boolean {
+    return this.controller.signal.aborted;
+  }
+
+  get currentSessionId(): string | undefined {
+    return this.sessionId;
+  }
+
+  private buildHeaders(includeContentType = true): Record<string, string> {
     return {
-      'content-type': 'application/json',
+      ...(includeContentType ? { 'content-type': 'application/json' } : {}),
       accept: 'application/json, text/event-stream',
       'user-agent': 'TideHand/0.1',
       ...this.headers,
       ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
       ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),
     };
+  }
+
+  /**
+   * Sends a best-effort MCP Streamable HTTP `DELETE` request to terminate an
+   * active server-side session (`mcp-session-id`) on pool eviction or shutdown.
+   */
+  terminateSession(): Promise<void> {
+    const sid = this.sessionId;
+    if (!sid) return Promise.resolve();
+    this.sessionId = undefined;
+    const headers: Record<string, string> = {
+      ...this.buildHeaders(false),
+      'mcp-session-id': sid,
+    };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), SESSION_DELETE_TIMEOUT_MS);
+    timer.unref?.();
+    return fetchSameOriginSafe(
+      this.url,
+      {
+        method: 'DELETE',
+        headers,
+        signal: ctrl.signal,
+      },
+      this.fetchImpl,
+      this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
+    )
+      .then((response) => response.body?.cancel().catch(() => {}))
+      .catch(() => {
+        // Best-effort MCP Streamable HTTP session termination.
+      })
+      .finally(() => {
+        clearTimeout(timer);
+      });
   }
 
   private handleNotification(frame: Data): void {
@@ -527,6 +624,7 @@ export class HttpMcpConnection implements McpTransport {
     const requestSignal = signal ? AbortSignal.any([timeoutController.signal, signal]) : timeoutController.signal;
     const timer = setTimeout(() => timeoutController.abort(), timeout);
     try {
+      const sentSessionId = this.sessionId;
       const response = await fetchSameOriginSafe(
         this.url,
         {
@@ -545,19 +643,43 @@ export class HttpMcpConnection implements McpTransport {
         await response.body?.cancel().catch(() => {});
         throw new HostError('MCP_AUTH_REQUIRED', wwwAuthenticate ? { wwwAuthenticate } : undefined);
       }
+      if (response.status === 403 || response.status === 429) {
+        const waf = detectWafChallenge(response);
+        if (waf) {
+          await response.body?.cancel().catch(() => {});
+          const providerLabel = waf.provider === 'cloudflare' ? 'Cloudflare' : 'Vercel';
+          throw new HostError('MCP_CONNECTION_FAILED', {
+            status: response.status,
+            method,
+            wafBlocked: true,
+            wafProvider: waf.provider,
+            wafAction: waf.action,
+            reason: 'waf_blocked',
+            message: `Blocked by ${providerLabel} bot protection (${waf.action})`,
+          });
+        }
+      }
       if (response.status === 403) {
         await response.body?.cancel().catch(() => {});
         throw new HostError('MCP_AUTH_FAILED', { status: 403 });
       }
       if (!response.ok) {
-        const errorPreview =
-          method === 'tools/call' && (response.status === 400 || response.status === 422 || response.status === 429)
-            ? sanitizeRpcMessage(
-                await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, requestSignal).catch(() => ''),
-              )
-            : undefined;
+        const shouldReadPreview =
+          (method === 'tools/call' &&
+            (response.status === 400 || response.status === 422 || response.status === 429)) ||
+          (Boolean(sentSessionId) && (response.status === 400 || response.status === 404));
+        const errorPreview = shouldReadPreview
+          ? sanitizeRpcMessage(
+              await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, requestSignal).catch(() => ''),
+            )
+          : undefined;
         if (errorPreview === undefined) {
           await response.body?.cancel().catch(() => {});
+        }
+        const sessionExpired = isExpiredSessionHttpError(response.status, Boolean(sentSessionId), errorPreview);
+        if (sessionExpired && this.sessionId === sentSessionId) {
+          // Clear expired session ID so teardown does not send DELETE for an invalidated session.
+          this.sessionId = undefined;
         }
         if (method === 'tools/call' && response.status === 429) {
           throw new HostError('MCP_RATE_LIMITED', {
@@ -570,14 +692,26 @@ export class HttpMcpConnection implements McpTransport {
           throw new HostError('MCP_TOOL_ERROR', {
             status: response.status,
             method,
+            ...(sessionExpired ? { sessionExpired: true } : {}),
             ...(errorPreview ? { message: errorPreview } : {}),
           });
         }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
           method === 'tools/call'
-            ? { needsVerification: true, status: response.status, method }
-            : { status: response.status, method },
+            ? {
+                needsVerification: true,
+                status: response.status,
+                method,
+                ...(sessionExpired ? { sessionExpired: true } : {}),
+                ...(errorPreview ? { message: errorPreview } : {}),
+              }
+            : {
+                status: response.status,
+                method,
+                ...(sessionExpired ? { sessionExpired: true } : {}),
+                ...(errorPreview ? { message: errorPreview } : {}),
+              },
         );
       }
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -665,4 +799,369 @@ export class HttpMcpConnection implements McpTransport {
     this.controller.abort();
     this.externalSignal?.removeEventListener('abort', this.abort);
   }
+}
+
+export interface HttpSessionTarget {
+  serverId: string;
+  fingerprint: string;
+}
+
+export interface PooledHttpSession<TTool = unknown> {
+  serverId: string;
+  fingerprint: string;
+  connection: HttpMcpConnection;
+  protocol: string;
+  hasToolsCapability: boolean;
+  tools: TTool[];
+  toolsFetchedAt: number;
+  directoryVersion: number;
+  inFlight: number;
+  idleTimer?: NodeJS.Timeout;
+  retired?: boolean;
+  retireReason?: string;
+}
+
+interface PendingHttpBoot<TTool> {
+  serverId: string;
+  promise: Promise<PooledHttpSession<TTool>>;
+  bootController: AbortController;
+  connection?: HttpMcpConnection;
+  waiters: number;
+  pendingClaims: number;
+  orphaned: boolean;
+  completed: boolean;
+  orphanReason?: string;
+  cancelIfOrphaned: () => void;
+}
+
+export interface CreateHttpSessionPoolDeps<TTarget extends HttpSessionTarget, TTool> {
+  httpIdleMs: number;
+  now?: () => number;
+  createConnection: (target: TTarget) => HttpMcpConnection;
+  discover: (
+    connection: HttpMcpConnection,
+    target: TTarget,
+    signal?: AbortSignal,
+  ) => Promise<{ tools: TTool[]; protocol: string; hasToolsCapability: boolean }>;
+  requireCurrent: (target: TTarget) => void;
+}
+
+const httpPoolKey = (serverId: string, fingerprint: string) => `${serverId}\0${fingerprint}`;
+
+/**
+ * Lightweight Streamable HTTP MCP session pool keyed by `serverId + fingerprint`.
+ * Reuses `mcp-session-id` across calls, coalesces concurrent cold-start boots,
+ * evicts idle sessions with best-effort HTTP `DELETE`, and transparently
+ * re-initializes once when the remote server expires a session (HTTP 404/400).
+ */
+export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
+  deps: CreateHttpSessionPoolDeps<TTarget, TTool>,
+) {
+  const { httpIdleMs, now = Date.now, createConnection, discover, requireCurrent } = deps;
+  const pool = new Map<string, PooledHttpSession<TTool>>();
+  const pending = new Map<string, PendingHttpBoot<TTool>>();
+
+  function teardownSession(session: PooledHttpSession<TTool>, reason: string): void {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
+    }
+    void session.connection.terminateSession();
+    session.connection.stop(reason);
+  }
+
+  function retireSession(session: PooledHttpSession<TTool>, reason = 'MCP_SESSION_EXPIRED'): void {
+    session.retired = true;
+    session.retireReason = reason;
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
+    }
+    const key = httpPoolKey(session.serverId, session.fingerprint);
+    if (pool.get(key) === session) pool.delete(key);
+    if (session.inFlight === 0) teardownSession(session, reason);
+  }
+
+  function orphanPendingBoot(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
+    for (const [key, boot] of [...pending.entries()]) {
+      if (boot.serverId !== serverId) continue;
+      boot.orphaned = true;
+      boot.orphanReason = reason;
+      boot.bootController.abort();
+      if (boot.connection) {
+        void boot.connection.terminateSession();
+        boot.connection.stop(reason);
+      }
+      pending.delete(key);
+    }
+  }
+
+  function evict(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
+    orphanPendingBoot(serverId, reason);
+    for (const [key, session] of [...pool.entries()]) {
+      if (session.serverId !== serverId) continue;
+      session.retired = true;
+      session.retireReason = reason;
+      pool.delete(key);
+      teardownSession(session, reason);
+    }
+  }
+
+  function scheduleIdleEviction(session: PooledHttpSession<TTool>): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    const key = httpPoolKey(session.serverId, session.fingerprint);
+    session.idleTimer = setTimeout(() => {
+      if (pool.get(key) === session && session.inFlight === 0) {
+        pool.delete(key);
+        session.retired = true;
+        session.retireReason = 'MCP_IDLE_TIMEOUT';
+        teardownSession(session, 'MCP_IDLE_TIMEOUT');
+      }
+    }, httpIdleMs);
+    session.idleTimer.unref?.();
+  }
+
+  function claimSession(session: PooledHttpSession<TTool>): PooledHttpSession<TTool> {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
+    }
+    session.inFlight++;
+    return session;
+  }
+
+  const sessionMatches = (target: TTarget, session: PooledHttpSession<TTool> | undefined) =>
+    Boolean(session && !session.retired && session.fingerprint === target.fingerprint && !session.connection.isClosed);
+
+  async function waitForBoot(boot: PendingHttpBoot<TTool>, signal?: AbortSignal): Promise<PooledHttpSession<TTool>> {
+    if (signal?.aborted) {
+      boot.waiters = Math.max(0, boot.waiters - 1);
+      boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+      if (boot.waiters === 0) boot.cancelIfOrphaned();
+      throw new HostError('RUN_CANCELLED');
+    }
+    if (!signal) {
+      return boot.promise.catch((error) => {
+        boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+        throw error;
+      });
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<PooledHttpSession<TTool>>((resolve, reject) => {
+        let settled = false;
+        const finish = (cb: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (onAbort) signal.removeEventListener('abort', onAbort);
+          cb();
+        };
+        onAbort = () =>
+          finish(() => {
+            boot.waiters = Math.max(0, boot.waiters - 1);
+            boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+            if (boot.waiters === 0) boot.cancelIfOrphaned();
+            reject(new HostError('RUN_CANCELLED'));
+          });
+        signal.addEventListener('abort', onAbort, { once: true });
+        boot.promise.then(
+          (session) => finish(() => resolve(session)),
+          (error) =>
+            finish(() => {
+              boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+              reject(error);
+            }),
+        );
+      });
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async function acquire(
+    target: TTarget,
+    signal?: AbortSignal,
+  ): Promise<{ session: PooledHttpSession<TTool>; freshlyDiscovered: boolean }> {
+    const key = httpPoolKey(target.serverId, target.fingerprint);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+      requireCurrent(target);
+
+      const existing = pool.get(key);
+      if (existing && sessionMatches(target, existing)) {
+        return { session: claimSession(existing), freshlyDiscovered: false };
+      }
+      if (existing) retireSession(existing, 'MCP_SERVER_CHANGED');
+      for (const [otherKey, otherSession] of [...pool.entries()]) {
+        if (otherKey !== key && otherSession.serverId === target.serverId) {
+          retireSession(otherSession, 'MCP_SERVER_CHANGED');
+        }
+      }
+
+      const inflight = pending.get(key);
+      if (inflight && !inflight.orphaned) {
+        inflight.waiters++;
+        inflight.pendingClaims++;
+        const joined = await waitForBoot(inflight, signal);
+        inflight.pendingClaims = Math.max(0, inflight.pendingClaims - 1);
+        if (signal?.aborted) {
+          if (joined.inFlight === 0 && inflight.pendingClaims === 0) retireSession(joined, 'RUN_CANCELLED');
+          throw new HostError('RUN_CANCELLED');
+        }
+        if (sessionMatches(target, joined)) return { session: claimSession(joined), freshlyDiscovered: true };
+        continue;
+      }
+
+      const bootController = new AbortController();
+      const boot: PendingHttpBoot<TTool> = {
+        serverId: target.serverId,
+        promise: undefined as unknown as Promise<PooledHttpSession<TTool>>,
+        bootController,
+        waiters: 1,
+        pendingClaims: 1,
+        orphaned: false,
+        completed: false,
+        cancelIfOrphaned: () => {
+          if (boot.orphaned || boot.completed) return;
+          boot.orphaned = true;
+          boot.orphanReason = 'RUN_CANCELLED';
+          boot.bootController.abort();
+          if (boot.connection) {
+            void boot.connection.terminateSession();
+            boot.connection.stop('RUN_CANCELLED');
+          }
+          if (pending.get(key) === boot) pending.delete(key);
+        },
+      };
+
+      boot.promise = (async () => {
+        const connection = createConnection(target);
+        boot.connection = connection;
+        if (boot.orphaned) {
+          const reason = boot.orphanReason ?? 'RUN_CANCELLED';
+          connection.stop(reason);
+          throw new HostError(reason);
+        }
+        try {
+          const discovered = await discover(connection, target, bootController.signal);
+          if (boot.orphaned) {
+            const reason = boot.orphanReason ?? 'RUN_CANCELLED';
+            void connection.terminateSession();
+            connection.stop(reason);
+            throw new HostError(reason);
+          }
+          requireCurrent(target);
+          const session: PooledHttpSession<TTool> = {
+            serverId: target.serverId,
+            fingerprint: target.fingerprint,
+            connection,
+            protocol: discovered.protocol,
+            hasToolsCapability: discovered.hasToolsCapability,
+            tools: discovered.tools,
+            toolsFetchedAt: now(),
+            directoryVersion: connection.directoryVersion,
+            inFlight: 0,
+          };
+          const previous = pool.get(key);
+          if (previous && previous !== session) retireSession(previous, 'MCP_SERVER_CHANGED');
+          boot.completed = true;
+          pool.set(key, session);
+          scheduleIdleEviction(session);
+          return session;
+        } catch (error) {
+          void connection.terminateSession();
+          connection.stop(boot.orphaned ? (boot.orphanReason ?? 'RUN_CANCELLED') : undefined);
+          throw error;
+        } finally {
+          if (pending.get(key) === boot) pending.delete(key);
+        }
+      })();
+      boot.promise.catch(() => {
+        // Errors are surfaced to active waiters or discarded when orphaned.
+      });
+
+      pending.set(key, boot);
+      const session = await waitForBoot(boot, signal);
+      boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+      if (signal?.aborted) {
+        if (session.inFlight === 0 && boot.pendingClaims === 0) retireSession(session, 'RUN_CANCELLED');
+        throw new HostError('RUN_CANCELLED');
+      }
+      if (sessionMatches(target, session)) return { session: claimSession(session), freshlyDiscovered: true };
+    }
+    throw new HostError('MCP_CONNECTION_FAILED');
+  }
+
+  function release(session: PooledHttpSession<TTool>): void {
+    session.inFlight = Math.max(0, session.inFlight - 1);
+    if (session.inFlight > 0) return;
+    const key = httpPoolKey(session.serverId, session.fingerprint);
+    const detached = pool.get(key) !== session;
+    if (session.retired || session.connection.isClosed || detached) {
+      if (!detached) pool.delete(key);
+      teardownSession(session, session.retireReason ?? 'MCP_DISCONNECTED');
+      return;
+    }
+    scheduleIdleEviction(session);
+  }
+
+  async function withPooled<T>(
+    target: TTarget,
+    signal: AbortSignal | undefined,
+    work: (session: PooledHttpSession<TTool>, meta: { freshlyDiscovered: boolean }) => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+    const { session, freshlyDiscovered } = await acquire(target, signal);
+    try {
+      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+      return await work(session, { freshlyDiscovered });
+    } catch (error) {
+      if (error instanceof HostError && error.details?.sessionExpired === true) {
+        retireSession(session, 'MCP_SESSION_EXPIRED');
+      }
+      throw error;
+    } finally {
+      release(session);
+    }
+  }
+
+  async function withPooledRetry<T>(
+    target: TTarget,
+    signal: AbortSignal | undefined,
+    work: (session: PooledHttpSession<TTool>, meta: { freshlyDiscovered: boolean }) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await withPooled(target, signal, work);
+    } catch (error) {
+      if (error instanceof HostError && error.details?.sessionExpired === true && !signal?.aborted) {
+        return await withPooled(target, signal, work);
+      }
+      throw error;
+    }
+  }
+
+  function invalidateToolsCache(serverId: string): void {
+    for (const session of pool.values()) {
+      if (session.serverId === serverId) session.toolsFetchedAt = 0;
+    }
+  }
+
+  function closeAll(): void {
+    const serverIds = new Set<string>();
+    for (const boot of pending.values()) serverIds.add(boot.serverId);
+    for (const session of pool.values()) serverIds.add(session.serverId);
+    for (const serverId of serverIds) evict(serverId, 'MCP_SERVER_CHANGED');
+  }
+
+  return {
+    acquire,
+    release,
+    retireSession,
+    evict,
+    orphanPendingBoot,
+    invalidateToolsCache,
+    withPooled,
+    withPooledRetry,
+    closeAll,
+  };
 }

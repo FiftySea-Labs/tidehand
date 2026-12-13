@@ -681,16 +681,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     );
   }
 
-  function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
+  async function send(
+    messageText: string,
+    attachmentIds: string[],
+    contextRefs?: StructuredContextRef[],
+  ): Promise<boolean> {
     if (
       (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
       props.bot.archived ||
       session()?.archived ||
       burningAnnotations()
     )
-      return;
+      return false;
     const replyId = replyTo()?.id;
-    void action.execute(
+    let succeeded = false;
+    await action.execute(
       async () => {
         let finalIds = attachmentIds;
         try {
@@ -711,6 +716,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         });
       },
       (result) => {
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
@@ -721,12 +727,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         refreshHostViews();
       },
     );
+    return succeeded;
   }
 
-  function steer(messageText: string, attachmentIds: string[]) {
+  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
     const sid = selected();
-    if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(
+    if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
+    let succeeded = false;
+    await action.execute(
       async () => {
         let finalIds = attachmentIds;
         try {
@@ -738,27 +746,36 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         return invoke<SteerDeliveryResult>('runs.steerActive', {
           botId: props.bot.id,
           sessionId: sid,
+          requestId: requestId(),
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
         });
       },
       (result) => {
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
         refreshHostViews();
-        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
-        else if (result.delivery === 'queued')
-          showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
+        if (result.delivery === 'steered') {
+          showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
+        } else if (result.delivery === 'queued') {
+          if (result.reason === 'STEER_UNSUPPORTED') {
+            showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
+          } else {
+            showNotice(t('desktop.bots.queuedFirstForNextTurn'));
+          }
+        }
       },
     );
+    return succeeded;
   }
 
   function sendStarterPrompt(promptText: string) {
     if (starterSending() || action.pending() || inProgress() || props.bot.archived || session()?.archived) return;
     setStarterSending(true);
-    send(promptText, []);
+    void send(promptText, []);
   }
 
   const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);

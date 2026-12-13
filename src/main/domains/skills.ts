@@ -25,6 +25,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import type { CapabilitySnapshot } from '../capabilities/registry';
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../context/segments';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
@@ -85,10 +86,15 @@ import {
   type SkillRegistrySource,
 } from './skill-registry';
 import {
+  collectSkillCatalogEntries,
+  filterSystemSkillsForPrepared,
+  isSystemSkillAllowedByCapabilities,
   isSystemSkillEligible,
   isSystemSkillId,
   materializeSystemSkills,
   type MaterializedSystemSkill,
+  type SkillCatalogCandidate,
+  type SkillFingerprintEntry,
 } from './system-skills';
 
 export { readBoundedFile, within };
@@ -227,8 +233,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     );
   }
 
-  function activeSystemSkillsFor(executor: ObjectRef): MaterializedSystemSkill[] {
-    return systemSkillsFor(executor).filter((entry) => !isOptedOut(executor, entry.id));
+  function activeSystemSkillsFor(
+    executor: ObjectRef,
+    capabilitySnapshot?: CapabilitySnapshot,
+  ): MaterializedSystemSkill[] {
+    return systemSkillsFor(executor).filter(
+      (entry) => !isOptedOut(executor, entry.id) && isSystemSkillAllowedByCapabilities(entry, capabilitySnapshot),
+    );
   }
 
   const readSettingsRow = () => readSkillSettingsRow(store, settingsTable);
@@ -247,11 +258,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     );
   }
 
-  function hasActiveSkillsFor(executor: ObjectRef): boolean {
+  function hasActiveSkillsFor(executor: ObjectRef, capabilitySnapshot?: CapabilitySnapshot): boolean {
     return (
       activeFor(executor).length > 0 ||
       activeWorkspaceSkillsFor(executor).length > 0 ||
-      activeSystemSkillsFor(executor).length > 0
+      activeSystemSkillsFor(executor, capabilitySnapshot).length > 0
     );
   }
 
@@ -1397,6 +1408,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const requiredPins = hideSkills ? [] : requiredPinsFor(executor, prepared);
     const requiredIds = new Set(requiredPins.map((ref) => ref.skillId));
     const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
+    const fingerprintSkills: SkillFingerprintEntry[] = [];
     const diagnostics: Data[] = [];
 
     const requiredSkillBlocks: Array<ReturnType<typeof promptBlock>> = [];
@@ -1424,6 +1436,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         digest: snapshot.skill.contentDigest,
         mode: 'inline',
       });
+      fingerprintSkills.push({ id: skill.id, mode: 'inline', name: skill.name, digest: snapshot.skill.contentDigest });
       const requiredContent =
         'Selected local Skill: ' +
         skill.name +
@@ -1432,10 +1445,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (prepared.systemSegments) {
         requiredSkillBlocks.push(promptBlock(`skill:required:${skill.id}`, 'skill_required', requiredContent));
       } else {
-        prepared.messages.splice(1, 0, {
-          role: 'system',
-          content: requiredContent,
-        });
+        prepared.messages.splice(1, 0, { role: 'system', content: requiredContent });
       }
     }
 
@@ -1444,71 +1454,59 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     // models load full instructions via `read_skill({ skillId })` and companion files via `read_skill_file`.
     // SEC-03: Never expose local, system, or workspace skill catalog to non-owner principals
     // or external IM group chats.
-    const systemCandidates = hideSkills ? [] : activeSystemSkillsFor(executor);
+    const systemCandidates = hideSkills
+      ? []
+      : filterSystemSkillsForPrepared(store, executor, activeSystemSkillsFor(executor), prepared.metadata);
     const workspaceCandidates = hideSkills ? [] : activeWorkspaceSkillsFor(executor);
     const catalogCandidates = hideSkills
       ? []
       : activeFor(executor)
           .filter((row) => !requiredIds.has(row.id))
           .sort((a, b) => a.name.localeCompare(b.name));
-    const trustedCatalogLines: string[] = [];
-    const workspaceCatalogLines: string[] = [];
-    let catalogBudget = MAX_SKILL_CATALOG_CHARS;
-
+    const catalogItems: SkillCatalogCandidate[] = [];
     for (const sysSkill of systemCandidates) {
-      const safeName = sanitizeSkillMetadataText(sysSkill.name);
-      const desc = sysSkill.description ? sanitizeSkillMetadataText(sysSkill.description) : '';
-      const line = desc
-        ? `- [${sysSkill.id}] ${safeName} [system]: ${desc}`
-        : `- [${sysSkill.id}] ${safeName} [system]`;
-      if (line.length + 1 > catalogBudget) {
-        diagnostics.push({ id: sysSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
-        continue;
-      }
-      catalogBudget -= line.length + 1;
-      trustedCatalogLines.push(line);
-      active.push({ id: sysSkill.id, version: 1, digest: sysSkill.contentDigest, mode: 'catalog' });
+      catalogItems.push({
+        id: sysSkill.id,
+        version: 1,
+        digest: sysSkill.contentDigest,
+        source: 'system',
+        name: sanitizeSkillMetadataText(sysSkill.name),
+        description: sysSkill.description ? sanitizeSkillMetadataText(sysSkill.description) : '',
+        capabilityRefs: [sysSkill.capabilityId],
+      });
     }
-
     for (const candidate of catalogCandidates) {
       const snapshot = refresh(candidate);
       if (!snapshot.content) {
         diagnostics.push({ id: candidate.id, reason: snapshot.skill.status });
         continue;
       }
-      const safeName = sanitizeSkillMetadataText(snapshot.skill.name);
-      const desc = snapshot.skill.description ? sanitizeSkillMetadataText(snapshot.skill.description) : '';
-      const line = desc ? `- [${snapshot.skill.id}] ${safeName}: ${desc}` : `- [${snapshot.skill.id}] ${safeName}`;
-      if (line.length + 1 > catalogBudget) {
-        diagnostics.push({ id: candidate.id, reason: 'SKILL_CATALOG_LIMIT' });
-        continue;
-      }
-      catalogBudget -= line.length + 1;
-      trustedCatalogLines.push(line);
-      active.push({
+      catalogItems.push({
         id: snapshot.skill.id,
         version: snapshot.skill.version,
         digest: snapshot.skill.contentDigest,
-        mode: 'catalog',
+        source: resolveOrigin(snapshot.skill),
+        name: sanitizeSkillMetadataText(snapshot.skill.name),
+        description: snapshot.skill.description ? sanitizeSkillMetadataText(snapshot.skill.description) : '',
       });
     }
-
     // Process untrusted workspace skills after trusted system/installed skills so repo metadata
     // cannot exhaust `MAX_SKILL_CATALOG_CHARS` and evict trusted global skills.
     for (const wsSkill of workspaceCandidates) {
-      const safeName = escapeWorkspaceSkillText(wsSkill.name);
-      const desc = wsSkill.description ? escapeWorkspaceSkillText(wsSkill.description) : '';
-      const line = desc
-        ? `- [${wsSkill.id}] ${safeName} [workspace]: ${desc}`
-        : `- [${wsSkill.id}] ${safeName} [workspace]`;
-      if (line.length + 1 > catalogBudget) {
-        diagnostics.push({ id: wsSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
-        continue;
-      }
-      catalogBudget -= line.length + 1;
-      workspaceCatalogLines.push(line);
-      active.push({ id: wsSkill.id, version: 1, digest: wsSkill.contentDigest, mode: 'catalog' });
+      catalogItems.push({
+        id: wsSkill.id,
+        version: 1,
+        digest: wsSkill.contentDigest,
+        source: 'workspace',
+        name: escapeWorkspaceSkillText(wsSkill.name),
+        description: wsSkill.description ? escapeWorkspaceSkillText(wsSkill.description) : '',
+      });
     }
+    const collected = collectSkillCatalogEntries(catalogItems, MAX_SKILL_CATALOG_CHARS);
+    const { trustedCatalogLines, workspaceCatalogLines } = collected;
+    active.push(...collected.active);
+    fingerprintSkills.push(...collected.fingerprintSkills);
+    diagnostics.push(...collected.diagnostics);
     const skillContextBlocks = [...requiredSkillBlocks];
     if (trustedCatalogLines.length > 0 || workspaceCatalogLines.length > 0) {
       const catalogSections: string[] = [];
@@ -1552,7 +1550,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       skillBindingDigest,
       requiredSkillDigest,
     };
-    stampFingerprint(prepared, [active, skillBindingDigest]);
+    stampFingerprint(prepared, [fingerprintSkills, skillBindingDigest]);
   }
   function validatePrepared(run: Run, prepared: PreparedRun) {
     if (prepared.metadata?.skillBindingDigest === undefined) return;

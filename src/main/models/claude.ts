@@ -18,7 +18,12 @@ import {
 import { collectPresentationToolContext, isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
-import { createNativeClaudeClient, type ClaudeControlClient } from './claude-native-client';
+import {
+  buildClaudePostCompactContext,
+  createNativeClaudeClient,
+  normalizeClaudeEffort,
+  type ClaudeControlClient,
+} from './claude-native-client';
 import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import {
   evaluateNativeToolDecision,
@@ -47,6 +52,8 @@ import {
   type Runtime,
   type RuntimeOutput,
 } from './types';
+
+export { buildClaudePostCompactContext, normalizeClaudeEffort };
 
 const CLAUDE_READONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const CLAUDE_SAFE_STATEFUL_TOOLS = new Set(['TodoWrite', 'BashOutput', 'KillShell', 'KillBash']);
@@ -124,6 +131,7 @@ export function buildClaudeSandboxSettings(
     for (const dir of profile.writableDirs ?? []) addPath(dir);
   }
   const platform = options?.platform ?? process.platform;
+  const offlineWorkspaceAuto = profile.permissionPolicy === 'workspace_auto';
   return {
     enabled: true,
     autoAllowBashIfSandboxed: false,
@@ -132,7 +140,34 @@ export function buildClaudeSandboxSettings(
     filesystem: {
       allowWrite,
     },
+    ...(offlineWorkspaceAuto ? { network: { allowedDomains: [] } } : {}),
   };
+}
+
+/**
+ * Returns true only when Claude Code's OS sandbox is configured fail-closed with
+ * offline network denial (`network.allowedDomains: []`) for an owner `workspace_auto`
+ * shell session.
+ */
+export function isClaudeOfflineSandboxActive(
+  sandbox: Data | undefined,
+  profile: ToolExecutionProfile | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!sandbox || !profile) return false;
+  if (sandbox.enabled !== true || sandbox.allowUnsandboxedCommands !== false) return false;
+  if ((platform !== 'darwin' && platform !== 'linux') || sandbox.failIfUnavailable !== true) return false;
+  const network = record(sandbox.network);
+  const allowedDomains = Array.isArray(network.allowedDomains) ? network.allowedDomains : undefined;
+  if (!allowedDomains || allowedDomains.length > 0) return false;
+  return Boolean(
+    !profile.nonOwner &&
+      profile.mode !== 'host_controlled_strict' &&
+      profile.permissionPolicy === 'workspace_auto' &&
+      !profile.planMode &&
+      profile.allowNativeShell &&
+      profile.allowNativeFileWrites !== false,
+  );
 }
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
@@ -563,6 +598,16 @@ export function createClaude(
           const effectiveAllowWebSearch = input.executionProfile
             ? input.executionProfile.allowNativeWeb && input.allowWebSearch !== false
             : input.allowWebSearch === true;
+          const nativeToolsEnabled = Boolean(
+            !isNonOwner &&
+              input.executionProfile?.mode !== 'host_controlled_strict' &&
+              input.executionProfile?.allowNativeFileTools &&
+              input.executionProfile.workspacePath,
+          );
+          const claudeSandbox = nativeToolsEnabled
+            ? buildClaudeSandboxSettings(input.executionProfile, { dataRoot: input.dataRoot })
+            : undefined;
+          const claudeOfflineSandboxActive = isClaudeOfflineSandboxActive(claudeSandbox, input.executionProfile);
           await client.call('ready');
           const allowedTools = [
             ...(bridge
@@ -641,6 +686,7 @@ export function createClaude(
                   isUnknownTool,
                   input: toolInput,
                   dataRoot: input.dataRoot,
+                  osOfflineSandboxActive: claudeOfflineSandboxActive && toolInput.dangerouslyDisableSandbox !== true,
                 });
                 if (decision.action === 'allow') {
                   client.tell('can_use_tool_result', { requestId, behavior: 'allow' });
@@ -924,12 +970,6 @@ export function createClaude(
               : nonSystemMessages.length
                 ? nonSystemMessages
                 : input.messages;
-            const nativeToolsEnabled = Boolean(
-              !isNonOwner &&
-                input.executionProfile?.mode !== 'host_controlled_strict' &&
-                input.executionProfile?.allowNativeFileTools &&
-                input.executionProfile.workspacePath,
-            );
             const disallowedTools = nativeToolsEnabled
               ? Array.from(
                   new Set([
@@ -943,17 +983,20 @@ export function createClaude(
                   ]),
                 )
               : [];
-            const claudeSandbox = nativeToolsEnabled
-              ? buildClaudeSandboxSettings(input.executionProfile, { dataRoot: input.dataRoot })
-              : undefined;
+            const compactContext = buildClaudePostCompactContext({
+              systemPrompt,
+              systemSegments: input.systemSegments,
+              executionProfile: input.executionProfile,
+            });
             const envelopePrompt = wrapPromptEnvelope(promptMessages);
             const contentBlocks = await buildClaudeContentBlocks(promptMessages, envelopePrompt, input.signal);
             await client.call('start', {
               prompt: envelopePrompt,
               ...(contentBlocks ? { contentBlocks } : {}),
               systemPrompt,
+              ...(compactContext ? { compactContext } : {}),
               model: input.modelId,
-              effort: input.effort && input.effort !== 'none' ? input.effort : undefined,
+              effort: normalizeClaudeEffort(input.effort, input.modelId),
               persist,
               resume,
               allowWebSearch: effectiveAllowWebSearch,

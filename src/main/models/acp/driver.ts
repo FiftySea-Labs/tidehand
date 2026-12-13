@@ -18,6 +18,7 @@ import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
 import { completion, processEnv, ProtocolClient, ProtocolError, type ChildProcesses } from '../process';
 import {
   isContextOverflowErrorMessage,
+  isQuotaExhaustedErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -197,6 +198,12 @@ function defaultClassifyPromptError(error: unknown): RunError {
         ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
       });
     }
+    if (isQuotaExhaustedErrorMessage(detail)) {
+      return new RunError('MODEL_QUOTA_EXHAUSTED', 'unexecuted', true, {
+        reason: 'QUOTA_EXHAUSTED',
+        ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+      });
+    }
     if (isRefusedSessionMessage(detail)) {
       return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
     }
@@ -204,6 +211,7 @@ function defaultClassifyPromptError(error: unknown): RunError {
   if (error instanceof HostError) {
     const retryable =
       error.code === 'MODEL_RATE_LIMITED' ||
+      error.code === 'MODEL_QUOTA_EXHAUSTED' ||
       error.code === 'MODEL_SESSION_REFUSED' ||
       error.code === 'MODEL_CONTEXT_OVERFLOW';
     return new RunError(error.code, retryable ? 'unexecuted' : 'failed', retryable, error.details);
@@ -212,6 +220,12 @@ function defaultClassifyPromptError(error: unknown): RunError {
   if (isContextOverflowErrorMessage(message)) {
     return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
       reason: 'CONTEXT_LENGTH_EXCEEDED',
+      protocolMessage: redactText(message, { maxLength: 512 }),
+    });
+  }
+  if (isQuotaExhaustedErrorMessage(message)) {
+    return new RunError('MODEL_QUOTA_EXHAUSTED', 'unexecuted', true, {
+      reason: 'QUOTA_EXHAUSTED',
       protocolMessage: redactText(message, { maxLength: 512 }),
     });
   }
@@ -247,6 +261,9 @@ export async function executeAcpTurn(
     const takeKey = poolEntryKey(input.handle);
     if (takeKey) {
       warmEntry = pool.take(takeKey, input.handle);
+    }
+    if (!warmEntry) {
+      pool.evictSession(input.handle);
     }
   }
 
