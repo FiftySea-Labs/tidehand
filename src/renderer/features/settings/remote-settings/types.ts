@@ -23,6 +23,7 @@ export interface RemoteSettingsRecord {
   pushNotificationLevel?: PushNotificationLevel;
   relayEnv?: RelayEnvironment;
   customRelayUrl?: string;
+  customRelaySpkiPin?: string;
   allowOverlayDirect?: boolean;
   allowPublicIpv6Direct?: boolean;
   customDirectEndpoints?: string[];
@@ -90,6 +91,9 @@ export interface RemoteDesktopState {
     env: RelayEnvironment;
     testEntryEnabled: boolean;
     url: string;
+    spkiPin?: string;
+    pinShortCode?: string;
+    hasRegisterSecret?: boolean;
     status: 'stopped' | 'connecting' | 'online' | 'error';
     errorCode?: string;
     diagnostics?: {
@@ -133,6 +137,13 @@ export interface ActiveQrModal {
   expiresAt: number;
   openedAt: number;
   initialPendingIds: string[];
+}
+
+export interface PendingPinConfirmation {
+  url: string;
+  spkiPin: string;
+  shortFingerprint: string;
+  registrationSecretRequired: boolean;
 }
 
 export interface FeedbackMessage {

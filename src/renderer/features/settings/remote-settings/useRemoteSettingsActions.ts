@@ -15,6 +15,7 @@ import {
   type ActiveQrModal,
   type FeedbackMessage,
   type PairingRoleDraft,
+  type PendingPinConfirmation,
   type PushDeliveryMode,
   type PushNotificationLevel,
   type RelayEnvironment,
@@ -36,6 +37,13 @@ export interface RemoteSettingsActionDeps {
   setHostNameDirty: Setter<boolean>;
   setRelayModeDraft: Setter<RelayMode | undefined>;
   customRelayDraft: Accessor<string>;
+  setCustomRelayDraft: Setter<string>;
+  customRelayPinDraft: Accessor<string | undefined>;
+  setCustomRelayPinDraft: Setter<string | undefined>;
+  customRelaySecretDraft: Accessor<string>;
+  setCustomRelaySecretDraft: Setter<string>;
+  setShowCustomRelaySecret: Setter<boolean>;
+  setPendingPinConfirmation: Setter<PendingPinConfirmation | undefined>;
   customDirectDraft: Accessor<string>;
   setCustomDirectDirty: Setter<boolean>;
   setDirectFeedback: Setter<FeedbackMessage | undefined>;
@@ -64,6 +72,13 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     setHostNameDirty,
     setRelayModeDraft,
     customRelayDraft,
+    setCustomRelayDraft,
+    customRelayPinDraft,
+    setCustomRelayPinDraft,
+    customRelaySecretDraft,
+    setCustomRelaySecretDraft,
+    setShowCustomRelaySecret,
+    setPendingPinConfirmation,
     customDirectDraft,
     setCustomDirectDirty,
     setDirectFeedback,
@@ -135,10 +150,18 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     );
   }
 
-  async function changeRelayMode(relayMode: RelayMode, explicitUrl?: string) {
+  async function changeRelayMode(
+    relayMode: RelayMode,
+    explicitUrl?: string,
+    extra?: { spkiPin?: string; registerSecret?: string; clearRegisterSecret?: boolean },
+  ) {
     setRelayModeDraft(relayMode);
     setProbeFeedback(undefined);
+    setPendingPinConfirmation(undefined);
     const customUrl = (explicitUrl ?? customRelayDraft()).trim();
+    const explicitPin = extra?.spkiPin ?? customRelayPinDraft();
+    const secretDraft = extra?.clearRegisterSecret ? '' : (extra?.registerSecret ?? customRelaySecretDraft()).trim();
+    const sendSecret = extra?.clearRegisterSecret || secretDraft.length > 0;
     if (!desktop()) {
       setPreviewState((prev) => ({
         ...prev,
@@ -146,14 +169,18 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           ...prev.settings,
           relayMode,
           ...(relayMode === 'custom' && customUrl ? { customRelayUrl: customUrl } : {}),
+          ...(relayMode === 'custom' && explicitPin ? { customRelaySpkiPin: explicitPin } : {}),
         },
         relay: {
           ...prev.relay,
           mode: relayMode,
           url: relayMode === 'custom' && customUrl ? customUrl : prev.relay.url,
+          ...(relayMode === 'custom' && explicitPin ? { spkiPin: explicitPin } : {}),
+          ...(sendSecret ? { hasRegisterSecret: !extra?.clearRegisterSecret } : {}),
           status: relayMode === 'lan_only' ? 'stopped' : prev.settings.enabled ? 'online' : 'stopped',
         },
       }));
+      if (sendSecret) setCustomRelaySecretDraft('');
       return;
     }
     if (relayMode === 'custom' && !customUrl) return;
@@ -163,9 +190,13 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
         invoke('remote.setRelayMode', {
           relayMode,
           ...(relayMode === 'custom' ? { customRelayUrl: customUrl } : {}),
+          ...(relayMode === 'custom' && explicitPin ? { customRelaySpkiPin: explicitPin } : {}),
+          ...(relayMode === 'custom' && sendSecret ? { customRelayRegisterSecret: secretDraft } : {}),
           ...(version !== undefined ? { expectedVersion: version } : {}),
         }),
       () => {
+        if (sendSecret) setCustomRelaySecretDraft('');
+        setCustomRelayPinDraft(undefined);
         refreshHostViews();
       },
     );
@@ -378,18 +409,50 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
   async function probeCustomRelay() {
     const url = customRelayDraft().trim();
     if (!url) return;
+    setPendingPinConfirmation(undefined);
     if (!desktop()) {
       setProbeFeedback({ ok: true, text: t('desktop.settingsRemote.reachableProtocolV118Ms') });
       return;
     }
     try {
+      const savedPin = state()?.settings.customRelayUrl === url ? state()?.settings.customRelaySpkiPin : undefined;
+      const pinToUse = customRelayPinDraft() ?? savedPin;
       const res = await invoke<{
         ok: boolean;
+        url: string;
         protocolVersion: number;
         latencyMs: number;
         upgradeRecommended?: boolean;
         missingRecommendedCapabilities?: string[];
-      }>('remote.probeRelay', { url });
+        registrationSecretRequired?: boolean;
+        spkiPin?: string;
+        needsPinConfirmation?: boolean;
+        discoveredPin?: { spkiPin: string; shortFingerprint: string; validTo: string };
+        parsedRegisterSecretPresent?: boolean;
+      }>('remote.probeRelay', {
+        url,
+        ...(pinToUse ? { spkiPin: pinToUse } : {}),
+        discoverPin: true,
+      });
+      if (res.registrationSecretRequired || res.parsedRegisterSecretPresent) {
+        setShowCustomRelaySecret(true);
+      }
+      if (res.spkiPin) {
+        setCustomRelayPinDraft(res.spkiPin);
+      }
+      if (res.needsPinConfirmation && res.discoveredPin) {
+        setPendingPinConfirmation({
+          url: res.url,
+          spkiPin: res.discoveredPin.spkiPin,
+          shortFingerprint: res.discoveredPin.shortFingerprint,
+          registrationSecretRequired: res.registrationSecretRequired === true,
+        });
+        setProbeFeedback({
+          ok: true,
+          text: t('desktop.settingsRemote.verifyRelayFingerprintTitle'),
+        });
+        return;
+      }
       if (res.upgradeRecommended) {
         const missing = (res.missingRecommendedCapabilities ?? []).join(', ');
         setProbeFeedback({
@@ -409,12 +472,27 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           }),
         });
       }
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('RELAY_TLS_PIN_MISMATCH')) {
+        setCustomRelayPinDraft(undefined);
+        setProbeFeedback({
+          ok: false,
+          text: t('desktop.settingsRemote.relayPinMismatch'),
+        });
+        return;
+      }
       setProbeFeedback({
         ok: false,
         text: t('desktop.settingsRemote.cannotReachRelayV1Info'),
       });
     }
+  }
+
+  async function trustAndSaveDiscoveredPin(pending: PendingPinConfirmation) {
+    setCustomRelayDraft(pending.url);
+    setCustomRelayPinDraft(pending.spkiPin);
+    await changeRelayMode('custom', pending.url, { spkiPin: pending.spkiPin });
   }
 
   async function changeRelayEnv(relayEnv: RelayEnvironment) {
@@ -709,6 +787,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     togglePublicIpv6Direct,
     saveCustomDirectEndpoints,
     probeCustomRelay,
+    trustAndSaveDiscoveredPin,
     changeRelayEnv,
     probeActiveOfficialEnv,
     toggleLocalRelay,

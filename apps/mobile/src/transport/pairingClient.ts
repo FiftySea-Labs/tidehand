@@ -4,6 +4,7 @@ import {
   executeShortCodePairingSubmission as executeSharedShortCodePairingSubmission,
 } from '@tidehand/remote-client';
 import { mobileCryptoProvider } from './mobileCrypto';
+import { createMobileEndpointFetchResolver } from './pinnedTransport';
 import type { PairedHostCredential } from './secureStore';
 
 export interface PairingTelemetryOutcome {
@@ -72,6 +73,7 @@ export async function executePairingSubmission(
       maxPollAttempts: options.maxPollAttempts,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      resolveFetchForEndpoint: createMobileEndpointFetchResolver(options.fetchImpl),
       onPhase: options.onPhase,
     });
     pairingTelemetryReporter?.({
@@ -128,6 +130,7 @@ export async function executeShortCodePairing(
       maxPollAttempts: options.maxPollAttempts,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      resolveFetchForEndpoint: createMobileEndpointFetchResolver(options.fetchImpl),
       onPhase: options.onPhase,
     });
     pairingTelemetryReporter?.({

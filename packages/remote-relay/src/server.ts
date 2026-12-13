@@ -14,12 +14,15 @@ import {
   matchRelayControlRoute,
   MAX_ADMIT_BATCH_PEERS,
   MAX_WEBHOOK_EXTRA_HEADERS,
+  normalizeRelayRegisterSecret,
   parseSelfRoutingWebhookToken,
   RELAY_CLOSE_DEVICE_REMOVED,
   RELAY_CLOSE_REPLACED,
   RELAY_PROTOCOL_CAPABILITIES,
+  RELAY_REGISTER_SECRET_HEADER,
   RELAY_TOKEN_HASH_PATTERN,
   REMOTE_PROTOCOL_VERSION,
+  SELF_HOSTED_RELAY_CAPABILITIES,
   sealWebhookEnvelope,
   validatePushDispatchBody,
   verifyHostRegistrationProof,
@@ -27,11 +30,13 @@ import {
   WS_MAX_PAYLOAD_BYTES,
   type DeviceCert,
   type RelayEnvelope,
+  type RelayTlsMode,
   type SealedPushEnvelope,
   type WebhookEndpointSyncEntry,
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { WebSocketServer } from 'ws';
+import { computeCertSpkiPin, loadOrCreateAutoTlsMaterial } from './auto-tls';
 import { DEFAULT_RELAY_HUB_LIMITS, RelayHub, type RelayHubLimits } from './hub';
 import { RelayHttpError, RelayPairingExchange } from './pairing';
 import { generateRelayToken, RelayPeerStore, safeEqualHex, sha256Hex } from './store';
@@ -55,6 +60,14 @@ export interface RelayServerOptions {
   port?: number;
   dataDir?: string;
   tls?: { cert: string | Buffer; key: string | Buffer };
+  /** Automatically generates & persists a 10-year ECDSA P-256 self-signed TLS cert in `dataDir` for bare IP:port use. */
+  autoTls?: boolean;
+  /** Optional IP/DNS SANs included in the `--auto-tls` self-signed certificate. */
+  autoTlsSans?: readonly string[];
+  /** Optional access secret guarding new host registrations (`POST /v1/hosts/register`). */
+  registerSecret?: string;
+  /** Optional pre-hashed SHA-256 hex digest of the access secret (used when persisted via `--register-secret auto`). */
+  registerSecretHash?: string;
   limits?: Partial<RelayHubLimits>;
   now?: () => number;
   /** Optional hook used in automated audits to inspect forwarded envelopes. */
@@ -79,6 +92,10 @@ export interface RelayServerHandle {
   readonly port: number;
   readonly httpUrl: string;
   readonly wsUrl: string;
+  readonly tlsMode: RelayTlsMode;
+  readonly spkiPin?: string;
+  readonly shortFingerprint?: string;
+  readonly registrationSecretRequired: boolean;
   readonly store: RelayPeerStore;
   readonly webhooks: RelayWebhookStore;
   readonly hub: RelayHub;
@@ -185,7 +202,102 @@ function bearerToken(req: IncomingMessage): string | null {
  * Starts the single-binary-ready zero-knowledge TideHand WebSocket relay server (M02/M03).
  */
 export async function startRelayServer(options: RelayServerOptions = {}): Promise<RelayServerHandle> {
+  if (options.tls && options.autoTls) {
+    throw new Error('CONFLICTING_TLS_OPTIONS');
+  }
   const now = options.now ?? Date.now;
+  let effectiveTls = options.tls;
+  let tlsMode: RelayTlsMode = options.tls ? 'external' : 'none';
+  let spkiPin: string | undefined;
+  let shortFingerprint: string | undefined;
+
+  if (options.autoTls) {
+    const autoMaterial = loadOrCreateAutoTlsMaterial({
+      dataDir: options.dataDir,
+      sans: options.autoTlsSans,
+      now,
+    });
+    effectiveTls = { cert: autoMaterial.certPem, key: autoMaterial.keyPem };
+    tlsMode = 'auto_self_signed';
+    spkiPin = autoMaterial.spkiPin;
+    shortFingerprint = autoMaterial.shortFingerprint;
+  } else if (options.tls) {
+    try {
+      const info = computeCertSpkiPin(options.tls.cert);
+      spkiPin = info.spkiPin;
+      shortFingerprint = info.shortFingerprint;
+    } catch {
+      // Non-standard PEM or test stub: leave optional SPKI metadata unset.
+    }
+  }
+
+  let registerSecretHash: string | undefined;
+  if (options.registerSecretHash && RELAY_TOKEN_HASH_PATTERN.test(options.registerSecretHash.trim().toLowerCase())) {
+    registerSecretHash = options.registerSecretHash.trim().toLowerCase();
+  } else if (options.registerSecret !== undefined) {
+    const normalized = normalizeRelayRegisterSecret(options.registerSecret);
+    if (normalized) {
+      registerSecretHash = sha256Hex(normalized);
+    }
+  }
+  const registrationSecretRequired = Boolean(registerSecretHash);
+
+  const REGISTER_SECRET_FAIL_WINDOW_MS = 10 * 60 * 1000;
+  const MAX_REGISTER_SECRET_FAILS_PER_IP = 10;
+  const registerSecretFailsByIp = new Map<string, number[]>();
+
+  function checkRegisterSecretRateLimit(sourceIp: string, ts: number): number | null {
+    const existing = registerSecretFailsByIp.get(sourceIp);
+    if (!existing || existing.length === 0) return null;
+    const recent = existing.filter((t) => ts - t < REGISTER_SECRET_FAIL_WINDOW_MS);
+    if (recent.length === 0) {
+      registerSecretFailsByIp.delete(sourceIp);
+      return null;
+    }
+    registerSecretFailsByIp.set(sourceIp, recent);
+    if (recent.length >= MAX_REGISTER_SECRET_FAILS_PER_IP) {
+      return Math.max(1, Math.ceil((recent[0]! + REGISTER_SECRET_FAIL_WINDOW_MS - ts) / 1000));
+    }
+    return null;
+  }
+
+  function recordRegisterSecretFailure(sourceIp: string, ts: number): void {
+    const existing = registerSecretFailsByIp.get(sourceIp) ?? [];
+    const recent = existing.filter((t) => ts - t < REGISTER_SECRET_FAIL_WINDOW_MS);
+    recent.push(ts);
+    registerSecretFailsByIp.set(sourceIp, recent);
+  }
+
+  function extractProvidedRegisterSecret(req: IncomingMessage, body: Record<string, unknown>): string | undefined {
+    const rawHeader = req.headers[RELAY_REGISTER_SECRET_HEADER];
+    const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    if (typeof headerVal === 'string' && headerVal.trim()) {
+      return headerVal.trim();
+    }
+    if (typeof body.registerSecret === 'string' && body.registerSecret.trim()) {
+      return body.registerSecret.trim();
+    }
+    return undefined;
+  }
+
+  function enforceRegistrationSecret(req: IncomingMessage, body: Record<string, unknown>): void {
+    if (!registerSecretHash) return;
+    const sourceIp = req.socket.remoteAddress ?? 'unknown';
+    const ts = now();
+    const retryAfterSec = checkRegisterSecretRateLimit(sourceIp, ts);
+    if (retryAfterSec !== null) {
+      throw new RelayHttpError(429, 'RATE_LIMITED', `retry after ${retryAfterSec}s`);
+    }
+    const provided = extractProvidedRegisterSecret(req, body);
+    if (!provided) {
+      throw new RelayHttpError(403, 'REGISTER_SECRET_REQUIRED');
+    }
+    if (!safeEqualHex(sha256Hex(provided), registerSecretHash)) {
+      recordRegisterSecretFailure(sourceIp, ts);
+      throw new RelayHttpError(403, 'REGISTER_SECRET_INVALID');
+    }
+  }
+
   const store = new RelayPeerStore(options.dataDir);
   const webhooks = new RelayWebhookStore(options.dataDir);
   const webhookLimits: RelayWebhookLimits = {
@@ -301,8 +413,10 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           ok: true,
           product: 'TideHand-Relay',
           protocolVersion: REMOTE_PROTOCOL_VERSION,
-          capabilities: [...RELAY_PROTOCOL_CAPABILITIES],
+          capabilities: [...RELAY_PROTOCOL_CAPABILITIES, ...SELF_HOSTED_RELAY_CAPABILITIES],
           onlinePeers: hub.onlineCount,
+          registrationSecretRequired,
+          tlsMode,
         });
         return;
       }
@@ -345,6 +459,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
             safeEqualHex(existing.pubKeyHash, pubKeyHash) &&
             (existing.lastRegisterTs === undefined || verifiedTs > existing.lastRegisterTs)
           ) {
+            enforceRegistrationSecret(req, body);
             const rotated = generateRelayToken('th_h_', hostId);
             store.upsertPeer({
               ...existing,
@@ -359,6 +474,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           }
           throw new RelayHttpError(403, 'FORBIDDEN');
         }
+        enforceRegistrationSecret(req, body);
         const generated = generateRelayToken('th_h_', hostId);
         store.upsertPeer({
           peerId: hostId,
@@ -892,8 +1008,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     }
   }
 
-  const server: Server = options.tls
-    ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) => void handleHttp(req, res))
+  const server: Server = effectiveTls
+    ? createHttpsServer({ cert: effectiveTls.cert, key: effectiveTls.key }, (req, res) => void handleHttp(req, res))
     : createHttpServer((req, res) => void handleHttp(req, res));
   server.requestTimeout = 0;
   server.headersTimeout = 30_000;
@@ -967,8 +1083,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
   }
 
   const boundPort = (server.address() as AddressInfo).port;
-  const httpScheme = options.tls ? 'https' : 'http';
-  const wsScheme = options.tls ? 'wss' : 'ws';
+  const httpScheme = effectiveTls ? 'https' : 'http';
+  const wsScheme = effectiveTls ? 'wss' : 'ws';
   const hostForUrl =
     boundHost === '::' || boundHost === '0.0.0.0'
       ? '127.0.0.1'
@@ -982,6 +1098,10 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     port: boundPort,
     httpUrl: `${httpScheme}://${hostForUrl}:${boundPort}`,
     wsUrl: `${wsScheme}://${hostForUrl}:${boundPort}/v1/ws`,
+    tlsMode,
+    ...(spkiPin ? { spkiPin } : {}),
+    ...(shortFingerprint ? { shortFingerprint } : {}),
+    registrationSecretRequired,
     store,
     webhooks,
     hub,

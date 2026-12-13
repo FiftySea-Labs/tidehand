@@ -1,4 +1,5 @@
 import { buildDirectHttpBaseUrl, isIosAtsSafeDirectEndpoint, type MobileNetworkKind } from '@tidehand/remote-protocol';
+import { createMobileWebSocketFactory, createPinnedFetch } from '../../transport/pinnedTransport';
 
 export type ConnectivityVerdictCode =
   | 'network_offline'
@@ -34,6 +35,8 @@ export interface ProbeSocketLike {
 export interface RunConnectivityProbeOptions {
   /** Target relay base URL. Pass empty string (`''`) in `lan_only` mode to strictly skip official relay and public DoH probes. */
   relayUrl: string;
+  /** Optional 43-char base64url SPKI pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   networkKind: MobileNetworkKind;
   directHint?: string;
   /** Prioritized list of direct LAN / Overlay endpoints (probed alongside `directHint`). */
@@ -369,7 +372,13 @@ export async function runConnectivityProbe(
 ): Promise<RedactedConnectivityProbeSummary> {
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const createSocket = options.createSocket ?? ((url: string) => new WebSocket(url) as unknown as ProbeSocketLike);
+  const relayFetchImpl = !options.fetchImpl && options.relayPin ? createPinnedFetch(options.relayPin) : fetchImpl;
+  const createSocket =
+    options.createSocket ??
+    (options.relayPin
+      ? (url: string) =>
+          createMobileWebSocketFactory()(url, { spkiPin: options.relayPin }) as unknown as ProbeSocketLike
+      : (url: string) => new WebSocket(url) as unknown as ProbeSocketLike);
   const at = new Date(now()).toISOString();
 
   if (options.networkKind === 'none') {
@@ -433,7 +442,7 @@ export async function runConnectivityProbe(
   const httpsPromise = probeHttpsHealth(
     trimmedRelayUrl,
     options.httpsTimeoutMs ?? DEFAULT_HTTPS_TIMEOUT_MS,
-    fetchImpl,
+    relayFetchImpl,
     now,
     options.signal,
   );

@@ -31,6 +31,8 @@ export interface RemoteSettingsRecord extends Item {
   /** Test-build only official relay target (`production` | `staging`). Ignored in release builds. */
   relayEnv?: RelayEnvironment;
   customRelayUrl?: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  customRelaySpkiPin?: string;
   /** Allows owner devices to connect directly over virtual LAN / overlay networks such as Tailscale, EasyTier, or WireGuard (M02 §11). */
   allowOverlayDirect?: boolean;
   /** Opt-in flag allowing owner devices to attempt direct connections over discovered global unicast public IPv6 addresses (default false). */
@@ -162,6 +164,7 @@ export function createRemoteDeviceStore(
         | 'pushNotificationLevel'
         | 'relayEnv'
         | 'customRelayUrl'
+        | 'customRelaySpkiPin'
         | 'allowOverlayDirect'
         | 'allowPublicIpv6Direct'
         | 'customDirectEndpoints'

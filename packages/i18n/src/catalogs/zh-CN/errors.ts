@@ -351,6 +351,11 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.OS_PERMISSION_REQUIRED': '该操作需要对应的 macOS 系统权限。请在系统设置中授权后重试。',
   'errors.host.CORRUPT_IMAGE_DATA': '该图片文件不完整或像素数据已损坏，无法正常解码显示。',
   'errors.host.PREVIEW_UNSUPPORTED_MIME': '当前文件类型暂不支持安全协议预览。',
+  'errors.host.INVALID_RELAY_PIN': '中继证书指纹格式无效，请重新复制连接串或点击测试获取指纹。',
+  'errors.host.RELAY_TLS_PIN_MISMATCH': '中继服务器 TLS 证书指纹与已信任指纹不匹配，请核实后再重连。',
+  'errors.host.REGISTER_SECRET_REQUIRED': '该自建中继已启用准入密钥保护，请填写接入密钥后再试。',
+  'errors.host.REGISTER_SECRET_INVALID': '中继接入密钥校验未通过，请核对密钥后重试。',
+  'errors.host.PINNED_TRANSPORT_UNAVAILABLE': '连接自签 IP:端口中继需要更新客户端安装包，请升级搭把手移动端后再试。',
   'errors.turn.openSystemSettings': '打开系统设置',
   'errors.turn.macPermissionHint': '请在 Mac 的「系统设置」中为搭把手开启「{target}」权限，再点击重试。',
 });

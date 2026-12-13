@@ -11,6 +11,8 @@ export interface PairedHostCredential {
   hostName: string;
   hostPubKey: string;
   relayUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   lanHint?: string;
   /** Optional owner-scoped virtual LAN / overlay direct endpoints (Tailscale, WireGuard, custom wss://). */
   overlayHints?: string[];
@@ -32,7 +34,12 @@ export interface WebSocketLike {
   close(code?: number, reason?: string): void;
 }
 
-export type WebSocketFactory = (url: string) => WebSocketLike;
+export interface WebSocketFactoryOptions {
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed TLS pinning. */
+  spkiPin?: string;
+}
+
+export type WebSocketFactory = (url: string, options?: WebSocketFactoryOptions) => WebSocketLike;
 
 export interface RemoteAttentionSummary {
   id: string;

@@ -5,6 +5,8 @@ export interface PairedHostCredential {
   hostName: string;
   hostPubKey: string;
   relayUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   lanHint?: string;
   overlayHints?: string[];
   deviceId: string;

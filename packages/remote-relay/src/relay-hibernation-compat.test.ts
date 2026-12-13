@@ -10,6 +10,7 @@ import {
   RELAY_PING_FRAME,
   RELAY_PONG_FRAME,
   RELAY_PROTOCOL_CAPABILITIES,
+  SELF_HOSTED_RELAY_CAPABILITIES,
   signHostRegistration,
   verifyHostRegistrationProof,
 } from '@tidehand/remote-protocol';
@@ -61,7 +62,7 @@ test('Node relay is 100% wire-protocol isomorphic with CF hibernation relay (sta
   try {
     const infoRes = await fetch(new URL('/v1/info', relay.httpUrl));
     const info = (await infoRes.json()) as { capabilities?: string[] };
-    assert.deepEqual(info.capabilities, [...RELAY_PROTOCOL_CAPABILITIES]);
+    assert.deepEqual(info.capabilities, [...RELAY_PROTOCOL_CAPABILITIES, ...SELF_HOSTED_RELAY_CAPABILITIES]);
 
     const hostId = 'host-node-iso-01';
     const seed = nodeCryptoProvider.randomBytes(32);

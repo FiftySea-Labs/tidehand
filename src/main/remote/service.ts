@@ -1,10 +1,11 @@
 import QRCode from 'qrcode';
 import {
   decodeStandardBase64,
+  formatRelayPinShortCode,
   isOfficialRelayUrl,
   isPairingSafeDirectUrl,
   isRelayEnvironment,
-  normalizeDirectEndpointHint,
+  isValidRelaySpkiPin,
   OFFICIAL_PUSH_PROXY_URLS,
   OFFICIAL_RELAY_URLS,
   openWebhookEnvelope,
@@ -42,11 +43,7 @@ import {
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity, SecretVault } from './identity';
 import { listLocalLanIpv4, startHostLanServer, type HostLanServer } from './lan-server';
-import {
-  createOverlayDirectDiscovery,
-  MAX_CUSTOM_DIRECT_ENDPOINTS,
-  type OverlayDirectDiscovery,
-} from './overlay-network';
+import { createOverlayDirectDiscovery, type OverlayDirectDiscovery } from './overlay-network';
 import { createHostPairingCoordinator, type HostPendingPairing } from './pairing';
 import { createRemotePairingBackend, resolveShortCodeScopeMeta } from './pairing-backend';
 import {
@@ -57,7 +54,12 @@ import {
 import { resetCachedMacSystemProxy } from './proxy-agent';
 import type { RemotePushService } from './push';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
-import { createRelayHostTokenResolver } from './relay-host-token';
+import { createRelayHostTokenResolver, relayRegisterSecretVaultKey } from './relay-host-token';
+import {
+  applyRelayRegisterSecretMutation,
+  parseSetDirectAccessPatch,
+  parseSetRelayModeMutation,
+} from './relay-mode-config';
 import { probeRelayServer } from './relay-probe';
 
 export const DEFAULT_RELAY_HTTP_URL = 'https://relay.tidehand.app';
@@ -118,6 +120,9 @@ export interface RemoteDesktopState {
     env: RelayEnvironment;
     testEntryEnabled: boolean;
     url: string;
+    spkiPin?: string;
+    pinShortCode?: string;
+    hasRegisterSecret?: boolean;
     status: 'stopped' | 'connecting' | 'online' | 'error';
     errorCode?: string;
     diagnostics: RelayDiagnosticsSummary;
@@ -252,6 +257,13 @@ export function createRemoteService(options: RemoteServiceOptions) {
     getLocalRelay: () => localRelay,
     getIdentity: options.getIdentity,
     secrets: options.secrets,
+    getRelaySpkiPin: (httpUrl) => {
+      const current = devices.getSettings();
+      if (current.relayMode === 'custom' && current.customRelayUrl === httpUrl && current.customRelaySpkiPin) {
+        return current.customRelaySpkiPin;
+      }
+      return undefined;
+    },
     getProxyMode: () => devices.getSettings().relayProxyMode ?? 'auto',
     resolveSystemProxy: options.resolveSystemProxy,
     now,
@@ -655,11 +667,16 @@ export function createRemoteService(options: RemoteServiceOptions) {
     if (settings.relayMode !== 'lan_only' && !relayClient) {
       let targetHttpUrl: string | undefined;
       let targetWsUrl: string | undefined;
+      let targetSpkiPin: string | undefined;
       let hostToken: string | undefined;
 
       if (settings.relayMode === 'custom' && settings.customRelayUrl) {
         targetHttpUrl = settings.customRelayUrl;
         targetWsUrl = toWsUrl(settings.customRelayUrl);
+        targetSpkiPin =
+          settings.customRelaySpkiPin && isValidRelaySpkiPin(settings.customRelaySpkiPin)
+            ? settings.customRelaySpkiPin
+            : undefined;
         hostToken = await resolveRelayHostToken(targetHttpUrl).catch(() => undefined);
       } else if (settings.relayMode === 'default') {
         if (options.relayConfig) {
@@ -701,6 +718,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         relayClient = createHostRelayClient({
           relayHttpUrl: targetHttpUrl,
           relayWsUrl: targetWsUrl,
+          ...(targetSpkiPin ? { relaySpkiPin: targetSpkiPin } : {}),
           hostToken,
           getIdentity: options.getIdentity,
           devices,
@@ -807,6 +825,20 @@ export function createRemoteService(options: RemoteServiceOptions) {
       allowPublicIpv6Direct: publicIpv6Enabled,
     });
 
+    const activeRelayHttpUrl = resolveRelayHttpUrl(settings);
+    const activeSpkiPin =
+      settings.relayMode === 'custom' && settings.customRelaySpkiPin && isValidRelaySpkiPin(settings.customRelaySpkiPin)
+        ? settings.customRelaySpkiPin
+        : undefined;
+    const hasCustomRegisterSecret =
+      settings.relayMode === 'custom' && settings.customRelayUrl && options.secrets
+        ? Boolean(
+            (
+              await options.secrets.get(relayRegisterSecretVaultKey(settings.customRelayUrl)).catch(() => undefined)
+            )?.trim(),
+          )
+        : false;
+
     return {
       settings,
       identity: {
@@ -836,7 +868,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
         proxyMode: settings.relayProxyMode ?? 'auto',
         env: resolveEffectiveRelayEnv(settings),
         testEntryEnabled,
-        url: resolveRelayHttpUrl(settings),
+        url: activeRelayHttpUrl,
+        ...(activeSpkiPin ? { spkiPin: activeSpkiPin, pinShortCode: formatRelayPinShortCode(activeSpkiPin) } : {}),
+        hasRegisterSecret: hasCustomRegisterSecret,
         status: relayClient?.status ?? 'stopped',
         ...(relayErrorCode ? { errorCode: relayErrorCode } : {}),
         diagnostics: relayDiagnostics.getSummary(),
@@ -892,21 +926,19 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
 
     'remote.setRelayMode': async (input) => {
-      const mode = input.relayMode;
-      if (mode !== 'default' && mode !== 'custom' && mode !== 'lan_only') {
-        throw new HostError('INVALID_INPUT', { field: 'relayMode' });
-      }
-      let customRelayUrl: string | undefined;
-      if (mode === 'custom') {
-        if (typeof input.customRelayUrl !== 'string' || !input.customRelayUrl.trim()) {
-          throw new HostError('INVALID_RELAY_URL');
-        }
-        customRelayUrl = normalizeRelayUrl(input.customRelayUrl);
-      }
+      const mutation = parseSetRelayModeMutation(input, devices.getSettings());
+      await applyRelayRegisterSecretMutation(mutation, options.secrets);
       devices.updateSettings(
-        { relayMode: mode, ...(customRelayUrl ? { customRelayUrl } : {}) },
+        {
+          relayMode: mutation.mode,
+          ...(mutation.customRelayUrl ? { customRelayUrl: mutation.customRelayUrl } : {}),
+          ...(mutation.shouldUpdatePin ? { customRelaySpkiPin: mutation.customRelaySpkiPin } : {}),
+        },
         readOptionalVersion(input),
       );
+      if (mutation.mode === 'custom' && mutation.customRelayUrl) {
+        hostTokenResolver.delete(mutation.customRelayUrl);
+      }
       clearRegisterRetry();
       registerAttempt = 0;
       if (relayClient) {
@@ -942,47 +974,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
 
     'remote.setDirectAccess': async (input) => {
-      const patch: {
-        allowOverlayDirect?: boolean;
-        allowPublicIpv6Direct?: boolean;
-        customDirectEndpoints?: string[];
-      } = {};
-      if (input.allowOverlayDirect !== undefined) {
-        if (typeof input.allowOverlayDirect !== 'boolean') {
-          throw new HostError('INVALID_INPUT', { field: 'allowOverlayDirect' });
-        }
-        patch.allowOverlayDirect = input.allowOverlayDirect;
-      }
-      if (input.allowPublicIpv6Direct !== undefined) {
-        if (typeof input.allowPublicIpv6Direct !== 'boolean') {
-          throw new HostError('INVALID_INPUT', { field: 'allowPublicIpv6Direct' });
-        }
-        patch.allowPublicIpv6Direct = input.allowPublicIpv6Direct;
-      }
-      if (input.customDirectEndpoints !== undefined) {
-        if (!Array.isArray(input.customDirectEndpoints)) {
-          throw new HostError('INVALID_INPUT', { field: 'customDirectEndpoints' });
-        }
-        if (input.customDirectEndpoints.length > MAX_CUSTOM_DIRECT_ENDPOINTS) {
-          throw new HostError('INVALID_INPUT', { field: 'customDirectEndpoints', max: MAX_CUSTOM_DIRECT_ENDPOINTS });
-        }
-        const normalizedList: string[] = [];
-        for (const entry of input.customDirectEndpoints) {
-          if (typeof entry !== 'string') {
-            throw new HostError('INVALID_DIRECT_ENDPOINT', { endpoint: String(entry) });
-          }
-          const trimmed = entry.trim();
-          if (!trimmed) continue;
-          const normalized = normalizeDirectEndpointHint(trimmed);
-          if (!normalized) {
-            throw new HostError('INVALID_DIRECT_ENDPOINT', { endpoint: trimmed });
-          }
-          if (!normalizedList.includes(normalized)) {
-            normalizedList.push(normalized);
-          }
-        }
-        patch.customDirectEndpoints = normalizedList;
-      }
+      const patch = parseSetDirectAccessPatch(input);
       devices.updateSettings(patch, readOptionalVersion(input));
       if (patch.allowOverlayDirect === true) {
         void overlayDiscovery.refresh(true);
@@ -1032,6 +1024,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
     'remote.probeRelay': (input) =>
       probeRelayServer({
         url: input.url,
+        ...(input.spkiPin !== undefined ? { spkiPin: input.spkiPin } : {}),
+        ...(input.discoverPin === true ? { discoverPin: true } : {}),
         proxyMode: devices.getSettings().relayProxyMode ?? 'auto',
         resolveSystemProxy: options.resolveSystemProxy,
       }),
@@ -1095,9 +1089,16 @@ export function createRemoteService(options: RemoteServiceOptions) {
           ? (settings.customDirectEndpoints ?? []).find((ep) => isPairingSafeDirectUrl(ep))
           : undefined;
       const relayHttpUrl = settings.relayMode === 'lan_only' ? '' : resolveRelayHttpUrl(settings);
+      const relayPin =
+        settings.relayMode === 'custom' &&
+        settings.customRelaySpkiPin &&
+        isValidRelaySpkiPin(settings.customRelaySpkiPin)
+          ? settings.customRelaySpkiPin
+          : undefined;
       const started = await pairing.startPairing({
         // Never embed any official relay URL into LAN-only pairing QR codes (M17 §3.1).
         relayUrl: relayHttpUrl,
+        ...(relayPin ? { relayPin } : {}),
         lanHint: lanServer?.lanHint,
         ...(primaryDirectUrl ? { directUrl: primaryDirectUrl } : {}),
       });

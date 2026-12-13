@@ -31,6 +31,7 @@ import {
   type ActiveQrModal,
   type FeedbackMessage,
   type PairingRoleDraft,
+  type PendingPinConfirmation,
   type RelayMode,
   type RemoteAuditRow,
   type RemoteDesktopState,
@@ -120,6 +121,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const [hostNameDirty, setHostNameDirty] = createSignal(false);
   const [relayModeDraft, setRelayModeDraft] = createSignal<RelayMode | undefined>();
   const [customRelayDraft, setCustomRelayDraft] = createSignal('');
+  const [customRelayPinDraft, setCustomRelayPinDraft] = createSignal<string | undefined>();
+  const [customRelaySecretDraft, setCustomRelaySecretDraft] = createSignal('');
+  const [showCustomRelaySecret, setShowCustomRelaySecret] = createSignal(false);
+  const [pendingPinConfirmation, setPendingPinConfirmation] = createSignal<PendingPinConfirmation | undefined>();
   const [customDirectDraft, setCustomDirectDraft] = createSignal('');
   const [customDirectDirty, setCustomDirectDirty] = createSignal(false);
   const [directFeedback, setDirectFeedback] = createSignal<FeedbackMessage | undefined>();
@@ -216,6 +221,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     setHostNameDirty,
     setRelayModeDraft,
     customRelayDraft,
+    setCustomRelayDraft,
+    customRelayPinDraft,
+    setCustomRelayPinDraft,
+    customRelaySecretDraft,
+    setCustomRelaySecretDraft,
+    setShowCustomRelaySecret,
+    setPendingPinConfirmation,
     customDirectDraft,
     setCustomDirectDirty,
     setDirectFeedback,
@@ -286,9 +298,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               onToggleAllowPrivilegeElevation={(checked) => void actions.toggleAllowPrivilegeElevation(checked)}
               relayModeDraft={relayModeDraft()}
               customRelayDraft={customRelayDraft()}
+              customRelaySecretDraft={customRelaySecretDraft()}
+              showCustomRelaySecret={showCustomRelaySecret()}
+              pendingPinConfirmation={pendingPinConfirmation()}
               probeFeedback={probeFeedback()}
               onRelayModeSelect={(mode) => {
                 setRelayModeDraft(mode);
+                setPendingPinConfirmation(undefined);
                 if (mode === 'custom' && !customRelayDraft().trim()) {
                   setCustomRelayDraft(current().settings.customRelayUrl ?? 'https://relay.example.com');
                   if (!props.desktop) void actions.changeRelayMode('custom', 'https://relay.example.com');
@@ -298,8 +314,19 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               }}
               onCustomRelayInput={(value) => {
                 setCustomRelayDraft(value);
+                setCustomRelayPinDraft(undefined);
+                setPendingPinConfirmation(undefined);
                 setProbeFeedback(undefined);
+                if (value.includes('#') && value.includes('key=')) {
+                  setShowCustomRelaySecret(true);
+                }
               }}
+              onCustomRelaySecretInput={(value) => setCustomRelaySecretDraft(value)}
+              onRevealCustomRelaySecret={() => setShowCustomRelaySecret(true)}
+              onClearCustomRelaySecret={() =>
+                void actions.changeRelayMode('custom', customRelayDraft(), { clearRegisterSecret: true })
+              }
+              onTrustDiscoveredPin={(pending) => void actions.trustAndSaveDiscoveredPin(pending)}
               onProbeCustomRelay={() => void actions.probeCustomRelay()}
               onSaveCustomRelay={() => void actions.changeRelayMode('custom', customRelayDraft())}
               onChangeRelayProxyMode={(mode) => void actions.changeRelayProxyMode(mode)}

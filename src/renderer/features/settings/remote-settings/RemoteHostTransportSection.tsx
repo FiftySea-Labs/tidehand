@@ -5,6 +5,7 @@ import { SwitchField } from '../../../ui/live';
 import {
   OFFICIAL_RELAY_URLS,
   type FeedbackMessage,
+  type PendingPinConfirmation,
   type PushNotificationLevel,
   type RelayEnvironment,
   type RelayMode,
@@ -24,9 +25,16 @@ export function RemoteHostTransportSection(props: {
   onToggleAllowPrivilegeElevation: (enabled: boolean) => void;
   relayModeDraft?: RelayMode;
   customRelayDraft: string;
+  customRelaySecretDraft: string;
+  showCustomRelaySecret: boolean;
+  pendingPinConfirmation?: PendingPinConfirmation;
   probeFeedback?: FeedbackMessage;
   onRelayModeSelect: (mode: RelayMode) => void;
   onCustomRelayInput: (value: string) => void;
+  onCustomRelaySecretInput: (value: string) => void;
+  onRevealCustomRelaySecret: () => void;
+  onClearCustomRelaySecret: () => void;
+  onTrustDiscoveredPin: (pending: PendingPinConfirmation) => void;
   onProbeCustomRelay: () => void;
   onSaveCustomRelay: () => void;
   onChangeRelayProxyMode: (mode: RelayProxyMode) => void;
@@ -151,16 +159,49 @@ export function RemoteHostTransportSection(props: {
             <span>{t('desktop.settingsRemote.selfHostedRelayUrl')}</span>
             <Show
               when={props.probeFeedback}
-              fallback={<small class="muted">{t('desktop.settingsRemote.zeroRequestsAreSentTo')}</small>}
+              fallback={
+                <small class="muted">
+                  {props.current.relay.pinShortCode
+                    ? t('desktop.settingsRemote.pinnedFingerprintMeta', { code: props.current.relay.pinShortCode })
+                    : t('desktop.settingsRemote.zeroRequestsAreSentTo')}
+                </small>
+              }
             >
               {(fb) => <small class={fb().ok ? 'remote-probe-ok' : 'danger-link'}>{fb().text}</small>}
+            </Show>
+            <Show
+              when={
+                !props.showCustomRelaySecret &&
+                !props.current.relay.hasRegisterSecret &&
+                props.current.relay.errorCode !== 'REGISTER_SECRET_REQUIRED' &&
+                props.current.relay.errorCode !== 'REGISTER_SECRET_INVALID'
+              }
+            >
+              <button
+                type="button"
+                class="text-link-inline"
+                style={{
+                  'align-self': 'flex-start',
+                  padding: '0',
+                  border: 'none',
+                  background: 'transparent',
+                  'font-size': '12px',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  'text-decoration': 'underline',
+                  'text-underline-offset': '2px',
+                }}
+                onClick={() => props.onRevealCustomRelaySecret()}
+              >
+                {t('desktop.settingsRemote.hasAccessSecretLink')}
+              </button>
             </Show>
           </div>
           <div class="setting-inline-control">
             <input
-              type="url"
+              type="text"
               class="setting-input"
-              placeholder="https://relay.example.com"
+              placeholder={t('desktop.settingsRemote.customRelayPlaceholder')}
               value={props.customRelayDraft}
               aria-label={t('desktop.settingsRemote.selfHostedRelayUrl')}
               onInput={(e) => props.onCustomRelayInput(e.currentTarget.value)}
@@ -180,6 +221,86 @@ export function RemoteHostTransportSection(props: {
             </Action>
           </div>
         </div>
+        <Show when={props.pendingPinConfirmation}>
+          {(pendingPin) => (
+            <div
+              class="setting-row"
+              data-testid="custom-relay-tofu-confirm"
+              style={{
+                background: 'var(--surface-l2)',
+                border: '1px solid var(--field-line)',
+                'border-radius': '14px',
+                padding: '12px 14px',
+              }}
+            >
+              <div class="setting-label">
+                <span>{t('desktop.settingsRemote.verifyRelayFingerprintTitle')}</span>
+                <small class="muted">{t('desktop.settingsRemote.verifyRelayFingerprintDesc')}</small>
+                <code
+                  style={{
+                    'font-variant-numeric': 'tabular-nums',
+                    'font-size': '13px',
+                    'font-weight': '600',
+                    'letter-spacing': '0.04em',
+                  }}
+                >
+                  {pendingPin().shortFingerprint}
+                </code>
+              </div>
+              <div class="setting-inline-control">
+                <Action neutral disabled={props.pending} onClick={() => props.onTrustDiscoveredPin(pendingPin())}>
+                  {t('desktop.settingsRemote.trustAndSave')}
+                </Action>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show
+          when={
+            props.showCustomRelaySecret ||
+            props.current.relay.hasRegisterSecret ||
+            props.current.relay.errorCode === 'REGISTER_SECRET_REQUIRED' ||
+            props.current.relay.errorCode === 'REGISTER_SECRET_INVALID'
+          }
+        >
+          <div class="setting-row" data-testid="custom-relay-access-secret-row">
+            <div class="setting-label">
+              <span>{t('desktop.settingsRemote.relayAccessSecret')}</span>
+              <Show
+                when={
+                  props.current.relay.errorCode === 'REGISTER_SECRET_REQUIRED' ||
+                  props.current.relay.errorCode === 'REGISTER_SECRET_INVALID'
+                }
+              >
+                <small class="danger-link">
+                  {props.current.relay.errorCode === 'REGISTER_SECRET_INVALID'
+                    ? t('desktop.settingsRemote.relayAccessSecretInvalidNotice')
+                    : t('desktop.settingsRemote.relayAccessSecretRequiredNotice')}
+                </small>
+              </Show>
+            </div>
+            <div class="setting-inline-control">
+              <input
+                type="password"
+                class="setting-input"
+                autocomplete="off"
+                placeholder={
+                  props.current.relay.hasRegisterSecret
+                    ? t('desktop.settingsRemote.relayAccessSecretSavedPlaceholder')
+                    : t('desktop.settingsRemote.relayAccessSecretPlaceholder')
+                }
+                value={props.customRelaySecretDraft}
+                aria-label={t('desktop.settingsRemote.relayAccessSecret')}
+                onInput={(e) => props.onCustomRelaySecretInput(e.currentTarget.value)}
+              />
+              <Show when={props.current.relay.hasRegisterSecret}>
+                <Action disabled={props.pending} onClick={() => props.onClearCustomRelaySecret()}>
+                  {t('desktop.settingsRemote.clearAccessSecret')}
+                </Action>
+              </Show>
+            </div>
+          </div>
+        </Show>
         <div class="setting-row" data-testid="custom-relay-blind-push-row">
           <SwitchField
             label={t('desktop.settingsRemote.allowEncryptedOfflinePushVia')}

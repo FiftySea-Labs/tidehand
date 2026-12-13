@@ -267,6 +267,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           .filter(Boolean)
       : undefined;
 
+    const registerSecretEnv = flagString(flags, 'relay-register-secret-env');
+    const relayRegisterSecret = registerSecretEnv ? process.env[registerSecretEnv]?.trim() : undefined;
+
     const handle = await startHeadlessServer({
       dataDir,
       host: flagString(flags, 'host'),
@@ -274,6 +277,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       publicUrl: flagString(flags, 'public-url'),
       relayMode: flagString(flags, 'relay-mode') as RelayMode | undefined,
       relayUrl: flagString(flags, 'relay-url'),
+      relayPin: flagString(flags, 'relay-pin'),
+      ...(relayRegisterSecret ? { relayRegisterSecret } : {}),
       pushMode: flagString(flags, 'push-mode') as PushDeliveryMode | undefined,
       hostName: flagString(flags, 'host-name'),
       trustProxy: flagBool(flags, 'trust-proxy') ? true : undefined,
@@ -409,10 +414,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       return 1;
     }
     const endpoints = positionals.slice(2).filter((s) => s.trim().length > 0);
+    const registerSecretEnv = flagString(flags, 'relay-register-secret-env');
+    const relayRegisterSecret = registerSecretEnv ? process.env[registerSecretEnv]?.trim() : undefined;
     const updated = await callControlSocket<HeadlessServerStatus>(socketPath, 'POST', '/v1/direct/configure', {
       ...(endpoints.length > 0 ? { customDirectEndpoints: endpoints, allowOverlayDirect: true } : {}),
       ...(flagString(flags, 'relay-mode') ? { relayMode: flagString(flags, 'relay-mode') } : {}),
       ...(flagString(flags, 'relay-url') ? { customRelayUrl: flagString(flags, 'relay-url') } : {}),
+      ...(flagString(flags, 'relay-pin') ? { customRelaySpkiPin: flagString(flags, 'relay-pin') } : {}),
+      ...(relayRegisterSecret ? { customRelayRegisterSecret: relayRegisterSecret } : {}),
       ...(flagString(flags, 'push-mode') ? { pushDeliveryMode: flagString(flags, 'push-mode') } : {}),
     });
     printStatus(updated);

@@ -418,6 +418,15 @@ export const enErrors = defineMessages('errors', {
     'macOS system permission is required for this action. Grant access in System Settings, then retry.',
   'errors.host.CORRUPT_IMAGE_DATA': 'The image file appears corrupted or incomplete and cannot be decoded.',
   'errors.host.PREVIEW_UNSUPPORTED_MIME': 'Inline preview is not supported for this file type.',
+  'errors.host.INVALID_RELAY_PIN':
+    'Invalid relay certificate fingerprint. Re-copy the setup link or re-test the relay.',
+  'errors.host.RELAY_TLS_PIN_MISMATCH':
+    'Relay TLS certificate fingerprint does not match the trusted pin. Verify the server certificate before reconnecting.',
+  'errors.host.REGISTER_SECRET_REQUIRED':
+    'This relay requires an access secret to register a new host. Enter the secret and try again.',
+  'errors.host.REGISTER_SECRET_INVALID': 'The relay rejected the access secret. Check the secret and try again.',
+  'errors.host.PINNED_TRANSPORT_UNAVAILABLE':
+    'Self-signed IP:port relays require an updated mobile app build. Update TideHand Mobile and try again.',
   'errors.turn.openSystemSettings': 'Open System Settings',
   'errors.turn.macPermissionHint':
     'Enable {target} access for TideHand in macOS System Settings on your Mac, then retry.',

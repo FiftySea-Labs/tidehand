@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
+import { attachSpkiPinVerifier, createPinnedTlsAgent } from './pinned-tls-agent';
 
 export type RelayProxyMode = 'auto' | 'direct' | 'system';
 
@@ -249,13 +250,15 @@ export async function resolveSystemProxyForUrl(
 class HttpConnectTunnelAgent extends http.Agent {
   private readonly proxyUrl: URL;
   private readonly secureTarget: boolean;
+  private readonly spkiPin?: string;
   private readonly pendingSockets = new Set<net.Socket>();
   private destroyed = false;
 
-  constructor(proxyUrl: string, secureTarget: boolean) {
+  constructor(proxyUrl: string, secureTarget: boolean, spkiPin?: string) {
     super({ keepAlive: false });
     this.proxyUrl = new URL(proxyUrl);
     this.secureTarget = secureTarget;
+    this.spkiPin = spkiPin;
     // Match `http.ClientRequest` protocol validation for both `ws://` (`http:`) and `wss://` (`https:`).
     (this as unknown as { protocol: string }).protocol = secureTarget ? 'https:' : 'http:';
   }
@@ -351,8 +354,12 @@ class HttpConnectTunnelAgent extends http.Agent {
       const tlsSocket = tls.connect({
         socket: rawSocket,
         ...(tlsServerName ? { servername: tlsServerName } : {}),
-        rejectUnauthorized: options.rejectUnauthorized !== false,
+        minVersion: 'TLSv1.2',
+        rejectUnauthorized: this.spkiPin ? false : options.rejectUnauthorized !== false,
       });
+      if (this.spkiPin) {
+        attachSpkiPinVerifier(tlsSocket, this.spkiPin);
+      }
       callback?.(null, tlsSocket);
     };
 
@@ -390,9 +397,13 @@ class HttpConnectTunnelAgent extends http.Agent {
   }
 }
 
-export function createRelayProxyAgent(proxyUrl: string, targetWsUrl: string): http.Agent {
+export function createRelayProxyAgent(
+  proxyUrl: string,
+  targetWsUrl: string,
+  options?: { spkiPin?: string },
+): http.Agent {
   const secureTarget = targetWsUrl.startsWith('wss:') || targetWsUrl.startsWith('https:');
-  return new HttpConnectTunnelAgent(proxyUrl, secureTarget);
+  return new HttpConnectTunnelAgent(proxyUrl, secureTarget, options?.spkiPin);
 }
 
 export interface RelayHttpResponseLike {
@@ -410,6 +421,8 @@ export interface PerformRelayHttpRequestOptions {
   body?: string;
   timeoutMs?: number;
   proxyUrl?: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom relays. */
+  spkiPin?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
@@ -429,7 +442,7 @@ export async function performRelayHttpRequest(options: PerformRelayHttpRequestOp
   const targetUrl = options.url instanceof URL ? options.url : new URL(options.url);
   const timeoutMs = options.timeoutMs ?? DEFAULT_RELAY_HTTP_TIMEOUT_MS;
 
-  if (!options.proxyUrl) {
+  if (!options.proxyUrl && !options.spkiPin) {
     const fetchImpl = options.fetchImpl ?? fetch;
     const ctrl = new AbortController();
     let timedOut = false;
@@ -532,7 +545,11 @@ export async function performRelayHttpRequest(options: PerformRelayHttpRequestOp
   }
 
   const isHttps = targetUrl.protocol === 'https:';
-  const agent = createRelayProxyAgent(options.proxyUrl, targetUrl.toString());
+  const agent = options.proxyUrl
+    ? createRelayProxyAgent(options.proxyUrl, targetUrl.toString(), { spkiPin: options.spkiPin })
+    : options.spkiPin && isHttps
+      ? createPinnedTlsAgent(options.spkiPin)
+      : undefined;
   const transport = isHttps ? https : http;
   const reqHeaders: Record<string, string> = { ...(options.headers ?? {}) };
   if (options.body !== undefined) {
@@ -593,7 +610,7 @@ export async function performRelayHttpRequest(options: PerformRelayHttpRequestOp
         timer = undefined;
       }
       options.signal?.removeEventListener('abort', onOuterAbort);
-      agent.destroy();
+      agent?.destroy();
     };
 
     const fail = (err: Error) => {

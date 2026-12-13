@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { parseRetryAfterMs, signHostRegistration } from '@tidehand/remote-protocol';
+import {
+  parseRetryAfterMs,
+  RELAY_REGISTER_SECRET_HEADER,
+  RemoteProtocolError,
+  signHostRegistration,
+} from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import type { RelayServerHandle } from '@tidehand/remote-relay';
 import { createLogger } from '../diagnostics/logger';
@@ -28,11 +33,17 @@ function relayHostTokenVaultKey(httpUrl: string): string {
   return `remote-relay-host-token-${hash}`;
 }
 
+export function relayRegisterSecretVaultKey(httpUrl: string): string {
+  const hash = createHash('sha256').update(httpUrl, 'utf8').digest('hex').slice(0, 16);
+  return `remote-relay-register-secret-${hash}`;
+}
+
 export interface RelayHostTokenResolverOptions {
   relayConfig?: { httpUrl: string; hostToken: string };
   getLocalRelay: () => RelayServerHandle | undefined;
   getIdentity: () => Promise<HostIdentity>;
   secrets?: SecretVault;
+  getRelaySpkiPin?: (httpUrl: string) => string | undefined;
   getProxyMode?: () => RelayProxyMode;
   resolveSystemProxy?: (url: string) => Promise<string | undefined>;
   now: () => number;
@@ -105,6 +116,14 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
         ts: proof.ts,
         sig: proof.sig,
       });
+      const spkiPin = options.getRelaySpkiPin?.(httpUrl);
+      const registerSecret = (
+        await options.secrets?.get(relayRegisterSecretVaultKey(httpUrl)).catch(() => undefined)
+      )?.trim();
+      const registerHeaders: Record<string, string> = {
+        'content-type': 'application/json',
+        ...(registerSecret ? { [RELAY_REGISTER_SECRET_HEADER]: registerSecret } : {}),
+      };
       const proxyMode = options.getProxyMode?.() ?? 'direct';
       const targetIsPrivate = isPrivateOrLoopbackHost(registerUrl.hostname);
       const resolveProxy = async (): Promise<string | undefined> => {
@@ -120,22 +139,28 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
           res = await performRelayHttpRequest({
             url: registerUrl,
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: registerHeaders,
             body: registerBody,
             timeoutMs: RELAY_REGISTER_TIMEOUT_MS,
             proxyUrl: initialProxyUrl,
+            ...(spkiPin ? { spkiPin } : {}),
           });
         } catch (firstErr) {
+          if (firstErr instanceof RemoteProtocolError && firstErr.code === 'RELAY_TLS_PIN_MISMATCH') {
+            lastErrorCode = 'RELAY_TLS_PIN_MISMATCH';
+            throw firstErr;
+          }
           if (!initialProxyUrl && proxyMode === 'auto') {
             const fallbackProxyUrl = await resolveProxy();
             if (fallbackProxyUrl) {
               res = await performRelayHttpRequest({
                 url: registerUrl,
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: registerHeaders,
                 body: registerBody,
                 timeoutMs: RELAY_REGISTER_TIMEOUT_MS,
                 proxyUrl: fallbackProxyUrl,
+                ...(spkiPin ? { spkiPin } : {}),
               });
             } else {
               throw firstErr;
@@ -152,8 +177,23 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
           return undefined;
         }
         if (!res.ok) {
-          lastErrorCode = res.status === 403 ? 'RELAY_REGISTRATION_REJECTED' : 'RELAY_UNREACHABLE';
-          remoteServiceLog.warn('Relay host registration rejected', { origin, status: res.status });
+          let errCode: string | undefined;
+          try {
+            const parsedErr = (await res.json()) as { error?: { code?: string } };
+            errCode = parsedErr?.error?.code;
+          } catch {
+            // Non-JSON error body.
+          }
+          if (errCode === 'REGISTER_SECRET_REQUIRED' || errCode === 'REGISTER_SECRET_INVALID') {
+            lastErrorCode = errCode;
+          } else {
+            lastErrorCode = res.status === 403 ? 'RELAY_REGISTRATION_REJECTED' : 'RELAY_UNREACHABLE';
+          }
+          remoteServiceLog.warn('Relay host registration rejected', {
+            origin,
+            status: res.status,
+            errorCode: lastErrorCode,
+          });
           return undefined;
         }
         const body = (await res.json()) as { hostToken?: string; rotated?: boolean };

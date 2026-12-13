@@ -15,7 +15,13 @@ import {
 } from '@tidehand/remote-protocol';
 import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { createLogger } from '../diagnostics/logger';
-import { createRelayProxyAgent, resolveSystemProxyForUrl, type RelayProxyMode } from '../remote/proxy-agent';
+import { createNodePinnedFetchResolver, createPinnedTlsAgent } from '../remote/pinned-tls-agent';
+import {
+  createRelayProxyAgent,
+  performRelayHttpRequest,
+  resolveSystemProxyForUrl,
+  type RelayProxyMode,
+} from '../remote/proxy-agent';
 import {
   connectPairedHost,
   createMultiHostPool,
@@ -145,7 +151,8 @@ export interface NodeWebSocketFactoryOptions {
 export function createNodeWebSocketFactory(factoryOptions?: NodeWebSocketFactoryOptions): WebSocketFactory {
   let autoUseSystemProxy = false;
 
-  return (url: string): WebSocketLike => {
+  return (url: string, wsOptions?: { spkiPin?: string }): WebSocketLike => {
+    const spkiPin = wsOptions?.spkiPin;
     let bypassProxy = false;
     try {
       const parsed = new URL(url);
@@ -236,7 +243,8 @@ export function createNodeWebSocketFactory(factoryOptions?: NodeWebSocketFactory
     };
 
     if (!shouldResolveProxy) {
-      const socket = new WebSocket(url, bypassProxy ? { agent: false } : undefined);
+      const agent = spkiPin ? createPinnedTlsAgent(spkiPin) : undefined;
+      const socket = new WebSocket(url, agent ? { agent } : bypassProxy ? { agent: false } : undefined);
       attachSocket(socket, false);
       return wrapper;
     }
@@ -246,7 +254,11 @@ export function createNodeWebSocketFactory(factoryOptions?: NodeWebSocketFactory
       .catch(() => undefined)
       .then((proxyUrl) => {
         if (closedBeforeAttach) return;
-        const agent = proxyUrl ? createRelayProxyAgent(proxyUrl, url) : undefined;
+        const agent = proxyUrl
+          ? createRelayProxyAgent(proxyUrl, url, { spkiPin })
+          : spkiPin
+            ? createPinnedTlsAgent(spkiPin)
+            : undefined;
         const socket = new WebSocket(url, agent ? { agent } : undefined);
         attachSocket(socket, Boolean(proxyUrl));
       });
@@ -986,6 +998,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         platform,
         clientKind: 'desktop',
         fetchImpl: options.fetchImpl,
+        resolveFetchForEndpoint: createNodePinnedFetchResolver(performRelayHttpRequest, options.fetchImpl ?? fetch),
         signal: abort.signal,
         onPhase(phase, info) {
           capturedVerifyCode = info.verifyCode;

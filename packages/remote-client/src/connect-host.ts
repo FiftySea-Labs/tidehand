@@ -285,6 +285,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
         connectRelay: (signal) =>
           createRelayTransportLink({
             relayUrl: cred.relayUrl,
+            ...(cred.relayPin ? { relayPin: cred.relayPin } : {}),
             relayToken: cred.relayToken!,
             hostId: cred.hostId,
             connectTimeoutMs: options.relayConnectTimeoutMs,

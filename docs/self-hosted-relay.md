@@ -215,9 +215,42 @@ If both your Mac Host and your phone/second computer already belong to the same 
 
 If you primarily connect from Mainland China and want consistently low latency (15–55 ms) without cross-border jitter or local proxy conflicts:
 
+### Mode 1: Bare `IP:port` Without a Domain (Recommended for Unfiled Domestic VPS)
+
+No domain name, no ICP domain filing, no Caddy, and no port 80/443 required. `--auto-tls` automatically generates and persists a 10-year ECDSA P-256 self-signed TLS 1.3 certificate under `/data`, and TideHand clients authenticate it via strict 256-bit **SPKI SHA-256 pinning** (iOS uses `Network.framework` with zero `NSAllowsArbitraryLoads`, Android uses scoped `OkHttp`, Desktop uses scoped Node TLS):
+
+```bash
+docker run -d \
+  --name tidehand-relay \
+  --restart unless-stopped \
+  --read-only \
+  --security-opt no-new-privileges:true \
+  -p 8443:8443 \
+  -v tidehand-relay-data:/data \
+  -e TIDEHAND_RELAY_AUTO_TLS=1 \
+  tidehand/tidehand-relay:latest
+```
+
+Optional **multi-user sharing & anti-freeloading access secret**: multiple friends or team members can safely share the same relay (all traffic is strictly isolated per `hostId` and end-to-end encrypted). Add `-e TIDEHAND_RELAY_REGISTER_SECRET=your-shared-secret` (or `auto` to generate and persist a hashed secret once on first boot) so only hosts who know the secret can register onto your relay (`POST /v1/hosts/register`). Mobile phones never need to enter the secret.
+
+Inspect the startup fingerprint and one-line setup URI:
+
+```bash
+docker logs tidehand-relay
+```
+
+Then on TideHand Desktop (**Settings → Remote & Mobile → Custom relay**):
+
+- Enter `<YOUR_VPS_IP>:8443` and click **Test** → compare the 16-character verification code (`XXXX-XXXX-XXXX-XXXX`) against `docker logs tidehand-relay` and click **Trust & Save**; OR paste the `th-relay://<IP>:8443#pin=...` setup URI directly.
+- If your relay sets `TIDEHAND_RELAY_REGISTER_SECRET`, the optional **Access secret** field appears automatically and is stored strictly in your encrypted OS Keychain / secret vault (never in QR codes or SQLite).
+- Scan the Desktop QR code from TideHand Mobile (iOS/Android): the QR code automatically carries `rp=<spki-pin>`, so mobile connects over pinned TLS 1.3 with zero manual setup.
+- _Note_: Public inbound third-party webhooks (`POST /v1/wh/:token`) require a publicly trusted domain HTTPS certificate; core chat, approvals, files, and blind push all work natively in bare `IP:port` mode.
+
+### Mode 2: Domain + Automatic HTTPS (Caddy / Let's Encrypt)
+
 1. **Choose a lightweight VPS**:
    - **Hong Kong (China-optimized BGP)**: typically no ICP filing required, ~25–55 ms to Mainland China.
-   - **Mainland China BGP**: ~10–30 ms domestic latency; binding a domain requires standard ICP filing for the server's domain.
+   - **Mainland China BGP**: ~10–30 ms domestic latency; binding a domain requires standard ICP filing for the server's domain (or use Mode 1 bare `IP:port` above).
 2. **Deploy in 1 minute with automatic HTTPS (Caddy)**:
 
    ```bash
@@ -226,6 +259,7 @@ If you primarily connect from Mainland China and want consistently low latency (
    RELAY_DOMAIN=relay.yourdomain.com docker compose --profile tls up -d
    ```
 3. **Switch TideHand Desktop to your relay**: open **Settings → Remote & Mobile → Custom self-hosted relay**, enter `https://relay.yourdomain.com`, click **Probe**, and save. New QR codes and 8-character short pairing codes automatically propagate your custom relay URL to mobile devices.
+4. _Alternative zero-client-change IP TLS_: On VPS providers where port `80` or `443` is open without ICP blocking, you can also terminate a publicly trusted short-lived IP certificate (such as Let's Encrypt's 6-day `shortlived` IP profile via ACME `HTTP-01`/`TLS-ALPN-01`) on Caddy/Nginx and enter `https://<IP>:8443` without SPKI pinning.
 
 ---
 

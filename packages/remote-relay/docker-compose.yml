@@ -2,8 +2,12 @@
 # No source checkout required. Upgrade seamlessly without losing paired devices:
 #   docker compose pull && docker compose up -d
 #
-# Optional built-in Caddy automatic HTTPS (Let's Encrypt):
+# Optional built-in Caddy automatic HTTPS (Let's Encrypt, requires domain + ports 80/443):
 #   RELAY_DOMAIN=relay.example.com docker compose --profile tls up -d
+#
+# Optional bare IP:port mode (no domain / no Caddy, self-signed TLS 1.3 + SPKI Pinning):
+#   TIDEHAND_RELAY_BIND_ADDR=0.0.0.0 TIDEHAND_RELAY_AUTO_TLS=1 docker compose up -d
+#   (Optional anti-freeloading secret: add TIDEHAND_RELAY_REGISTER_SECRET=your-secret or auto)
 #
 # Developers building from a local monorepo checkout:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
@@ -21,7 +25,7 @@ services:
     stop_grace_period: 15s
     ports:
       # Bind loopback by default so plaintext HTTP/WS stays behind Caddy or Nginx.
-      # Set TIDEHAND_RELAY_BIND_ADDR=0.0.0.0 only when terminating TLS directly on the relay.
+      # Set TIDEHAND_RELAY_BIND_ADDR=0.0.0.0 when terminating TLS directly (`TIDEHAND_RELAY_AUTO_TLS=1`).
       - "${TIDEHAND_RELAY_BIND_ADDR:-127.0.0.1}:${TIDEHAND_RELAY_HOST_PORT:-8443}:8443"
     volumes:
       - relay-data:/data
@@ -29,6 +33,9 @@ services:
       TIDEHAND_RELAY_HOST: "${TIDEHAND_RELAY_HOST:-0.0.0.0}"
       TIDEHAND_RELAY_PORT: "8443"
       TIDEHAND_RELAY_DATA_DIR: "/data"
+      TIDEHAND_RELAY_AUTO_TLS: "${TIDEHAND_RELAY_AUTO_TLS:-}"
+      TIDEHAND_RELAY_AUTO_TLS_SAN: "${TIDEHAND_RELAY_AUTO_TLS_SAN:-}"
+      TIDEHAND_RELAY_REGISTER_SECRET: "${TIDEHAND_RELAY_REGISTER_SECRET:-}"
 
   # Optional automatic HTTPS/WSS reverse proxy (Let's Encrypt):
   #   RELAY_DOMAIN=relay.example.com docker compose --profile tls up -d
