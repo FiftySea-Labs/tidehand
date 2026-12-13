@@ -46,6 +46,7 @@ function formatUnreadCount(count: number): string {
 export function SidebarRosterRow(props: {
   item: UnifiedRosterItem;
   inAttention?: boolean;
+  showPinnedMark?: boolean;
   isSelected: boolean;
   isPinned: boolean;
   isMenuOpen: boolean;
@@ -61,6 +62,7 @@ export function SidebarRosterRow(props: {
 }) {
   const { t, language } = usePreferences();
   const inAttention = () => Boolean(props.inAttention);
+  const showPinMark = () => Boolean(props.isPinned && (inAttention() || props.showPinnedMark));
   const key = () => `${props.item.kind}:${props.item.id}`;
   const unread = () => (props.isSelected || inAttention() ? 0 : props.item.unreadCount);
 
@@ -108,6 +110,7 @@ export function SidebarRosterRow(props: {
       class={[
         'sidebar-row-wrap',
         {
+          'is-selected': props.isSelected,
           'is-dragging':
             props.drag.draggingItem()?.kind === props.item.kind && props.drag.draggingItem()?.id === props.item.id,
           'is-drop-before':
@@ -161,7 +164,7 @@ export function SidebarRosterRow(props: {
         <span class="entry-copy">
           <span class="sidebar-entry-title-row">
             <strong class={{ 'is-unread': unread() > 0 }}>{props.item.name}</strong>
-            <Show when={inAttention() && props.isPinned}>
+            <Show when={showPinMark()}>
               <span class="sidebar-pinned-mark" title={t('common.list.pinned')} aria-label={t('common.list.pinned')}>
                 <Icon name="pin" size="xs" />
               </span>
@@ -177,28 +180,30 @@ export function SidebarRosterRow(props: {
                 <span class="sidebar-row-unread-dot" />
               </span>
             </Show>
-            <span class="sidebar-row-top-trail">
-              <Show
-                when={inAttention() && props.attention}
-                fallback={
-                  <Show when={timeLabel()}>
-                    <span class="sidebar-row-time">{timeLabel()}</span>
-                  </Show>
-                }
-              >
-                {(entry) => (
-                  <span
-                    class={['sidebar-wait-chip', props.isSettledGrace ? 'is-handled' : `is-${entry().tier}`]}
-                    title={entry().summary || entry().title}
-                  >
-                    <span class="sidebar-wait-chip-dot" aria-hidden="true" />
-                    <span class="sidebar-wait-chip-label">
-                      {props.isSettledGrace ? t('common.list.handled') : formatAttentionChipLabel(entry(), t)}
+            <Show when={(inAttention() && props.attention) || timeLabel()}>
+              <span class="sidebar-row-top-trail">
+                <Show
+                  when={inAttention() && props.attention}
+                  fallback={
+                    <Show when={timeLabel()}>
+                      <span class="sidebar-row-time">{timeLabel()}</span>
+                    </Show>
+                  }
+                >
+                  {(entry) => (
+                    <span
+                      class={['sidebar-wait-chip', props.isSettledGrace ? 'is-handled' : `is-${entry().tier}`]}
+                      title={entry().summary || entry().title}
+                    >
+                      <span class="sidebar-wait-chip-dot" aria-hidden="true" />
+                      <span class="sidebar-wait-chip-label">
+                        {props.isSettledGrace ? t('common.list.handled') : formatAttentionChipLabel(entry(), t)}
+                      </span>
                     </span>
-                  </span>
-                )}
-              </Show>
-            </span>
+                  )}
+                </Show>
+              </span>
+            </Show>
           </span>
 
           <Show when={subtitle()}>
@@ -220,6 +225,10 @@ export function SidebarRosterRow(props: {
             </span>
           </Show>
         </span>
+
+        <Show when={unread() > 0}>
+          <span class="sr-only">{t('desktop.nav.collapsedGroupUnread', { count: unread() })}</span>
+        </Show>
       </a>
 
       <Show when={props.canOpenMenu}>
@@ -248,6 +257,7 @@ export function SidebarRosterRow(props: {
 export function SidebarFlowRow(props: {
   flow: SidebarEntityRow;
   waiting?: boolean;
+  showPinnedMark?: boolean;
   isSelected: boolean;
   isPinned: boolean;
   isMenuOpen: boolean;
@@ -262,6 +272,7 @@ export function SidebarFlowRow(props: {
 }) {
   const { t, language } = usePreferences();
   const waiting = () => Boolean(props.waiting);
+  const showPinMark = () => Boolean(props.isPinned && (waiting() || props.showPinnedMark));
   const key = () => `flow:${props.flow.id}`;
 
   const subtitle = () =>
@@ -284,6 +295,7 @@ export function SidebarFlowRow(props: {
       class={[
         'sidebar-row-wrap',
         {
+          'is-selected': props.isSelected,
           'is-dragging': props.drag.draggingFlowId() === props.flow.id,
           'is-drop-before':
             props.drag.dropIndicator()?.key === key() && props.drag.dropIndicator()?.placement === 'before',
@@ -325,14 +337,14 @@ export function SidebarFlowRow(props: {
         <span class="entry-copy">
           <span class="sidebar-entry-title-row">
             <strong>{props.flow.name}</strong>
-            <Show when={waiting() && props.isPinned}>
+            <Show when={showPinMark()}>
               <span class="sidebar-pinned-mark" title={t('common.list.pinned')} aria-label={t('common.list.pinned')}>
                 <Icon name="pin" size="xs" />
               </span>
             </Show>
-            <span class="sidebar-row-top-trail">
-              <Show when={waiting() && props.attention}>
-                {(entry) => (
+            <Show when={waiting() && props.attention}>
+              {(entry) => (
+                <span class="sidebar-row-top-trail">
                   <span
                     class={['sidebar-wait-chip', props.isSettledGrace ? 'is-handled' : `is-${entry().tier}`]}
                     title={entry().summary || entry().title}
@@ -342,9 +354,9 @@ export function SidebarFlowRow(props: {
                       {props.isSettledGrace ? t('common.list.handled') : formatAttentionChipLabel(entry(), t)}
                     </span>
                   </span>
-                )}
-              </Show>
-            </span>
+                </span>
+              )}
+            </Show>
           </span>
 
           <Show when={subtitle()}>

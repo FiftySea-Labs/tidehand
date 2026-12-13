@@ -1,5 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
 import { GroupAvatar } from '../features/groups/GroupAvatar';
@@ -7,8 +7,8 @@ import { usePreferences } from '../i18n/preferences';
 import { Icon } from '../ui/icons';
 import { href } from './navigation';
 import { formatCompactListTime, resolveBotRowSubtitle, resolveFlowRowSubtitle } from './sidebar-presentation';
-import type { SidebarEntityRow, SidebarMenuTarget, UnifiedRosterItem } from './sidebar-types';
 import type { DropPlacement } from './sidebar-reorder';
+import type { SidebarEntityRow, SidebarMenuTarget, UnifiedRosterItem } from './sidebar-types';
 
 export interface SidebarPinnedDockDragHandlers {
   draggingItem: () => { kind: 'bot' | 'group'; id: string } | undefined;
@@ -44,17 +44,17 @@ export interface SidebarPinnedDockDragHandlers {
   clearDrag: () => void;
 }
 
-type PinnedPreviewData = {
-  key: string;
-  name: string;
-  time: string;
-  subtitle: string;
+type PreviewPlacement = {
+  top: number;
+  placement: 'below' | 'above';
 };
+
+const HOVER_PREVIEW_DELAY_MS = 260;
 
 /**
  * Responsive 48px-avatar companion dock grid for pinned BOTs, Group Chats, and Flows.
- * Preserves full drag-to-reorder compatibility, unified entity menus, unread badges,
- * and a non-shifting floating hover preview bar.
+ * Derives tooltip preview reactively from live entity props, anchors to the triggering tile
+ * (flipping above when near the bottom edge), and clears immediately on click, menu open, or drag.
  */
 export function SidebarPinnedDock(props: {
   mode: 'roster' | 'flows';
@@ -74,31 +74,145 @@ export function SidebarPinnedDock(props: {
   onNavigate: () => void;
 }) {
   const { t, language } = usePreferences();
-  const [hoveredPreview, setHoveredPreview] = createSignal<PinnedPreviewData>();
+  const tooltipId = `sidebar-pinned-tooltip-${createUniqueId()}`;
+  let dockEl: HTMLElement | undefined;
+
+  const [previewKey, setPreviewKey] = createSignal<string>();
+  const [previewPlacement, setPreviewPlacement] = createSignal<PreviewPlacement>({ top: 0, placement: 'below' });
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function cancelHoverTimer() {
+    if (hoverTimer !== undefined) {
+      clearTimeout(hoverTimer);
+      hoverTimer = undefined;
+    }
+  }
+
+  function clearPreview(expectedKey?: string) {
+    cancelHoverTimer();
+    if (expectedKey === undefined) {
+      setPreviewKey(undefined);
+    } else {
+      setPreviewKey((current) => (current === expectedKey ? undefined : current));
+    }
+  }
+
+  function computeAnchor(tileEl: HTMLElement): PreviewPlacement {
+    if (!dockEl) return { top: 0, placement: 'below' };
+    const dockRect = dockEl.getBoundingClientRect();
+    const tileRect = tileEl.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - tileRect.bottom;
+    const flipAbove = spaceBelow < 96 && tileRect.top - dockRect.top > 56;
+    if (flipAbove) {
+      return { top: Math.max(0, tileRect.top - dockRect.top - 4), placement: 'above' };
+    }
+    return { top: Math.max(0, tileRect.bottom - dockRect.top + 4), placement: 'below' };
+  }
+
+  function scheduleHoverPreview(key: string, tileEl: HTMLElement) {
+    cancelHoverTimer();
+    if (props.hasAnyMenuOpen || isDragging()) return;
+    if (previewKey() !== undefined) {
+      setPreviewPlacement(computeAnchor(tileEl));
+      setPreviewKey(key);
+      return;
+    }
+    hoverTimer = setTimeout(() => {
+      hoverTimer = undefined;
+      if (props.hasAnyMenuOpen || isDragging()) return;
+      setPreviewPlacement(computeAnchor(tileEl));
+      setPreviewKey(key);
+    }, HOVER_PREVIEW_DELAY_MS);
+  }
+
+  function showImmediatePreview(key: string, tileEl: HTMLElement) {
+    cancelHoverTimer();
+    if (props.hasAnyMenuOpen || isDragging()) return;
+    setPreviewPlacement(computeAnchor(tileEl));
+    setPreviewKey(key);
+  }
 
   const isDragging = createMemo(() => Boolean(props.drag.draggingItem() || props.drag.draggingFlowId()));
-  const visiblePreview = createMemo(() => {
-    if (isDragging() || props.hasAnyMenuOpen) return undefined;
-    const preview = hoveredPreview();
-    if (!preview) return undefined;
-    if (!preview.subtitle && !preview.time) return undefined;
-    return preview;
+
+  // Clear preview immediately whenever a menu opens, drag starts, or window loses focus.
+  createEffect(
+    () => props.hasAnyMenuOpen || isDragging(),
+    (blocked) => {
+      if (blocked) clearPreview();
+    },
+  );
+
+  createEffect(
+    () => true,
+    () => {
+      if (typeof window === 'undefined') {
+        return () => cancelHoverTimer();
+      }
+      const onWindowBlur = () => clearPreview();
+      window.addEventListener('blur', onWindowBlur);
+      return () => {
+        cancelHoverTimer();
+        window.removeEventListener('blur', onWindowBlur);
+      };
+    },
+  );
+
+  // Derive live preview content from current props so updates or unpins stay synchronized.
+  const activePreview = createMemo(() => {
+    const key = previewKey();
+    if (!key || props.hasAnyMenuOpen || isDragging()) return undefined;
+    if (props.mode === 'flows') {
+      const flow = (props.flows ?? []).find((f) => `flow:${f.id}` === key);
+      if (!flow) return undefined;
+      const state = props.entityState('flow', flow.id);
+      const time = formatCompactListTime(flow.latestRunAt ?? flow.updatedAt, language(), t);
+      const subtitle = resolveFlowRowSubtitle({
+        state,
+        paused: flow.paused,
+        latestRunStatus: flow.latestRunStatus,
+        latestRunAt: flow.latestRunAt,
+        activeStepProgress: flow.activeStepProgress,
+        fallbackTitle: flow.title,
+        language: language(),
+        t,
+      });
+      if (!subtitle && !time) return undefined;
+      return { key, name: flow.name, time, subtitle };
+    }
+    const item = (props.rosterItems ?? []).find((entry) => `${entry.kind}:${entry.id}` === key);
+    if (!item) return undefined;
+    const state = props.entityState(item.kind, item.id);
+    const activeToolLabel = props.activeToolByEntity?.get(key);
+    const time =
+      state === 'working' || state === 'thinking'
+        ? ''
+        : formatCompactListTime(item.kind === 'bot' ? item.bot.lastActivityAt : item.updatedAt, language(), t);
+    const subtitle =
+      item.kind === 'bot'
+        ? resolveBotRowSubtitle({
+            state,
+            activeToolLabel,
+            lastMessagePreview: item.bot.lastMessagePreview,
+            language: language(),
+            t,
+          })
+        : resolveBotRowSubtitle({
+            state,
+            activeToolLabel,
+            lastMessagePreview: item.groupChat.lastMessagePreview || item.title,
+            language: language(),
+            t,
+          }) || item.title;
+    if (!subtitle && !time) return undefined;
+    return { key, name: item.name, time, subtitle };
   });
-
-  function showPreview(data: PinnedPreviewData) {
-    setHoveredPreview(data);
-  }
-
-  function clearPreview(key: string) {
-    setHoveredPreview((current) => (current?.key === key ? undefined : current));
-  }
 
   function formatUnreadBadge(count: number): string {
     return count > 99 ? '99+' : String(count);
   }
 
   return (
-    <section class="sidebar-pinned-dock" aria-label={t('desktop.nav.pinned')}>
+    <section ref={dockEl} class="sidebar-pinned-dock" aria-label={t('desktop.nav.pinned')}>
       <div class="sidebar-group-label sidebar-pinned-header">
         <span class="sidebar-pinned-header-icon" aria-hidden="true">
           <Icon name="pin" size="xs" />
@@ -106,7 +220,7 @@ export function SidebarPinnedDock(props: {
         <span>{t('desktop.nav.pinned')}</span>
       </div>
 
-      <div class="sidebar-pinned-grid" onPointerLeave={() => setHoveredPreview(undefined)}>
+      <div class="sidebar-pinned-grid" onPointerLeave={() => clearPreview()}>
         <Show
           when={props.mode === 'roster'}
           fallback={
@@ -116,18 +230,6 @@ export function SidebarPinnedDock(props: {
                 const selected = () => props.selectedFlow === flow().id;
                 const state = () => props.entityState('flow', flow().id);
                 const menuOpen = () => props.isMenuOpen('flow', flow().id);
-                const time = () => formatCompactListTime(flow().latestRunAt ?? flow().updatedAt, language(), t);
-                const subtitle = () =>
-                  resolveFlowRowSubtitle({
-                    state: state(),
-                    paused: flow().paused,
-                    latestRunStatus: flow().latestRunStatus,
-                    latestRunAt: flow().latestRunAt,
-                    activeStepProgress: flow().activeStepProgress,
-                    fallbackTitle: flow().title,
-                    language: language(),
-                    t,
-                  });
                 const isDraggingSelf = () => props.drag.draggingFlowId() === flow().id;
                 const dropBefore = () =>
                   props.drag.dropIndicator()?.key === key() && props.drag.dropIndicator()?.placement === 'before';
@@ -148,13 +250,11 @@ export function SidebarPinnedDock(props: {
                       },
                     ]}
                     draggable={props.canReorderPins ? 'true' : 'false'}
-                    onPointerEnter={() =>
-                      showPreview({ key: key(), name: flow().name, time: time(), subtitle: subtitle() })
-                    }
+                    onPointerEnter={(e) => scheduleHoverPreview(key(), e.currentTarget)}
                     onPointerLeave={() => clearPreview(key())}
                     onDragStart={(e) => {
                       if (!props.canReorderPins) return;
-                      setHoveredPreview(undefined);
+                      clearPreview();
                       props.drag.setDraggingFlowId(flow().id);
                       e.dataTransfer?.setData('text/plain', `flow:${flow().id}`);
                     }}
@@ -164,6 +264,7 @@ export function SidebarPinnedDock(props: {
                     onDragEnd={props.drag.clearDrag}
                     onContextMenu={(e) => {
                       if (props.canOpenMenu) {
+                        clearPreview();
                         const current = flow();
                         props.onOpenMenu(e, { kind: 'flow', id: current.id, groupId: current.groupId });
                       }
@@ -173,10 +274,18 @@ export function SidebarPinnedDock(props: {
                       class="sidebar-pinned-link"
                       href={href(`flows/${flow().id}`)}
                       aria-current={selected() ? 'page' : undefined}
-                      title={flow().name}
-                      onFocus={() => showPreview({ key: key(), name: flow().name, time: time(), subtitle: subtitle() })}
+                      aria-describedby={activePreview()?.key === key() ? tooltipId : undefined}
+                      onFocus={(e) => {
+                        const tile = e.currentTarget.closest<HTMLElement>('.sidebar-pinned-tile');
+                        if (tile && e.currentTarget.matches(':focus-visible')) {
+                          showImmediatePreview(key(), tile);
+                        }
+                      }}
                       onBlur={() => clearPreview(key())}
-                      onClick={props.onNavigate}
+                      onClick={() => {
+                        clearPreview();
+                        props.onNavigate();
+                      }}
                     >
                       <span class="sidebar-pinned-avatar-wrap">
                         <FlowAvatar flow={flow()} size="lg" state={state()} />
@@ -192,6 +301,7 @@ export function SidebarPinnedDock(props: {
                         title={t('desktop.nav.organize')}
                         aria-expanded={menuOpen() ? 'true' : 'false'}
                         onClick={(e) => {
+                          clearPreview();
                           const current = flow();
                           props.onOpenMenu(e, { kind: 'flow', id: current.id, groupId: current.groupId });
                         }}
@@ -217,35 +327,6 @@ export function SidebarPinnedDock(props: {
               const state = () => props.entityState(item().kind, item().id);
               const menuOpen = () => props.isMenuOpen(item().kind, item().id);
               const unread = () => (selected() ? 0 : item().unreadCount);
-              const time = () => {
-                const current = item();
-                const s = state();
-                if (s === 'working' || s === 'thinking') return '';
-                const ts = current.kind === 'bot' ? current.bot.lastActivityAt : current.updatedAt;
-                return formatCompactListTime(ts, language(), t);
-              };
-              const subtitle = () => {
-                const current = item();
-                const activeToolLabel = props.activeToolByEntity?.get(key());
-                if (current.kind === 'bot') {
-                  return resolveBotRowSubtitle({
-                    state: state(),
-                    activeToolLabel,
-                    lastMessagePreview: current.bot.lastMessagePreview,
-                    language: language(),
-                    t,
-                  });
-                }
-                return (
-                  resolveBotRowSubtitle({
-                    state: state(),
-                    activeToolLabel,
-                    lastMessagePreview: current.groupChat.lastMessagePreview || current.title,
-                    language: language(),
-                    t,
-                  }) || current.title
-                );
-              };
               const linkHref = () => {
                 const current = item();
                 return current.kind === 'bot' ? href(`bots/${current.id}`) : href(`groups/${current.id}`);
@@ -271,13 +352,11 @@ export function SidebarPinnedDock(props: {
                     },
                   ]}
                   draggable={props.canReorderPins ? 'true' : 'false'}
-                  onPointerEnter={() =>
-                    showPreview({ key: key(), name: item().name, time: time(), subtitle: subtitle() })
-                  }
+                  onPointerEnter={(e) => scheduleHoverPreview(key(), e.currentTarget)}
                   onPointerLeave={() => clearPreview(key())}
                   onDragStart={(e) => {
                     if (!props.canReorderPins) return;
-                    setHoveredPreview(undefined);
+                    clearPreview();
                     const current = item();
                     props.drag.setDraggingItem({ kind: current.kind, id: current.id });
                     e.dataTransfer?.setData('text/plain', `${current.kind}:${current.id}`);
@@ -288,6 +367,7 @@ export function SidebarPinnedDock(props: {
                   onDragEnd={props.drag.clearDrag}
                   onContextMenu={(e) => {
                     if (props.canOpenMenu) {
+                      clearPreview();
                       const current = item();
                       props.onOpenMenu(e, { kind: current.kind, id: current.id, groupId: current.groupId });
                     }
@@ -297,10 +377,18 @@ export function SidebarPinnedDock(props: {
                     class="sidebar-pinned-link"
                     href={linkHref()}
                     aria-current={selected() ? 'page' : undefined}
-                    title={item().name}
-                    onFocus={() => showPreview({ key: key(), name: item().name, time: time(), subtitle: subtitle() })}
+                    aria-describedby={activePreview()?.key === key() ? tooltipId : undefined}
+                    onFocus={(e) => {
+                      const tile = e.currentTarget.closest<HTMLElement>('.sidebar-pinned-tile');
+                      if (tile && e.currentTarget.matches(':focus-visible')) {
+                        showImmediatePreview(key(), tile);
+                      }
+                    }}
                     onBlur={() => clearPreview(key())}
-                    onClick={props.onNavigate}
+                    onClick={() => {
+                      clearPreview();
+                      props.onNavigate();
+                    }}
                   >
                     <span class="sidebar-pinned-avatar-wrap">
                       <Show
@@ -326,6 +414,9 @@ export function SidebarPinnedDock(props: {
                       </Show>
                     </span>
                     <span class={['sidebar-pinned-name', { 'is-unread': unread() > 0 }]}>{item().name}</span>
+                    <Show when={unread() > 0}>
+                      <span class="sr-only">{t('desktop.nav.collapsedGroupUnread', { count: unread() })}</span>
+                    </Show>
                   </a>
 
                   <Show when={props.canOpenMenu}>
@@ -336,6 +427,7 @@ export function SidebarPinnedDock(props: {
                       title={t('desktop.nav.organize')}
                       aria-expanded={menuOpen() ? 'true' : 'false'}
                       onClick={(e) => {
+                        clearPreview();
                         const current = item();
                         props.onOpenMenu(e, { kind: current.kind, id: current.id, groupId: current.groupId });
                       }}
@@ -350,10 +442,15 @@ export function SidebarPinnedDock(props: {
         </Show>
       </div>
 
-      {/* Floating non-shifting hover/focus preview bar */}
-      <Show when={visiblePreview()}>
+      {/* Floating non-shifting hover/focus preview tooltip anchored to the triggering tile */}
+      <Show when={activePreview()}>
         {(preview) => (
-          <div class="sidebar-pinned-preview" role="status" aria-live="polite">
+          <div
+            id={tooltipId}
+            class={['sidebar-pinned-preview', { 'is-above': previewPlacement().placement === 'above' }]}
+            style={{ top: `${previewPlacement().top}px` }}
+            role="tooltip"
+          >
             <span class="sidebar-pinned-preview-meta">
               <strong>{preview().name}</strong>
               <Show when={preview().time}>

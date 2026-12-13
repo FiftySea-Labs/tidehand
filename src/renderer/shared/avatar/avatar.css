@@ -39,6 +39,10 @@
 .sidebar-pinned-tile:hover:not(.is-selected) .entity-avatar {
   --av-cut: var(--hover);
 }
+:root[data-theme="dark"] .sidebar-row-wrap:hover .sidebar-row:not([aria-current="page"]) .entity-avatar,
+:root[data-theme="dark"] .sidebar-pinned-tile:hover:not(.is-selected) .entity-avatar {
+  --av-cut: var(--raised);
+}
 .sidebar-row[aria-current="page"] .entity-avatar,
 .sidebar-pinned-tile.is-selected .entity-avatar {
   --av-cut: var(--raised);

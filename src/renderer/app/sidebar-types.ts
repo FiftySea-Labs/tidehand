@@ -56,5 +56,5 @@ export type SidebarFilterPillEntry = {
   name: string;
   count: number;
   unreadCount: number;
-  hasAttention: boolean;
+  attentionTier: 'decide' | 'fix' | null;
 };

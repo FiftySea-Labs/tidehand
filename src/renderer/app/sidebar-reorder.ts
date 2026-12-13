@@ -7,15 +7,15 @@ export function resolveDropPlacement(clientY: number, rect: { top: number; heigh
 }
 
 /**
- * Resolves drop placement for horizontal pinned dock tiles while staying compatible with
- * vertical fallback coordinates (such as keyboard/synthetic tests that only supply clientY).
+ * Resolves drop placement for roughly square pinned dock tiles using horizontal midpoint,
+ * falling back to vertical midpoint for wide list rows or vertical-only synthetic events.
  */
 export function resolveTileDropPlacement(
   point: { clientX: number; clientY: number },
   rect: { left: number; width: number; top: number; height: number },
 ): DropPlacement {
-  const horizontalHit =
-    rect.width > 0 && rect.width < 150 && point.clientX >= rect.left && point.clientX <= rect.left + rect.width;
+  const isTileGeometry = rect.width > 0 && rect.height > 0 && rect.width <= rect.height * 1.8;
+  const horizontalHit = isTileGeometry && point.clientX >= rect.left && point.clientX <= rect.left + rect.width;
   if (horizontalHit) {
     return point.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
   }

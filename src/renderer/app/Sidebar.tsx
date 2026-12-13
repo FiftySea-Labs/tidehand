@@ -9,6 +9,7 @@ import { Collapse } from '../ui/Collapse';
 import { ChoiceGroup } from '../ui/components';
 import { Icon } from '../ui/icons';
 import { EntityActionMenu } from './EntityActionMenu';
+import { SidebarFocusedGroup } from './SidebarFocusedGroup';
 import { SidebarFooter } from './SidebarFooter';
 import { SidebarGroupFilterBar } from './SidebarGroupFilterBar';
 import { SidebarGroupMenu, type SidebarGroupMenuState } from './SidebarGroupMenu';
@@ -179,12 +180,16 @@ export function Sidebar(props: {
   const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
   const manualRank = createMemo(() => {
     const map = new Map<string, number>();
-    (props.itemOrder ?? []).forEach((ref, idx) => map.set(`${ref.kind}:${ref.id}`, idx));
+    for (const [idx, ref] of (props.itemOrder ?? []).entries()) {
+      map.set(`${ref.kind}:${ref.id}`, idx);
+    }
     return map;
   });
   const pinRank = createMemo(() => {
     const map = new Map<string, number>();
-    (props.pinOrder ?? []).forEach((ref, idx) => map.set(`${ref.kind}:${ref.id}`, idx));
+    for (const [idx, ref] of (props.pinOrder ?? []).entries()) {
+      map.set(`${ref.kind}:${ref.id}`, idx);
+    }
     return map;
   });
 
@@ -273,25 +278,38 @@ export function Sidebar(props: {
   const validGroupIds = createMemo(() => new Set(botGroups().map((g) => g.id)));
   const hasGroups = () => botGroups().length > 0;
 
+  function countRosterUnread(items: readonly UnifiedRosterItem[]): number {
+    let total = 0;
+    for (const item of items) {
+      const selected = item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
+      if (!selected) total += item.unreadCount;
+    }
+    return total;
+  }
+
+  function resolveAttentionTierForKeys(
+    entries: readonly { kind: 'bot' | 'group' | 'flow'; id: string }[],
+  ): 'decide' | 'fix' | null {
+    let tier: 'decide' | 'fix' | null = null;
+    for (const entry of entries) {
+      const att = attentionFor(entry.kind, entry.id);
+      if (att?.tier === 'decide') return 'decide';
+      if (att?.tier === 'fix' || isWaiting(entry.kind, entry.id)) {
+        tier = 'fix';
+      }
+    }
+    return tier;
+  }
+
   const groupedSections = createMemo(() =>
-    botGroups().map((group) => {
-      const items = regularRoster().filter((item) => item.groupId === group.id);
-      const unreadCount = items.reduce((sum, item) => {
-        const selected = item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
-        return sum + (selected ? 0 : item.unreadCount);
-      }, 0);
-      return { group, items, unreadCount };
-    }),
+    botGroups().map((group) => ({
+      group,
+      items: regularRoster().filter((item) => item.groupId === group.id),
+    })),
   );
 
   const ungroupedItems = createMemo(() =>
     regularRoster().filter((item) => !item.groupId || !validGroupIds().has(item.groupId)),
-  );
-  const ungroupedUnreadCount = createMemo(() =>
-    ungroupedItems().reduce((sum, item) => {
-      const selected = item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
-      return sum + (selected ? 0 : item.unreadCount);
-    }, 0),
   );
 
   const waitingFlows = createMemo(() =>
@@ -348,18 +366,24 @@ export function Sidebar(props: {
     if (props.kind === 'bots') {
       return botGroups().map((group) => {
         const members = allRosterItems().filter((item) => item.groupId === group.id);
-        const unreadCount = members.reduce((sum, item) => {
-          const selected = item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
-          return sum + (selected ? 0 : item.unreadCount);
-        }, 0);
-        const hasAttention = members.some((item) => isWaiting(item.kind, item.id));
-        return { id: group.id, name: group.name, count: members.length, unreadCount, hasAttention };
+        return {
+          id: group.id,
+          name: group.name,
+          count: members.length,
+          unreadCount: countRosterUnread(members),
+          attentionTier: resolveAttentionTierForKeys(members),
+        };
       });
     }
     return flowGroups().map((group) => {
       const members = props.flows.filter((flow) => flow.groupId === group.id);
-      const hasAttention = members.some((flow) => isWaiting('flow', flow.id));
-      return { id: group.id, name: group.name, count: members.length, unreadCount: 0, hasAttention };
+      return {
+        id: group.id,
+        name: group.name,
+        count: members.length,
+        unreadCount: 0,
+        attentionTier: resolveAttentionTierForKeys(members.map((flow) => ({ kind: 'flow' as const, id: flow.id }))),
+      };
     });
   });
 
@@ -368,8 +392,19 @@ export function Sidebar(props: {
     if (!filterId || props.kind !== 'bots') return undefined;
     const group = botGroups().find((g) => g.id === filterId);
     if (!group) return undefined;
-    const items = sortItems(allRosterItems().filter((item) => item.groupId === filterId));
-    return { group, items };
+    const members = allRosterItems().filter((item) => item.groupId === filterId);
+    const waiting = members
+      .filter((item) => isWaiting(item.kind, item.id))
+      .sort((a, b) => {
+        const ea = attentionFor(a.kind, a.id);
+        const eb = attentionFor(b.kind, b.id);
+        if (ea && eb) return compareEntityAttention(ea, eb);
+        if (ea) return -1;
+        if (eb) return 1;
+        return b.updatedAt - a.updatedAt;
+      });
+    const rest = sortItems(members.filter((item) => !isWaiting(item.kind, item.id)));
+    return { group, items: [...waiting, ...rest] };
   });
 
   const focusedFlowSection = createMemo(() => {
@@ -377,8 +412,19 @@ export function Sidebar(props: {
     if (!filterId || props.kind !== 'flows') return undefined;
     const group = flowGroups().find((g) => g.id === filterId);
     if (!group) return undefined;
-    const items = props.flows.filter((flow) => flow.groupId === filterId);
-    return { group, items };
+    const members = props.flows.filter((flow) => flow.groupId === filterId);
+    const waiting = members
+      .filter((flow) => isWaiting('flow', flow.id))
+      .sort((a, b) => {
+        const ea = attentionFor('flow', a.id);
+        const eb = attentionFor('flow', b.id);
+        if (ea && eb) return compareEntityAttention(ea, eb);
+        if (ea) return -1;
+        if (eb) return 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      });
+    const rest = members.filter((flow) => !isWaiting('flow', flow.id));
+    return { group, items: [...waiting, ...rest] };
   });
 
   function openRowMenu(event: MouseEvent, item: SidebarMenuTarget) {
@@ -416,20 +462,30 @@ export function Sidebar(props: {
   const isRowMenuOpen = (kind: 'bot' | 'group' | 'flow', id: string) =>
     contextMenu()?.item.kind === kind && contextMenu()?.item.id === id;
 
-  function renderFlowRow(flow: () => SidebarEntityRow, waiting = false) {
+  function renderFlowRow(
+    flow: () => SidebarEntityRow,
+    waitingInput: boolean | (() => boolean) = false,
+    inFocusedGroup = false,
+  ) {
     const key = () => `flow:${flow().id}`;
     const pinned = () => isPinned('flow', flow().id);
+    const waiting = () => (typeof waitingInput === 'function' ? waitingInput() : waitingInput);
     return (
       <SidebarFlowRow
         flow={flow()}
-        waiting={waiting}
+        waiting={waiting()}
+        showPinnedMark={inFocusedGroup}
         isSelected={props.selectedFlow === flow().id}
         isPinned={pinned()}
         isMenuOpen={isRowMenuOpen('flow', flow().id)}
-        isSettledGrace={waiting && isSettledGrace(key())}
+        isSettledGrace={waiting() && isSettledGrace(key())}
         attention={attentionFor('flow', flow().id)}
         state={entityState('flow', flow().id)}
-        canDrag={!waiting && (canManageFlowGroups() || (pinned() && Boolean(props.onReorderPins)))}
+        canDrag={
+          !waiting() &&
+          !(inFocusedGroup && pinned()) &&
+          (canManageFlowGroups() || (pinned() && Boolean(props.onReorderPins)))
+        }
         canOpenMenu={Boolean(props.onTogglePin) || canManageFlowGroups()}
         drag={drag}
         onOpenMenu={openRowMenu}
@@ -438,9 +494,14 @@ export function Sidebar(props: {
     );
   }
 
-  function renderRosterRow(item: () => UnifiedRosterItem, inAttention = false) {
+  function renderRosterRow(
+    item: () => UnifiedRosterItem,
+    inAttentionInput: boolean | (() => boolean) = false,
+    inFocusedGroup = false,
+  ) {
     const key = () => `${item().kind}:${item().id}`;
     const pinned = () => isPinned(item().kind, item().id);
+    const inAttention = () => (typeof inAttentionInput === 'function' ? inAttentionInput() : inAttentionInput);
     const selected = () => {
       const current = item();
       return current.kind === 'bot' ? props.selectedBot === current.id : props.selectedGroupChat === current.id;
@@ -448,16 +509,18 @@ export function Sidebar(props: {
     return (
       <SidebarRosterRow
         item={item()}
-        inAttention={inAttention}
+        inAttention={inAttention()}
+        showPinnedMark={inFocusedGroup}
         isSelected={selected()}
         isPinned={pinned()}
         isMenuOpen={isRowMenuOpen(item().kind, item().id)}
-        isSettledGrace={inAttention && isSettledGrace(key())}
+        isSettledGrace={inAttention() && isSettledGrace(key())}
         attention={attentionFor(item().kind, item().id)}
         state={entityState(item().kind, item().id)}
         activeToolLabel={props.activeToolByEntity?.get(key())}
         canDrag={
-          !inAttention &&
+          !inAttention() &&
+          !(inFocusedGroup && pinned()) &&
           (canManageGroups() || Boolean(props.onReorderItems) || (pinned() && Boolean(props.onReorderPins)))
         }
         canOpenMenu={canManageGroups() || Boolean(props.onTogglePin)}
@@ -574,52 +637,34 @@ export function Sidebar(props: {
                 fallback={
                   <Show when={focusedFlowSection()}>
                     {(focused) => (
-                      <div class="sidebar-folder-section is-focused-group" data-flow-group-id={focused().group.id}>
-                        <div
-                          class={[
-                            'sidebar-folder-header',
-                            { 'is-menu-open': isGroupMenuOpen('flow_group', focused().group.id) },
-                          ]}
-                          onContextMenu={(e) => {
-                            if (canManageFlowGroups()) {
-                              openGroupMenuFromContext(e, {
-                                kind: 'flow_group',
-                                group: focused().group,
-                                anchorPoint: { x: e.clientX, y: e.clientY },
-                              });
-                            }
-                          }}
-                        >
-                          <span class="sidebar-folder-toggle is-static">
-                            <span class="sidebar-folder-name">{focused().group.name}</span>
-                            <span class="sidebar-folder-count">{focused().items.length}</span>
-                          </span>
-                          <Show when={canManageFlowGroups()}>
-                            <div class="sidebar-folder-actions">
-                              <button
-                                type="button"
-                                class="sidebar-folder-action-btn"
-                                aria-haspopup="menu"
-                                aria-expanded={isGroupMenuOpen('flow_group', focused().group.id) ? 'true' : 'false'}
-                                aria-label={t('common.action.moreActions')}
-                                title={t('common.action.moreActions')}
-                                onClick={(e) =>
-                                  openGroupMenuFromClick(e, {
-                                    kind: 'flow_group',
-                                    group: focused().group,
-                                    anchorEl: e.currentTarget,
-                                  })
-                                }
-                              >
-                                <Icon name="more" size="sm" />
-                              </button>
-                            </div>
-                          </Show>
-                        </div>
+                      <SidebarFocusedGroup
+                        dataGroupAttr="flow"
+                        groupId={focused().group.id}
+                        groupName={focused().group.name}
+                        count={focused().items.length}
+                        canManage={canManageFlowGroups()}
+                        isMenuOpen={isGroupMenuOpen('flow_group', focused().group.id)}
+                        onPointerEnter={() => setAttentionHovered(true)}
+                        onPointerLeave={() => setAttentionHovered(false)}
+                        onContextMenu={(e) =>
+                          openGroupMenuFromContext(e, {
+                            kind: 'flow_group',
+                            group: focused().group,
+                            anchorPoint: { x: e.clientX, y: e.clientY },
+                          })
+                        }
+                        onOpenMenuClick={(e) =>
+                          openGroupMenuFromClick(e, {
+                            kind: 'flow_group',
+                            group: focused().group,
+                            anchorEl: e.currentTarget,
+                          })
+                        }
+                      >
                         <For each={focused().items} keyed={(flow) => flow.id}>
-                          {(flow) => renderFlowRow(flow, isWaiting('flow', flow().id))}
+                          {(flow) => renderFlowRow(flow, () => isWaiting('flow', flow().id), true)}
                         </For>
-                      </div>
+                      </SidebarFocusedGroup>
                     )}
                   </Show>
                 }
@@ -842,52 +887,34 @@ export function Sidebar(props: {
               fallback={
                 <Show when={focusedRosterSection()}>
                   {(focused) => (
-                    <div class="sidebar-folder-section is-focused-group" data-group-id={focused().group.id}>
-                      <div
-                        class={[
-                          'sidebar-folder-header',
-                          { 'is-menu-open': isGroupMenuOpen('bot_group', focused().group.id) },
-                        ]}
-                        onContextMenu={(e) => {
-                          if (canManageGroups()) {
-                            openGroupMenuFromContext(e, {
-                              kind: 'bot_group',
-                              group: focused().group,
-                              anchorPoint: { x: e.clientX, y: e.clientY },
-                            });
-                          }
-                        }}
-                      >
-                        <span class="sidebar-folder-toggle is-static">
-                          <span class="sidebar-folder-name">{focused().group.name}</span>
-                          <span class="sidebar-folder-count">{focused().items.length}</span>
-                        </span>
-                        <Show when={canManageGroups()}>
-                          <div class="sidebar-folder-actions">
-                            <button
-                              type="button"
-                              class="sidebar-folder-action-btn"
-                              aria-haspopup="menu"
-                              aria-expanded={isGroupMenuOpen('bot_group', focused().group.id) ? 'true' : 'false'}
-                              aria-label={t('common.action.moreActions')}
-                              title={t('common.action.moreActions')}
-                              onClick={(e) =>
-                                openGroupMenuFromClick(e, {
-                                  kind: 'bot_group',
-                                  group: focused().group,
-                                  anchorEl: e.currentTarget,
-                                })
-                              }
-                            >
-                              <Icon name="more" size="sm" />
-                            </button>
-                          </div>
-                        </Show>
-                      </div>
+                    <SidebarFocusedGroup
+                      dataGroupAttr="bot"
+                      groupId={focused().group.id}
+                      groupName={focused().group.name}
+                      count={focused().items.length}
+                      canManage={canManageGroups()}
+                      isMenuOpen={isGroupMenuOpen('bot_group', focused().group.id)}
+                      onPointerEnter={() => setAttentionHovered(true)}
+                      onPointerLeave={() => setAttentionHovered(false)}
+                      onContextMenu={(e) =>
+                        openGroupMenuFromContext(e, {
+                          kind: 'bot_group',
+                          group: focused().group,
+                          anchorPoint: { x: e.clientX, y: e.clientY },
+                        })
+                      }
+                      onOpenMenuClick={(e) =>
+                        openGroupMenuFromClick(e, {
+                          kind: 'bot_group',
+                          group: focused().group,
+                          anchorEl: e.currentTarget,
+                        })
+                      }
+                    >
                       <For each={focused().items} keyed={(item) => `${item.kind}:${item.id}`}>
-                        {(item) => renderRosterRow(item, isWaiting(item().kind, item().id))}
+                        {(item) => renderRosterRow(item, () => isWaiting(item().kind, item().id), true)}
                       </For>
-                    </div>
+                    </SidebarFocusedGroup>
                   )}
                 </Show>
               }
@@ -950,7 +977,8 @@ export function Sidebar(props: {
                 <For each={groupedSections()} keyed={(section) => section.group.id}>
                   {(section) => {
                     const isCollapsed = () => collapsedIds().has(section().group.id);
-                    const showCollapsedUnread = () => isCollapsed() && section().unreadCount > 0;
+                    const unreadCount = () => countRosterUnread(section().items);
+                    const showCollapsedUnread = () => isCollapsed() && unreadCount() > 0;
                     return (
                       <div class="sidebar-folder-section" data-group-id={section().group.id}>
                         <div
@@ -1007,7 +1035,10 @@ export function Sidebar(props: {
                             <span class="sidebar-folder-count">{section().items.length}</span>
                             <Show when={showCollapsedUnread()}>
                               <span class="sidebar-folder-unread-meta">
-                                {t('desktop.nav.collapsedGroupUnread', { count: section().unreadCount })}
+                                <span class="sidebar-folder-unread-text">
+                                  {t('desktop.nav.collapsedGroupUnread', { count: unreadCount() })}
+                                </span>
+                                <span class="sidebar-folder-unread-dot" aria-hidden="true" />
                               </span>
                             </Show>
                           </button>
@@ -1052,7 +1083,8 @@ export function Sidebar(props: {
                         {
                           'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__',
                           'is-collapsed': collapsedIds().has('__ungrouped__'),
-                          'has-collapsed-unread': collapsedIds().has('__ungrouped__') && ungroupedUnreadCount() > 0,
+                          'has-collapsed-unread':
+                            collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0,
                         },
                       ]}
                       onDragOver={(e) => {
@@ -1079,9 +1111,12 @@ export function Sidebar(props: {
                         </span>
                         <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
                         <span class="sidebar-folder-count">{ungroupedItems().length}</span>
-                        <Show when={collapsedIds().has('__ungrouped__') && ungroupedUnreadCount() > 0}>
+                        <Show when={collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0}>
                           <span class="sidebar-folder-unread-meta">
-                            {t('desktop.nav.collapsedGroupUnread', { count: ungroupedUnreadCount() })}
+                            <span class="sidebar-folder-unread-text">
+                              {t('desktop.nav.collapsedGroupUnread', { count: countRosterUnread(ungroupedItems()) })}
+                            </span>
+                            <span class="sidebar-folder-unread-dot" aria-hidden="true" />
                           </span>
                         </Show>
                       </button>

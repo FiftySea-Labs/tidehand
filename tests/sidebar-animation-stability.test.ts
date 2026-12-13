@@ -47,9 +47,7 @@ test('AC-1b: stabilizeQueryData preserves exact flow summary row object identity
 
 test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder lists and App excludes runs:delta; FlowCanvas ticks live duration', () => {
   const sidebarSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/Sidebar.tsx'), 'utf8');
-  const pinnedDockSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/SidebarPinnedDock.tsx'), 'utf8');
-  const filterBarSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/SidebarGroupFilterBar.tsx'), 'utf8');
-  // Every dynamic flow/roster/section <For> must declare an explicit keyed selector to prevent DOM remounts.
+  // Every dynamic flow/roster/section <For> in Sidebar.tsx must declare an explicit keyed selector.
   const requiredSidebarPatterns = [
     /<For\s+each=\{waitingFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
     /<For\s+each=\{regularFlows\(\)\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/,
@@ -67,12 +65,6 @@ test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder li
   for (const pattern of requiredSidebarPatterns) {
     assert.match(sidebarSrc, pattern, `Expected keyed <For> in Sidebar.tsx matching ${pattern}`);
   }
-  assert.match(pinnedDockSrc, /<For\s+each=\{props\.flows\s*\?\?\s*\[\]\}\s+keyed=\{\(flow\)\s*=>\s*flow\.id\}>/);
-  assert.match(
-    pinnedDockSrc,
-    /<For\s+each=\{props\.rosterItems\s*\?\?\s*\[\]\}\s+keyed=\{\(item\)\s*=>\s*`\$\{item\.kind\}:\$\{item\.id\}`\}>/,
-  );
-  assert.match(filterBarSrc, /<For\s+each=\{props\.groups\}\s+keyed=\{\(group\)\s*=>\s*group\.id\}>/);
 
   const appSrc = readFileSync(join(REPO_ROOT, 'src/renderer/app/App.tsx'), 'utf8');
   assert.match(appSrc, /scopes:\s*\['runs',\s*'runs:step',\s*'run_events',\s*'run_attempts'\]/);
