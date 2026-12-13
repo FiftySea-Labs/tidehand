@@ -31,6 +31,7 @@ import {
   FLOW_NO_UPDATE_SPEC,
   SCHEDULE_NO_UPDATE_SPEC,
   SCHEDULE_OPEN_ITEM_SPEC,
+  SCHEDULE_REPORT_FAILURE_SPEC,
 } from './flow-runtime-tools';
 import type { listRunGrants } from './grant-handlers';
 import {
@@ -41,7 +42,12 @@ import {
   SESSION_HISTORY_READ_SPEC,
   SESSION_HISTORY_SEARCH_SPEC,
 } from './memory-tools';
-import { RENDER_HTML_PREVIEW_SPEC, RENDER_INTERACTIVE_CARD_SPEC, supportsInteractiveCard } from './presentation-tools';
+import {
+  HTML_PREVIEW_SPEC,
+  RENDER_HTML_PREVIEW_SPEC,
+  RENDER_INTERACTIVE_CARD_SPEC,
+  supportsInteractiveCard,
+} from './presentation-tools';
 import type { createSecurityStampValidator } from './security-stamps';
 import { isAllowedFlowToolStepName } from './tool-allowlists';
 import { ASK_USER_SPEC } from '../ask-user-tool';
@@ -50,6 +56,7 @@ import {
   CANCEL_BOT_TASK_SPEC,
   GET_BOT_TASK_SPEC,
   MANAGE_GROUP_CHAT_SPEC,
+  MESSAGE_SIDE_TASK_SPEC,
   START_BOT_TASK_SPEC,
   START_SIDE_TASK_SPEC,
 } from '../bot-collab-tools';
@@ -67,6 +74,7 @@ import { CODE_NAV_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
 import type { FlowStep } from '../flows';
 import { HTTP_REQUEST_SPEC } from '../http-request-tool';
+import { GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import type { createMcp, McpServerRecord } from '../mcp';
 import { OFFER_MOBILE_ACTIONS_SPEC } from '../mobile-action-tools';
 import {
@@ -82,6 +90,7 @@ import {
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_SHEET_SPEC,
+  DOCS_RENDER_PDF_SPEC,
 } from '../office-docs-tools';
 import {
   isBackgroundProactiveEligibleRun,
@@ -94,6 +103,7 @@ import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } 
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
 import { SETTINGS_TOOL_SPECS } from '../settings-tools';
 import { RUN_SHELL_SPEC } from '../shell-tool';
+import { TERMINAL_TOOL_SPECS } from '../terminal-tools';
 import {
   BIND_SKILL_SPEC,
   CREATE_SKILL_SPEC,
@@ -240,7 +250,32 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     },
   });
 
+  const isReadOnlyRun = run.request.origin?.readOnlyOnly === true;
+  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && isReadOnlyRun;
+  const isReadOnlySpecAllowed = (spec: BuiltinToolSpec): boolean => {
+    if (!isReadOnlyRun) return true;
+    if (spec.domain === 'mcp') return true;
+    if (
+      isReadOnlyHeartbeat &&
+      (spec.name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
+        spec.name === PROACTIVE_QUEUE_BRIEFING_SPEC.name ||
+        spec.name === PROACTIVE_STAY_SILENT_SPEC.name)
+    ) {
+      return true;
+    }
+    return (
+      spec.annotations.readOnlyHint === true &&
+      spec.name !== INVOKE_FLOW_SPEC.name &&
+      spec.name !== INVOKE_BOT_SPEC.name &&
+      spec.name !== DELEGATE_TO_BOT_SPEC.name &&
+      spec.name !== START_BOT_TASK_SPEC.name &&
+      spec.name !== START_SIDE_TASK_SPEC.name &&
+      spec.name !== MESSAGE_SIDE_TASK_SPEC.name
+    );
+  };
+
   const registerSpec = (spec: BuiltinToolSpec) => {
+    if (!isReadOnlySpecAllowed(spec)) return;
     allBuiltinSpecs.push(spec);
     if (spec.exposure === 'deferred') {
       deferredSpecs.push(spec);
@@ -249,14 +284,12 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     }
   };
 
-  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
-
   if (capSnapshot.byId.web.ready) {
     if (extras?.webSearch) {
       registerSpec(WEB_SEARCH_SPEC);
     }
     registerSpec(WEB_FETCH_SPEC);
-    if (!isReadOnlyHeartbeat) {
+    if (!isReadOnlyRun) {
       registerSpec(HTTP_REQUEST_SPEC);
     }
     if (extras?.vault && !nonOwner && !isExternalGroupChannel(run)) {
@@ -265,8 +298,12 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     registerSpec(READ_TOOL_RESULT_SPEC);
     if (extras?.stageRunAttachment) {
       registerSpec(ATTACH_FILE_SPEC);
+      if (!isReadOnlyRun && !isGroupChannel) {
+        registerSpec(GENERATE_IMAGE_SPEC);
+      }
     }
     registerSpec(RENDER_HTML_PREVIEW_SPEC);
+    registerSpec(HTML_PREVIEW_SPEC);
     const interactiveBotMessage = isInteractiveBotMessage(run);
     const interactiveOwner = isInteractiveOwnerTurn(run, policy);
     if (run.request.executor.kind === 'bot') {
@@ -277,7 +314,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(DELETE_FLOW_SPEC);
         }
       }
-      if (!isReadOnlyHeartbeat && !isGroupChannel && !isExternalNonOwner) {
+      if (!isReadOnlyRun && !isGroupChannel && !isExternalNonOwner) {
         registerSpec(INVOKE_FLOW_SPEC);
       }
       if (
@@ -332,7 +369,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
         if (extras?.bots) {
           if (capSnapshot.byId.session.ready) {
-            registerSpec(START_SIDE_TASK_SPEC);
+            if (!isReadOnlyRun) {
+              registerSpec(START_SIDE_TASK_SPEC);
+              registerSpec(MESSAGE_SIDE_TASK_SPEC);
+            }
             for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
           }
           if (!nonOwner && !isGroupChannel) {
@@ -373,16 +413,16 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
       }
       if (extras?.bots && !isExternalNonOwner) {
-        if (capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat) {
+        if (capSnapshot.byId.bot_collab.ready && !isReadOnlyRun) {
           registerSpec(GET_BOT_SPEC);
           registerSpec(DELEGATE_TO_BOT_SPEC);
-        } else if (isReadOnlyHeartbeat && !nonOwner && !isGroupChannel) {
+        } else if (isReadOnlyRun && !nonOwner && !isGroupChannel) {
           registerSpec(GET_BOT_SPEC);
         }
       }
       if (
         extras?.bots &&
-        !isReadOnlyHeartbeat &&
+        !isReadOnlyRun &&
         !isGroupChannel &&
         !isExternalNonOwner &&
         run.request.trigger === 'bot_message'
@@ -404,6 +444,9 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
       if (run.request.trigger === 'schedule') {
         registerSpec(SCHEDULE_NO_UPDATE_SPEC);
+      }
+      if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
+        registerSpec(SCHEDULE_REPORT_FAILURE_SPEC);
       }
       if (extras?.memory && capSnapshot.byId.memory.ready) {
         registerSpec(MEMORY_SEARCH_SPEC);
@@ -458,12 +501,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     } else if (runOutputDir || hasRunBrowserAccess) {
       registerSpec(READ_IMAGE_SPEC);
     }
-    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
+    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyRun) {
       for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
       if (capSnapshot.byId.docs.ready) {
         registerSpec(DOCS_MAKE_XLSX_SPEC);
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
+        registerSpec(DOCS_RENDER_PDF_SPEC);
       }
     }
     if (capSnapshot.byId.skill_runtime.ready && extras?.skills?.hasActiveSkillsFor(run.request.executor, capSnapshot)) {
@@ -480,9 +524,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
       registerSpec(READ_SKILL_FILE_SPEC);
     }
-    // Shell visibility is gated by the unified CapabilitySnapshot (including Plan Mode).
-    if (capSnapshot.byId.shell.ready) {
+    // Shell & managed background terminal visibility is gated by CapabilitySnapshot (including Plan Mode).
+    if (capSnapshot.byId.shell.ready && !isReadOnlyRun) {
       registerSpec(RUN_SHELL_SPEC);
+      for (const spec of TERMINAL_TOOL_SPECS) registerSpec(spec);
     }
     if (run.request.executor.kind === 'flow') {
       registerSpec(FLOW_NO_UPDATE_SPEC);
@@ -496,7 +541,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       });
       for (const spec of BUILTIN_BROWSER_SPECS) {
         if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
-        if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
+        if (isReadOnlyRun && spec.annotations.readOnlyHint !== true) continue;
         registerSpec(spec);
       }
     }
@@ -508,7 +553,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           nonOwnerRun: nonOwner,
           isNativeGroupChat: isNativeGroupChatRun(run),
         });
-      if (computer && capSnapshot.byId.computer_use.ready) {
+      if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
         const defaultOptOutComputerUse =
           (run.request.executor.kind === 'bot' || trustedFlowOptOut) && !isComputerUseOptedOut(run.request.executor);
@@ -534,7 +579,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               annotations: item.tool.annotations,
               riskEscalated: item.tool.riskEscalated === true,
             })) &&
-          (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
+          (!isReadOnlyRun || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
       );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
       const readOnlySafeMcpToolNames: string[] = [];

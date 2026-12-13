@@ -875,6 +875,7 @@ export function createCoreHost(
   const scheduler = createScheduler(store, runtime, domains, Date.now, {
     emitScheduleSelfHealed: remoteEventBus.emitScheduleSelfHealed,
     aclStore: remoteAcl,
+    dataRoot: root,
   });
   const shutdownSignal = shutdownAbort.signal;
   domains.bindRuntimePorts?.({

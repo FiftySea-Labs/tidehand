@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
 import { isRunMemoryAllowed, isRunSessionHistoryAllowed } from '../../remote/acl';
 import type { Bots } from '../bots';
+import type { readBotSessionHistory } from '../bots/session-history';
 import type { ControlActions } from '../control-actions';
 import type { Memories } from '../memory';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
@@ -19,7 +20,7 @@ export const memoryListSchema = z.strictObject({
 });
 
 export const sessionHistorySearchSchema = z.strictObject({
-  query: z.string().trim().min(1).max(200).describe('Search keywords.'),
+  query: z.string().trim().max(200).optional().describe('Keywords; omit for recent turns.'),
   sessionId: z.string().trim().min(1).max(200).optional(),
   excludeCurrentSession: z.boolean().optional(),
   after: z.string().trim().min(1).max(40).optional().describe('24h, 7d, 30d, or ISO date.'),
@@ -37,6 +38,10 @@ export const sessionHistoryReadSchema = z.strictObject({
     .describe('Optional message ID to center the window around.'),
   offset: z.number().int().min(0).max(50_000).optional(),
   limit: z.number().int().min(1).max(30).optional().describe('Number of messages to read (default 12, max 30).'),
+  includeWorkSteps: z
+    .boolean()
+    .optional()
+    .describe('Include compact redacted work-step summaries for assistant turns (default false).'),
 });
 
 export const proposeMemorySchema = z.strictObject({
@@ -78,7 +83,7 @@ export const MEMORY_LIST_SPEC = defineBuiltinTool({
 export const SESSION_HISTORY_SEARCH_SPEC = defineBuiltinTool({
   name: 'session_history_search',
   domain: 'memory_history',
-  description: 'Search prior conversation messages of this BOT.',
+  description: 'Search or list recent prior conversation messages of this BOT.',
   schema: sessionHistorySearchSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -319,12 +324,19 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, sessionHistoryReadSchema, input, SESSION_HISTORY_READ_SPEC.inputSchema);
     intent();
-    return bots().readSessionHistory(botId, parsed.sessionId, {
+    const readOptions: Parameters<typeof readBotSessionHistory>[3] = {
       aroundMessageId: parsed.aroundMessageId,
       offset: parsed.offset,
       limit: parsed.limit,
+      ...(parsed.includeWorkSteps === true ? { includeWorkSteps: true } : {}),
       principalPolicy: runPolicy,
-    });
+    };
+    const readHistory = bots().readSessionHistory as (
+      targetBotId: string,
+      sessionId: string,
+      options?: Parameters<typeof readBotSessionHistory>[3],
+    ) => ReturnType<typeof readBotSessionHistory>;
+    return readHistory(botId, parsed.sessionId, readOptions);
   }
 
   if (!bots || !isRunSessionHistoryAllowed(execution.run, runPolicy)) {
@@ -333,7 +345,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   const parsed = parseToolArguments(name, sessionHistorySearchSchema, input, SESSION_HISTORY_SEARCH_SPEC.inputSchema);
   const excludeSessionId = parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
   intent();
-  return bots().searchSessionHistory(botId, parsed.query, {
+  return bots().searchSessionHistory(botId, parsed.query ?? '', {
     sessionId: parsed.sessionId,
     excludeSessionId,
     after: parsed.after,

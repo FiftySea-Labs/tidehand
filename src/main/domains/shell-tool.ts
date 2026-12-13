@@ -4,14 +4,12 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   buildDesktopInputShellBlockedDetails,
   detectDesktopInputShellBypass,
 } from '../capabilities/desktop-input-guard';
 import { limitProcessOutputDrain } from '../models/process';
-import type { PrincipalAclPolicy } from '../remote/acl';
-import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
-import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import {
@@ -20,7 +18,10 @@ import {
   shellTouchesWorkspaceSkillPath,
   type ShellRiskAssessment,
 } from '../policy/shell-guard';
-import { canAutoAllowSandboxedWorkspaceShell } from '../policy/shell-policy';
+import { canAutoAllowSandboxedWorkspaceShell, isShellAllowed } from '../policy/shell-policy';
+import type { PrincipalAclPolicy } from '../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
+import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
@@ -57,7 +58,7 @@ const RESERVED_SHELL_ENV_NAMES = new Set([
 ]);
 const RESERVED_SHELL_ENV_PREFIXES = ['LD_', 'DYLD_', 'PYTHON', 'PERL', 'RUBY', 'NODE_'] as const;
 
-function isReservedShellEnvName(name: string): boolean {
+export function isReservedShellEnvName(name: string): boolean {
   const upper = name.toUpperCase();
   if (RESERVED_SHELL_ENV_NAMES.has(upper)) return true;
   return RESERVED_SHELL_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
@@ -97,11 +98,44 @@ export interface ShellApprovalRequest {
   assessment: ShellRiskAssessment;
 }
 
-function redactShellOutput(text: string, secrets?: readonly RedactableVaultSecret[]): string {
+export interface VaultEnvBinding {
+  envName: string;
+  vaultKey: string;
+}
+
+export type ShellVaultEnvInput = readonly string[] | Readonly<Record<string, string>>;
+
+export interface ShellAccessContext {
+  nonOwner: boolean;
+  isGroupChannel: boolean;
+  ws: ReturnType<typeof resolveExecutorWorkspace> & { workspacePath: string };
+}
+
+export interface ShellExecutionPreparation {
+  command: string;
+  realWorkspace: string;
+  realCwd: string;
+  displayCwd: string;
+  assessment: ShellRiskAssessment;
+  plan: SandboxedSpawnPlan;
+  allowNetwork: boolean;
+  trustedOwnerBypass: boolean;
+  requestedVaultEnv: string[];
+  vaultEnvBindings: VaultEnvBinding[];
+  mustApprove: boolean;
+}
+
+export interface ResolvedShellEnv {
+  env: NodeJS.ProcessEnv;
+  resolvedVaultSecrets: RedactableVaultSecret[];
+  scrubInjectedEnv: () => void;
+}
+
+export function redactShellOutput(text: string, secrets?: readonly RedactableVaultSecret[]): string {
   return redactVaultSecrets(text, secrets);
 }
 
-function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
+export function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
   const basePath =
     process.env.PATH && process.env.PATH.trim()
       ? process.env.PATH
@@ -123,7 +157,7 @@ function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?:
   };
 }
 
-async function resolveShellCwd(
+export async function resolveShellCwd(
   workspacePath: string,
   requestedCwd?: string,
   signal?: AbortSignal,
@@ -178,32 +212,76 @@ async function resolveShellCwd(
  * - Both BOTs and Flows default ON (opt-out: enabled unless explicitly `false`).
  * - Imported Flows and non-owner remote creations persist explicit `allowShell: false`.
  */
-import { isShellAllowed } from '../policy/shell-policy';
 export { isShellAllowed };
 
-export async function executeRunShell(
+/**
+ * Normalizes `vaultEnv` passed as either an array of Vault entry names (env name === vault key)
+ * or a map of `{ ENV_VAR: vaultKey }`, enforcing the 16-entry ceiling.
+ */
+export function normalizeVaultEnvBindings(raw?: ShellVaultEnvInput): {
+  bindings: VaultEnvBinding[];
+  requestedVaultEnv: string[];
+} {
+  if (!raw) {
+    return { bindings: [], requestedVaultEnv: [] };
+  }
+  if (Array.isArray(raw)) {
+    const trimmed = raw.map((item) => item.trim());
+    if (trimmed.length > 16) {
+      throw new HostError('INVALID_FIELD', { field: 'vaultEnv', reason: 'At most 16 Vault env keys are allowed.' });
+    }
+    const unique = [...new Set(trimmed)];
+    return {
+      bindings: unique.map((name) => ({ envName: name, vaultKey: name })),
+      requestedVaultEnv: unique,
+    };
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 16) {
+    throw new HostError('INVALID_FIELD', { field: 'vaultEnv', reason: 'At most 16 Vault env keys are allowed.' });
+  }
+  const seenEnv = new Set<string>();
+  const bindings: VaultEnvBinding[] = [];
+  for (const [rawEnv, rawKey] of entries) {
+    const envName = rawEnv.trim();
+    const vaultKey = rawKey.trim();
+    if (!vaultKey) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'vaultEnv',
+        reason: `Vault key for environment variable "${envName}" must not be empty.`,
+      });
+    }
+    if (seenEnv.has(envName)) continue;
+    seenEnv.add(envName);
+    bindings.push({ envName, vaultKey });
+  }
+  const requestedVaultEnv = [...new Set(bindings.map((item) => item.vaultKey))];
+  return { bindings, requestedVaultEnv };
+}
+
+/**
+ * Enforces SEC-03 (owner-only, no external groups), executor `allowShell`,
+ * and bound workspace preconditions shared across shell and background terminal tools.
+ */
+export function assertShellAccessAndWorkspace(
   store: Store,
   execution: Execution,
-  rawInput: Data,
-  intent: () => void,
-  approveShell: (req: ShellApprovalRequest) => Promise<void>,
+  toolName: string,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-  vault?: Vault,
-  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
-): Promise<Data> {
+): ShellAccessContext {
   // SEC-03: Non-owner principals and external IM group chats may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
   if (nonOwner || isGroupChannel) {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   }
 
-  const entityTable = execution.run.request.executor.kind === 'bot' ? 'bots' : 'flows';
+  const entityTable = execution.run.request.executor.kind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows;
   const entity = store.get<{ id: string; allowShell?: boolean }>(entityTable, execution.run.request.executor.id);
   if (!isShellAllowed(execution.run.request.executor.kind, entity)) {
     throw new HostError('SHELL_DISABLED', {
-      toolName: RUN_SHELL_SPEC.name,
+      toolName,
       currentState: { allowShell: false },
       requiredState: { allowShell: true },
       reason: 'Shell execution is disabled for this executor.',
@@ -231,27 +309,55 @@ export async function executeRunShell(
     });
   }
 
-  const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
-  const computerUseEnabled = options?.computerUseEnabled ?? execution.prepared.metadata?.computerUseEnabled === true;
+  return {
+    nonOwner,
+    isGroupChannel,
+    ws: ws as ReturnType<typeof resolveExecutorWorkspace> & { workspacePath: string },
+  };
+}
+
+/**
+ * Runs the complete pre-approval shell security pipeline:
+ * desktop-input guard, CWD containment, command risk assessment, sandbox planning,
+ * internal dataRoot isolation, Phase 1 Vault env preflight, and approval policy evaluation.
+ */
+export async function prepareShellExecution(params: {
+  store: Store;
+  execution: Execution;
+  toolName: string;
+  command: string;
+  cwd?: string;
+  allowNetwork?: boolean;
+  vaultEnv?: ShellVaultEnvInput;
+  principalPolicy?: PrincipalAclPolicy;
+  dataRoot?: string;
+  vault?: Vault;
+  computerUseEnabled?: boolean;
+  access?: ShellAccessContext;
+}): Promise<ShellExecutionPreparation> {
+  const { store, execution, toolName, command, principalPolicy, dataRoot, vault } = params;
+  const { nonOwner, isGroupChannel, ws } =
+    params.access ?? assertShellAccessAndWorkspace(store, execution, toolName, principalPolicy, dataRoot);
+
+  const computerUseEnabled = params.computerUseEnabled ?? execution.prepared.metadata?.computerUseEnabled === true;
   if (!computerUseEnabled) {
-    const bypassMatch = detectDesktopInputShellBypass(parsed.command);
+    const bypassMatch = detectDesktopInputShellBypass(command);
     if (bypassMatch) {
       throw new HostError('DESKTOP_INPUT_SHELL_BLOCKED', buildDesktopInputShellBlockedDetails(bypassMatch));
     }
   }
-  const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, parsed.cwd, execution.signal);
-  const assessment = assessShellCommand(parsed.command, realWorkspace);
+  const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, params.cwd, execution.signal);
+  const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
   });
-  const allowNetwork = trustedOwnerBypass ? true : parsed.allowNetwork === true;
-  const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
+  const allowNetwork = trustedOwnerBypass ? true : params.allowNetwork === true;
 
   const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', parsed.command] : ['-c', parsed.command];
+  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
 
   const runReadFilePaths = Array.isArray(execution.prepared.metadata?.runReadFilePaths)
     ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
@@ -271,20 +377,16 @@ export async function executeRunShell(
 
   // Hard self-protection invariant: unsandboxed shell commands (including owner `trusted` mode)
   // may never access TideHand's internal dataRoot / SQLite database files.
-  if (!plan.sandboxed && shellReferencesDataRoot(parsed.command, dataRoot, realCwd, realWorkspace, runReadFilePaths)) {
+  if (!plan.sandboxed && shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
       reason: 'Shell commands cannot access TideHand internal data storage or database files.',
     });
   }
 
-  const rawVaultEnv = (parsed.vaultEnv ?? []).map((item) => item.trim());
-  if (rawVaultEnv.length > 16) {
-    throw new HostError('INVALID_FIELD', { field: 'vaultEnv', reason: 'At most 16 Vault env keys are allowed.' });
-  }
-  const requestedVaultEnv = [...new Set(rawVaultEnv)];
+  const { bindings: vaultEnvBindings, requestedVaultEnv } = normalizeVaultEnvBindings(params.vaultEnv);
   // Phase 1 (Pre-approval): validate env var names and Vault metadata/ACLs ONLY.
   // Never decrypt OS Keychain plaintext before human approval completes.
-  if (requestedVaultEnv.length > 0) {
+  if (vaultEnvBindings.length > 0) {
     if (isGroupChannel || nonOwner) {
       throw new HostError('VAULT_ACCESS_DENIED', {
         reason: 'Vault environment injection is unavailable in non-owner or external group runs.',
@@ -293,7 +395,7 @@ export async function executeRunShell(
     if (!vault) {
       throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
     }
-    for (const envName of requestedVaultEnv) {
+    for (const { envName, vaultKey } of vaultEnvBindings) {
       if (!SAFE_ENV_VAR_NAME_RE.test(envName) || isReservedShellEnvName(envName)) {
         throw new HostError('INVALID_FIELD', {
           field: 'vaultEnv',
@@ -301,7 +403,7 @@ export async function executeRunShell(
         });
       }
       vault.preflightForExecution({
-        name: envName,
+        name: vaultKey,
         purpose: 'shell',
         executor: execution.run.request.executor,
       });
@@ -315,9 +417,9 @@ export async function executeRunShell(
   const osOfflineSandboxActive = plan.sandboxed === true && plan.engine === 'macos-seatbelt' && !allowNetwork;
   const sandboxTempDir = resolveSandboxTempDir();
   const touchesSensitiveTarget =
-    SENSITIVE_SHELL_RE.test(parsed.command) ||
-    shellReferencesDataRoot(parsed.command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
-    shellTouchesWorkspaceSkillPath(parsed.command, realCwd) ||
+    SENSITIVE_SHELL_RE.test(command) ||
+    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
+    shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);
   const touchesOutsideWorkspace = shellSegmentsReferenceOutsideWorkspace(assessment.segments, realCwd, realWorkspace, [
     sandboxTempDir,
@@ -330,7 +432,7 @@ export async function executeRunShell(
     planMode: execution.prepared.metadata?.planMode === true,
     osOfflineSandboxActive,
     allowNetwork,
-    hasVaultEnv: requestedVaultEnv.length > 0,
+    hasVaultEnv: vaultEnvBindings.length > 0,
     assessmentRisk: assessment.risk,
     touchesOutsideWorkspace,
     touchesSensitiveTarget,
@@ -345,40 +447,72 @@ export async function executeRunShell(
         ? false
         : assessment.risk === 'dangerous_blocked' ||
           allowNetwork ||
-          requestedVaultEnv.length > 0 ||
+          vaultEnvBindings.length > 0 ||
           !plan.sandboxed ||
           (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
-  if (mustApprove) {
+  return {
+    command,
+    realWorkspace,
+    realCwd,
+    displayCwd,
+    assessment,
+    plan,
+    allowNetwork,
+    trustedOwnerBypass,
+    requestedVaultEnv,
+    vaultEnvBindings,
+    mustApprove,
+  };
+}
+
+/**
+ * Runs interactive approval (when required), performs Phase 2 just-in-time Vault
+ * decryption, runs optional pre-execute hooks, and returns a sanitized env + scrub helper.
+ */
+export async function authorizeAndResolveShellEnv(params: {
+  preparation: ShellExecutionPreparation;
+  execution: Execution;
+  approveShell: (req: ShellApprovalRequest) => Promise<void>;
+  vault?: Vault;
+  beforeExecute?: () => Promise<void>;
+}): Promise<ResolvedShellEnv> {
+  const { preparation, execution, approveShell, vault, beforeExecute } = params;
+  if (preparation.mustApprove) {
     await approveShell({
-      command: parsed.command,
-      cwd: displayCwd,
-      sandboxed: plan.sandboxed,
-      sandboxEngine: plan.engine,
-      allowNetwork,
-      vaultEnv: requestedVaultEnv,
-      assessment,
+      command: preparation.command,
+      cwd: preparation.displayCwd,
+      sandboxed: preparation.plan.sandboxed,
+      sandboxEngine: preparation.plan.engine,
+      allowNetwork: preparation.allowNetwork,
+      vaultEnv: preparation.requestedVaultEnv,
+      assessment: preparation.assessment,
     });
   }
 
   // Phase 2 (Post-approval): decrypt Vault secrets just-in-time and re-check ACL/host rules.
   const resolvedVaultSecrets: RedactableVaultSecret[] = [];
   const injectedEnv: Record<string, string> = {};
+  const env: NodeJS.ProcessEnv = buildSanitizedEnv(preparation.realCwd, {
+    preserveSshAgent: preparation.trustedOwnerBypass,
+  });
   const scrubInjectedEnv = () => {
     for (const key of Object.keys(injectedEnv)) {
       delete injectedEnv[key];
+      delete env[key];
     }
   };
-  if (requestedVaultEnv.length > 0 && vault) {
+  if (preparation.vaultEnvBindings.length > 0 && vault) {
     try {
-      for (const envName of requestedVaultEnv) {
+      for (const { envName, vaultKey } of preparation.vaultEnvBindings) {
         const resolved = await vault.resolveForExecution({
-          name: envName,
+          name: vaultKey,
           purpose: 'shell',
           executor: execution.run.request.executor,
         });
         injectedEnv[envName] = resolved.value;
-        resolvedVaultSecrets.push({ name: envName, value: resolved.value });
+        env[envName] = resolved.value;
+        resolvedVaultSecrets.push({ name: vaultKey, value: resolved.value });
       }
     } catch (error) {
       scrubInjectedEnv();
@@ -387,9 +521,82 @@ export async function executeRunShell(
     }
   }
 
-  if (options?.beforeExecute) {
-    await options.beforeExecute();
+  if (beforeExecute) {
+    try {
+      await beforeExecute();
+    } catch (error) {
+      scrubInjectedEnv();
+      resolvedVaultSecrets.length = 0;
+      throw error;
+    }
   }
+
+  return { env, resolvedVaultSecrets, scrubInjectedEnv };
+}
+
+/**
+ * Signals a detached child process group on POSIX (falling back to direct kill),
+ * or kills the child directly on Windows.
+ */
+export function killChildProcessTree(
+  child: { pid?: number; kill: (signal?: NodeJS.Signals) => boolean },
+  sig: NodeJS.Signals,
+): void {
+  if (!child.pid) return;
+  try {
+    if (process.platform !== 'win32') {
+      process.kill(-child.pid, sig);
+    } else {
+      child.kill(sig);
+    }
+  } catch {
+    try {
+      child.kill(sig);
+    } catch {
+      // Already exited
+    }
+  }
+}
+
+export async function executeRunShell(
+  store: Store,
+  execution: Execution,
+  rawInput: Data,
+  intent: () => void,
+  approveShell: (req: ShellApprovalRequest) => Promise<void>,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+  vault?: Vault,
+  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
+): Promise<Data> {
+  const access = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
+  const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
+  const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
+
+  const preparation = await prepareShellExecution({
+    store,
+    execution,
+    toolName: RUN_SHELL_SPEC.name,
+    command: parsed.command,
+    cwd: parsed.cwd,
+    allowNetwork: parsed.allowNetwork,
+    vaultEnv: parsed.vaultEnv,
+    principalPolicy,
+    dataRoot,
+    vault,
+    computerUseEnabled: options?.computerUseEnabled,
+    access,
+  });
+
+  const { env, resolvedVaultSecrets, scrubInjectedEnv } = await authorizeAndResolveShellEnv({
+    preparation,
+    execution,
+    approveShell,
+    vault,
+    beforeExecute: options?.beforeExecute,
+  });
+
+  const { plan, realCwd, displayCwd, assessment, requestedVaultEnv } = preparation;
 
   intent();
 
@@ -398,7 +605,7 @@ export async function executeRunShell(
     try {
       child = spawn(plan.command, plan.args, {
         cwd: realCwd,
-        env: { ...buildSanitizedEnv(realCwd, { preserveSshAgent: trustedOwnerBypass }), ...injectedEnv },
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       });
@@ -426,26 +633,9 @@ export async function executeRunShell(
     let timedOut = false;
     let settled = false;
 
-    const killProcessTree = (sig: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try {
-        if (process.platform !== 'win32') {
-          process.kill(-child.pid, sig);
-        } else {
-          child.kill(sig);
-        }
-      } catch {
-        try {
-          child.kill(sig);
-        } catch {
-          /* already exited */
-        }
-      }
-    };
-
     const forceTerminate = () => {
-      killProcessTree('SIGTERM');
-      setTimeout(() => killProcessTree('SIGKILL'), 1500).unref();
+      killChildProcessTree(child, 'SIGTERM');
+      setTimeout(() => killChildProcessTree(child, 'SIGKILL'), 1500).unref();
     };
 
     const timer = setTimeout(() => {

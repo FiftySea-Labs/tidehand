@@ -110,7 +110,10 @@ function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[
   if (flow.preRunGuard) {
     const rawPath = typeof flow.preRunGuard.path === 'string' ? flow.preRunGuard.path.trim() : '';
     const isAbsolutePath = /^(?:\/|[a-zA-Z]:[\\/])/.test(rawPath);
-    if (flow.preRunGuard.mode === 'file_exists' && (!rawPath || isAbsolutePath)) {
+    if (
+      flow.preRunGuard.mode === 'check_script' ||
+      (flow.preRunGuard.mode === 'file_exists' && (!rawPath || isAbsolutePath))
+    ) {
       strippedExtra.add('preRunGuard');
     } else {
       if (isAbsolutePath) strippedExtra.add('preRunGuard.path');

@@ -528,6 +528,67 @@ function inspectPrivilegeElevation(
     };
   }
 
+  if (action === 'remote.scheduleSave') {
+    const scheduleId = readTrimmedString(input.id);
+    const existing = scheduleId
+      ? store.get<
+          Item & {
+            name?: string;
+            mode?: string;
+            targetId?: string;
+            preRunGuard?: { mode?: string; script?: string; allowNetwork?: boolean; applyOnManual?: boolean };
+          }
+        >(STORE_TABLES.schedules, scheduleId)
+      : undefined;
+    const rawGuard =
+      input.preRunGuard && typeof input.preRunGuard === 'object' && !Array.isArray(input.preRunGuard)
+        ? (input.preRunGuard as Record<string, unknown>)
+        : undefined;
+    const prevGuard = existing?.preRunGuard;
+    const nextTargetId = readTrimmedString(input.targetId) ?? existing?.targetId;
+    const retargetingCheckScript =
+      prevGuard?.mode === 'check_script' &&
+      input.preRunGuard === undefined &&
+      Boolean(nextTargetId && existing?.targetId && nextTargetId !== existing.targetId);
+    const setsCheckScript = rawGuard?.mode === 'check_script';
+    if (!setsCheckScript && !retargetingCheckScript) return undefined;
+
+    if (setsCheckScript && prevGuard?.mode === 'check_script' && nextTargetId === existing?.targetId) {
+      const prevScript = readTrimmedString(prevGuard.script) ?? '';
+      const nextScript = readTrimmedString(rawGuard?.script) ?? '';
+      if (
+        prevScript === nextScript &&
+        Boolean(prevGuard.allowNetwork) === Boolean(rawGuard?.allowNetwork) &&
+        Boolean(prevGuard.applyOnManual) === Boolean(rawGuard?.applyOnManual)
+      ) {
+        return undefined;
+      }
+    }
+
+    const entityKind: 'bot' | 'flow' = (readTrimmedString(input.mode) ?? existing?.mode) === 'flow' ? 'flow' : 'bot';
+    const entityName =
+      readTrimmedString(input.name) ??
+      existing?.name ??
+      (nextTargetId
+        ? store.get<Item & { name?: string }>(
+            entityKind === 'flow' ? STORE_TABLES.flows : STORE_TABLES.bots,
+            nextTargetId,
+          )?.name
+        : undefined);
+    const scriptName = readTrimmedString(rawGuard?.script) ?? readTrimmedString(prevGuard?.script) ?? 'script';
+    return {
+      entityKind,
+      ...(nextTargetId ? { entityId: nextTargetId } : {}),
+      ...(entityName ? { entityName } : {}),
+      fields: ['preRunGuard.check_script'],
+      summary:
+        prevGuard?.mode === 'check_script'
+          ? `preRunGuard check_script updated (${scriptName})`
+          : `preRunGuard -> check_script (${scriptName})`,
+      requiresHostNotice: true,
+    };
+  }
+
   if (action === 'flows.rollbackVersion' || action === 'flows.retrospective.rollback') {
     const target = resolveRollbackTarget(store, action, input);
     if (!target) return undefined;
@@ -767,6 +828,7 @@ export function evaluateRemoteGuardrail(
   // L1: Owner remote privilege elevations require host opt-in and explicit confirmation (`confirmedHighRisk: true`).
   if (
     POLICY_MANAGED_ACTIONS.has(action) ||
+    action === 'remote.scheduleSave' ||
     action === 'flows.rollbackVersion' ||
     action === 'flows.retrospective.rollback'
   ) {

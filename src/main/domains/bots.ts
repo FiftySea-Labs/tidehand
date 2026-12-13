@@ -1211,16 +1211,7 @@ export function createBots(
     return searchBotSessionHistory(historyDeps, botId, query, options);
   }
 
-  function readSessionHistory(
-    botId: string,
-    sessionId: string,
-    options?: {
-      aroundMessageId?: string;
-      offset?: number;
-      limit?: number;
-      principalPolicy?: PrincipalAclPolicy;
-    },
-  ) {
+  function readSessionHistory(botId: string, sessionId: string, options?: Parameters<typeof readBotSessionHistory>[3]) {
     return readBotSessionHistory(historyDeps, botId, sessionId, options);
   }
 
@@ -1263,7 +1254,10 @@ export function createBots(
       const session = store.get<Session>('bot_sessions', sessionId);
       if (!session || session.botId !== botId) return undefined;
       const existing = sessionMessages(botId, sessionId).find(
-        (msg) => msg.kind === 'delegation_result' && msg.delegation?.taskId === payload.taskId,
+        (msg) =>
+          msg.kind === 'delegation_result' &&
+          msg.delegation?.taskId === payload.taskId &&
+          (!payload.childRunId || !msg.delegation?.childRunId || msg.delegation.childRunId === payload.childRunId),
       );
       if (existing) return existing;
       const formattedError = payload.error?.trim()

@@ -90,6 +90,13 @@ function overlaps(left: Lease, right: Lease) {
   return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep);
 }
 
+export type RuntimeRuns = Runs & {
+  steer?(
+    runId: string,
+    payload: { text: string; requestId?: string },
+  ): Promise<{ delivery: 'steered' | 'unsupported'; runId: string; messageId?: string; reason?: string }>;
+};
+
 export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 4) {
   const active = new Map<string, ActiveRunSlot>();
   const liveRuns = new Map<
@@ -116,6 +123,20 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     onWakePump: () => pump(),
   });
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
+  function notifyListeners<Args extends unknown[]>(
+    listeners: Set<(...args: Args) => void>,
+    label: string,
+    meta: Data,
+    ...args: Args
+  ): void {
+    for (const listener of listeners) {
+      try {
+        listener(...args);
+      } catch (err) {
+        runLog.warn(label, { ...meta, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
   const usageListeners = new Set<(runId: string) => void>();
   const liveUsage = createLiveRunUsageTracker({
     getRun: get,
@@ -123,13 +144,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     now,
     emitUsageChange: (runId) => {
       store.emitScopeChange?.('runs:usage', false);
-      for (const listener of usageListeners) {
-        try {
-          listener(runId);
-        } catch (err) {
-          runLog.warn('Run usage listener failed', { runId, error: err instanceof Error ? err.message : String(err) });
-        }
-      }
+      notifyListeners(usageListeners, 'Run usage listener failed', { runId }, runId);
     },
   });
   const attention = createAttention(store, get, now);
@@ -201,17 +216,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     } else {
       store.emitScopeChange?.('runs:delta', false);
     }
-    for (const listener of eventListeners) {
-      try {
-        listener(event, next);
-      } catch (err) {
-        runLog.warn('Run delta event listener failed', {
-          runId: id,
-          eventType: event.type,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    notifyListeners(
+      eventListeners,
+      'Run delta event listener failed',
+      { runId: id, eventType: event.type },
+      event,
+      next,
+    );
     return next;
   }
 
@@ -234,19 +245,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     // `flushLiveRunToStore` has already drained pending deltas, so dropping the live cache entry
     // keeps `get(id)` aligned with SQLite transaction visibility (including rollback recovery).
     liveRuns.delete(id);
-    const dispatchEvents = () => {
-      for (const listener of eventListeners) {
-        try {
-          listener(event, next);
-        } catch (err) {
-          runLog.warn('Run update event listener failed', {
-            runId: id,
-            eventType: type,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    };
+    const dispatchEvents = () =>
+      notifyListeners(eventListeners, 'Run update event listener failed', { runId: id, eventType: type }, event, next);
     if (typeof store.afterCommit === 'function') store.afterCommit(dispatchEvents);
     else dispatchEvents();
     return next;
@@ -348,17 +348,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       } else {
         runLog.info(`Run ${settled.status}`, meta, ctx);
       }
-      for (const listener of settledListeners) {
-        try {
-          listener(settled);
-        } catch (err) {
-          runLog.warn('Run settled listener failed', {
-            runId: settled.id,
-            status: settled.status,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
+      notifyListeners(
+        settledListeners,
+        'Run settled listener failed',
+        { runId: settled.id, status: settled.status },
+        settled,
+      );
     }
     publish();
   }
@@ -1125,7 +1120,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       throw new HostError('SCHEDULE_CHANGED');
   }
 
-  const runs: Runs = {
+  const runs: RuntimeRuns = {
     get,
     liveSessionUsage: (botId: string, sessionId: string) => liveUsage.findForBotSession(botId, sessionId),
     events: (id, afterSeq, limit = 200) => {
@@ -1149,18 +1144,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         store.put('run_requests', { id: request.requestId, fingerprint, runId: run.id });
         store.append(queuedEvent);
       });
-      const dispatchQueued = () => {
-        for (const listener of eventListeners) {
-          try {
-            listener(queuedEvent, run);
-          } catch (err) {
-            runLog.warn('Run queued event listener failed', {
-              runId: run.id,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
-      };
+      const dispatchQueued = () =>
+        notifyListeners(eventListeners, 'Run queued event listener failed', { runId: run.id }, queuedEvent, run);
       if (typeof store.afterCommit === 'function') {
         store.afterCommit(dispatchQueued);
       } else {
@@ -1241,15 +1226,52 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish();
       return updated;
     },
-    settleBotApprovalsOnTrustedUpgrade(botId) {
-      const settled = attention.settleBotApprovalsOnTrustedUpgrade(botId);
-      if (settled > 0) publish();
-      return settled;
+    async steer(id, payload) {
+      const steerText = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!steerText) throw new HostError('INVALID_INPUT');
+      const current = get(id);
+      if (!current || !active.has(id) || (current.status !== 'running' && current.status !== 'dispatching')) {
+        return { delivery: 'unsupported', runId: id, reason: 'NO_ACTIVE_TURN' };
+      }
+      const outcome = models?.steer ? await models.steer(id, { role: 'user', content: steerText }) : 'unsupported';
+      if (outcome !== 'steered') {
+        return {
+          delivery: 'unsupported',
+          runId: id,
+          reason: outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED',
+        };
+      }
+      let messageId: string | undefined;
+      let committed = false;
+      store.transaction(() => {
+        const refreshed = get(id);
+        if (!refreshed || terminal(refreshed.status)) return;
+        const sid = refreshed.request.target.sessionId;
+        if (refreshed.request.executor.kind === 'bot' && sid) {
+          messageId = domains?.appendSteeredMessage?.(refreshed.request.executor.id, sid, id, steerText)?.id;
+        }
+        const entry = { id: messageId ?? randomUUID(), text: steerText, createdAt: now() };
+        update(
+          id,
+          'steer_injected',
+          { steeredInputs: [...(refreshed.steeredInputs ?? []), entry] },
+          { messageId, text: steerText.slice(0, 400) },
+        );
+        committed = true;
+      });
+      if (!committed) return { delivery: 'unsupported', runId: id, reason: 'ACTIVE_TURN_SETTLED' };
+      publish();
+      return { delivery: 'steered', runId: id, ...(messageId ? { messageId } : {}) };
     },
-    settleFlowApprovalsOnTrustedUpgrade(flowId) {
-      const settled = attention.settleFlowApprovalsOnTrustedUpgrade(flowId);
-      if (settled > 0) publish();
-      return settled;
+    settleBotApprovalsOnTrustedUpgrade: (botId) => {
+      const n = attention.settleBotApprovalsOnTrustedUpgrade(botId);
+      if (n > 0) publish();
+      return n;
+    },
+    settleFlowApprovalsOnTrustedUpgrade: (flowId) => {
+      const n = attention.settleFlowApprovalsOnTrustedUpgrade(flowId);
+      if (n > 0) publish();
+      return n;
     },
   };
 
@@ -1259,27 +1281,23 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     return raw;
   }
 
-  function publicRun(run: Run) {
-    if (run.request.trigger === 'follow_up' && (!terminal(run.status) || run.result?.followUpPublished === false)) {
-      return { ...run, text: '' };
-    }
-    return run;
-  }
+  const publicRun = (run: Run) =>
+    run.request.trigger === 'follow_up' && (!terminal(run.status) || run.result?.followUpPublished === false)
+      ? { ...run, text: '' }
+      : run;
 
   const handlers: Handlers = {
     ...attention.handlers,
     'runs.list': (input) => {
-      const botId = typeof input?.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined;
-      const flowId = typeof input?.flowId === 'string' && input.flowId.trim() ? input.flowId.trim() : undefined;
-      const sessionId =
-        typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
-      const groupChatId =
-        typeof input?.groupChatId === 'string' && input.groupChatId.trim() ? input.groupChatId.trim() : undefined;
-      const groupSessionId =
-        typeof input?.groupSessionId === 'string' && input.groupSessionId.trim()
-          ? input.groupSessionId.trim()
-          : undefined;
-      const status = typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : undefined;
+      const optStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+      const [botId, flowId, sessionId, groupChatId, groupSessionId, status] = [
+        optStr(input?.botId),
+        optStr(input?.flowId),
+        optStr(input?.sessionId),
+        optStr(input?.groupChatId),
+        optStr(input?.groupSessionId),
+        optStr(input?.status),
+      ];
       const requestedLimit =
         typeof input?.limit === 'number' && Number.isFinite(input.limit)
           ? Math.max(1, Math.min(300, Math.floor(input.limit)))
@@ -1288,10 +1306,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         input?.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
           ? (input.origin as Data)
           : undefined;
-      const principalId =
-        typeof origin?.principalId === 'string' && origin.principalId.trim()
-          ? origin.principalId.trim()
-          : OWNER_PRINCIPAL_ID;
+      const principalId = optStr(origin?.principalId) ?? OWNER_PRINCIPAL_ID;
       const nowMs = now();
       const decorateRun = (run: Run): Run => {
         const clean = publicRun(run);
@@ -1301,33 +1316,25 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (db) {
         const conds = ["scope = 'runs'"];
         const params: Array<string | number> = [];
-        if (botId) {
-          conds.push("json_extract(body, '$.request.executor.kind') = 'bot'");
-          conds.push("json_extract(body, '$.request.executor.id') = ?");
-          params.push(botId);
-        }
-        if (flowId) {
-          conds.push("json_extract(body, '$.request.executor.kind') = 'flow'");
-          conds.push("json_extract(body, '$.request.executor.id') = ?");
-          params.push(flowId);
-        }
-        if (sessionId) {
-          conds.push("json_extract(body, '$.request.target.sessionId') = ?");
-          params.push(sessionId);
-        }
+        const addCond = (sql: string, value?: string) => {
+          if (!value) return;
+          conds.push(sql);
+          params.push(value);
+        };
+        const addKindCond = (kind: 'bot' | 'flow', value?: string) => {
+          if (!value) return;
+          conds.push(`json_extract(body, '$.request.executor.kind') = '${kind}'`);
+          addCond("json_extract(body, '$.request.executor.id') = ?", value);
+        };
+        addKindCond('bot', botId);
+        addKindCond('flow', flowId);
+        addCond("json_extract(body, '$.request.target.sessionId') = ?", sessionId);
         if (groupChatId) {
           conds.push("json_extract(body, '$.request.trigger') = 'group_message'");
-          conds.push("json_extract(body, '$.request.target.groupChatId') = ?");
-          params.push(groupChatId);
+          addCond("json_extract(body, '$.request.target.groupChatId') = ?", groupChatId);
         }
-        if (groupSessionId) {
-          conds.push("json_extract(body, '$.request.target.groupSessionId') = ?");
-          params.push(groupSessionId);
-        }
-        if (status) {
-          conds.push("json_extract(body, '$.status') = ?");
-          params.push(status);
-        }
+        addCond("json_extract(body, '$.request.target.groupSessionId') = ?", groupSessionId);
+        addCond("json_extract(body, '$.status') = ?", status);
         params.push(requestedLimit);
         const rows = db
           .prepare(
@@ -1342,19 +1349,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       return store
         .list<Run>('runs')
         .map((run) => liveRuns.get(run.id)?.run ?? run)
-        .filter((run) => {
-          if (botId && (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId)) return false;
-          if (flowId && (run.request.executor.kind !== 'flow' || run.request.executor.id !== flowId)) return false;
-          if (sessionId && run.request.target.sessionId !== sessionId) return false;
-          if (
-            groupChatId &&
-            (run.request.trigger !== 'group_message' || run.request.target.groupChatId !== groupChatId)
-          )
-            return false;
-          if (groupSessionId && run.request.target.groupSessionId !== groupSessionId) return false;
-          if (status && run.status !== status) return false;
-          return true;
-        })
+        .filter(
+          (run) =>
+            (!botId || (run.request.executor.kind === 'bot' && run.request.executor.id === botId)) &&
+            (!flowId || (run.request.executor.kind === 'flow' && run.request.executor.id === flowId)) &&
+            (!sessionId || run.request.target.sessionId === sessionId) &&
+            (!groupChatId ||
+              (run.request.trigger === 'group_message' && run.request.target.groupChatId === groupChatId)) &&
+            (!groupSessionId || run.request.target.groupSessionId === groupSessionId) &&
+            (!status || run.status === status),
+        )
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, requestedLimit)
         .map(decorateRun);
@@ -1395,30 +1399,23 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     }),
   };
 
+  const subscribe = <T>(set: Set<T>, listener: T) => {
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+    };
+  };
+
   return {
     runs,
     handlers,
     permitsReadOnlyCatchUp,
     getAttention: attention.get,
     onAttention: attention.subscribe,
-    onSettled(listener: (run: Run) => void) {
-      settledListeners.add(listener);
-      return () => {
-        settledListeners.delete(listener);
-      };
-    },
-    onEvent(listener: (event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void) {
-      eventListeners.add(listener);
-      return () => {
-        eventListeners.delete(listener);
-      };
-    },
-    onUsageChange(listener: (runId: string) => void) {
-      usageListeners.add(listener);
-      return () => {
-        usageListeners.delete(listener);
-      };
-    },
+    onSettled: (listener: (run: Run) => void) => subscribe(settledListeners, listener),
+    onEvent: (listener: (event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void) =>
+      subscribe(eventListeners, listener),
+    onUsageChange: (listener: (runId: string) => void) => subscribe(usageListeners, listener),
     configure(nextDomains: Domains, nextModels: Models) {
       domains = nextDomains;
       models = nextModels;
@@ -1457,13 +1454,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         },
       });
     },
-    expire() {
-      attention.expire();
-    },
-    pause() {
+    expire: () => attention.expire(),
+    pause: () => {
       paused = true;
     },
-    resume() {
+    resume: () => {
       if (!ending) {
         paused = false;
         publish();

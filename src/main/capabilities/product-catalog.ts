@@ -194,6 +194,29 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '5. Outer navigation badges show a numeric count when urgent items (Your call / Needs a fix) need attention, and a quiet indicator dot when only unread replies are waiting.',
     ].join('\n'),
   },
+  {
+    key: 'agent-core-tools',
+    title: 'Background Terminals, Zero-Token Schedule Guards, BYOK Image Gen & Deliverables',
+    summary:
+      'Use host-managed background terminals, sandboxed checkScript schedule guards, BYOK image generation, local PDF rendering, HTML preview self-check, and side-task follow-ups.',
+    aliases: [
+      'terminal',
+      'checkScript',
+      'generate_image',
+      'pdf',
+      'html_preview',
+      'side task',
+      '后台终端',
+      '生图',
+      '预检脚本',
+    ],
+    content: [
+      '1. Background terminals (terminal_start / terminal_read / terminal_write / terminal_stop) run long-lived builds or dev servers under the same Controlled Shell approval, Seatbelt sandbox, and vaultEnv redaction rules, and clean up automatically when a turn finishes.',
+      '2. Scheduled BOTs support an owner-approved zero-token preRunGuard (mode: "check_script" under <workspace>/scripts/) to skip empty ticks without waking a model, plus schedule_report_failure for structured upstream failure alerts.',
+      '3. generate_image reuses configured OpenAI, Google Gemini, or xAI API keys directly with pixel validation and inline attachment delivery; docs_render_pdf and html_preview render local PDFs and headless layout/console self-checks.',
+      '4. session_history_search supports listing recent turns without a query, session_history_read supports includeWorkSteps for redacted tool step recall, and start_side_task supports readOnly mode paired with message_side_task follow-ups.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

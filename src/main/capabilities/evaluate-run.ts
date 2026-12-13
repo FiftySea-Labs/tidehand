@@ -128,7 +128,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
   const isNativeGroupChat = isNativeGroupChatRun(run);
-  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+  const isReadOnlyRun = run.request.origin?.readOnlyOnly === true;
 
   const ws = resolveExecutorWorkspace(store, run, principalPolicy, probes?.dataRoot, params.runOutputDir);
   const permissionPolicy: ExecutorPermissionPolicy = ws.policy;
@@ -140,7 +140,8 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
 
   const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
   const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
-  const allowShell = !nonOwner && !isGroupChannel && isShellAllowed(run.request.executor.kind, entity);
+  const allowShell =
+    !isReadOnlyRun && !nonOwner && !isGroupChannel && isShellAllowed(run.request.executor.kind, entity);
 
   const memoryAllowed = isRunMemoryAllowed(run, principalPolicy);
   const allowBrowser = !nonOwner || principalPolicy?.capabilities.allowHostMcpAndCua === true;
@@ -160,7 +161,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     nonOwner,
     isGroupChannel,
     isNativeGroupChat,
-    isReadOnlyHeartbeat,
+    isReadOnlyHeartbeat: isReadOnlyRun,
     workspaceBound: Boolean(ws.workspacePath && !ws.isEphemeralOutput),
     hasWorkspaceRead: hasWorkspaceReadAccess(
       run,
@@ -170,7 +171,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
       params.runReadFilePaths ?? [],
       principalPolicy,
     ),
-    hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyHeartbeat,
+    hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyRun,
     hasRunOutputDir: Boolean(params.runOutputDir),
     allowShell,
     memoryAllowed,

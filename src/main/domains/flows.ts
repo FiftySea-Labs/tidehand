@@ -649,8 +649,7 @@ export function createFlows(
       const overrideName = optionalText(input.name, 'name', 120);
       const warnings: string[] = [];
 
-      // Strip host-bound directory defaultValues, presets, and unsafe preRunGuard paths
-      // before validating the imported Flow definition (consistent with `portability.importEntity`).
+      // Strip host-bound directory defaults, presets, unsafe preRunGuard paths, and check_script guards before validation.
       const cleanedBindings = sanitizeFlowDirectoryBindingsForImport(rawFlow);
       warnings.push(...cleanedBindings.warnings);
 

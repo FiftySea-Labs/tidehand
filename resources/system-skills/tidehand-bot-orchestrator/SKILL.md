@@ -12,7 +12,7 @@ Use this Skill when creating/updating BOTs or coordinating work across multiple 
 
 1. **Short specialist subtask needed before replying** → `delegate_to_bot` (synchronous, cycle & depth ≤ 3 protected; pass `attachmentPaths` for controlled cross-BOT file handoff instead of raw workspace paths).
 2. **Long-running specialist work that should not block this reply** → `start_bot_task` (also supports `attachmentPaths`), monitor live runtime state / redacted `pendingAttentions` via `get_bot_task` or `get_bot`, and cancel via `cancel_bot_task` (results automatically wake back into the conversation).
-3. **Up to 4 independent parallel research angles on THIS same BOT** → `start_side_task` (isolated side threads, non-nested).
+3. **Up to 4 independent parallel research angles on THIS same BOT** → `start_side_task` (isolated side threads, non-nested; supports `readOnly: true` + `maxOutputChars` for lightweight read-only research) and `message_side_task` to send follow-up instructions to active or settled side tasks on the same thread. For long-running dev servers or builds beyond `run_shell`'s 120s synchronous cap, use the deferred `terminal_start` / `terminal_read` / `terminal_write` / `terminal_stop` tools. For recalling past turns or redacted tool steps, use `session_history_search` (empty query lists recent turns) and `session_history_read({ includeWorkSteps: true })`.
 4. **Multi-BOT discussion where the user wants multiple personas in one thread** → `manage_group_chat`.
 
 ## BOT Lifecycle & Self-Profile Management

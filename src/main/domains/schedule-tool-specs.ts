@@ -8,28 +8,37 @@ const clockTimeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Expecte
 const localDateSchema = z.string().regex(/^[2-9]\d{3}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD local date.');
 const scheduleIdString = z.string().trim().min(1).max(180);
 
+export const schedulePreRunGuardSchema = z.strictObject({
+  mode: z.enum(['none', 'workspace_changed', 'git_dirty', 'file_exists', 'check_script']),
+  path: z.string().trim().min(1).max(512).optional(),
+  script: z.string().trim().min(1).max(128).optional(),
+  allowNetwork: z.boolean().optional(),
+  applyOnManual: z.boolean().optional(),
+});
+
 export const scheduleCreateSchema = z.strictObject({
   name: z.string().trim().min(1).max(160),
-  mode: z.enum(['bot', 'flow']).optional().describe('bot|flow.'),
-  targetBotId: scheduleIdString.optional().describe('Target BOT (owner 1:1).'),
-  instruction: z.string().trim().min(1).max(16_000).optional().describe('BOT prompt.'),
-  bindToCurrentSession: z.boolean().optional().describe('Post to chat.'),
+  mode: z.enum(['bot', 'flow']).optional(),
+  targetBotId: scheduleIdString.optional(),
+  instruction: z.string().trim().min(1).max(16_000).optional(),
+  bindToCurrentSession: z.boolean().optional(),
   historyScope: z.enum(['recent', 'none']).optional(),
-  flowId: scheduleIdString.optional().describe('Flow ID.'),
+  flowId: scheduleIdString.optional(),
   input: z.record(z.string(), z.unknown()).optional(),
   frequency: scheduleFrequencySchema,
-  time: clockTimeSchema.optional().describe('HH:mm.'),
-  date: localDateSchema.optional().describe('YYYY-MM-DD.'),
-  weekday: z.number().int().min(0).max(6).optional().describe('0..6.'),
+  time: clockTimeSchema.optional(),
+  date: localDateSchema.optional(),
+  weekday: z.number().int().min(0).max(6).optional(),
   minute: z.number().int().min(0).max(59).optional(),
   dayOfMonth: z.number().int().min(1).max(31).optional(),
   intervalMinutes: z.number().int().min(5).max(43_200).optional(),
   cronExpr: z.string().trim().min(1).max(120).optional(),
   timeZone: z.string().trim().min(1).max(100).optional(),
   catchUp: z.boolean().optional(),
-  silentByDefault: z.boolean().optional().describe('Quiet if unchanged.'),
-  urgent: z.boolean().optional().describe('Bypass Quiet Hours.'),
-  pushToChannelIds: z.array(scheduleIdString).max(10).optional().describe('External IM channel IDs.'),
+  silentByDefault: z.boolean().optional(),
+  preRunGuard: z.unknown().optional(),
+  urgent: z.boolean().optional(),
+  pushToChannelIds: z.array(scheduleIdString).max(10).optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -89,6 +98,9 @@ export const scheduleUpdateSchema = z.strictObject({
     .describe(
       'BOT schedules only: toggle quiet-when-unchanged guidance (omit to preserve existing setting, false to disable).',
     ),
+  preRunGuard: schedulePreRunGuardSchema
+    .optional()
+    .describe('BOT schedules only: replace pre-run guard (pass { mode: "none" } to clear).'),
   pushToChannelIds: z
     .array(scheduleIdString)
     .max(10)

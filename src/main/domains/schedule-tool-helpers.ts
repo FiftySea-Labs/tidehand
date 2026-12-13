@@ -30,6 +30,7 @@ import {
 import { nextPoint, type TimePoint, type Timing } from '../schedules/calendar';
 import type { ScheduleOccurrence } from '../schedules/occurrence-history';
 import { isRunVisibleToPrincipal } from './bot-observability';
+import { type FlowPreRunGuard, normalizePreRunGuard } from './flow-guard';
 import {
   isExternalGroupChannel,
   isNonOwnerChannelOrigin,
@@ -55,6 +56,7 @@ export type ScheduleRuleRecord = Item &
     enabled: boolean;
     deleted?: boolean;
     catchUp?: boolean;
+    preRunGuard?: FlowPreRunGuard;
     silentByDefault?: boolean;
     urgent?: boolean;
     channelDelivery?: ScheduleChannelDelivery;
@@ -189,6 +191,7 @@ export function summarizeRule(
     time: rule.time,
     timeZone: rule.timeZone,
     ...optionalTimingFields(rule),
+    ...(rule.preRunGuard ? { preRunGuard: rule.preRunGuard } : {}),
     ...((!principalPolicy || isOwnerPolicy(principalPolicy)) && rule.channelDelivery
       ? { channelDelivery: rule.channelDelivery }
       : {}),
@@ -403,4 +406,43 @@ export function resolveRequestedExternalChannels(params: {
     delivery: validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' },
     labels,
   };
+}
+
+/**
+ * Validates and normalizes `preRunGuard` requested on `schedule_create` / `schedule_update`,
+ * enforcing BOT-only scope and owner 1:1 authorization for `check_script` guards.
+ */
+export function resolveRequestedSchedulePreRunGuard(params: {
+  mode: 'bot' | 'flow';
+  rawPreRunGuard: unknown;
+  run: Run;
+  toolName: string;
+  nonOwner: boolean;
+  isExternalGroup: boolean;
+}): { preRunGuard: FlowPreRunGuard | undefined; requiresHighRiskApproval: boolean } {
+  const { mode, rawPreRunGuard, run, toolName, nonOwner, isExternalGroup } = params;
+  if (rawPreRunGuard === undefined) {
+    return { preRunGuard: undefined, requiresHighRiskApproval: false };
+  }
+  const normalized = normalizePreRunGuard(rawPreRunGuard);
+  if (!normalized || normalized.mode === 'none') {
+    return { preRunGuard: undefined, requiresHighRiskApproval: false };
+  }
+  if (mode !== 'bot') {
+    throw new HostError('INVALID_FIELD', {
+      field: 'preRunGuard',
+      reason: 'Schedule preRunGuard is supported for BOT schedules only.',
+    });
+  }
+  if (normalized.mode === 'check_script') {
+    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    if (nonOwner || isExternalGroup || isNativeGroupChat) {
+      throw new HostError('TOOL_PERMISSION_REQUIRED', {
+        toolName,
+        reason: 'Configuring check_script pre-run guard is only permitted in an owner 1:1 conversation.',
+      });
+    }
+    return { preRunGuard: normalized, requiresHighRiskApproval: true };
+  }
+  return { preRunGuard: normalized, requiresHighRiskApproval: false };
 }

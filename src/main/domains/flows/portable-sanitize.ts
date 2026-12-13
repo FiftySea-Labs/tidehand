@@ -1,4 +1,5 @@
 import type { Data } from '../../../shared/host';
+import { stripUntrustedCheckScriptGuard } from '../flow-guard';
 import type { FlowField, FlowInputPreset } from './types';
 
 const ABSOLUTE_PATH_RE = /^(?:\/|[a-zA-Z]:[\\/])/;
@@ -101,7 +102,11 @@ export function sanitizeFlowDirectoryBindingsForImport(rawFlow: Data): {
         })
       : rawFlow.inputPresets;
 
-  let preRunGuard = rawFlow.preRunGuard;
+  const safeGuard = stripUntrustedCheckScriptGuard(rawFlow.preRunGuard);
+  let preRunGuard = safeGuard.preRunGuard;
+  if (safeGuard.warning) {
+    warnings.push(safeGuard.warning);
+  }
   if (preRunGuard && typeof preRunGuard === 'object' && !Array.isArray(preRunGuard)) {
     const guard = preRunGuard as Data;
     const rawGuardPath = typeof guard.path === 'string' ? guard.path.trim() : '';

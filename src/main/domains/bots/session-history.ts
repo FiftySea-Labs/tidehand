@@ -2,8 +2,23 @@ import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { HostError, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { canAccessSession, getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
+import { listAllRunSteps } from '../../runtime/run-steps-history';
+import type { WorkspaceStore } from '../../storage/sqlite';
 import { lookupText } from '../common';
 import { parseHistoryAfterBound, redactSecretTokens, type Message, type Session } from './types';
+
+const MAX_SEARCH_RESPONSE_BYTES = 8_192;
+const MAX_READ_RESPONSE_BYTES = 16_384;
+const MAX_WORK_STEPS_PER_MESSAGE = 20;
+const MAX_WORK_STEP_LABEL_CHARS = 120;
+const MAX_WORK_STEP_SUMMARY_CHARS = 160;
+
+export type SessionHistoryWorkStep = {
+  name: string;
+  label: string;
+  status: string;
+  summary?: string;
+};
 
 export interface BotSessionHistoryDeps {
   store: Store;
@@ -11,14 +26,36 @@ export interface BotSessionHistoryDeps {
   sessionMessages: (botId: string, sessionId: string) => Message[];
 }
 
+function projectRedactedWorkSteps(store: Store, botId: string, runId: string): SessionHistoryWorkStep[] {
+  const run = store.get<Run>(STORE_TABLES.runs, runId);
+  if (!run || run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) return [];
+  const { steps } = listAllRunSteps(store as WorkspaceStore, run, { limit: MAX_WORK_STEPS_PER_MESSAGE });
+  return steps.map((step) => {
+    const rawLabel = (step.label || step.name || 'tool').trim();
+    const label = redactSecretTokens(rawLabel).replace(/\s+/g, ' ').slice(0, MAX_WORK_STEP_LABEL_CHARS);
+    const rawSummary = step.summary ?? step.error;
+    const summary =
+      typeof rawSummary === 'string' && rawSummary.trim()
+        ? redactSecretTokens(rawSummary.trim()).replace(/\s+/g, ' ').slice(0, MAX_WORK_STEP_SUMMARY_CHARS)
+        : undefined;
+    return {
+      name: step.name,
+      label,
+      status: step.status,
+      ...(summary ? { summary } : {}),
+    };
+  });
+}
+
 /**
- * Read-only FTS5 history search across a BOT's conversations, strictly enforcing botId isolation,
- * excluding deleted messages and compaction markers, redacting tokens, and capping response bytes.
+ * Read-only FTS5 history search (or recent-turn listing when `query` is omitted/empty)
+ * across a BOT's conversations, strictly enforcing botId + principal isolation,
+ * excluding compaction/system markers, redacting tokens, and capping response bytes.
  */
 export function searchBotSessionHistory(
   deps: BotSessionHistoryDeps,
   botId: string,
-  query: string,
+  query?: string,
   options?: {
     sessionId?: string;
     excludeSessionId?: string;
@@ -28,20 +65,30 @@ export function searchBotSessionHistory(
   },
 ) {
   deps.assertBotExists(botId);
-  const needle = query.trim().slice(0, 200);
-  if (!needle) return { matches: [], hasMore: false };
+  const needle = (query ?? '').trim().slice(0, 200);
   const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
   const afterMs = parseHistoryAfterBound(options?.after);
   const principalPolicy = options?.principalPolicy;
   const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';
   const sessions = new Map(
     deps.store
-      .list<Session>('bot_sessions')
+      .list<Session>(STORE_TABLES.bot_sessions)
       .filter((row) => row.botId === botId && !row.archived)
       .filter((row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row))
       .map((row) => [row.id, row]),
   );
-  const hits = lookupText<Message>(deps.store, 'messages', botId, needle, 'text')
+
+  const rawCandidates: Message[] = needle
+    ? lookupText<Message>(deps.store, 'messages', botId, needle, 'text')
+    : Array.from(sessions.values())
+        .filter((row) => {
+          if (options?.sessionId && row.id !== options.sessionId) return false;
+          if (options?.excludeSessionId && row.id === options.excludeSessionId) return false;
+          return true;
+        })
+        .flatMap((row) => deps.sessionMessages(botId, row.id));
+
+  const hits = rawCandidates
     .filter((msg) => {
       if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
       if (!sessions.has(msg.sessionId)) return false;
@@ -64,7 +111,7 @@ export function searchBotSessionHistory(
   const lowerNeedle = needle.toLowerCase();
   for (const msg of hits.slice(0, cap)) {
     const clean = redactSecretTokens(msg.text);
-    const pos = clean.toLowerCase().indexOf(lowerNeedle);
+    const pos = lowerNeedle ? clean.toLowerCase().indexOf(lowerNeedle) : -1;
     const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
     const excerpt = clean.slice(start, start + 420);
     const item = {
@@ -75,7 +122,10 @@ export function searchBotSessionHistory(
       createdAt: msg.createdAt,
       excerpt,
     };
-    if (Buffer.byteLength(JSON.stringify({ matches: [...results, item], hasMore: true }), 'utf8') > 8_192) {
+    if (
+      Buffer.byteLength(JSON.stringify({ matches: [...results, item], hasMore: true }), 'utf8') >
+      MAX_SEARCH_RESPONSE_BYTES
+    ) {
       hasMore = true;
       break;
     }
@@ -86,7 +136,8 @@ export function searchBotSessionHistory(
 
 /**
  * Read-only paginated reader for a specific conversation of a BOT.
- * Enforces botId + principal isolation, redacts secrets, and caps payload at 16 KB.
+ * Enforces botId + principal isolation, redacts secrets, optionally projects compact
+ * redacted work-step summaries, and caps total payload at 16 KB.
  */
 export function readBotSessionHistory(
   deps: BotSessionHistoryDeps,
@@ -96,11 +147,12 @@ export function readBotSessionHistory(
     aroundMessageId?: string;
     offset?: number;
     limit?: number;
+    includeWorkSteps?: boolean;
     principalPolicy?: PrincipalAclPolicy;
   },
 ) {
   deps.assertBotExists(botId);
-  const session = deps.store.get<Session>('bot_sessions', sessionId);
+  const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
   if (!session || session.botId !== botId || session.archived) {
     throw new HostError('SESSION_NOT_FOUND');
   }
@@ -128,20 +180,62 @@ export function readBotSessionHistory(
     role: 'user' | 'assistant';
     createdAt: number;
     text: string;
+    workSteps?: SessionHistoryWorkStep[];
   }> = [];
+  const includeWorkSteps = options?.includeWorkSteps === true;
+  const measureResponseBytes = (candidateMessages: typeof messages) =>
+    Buffer.byteLength(
+      JSON.stringify({
+        sessionId: session.id,
+        sessionTitle: session.title,
+        total: all.length,
+        offset: start,
+        hasMore: true,
+        messages: candidateMessages,
+      }),
+      'utf8',
+    );
   let truncated = false;
   for (const msg of slice) {
     const clean = redactSecretTokens(msg.text).slice(0, 4_000);
-    const item = {
+    const workSteps =
+      includeWorkSteps && msg.role === 'assistant' && msg.runId
+        ? projectRedactedWorkSteps(deps.store, botId, msg.runId)
+        : undefined;
+    const item: (typeof messages)[number] = {
       id: msg.id,
       seq: msg.seq,
       role: msg.role as 'user' | 'assistant',
       createdAt: msg.createdAt,
       text: clean,
+      ...(workSteps && workSteps.length > 0 ? { workSteps } : {}),
     };
-    if (Buffer.byteLength(JSON.stringify({ messages: [...messages, item] }), 'utf8') > 16_384 && messages.length > 0) {
-      truncated = true;
-      break;
+    if (measureResponseBytes([...messages, item]) > MAX_READ_RESPONSE_BYTES) {
+      if (item.workSteps && item.workSteps.length > 0) {
+        const trimmedSteps = [...item.workSteps];
+        while (trimmedSteps.length > 0) {
+          trimmedSteps.pop();
+          if (trimmedSteps.length > 0) {
+            item.workSteps = trimmedSteps;
+          } else {
+            delete item.workSteps;
+          }
+          if (measureResponseBytes([...messages, item]) <= MAX_READ_RESPONSE_BYTES) {
+            break;
+          }
+        }
+      }
+      if (measureResponseBytes([...messages, item]) > MAX_READ_RESPONSE_BYTES) {
+        if (messages.length > 0) {
+          truncated = true;
+          break;
+        }
+        // Single message exceeds the 16 KB response cap (e.g. dense multi-byte UTF-8); shrink text to fit.
+        while (item.text.length > 0 && measureResponseBytes([item]) > MAX_READ_RESPONSE_BYTES) {
+          item.text = item.text.slice(0, Math.floor(item.text.length * 0.75));
+        }
+        truncated = true;
+      }
     }
     messages.push(item);
   }

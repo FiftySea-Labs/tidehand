@@ -54,12 +54,18 @@ function isRetryableRemoteValidationError(cause: unknown): boolean {
   return Boolean(message) && REMOTE_VALIDATION_ERROR_RE.test(message);
 }
 
+export const SCHEDULE_FAILURE_STAGE_TABLE = 'schedule_failure_stage';
+
 export const scheduleOpenItemSchema = z.strictObject({
   text: z.string().max(4000).describe('Unresolved item text, or empty string when resolved.'),
 });
 
 export const flowNoUpdateSchema = z.strictObject({
   reason: z.string().max(400).optional(),
+});
+
+export const scheduleReportFailureSchema = z.strictObject({
+  reason: z.string().trim().min(1).max(500).describe('Concise explanation of why the scheduled check failed.'),
 });
 
 export const SCHEDULE_OPEN_ITEM_SPEC = defineBuiltinTool({
@@ -83,6 +89,18 @@ export const SCHEDULE_NO_UPDATE_SPEC = defineBuiltinTool({
   approvalTier: 'L0_auto',
   exposure: 'direct',
   terminalHint: true,
+});
+
+export const SCHEDULE_REPORT_FAILURE_SPEC = defineBuiltinTool({
+  name: 'schedule_report_failure',
+  domain: 'schedule',
+  description:
+    'Mark this scheduled BOT run as failed when a required upstream dependency, credential, or data source is broken, while still posting your brief explanation.',
+  schema: scheduleReportFailureSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'direct',
+  terminalHint: false,
 });
 
 export const FLOW_NO_UPDATE_SPEC = defineBuiltinTool({
@@ -481,4 +499,42 @@ export function executeScheduleOpenItem(store: Store, execution: Execution, inpu
   intent();
   store.put('schedule_open_item_stage', { id: execution.run.id, scheduleId, sessionId, text: parsed.text.trim() });
   return { recorded: true };
+}
+
+export function executeScheduleReportFailure(
+  store: Store,
+  execution: Execution,
+  input: Data,
+  intent?: () => void,
+): Data {
+  const trigger = execution.run.request.trigger;
+  if (trigger !== 'schedule' && trigger !== 'schedule_trial') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: SCHEDULE_REPORT_FAILURE_SPEC.name });
+  }
+  const parsed = parseToolArguments(
+    SCHEDULE_REPORT_FAILURE_SPEC.name,
+    scheduleReportFailureSchema,
+    input,
+    SCHEDULE_REPORT_FAILURE_SPEC.inputSchema,
+  );
+  intent?.();
+  store.put(SCHEDULE_FAILURE_STAGE_TABLE, { id: execution.run.id, reason: parsed.reason });
+  return { recorded: true, status: 'failed', reason: parsed.reason };
+}
+
+export function consumeScheduleFailureStage(store: Store, runId: string): { reason: string } | undefined {
+  const stage = store.get<Item & { reason?: string }>(SCHEDULE_FAILURE_STAGE_TABLE, runId);
+  if (!stage) return undefined;
+  store.remove(SCHEDULE_FAILURE_STAGE_TABLE, runId);
+  const reason = typeof stage.reason === 'string' && stage.reason.trim() ? stage.reason.trim() : undefined;
+  return reason ? { reason } : undefined;
+}
+
+export function buildScheduleReportedFailurePatch(run: Run, reason: string): Partial<Run> {
+  return {
+    status: 'failed',
+    error: 'SCHEDULE_REPORTED_FAILURE',
+    errorDetail: { reason: 'SCHEDULE_REPORTED_FAILURE', protocolMessage: reason },
+    result: { ...(run.result ?? {}), reportedFailureReason: reason },
+  };
 }

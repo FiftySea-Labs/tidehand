@@ -33,11 +33,16 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   docs_make_xlsx: { zh: '生成 Excel 表格', en: 'Create Excel spreadsheet' },
   docs_make_docx: { zh: '生成 Word 文档', en: 'Create Word document' },
   docs_make_pptx: { zh: '生成 PPT 演示文稿', en: 'Create PowerPoint deck' },
+  docs_render_pdf: { zh: '生成 PDF 文档', en: 'Render PDF document' },
   code_outline: { zh: '提取代码结构大纲', en: 'Extract code outline' },
   code_references: { zh: '查找代码引用', en: 'Find code references' },
 
   // Execution, network, SSH & Android
   run_shell: { zh: '执行终端命令', en: 'Run shell command' },
+  terminal_start: { zh: '启动后台终端', en: 'Start background terminal' },
+  terminal_read: { zh: '读取终端输出', en: 'Read terminal output' },
+  terminal_write: { zh: '向终端写入输入', en: 'Write to terminal' },
+  terminal_stop: { zh: '停止后台终端', en: 'Stop background terminal' },
   http_request: { zh: '请求网络接口', en: 'HTTP request' },
   web_search: { zh: '搜索网页', en: 'Search web' },
   web_fetch: { zh: '读取网页', en: 'Read webpage' },
@@ -81,6 +86,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   start_bot_task: { zh: '启动后台助手任务', en: 'Start background BOT task' },
   get_bot_task: { zh: '查看后台助手任务', en: 'Check background BOT task' },
   cancel_bot_task: { zh: '取消后台助手任务', en: 'Cancel background BOT task' },
+  message_side_task: { zh: '向后台任务追加消息', en: 'Follow up on side task' },
   manage_group_chat: { zh: '管理群聊', en: 'Manage group chat' },
   channel_list_targets: { zh: '查看外部 IM 会话目标', en: 'List external IM targets' },
   channel_send_message: { zh: '发送外部 IM 消息', en: 'Send external IM message' },
@@ -92,6 +98,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   render_interactive_card: { zh: '生成交互卡片', en: 'Render interactive card' },
   render_html_preview: { zh: '渲染 HTML 预览', en: 'Render HTML preview' },
   render_html_artifact: { zh: '渲染 HTML 预览', en: 'Render HTML preview' },
+  html_preview: { zh: '预览 HTML 作品', en: 'Preview HTML artifact' },
 
   // Schedules
   schedule_create: { zh: '创建定时任务', en: 'Create schedule' },
@@ -104,6 +111,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   schedule_trigger: { zh: '立即运行定时任务', en: 'Run schedule now' },
   schedule_set_open_item: { zh: '记录待跟进事项', en: 'Record open item' },
   schedule_report_no_update: { zh: '汇报暂无新变化', en: 'Report no update' },
+  schedule_report_failure: { zh: '报告定时任务故障', en: 'Report schedule failure' },
 
   // Flows
   create_flow: { zh: '创建流程', en: 'Create Flow' },

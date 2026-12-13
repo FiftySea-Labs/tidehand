@@ -18,7 +18,12 @@ import {
   type Store,
 } from '../../shared/host';
 import { terminal, type Runtime } from '../runtime/runs';
-import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
+import {
+  evaluateCheckScriptGuard,
+  evaluatePreRunGuard,
+  normalizePreRunGuard,
+  type FlowPreRunGuard,
+} from '../domains/flow-guard';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
 import {
@@ -78,6 +83,7 @@ export interface SchedulerOptions {
   onSelfHealSession?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
   emitScheduleSelfHealed?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
+  dataRoot?: string;
 }
 
 export function createScheduler(
@@ -89,6 +95,9 @@ export function createScheduler(
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let enabled = false;
+  const inFlightCheckScripts = new Set<string>();
+  const pendingCheckTasks = new Set<Promise<void>>();
+  const activeCheckControllers = new Set<AbortController>();
   function requireObject(ref: ObjectRef) {
     const resource = store.get(ref.kind === 'bot' ? 'bots' : 'flows', ref.id);
     if (!resource || resource.archived === true) throw new HostError('SCHEDULE_TARGET_UNAVAILABLE');
@@ -188,6 +197,9 @@ export function createScheduler(
     if (isNonOwnerCaller && input.channelDelivery !== undefined) {
       throw new HostError('FORBIDDEN', { field: 'channelDelivery' });
     }
+    if (isNonOwnerCaller && preRunGuard?.mode === 'check_script') {
+      throw new HostError('FORBIDDEN', { field: 'preRunGuard' });
+    }
     let channelDelivery: ScheduleChannelDelivery | undefined;
     if (input.channelDelivery === null) {
       channelDelivery = { mode: 'none' };
@@ -243,6 +255,7 @@ export function createScheduler(
     callerOrigin?: Data,
     overrideModel?: ModelSelection,
     explicitTrigger?: ScheduleOccurrenceTrigger,
+    checkScriptOutput?: { context?: string; diagnostic?: string },
   ): RunRequest {
     const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
     requireObject(targetRef);
@@ -330,19 +343,132 @@ export function createScheduler(
         instruction: rule.instruction,
         historyScope: rule.historyScope,
         ...(rule.silentByDefault ? { silentByDefault: true } : {}),
+        ...(checkScriptOutput?.context ? { checkScriptContext: checkScriptOutput.context } : {}),
+        ...(checkScriptOutput?.diagnostic ? { checkScriptDiagnostic: checkScriptOutput.diagnostic } : {}),
       },
     };
   }
+  type PendingCheckScriptClaim = {
+    rule: Rule;
+    occurrence: Occurrence;
+    catchUp: boolean;
+    workspacePath?: string;
+    script: string;
+    allowNetwork?: boolean;
+  };
+
+  async function finalizeAsyncCheckScript(pending: PendingCheckScriptClaim): Promise<void> {
+    const { rule, occurrence, catchUp, workspacePath, script, allowNetwork } = pending;
+    const controller = new AbortController();
+    activeCheckControllers.add(controller);
+    try {
+      const result = await evaluateCheckScriptGuard({
+        workspacePath,
+        script,
+        allowNetwork,
+        scheduleId: rule.id,
+        botId: rule.targetId,
+        scheduledFor: occurrence.scheduledForUtc,
+        dataRoot: options?.dataRoot,
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) {
+        try {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'SCHEDULER_PAUSED',
+          });
+        } catch {
+          // Ignore store writes if the database already closed during host shutdown.
+        }
+        return;
+      }
+
+      store.transaction(() => {
+        const latestRule = store.get<Rule>(STORE_TABLES.schedules, rule.id);
+        if (!latestRule || latestRule.deleted || !latestRule.enabled || latestRule.version !== rule.version) {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'SCHEDULE_CHANGED',
+          });
+          return;
+        }
+        if (!result.shouldRun) {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason:
+              result.reason && result.reason !== 'check_script_skipped'
+                ? `PRE_GUARD_CHECK_SCRIPT: ${result.reason}`
+                : 'PRE_GUARD_NO_CHANGE',
+          });
+          return;
+        }
+        const unfinished = store
+          .list<Run>(STORE_TABLES.runs)
+          .some(
+            (run) =>
+              run.request.origin?.scheduleId === latestRule.id &&
+              run.request.trigger === 'schedule' &&
+              !terminal(run.status),
+          );
+        if (unfinished) {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'PREVIOUS_RUN_ACTIVE',
+          });
+          return;
+        }
+        try {
+          const runRequest = request(
+            latestRule,
+            `schedule:${occurrence.id}`,
+            occurrence,
+            catchUp,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { context: result.context, diagnostic: result.diagnostic },
+          );
+          if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
+          if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
+          const run = runtime.runs.start(runRequest);
+          store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'claimed', runId: run.id });
+        } catch (error) {
+          if (!(error instanceof HostError)) throw error;
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status:
+              error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked',
+            reason: error.code,
+          });
+        }
+      });
+    } catch (error) {
+      console.error(
+        'Schedule check_script execution failed',
+        error instanceof HostError ? error.code : 'CHECK_SCRIPT_FAILED',
+      );
+    } finally {
+      activeCheckControllers.delete(controller);
+    }
+  }
+
   function claim(ruleId: string, timestamp: number, cold: boolean) {
-    store.transaction(() => {
+    const pendingCheck = store.transaction((): PendingCheckScriptClaim | undefined => {
       const rule = store.get<Rule>('schedules', ruleId);
       const point = rule?.point;
-      if (!rule?.enabled || rule.deleted || !point || point.at > timestamp) return;
+      if (!rule?.enabled || rule.deleted || !point || point.at > timestamp) return undefined;
       savePoint(rule, nextPoint(rule, point.at));
       const key =
         point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
       const id = `${rule.id}:${key}`;
-      if (store.get('schedule_occurrences', id)) return;
+      if (store.get('schedule_occurrences', id)) return undefined;
       const occurrence: Occurrence = {
         id,
         scheduleId: rule.id,
@@ -353,7 +479,7 @@ export function createScheduler(
       };
       if (point.scheduledForUtc === undefined) {
         store.put('schedule_occurrences', { ...occurrence, reason: 'DST_GAP' });
-        return;
+        return undefined;
       }
       const late = timestamp - point.at;
       const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
@@ -363,22 +489,28 @@ export function createScheduler(
       const catchUp = missed && optInOnceCatchUp && late <= oneDay;
       if (missed && !catchUp) {
         store.put('schedule_occurrences', { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
-        return;
+        return undefined;
       }
-      const unfinished = store
-        .list<Run>('runs')
-        .some(
-          (run) =>
-            run.request.origin?.scheduleId === rule.id && run.request.trigger === 'schedule' && !terminal(run.status),
-        );
+      const unfinished =
+        inFlightCheckScripts.has(rule.id) ||
+        store
+          .list<Run>('runs')
+          .some(
+            (run) =>
+              run.request.origin?.scheduleId === rule.id && run.request.trigger === 'schedule' && !terminal(run.status),
+          );
       if (unfinished) {
         store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
-        return;
+        return undefined;
       }
       // Zero-token pre-run guard for BOT schedules (reuses Flow guard engine).
       let preRunGuardFingerprint: string | undefined;
+      let checkScriptOutput: { context?: string; diagnostic?: string } | undefined;
       if (rule.mode === 'bot' && rule.preRunGuard && rule.preRunGuard.mode !== 'none') {
-        const bot = store.get<Item & { workspacePath?: string }>('bots', rule.targetId);
+        const bot = store.get<Item & { workspacePath?: string; allowShell?: boolean }>(
+          STORE_TABLES.bots,
+          rule.targetId,
+        );
         const evaluation = evaluatePreRunGuard(
           store,
           `schedule:${rule.id}`,
@@ -387,18 +519,49 @@ export function createScheduler(
           'schedule',
         );
         if (evaluation.skip) {
-          store.put('schedule_occurrences', {
+          store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
             status: 'skipped',
             reason: 'PRE_GUARD_NO_CHANGE',
           });
-          return;
+          return undefined;
+        }
+        if (evaluation.asyncRequired && rule.preRunGuard.mode === 'check_script' && rule.preRunGuard.script) {
+          if (bot?.allowShell === false) {
+            checkScriptOutput = {
+              diagnostic: 'Check script skipped: shell execution is disabled for this BOT (allowShell=false).',
+            };
+          } else {
+            store.put(STORE_TABLES.schedule_occurrences, {
+              ...occurrence,
+              status: 'skipped',
+              reason: 'PRE_GUARD_CHECKING',
+            });
+            return {
+              rule,
+              occurrence,
+              catchUp,
+              workspacePath: bot?.workspacePath,
+              script: rule.preRunGuard.script,
+              allowNetwork: rule.preRunGuard.allowNetwork,
+            };
+          }
         }
         preRunGuardFingerprint = evaluation.fingerprint;
       }
       try {
         store.transaction(() => {
-          const runRequest = request(rule, `schedule:${id}`, occurrence, catchUp, preRunGuardFingerprint);
+          const runRequest = request(
+            rule,
+            `schedule:${id}`,
+            occurrence,
+            catchUp,
+            preRunGuardFingerprint,
+            undefined,
+            undefined,
+            undefined,
+            checkScriptOutput,
+          );
           if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);
@@ -413,7 +576,17 @@ export function createScheduler(
           reason: error.code,
         });
       }
+      return undefined;
     });
+
+    if (pendingCheck) {
+      inFlightCheckScripts.add(pendingCheck.rule.id);
+      const task = finalizeAsyncCheckScript(pendingCheck).finally(() => {
+        inFlightCheckScripts.delete(pendingCheck.rule.id);
+        pendingCheckTasks.delete(task);
+      });
+      pendingCheckTasks.add(task);
+    }
   }
 
   function reconcile(cold = false) {
@@ -612,10 +785,19 @@ export function createScheduler(
     pause() {
       enabled = false;
       if (timer) clearTimeout(timer);
+      for (const controller of activeCheckControllers) {
+        controller.abort();
+      }
+      activeCheckControllers.clear();
     },
     resume() {
       enabled = true;
       plan();
+    },
+    async flushPendingChecks(): Promise<void> {
+      while (pendingCheckTasks.size > 0) {
+        await Promise.all([...pendingCheckTasks]);
+      }
     },
   };
 }
