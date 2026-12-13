@@ -99,7 +99,9 @@ export function resolveMobileBotActiveStreamState(params: {
 }): MobileBotActiveStreamState {
   const directWaiting = params.streamStatus === 'waiting_approval' || params.streamStatus === 'waiting_input';
   const hasPendingApproval = params.inlineAttentions.some((a) => a.status === 'pending' && a.kind === 'approval');
-  const hasPendingInput = params.inlineAttentions.some((a) => a.status === 'pending' && a.kind === 'input');
+  const hasPendingInput = params.inlineAttentions.some(
+    (a) => a.status === 'pending' && a.kind === 'input' && a.details?.nonBlocking !== true,
+  );
   const effectiveStatus = directWaiting
     ? params.streamStatus
     : hasPendingApproval

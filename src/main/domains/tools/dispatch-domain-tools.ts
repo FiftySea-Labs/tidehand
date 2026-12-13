@@ -11,6 +11,7 @@ import {
 import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
 import type { createControlledBrowser } from '../../integrations/browser';
 import type { createComputerUse } from '../../integrations/computer-use';
+import { isOwnerPolicy } from '../../remote/acl';
 import type { createApprovalService } from '../../tools/approval-service';
 import {
   executeDeleteFlow,
@@ -34,7 +35,8 @@ import {
 } from './presentation-tools';
 import type { createSecurityStampValidator } from './security-stamps';
 import type { ToolExecutionContext } from '../../tools/types';
-import { ASK_USER_SPEC, executeAskUser } from '../ask-user-tool';
+import { ASK_USER_SPEC, executeAskUser, executeWithdrawAskUser, WITHDRAW_ASK_USER_SPEC } from '../ask-user-tool';
+import { CAPTURE_SCREEN_SPEC, executeCaptureScreen } from '../screen-capture-tool';
 import { BOT_COLLAB_TOOL_NAMES, executeBotCollabTool } from '../bot-collab-tools';
 import { BOT_LIFECYCLE_TOOL_NAMES, executeBotLifecycleTool } from '../bot-lifecycle-tools';
 import { CHANNEL_OUTBOUND_TOOL_NAMES, executeChannelOutboundTool } from '../channel-outbound-tools';
@@ -460,7 +462,46 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
   }
 
   if (name === ASK_USER_SPEC.name) {
-    return { handled: true, result: await executeAskUser({ execution, input, intent }) };
+    return {
+      handled: true,
+      result: await executeAskUser({
+        execution,
+        input,
+        intent,
+        createNonBlockingAskUser: extras?.nonBlockingAskUser?.create,
+      }),
+    };
+  }
+
+  if (name === WITHDRAW_ASK_USER_SPEC.name) {
+    return {
+      handled: true,
+      result: executeWithdrawAskUser({
+        execution,
+        input,
+        intent,
+        withdrawNonBlockingAskUser: extras?.nonBlockingAskUser?.withdraw,
+      }),
+    };
+  }
+
+  if (name === CAPTURE_SCREEN_SPEC.name) {
+    return {
+      handled: true,
+      result: await executeCaptureScreen(
+        {
+          nonOwnerRun,
+          trustedAutoApprove: ctx.trustedAutoApprove,
+          tccGuard: extras?.getTccGuard?.(),
+          host: extras?.screenCaptureHost,
+          intent,
+          approve: (toolName, previewPayload, options) =>
+            approve(execution, toolName, previewPayload, undefined, options),
+        },
+        execution,
+        input,
+      ),
+    };
   }
 
   if (name === REQUEST_USER_LOCATION_SPEC.name) {
@@ -595,19 +636,51 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
         result: executeListBots(store, input, runPolicy, selfBotId, nonOwnerRun || ctx.isGroupChannel),
       };
     }
+    const isFlowBuilder =
+      execution.run.request.trigger === 'flow_builder' && execution.run.request.executor.kind === 'flow';
     if (
-      execution.run.request.executor.kind !== 'bot' ||
       !extras?.flows ||
       ctx.isGroupChannel ||
-      isNonOwnerChannelOrigin(execution.run.request.origin)
+      isNonOwnerChannelOrigin(execution.run.request.origin) ||
+      (execution.run.request.executor.kind !== 'bot' && !(isFlowBuilder && name === 'get_flow'))
     ) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    if (isFlowBuilder) {
+      if (nonOwnerRun || (runPolicy && !isOwnerPolicy(runPolicy))) {
+        throw new HostError('PERMISSION_DENIED', {
+          toolName: name,
+          reason: 'Flow Builder is restricted to the host owner.',
+        });
+      }
+      const requestedFlowId = typeof input.flowId === 'string' ? input.flowId.trim() : '';
+      if (!requestedFlowId) {
+        throw new HostError('INVALID_FIELD', { field: 'flowId', reason: 'flowId is required.' });
+      }
+      if (requestedFlowId !== execution.run.request.executor.id) {
+        throw new HostError('PERMISSION_DENIED', {
+          toolName: name,
+          flowId: requestedFlowId,
+          expectedFlowId: execution.run.request.executor.id,
+          reason: 'Flow Builder can only inspect its own Flow.',
+        });
+      }
     }
     intent();
     if (name === 'list_flows') {
       return { handled: true, result: executeListFlows(store, input, runPolicy, nonOwnerRun) };
     }
-    return { handled: true, result: executeGetFlow(extras.flows(), input, runPolicy, nonOwnerRun) };
+    const flowsApi = extras.flows();
+    const baseResult = executeGetFlow(flowsApi, input, runPolicy, nonOwnerRun);
+    const flowRecord = baseResult.flow as Data | undefined;
+    if (flowRecord && typeof flowRecord.id === 'string') {
+      const activeFlow = flowsApi.active(flowRecord.id);
+      flowRecord.executionMode =
+        activeFlow.executionMode ??
+        (Array.isArray(activeFlow.edges) && activeFlow.edges.length > 0 ? 'dag' : 'single_turn');
+      flowRecord.edges = Array.isArray(activeFlow.edges) ? activeFlow.edges : [];
+    }
+    return { handled: true, result: baseResult };
   }
 
   if (name === DELETE_FLOW_SPEC.name) {

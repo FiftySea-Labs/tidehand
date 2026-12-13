@@ -93,6 +93,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
 
   // User interaction & UI blocks
   ask_user: { zh: '向你确认信息', en: 'Ask user for clarification' },
+  withdraw_ask_user: { zh: '撤回待确认问题', en: 'Withdraw pending question' },
   request_user_location: { zh: '请求当前位置', en: 'Request user location' },
   offer_mobile_actions: { zh: '提供手机快捷操作', en: 'Offer mobile quick actions' },
   render_interactive_card: { zh: '生成交互卡片', en: 'Render interactive card' },
@@ -169,6 +170,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   session_history_read: { zh: '读取历史对话', en: 'Read past conversation' },
 
   // Computer Use
+  capture_screen: { zh: '截取桌面画面', en: 'Capture screen' },
   cua_screenshot: { zh: '截取桌面画面', en: 'Capture screen' },
   cua_click: { zh: '点击桌面元素', en: 'Click desktop element' },
   cua_type: { zh: '输入桌面文本', en: 'Type on desktop' },

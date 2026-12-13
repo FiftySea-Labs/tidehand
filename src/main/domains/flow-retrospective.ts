@@ -523,7 +523,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   /** Event-driven hook called synchronously right after `flows.settle` completes. */
   function onFlowRunSettled(run: Run, nowMs = clock()): void {
     if (run.request.executor.kind !== 'flow') return;
-    if (run.request.trigger === 'flow_retrospective') return;
+    if (run.request.trigger === 'flow_retrospective' || run.request.trigger === 'flow_builder') return;
     const flowId = run.request.executor.id;
     const state = getState(flowId);
     saveState({

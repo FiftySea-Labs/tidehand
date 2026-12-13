@@ -370,6 +370,8 @@ export function createFlows(
           }
         }
         store.remove('flow_retrospective_state', flowId);
+        for (const msg of store.list<Item & { flowId?: string }>('flow_builder_messages'))
+          if (msg.flowId === flowId) store.remove('flow_builder_messages', msg.id);
         for (const sug of store.list<Item & { flowId?: string }>('flow_optimization_suggestions')) {
           if (sug.flowId === flowId) store.remove('flow_optimization_suggestions', sug.id);
         }

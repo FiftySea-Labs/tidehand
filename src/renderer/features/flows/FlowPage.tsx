@@ -1,5 +1,5 @@
 import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { Run } from '../../../shared/host';
@@ -32,6 +32,8 @@ import {
   type FlowOptimizationPayloadView,
 } from '../operations/inbox/FlowOptimizationBody';
 import { FlowAvatar } from './FlowAvatar';
+import { FlowBuilderDrawer } from './builder/FlowBuilderDrawer';
+import type { FlowBuilderStepDiffItem } from './builder/flow-builder-diff';
 import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowInspector, type FlowInspectorSubpage } from './FlowInspector';
 import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
@@ -64,11 +66,24 @@ export function FlowPage(props: {
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
+  const [aiHighlightedStepIds, setAiHighlightedStepIds] = createSignal<ReadonlySet<string>>(new Set());
+  let aiHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (aiHighlightTimer !== undefined) {
+      clearTimeout(aiHighlightTimer);
+      aiHighlightTimer = undefined;
+    }
+  });
   const [inspectorSubpage, setInspectorSubpage] = createSignal<FlowInspectorSubpage>('none');
   createKeyedEffect(
     () => props.flow.id,
     (flowId) => {
       setSelectedStepId(undefined);
+      setAiHighlightedStepIds(new Set<string>());
+      if (aiHighlightTimer !== undefined) {
+        clearTimeout(aiHighlightTimer);
+        aiHighlightTimer = undefined;
+      }
       let cleanupHighlight: (() => void) | undefined;
       const applyInspectorDeepLink = () => {
         const section = consumeInspectorSectionFromHash('flow', flowId);
@@ -286,6 +301,37 @@ export function FlowPage(props: {
     if (stepId && !props.panel.open) {
       props.panel.toggle();
     }
+  }
+
+  function handleBuilderAfterEdit(result: { flowVersion: number; stepDiff: FlowBuilderStepDiffItem[] }) {
+    refreshHostViews();
+    const changedIds = new Set(result.stepDiff.filter((item) => item.change !== 'removed').map((item) => item.stepId));
+    if (aiHighlightTimer !== undefined) {
+      clearTimeout(aiHighlightTimer);
+      aiHighlightTimer = undefined;
+    }
+    if (changedIds.size > 0) {
+      setAiHighlightedStepIds(changedIds);
+      aiHighlightTimer = setTimeout(() => {
+        setAiHighlightedStepIds(new Set<string>());
+        aiHighlightTimer = undefined;
+      }, 3500);
+    }
+  }
+
+  async function handleBuilderRollback(input: { targetVersion: number; expectedVersion: number }) {
+    const restored = await invoke<Flow>('flows.rollbackVersion', {
+      flowId: props.flow.id,
+      targetVersion: input.targetVersion,
+      expectedVersion: input.expectedVersion,
+    });
+    refreshHostViews();
+    showNotice(
+      t('desktop.flows.restoredVersionToast', {
+        from: input.targetVersion,
+        to: restored?.version ?? input.expectedVersion + 1,
+      }),
+    );
   }
 
   function runFromStep(stepId: string) {
@@ -565,6 +611,7 @@ export function FlowPage(props: {
             <FlowCanvas
               flow={props.flow}
               selectedStepId={selectedStepId()}
+              highlightedStepIds={aiHighlightedStepIds()}
               runs={history.data()}
               selectedRun={selected()}
               stepResults={stepResults()}
@@ -577,6 +624,18 @@ export function FlowPage(props: {
               onCommitLayout={graphController.commitLayout}
               onRunFromStep={runFromStep}
               onRegisterDeleteStep={graphController.registerCanvasDeleteStep}
+            />
+            <FlowBuilderDrawer
+              flow={props.flow}
+              selectedStepId={selectedStepId()}
+              readOnly={props.flow.archived || (remote.isRemote() && !remote.canManage())}
+              onFocusStep={(stepId) => {
+                if (props.flow.steps.some((step) => step.id === stepId)) {
+                  handleSelectStep(stepId);
+                }
+              }}
+              onAfterEdit={handleBuilderAfterEdit}
+              onRollbackVersion={handleBuilderRollback}
             />
           </Show>
 

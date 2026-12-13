@@ -103,6 +103,7 @@ function hasDualBranchPorts(kind?: FlowStepKindShared): boolean {
 export function FlowCanvas(props: {
   flow: Flow;
   selectedStepId?: string;
+  highlightedStepIds?: ReadonlySet<string>;
   runs?: Run[];
   selectedRun?: Run;
   stepResults?: Record<string, FlowStepExecutionState>;
@@ -924,10 +925,14 @@ export function FlowCanvas(props: {
               <div
                 ref={(el) => observeNodeHeight(step().id, el)}
                 data-flow-node-id={step().id}
+                data-ai-highlighted={props.highlightedStepIds?.has(step().id) ? 'true' : undefined}
                 class={[
                   'flow-node',
                   status() ? `is-${status()}` : '',
-                  { 'is-selected': props.selectedStepId === step().id },
+                  {
+                    'is-selected': props.selectedStepId === step().id,
+                    'is-ai-highlighted': Boolean(props.highlightedStepIds?.has(step().id)),
+                  },
                 ]}
                 style={{ transform: `translate3d(${pos().x}px, ${pos().y}px, 0)` }}
                 onPointerDown={(e) => onNodePointerDown(step(), e)}

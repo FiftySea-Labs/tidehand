@@ -71,6 +71,7 @@ const stable = (value: unknown): string => {
 };
 
 function targetKey(request: RunRequest) {
+  if (request.trigger === 'flow_builder') return `flow_builder:${request.executor.id}`;
   return request.executor.kind === 'flow'
     ? `flow:${request.executor.id}`
     : `bot:${request.executor.id}:${request.target.sessionId ?? request.target.reviewId ?? 'default'}`;
@@ -92,9 +93,11 @@ function overlaps(left: Lease, right: Lease) {
 
 export type RuntimeRuns = Runs & {
   steer?(
-    runId: string,
-    payload: { text: string; requestId?: string },
+    id: string,
+    p: { text: string; requestId?: string },
   ): Promise<{ delivery: 'steered' | 'unsupported'; runId: string; messageId?: string; reason?: string }>;
+  attentionControls?: ReturnType<typeof createAttention>;
+  steerActive?: (input: Data) => unknown;
 };
 
 export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 4) {
@@ -1273,6 +1276,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (n > 0) publish();
       return n;
     },
+    attentionControls: attention,
+    steerActive: (input: Data) =>
+      Array.from(active.values()).some((i) => i.key === `bot:${String(input.botId)}:${String(input.sessionId)}`)
+        ? handlers['runs.steerActive']!(input)
+        : undefined,
   };
 
   function runId(input: Data) {
@@ -1401,9 +1409,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
 
   const subscribe = <T>(set: Set<T>, listener: T) => {
     set.add(listener);
-    return () => {
-      set.delete(listener);
-    };
+    return () => void set.delete(listener);
   };
 
   return {
@@ -1426,6 +1432,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         queryQueuedRuns(store).some((r) => !r.restorePaused && targetKey(r.request) === targetKey(request))
       );
     },
+    attentionControls: attention,
     invalidateSchedule(id: string, exemptRunId?: string) {
       if (exemptRunId) exemptScheduleRuns.set(exemptRunId, id);
       attention.invalidateSchedule(id, exemptRunId);

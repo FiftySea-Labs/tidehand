@@ -570,7 +570,8 @@ export async function authorizeModelHandoffSwitch(params: {
   if (
     params.run.request.trigger === 'memory_review' ||
     params.run.request.trigger === 'memory_curation' ||
-    params.run.request.trigger === 'flow_retrospective'
+    params.run.request.trigger === 'flow_retrospective' ||
+    params.run.request.trigger === 'flow_builder'
   ) {
     throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
   }

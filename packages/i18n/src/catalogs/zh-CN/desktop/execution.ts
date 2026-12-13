@@ -56,6 +56,7 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
   'desktop.execution.enterAdditionalOption': '补充其他选项…',
   'desktop.execution.enterCityOrPlace': '输入你所在的城市或地点（如：上海徐汇）…',
   'desktop.execution.enterYourPreference': '输入你的自定义内容…',
+  'desktop.execution.ephemeralSecretInputNote': '一次性输入，将隐藏显示且不落盘保存。',
   'desktop.execution.executableFileDirectLaunchIs': '可执行文件：出于安全考虑，禁止在应用内直接运行。',
   'desktop.execution.executionTraceWaterfall': '运行耗时瀑布',
   'desktop.execution.exitAnnotate': '退出标注',

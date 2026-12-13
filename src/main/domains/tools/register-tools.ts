@@ -50,7 +50,8 @@ import {
 } from './presentation-tools';
 import type { createSecurityStampValidator } from './security-stamps';
 import { isAllowedFlowToolStepName } from './tool-allowlists';
-import { ASK_USER_SPEC } from '../ask-user-tool';
+import { ASK_USER_SPEC, WITHDRAW_ASK_USER_SPEC } from '../ask-user-tool';
+import { CAPTURE_SCREEN_SPEC, isCaptureScreenEligibleRun } from '../screen-capture-tool';
 import { ATTACH_FILE_SPEC } from '../attach-file-tool';
 import {
   CANCEL_BOT_TASK_SPEC,
@@ -355,6 +356,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
         if (!isGroupChannel && !isNativeGroupChat) {
           registerSpec(ASK_USER_SPEC);
+          registerSpec(WITHDRAW_ASK_USER_SPEC);
           const targetSessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
           const targetSession = targetSessionId
             ? store.get<Item & { visibility?: 'private' | 'shared' }>('bot_sessions', targetSessionId)
@@ -365,6 +367,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           if (!nonOwner) {
             if (extras?.vault) registerSpec(REQUEST_SECRET_HANDOFF_SPEC);
             registerSpec(REQUEST_MCP_SETUP_SPEC);
+            if (isCaptureScreenEligibleRun(run, nonOwner)) registerSpec(CAPTURE_SCREEN_SPEC);
           }
         }
         if (extras?.bots) {

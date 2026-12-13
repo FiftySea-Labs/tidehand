@@ -279,7 +279,12 @@ export function evaluateFlowRetrospectiveGate(input: FlowRetrospectiveGateInput)
   if (input.hasGlobalInFlight) return { eligible: false, reason: 'global_busy' };
 
   const versionRuns = input.recentRuns
-    .filter((run) => run.request.trigger !== 'flow_retrospective' && isRunOnCurrentFlowVersion(run, flow))
+    .filter(
+      (run) =>
+        run.request.trigger !== 'flow_retrospective' &&
+        run.request.trigger !== 'flow_builder' &&
+        isRunOnCurrentFlowVersion(run, flow),
+    )
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
 
   const classified = versionRuns.map((run) => classifyFlowRun(run, dismissedRunIds));

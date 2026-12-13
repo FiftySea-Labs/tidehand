@@ -10,7 +10,7 @@ Use this Skill whenever a task needs API keys, tokens, passwords, MCP server con
 
 ## Zero-Touch Secret Discipline
 
-1. **NEVER ask for secrets in chat or `ask_user`**: passwords, API keys, bearer tokens, and private keys must never enter chat transcripts or memory.
+1. **NEVER ask for durable credentials in chat or `ask_user`**: API keys, bearer tokens, private keys, and reusable passwords must go through `request_secret_handoff` into Vault. For ephemeral one-time codes (e.g. 2FA/OTP) that should not be stored in Vault, use `ask_user` with `isSecret: true` (masked on Desktop/Mobile, never persisted in plaintext, excluded from direct chat-box reply); for optional non-blocking prompts, pass `nonBlocking: true` on `ask_user` and cancel obsolete pending prompts via `withdraw_ask_user`.
 2. **Check Vault first**: call `vault_list` (via `tool_call`) to inspect already-saved encrypted Vault entry names (values are never returned to the model).
 3. **Collect missing secrets safely**: call `request_secret_handoff` with a descriptive entry name and explicit `allowedHosts` (when used with HTTPS REST APIs). The user saves the secret directly into TideHand's encrypted Vault without it ever passing through the LLM.
 4. **Consume secrets without echoing**:

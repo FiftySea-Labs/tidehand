@@ -144,6 +144,8 @@ export function formatRunTriggerLabel(trigger: Run['request']['trigger'], t: Des
       return t('desktop.bots.experienceReview');
     case 'flow_retrospective':
       return t('inbox.kind.flow_optimization');
+    case 'flow_builder':
+      return t('desktop.flows.builder.title');
   }
 }
 

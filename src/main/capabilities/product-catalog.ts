@@ -140,7 +140,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '1. Open Settings -> Apps -> Local Capabilities -> Computer Use (or click the open_settings_link row pointing to local.computerUse).',
       '2. Install the verified cua-driver runtime if prompted, then toggle Computer Use on.',
       '3. On macOS, open Settings -> Permissions -> System permissions (or follow the on-page checklist) to grant Accessibility, Screen Recording, Automation, and any other required macOS TCC permissions.',
-      '4. Once ready, Computer Use tools (cua_*) are automatically available to BOTs on the next turn unless opted out in the BOT Inspector.',
+      '4. Once ready, Computer Use tools (cua_*) are automatically available to BOTs on the next turn unless opted out in the BOT Inspector. For one-off read-only screenshots without enabling full Computer Use, owner 1:1 BOT turns can use capture_screen with Screen Recording permission and one-time confirmation.',
     ].join('\n'),
   },
   {
@@ -192,6 +192,19 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '3. Pending is ordered strictly by urgency: Your call (approvals, inputs, handoffs, pairing) -> Needs a fix (failures, auth/channel issues) -> Suggestions & follow-ups -> Unread replies.',
       '4. Clear unread replies by opening the conversation (auto-marks read while the window/app is active in the foreground), tapping Mark read, swiping left on Mobile, clicking Mark all read on the Unread replies section header, or multi-selecting non-high-risk and unread items together (with 5-second Undo).',
       '5. Outer navigation badges show a numeric count when urgent items (Your call / Needs a fix) need attention, and a quiet indicator dot when only unread replies are waiting.',
+      '6. Interactive ask_user prompts support per-question isSecret masking (zero plaintext storage, excluded from chat-box direct reply) and optional nonBlocking mode paired with withdraw_ask_user to cancel obsolete pending questions.',
+    ].join('\n'),
+  },
+  {
+    key: 'flow-builder-drawer',
+    title: 'AI Flow Builder Drawer in Visual Flow Canvas',
+    summary:
+      'Edit Flows conversationally beside the canvas with selected-step context, step diffs, and one-click rollback.',
+    aliases: ['flow builder', 'ai edit', 'canvas', 'rollback', '流程编排', 'AI 编排', '画布编辑'],
+    content: [
+      '1. Open any Flow in Canvas view on Desktop and click the collapsed AI Edit trigger to open the collapsible Flow Builder drawer.',
+      '2. Selecting a step on the canvas automatically passes that step as context so instructions target it directly.',
+      '3. Edits run through update_flow without creating a hidden BOT, highlight modified steps on the canvas, and show a step-level diff with one-click Undo backed by flows.rollbackVersion.',
     ].join('\n'),
   },
   {

@@ -1,5 +1,5 @@
 import { BUILTIN_BROWSER_SPECS } from '../../integrations/browser';
-import { ASK_USER_SPEC } from '../ask-user-tool';
+import { ASK_USER_SPEC, WITHDRAW_ASK_USER_SPEC } from '../ask-user-tool';
 import { ATTACH_FILE_SPEC } from '../attach-file-tool';
 import {
   CANCEL_BOT_TASK_SPEC,
@@ -46,6 +46,7 @@ import { ALL_SCHEDULE_SPECS } from '../schedule-tools';
 import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } from '../secret-handoff-tools';
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
 import { SETTINGS_TOOL_SPECS } from '../settings-tools';
+import { CAPTURE_SCREEN_SPEC } from '../screen-capture-tool';
 import { RUN_SHELL_SPEC } from '../shell-tool';
 import { TERMINAL_TOOL_SPECS } from '../terminal-tools';
 import {
@@ -95,6 +96,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     ...WORKSPACE_WRITE_SPECS,
     RUN_SHELL_SPEC,
     ...TERMINAL_TOOL_SPECS,
+    CAPTURE_SCREEN_SPEC,
     // Web, HTTP, Vault & Result Cache
     WEB_SEARCH_SPEC,
     WEB_FETCH_SPEC,
@@ -105,6 +107,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     READ_TOOL_RESULT_SPEC,
     // Presentation & Interaction
     ASK_USER_SPEC,
+    WITHDRAW_ASK_USER_SPEC,
     ATTACH_FILE_SPEC,
     RENDER_HTML_PREVIEW_SPEC,
     HTML_PREVIEW_SPEC,

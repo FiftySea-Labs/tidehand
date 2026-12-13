@@ -62,6 +62,7 @@ import {
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
+import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-user-tool';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
 import { truncateUtf8Safe } from '../runtime/attention-presenter';
 import { START_BOT_TASK_SPEC, START_SIDE_TASK_SPEC } from './bot-collab-tools';
@@ -339,6 +340,17 @@ export function createTools(
           hint: 'Plan Mode is enabled on this conversation. Only read-only analysis and inspection tools are allowed until Plan Mode is turned off.',
         });
       }
+    }
+
+    // Flow Builder drawer runs are strictly scoped to Flow inspection and editing tools.
+    if (
+      execution.run.request.trigger === 'flow_builder' &&
+      name !== 'get_flow' &&
+      name !== 'update_flow' &&
+      name !== 'list_flow_runs' &&
+      name !== 'get_flow_run'
+    ) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
 
     // Open-loop capture reflection runs must execute with zero tool access.
@@ -965,13 +977,13 @@ export function createTools(
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
-        const result = toolResultCache.spillIfNeeded(
-          execution.run.id,
-          effectiveName,
-          rawResult,
-          effectiveSpec?.spillEligible,
-        );
-        const outputMeta = buildRedactedOutputPreview(rawResult, result !== rawResult);
+        const secretAskUser = hasSecretAskUserInput(effectiveName, effectiveInput);
+        const result = secretAskUser
+          ? rawResult
+          : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
+        const outputMeta = secretAskUser
+          ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
+          : buildRedactedOutputPreview(rawResult, result !== rawResult);
         receipt.markConfirmed();
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
         return remember(key, { ok: true, result });

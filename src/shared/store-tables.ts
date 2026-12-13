@@ -134,6 +134,7 @@ export interface StoreTableRecordMap {
   schedule_failure_stage: Item & { reason?: string };
   flow_optimization_suggestions: Item & { flowId?: string; status?: string };
   flow_retrospective_state: Item & { flowId?: string };
+  flow_builder_messages: Item & { flowId?: string };
   flow_tool_steps: Item & { runId?: string; stepId?: string };
   flows: StoredFlowRecord;
   follow_up_settings: Item;
@@ -236,6 +237,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'schedule_failure_stage',
   'flow_optimization_suggestions',
   'flow_retrospective_state',
+  'flow_builder_messages',
   'flow_tool_steps',
   'flows',
   'follow_up_settings',

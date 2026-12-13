@@ -255,6 +255,7 @@ export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | 
     { op: 'eq', path: 'request.executor.kind', value: 'flow', sqlLiteral: true },
     { op: 'eq', path: 'request.executor.id', value: flowId },
     { op: 'neq_or_null', path: 'request.trigger', value: 'flow_retrospective' },
+    { op: 'neq_or_null', path: 'request.trigger', value: 'flow_builder' },
   ];
   if (beforeRun) {
     where.push({ op: 'before_created_id', createdAt: beforeRun.createdAt, id: beforeRun.id });
