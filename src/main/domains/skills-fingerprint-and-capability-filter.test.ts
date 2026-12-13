@@ -3,10 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { PreparedRun, Run, Store } from '../../shared/host';
+import type { PreparedRun, Run, Runs, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities, type CapabilityEvaluationContext } from '../capabilities/registry';
 import { openWorkspace } from '../storage/sqlite';
-import type { Flows } from './flows';
+import { createBots } from './bots';
+import { createFlows, type Flows } from './flows';
+import { createGroupChats } from './group-chats';
 import { createMcp, type McpServerRecord } from './mcp';
 import { clearWorkspaceSkillCache } from './skill-files';
 import { createSkills } from './skills';
@@ -546,6 +549,216 @@ test('activeSystemSkillsFor and skills.decorate filter system skills by Capabili
     assert.equal(
       listedSystem.some((s) => s.id === 'system:tidehand-computer-use'),
       true,
+    );
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Production prepare -> skills.decorate attaches capabilitySnapshot and filters browser + planMode computer-use across BOTs, Flows, and Group Chats', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-e2e-cap-filter-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
+  const fakeRuns: Runs = {
+    start: () => {
+      throw new Error('not used');
+    },
+    get: () => undefined,
+    events: () => [],
+    wait: async () => {
+      throw new Error('not used');
+    },
+    cancel: () => {
+      throw new Error('not used');
+    },
+  };
+  const probes = {
+    dataRoot: dataDir,
+    browser: { isEnabled: () => false },
+    computer: {
+      isEnabled: () => true,
+      isReady: () => true,
+      handlers: {
+        'computer.settings': () => ({
+          platform: 'darwin',
+          driver: { installed: true, status: 'running' },
+          permissions: { screenRecording: 'granted', accessibility: 'granted' },
+        }),
+      },
+    },
+  };
+  const emptyMemory = () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 });
+  const bots = createBots(store, fakeRuns, emptyMemory, () => {}, undefined, {
+    dataRoot: dataDir,
+    getCapabilityProbes: () => probes,
+  });
+  const flows = createFlows(store, fakeRuns, undefined, undefined, undefined, dataDir, undefined, {
+    getCapabilityProbes: () => probes,
+  });
+  const groupChats = createGroupChats(store, fakeRuns, emptyMemory, undefined, {
+    getCapabilityProbes: () => probes,
+  });
+  const skills = createSkills(store, flows, {
+    dataRoot: dataDir,
+    watchEnabled: false,
+    platform: 'darwin',
+  });
+
+  try {
+    // Enable computer-use globally so fallback logic alone would wrongly keep system:tidehand-computer-use under planMode.
+    store.put(STORE_TABLES.computer_use_settings, { id: 'computer-use', enabled: true });
+
+    const bot = bots.handlers['bots.save']!({
+      name: 'Planner Bot',
+      role: 'Helps inspect code',
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const session = bots.handlers['conversations.create']!({ botId: bot.id, title: 'Plan Chat' }) as {
+      id: string;
+      version: number;
+    };
+    const storedSession = store.get<Record<string, unknown> & { id: string }>(STORE_TABLES.bot_sessions, session.id)!;
+    store.put(STORE_TABLES.bot_sessions, { ...storedSession, planMode: true });
+
+    const botRun: Run = {
+      id: 'run-e2e-bot-cap',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-e2e-bot-cap',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        input: { text: 'Plan a refactor' },
+        origin: { kind: 'desktop' },
+      },
+    };
+    const botPrepared = await bots.prepare(botRun);
+    const botCapSnap = botPrepared.metadata?.capabilitySnapshot as
+      | { planMode?: boolean; byId?: Record<string, { status?: string; ready?: boolean }> }
+      | undefined;
+    assert.ok(botCapSnap, 'bots.prepare must attach capabilitySnapshot on PreparedRun');
+    assert.equal(botCapSnap?.planMode, true);
+    assert.equal(botCapSnap?.byId?.shell?.status, 'blocked_by_plan_mode');
+    assert.equal(botCapSnap?.byId?.browser?.status, 'disabled_globally');
+    skills.decorate(botRun, botPrepared);
+    const botSystemPrompt = String(botPrepared.messages[0]!.content);
+    assert.equal(
+      botSystemPrompt.includes('system:tidehand-browser-automation'),
+      false,
+      'bots.prepare -> skills.decorate must filter system:tidehand-browser-automation when browser is disabled',
+    );
+
+    // Read-only proactive heartbeat BOT run: even with global computer-use enabled & running (no opt-out),
+    // capabilitySnapshot marks computer_use as blocked_by_origin and browser as disabled_globally, so
+    // skills.decorate must filter BOTH system:tidehand-browser-automation and system:tidehand-computer-use.
+    const readOnlyProactiveRun: Run = {
+      id: 'run-e2e-bot-ro-cap',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-e2e-bot-ro-cap',
+        trigger: 'proactive',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        input: { instruction: 'Check quietly' },
+        origin: { kind: 'heartbeat', readOnlyOnly: true },
+      },
+    };
+    const roPrepared = await bots.prepare(readOnlyProactiveRun);
+    assert.ok(roPrepared.metadata?.capabilitySnapshot, 'proactive bots.prepare must attach capabilitySnapshot');
+    skills.decorate(readOnlyProactiveRun, roPrepared);
+    const roSystemPrompt = String(roPrepared.messages[0]!.content);
+    assert.equal(
+      roSystemPrompt.includes('system:tidehand-browser-automation'),
+      false,
+      'bots.prepare -> skills.decorate must filter system:tidehand-browser-automation when browser is disabled',
+    );
+    assert.equal(
+      roSystemPrompt.includes('system:tidehand-computer-use'),
+      false,
+      'bots.prepare -> skills.decorate must filter system:tidehand-computer-use when computer_use is blocked_by_origin even when global computer-use is enabled',
+    );
+
+    // Flow prepare -> skills.decorate (browser disabled + Flow lacks explicit CUA grant despite global CUA enabled)
+    const flow = flows.handlers['flows.save']!({
+      name: 'Audit Flow',
+      goal: 'Inspect files',
+      output: 'Markdown summary',
+      steps: [{ id: 's1', title: 'Check', kind: 'instruction', instruction: 'Summarize status' }],
+    }) as { id: string };
+    const flowRun: Run = {
+      id: 'run-e2e-flow-cap',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-e2e-flow-cap',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        input: {},
+        origin: { kind: 'desktop' },
+      },
+    };
+    const flowPrepared = flows.prepare(flowRun);
+    assert.ok(flowPrepared.metadata?.capabilitySnapshot, 'flows.prepare must attach capabilitySnapshot on PreparedRun');
+    skills.decorate(flowRun, flowPrepared);
+    const flowSystemPrompt = String(flowPrepared.messages[0]!.content);
+    assert.equal(
+      flowSystemPrompt.includes('system:tidehand-browser-automation'),
+      false,
+      'flows.prepare -> skills.decorate must filter system:tidehand-browser-automation when browser is disabled',
+    );
+    assert.equal(
+      flowSystemPrompt.includes('system:tidehand-computer-use'),
+      false,
+      'flows.prepare -> skills.decorate must filter system:tidehand-computer-use when Flow lacks explicit CUA grant even when global computer-use is enabled',
+    );
+
+    // Group Chat prepare -> skills.decorate
+    const group = groupChats.handlers['groupChats.save']!({
+      name: 'Design Room',
+      memberBotIds: [bot.id],
+      leadBotId: bot.id,
+    }) as { id: string };
+    const groupSession = groupChats.handlers['groupChats.sessions.create']!({
+      groupChatId: group.id,
+      title: 'Thread 1',
+    }) as { id: string };
+    const groupRun: Run = {
+      id: 'run-e2e-group-cap',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-e2e-group-cap',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { groupChatId: group.id, groupSessionId: groupSession.id },
+        input: { text: 'Hello team' },
+        origin: { kind: 'desktop' },
+      },
+    };
+    const groupPrepared = await groupChats.prepare(groupRun);
+    assert.ok(
+      groupPrepared.metadata?.capabilitySnapshot,
+      'groupChats.prepare must attach capabilitySnapshot on PreparedRun',
+    );
+    skills.decorate(groupRun, groupPrepared);
+    assert.equal(
+      String(groupPrepared.messages[0]!.content).includes('system:tidehand-browser-automation'),
+      false,
+      'groupChats.prepare -> skills.decorate must filter system:tidehand-browser-automation when browser is disabled',
     );
   } finally {
     skills.close();

@@ -227,12 +227,14 @@ const DEFAULT_MAX_TRACKED_SESSIONS = 256;
 type StoredTurnContextStateRecord = Item & {
   delivered?: Partial<Record<TurnContextKind, string>>;
   syncWatermark?: TurnContextSyncWatermark;
+  reset?: boolean;
   updatedAt?: number;
 };
 
 type TrackedTurnContextEntry = {
   state: TurnContextState;
   syncWatermark?: TurnContextSyncWatermark;
+  reset?: boolean;
 };
 
 function normalizeSyncWatermark(watermark: TurnContextSyncWatermark | undefined): TurnContextSyncWatermark | undefined {
@@ -299,6 +301,7 @@ export function createTurnContextSessionStore(
   const serializeRecord = (
     delivered: Partial<Record<TurnContextKind, string>>,
     syncWatermark: TurnContextSyncWatermark | undefined,
+    reset: boolean,
   ): string => {
     const deliveredEntries = Object.entries(delivered).sort(([a], [b]) => a.localeCompare(b));
     const watermarkEntries = syncWatermark
@@ -306,8 +309,8 @@ export function createTurnContextSessionStore(
           .filter(([, value]) => value !== undefined)
           .sort(([a], [b]) => a.localeCompare(b))
       : [];
-    if (deliveredEntries.length === 0 && watermarkEntries.length === 0) return '';
-    return JSON.stringify([deliveredEntries, watermarkEntries]);
+    if (!reset && deliveredEntries.length === 0 && watermarkEntries.length === 0) return '';
+    return JSON.stringify([deliveredEntries, watermarkEntries, reset]);
   };
 
   const evictIfNeeded = (): void => {
@@ -331,7 +334,8 @@ export function createTurnContextSessionStore(
       }
     }
     const syncWatermark = normalizeSyncWatermark(entry.syncWatermark);
-    const nextDigest = serializeRecord(delivered, syncWatermark);
+    const reset = !syncWatermark && entry.reset === true;
+    const nextDigest = serializeRecord(delivered, syncWatermark, reset);
     const prevDigest = persistedDigests.get(sessionId);
     if (prevDigest === nextDigest) return;
     if (nextDigest === '') {
@@ -345,6 +349,7 @@ export function createTurnContextSessionStore(
       id: sessionId,
       ...(Object.keys(delivered).length > 0 ? { delivered } : {}),
       ...(syncWatermark ? { syncWatermark } : {}),
+      ...(reset ? { reset: true } : {}),
       updatedAt: Date.now(),
     });
     persistedDigests.set(sessionId, nextDigest);
@@ -359,13 +364,18 @@ export function createTurnContextSessionStore(
     }
     evictIfNeeded();
     const persisted = store?.get<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, sessionId);
+    const syncWatermark = normalizeSyncWatermark(persisted?.syncWatermark);
     const created: TrackedTurnContextEntry = {
       state: new TurnContextState(persisted?.delivered),
-      syncWatermark: normalizeSyncWatermark(persisted?.syncWatermark),
+      syncWatermark,
+      ...(persisted?.reset === true && !syncWatermark ? { reset: true } : {}),
     };
     entries.set(sessionId, created);
     if (store) {
-      persistedDigests.set(sessionId, serializeRecord(created.state.snapshot(), created.syncWatermark));
+      persistedDigests.set(
+        sessionId,
+        serializeRecord(created.state.snapshot(), created.syncWatermark, created.reset === true),
+      );
     }
     return created;
   };
@@ -379,7 +389,7 @@ export function createTurnContextSessionStore(
     const existing = entries.get(sessionId);
     if (existing) {
       if (existing.syncWatermark) return { ...existing.syncWatermark };
-      return resetSessions.has(sessionId) ? undefined : normalizeSyncWatermark(legacyFallback);
+      return existing.reset || resetSessions.has(sessionId) ? undefined : normalizeSyncWatermark(legacyFallback);
     }
     if (resetSessions.has(sessionId)) return undefined;
     if (store) {
@@ -387,6 +397,7 @@ export function createTurnContextSessionStore(
       if (persisted) {
         const loaded = getOrLoadEntry(sessionId);
         if (loaded.syncWatermark) return { ...loaded.syncWatermark };
+        if (loaded.reset) return undefined;
       }
     }
     return normalizeSyncWatermark(legacyFallback);
@@ -399,6 +410,7 @@ export function createTurnContextSessionStore(
     }
     const entry = getOrLoadEntry(sessionId);
     entry.syncWatermark = normalized;
+    if (normalized) entry.reset = false;
     persistEntry(sessionId, entry);
   };
 
@@ -415,7 +427,10 @@ export function createTurnContextSessionStore(
           commit();
           if (syncWatermark !== undefined) {
             const normalized = normalizeSyncWatermark(syncWatermark);
-            if (normalized) resetSessions.delete(sessionId);
+            if (normalized) {
+              resetSessions.delete(sessionId);
+              entry.reset = false;
+            }
             entry.syncWatermark = normalized;
           }
           persistEntry(sessionId, entry);
@@ -428,20 +443,59 @@ export function createTurnContextSessionStore(
     },
     reset(sessionId, seededBaseline) {
       markResetSession(sessionId);
+      let clearedLegacySession = false;
+      if (store) {
+        const legacySession = store.get<Item & { syncWatermark?: unknown }>(STORE_TABLES.bot_sessions, sessionId);
+        if (
+          legacySession &&
+          Object.hasOwn(legacySession, 'syncWatermark') &&
+          legacySession.syncWatermark !== undefined
+        ) {
+          const { syncWatermark: _cleared, ...cleanSession } = legacySession;
+          store.put(STORE_TABLES.bot_sessions, cleanSession);
+          clearedLegacySession = true;
+        }
+      }
       const existing = entries.get(sessionId);
+      const persisted = store?.get<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, sessionId);
+      const hadSyncWatermark = Boolean(
+        existing?.syncWatermark || persisted?.syncWatermark || persisted?.reset || clearedLegacySession,
+      );
+      const wasDeliveredOnly =
+        !hadSyncWatermark &&
+        Boolean(
+          (existing && Object.keys(existing.state.snapshot()).length > 0) ||
+            (persisted?.delivered && Object.keys(persisted.delivered).length > 0),
+        );
+      const persistResetMarker = !wasDeliveredOnly;
       if (existing) {
         existing.state.resetOnCompaction(seededBaseline);
         existing.syncWatermark = undefined;
+        existing.reset = persistResetMarker;
         persistEntry(sessionId, existing);
       } else if (seededBaseline) {
         evictIfNeeded();
-        const created: TrackedTurnContextEntry = { state: new TurnContextState() };
+        const created: TrackedTurnContextEntry = {
+          state: new TurnContextState(),
+          ...(persistResetMarker ? { reset: true } : {}),
+        };
         created.state.resetOnCompaction(seededBaseline);
         entries.set(sessionId, created);
         persistEntry(sessionId, created);
+      } else if (store && persistResetMarker) {
+        const nextDigest = serializeRecord({}, undefined, true);
+        if (persistedDigests.get(sessionId) !== nextDigest) {
+          store.put<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, {
+            id: sessionId,
+            delivered: {},
+            reset: true,
+            updatedAt: Date.now(),
+          });
+          persistedDigests.set(sessionId, nextDigest);
+        }
       } else {
         persistedDigests.delete(sessionId);
-        if (store?.get(STORE_TABLES.turn_context_states, sessionId)) {
+        if (store && persisted) {
           store.remove(STORE_TABLES.turn_context_states, sessionId);
         }
       }

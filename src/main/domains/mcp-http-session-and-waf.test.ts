@@ -8,7 +8,12 @@ import test from 'node:test';
 import { HostError, type Data } from '../../shared/host';
 import { openWorkspace } from '../storage/sqlite';
 import { createMcp, type DomainSecrets } from './mcp';
-import { HttpMcpConnection } from './mcp-http';
+import {
+  createHttpSessionPool,
+  HttpMcpConnection,
+  MCP_PREVALIDATED_FETCH,
+  type PreValidatedMcpFetch,
+} from './mcp-http';
 import { createAuthorizedMcpFetch, McpOAuthManager } from './mcp-oauth';
 
 function createMemorySecrets(): DomainSecrets {
@@ -635,5 +640,372 @@ test('HttpMcpConnection classifies Cloudflare/Vercel WAF 403 and 429 challenges 
     );
   } finally {
     rate429Conn.stop();
+  }
+});
+
+test('HTTP MCP does not treat empty-body 400 or generic domain "session" 400 errors as expired sessions, while explicit session errors still re-init once', async (t) => {
+  type ToolCallOverride = { status: number; body: string; contentType?: string; once?: boolean };
+  let sessionSeq = 0;
+  const activeSessions = new Set<string>();
+  let initCount = 0;
+  let toolCallCount = 0;
+  const seenToolCallSessions: Array<string | undefined> = [];
+  let toolCallOverride: ToolCallOverride | undefined;
+
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const incomingSid = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined;
+    if (req.method === 'DELETE') {
+      if (incomingSid) activeSessions.delete(incomingSid);
+      res.writeHead(200).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const frame = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        id?: number;
+        method?: string;
+        params?: Data;
+      };
+      if (frame.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (frame.method === 'initialize') {
+        initCount += 1;
+        const sid = `sid-${++sessionSeq}`;
+        activeSessions.add(sid);
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sid });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: frame.id ?? 1,
+            result: {
+              protocolVersion: '2025-11-25',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'strict-400-mcp', version: '1.0.0' },
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': incomingSid ?? '' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: frame.id ?? 1,
+            result: {
+              tools: [
+                {
+                  name: 'validate_input',
+                  description: 'Validate user input.',
+                  inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
+                  annotations: { readOnlyHint: true, destructiveHint: false },
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.method === 'tools/call') {
+        toolCallCount += 1;
+        seenToolCallSessions.push(incomingSid);
+        if (toolCallOverride) {
+          const override = toolCallOverride;
+          if (override.once) toolCallOverride = undefined;
+          res.writeHead(override.status, override.contentType ? { 'content-type': override.contentType } : undefined);
+          res.end(override.body);
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': incomingSid ?? '' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: frame.id ?? 1,
+            result: { content: [{ type: 'text', text: `ok:${incomingSid}` }] },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const url = `http://127.0.0.1:${port}/mcp`;
+
+  const withFreshMcp = async (
+    run: (
+      mcp: ReturnType<typeof createMcp>,
+      found: ReturnType<ReturnType<typeof createMcp>['listTools']>[number],
+    ) => Promise<void>,
+  ) => {
+    const dir = mkdtempSync(join(tmpdir(), 'tidehand-http-400-strict-'));
+    const store = openWorkspace(dir);
+    const mcp = createMcp(store, undefined, undefined, { httpDiscoverCacheMs: 60_000, httpIdleMs: 10_000 });
+    try {
+      const saved = (await mcp.handlers['tools.save']!({
+        transport: 'http',
+        name: 'Strict 400 HTTP MCP',
+        url,
+        authKind: 'none',
+        enabled: true,
+      })) as { id: string; version: number };
+      await mcp.handlers['tools.testConnection']!({ id: saved.id, expectedVersion: saved.version });
+      initCount = 0;
+      toolCallCount = 0;
+      seenToolCallSessions.length = 0;
+      toolCallOverride = undefined;
+      const found = mcp.listTools().find((item) => item.server.id === saved.id && item.tool.name === 'validate_input');
+      assert.ok(found);
+      await run(mcp, found);
+    } finally {
+      toolCallOverride = undefined;
+      mcp.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  try {
+    await t.test('empty-body HTTP 400 fails cleanly without re-initializing or replaying tools/call', async () => {
+      await withFreshMcp(async (mcp, found) => {
+        toolCallOverride = { status: 400, body: '' };
+        await assert.rejects(
+          () => mcp.invoke(found, { value: 'bad-empty' }, new AbortController().signal, () => {}, 'bot:b1'),
+          (err: unknown) => err instanceof HostError && err.code === 'MCP_TOOL_ERROR',
+        );
+        assert.equal(initCount, 1, 'empty-body HTTP 400 must not trigger session re-initialize');
+        assert.equal(toolCallCount, 1, 'empty-body HTTP 400 must not replay tools/call');
+        const pooledSid = seenToolCallSessions[0];
+        assert.ok(pooledSid);
+
+        // Follow-up valid call proves the pooled session was preserved.
+        toolCallOverride = undefined;
+        await mcp.invoke(found, { value: 'good' }, new AbortController().signal, () => {}, 'bot:b1');
+        assert.equal(initCount, 1, 'pooled session must be preserved after empty-body 400');
+        assert.equal(seenToolCallSessions[1], pooledSid);
+      });
+    });
+
+    await t.test(
+      'HTTP 400 with generic domain "session" text fails cleanly without re-initializing or replaying tools/call',
+      async () => {
+        await withFreshMcp(async (mcp, found) => {
+          toolCallOverride = {
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'User session parameter must be a UUID' }),
+          };
+          await assert.rejects(
+            () => mcp.invoke(found, { value: 'bad-uuid' }, new AbortController().signal, () => {}, 'bot:b1'),
+            (err: unknown) => err instanceof HostError && err.code === 'MCP_TOOL_ERROR',
+          );
+          assert.equal(initCount, 1, 'generic "session" HTTP 400 must not trigger session re-initialize');
+          assert.equal(toolCallCount, 1, 'generic "session" HTTP 400 must not replay tools/call');
+          const pooledSid = seenToolCallSessions[0];
+          assert.ok(pooledSid);
+
+          // Follow-up valid call proves the pooled session was preserved.
+          toolCallOverride = undefined;
+          await mcp.invoke(found, { value: 'good' }, new AbortController().signal, () => {}, 'bot:b1');
+          assert.equal(initCount, 1, 'pooled session must be preserved after generic domain "session" 400');
+          assert.equal(seenToolCallSessions[1], pooledSid);
+        });
+      },
+    );
+
+    await t.test(
+      'genuine 404 and explicit MCP session-invalid 400 responses still re-initialize once and succeed',
+      async () => {
+        await withFreshMcp(async (mcp, found) => {
+          const expiryCases: Array<{ label: string; override: ToolCallOverride }> = [
+            { label: 'HTTP 404', override: { status: 404, body: '', once: true } },
+            { label: 'HTTP 400 Session not found', override: { status: 400, body: 'Session not found', once: true } },
+            {
+              label: 'HTTP 400 Server not initialized',
+              override: { status: 400, body: 'Server not initialized', once: true },
+            },
+            {
+              label: 'HTTP 400 Invalid mcp-session-id',
+              override: { status: 400, body: 'Invalid mcp-session-id', once: true },
+            },
+          ];
+          // Boot initial session
+          await mcp.invoke(found, { value: 'warm' }, new AbortController().signal, () => {}, 'bot:b1');
+          let expectedInitCount = 1;
+          for (const tc of expiryCases) {
+            toolCallOverride = tc.override;
+            const beforeSid = seenToolCallSessions[seenToolCallSessions.length - 1];
+            const beforeCalls = toolCallCount;
+            const result = await mcp.invoke(
+              found,
+              { value: tc.label },
+              new AbortController().signal,
+              () => {},
+              'bot:b1',
+            );
+            assert.ok(result, `${tc.label}: expected transparent re-init and retry success`);
+            expectedInitCount += 1;
+            assert.equal(initCount, expectedInitCount, `${tc.label}: expected exactly one re-initialize`);
+            assert.equal(toolCallCount, beforeCalls + 2, `${tc.label}: expected initial failure + single retry`);
+            const afterSid = seenToolCallSessions[seenToolCallSessions.length - 1];
+            assert.ok(afterSid && afterSid !== beforeSid, `${tc.label}: expected new mcp-session-id after re-init`);
+          }
+        });
+      },
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('HttpMcpConnection.stop(reason) preserves eviction reason code on in-flight and subsequent requests', async () => {
+  let resolveInFlightStarted!: () => void;
+  const inFlightStarted = new Promise<void>((resolve) => {
+    resolveInFlightStarted = resolve;
+  });
+
+  const mockFetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { id?: number; method?: string }) : {};
+    if (body.method === 'initialize') {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id ?? 1,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': 'evict-s1' } },
+        ),
+      );
+    }
+    if (body.method === 'tools/list') {
+      resolveInFlightStarted();
+      return new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        sig?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    }
+    return Promise.resolve(new Response('', { status: 200 }));
+  }) as typeof fetch;
+
+  const pool = createHttpSessionPool<{ serverId: string; fingerprint: string }, unknown>({
+    httpIdleMs: 10_000,
+    createConnection: () => new HttpMcpConnection('http://127.0.0.1:19999/mcp', {}, undefined, mockFetch),
+    discover: async (conn) => {
+      await conn.request('initialize', { protocolVersion: '2025-11-25' });
+      return { tools: [], protocol: '2025-11-25', hasToolsCapability: true };
+    },
+    requireCurrent: () => {},
+  });
+
+  try {
+    const target = { serverId: 'srv-evict', fingerprint: 'v1' };
+    const inFlightPromise = pool.withPooled(target, undefined, (session) =>
+      session.connection.request('tools/list', {}),
+    );
+    await inFlightStarted;
+
+    pool.evict('srv-evict', 'MCP_SERVER_CHANGED');
+
+    await assert.rejects(
+      () => inFlightPromise,
+      (err: unknown) => {
+        assert.ok(err instanceof HostError, 'expected HostError on eviction');
+        assert.equal(err.code, 'MCP_SERVER_CHANGED', `expected MCP_SERVER_CHANGED, got ${err.code}`);
+        return true;
+      },
+    );
+
+    // Direct connection checks: first explicit reason is preserved, default is MCP_DISCONNECTED, caller signal is RUN_CANCELLED.
+    const stoppedConn = new HttpMcpConnection('http://127.0.0.1:19999/mcp', {}, undefined, mockFetch);
+    stoppedConn.stop('MCP_SERVER_CHANGED');
+    stoppedConn.stop('MCP_IDLE_TIMEOUT');
+    await assert.rejects(
+      () => stoppedConn.request('initialize', {}),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_SERVER_CHANGED',
+    );
+
+    const callerAc = new AbortController();
+    callerAc.abort();
+    await assert.rejects(
+      () => stoppedConn.request('initialize', {}, undefined, callerAc.signal),
+      (err: unknown) => err instanceof HostError && err.code === 'RUN_CANCELLED',
+    );
+
+    const defaultStoppedConn = new HttpMcpConnection('http://127.0.0.1:19999/mcp', {}, undefined, mockFetch);
+    defaultStoppedConn.stop();
+    await assert.rejects(
+      () => defaultStoppedConn.request('initialize', {}),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_DISCONNECTED',
+    );
+  } finally {
+    pool.closeAll();
+  }
+});
+
+test('createAuthorizedMcpFetch only reuses preValidated endpoint when url.href matches exactly', async () => {
+  let dnsLookups = 0;
+  const countingLookup = async () => {
+    dnsLookups += 1;
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  const fetchedUrls: string[] = [];
+  const mockRemoteFetch = (async (input: string | URL | Request) => {
+    fetchedUrls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const oauthMgr = new McpOAuthManager(createMemorySecrets(), undefined, mockRemoteFetch, undefined, countingLookup);
+  const authorizedFetch = createAuthorizedMcpFetch(
+    async () => ({
+      serverId: 'srv-href',
+      upstreamUrl: 'https://mcp-href.example.com/rpc',
+      authKind: 'headers',
+      headers: { Authorization: 'Bearer secret-token' },
+    }),
+    oauthMgr,
+    mockRemoteFetch,
+    { lookupImpl: countingLookup },
+  ) as PreValidatedMcpFetch;
+
+  try {
+    const preValidatedDispatch = authorizedFetch[MCP_PREVALIDATED_FETCH];
+    assert.ok(preValidatedDispatch, 'expected MCP_PREVALIDATED_FETCH symbol on authorized fetch');
+    const preValidatedForRpc = {
+      url: new URL('https://mcp-href.example.com/rpc'),
+      addresses: [{ address: '93.184.216.34', family: 4 as const }],
+    };
+
+    // Exact href match reuses preValidated with 0 additional DNS lookups.
+    await preValidatedDispatch(
+      'https://mcp-href.example.com/rpc',
+      { method: 'POST', redirect: 'manual' },
+      preValidatedForRpc,
+    );
+    assert.equal(dnsLookups, 0);
+    assert.equal(fetchedUrls[0], 'https://mcp-href.example.com/rpc');
+
+    // Same origin but different path/query must NOT reuse preValidated; must revalidate and dispatch to the requested href.
+    await preValidatedDispatch(
+      'https://mcp-href.example.com/other?v=2',
+      { method: 'POST', redirect: 'manual' },
+      preValidatedForRpc,
+    );
+    assert.equal(dnsLookups, 1, 'mismatched path/query must fall back to fresh DNS validation');
+    assert.equal(fetchedUrls[1], 'https://mcp-href.example.com/other?v=2');
+  } finally {
+    oauthMgr.close();
   }
 });

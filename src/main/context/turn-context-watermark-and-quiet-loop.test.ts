@@ -238,9 +238,18 @@ test('TurnContextSessionStore persists, migrates legacy fallback, and atomically
     });
     assert.equal(repeat.sections.length, 0);
 
-    // Reset clears both delivered deltas and syncWatermark, and does not resurrect stale legacy fallback.
+    // Reset clears both delivered deltas and syncWatermark, and does not resurrect stale legacy fallback
+    // even across a process restart before the next turn completes.
     sessionsB.reset('sess-wm-1');
     assert.equal(sessionsB.getSyncWatermark('sess-wm-1', legacyWatermark), undefined);
+    const sessionsC = createTurnContextSessionStore({ store });
+    assert.equal(
+      sessionsC.getSyncWatermark('sess-wm-1', legacyWatermark),
+      undefined,
+      'reset must persist across restart so legacyFallback is never resurrected',
+    );
+    // Deleting the session must still remove the persisted reset record completely.
+    sessionsC.delete('sess-wm-1');
     assert.equal(store.get(STORE_TABLES.turn_context_states, 'sess-wm-1'), undefined);
   } finally {
     store.close();
@@ -352,6 +361,8 @@ test('settleProactiveRun treats scheduled/proactive MODEL_TOOL_LOOP_DETECTED aft
       status: 'failed',
       error: 'MODEL_TOOL_LOOP_DETECTED',
       errorDetail: { reason: 'MODEL_TOOL_LOOP_DETECTED' },
+      needsVerification: true,
+      modelRetryAt: 1_700_000_010_000,
       createdAt: 1_700_000_000_000,
       endedAt: 1_700_000_005_000,
       lastSeq: 3,
@@ -384,10 +395,17 @@ test('settleProactiveRun treats scheduled/proactive MODEL_TOOL_LOOP_DETECTED aft
     assert.notEqual(schedOutcome.urgent, true);
     assert.equal(audits.at(-1)?.outcome, 'silent');
     assert.equal(audits.at(-1)?.reason, 'Nothing changed since last check');
-    const updatedSched = store.get<Run>(STORE_TABLES.runs, schedRun.id)!;
-    assert.equal(updatedSched.status, 'succeeded');
-    assert.equal(updatedSched.error, undefined);
-    assert.equal(updatedSched.result?.noUpdate, true);
+    // settleProactiveRun must NOT directly mutate STORE_TABLES.runs out-of-band; it returns runPatch instead.
+    assert.equal(store.get<Run>(STORE_TABLES.runs, schedRun.id)?.status, 'failed');
+    assert.ok(schedOutcome.runPatch, 'quietTrailingLoop must return runPatch on ProactiveSettleOutcome');
+    assert.equal(schedOutcome.runPatch?.status, 'succeeded');
+    assert.equal(schedOutcome.runPatch?.error, undefined);
+    assert.equal(schedOutcome.runPatch?.errorDetail, undefined);
+    assert.equal(schedOutcome.runPatch?.switchOffer, undefined);
+    assert.equal(schedOutcome.runPatch?.needsVerification, undefined);
+    assert.equal(schedOutcome.runPatch?.modelRetryAt, undefined);
+    assert.equal(schedOutcome.runPatch?.result?.noUpdate, true);
+    assert.equal(schedOutcome.runPatch?.result?.noUpdateReason, 'Nothing changed since last check');
 
     // 2. Heartbeat run called proactive_stay_silent with innerJournal, then hit MODEL_TOOL_LOOP_DETECTED.
     const hbRun: Run = {
@@ -427,7 +445,12 @@ test('settleProactiveRun treats scheduled/proactive MODEL_TOOL_LOOP_DETECTED aft
     const cfg = proactiveDeps.getConfig('bot-1');
     assert.equal(cfg.consecutiveFailures ?? 0, 0);
     assert.equal(cfg.innerJournal, 'Checked repo; still clean.');
-    assert.equal(store.get<Run>(STORE_TABLES.runs, hbRun.id)?.status, 'succeeded');
+    assert.equal(store.get<Run>(STORE_TABLES.runs, hbRun.id)?.status, 'failed');
+    assert.equal(hbOutcome.runPatch?.status, 'succeeded');
+    assert.equal(hbOutcome.runPatch?.needsVerification, undefined);
+    assert.equal(hbOutcome.runPatch?.modelRetryAt, undefined);
+    assert.equal(hbOutcome.runPatch?.result?.noUpdate, true);
+    assert.equal(hbOutcome.runPatch?.result?.proactiveInnerJournal, 'Checked repo; still clean.');
 
     // 3. Guardrail: if user steered the run, MODEL_TOOL_LOOP_DETECTED MUST still settle as failed.
     const steeredRun: Run = {
@@ -482,6 +505,8 @@ test('createBotRunLifecycle.settle promotes trailing MODEL_TOOL_LOOP_DETECTED af
       status: 'failed',
       error: 'MODEL_TOOL_LOOP_DETECTED',
       errorDetail: { reason: 'MODEL_TOOL_LOOP_DETECTED' },
+      needsVerification: true,
+      modelRetryAt: 1_700_000_009_000,
       switchOffer: {
         routeId: 'route-1',
         routeName: 'Default Route',
@@ -530,6 +555,8 @@ test('createBotRunLifecycle.settle promotes trailing MODEL_TOOL_LOOP_DETECTED af
     assert.equal(settled.error, undefined);
     assert.equal(settled.errorDetail, undefined);
     assert.equal(settled.switchOffer, undefined);
+    assert.equal(settled.needsVerification, undefined);
+    assert.equal(settled.modelRetryAt, undefined);
     assert.equal(settled.result?.noUpdate, true);
     assert.equal(settled.result?.noUpdateReason, 'No changes found');
     assert.equal(audits.at(-1)?.outcome, 'silent');
@@ -549,6 +576,145 @@ test('createBotRunLifecycle.settle promotes trailing MODEL_TOOL_LOOP_DETECTED af
     assert.equal(settledSteered.status, 'failed');
     assert.equal(settledSteered.error, 'MODEL_TOOL_LOOP_DETECTED');
     assert.equal(audits.at(-1)?.outcome, 'failed');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createBotRunLifecycle.prepare honors explicitSelection (subagent slot and per-turn modelOverride) for windowTokens', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-window-explicit-sel-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    const now = 1_700_000_000_000;
+    store.put(STORE_TABLES.model_connections, {
+      id: 'conn-1',
+      name: 'Primary',
+      kind: 'pi',
+      enabled: true,
+      version: 1,
+      identityEpoch: 1,
+      createdAt: now,
+    });
+    store.put(STORE_TABLES.models, {
+      id: 'conn-1:large',
+      connectionId: 'conn-1',
+      identityEpoch: 1,
+      modelId: 'model-large',
+      modelKey: 'primary/model-large',
+      name: 'Large 1M',
+      available: true,
+      verified: true,
+      contextWindow: 1_000_000,
+    });
+    store.put(STORE_TABLES.models, {
+      id: 'conn-1:small',
+      connectionId: 'conn-1',
+      identityEpoch: 1,
+      modelId: 'model-small',
+      modelKey: 'primary/model-small',
+      name: 'Small 16K',
+      available: true,
+      verified: true,
+      contextWindow: 16_000,
+    });
+
+    const { bot, session } = makeBotAndSession(store, now);
+    store.put<Bot>(STORE_TABLES.bots, {
+      ...bot,
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-large' },
+    });
+    store.put(STORE_TABLES.model_settings, {
+      id: 'role-defaults',
+      subagent: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-small' },
+    });
+
+    const { lifecycle, writeMessage } = makeLifecycleHarness(store);
+
+    // Seed 6 prior turns (~12,000 chars each ≈ 3,000 tokens each -> ~18,000 tokens total).
+    // Fits easily inside 1M window, but exceeds the 16K subagent/override window (~12,800 usable tokens).
+    for (let i = 1; i <= 6; i += 1) {
+      const u = writeMessage(session, 'user', `Turn ${i} user: ${'a'.repeat(6_000)}`, {
+        id: `u-${i}`,
+        runId: `run-hist-${i}`,
+        createdAt: now + i * 1000,
+      });
+      writeMessage(session, 'assistant', `Turn ${i} reply: ${'b'.repeat(6_000)}`, {
+        id: `a-${i}`,
+        runId: `run-hist-${i}`,
+        userMessageId: u.id,
+        completedSeq: i,
+        createdAt: now + i * 1000 + 500,
+      });
+    }
+
+    // 1. object_call without modelOverride must honor role-defaults.subagent (16K window), trimming old history.
+    const subagentRun: Run = {
+      id: 'run-subagent-window',
+      status: 'running',
+      createdAt: now + 20_000,
+      lastSeq: 1,
+      text: '',
+      request: {
+        requestId: 'req-subagent-window',
+        trigger: 'object_call',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        input: { text: 'Summarize recent progress', historyScope: 20 },
+      },
+    };
+    const subagentPrepared = await lifecycle.prepare(subagentRun);
+    const subagentHistoryCount = (subagentPrepared.metadata?.historyIds as string[] | undefined)?.length ?? 0;
+    assert.ok(
+      subagentHistoryCount < 12,
+      `object_call using 16K subagent slot must trim 18K-token history (got ${subagentHistoryCount} messages)`,
+    );
+
+    // 2. object_call WITH explicit 1M modelOverride must override the 16K subagent slot and retain full history.
+    const overrideLargeRun: Run = {
+      ...subagentRun,
+      id: 'run-subagent-override-large',
+      request: {
+        ...subagentRun.request,
+        requestId: 'req-subagent-override-large',
+        modelOverride: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-large' },
+      },
+    };
+    const overrideLargePrepared = await lifecycle.prepare(overrideLargeRun);
+    const overrideLargeHistoryCount = (overrideLargePrepared.metadata?.historyIds as string[] | undefined)?.length ?? 0;
+    assert.equal(
+      overrideLargeHistoryCount,
+      12,
+      'object_call with explicit 1M modelOverride must retain all 12 prior messages',
+    );
+
+    // 3. Interactive bot_message with explicit 16K modelOverride must trim history even though bot.selection is 1M.
+    const uOverride = writeMessage(session, 'user', 'Quick question', {
+      id: 'u-override',
+      runId: 'run-msg-override-small',
+      createdAt: now + 30_000,
+    });
+    const smallOverrideRun: Run = {
+      id: 'run-msg-override-small',
+      status: 'running',
+      createdAt: now + 30_000,
+      lastSeq: 1,
+      text: '',
+      request: {
+        requestId: 'req-msg-override-small',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        modelOverride: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-small' },
+        input: { text: 'Quick question', messageId: uOverride.id },
+      },
+    };
+    const smallOverridePrepared = await lifecycle.prepare(smallOverrideRun);
+    const smallOverrideHistoryCount = (smallOverridePrepared.metadata?.historyIds as string[] | undefined)?.length ?? 0;
+    assert.ok(
+      smallOverrideHistoryCount < 12,
+      `bot_message with 16K modelOverride must trim history (got ${smallOverrideHistoryCount} messages)`,
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

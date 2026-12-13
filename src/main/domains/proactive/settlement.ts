@@ -113,17 +113,20 @@ export interface SettleProactiveRunOptions {
   hasDeliverableAttachments?: boolean;
 }
 
-export function settleProactiveRun(
-  deps: SettlementDeps,
-  run: Run,
-  options?: SettleProactiveRunOptions,
-): {
+export interface ProactiveSettleOutcome {
   suppressChatMessage?: boolean;
   deferredToBriefing?: boolean;
   feedbackBlock?: ProactiveFeedbackUiBlock;
   urgent?: boolean;
   nextDigest?: string;
-} {
+  runPatch?: Partial<Run>;
+}
+
+export function settleProactiveRun(
+  deps: SettlementDeps,
+  run: Run,
+  options?: SettleProactiveRunOptions,
+): ProactiveSettleOutcome {
   const {
     store,
     nowFn,
@@ -383,15 +386,16 @@ export function settleProactiveRun(
   const silentByDefault = run.request.input?.silentByDefault === true;
   const noUpdate = run.result?.noUpdate === true || quietTrailingLoop;
 
-  if (quietTrailingLoop) {
-    const storedRun = store.get<Run>(STORE_TABLES.runs, run.id);
-    if (storedRun) {
-      const { error: _loopError, errorDetail: _loopErrorDetail, switchOffer: _loopSwitchOffer, ...baseRun } = storedRun;
-      store.put<Run>(STORE_TABLES.runs, {
-        ...baseRun,
+  const quietLoopRunPatch: Partial<Run> | undefined = quietTrailingLoop
+    ? {
         status: 'succeeded',
+        error: undefined,
+        errorDetail: undefined,
+        switchOffer: undefined,
+        needsVerification: undefined,
+        modelRetryAt: undefined,
         result: {
-          ...(storedRun.result ?? {}),
+          ...(run.result ?? {}),
           noUpdate: true,
           ...(silentStage?.reason ? { noUpdateReason: silentStage.reason } : {}),
           ...(silentStage?.nextDigest ? { nextDigest: silentStage.nextDigest } : {}),
@@ -400,9 +404,10 @@ export function settleProactiveRun(
             ? { proactiveLoopUpdates: silentStage.loopUpdates }
             : {}),
         },
-      });
-    }
-    if (silentStage) store.remove(STORE_TABLES.flow_no_update_stage, run.id);
+      }
+    : undefined;
+  if (quietTrailingLoop && silentStage) {
+    store.remove(STORE_TABLES.flow_no_update_stage, run.id);
   }
 
   // Persist innerJournal / lastCheckDigest, loopUpdates, and advance checked overdue open loops
@@ -531,7 +536,11 @@ export function settleProactiveRun(
       dataSources: queuedBriefing.dataSources,
       tokensUsed,
     });
-    return { suppressChatMessage: true, deferredToBriefing: true };
+    return {
+      suppressChatMessage: true,
+      deferredToBriefing: true,
+      ...(quietLoopRunPatch ? { runPatch: quietLoopRunPatch } : {}),
+    };
   }
 
   const hasSubstantiveScheduleOutput =
@@ -562,7 +571,7 @@ export function settleProactiveRun(
       dataSources: staged?.dataSources ?? [],
       tokensUsed,
     });
-    return { suppressChatMessage: true };
+    return { suppressChatMessage: true, ...(quietLoopRunPatch ? { runPatch: quietLoopRunPatch } : {}) };
   }
 
   const urgent = staged?.urgent === true || run.request.origin?.urgent === true;

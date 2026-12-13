@@ -563,54 +563,70 @@ lines.on('line', async (line) => {
       }
     }
 
-    const hooks = nativeToolsEnabled
-      ? {
-          PreToolUse: [
-            {
-              hooks: [
-                async (hookInput) => {
-                  const toolName = typeof hookInput?.tool_name === 'string' ? hookInput.tool_name : '';
-                  const toolInput =
-                    hookInput?.tool_input && typeof hookInput.tool_input === 'object' ? hookInput.tool_input : {};
-                  if (!toolName || allowedTools.has(toolName)) {
-                    return { continue: true };
-                  }
-                  const res = await requestHostCheck('pre_tool_use', toolName, toolInput);
-                  if (res.behavior === 'deny') {
-                    return {
-                      continue: true,
-                      hookSpecificOutput: {
-                        hookEventName: 'PreToolUse',
-                        permissionDecision: 'deny',
-                        permissionDecisionReason: res.message || 'Blocked by TideHand policy',
-                      },
-                    };
-                  }
-                  if (res.behavior === 'allow') {
-                    return {
-                      continue: true,
-                      hookSpecificOutput: {
-                        hookEventName: 'PreToolUse',
-                        permissionDecision: 'allow',
-                      },
-                    };
-                  }
-                  if (res.behavior === 'ask') {
-                    return {
-                      continue: true,
-                      hookSpecificOutput: {
-                        hookEventName: 'PreToolUse',
-                        permissionDecision: 'ask',
-                      },
-                    };
-                  }
-                  return { continue: true };
-                },
-              ],
+    const compactContext = typeof frame.compactContext === 'string' ? frame.compactContext.trim() : '';
+    const hooks = {};
+    if (nativeToolsEnabled) {
+      hooks.PreToolUse = [
+        {
+          hooks: [
+            async (hookInput) => {
+              const toolName = typeof hookInput?.tool_name === 'string' ? hookInput.tool_name : '';
+              const toolInput =
+                hookInput?.tool_input && typeof hookInput.tool_input === 'object' ? hookInput.tool_input : {};
+              if (!toolName || allowedTools.has(toolName)) {
+                return { continue: true };
+              }
+              const res = await requestHostCheck('pre_tool_use', toolName, toolInput);
+              if (res.behavior === 'deny') {
+                return {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'deny',
+                    permissionDecisionReason: res.message || 'Blocked by TideHand policy',
+                  },
+                };
+              }
+              if (res.behavior === 'allow') {
+                return {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'allow',
+                  },
+                };
+              }
+              if (res.behavior === 'ask') {
+                return {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'ask',
+                  },
+                };
+              }
+              return { continue: true };
             },
           ],
-        }
-      : undefined;
+        },
+      ];
+    }
+    if (compactContext) {
+      hooks.SessionStart = [
+        {
+          matcher: 'compact',
+          hooks: [
+            async () => ({
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'SessionStart',
+                additionalContext: compactContext,
+              },
+            }),
+          ],
+        },
+      ];
+    }
 
     const sdkSettings = {};
     if (deniedMcpServers.length > 0) {
@@ -639,7 +655,7 @@ lines.on('line', async (line) => {
         tools: nativeToolsEnabled ? { type: 'preset', preset: 'claude_code' } : allowWebSearch ? ['WebSearch'] : [],
         ...(nativeToolsEnabled && disallowedTools.length > 0 ? { disallowedTools } : {}),
         ...(Object.keys(sdkSettings).length > 0 ? { settings: sdkSettings } : {}),
-        ...(hooks ? { hooks } : {}),
+        ...(Object.keys(hooks).length > 0 ? { hooks } : {}),
         mcpServers,
         permissionMode: nativeToolsEnabled ? 'default' : 'dontAsk',
         canUseTool: async (toolName, toolInput) => {

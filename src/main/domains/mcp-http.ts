@@ -21,7 +21,8 @@ const MAX_REDIRECTS = 3;
 const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 30_000;
 const SESSION_DELETE_TIMEOUT_MS = 5_000;
 const NATIVE_FETCH = globalThis.fetch;
-const SESSION_EXPIRED_BODY_RE = /\b(session|mcp-session-id|not initialized|server not initialized)\b/i;
+const SESSION_EXPIRED_BODY_RE =
+  /\b(?:mcp-session-id|server not initialized|not initialized|session\s+(?:not\s+found|expired|invalid|unknown|closed|terminated)|(?:invalid|unknown|missing|expired)\s+session)\b/i;
 
 /**
  * Internal symbol allowing `dispatchSafeMcpFetch` to forward an already
@@ -67,7 +68,7 @@ function isExpiredSessionHttpError(status: number, hadSessionId: boolean, bodyPr
   if (!hadSessionId) return false;
   if (status === 404) return true;
   if (status === 400) {
-    return !bodyPreview || SESSION_EXPIRED_BODY_RE.test(bodyPreview);
+    return Boolean(bodyPreview && SESSION_EXPIRED_BODY_RE.test(bodyPreview));
   }
   return false;
 }
@@ -508,6 +509,7 @@ export class HttpMcpConnection implements McpTransport {
   private nextId = 1;
   private sessionId?: string;
   private protocolVersion?: string;
+  private stopReason?: string;
   private readonly controller = new AbortController();
   private readonly externalSignal?: AbortSignal;
 
@@ -616,7 +618,8 @@ export class HttpMcpConnection implements McpTransport {
     timeout = DEFAULT_HTTP_REQUEST_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<Data> {
-    if (this.controller.signal.aborted || signal?.aborted) throw new HostError('RUN_CANCELLED');
+    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+    if (this.controller.signal.aborted) throw new HostError(this.stopReason ?? 'MCP_DISCONNECTED');
     const id = this.nextId++;
     const timeoutController = new AbortController();
     const onParentAbort = () => timeoutController.abort();
@@ -777,7 +780,8 @@ export class HttpMcpConnection implements McpTransport {
       return matched.result as Data;
     } catch (error) {
       if (error instanceof HostError) throw error;
-      if (this.controller.signal.aborted || signal?.aborted) throw new HostError('RUN_CANCELLED');
+      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+      if (this.controller.signal.aborted) throw new HostError(this.stopReason ?? 'MCP_DISCONNECTED');
       if (timeoutController.signal.aborted) {
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',
@@ -794,7 +798,8 @@ export class HttpMcpConnection implements McpTransport {
     }
   }
 
-  stop(_reason?: string): void {
+  stop(reason?: string): void {
+    if (!this.stopReason && reason) this.stopReason = reason;
     if (this.controller.signal.aborted) return;
     this.controller.abort();
     this.externalSignal?.removeEventListener('abort', this.abort);

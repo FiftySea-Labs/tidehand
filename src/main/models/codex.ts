@@ -256,10 +256,12 @@ export function createCodex(
             const modelId = str(model.model);
             if (!modelId) continue;
             const efforts = parseCodexSupportedEfforts(model);
+            const defaultEffort = selectDefaultCodexEffort(efforts, str(model.defaultReasoningEffort));
             models.push({
               modelId,
               name: str(model.displayName) ?? modelId,
               efforts,
+              ...(defaultEffort ? { defaultEffort } : {}),
               fastTier: codexFastTier(model),
               modelKey: 'openai/' + modelId,
               tools: true,
@@ -488,7 +490,7 @@ export function createCodex(
             currentSegmentOrder = [];
             activeFallbackItemId = undefined;
             retrySeenSinceLastAnswer = false;
-            if (hadStaleText) input.archiveInterimText?.();
+            if (hadStaleText) input.resetStreamText?.();
           };
           const ensureAnswerBucket = (rawItemId: string | undefined): string => {
             if (retrySeenSinceLastAnswer) {

@@ -525,12 +525,17 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       coordinator.notifyChanged();
     }
 
-    function archiveInterimText(explicitText?: string) {
+    function clearStreamText(archive: boolean, explicitText?: string) {
       if (signal.aborted) return;
-      const current = get(run.id);
       const pendingBuffer = buffer;
       buffer = '';
+      const current = get(run.id);
       if (!current || terminal(current.status)) return;
+      if (!archive) {
+        if (!current.text) return;
+        update(run.id, 'step_note', { text: '' }, { resetText: true });
+        return publish();
+      }
       const next = prepareStepNoteUpdate({
         currentText: current.text,
         buffer: pendingBuffer,
@@ -545,6 +550,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       update(run.id, 'step_note', next.patch, next.payload);
       publish();
     }
+    const archiveInterimText = (explicitText?: string) => clearStreamText(true, explicitText);
 
     // Reference-count concurrent `ask()` calls (e.g. parallel tool approvals in one turn)
     // so settling one card never prematurely unparks the run or clobbers `run.status`
@@ -791,10 +797,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
               recordedAt: now(),
             });
           } catch (err) {
-            runLog.warn('Failed to persist run usage receipt', {
-              runId: run.id,
-              error: err instanceof Error ? err.message : String(err),
-            });
+            const error = err instanceof Error ? err.message : String(err);
+            runLog.warn('Failed to persist run usage receipt', { runId: run.id, error });
           }
         },
         reportRetryProgress(progress) {
@@ -814,6 +818,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           publish();
         },
         archiveInterimText,
+        resetStreamText: () => clearStreamText(false),
         recordStep(step) {
           if (step.status === 'running' && !isPresentationUiToolName(step.name)) archiveInterimText();
           const current = get(run.id);
@@ -846,20 +851,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             },
           );
           if (step.status === 'failed' || step.status === 'unknown') {
-            const stepLogData = step.errorDetail
-              ? { stepId: step.id, label: step.label, error: step.error, errorDetail: step.errorDetail }
-              : { stepId: step.id, label: step.label, error: step.error };
-            runLog.warn(`Tool step ${step.status}: ${step.name}`, stepLogData, {
-              runId: run.id,
-              toolCallId: step.id,
-              errRef: step.error ? buildErrorRef(step.error, 'tool') : undefined,
-            });
+            const { id: stepId, label, error, errorDetail } = step;
+            const errRef = error ? buildErrorRef(error, 'tool') : undefined;
+            const data = errorDetail ? { stepId, label, error, errorDetail } : { stepId, label, error };
+            runLog.warn(`Tool step ${step.status}: ${step.name}`, data, { runId: run.id, toolCallId: stepId, errRef });
           } else if (step.status === 'running') {
-            runLog.debug(
-              `Tool step started: ${step.name}`,
-              { stepId: step.id, label: step.label },
-              { runId: run.id, toolCallId: step.id },
-            );
+            const meta = { runId: run.id, toolCallId: step.id };
+            runLog.debug(`Tool step started: ${step.name}`, { stepId: step.id, label: step.label }, meta);
           }
           publish();
         },

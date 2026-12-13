@@ -133,6 +133,7 @@ export type ListedModel = {
   modelId: string;
   name: string;
   efforts?: string[];
+  defaultEffort?: string;
   modelKey?: string;
   fastTier?: string;
   price?: ModelPrice;
@@ -213,6 +214,7 @@ export type RuntimeInput = {
   /** Unified, read-only observation channel for native tools, compaction, activity, and output limits. */
   onEvent?(event: RuntimeObservationEvent): void;
   archiveInterimText?(explicitText?: string): void;
+  resetStreamText?(): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;
@@ -362,4 +364,10 @@ export function validModelId(value: unknown): string {
 
 export function checkVersion(existing: { version: number } | undefined, version: unknown): void {
   if (existing && existing.version !== version) throw new HostError('MODEL_VERSION_CONFLICT');
+}
+
+declare module '../../shared/host' {
+  interface Execution {
+    resetStreamText?(): void;
+  }
 }

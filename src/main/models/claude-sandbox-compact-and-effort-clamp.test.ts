@@ -5,7 +5,10 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data } from '../../shared/host';
+import type { Data, Item, Models, Run } from '../../shared/host';
+import { createDomains } from '../domains';
+import { createRuntime } from '../runtime/runs';
+import { openWorkspace } from '../storage/sqlite';
 import {
   buildClaudePostCompactContext,
   buildClaudeSandboxSettings,
@@ -351,11 +354,137 @@ rl.on('line', (line) => {
   }
 });
 
+test('Claude SDK worker registers SessionStart compact hook and returns additionalContext when compactContext is set', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tidehand-claude-sdk-session-start-'));
+  const ws = join(base, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const captureFile = join(base, 'sdk-compact-hook.json');
+  const fakeSdk = join(base, 'fake-claude-sdk.mjs');
+  writeFileSync(
+    fakeSdk,
+    `
+import { writeFileSync } from 'node:fs';
+export async function* query({ options }) {
+  const sessionStart = options?.hooks?.SessionStart;
+  let hookResult = null;
+  if (Array.isArray(sessionStart) && sessionStart[0]?.hooks?.[0]) {
+    hookResult = await sessionStart[0].hooks[0]({ hook_event_name: 'SessionStart', source: 'compact' });
+  }
+  writeFileSync(
+    ${JSON.stringify(captureFile)},
+    JSON.stringify({
+      hasPreToolUse: Array.isArray(options?.hooks?.PreToolUse) && options.hooks.PreToolUse.length > 0,
+      sessionStartCount: Array.isArray(sessionStart) ? sessionStart.length : 0,
+      matcher: sessionStart?.[0]?.matcher ?? null,
+      hookResult,
+    }),
+  );
+  yield { type: 'system', subtype: 'init', session_id: 'sdk-sess-1' };
+  yield { type: 'result', subtype: 'success', is_error: false, result: 'sdk-compact-hook-ok' };
+}
+`,
+  );
+
+  const processes = new ChildProcesses();
+  const runtime = createClaude(processes, join(base, 'profiles'));
+  try {
+    // 2a. With system context & native tools, SDK worker registers SessionStart(compact) alongside PreToolUse.
+    const output = await runtime.run({
+      connection: makeClaudeConnection(fakeSdk),
+      credentials: { apiKey: 'sk-ant-test' },
+      modelId: 'claude-sonnet-5',
+      messages: [
+        { role: 'system', content: 'Workspace instructions (AGENTS.md):\nAlways verify before reporting.' },
+        { role: 'user', content: 'continue task' },
+      ],
+      systemSegments: {
+        stable: [{ id: 'id-1', source: 'identity', content: 'You are TideHand assistant.' }],
+        context: [
+          {
+            id: 'ws-1',
+            source: 'workspace_instructions',
+            content: 'Always verify before reporting.',
+          },
+        ],
+        volatile: [],
+      },
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      executionProfile: {
+        mode: 'native_owner',
+        nonOwner: false,
+        allowNativeFileTools: true,
+        allowNativeFileWrites: true,
+        allowNativeShell: true,
+        allowNativeWeb: false,
+        workspacePath: ws,
+        permissionPolicy: 'workspace_auto',
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+      },
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+    } as RuntimeInput);
+
+    assert.equal(output.text, 'sdk-compact-hook-ok');
+    const withContext = JSON.parse(readFileSync(captureFile, 'utf8')) as {
+      hasPreToolUse: boolean;
+      sessionStartCount: number;
+      matcher: string | null;
+      hookResult: Data | null;
+    };
+    assert.equal(withContext.hasPreToolUse, true);
+    assert.equal(withContext.sessionStartCount, 1);
+    assert.equal(withContext.matcher, 'compact');
+    assert.equal(withContext.hookResult?.continue, true);
+    const hookOut = withContext.hookResult?.hookSpecificOutput as Data | undefined;
+    assert.equal(hookOut?.hookEventName, 'SessionStart');
+    assert.equal(typeof hookOut?.additionalContext, 'string');
+    const additionalContext = String(hookOut?.additionalContext);
+    assert.match(additionalContext, /Always verify before reporting/);
+    assert.match(additionalContext, /language/i);
+    assert.match(additionalContext, new RegExp(ws.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')));
+
+    // 2b. Without system context, SDK worker omits SessionStart hook cleanly.
+    const emptyOut = await runtime.run({
+      connection: makeClaudeConnection(fakeSdk),
+      credentials: { apiKey: 'sk-ant-test' },
+      modelId: 'claude-sonnet-5',
+      messages: [{ role: 'user', content: 'plain hello' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+    } as RuntimeInput);
+    assert.equal(emptyOut.text, 'sdk-compact-hook-ok');
+    const withoutContext = JSON.parse(readFileSync(captureFile, 'utf8')) as {
+      hasPreToolUse: boolean;
+      sessionStartCount: number;
+    };
+    assert.equal(withoutContext.hasPreToolUse, false);
+    assert.equal(withoutContext.sessionStartCount, 0);
+  } finally {
+    runtime.close?.();
+    await processes.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 // ============================================================================
-// 3. Codex resetRetriedAttempt emits live-stream text reset
+// 3. Codex resetRetriedAttempt emits pure live-stream text reset without stepNotes pollution
 // ============================================================================
 
-test('Codex resetRetriedAttempt emits live-stream text reset via archiveInterimText so live stream never concatenates cut + retried attempts', async () => {
+test('Codex resetRetriedAttempt emits pure live-stream text reset via resetStreamText without calling archiveInterimText or polluting stepNotes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-retry-reset-'));
   const scenarioPath = join(dir, 'scenario.txt');
   const fakeCodex = writeFakeCli(
@@ -427,10 +556,11 @@ rl.on('line', (line) => {
   };
 
   try {
-    // 3a. Cut attempt with streamed text emits a live-stream reset before streaming retried text.
+    // 3a. Cut attempt with streamed text emits pure live-stream reset without archiving broken partial prose.
     writeFileSync(scenarioPath, 'retry_with_partial_text');
     let liveText = '';
     let resetCount = 0;
+    let archiveCount = 0;
     const out = await codex.run({
       connection: conn,
       credentials: {},
@@ -445,6 +575,9 @@ rl.on('line', (line) => {
         liveText += chunk;
       },
       archiveInterimText() {
+        archiveCount += 1;
+      },
+      resetStreamText() {
         resetCount += 1;
         liveText = '';
       },
@@ -452,6 +585,7 @@ rl.on('line', (line) => {
       ask: async () => ({ decision: 'deny' }),
     });
     assert.equal(resetCount, 1);
+    assert.equal(archiveCount, 0, 'broken cut retry prose must not be archived into stepNotes');
     assert.equal(liveText, 'Clean retried answer.');
     assert.equal(out.text, 'Clean retried answer.');
 
@@ -459,6 +593,7 @@ rl.on('line', (line) => {
     writeFileSync(scenarioPath, 'retry_without_text');
     liveText = '';
     resetCount = 0;
+    archiveCount = 0;
     const outNoText = await codex.run({
       connection: conn,
       credentials: {},
@@ -473,6 +608,9 @@ rl.on('line', (line) => {
         liveText += chunk;
       },
       archiveInterimText() {
+        archiveCount += 1;
+      },
+      resetStreamText() {
         resetCount += 1;
         liveText = '';
       },
@@ -480,8 +618,56 @@ rl.on('line', (line) => {
       ask: async () => ({ decision: 'deny' }),
     });
     assert.equal(resetCount, 0);
+    assert.equal(archiveCount, 0);
     assert.equal(liveText, 'Clean fresh answer.');
     assert.equal(outNoText.text, 'Clean fresh answer.');
+
+    // 3c. Runtime execution.resetStreamText clears persisted run.text and emits note-less resetText without stepNotes pollution.
+    const rtDir = join(dir, 'runtime-reset');
+    mkdirSync(rtDir, { recursive: true });
+    const store = openWorkspace(rtDir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: rtDir });
+    const stepNotePayloads: Data[] = [];
+    runtime.onEvent((event) => {
+      if (event.type === 'step_note') stepNotePayloads.push(event.payload);
+    });
+    try {
+      const models: Models = {
+        handlers: {},
+        execute: async (execution) => {
+          execution.delta('Cut partial attempt.');
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          assert.equal(typeof execution.resetStreamText, 'function', 'execution.resetStreamText must be wired');
+          execution.resetStreamText?.();
+          execution.delta('Clean retried answer.');
+          return { text: 'Clean retried answer.' };
+        },
+      };
+      runtime.configure(domains, models);
+      runtime.resume();
+      const bot = (await domains.handlers['bots.save']!({ name: 'RetryBot', role: 'Test' })) as Item;
+      const session = (await domains.handlers['conversations.create']!({ botId: bot.id })) as Item;
+      const started = runtime.runs.start({
+        requestId: 'req-reset-stream-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        input: { text: 'hello' },
+      });
+      const done = await runtime.runs.wait(started.id);
+      const persisted = store.get<Run>('runs', started.id);
+      assert.equal(done.status, 'succeeded');
+      assert.equal(persisted?.text, 'Clean retried answer.');
+      assert.equal(persisted?.stepNotes?.length ?? 0, 0, 'resetStreamText must not append to run.stepNotes');
+      assert.ok(
+        stepNotePayloads.some((p) => p.resetText === true && p.note === undefined),
+        'resetStreamText must emit a note-less resetText event',
+      );
+    } finally {
+      await runtime.shutdown();
+      store.close();
+    }
   } finally {
     await processes.close();
     rmSync(dir, { recursive: true, force: true });
@@ -593,6 +779,22 @@ rl.on('line', (line) => {
               { reasoningEffort: 'high' },
               { reasoningEffort: 'xhigh' },
             ],
+          },
+          {
+            model: 'gpt-5.4-pro',
+            displayName: 'GPT-5.4 Pro',
+            defaultReasoningEffort: 'high',
+            supportedReasoningEfforts: [
+              { reasoningEffort: 'persistent' },
+              { reasoningEffort: 'low' },
+              { reasoningEffort: 'high' },
+            ],
+          },
+          {
+            model: 'gpt-5.4-optin-only',
+            displayName: 'GPT-5.4 OptIn',
+            defaultReasoningEffort: 'persistent',
+            supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }],
           },
         ],
       },
@@ -745,6 +947,19 @@ rl.on('line', (line) => {
     assert.ok(model);
     assert.notEqual(model.efforts?.[0], 'persistent');
     assert.deepEqual(model.efforts, ['low', 'medium', 'high', 'xhigh', 'persistent']);
+    assert.equal(model.defaultEffort, 'medium', 'server defaultReasoningEffort=persistent must fall back to medium');
+
+    const proModel = inspected.models.find((m) => m.modelId === 'gpt-5.4-pro');
+    assert.ok(proModel);
+    assert.equal(
+      proModel.defaultEffort,
+      'high',
+      'valid non-persistent server defaultReasoningEffort must be preserved',
+    );
+
+    const optInOnlyModel = inspected.models.find((m) => m.modelId === 'gpt-5.4-optin-only');
+    assert.ok(optInOnlyModel);
+    assert.equal(optInOnlyModel.defaultEffort, undefined, 'opt-in-only model must not select persistent by default');
   } finally {
     claude.close?.();
     await processes.close();

@@ -230,4 +230,102 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
     const toastTextAfterUnsupported = document.body.textContent ?? '';
     expect(toastTextAfterUnsupported).toContain('Engine does not support mid-turn steer');
   });
+
+  it('reuses steer requestId across transient transport failures, clears after success, and resets on deterministic host errors', async () => {
+    const bot = makeBot();
+    const session = makeSession();
+    const activeRun = makeRunningRun();
+    let nextSteerError: string | undefined;
+
+    view = renderWithProviders(
+      () => <BotPage bot={bot} sessionId={session.id} panel={{ open: false, overlay: false, toggle: () => {} }} />,
+      {
+        language: 'en',
+        handlers: {
+          'conversations.list': () => [session],
+          'conversations.messagesPage': () => ({
+            items: [
+              {
+                id: 'm-1',
+                botId: bot.id,
+                sessionId: session.id,
+                seq: 1,
+                role: 'user',
+                text: 'Initial request',
+                createdAt: 90,
+              },
+            ],
+            hasMore: false,
+          }),
+          'runs.list': () => [activeRun],
+          'runs.steerCapability': () => ({ mode: 'native', supported: true }),
+          'models.directory': () => ({ connections: [], routes: [], defaults: {} }),
+          'bots.list': () => [bot],
+          'botGroups.list': () => [],
+          'skills.listForExecutor': () => ({ items: [] }),
+          'conversations.context': () => ({}),
+          'turnChanges.listForSession': () => [],
+          'controlActions.listForSession': () => [],
+          'attention.list': () => [],
+          'delegations.listForSession': () => [],
+          'runs.steerActive': () => {
+            if (nextSteerError) {
+              const code = nextSteerError;
+              nextSteerError = undefined;
+              throw new Error(code);
+            }
+            return {
+              delivery: 'steered',
+              runId: activeRun.id,
+              messageId: 'msg-steered-ok',
+            };
+          },
+        },
+      },
+    );
+    await flushUi(6);
+
+    const submitSteer = async (text: string) => {
+      const editor = view!.container.querySelector<HTMLElement>('[role="textbox"]');
+      expect(editor).toBeTruthy();
+      editor!.textContent = text;
+      editor!.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushUi(3);
+      const steerBtn = view!.container.querySelector<HTMLButtonElement>('.steer-button');
+      expect(steerBtn).toBeTruthy();
+      steerBtn!.click();
+      await flushUi(6);
+    };
+
+    const getSteerIdsForText = (text: string) =>
+      view!.bridge.calls
+        .filter((c) => c.action === 'runs.steerActive' && c.input?.text === text)
+        .map((c) => String(c.input?.requestId ?? ''));
+
+    // 1. Transient TRANSPORT_CLOSED and RPC_TIMEOUT preserve requestId on retry, then clear on success.
+    nextSteerError = 'TRANSPORT_CLOSED';
+    await submitSteer('Retry transient steer');
+    nextSteerError = 'RPC_TIMEOUT';
+    await submitSteer('Retry transient steer');
+    await submitSteer('Retry transient steer');
+    await submitSteer('Retry transient steer');
+    const transientIds = getSteerIdsForText('Retry transient steer');
+    expect(transientIds.length).toBe(4);
+    expect(transientIds[0]).toBeTruthy();
+    expect(transientIds[1]).toBe(transientIds[0]);
+    expect(transientIds[2]).toBe(transientIds[0]);
+    expect(transientIds[3]).not.toBe(transientIds[2]);
+
+    // 2. Deterministic INVALID_FIELD and ACL_FORBIDDEN clear cached requestId immediately so retry gets a fresh ID.
+    for (const code of ['INVALID_FIELD', 'ACL_FORBIDDEN'] as const) {
+      const text = `Rejected steer ${code}`;
+      nextSteerError = code;
+      await submitSteer(text);
+      await submitSteer(text);
+      const ids = getSteerIdsForText(text);
+      expect(ids.length).toBe(2);
+      expect(ids[0]).toBeTruthy();
+      expect(ids[1]).not.toBe(ids[0]);
+    }
+  });
 });

@@ -1248,6 +1248,7 @@ export function createFlows(
         allowShell: isShellAllowed('flow', flow),
         computerUseEnabled: flowCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: flowCapabilitySnapshot.fingerprint,
+        capabilitySnapshot: flowCapabilitySnapshot,
         ...(dataRoot ? { dataRoot } : {}),
         // Web search is a foundational default-on capability for all Flow runs.
         allowWebSearch: true,

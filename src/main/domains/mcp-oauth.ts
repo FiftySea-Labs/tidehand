@@ -886,15 +886,15 @@ export function createAuthorizedMcpFetch(
       throw new HostError('MCP_SERVER_CHANGED');
     }
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    let requestOrigin: string;
+    let targetUrl: URL;
     let upstreamUrlParsed: URL;
     try {
-      requestOrigin = new URL(url).origin;
+      targetUrl = new URL(url);
       upstreamUrlParsed = new URL(target.upstreamUrl);
     } catch {
       throw new HostError('MCP_SERVER_CHANGED');
     }
-    if (requestOrigin !== upstreamUrlParsed.origin) {
+    if (targetUrl.origin !== upstreamUrlParsed.origin) {
       throw new HostError('MCP_SERVER_CHANGED');
     }
     const allowLoopback = isLoopbackHostname(upstreamUrlParsed.hostname);
@@ -905,7 +905,7 @@ export function createAuthorizedMcpFetch(
     const callerHandlesRedirects = init?.redirect === 'manual';
     const initialPreValidated =
       preValidated &&
-      preValidated.url.origin === upstreamUrlParsed.origin &&
+      preValidated.url.href === targetUrl.href &&
       (allowLoopback || !isLoopbackHostname(preValidated.url.hostname))
         ? preValidated
         : undefined;

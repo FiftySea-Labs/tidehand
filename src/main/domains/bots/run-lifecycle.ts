@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
-import { deriveMessageTriggerMeta, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import type {
   Item,
   PreparedRun,
@@ -20,6 +20,7 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
+import { readSubagentRoleSlot } from '../../models/role-routing';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
 import { isInteractiveBotMessage } from '../../policy/run-origin';
@@ -42,7 +43,7 @@ import { resolveEffectiveExecutorPolicy } from '../../policy/trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
-import { text } from '../common';
+import { MAX_CONVERSATION_MESSAGE_CHARS, text } from '../common';
 import {
   estimateTokens,
   latestCompaction,
@@ -69,7 +70,7 @@ import { formatWorkspaceRosterPrompt } from '../object-calls';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
 import { resolveSettledGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
-import { isQuietTrailingToolLoop } from '../proactive/settlement';
+import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proactive/settlement';
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
@@ -82,15 +83,7 @@ import {
   type SessionSyncWatermark,
 } from './types';
 
-export type OnProactiveSettle = (
-  run: Run,
-  options?: { hasDeliverableAttachments?: boolean },
-) => {
-  suppressChatMessage?: boolean;
-  deferredToBriefing?: boolean;
-  feedbackBlock?: ProactiveFeedbackUiBlock;
-  urgent?: boolean;
-};
+export type OnProactiveSettle = (run: Run, options?: { hasDeliverableAttachments?: boolean }) => ProactiveSettleOutcome;
 
 export interface BotRunLifecycleDeps {
   store: Store;
@@ -174,7 +167,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const instruction = input.text ?? input.instruction ?? input.request;
     let current =
       typeof instruction === 'string'
-        ? renderMentionDisplayText(text(instruction, 'instruction', 100_000))
+        ? renderMentionDisplayText(text(instruction, 'instruction', MAX_CONVERSATION_MESSAGE_CHARS))
         : JSON.stringify(input);
     if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
       current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
@@ -318,8 +311,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
-    const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
-    const windowTokens = resolveContextWindow(store, activeSelection);
+    const subagentSelection =
+      isObjectCall && !run.request.modelOverride ? readSubagentRoleSlot(store).selection : undefined;
+    const explicitSelection = subagentSelection ?? activeSelection ?? savedDefaultSelection(store, 'bot');
+    const windowTokens = resolveContextWindow(store, explicitSelection, 'bot', dataRoot);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
       nonOwnerRun ||
@@ -843,6 +838,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         allowShell: bot.allowShell !== false,
         computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: capabilitySnapshot.fingerprint,
+        capabilitySnapshot,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(dataRoot ? { dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs
@@ -890,6 +886,20 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       run,
       rawNoUpdateSignal,
     );
+    const recordScheduleGuard = () => {
+      if (
+        run.request.trigger === 'schedule' &&
+        run.status === 'succeeded' &&
+        typeof run.request.origin?.scheduleId === 'string' &&
+        typeof run.request.origin?.preRunGuardFingerprint === 'string'
+      ) {
+        recordGuardBaseline(
+          store,
+          `schedule:${run.request.origin.scheduleId}`,
+          run.request.origin.preRunGuardFingerprint,
+        );
+      }
+    };
     if (hasGuardrailNotice) {
       patchRun({
         result: {
@@ -901,7 +911,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     } else if (rawNoUpdateSignal) {
       patchRun({
         ...(quietTrailingLoop
-          ? { status: 'succeeded' as const, error: undefined, errorDetail: undefined, switchOffer: undefined }
+          ? {
+              status: 'succeeded' as const,
+              error: undefined,
+              errorDetail: undefined,
+              switchOffer: undefined,
+              needsVerification: undefined,
+              modelRetryAt: undefined,
+            }
           : {}),
         result: {
           ...(run.result ?? {}),
@@ -915,17 +932,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         },
       });
       onProactiveSettle?.(run);
-      if (
-        run.request.trigger === 'schedule' &&
-        typeof run.request.origin?.scheduleId === 'string' &&
-        typeof run.request.origin?.preRunGuardFingerprint === 'string'
-      ) {
-        recordGuardBaseline(
-          store,
-          `schedule:${run.request.origin.scheduleId}`,
-          run.request.origin.preRunGuardFingerprint,
-        );
-      }
+      recordScheduleGuard();
       const silentSessionId = run.request.target.sessionId;
       if (silentSessionId) {
         const silentSession = store.get<Session>(STORE_TABLES.bot_sessions, silentSessionId);
@@ -947,12 +954,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       return runPatch;
     }
 
-    const isInternalProactiveReflection =
-      run.request.trigger === 'proactive' &&
-      (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture');
+    const isInternalProactiveReflection = isInternalProactiveReflectionRun(run);
     const proactiveOutcome = onProactiveSettle?.(run, {
       hasDeliverableAttachments: stagedAttachments.length > 0,
     });
+    if (proactiveOutcome?.runPatch) patchRun(proactiveOutcome.runPatch);
     if (isInternalProactiveReflection || (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage)) {
       if (run.status === 'succeeded') {
         patchRun({
@@ -976,19 +982,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         },
       });
     }
-    // Update BOT schedule zero-token pre-run guard baseline on successful completion.
-    if (
-      run.request.trigger === 'schedule' &&
-      run.status === 'succeeded' &&
-      typeof run.request.origin?.scheduleId === 'string' &&
-      typeof run.request.origin?.preRunGuardFingerprint === 'string'
-    ) {
-      recordGuardBaseline(
-        store,
-        `schedule:${run.request.origin.scheduleId}`,
-        run.request.origin.preRunGuardFingerprint,
-      );
-    }
+    recordScheduleGuard();
     const sessionId = run.request.target.sessionId;
     const session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
     if (!session || session.botId !== run.request.executor.id || store.get(STORE_TABLES.messages, 'run:' + run.id))

@@ -725,6 +725,10 @@ export async function dispatch(
           if (!explicitText) unarchivedTextOutput = false;
           execution.archiveInterimText?.(explicitText);
         },
+        resetStreamText: () => {
+          unarchivedTextOutput = false;
+          execution.resetStreamText?.();
+        },
         recordUiBlock(block) {
           accept();
           output = true;

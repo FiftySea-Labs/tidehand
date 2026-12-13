@@ -576,6 +576,56 @@ export function normalizeConversationSearchHits(raw: unknown): MobileConversatio
   return hits;
 }
 
+const MAX_STEER_OUTBOX_ENTRIES = 64;
+
+const UNCERTAIN_DELIVERY_ERROR_CODES = new Set([
+  'TRANSPORT_CLOSED',
+  'TRANSPORT_ABORTED',
+  'TRANSPORT_DISCONNECTED',
+  'SESSION_CLOSED',
+  'RPC_TIMEOUT',
+  'TIMEOUT',
+  'REMOTE_RESULT_UNKNOWN',
+  'HOST_OFFLINE',
+  'REMOTE_HOST_OFFLINE',
+  'REMOTE_OFFLINE',
+  'RELAY_UNAVAILABLE',
+  'NETWORK_ERROR',
+  'SOCKET_CLOSED',
+  'CONNECTION_CLOSED',
+  'CONNECTION_LOST',
+  'DISCONNECTED',
+  'RECONNECTING',
+  'NOT_CONNECTED',
+  'SERVICE_UNAVAILABLE',
+  'UNAVAILABLE',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'RELAY_CONNECT_TIMEOUT',
+  'CONNECT_TIMEOUT',
+  'HANDSHAKE_TIMEOUT',
+  'LAN_CONNECT_TIMEOUT',
+  'OVERLAY_CONNECT_TIMEOUT',
+]);
+
+/**
+ * Returns `true` when an RPC failure leaves delivery outcome uncertain (transport
+ * drop, timeout, offline, `REMOTE_RESULT_UNKNOWN`, or untyped errors lacking a
+ * structured host RPC `code`), and `false` for deterministic host-rejected errors.
+ */
+export function isUncertainDeliveryError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && rawCode.trim()) {
+      return UNCERTAIN_DELIVERY_ERROR_CODES.has(rawCode.trim().toUpperCase());
+    }
+  }
+  return true;
+}
+
 /**
  * Deterministic idempotent BOT conversation controller for Mobile (M09).
  *
@@ -1266,9 +1316,13 @@ export function createBotChatController(
         let reqId = params.requestId ?? steerOutbox.get(steerKey);
         if (!reqId) {
           reqId = makeId();
+          if (steerOutbox.size >= MAX_STEER_OUTBOX_ENTRIES) {
+            const oldestKey = steerOutbox.keys().next().value;
+            if (oldestKey !== undefined) steerOutbox.delete(oldestKey);
+          }
           steerOutbox.set(steerKey, reqId);
         }
-        const res = await client.invoke<
+        let res:
           | {
               delivery?: string;
               runId?: string;
@@ -1276,14 +1330,30 @@ export function createBotChatController(
               resolvedAttentionId?: string;
               reason?: SteerFallbackReason | string;
             }
-          | undefined
-        >('runs.steerActive', {
-          botId: params.botId,
-          sessionId: params.sessionId,
-          ...(params.runId ? { runId: params.runId } : {}),
-          text: params.text,
-          requestId: reqId,
-        });
+          | undefined;
+        try {
+          res = await client.invoke<
+            | {
+                delivery?: string;
+                runId?: string;
+                messageId?: string;
+                resolvedAttentionId?: string;
+                reason?: SteerFallbackReason | string;
+              }
+            | undefined
+          >('runs.steerActive', {
+            botId: params.botId,
+            sessionId: params.sessionId,
+            ...(params.runId ? { runId: params.runId } : {}),
+            text: params.text,
+            requestId: reqId,
+          });
+        } catch (err) {
+          if (!isUncertainDeliveryError(err)) {
+            steerOutbox.delete(steerKey);
+          }
+          throw err;
+        }
         steerOutbox.delete(steerKey);
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
           void client.subscribe([`run:${res.runId}`]).catch(() => {});
