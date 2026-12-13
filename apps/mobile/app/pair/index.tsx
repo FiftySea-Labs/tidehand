@@ -37,7 +37,7 @@ import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { resolveTabReturnAction } from '../../src/features/navigation/tabletShell';
 import { formatPairCountdown } from '../../src/features/pairing/pairCountdown';
-import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
+import { formatMobileError, tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useHostSessionStore } from '../../src/stores/remoteStores';
 import { MOBILE_OVERLAY_COLORS } from '../../src/theme/tokens';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
@@ -76,6 +76,10 @@ function formatPairingError(language: MobileLanguage, errorCode?: string): strin
       return tMobile(language, 'mobile.pair.errorRateLimited');
     case 'SHORT_CODE_UNAVAILABLE':
       return tMobile(language, 'mobile.pair.errorShortCodeUnavailable');
+    case 'PINNED_TRANSPORT_UNAVAILABLE':
+    case 'INVALID_RELAY_PIN':
+    case 'RELAY_TLS_PIN_MISMATCH':
+      return formatMobileError(language, errorCode).message;
     default:
       return errorCode;
   }

@@ -1,6 +1,7 @@
 import { constantTimeEqual, decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from './base64url';
 import type { RemoteCryptoProvider } from './types';
 import { isPairingSafeDirectUrl, normalizeDirectEndpointHint } from '../direct-endpoint';
+import { isValidRelaySpkiPin } from '../relay-pin';
 
 export const SHORT_PAIR_CODE_LENGTH = 8;
 export const SHORT_PAIR_OFFER_VERSION = 1;
@@ -26,6 +27,8 @@ export interface ShortPairOfferPayload {
   hostId: string;
   hostPubKey: string;
   relayUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   lanHint?: string;
   directUrl?: string;
   joinCode: string;
@@ -224,6 +227,7 @@ export function openShortPairOffer(
   const hostId = typeof raw.hostId === 'string' ? raw.hostId.trim() : '';
   const hostPubKey = typeof raw.hostPubKey === 'string' ? raw.hostPubKey.trim() : '';
   const relayUrl = typeof raw.relayUrl === 'string' ? raw.relayUrl.trim() : '';
+  const rawRelayPin = typeof raw.relayPin === 'string' && raw.relayPin.trim() ? raw.relayPin.trim() : undefined;
   const rawLanHint = typeof raw.lanHint === 'string' && raw.lanHint.trim() ? raw.lanHint.trim() : undefined;
   const rawDirectUrl = typeof raw.directUrl === 'string' && raw.directUrl.trim() ? raw.directUrl.trim() : undefined;
   const joinCode = typeof raw.joinCode === 'string' ? raw.joinCode.trim() : '';
@@ -250,6 +254,7 @@ export function openShortPairOffer(
     !KEY_32_PATTERN.test(hostPubKey) ||
     (!relayUrl && !lanHint && !directUrl) ||
     (relayUrl && !isValidOfferRelayUrl(relayUrl)) ||
+    (rawRelayPin !== undefined && (!relayUrl || !isValidRelaySpkiPin(rawRelayPin))) ||
     joinCode.length < 32 ||
     joinCode.length > 128 ||
     !SHA256_HEX_RE.test(commitH) ||
@@ -263,6 +268,7 @@ export function openShortPairOffer(
     hostId,
     hostPubKey,
     relayUrl,
+    ...(rawRelayPin ? { relayPin: rawRelayPin } : {}),
     ...(lanHint ? { lanHint } : {}),
     ...(directUrl ? { directUrl } : {}),
     joinCode,

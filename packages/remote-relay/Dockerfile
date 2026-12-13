@@ -65,7 +65,7 @@ VOLUME ["/data"]
 EXPOSE 8443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD sh -c 'scheme=http; [ -n "${TIDEHAND_RELAY_TLS_CERT:-}" ] && scheme=https; wget --no-check-certificate -qO- "${scheme}://127.0.0.1:${TIDEHAND_RELAY_PORT:-8443}/v1/health" >/dev/null || exit 1'
+  CMD sh -c 'scheme=http; cfg="${TIDEHAND_RELAY_DATA_DIR:-/data}/config.json"; if [ -n "${TIDEHAND_RELAY_TLS_CERT:-}" ]; then scheme=https; elif [ "${TIDEHAND_RELAY_AUTO_TLS:-}" = "1" ] || [ "${TIDEHAND_RELAY_AUTO_TLS:-}" = "true" ]; then scheme=https; elif [ "${TIDEHAND_RELAY_AUTO_TLS:-}" != "0" ] && [ "${TIDEHAND_RELAY_AUTO_TLS:-}" != "false" ] && [ -f "$cfg" ] && grep -Eq "\"autoTls\"[[:space:]]*:[[:space:]]*true" "$cfg"; then scheme=https; fi; wget --no-check-certificate -qO- "${scheme}://127.0.0.1:${TIDEHAND_RELAY_PORT:-8443}/v1/health" >/dev/null || exit 1'
 
 ENTRYPOINT ["node", "/app/dist/relay.mjs"]
 CMD []

@@ -41,6 +41,9 @@ export const RELAY_PROTOCOL_CAPABILITIES = [
   'webhook-ingress-v1',
 ] as const;
 
+/** Additional capabilities advertised by the Node self-hosted relay. */
+export const SELF_HOSTED_RELAY_CAPABILITIES = ['spki-pin-v1', 'register-secret-v1'] as const;
+
 /** Baseline capabilities expected on current self-hosted and official relays. */
 export const RECOMMENDED_RELAY_CAPABILITIES = ['static-ping-v1', 'admit-batch-v1', 'register-proof-v1'] as const;
 
@@ -106,6 +109,8 @@ export function validateRelayBaseUrl(rawUrl: string, options: { allowLoopbackHtt
   return `${parsed.protocol}//${parsed.host}`;
 }
 
+export type RelayTlsMode = 'none' | 'external' | 'auto_self_signed';
+
 export type RelayInfoCompatibilityResult =
   | {
       compatible: true;
@@ -115,6 +120,8 @@ export type RelayInfoCompatibilityResult =
       capabilities: string[];
       missingRecommendedCapabilities: string[];
       upgradeRecommended: boolean;
+      registrationSecretRequired: boolean;
+      tlsMode?: RelayTlsMode;
     }
   | {
       compatible: false;
@@ -159,6 +166,11 @@ export function evaluateRelayInfoCompatibility(
     : [];
   const capSet = new Set(capabilities);
   const missingRecommendedCapabilities = RECOMMENDED_RELAY_CAPABILITIES.filter((cap) => !capSet.has(cap));
+  const registrationSecretRequired = body.registrationSecretRequired === true;
+  const tlsMode: RelayTlsMode | undefined =
+    body.tlsMode === 'none' || body.tlsMode === 'external' || body.tlsMode === 'auto_self_signed'
+      ? body.tlsMode
+      : undefined;
   return {
     compatible: true,
     protocolVersion: actualProtocolVersion,
@@ -167,6 +179,8 @@ export function evaluateRelayInfoCompatibility(
     capabilities,
     missingRecommendedCapabilities,
     upgradeRecommended: missingRecommendedCapabilities.length > 0,
+    registrationSecretRequired,
+    ...(tlsMode ? { tlsMode } : {}),
   };
 }
 

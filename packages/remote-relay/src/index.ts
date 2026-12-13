@@ -21,8 +21,16 @@ export {
   type RelayServerHandle,
 } from './server';
 export {
+  computeCertSpkiPin,
+  generateSelfSignedRelayCert,
+  loadOrCreateAutoTlsMaterial,
+  type AutoTlsMaterial,
+} from './auto-tls';
+export {
   parseRelayCliArgs,
   loadOrInitRelayConfig,
   runRelayFromConfig,
+  runRelayFromConfigWithMeta,
   type RelayCliConfig,
+  type RunRelayResult,
 } from './cli';

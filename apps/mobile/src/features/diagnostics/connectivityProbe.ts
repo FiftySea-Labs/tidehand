@@ -1,4 +1,5 @@
 import { buildDirectHttpBaseUrl, isIosAtsSafeDirectEndpoint, type MobileNetworkKind } from '@tidehand/remote-protocol';
+import { createMobileWebSocketFactory, createPinnedFetch } from '../../transport/pinnedTransport';
 
 export type ConnectivityVerdictCode =
   | 'network_offline'
@@ -16,6 +17,7 @@ export interface RedactedConnectivityProbeSummary {
   httpsStatus?: number;
   httpsLatencyMs?: number;
   protocolVersion?: number;
+  pinMismatch?: boolean;
   wsOk?: boolean;
   wsLatencyMs?: number;
   dohReachable?: boolean;
@@ -34,6 +36,8 @@ export interface ProbeSocketLike {
 export interface RunConnectivityProbeOptions {
   /** Target relay base URL. Pass empty string (`''`) in `lan_only` mode to strictly skip official relay and public DoH probes. */
   relayUrl: string;
+  /** Optional 43-char base64url SPKI pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   networkKind: MobileNetworkKind;
   directHint?: string;
   /** Prioritized list of direct LAN / Overlay endpoints (probed alongside `directHint`). */
@@ -117,7 +121,7 @@ async function probeHttpsHealth(
   fetchImpl: typeof fetch,
   now: () => number,
   outerSignal?: AbortSignal,
-): Promise<{ ok: boolean; status?: number; latencyMs: number; protocolVersion?: number }> {
+): Promise<{ ok: boolean; status?: number; latencyMs: number; protocolVersion?: number; pinMismatch?: boolean }> {
   const startedAt = now();
   const normalized = baseUrl.replace(/\/+$/, '');
   const { controller, cleanup } = createScopedAbort(timeoutMs, outerSignal);
@@ -141,8 +145,15 @@ async function probeHttpsHealth(
       // Non-JSON 200 still confirms HTTP reachability.
     }
     return { ok: true, status: res.status, latencyMs, protocolVersion };
-  } catch {
-    return { ok: false, latencyMs: Math.max(0, Math.round(now() - startedAt)) };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+    const pinMismatch = msg.includes('RELAY_TLS_PIN_MISMATCH') || code === 'RELAY_TLS_PIN_MISMATCH';
+    return {
+      ok: false,
+      latencyMs: Math.max(0, Math.round(now() - startedAt)),
+      ...(pinMismatch ? { pinMismatch: true } : {}),
+    };
   } finally {
     cleanup();
   }
@@ -215,8 +226,9 @@ async function probePublicDoh(
 function isExpectedUnauthenticatedWsRejection(info: { code?: number; reason?: string; message?: string }): boolean {
   if (info.code === 4401 || info.code === 1008 || info.code === 4410) return true;
   const combined = `${info.reason ?? ''} ${info.message ?? ''}`.toLowerCase();
-  // Explicitly reject proxy/firewall/gateway failure responses instead of treating them as healthy auth rejections.
+  // Explicitly reject proxy/firewall/gateway failure responses and TLS pin mismatches instead of treating them as healthy auth rejections.
   if (
+    combined.includes('relay_tls_pin_mismatch') ||
     combined.includes('403') ||
     combined.includes('502') ||
     combined.includes('503') ||
@@ -228,7 +240,8 @@ function isExpectedUnauthenticatedWsRejection(info: { code?: number; reason?: st
     return false;
   }
   // Unauthenticated `/v1/ws` receives HTTP 401 from both Cloudflare and self-hosted TideHand relays.
-  // Platform note: iOS NSURLSession maps non-101 upgrade responses (including 401) to NSURLErrorBadServerResponse (-1011).
+  // Platform note: iOS NSURLSession maps non-101 upgrade responses (including 401) to NSURLErrorBadServerResponse (-1011),
+  // and Network.framework NWProtocolWebSocket reports either HTTP 401 or a protocol upgrade error on 401 responses.
   return combined.includes('401') || combined.includes('unauthorized') || combined.includes('-1011');
 }
 
@@ -369,7 +382,13 @@ export async function runConnectivityProbe(
 ): Promise<RedactedConnectivityProbeSummary> {
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const createSocket = options.createSocket ?? ((url: string) => new WebSocket(url) as unknown as ProbeSocketLike);
+  const relayFetchImpl = !options.fetchImpl && options.relayPin ? createPinnedFetch(options.relayPin) : fetchImpl;
+  const createSocket =
+    options.createSocket ??
+    (options.relayPin
+      ? (url: string) =>
+          createMobileWebSocketFactory()(url, { spkiPin: options.relayPin }) as unknown as ProbeSocketLike
+      : (url: string) => new WebSocket(url) as unknown as ProbeSocketLike);
   const at = new Date(now()).toISOString();
 
   if (options.networkKind === 'none') {
@@ -433,7 +452,7 @@ export async function runConnectivityProbe(
   const httpsPromise = probeHttpsHealth(
     trimmedRelayUrl,
     options.httpsTimeoutMs ?? DEFAULT_HTTPS_TIMEOUT_MS,
-    fetchImpl,
+    relayFetchImpl,
     now,
     options.signal,
   );
@@ -485,6 +504,7 @@ export async function runConnectivityProbe(
     ...(httpsRes.status !== undefined ? { httpsStatus: httpsRes.status } : {}),
     httpsLatencyMs: httpsRes.latencyMs,
     ...(httpsRes.protocolVersion !== undefined ? { protocolVersion: httpsRes.protocolVersion } : {}),
+    ...(httpsRes.pinMismatch ? { pinMismatch: true } : {}),
     ...(wsRes ? { wsOk: wsRes.ok, wsLatencyMs: wsRes.latencyMs } : {}),
     ...(dohRes ? { dohReachable: dohRes.reachable, dohResolvedCount: dohRes.resolvedCount } : {}),
     ...(directRes ? { directOk: directRes.ok, directLatencyMs: directRes.latencyMs } : {}),

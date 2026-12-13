@@ -1,5 +1,9 @@
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
-import { resolveHostServiceIndicator, type ConnectionIndicatorStatus } from '@tidehand/remote-protocol';
+import {
+  parseRelayConnectionInput,
+  resolveHostServiceIndicator,
+  type ConnectionIndicatorStatus,
+} from '@tidehand/remote-protocol';
 import { createHostAction, createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
@@ -31,6 +35,7 @@ import {
   type ActiveQrModal,
   type FeedbackMessage,
   type PairingRoleDraft,
+  type PendingPinConfirmation,
   type RelayMode,
   type RemoteAuditRow,
   type RemoteDesktopState,
@@ -120,6 +125,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const [hostNameDirty, setHostNameDirty] = createSignal(false);
   const [relayModeDraft, setRelayModeDraft] = createSignal<RelayMode | undefined>();
   const [customRelayDraft, setCustomRelayDraft] = createSignal('');
+  const [customRelayPinDraft, setCustomRelayPinDraft] = createSignal<string | undefined>();
+  const [customRelaySecretDraft, setCustomRelaySecretDraft] = createSignal('');
+  const [showCustomRelaySecret, setShowCustomRelaySecret] = createSignal(false);
+  const [pendingPinConfirmation, setPendingPinConfirmation] = createSignal<PendingPinConfirmation | undefined>();
   const [customDirectDraft, setCustomDirectDraft] = createSignal('');
   const [customDirectDirty, setCustomDirectDirty] = createSignal(false);
   const [directFeedback, setDirectFeedback] = createSignal<FeedbackMessage | undefined>();
@@ -216,6 +225,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     setHostNameDirty,
     setRelayModeDraft,
     customRelayDraft,
+    setCustomRelayDraft,
+    customRelayPinDraft,
+    setCustomRelayPinDraft,
+    customRelaySecretDraft,
+    setCustomRelaySecretDraft,
+    setShowCustomRelaySecret,
+    setPendingPinConfirmation,
     customDirectDraft,
     setCustomDirectDirty,
     setDirectFeedback,
@@ -286,9 +302,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               onToggleAllowPrivilegeElevation={(checked) => void actions.toggleAllowPrivilegeElevation(checked)}
               relayModeDraft={relayModeDraft()}
               customRelayDraft={customRelayDraft()}
+              customRelaySecretDraft={customRelaySecretDraft()}
+              showCustomRelaySecret={showCustomRelaySecret()}
+              pendingPinConfirmation={pendingPinConfirmation()}
               probeFeedback={probeFeedback()}
               onRelayModeSelect={(mode) => {
                 setRelayModeDraft(mode);
+                setPendingPinConfirmation(undefined);
                 if (mode === 'custom' && !customRelayDraft().trim()) {
                   setCustomRelayDraft(current().settings.customRelayUrl ?? 'https://relay.example.com');
                   if (!props.desktop) void actions.changeRelayMode('custom', 'https://relay.example.com');
@@ -297,9 +317,33 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 }
               }}
               onCustomRelayInput={(value) => {
-                setCustomRelayDraft(value);
+                setPendingPinConfirmation(undefined);
                 setProbeFeedback(undefined);
+                // Immediately strip `#pin=` / `#key=` fragments when pasting a `th-relay://` setup URI
+                // so plaintext access secrets never linger in the visible text input.
+                if (value.includes('#') || /^th-relay:\/\//i.test(value.trim())) {
+                  try {
+                    const parsed = parseRelayConnectionInput(value);
+                    setCustomRelayDraft(parsed.baseUrl);
+                    setCustomRelayPinDraft(parsed.spkiPin);
+                    if (parsed.registerSecret) {
+                      setCustomRelaySecretDraft(parsed.registerSecret);
+                      setShowCustomRelaySecret(true);
+                    }
+                    return;
+                  } catch {
+                    // User may still be typing; keep raw draft until complete.
+                  }
+                }
+                setCustomRelayDraft(value);
+                setCustomRelayPinDraft(undefined);
               }}
+              onCustomRelaySecretInput={(value) => setCustomRelaySecretDraft(value)}
+              onRevealCustomRelaySecret={() => setShowCustomRelaySecret(true)}
+              onClearCustomRelaySecret={() =>
+                void actions.changeRelayMode('custom', customRelayDraft(), { clearRegisterSecret: true })
+              }
+              onTrustDiscoveredPin={(pending) => void actions.trustAndSaveDiscoveredPin(pending)}
               onProbeCustomRelay={() => void actions.probeCustomRelay()}
               onSaveCustomRelay={() => void actions.changeRelayMode('custom', customRelayDraft())}
               onChangeRelayProxyMode={(mode) => void actions.changeRelayProxyMode(mode)}

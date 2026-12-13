@@ -142,6 +142,7 @@ export function DiagnosticsSectionContent(props?: { autoRunCheck?: boolean }) {
 
       const summary = await runConnectivityProbe({
         relayUrl: targetRelayUrl,
+        ...(activeHost?.relayPin ? { relayPin: activeHost.relayPin } : {}),
         networkKind,
         directHints,
         isIos: Platform.OS === 'ios',

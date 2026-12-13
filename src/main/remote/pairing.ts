@@ -117,6 +117,7 @@ export function createHostPairingCoordinator(params: {
 
   async function startPairing(options: {
     relayUrl: string;
+    relayPin?: string;
     lanHint?: string;
     directUrl?: string;
     ttlMs?: number;
@@ -150,6 +151,7 @@ export function createHostPairingCoordinator(params: {
       hostId: identity.hostId,
       hostPubKey: identity.hostPubKeyB64u,
       relayUrl: options.relayUrl,
+      ...(options.relayPin ? { relayPin: options.relayPin } : {}),
       ...(options.lanHint ? { lanHint: options.lanHint } : {}),
       ...(options.directUrl ? { directUrl: options.directUrl } : {}),
       joinCode,
@@ -181,6 +183,7 @@ export function createHostPairingCoordinator(params: {
       hostId: identity.hostId,
       hostPubKey: identity.hostPubKeyB64u,
       relayUrl: options.relayUrl,
+      ...(options.relayPin ? { relayPin: options.relayPin } : {}),
       ...(options.lanHint ? { lanHint: options.lanHint } : {}),
       ...(options.directUrl ? { directUrl: options.directUrl } : {}),
       joinCode,

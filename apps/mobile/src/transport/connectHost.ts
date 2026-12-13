@@ -16,6 +16,7 @@ import {
   type WebSocketFactory,
 } from '@tidehand/remote-client';
 import { mobileCryptoProvider } from './mobileCrypto';
+import { createMobileWebSocketFactory } from './pinnedTransport';
 import type { PairedHostCredential } from './secureStore';
 
 export type { ConnectedHostSession, RelayStandbyHandle };
@@ -134,7 +135,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
       signal: options.signal,
       forceLanOnly: options.forceLanOnly,
       forceOverlayOnly: options.forceOverlayOnly,
-      createSocket: options.createSocket,
+      createSocket: options.createSocket ?? createMobileWebSocketFactory(),
       onRetryAfter: options.onRetryAfter,
       onHostOfflineStandby: options.onHostOfflineStandby,
       onRpcTimeout: options.onRpcTimeout,

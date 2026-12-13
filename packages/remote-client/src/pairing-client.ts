@@ -16,9 +16,11 @@ import {
   isTailnetDomain,
   isTailscaleIpv4,
   isTailscaleIpv6,
+  isValidRelaySpkiPin,
   normalizeDirectEndpointHint,
   normalizeShortPairCode,
   openShortPairOffer,
+  parseRelayConnectionInput,
   RemoteProtocolError,
   validateRelayBaseUrl,
   verifyDeviceCert,
@@ -44,6 +46,8 @@ export interface ExecutePairingOptions {
   maxPollAttempts?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Optional resolver returning a pin-aware `fetch` for endpoints carrying an SPKI pin. */
+  resolveFetchForEndpoint?: (baseHttp: string, spkiPin?: string) => typeof fetch;
   onPhase?: (phase: 'submitting' | 'awaiting_approval', info: { verifyCode: string; endpoint: string }) => void;
 }
 
@@ -95,6 +99,30 @@ function isPrivateCleartextResolveHost(hostname: string): boolean {
   if (LOCAL_DOMAIN_RE.test(cleaned) || isTailnetDomain(cleaned)) return true;
   if (cleaned.includes(':') && /^f[cd][0-9a-f]{2}:/i.test(cleaned)) return true;
   return false;
+}
+
+export interface ParsedShortResolveEndpoint {
+  baseUrl: string;
+  spkiPin?: string;
+}
+
+/**
+ * Parses a short-code resolution endpoint, including `th-relay://IP:port#pin=...`
+ * and `https://IP:port#pin=...` pinned self-hosted relay descriptors.
+ */
+export function parseShortResolveEndpoint(raw: string): ParsedShortResolveEndpoint {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new RemoteProtocolError('INVALID_RELAY_URL');
+  }
+  if (/^th-relay:\/\//i.test(trimmed) || (/^(?:https|wss):\/\//i.test(trimmed) && trimmed.includes('#'))) {
+    const parsed = parseRelayConnectionInput(trimmed, { allowLoopbackHttp: false });
+    return {
+      baseUrl: parsed.baseUrl,
+      ...(parsed.spkiPin ? { spkiPin: parsed.spkiPin } : {}),
+    };
+  }
+  return { baseUrl: normalizeShortResolveEndpoint(trimmed) };
 }
 
 /**
@@ -205,13 +233,14 @@ export async function executePairingSubmission(
     proof,
   });
 
-  const candidates: Array<{ via: 'lan' | 'direct' | 'relay'; baseHttp: string; timeoutMs: number }> = [];
+  const candidates: Array<{ via: 'lan' | 'direct' | 'relay'; baseHttp: string; spkiPin?: string; timeoutMs: number }> =
+    [];
   const seenBaseHttp = new Set<string>();
-  const pushCandidate = (via: 'lan' | 'direct' | 'relay', baseHttp: string, timeoutMs: number) => {
+  const pushCandidate = (via: 'lan' | 'direct' | 'relay', baseHttp: string, timeoutMs: number, spkiPin?: string) => {
     const clean = baseHttp.replace(/\/+$/, '');
     if (seenBaseHttp.has(clean)) return;
     seenBaseHttp.add(clean);
-    candidates.push({ via, baseHttp: clean, timeoutMs });
+    candidates.push({ via, baseHttp: clean, ...(spkiPin ? { spkiPin } : {}), timeoutMs });
   };
   if (payload.lanHint) {
     try {
@@ -233,11 +262,12 @@ export async function executePairingSubmission(
   }
   if (payload.relayUrl) {
     const validatedRelay = validateRelayBaseUrl(payload.relayUrl);
-    pushCandidate('relay', validatedRelay, 8_000);
+    const validPin = payload.relayPin && isValidRelaySpkiPin(payload.relayPin) ? payload.relayPin : undefined;
+    pushCandidate('relay', validatedRelay, 8_000, validPin);
   }
 
   let submitted: { requestId: string; pollToken: string } | undefined;
-  let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string } | undefined;
+  let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string; spkiPin?: string } | undefined;
   let lastError: unknown;
 
   for (const candidate of candidates) {
@@ -246,9 +276,12 @@ export async function executePairingSubmission(
       throw new RemoteProtocolError('PAIR_CANCELLED');
     }
     options.onPhase?.('submitting', { verifyCode, endpoint: candidate.baseHttp });
+    const candidateFetch = options.resolveFetchForEndpoint
+      ? options.resolveFetchForEndpoint(candidate.baseHttp, candidate.spkiPin)
+      : fetchImpl;
     try {
       const res = await fetchWithTimeout(
-        fetchImpl,
+        candidateFetch,
         `${candidate.baseHttp}/v1/pair/submit`,
         {
           method: 'POST',
@@ -260,7 +293,11 @@ export async function executePairingSubmission(
       );
       if (res.ok) {
         submitted = (await res.json()) as { requestId: string; pollToken: string };
-        activeCandidate = { via: candidate.via, baseHttp: candidate.baseHttp };
+        activeCandidate = {
+          via: candidate.via,
+          baseHttp: candidate.baseHttp,
+          ...(candidate.spkiPin ? { spkiPin: candidate.spkiPin } : {}),
+        };
         break;
       }
       const errBody = (await res.json().catch(() => ({}))) as { error?: { code?: string } };
@@ -291,6 +328,9 @@ export async function executePairingSubmission(
 
   const pollWaitMs = options.pollWaitMs ?? 5_000;
   const maxAttempts = options.maxPollAttempts ?? MAX_POLL_ATTEMPTS;
+  const activeFetch = options.resolveFetchForEndpoint
+    ? options.resolveFetchForEndpoint(activeCandidate.baseHttp, activeCandidate.spkiPin)
+    : fetchImpl;
   let approvedCert: DeviceCert | undefined;
   let approvedRelayToken: string | undefined;
 
@@ -300,7 +340,7 @@ export async function executePairingSubmission(
       throw new RemoteProtocolError('PAIR_CANCELLED');
     }
     const pollRes = await fetchWithTimeout(
-      fetchImpl,
+      activeFetch,
       `${activeCandidate.baseHttp}/v1/pair/poll/${encodeURIComponent(submitted.requestId)}?waitMs=${pollWaitMs}`,
       { headers: { 'x-tidehand-poll-token': submitted.pollToken } },
       pollWaitMs + 5_000,
@@ -365,6 +405,7 @@ export async function executePairingSubmission(
     hostName: 'TideHand Host',
     hostPubKey: payload.hostPubKey,
     relayUrl: payload.relayUrl,
+    ...(payload.relayPin && isValidRelaySpkiPin(payload.relayPin) ? { relayPin: payload.relayPin } : {}),
     lanHint: payload.lanHint,
     ...(initialOverlayHints.length > 0 ? { overlayHints: initialOverlayHints } : {}),
     deviceId,
@@ -396,6 +437,8 @@ export interface ExecuteShortCodePairingOptions {
   maxPollAttempts?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Optional resolver returning a pin-aware `fetch` for endpoints carrying an SPKI pin. */
+  resolveFetchForEndpoint?: (baseHttp: string, spkiPin?: string) => typeof fetch;
   onPhase?: (
     phase: 'resolving' | 'submitting' | 'handshaking' | 'awaiting_approval',
     info: { verifyCode?: string; endpoint: string; expiresAt?: number },
@@ -423,15 +466,19 @@ export async function executeShortCodePairingSubmission(
   let deviceSeed: Uint8Array | undefined;
 
   try {
-    const normalizedResolveEndpoints: string[] = [];
+    const normalizedResolveEndpoints: ParsedShortResolveEndpoint[] = [];
     const seenResolve = new Set<string>();
     for (const raw of options.resolveEndpoints) {
       const trimmed = raw.trim();
       if (!trimmed) continue;
-      const base = normalizeShortResolveEndpoint(trimmed).replace(/\/+$/, '');
+      const parsedEndpoint = parseShortResolveEndpoint(trimmed);
+      const base = parsedEndpoint.baseUrl.replace(/\/+$/, '');
       if (!seenResolve.has(base)) {
         seenResolve.add(base);
-        normalizedResolveEndpoints.push(base);
+        normalizedResolveEndpoints.push({
+          baseUrl: base,
+          ...(parsedEndpoint.spkiPin ? { spkiPin: parsedEndpoint.spkiPin } : {}),
+        });
       }
     }
 
@@ -440,18 +487,21 @@ export async function executeShortCodePairingSubmission(
     }
 
     let offer: ShortPairOfferPayload | undefined;
-    let resolvedFromEndpoint: string | undefined;
+    let resolvedFromEndpoint: ParsedShortResolveEndpoint | undefined;
     let lastResolveError: unknown;
 
     for (const endpoint of normalizedResolveEndpoints) {
       if (options.signal?.aborted) {
         throw new RemoteProtocolError('PAIR_CANCELLED');
       }
-      options.onPhase?.('resolving', { endpoint });
+      options.onPhase?.('resolving', { endpoint: endpoint.baseUrl });
+      const endpointFetch = options.resolveFetchForEndpoint
+        ? options.resolveFetchForEndpoint(endpoint.baseUrl, endpoint.spkiPin)
+        : fetchImpl;
       try {
         const res = await fetchWithTimeout(
-          fetchImpl,
-          `${endpoint}/v1/pair/short/resolve`,
+          endpointFetch,
+          `${endpoint.baseUrl}/v1/pair/short/resolve`,
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -528,13 +578,18 @@ export async function executeShortCodePairingSubmission(
       proof,
     });
 
-    const candidates: Array<{ via: 'lan' | 'direct' | 'relay'; baseHttp: string; timeoutMs: number }> = [];
+    const candidates: Array<{
+      via: 'lan' | 'direct' | 'relay';
+      baseHttp: string;
+      spkiPin?: string;
+      timeoutMs: number;
+    }> = [];
     const seenBaseHttp = new Set<string>();
-    const pushCandidate = (via: 'lan' | 'direct' | 'relay', baseHttp: string, timeoutMs: number) => {
+    const pushCandidate = (via: 'lan' | 'direct' | 'relay', baseHttp: string, timeoutMs: number, spkiPin?: string) => {
       const clean = baseHttp.replace(/\/+$/, '');
       if (seenBaseHttp.has(clean)) return;
       seenBaseHttp.add(clean);
-      candidates.push({ via, baseHttp: clean, timeoutMs });
+      candidates.push({ via, baseHttp: clean, ...(spkiPin ? { spkiPin } : {}), timeoutMs });
     };
 
     if (offer.lanHint) {
@@ -555,15 +610,26 @@ export async function executeShortCodePairingSubmission(
         // Fall through to relay.
       }
     }
+    const effectiveRelayPin =
+      offer.relayPin && isValidRelaySpkiPin(offer.relayPin)
+        ? offer.relayPin
+        : resolvedFromEndpoint.spkiPin && isValidRelaySpkiPin(resolvedFromEndpoint.spkiPin)
+          ? resolvedFromEndpoint.spkiPin
+          : undefined;
     if (offer.relayUrl) {
       const validatedRelay = validateRelayBaseUrl(offer.relayUrl);
-      pushCandidate('relay', validatedRelay, 8_000);
+      pushCandidate('relay', validatedRelay, 8_000, effectiveRelayPin);
     }
     // Ensure the endpoint that successfully resolved the short code is always attempted as fallback.
-    pushCandidate(offer.relayUrl ? 'relay' : 'lan', resolvedFromEndpoint, 8_000);
+    pushCandidate(
+      offer.relayUrl ? 'relay' : 'lan',
+      resolvedFromEndpoint.baseUrl,
+      8_000,
+      resolvedFromEndpoint.spkiPin ?? effectiveRelayPin,
+    );
 
     let submitted: { requestId: string; pollToken: string } | undefined;
-    let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string } | undefined;
+    let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string; spkiPin?: string } | undefined;
     let lastSubmitError: unknown;
 
     for (const candidate of candidates) {
@@ -571,9 +637,12 @@ export async function executeShortCodePairingSubmission(
         throw new RemoteProtocolError('PAIR_CANCELLED');
       }
       options.onPhase?.('submitting', { endpoint: candidate.baseHttp, expiresAt: offer.expiresAt });
+      const candidateFetch = options.resolveFetchForEndpoint
+        ? options.resolveFetchForEndpoint(candidate.baseHttp, candidate.spkiPin)
+        : fetchImpl;
       try {
         const res = await fetchWithTimeout(
-          fetchImpl,
+          candidateFetch,
           `${candidate.baseHttp}/v1/pair/submit`,
           {
             method: 'POST',
@@ -585,7 +654,11 @@ export async function executeShortCodePairingSubmission(
         );
         if (res.ok) {
           submitted = (await res.json()) as { requestId: string; pollToken: string };
-          activeCandidate = { via: candidate.via, baseHttp: candidate.baseHttp };
+          activeCandidate = {
+            via: candidate.via,
+            baseHttp: candidate.baseHttp,
+            ...(candidate.spkiPin ? { spkiPin: candidate.spkiPin } : {}),
+          };
           break;
         }
         const errBody = (await res.json().catch(() => ({}))) as { error?: { code?: string } };
@@ -617,6 +690,9 @@ export async function executeShortCodePairingSubmission(
     options.onPhase?.('handshaking', { endpoint: activeCandidate.baseHttp, expiresAt: offer.expiresAt });
 
     const revealDeadline = Date.now() + (options.revealTimeoutMs ?? 15_000);
+    const activeFetch = options.resolveFetchForEndpoint
+      ? options.resolveFetchForEndpoint(activeCandidate.baseHttp, activeCandidate.spkiPin)
+      : fetchImpl;
     let revealedHostNonce: string | undefined;
     let approvedCert: DeviceCert | undefined;
     let approvedRelayToken: string | undefined;
@@ -627,7 +703,7 @@ export async function executeShortCodePairingSubmission(
       }
       const remainingMs = Math.max(500, Math.min(5_000, revealDeadline - Date.now()));
       const pollRes = await fetchWithTimeout(
-        fetchImpl,
+        activeFetch,
         `${activeCandidate.baseHttp}/v1/pair/poll/${encodeURIComponent(submitted.requestId)}?waitMs=${remainingMs}`,
         { headers: { 'x-tidehand-poll-token': submitted.pollToken } },
         remainingMs + 5_000,
@@ -694,7 +770,7 @@ export async function executeShortCodePairingSubmission(
         throw new RemoteProtocolError('PAIR_CANCELLED');
       }
       const pollRes = await fetchWithTimeout(
-        fetchImpl,
+        activeFetch,
         `${activeCandidate.baseHttp}/v1/pair/poll/${encodeURIComponent(submitted.requestId)}?waitMs=${pollWaitMs}&afterReveal=1`,
         { headers: { 'x-tidehand-poll-token': submitted.pollToken } },
         pollWaitMs + 5_000,
@@ -754,6 +830,7 @@ export async function executeShortCodePairingSubmission(
       hostName: 'TideHand Host',
       hostPubKey: offer.hostPubKey,
       relayUrl: offer.relayUrl,
+      ...(effectiveRelayPin ? { relayPin: effectiveRelayPin } : {}),
       lanHint: offer.lanHint,
       ...(initialOverlayHints.length > 0 ? { overlayHints: initialOverlayHints } : {}),
       deviceId,

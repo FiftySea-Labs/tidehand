@@ -6,6 +6,7 @@ import {
   formatShortPairInputProgress,
   normalizeShortPairCode,
   parsePairUri,
+  parseRelayConnectionInput,
   type PairUriPayload,
 } from '@tidehand/remote-protocol';
 import { formatPairCountdown } from '../features/pairing/pairCountdown';
@@ -17,6 +18,32 @@ import { Reicon } from './Reicon';
 
 const CUSTOM_PAIR_ENDPOINT_STORAGE_KEY = 'tidehand.mobile.lastCustomPairEndpoint.v1';
 const prefsStorage = getSharedMobilePrefsStorage();
+
+/**
+ * Strips any `#key=` host registration secret from custom relay endpoints before
+ * persisting to local preferences or submitting short-code resolution requests,
+ * ensuring access secrets never persist on mobile devices.
+ */
+export function sanitizeCustomPairEndpointForStorage(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('#') || /^th-relay:\/\//i.test(trimmed)) {
+    try {
+      const parsed = parseRelayConnectionInput(trimmed);
+      return parsed.spkiPin ? `${parsed.baseUrl}#pin=${parsed.spkiPin}` : parsed.baseUrl;
+    } catch {
+      const hashIdx = trimmed.indexOf('#');
+      if (hashIdx >= 0) {
+        const base = trimmed.slice(0, hashIdx).trim();
+        const params = new URLSearchParams(trimmed.slice(hashIdx + 1));
+        params.delete('key');
+        const nextHash = params.toString();
+        return nextHash ? `${base}#${nextHash}` : base;
+      }
+    }
+  }
+  return trimmed;
+}
 
 export interface PairCodeInputSheetProps {
   visible: boolean;
@@ -118,7 +145,10 @@ export function PairCodeInputSheet({
       return;
     }
     if (normalizedShortCode) {
-      const endpoint = customEndpoint.trim();
+      const endpoint = sanitizeCustomPairEndpointForStorage(customEndpoint);
+      if (endpoint !== customEndpoint.trim()) {
+        setCustomEndpoint(endpoint);
+      }
       if (endpoint) {
         void Promise.resolve(prefsStorage.setItem(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY, endpoint)).catch(() => {});
       } else {
@@ -308,7 +338,13 @@ export function PairCodeInputSheet({
                 <TextInput
                   testID="pair.customEndpointInput"
                   value={customEndpoint}
-                  onChangeText={setCustomEndpoint}
+                  onChangeText={(next) => {
+                    if (next.includes('#') && next.includes('key=')) {
+                      setCustomEndpoint(sanitizeCustomPairEndpointForStorage(next));
+                    } else {
+                      setCustomEndpoint(next);
+                    }
+                  }}
                   placeholder={tMobile(language, 'mobile.pair.customServerPlaceholder')}
                   placeholderTextColor={theme.colors.muted}
                   autoCapitalize="none"

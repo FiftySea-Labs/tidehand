@@ -22,6 +22,7 @@ import { createLogger } from '../diagnostics/logger';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';
+import { createPinnedTlsAgent } from './pinned-tls-agent';
 import {
   createRelayProxyAgent,
   isPrivateOrLoopbackHost,
@@ -64,6 +65,8 @@ function redactRelayOrigin(rawUrl: string): string {
 export interface HostRelayClientOptions {
   relayHttpUrl: string;
   relayWsUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relaySpkiPin?: string;
   hostToken: string;
   getIdentity: () => Promise<HostIdentity>;
   devices: RemoteDeviceStore;
@@ -422,7 +425,11 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     if (stopped) return;
     const startedAt = now();
     const usedProxy = Boolean(proxyUrl);
-    const agent = proxyUrl ? createRelayProxyAgent(proxyUrl, options.relayWsUrl) : undefined;
+    const agent = proxyUrl
+      ? createRelayProxyAgent(proxyUrl, options.relayWsUrl, { spkiPin: options.relaySpkiPin })
+      : options.relaySpkiPin
+        ? createPinnedTlsAgent(options.relaySpkiPin)
+        : undefined;
     wsAgent?.destroy();
     wsAgent = agent;
     const socket = new WebSocket(options.relayWsUrl, {
@@ -816,6 +823,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         body: serializedBody,
         timeoutMs: controlTimeoutMs,
         proxyUrl: initialProxyUrl,
+        ...(options.relaySpkiPin ? { spkiPin: options.relaySpkiPin } : {}),
       });
     } catch (err) {
       if (options.getProxyMode?.() !== 'auto') throw err;
@@ -831,6 +839,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
           body: serializedBody,
           timeoutMs: controlTimeoutMs,
           proxyUrl: fallbackProxyUrl,
+          ...(options.relaySpkiPin ? { spkiPin: options.relaySpkiPin } : {}),
         });
         autoUseSystemProxy = true;
         return res;
@@ -841,6 +850,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         headers,
         body: serializedBody,
         timeoutMs: controlTimeoutMs,
+        ...(options.relaySpkiPin ? { spkiPin: options.relaySpkiPin } : {}),
       });
       autoUseSystemProxy = false;
       return res;

@@ -1,6 +1,7 @@
 import { constantTimeEqual, decodeBase64Url, encodeBase64Url, utf8Encode } from './base64url';
 import { DEVICE_CERT_VERSION, type DeviceCert, type RemoteCryptoProvider } from './types';
 import { isPairingSafeDirectUrl, normalizeDirectEndpointHint } from '../direct-endpoint';
+import { isValidRelaySpkiPin } from '../relay-pin';
 
 const CERT_DOMAIN = 'th-device-cert/1';
 const PAIR_PROOF_DOMAIN = 'th-pair/1';
@@ -133,6 +134,8 @@ export interface PairUriPayload {
   hostId: string;
   hostPubKey: string;
   relayUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   lanHint?: string;
   /** Optional TLS direct endpoint (e.g. `wss://vps.example.com/v1/lan` or `https://vps.example.com`) for zero-relay pairing and WAN direct connect. */
   directUrl?: string;
@@ -147,7 +150,12 @@ export function formatPairUri(payload: PairUriPayload): string {
   params.set('v', String(payload.v));
   params.set('h', payload.hostId);
   params.set('o', payload.hostPubKey);
-  if (payload.relayUrl) params.set('r', payload.relayUrl);
+  if (payload.relayUrl) {
+    params.set('r', payload.relayUrl);
+    if (payload.relayPin && isValidRelaySpkiPin(payload.relayPin)) {
+      params.set('rp', payload.relayPin);
+    }
+  }
   if (payload.lanHint) params.set('l', payload.lanHint);
   if (payload.directUrl) {
     const normalizedDirect = normalizeDirectEndpointHint(payload.directUrl);
@@ -175,6 +183,7 @@ export function parsePairUri(raw: string): PairUriPayload | null {
   const hostId = url.searchParams.get('h');
   const hostPubKey = url.searchParams.get('o');
   const relayUrl = (url.searchParams.get('r') ?? '').trim();
+  const rawRelayPin = url.searchParams.get('rp')?.trim() || undefined;
   const lanHint = url.searchParams.get('l')?.trim() || undefined;
   const rawDirectUrl = url.searchParams.get('d')?.trim() || undefined;
   const joinCode = url.searchParams.get('c');
@@ -216,6 +225,9 @@ export function parsePairUri(raw: string): PairUriPayload | null {
       return null;
     }
   }
+  if (rawRelayPin && (!relayUrl || !isValidRelaySpkiPin(rawRelayPin))) {
+    return null;
+  }
   const expRaw = url.searchParams.get('e')?.trim();
   const parsedExp = expRaw && /^\d{10,16}$/.test(expRaw) ? Number(expRaw) : undefined;
   const expiresAt =
@@ -229,6 +241,7 @@ export function parsePairUri(raw: string): PairUriPayload | null {
     hostId,
     hostPubKey,
     relayUrl,
+    ...(rawRelayPin ? { relayPin: rawRelayPin } : {}),
     ...(lanHint ? { lanHint } : {}),
     ...(directUrl ? { directUrl } : {}),
     joinCode,

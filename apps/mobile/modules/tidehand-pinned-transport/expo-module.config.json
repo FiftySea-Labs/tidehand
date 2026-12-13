@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TideHandPinnedTransportModule"]
+  },
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.pinnedtransport.TideHandPinnedTransportModule"]
+  }
+}

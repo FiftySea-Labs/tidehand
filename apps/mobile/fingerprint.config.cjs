@@ -76,6 +76,21 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-pinned-transport/ios',
+      reasons: ['TideHand SPKI-pinned TLS Network.framework iOS native Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-pinned-transport/android',
+      reasons: ['TideHand SPKI-pinned TLS OkHttp Android native Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-pinned-transport/expo-module.config.json',
+      reasons: ['TideHand SPKI-pinned TLS native module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },

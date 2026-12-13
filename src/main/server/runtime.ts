@@ -29,6 +29,8 @@ export interface HeadlessServerOptions {
   customDirectEndpoints?: string[];
   relayMode?: RelayMode;
   relayUrl?: string;
+  relayPin?: string;
+  relayRegisterSecret?: string;
   pushMode?: PushDeliveryMode;
   hostName?: string;
   trustProxy?: boolean;
@@ -267,8 +269,15 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
       if (!targetRelayUrl) {
         throw new HostError('INVALID_RELAY_URL');
       }
+      const explicitRelayPin = (options.relayPin ?? process.env.TIDEHAND_RELAY_PIN)?.trim();
+      const explicitRegisterSecret = options.relayRegisterSecret?.trim();
       unwrapHostResponse(
-        await coreHost.invoke('remote.setRelayMode', { relayMode: 'custom', customRelayUrl: targetRelayUrl }),
+        await coreHost.invoke('remote.setRelayMode', {
+          relayMode: 'custom',
+          customRelayUrl: targetRelayUrl,
+          ...(explicitRelayPin ? { customRelaySpkiPin: explicitRelayPin } : {}),
+          ...(explicitRegisterSecret ? { customRelayRegisterSecret: explicitRegisterSecret } : {}),
+        }),
       );
     } else if (effectiveRelayMode === 'lan_only') {
       unwrapHostResponse(await coreHost.invoke('remote.setRelayMode', { relayMode: 'lan_only' }));
@@ -402,6 +411,10 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
             await coreHost.invoke('remote.setRelayMode', {
               relayMode: input.relayMode,
               ...(typeof input.customRelayUrl === 'string' ? { customRelayUrl: input.customRelayUrl } : {}),
+              ...(typeof input.customRelaySpkiPin === 'string' ? { customRelaySpkiPin: input.customRelaySpkiPin } : {}),
+              ...(typeof input.customRelayRegisterSecret === 'string'
+                ? { customRelayRegisterSecret: input.customRelayRegisterSecret }
+                : {}),
             }),
           );
         }

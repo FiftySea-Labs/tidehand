@@ -16,6 +16,7 @@ export * from './action-contracts';
 export * from './transport';
 export * from './direct-endpoint';
 export * from './relay-codec';
+export * from './relay-pin';
 export * from './relay-control-plane';
 export * from './relay-hub-state';
 export * from './scheduler';

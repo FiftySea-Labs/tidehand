@@ -156,6 +156,8 @@ export interface RelayStandbyHandle {
 
 export interface CreateRelayTransportLinkOptions {
   relayUrl: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
+  relayPin?: string;
   relayToken: string;
   hostId: string;
   connectTimeoutMs?: number;
@@ -235,7 +237,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
 
   const wsUrl = buildRelayWsUrl(options.relayUrl, options.relayToken, options.hostId);
   const factory: WebSocketFactory = options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
-  const ws = factory(wsUrl);
+  const ws = factory(wsUrl, options.relayPin ? { spkiPin: options.relayPin } : undefined);
 
   const openListeners = new Set<() => void>();
   const frameListeners = new Set<(data: string) => void>();
