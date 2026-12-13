@@ -17,6 +17,7 @@ import { SESSION_MANAGE_SPEC } from '../session-tools';
 import { RUN_SHELL_SPEC } from '../shell-tool';
 import { DISCOVERY_TOOL_NAMES, type BuiltinToolSpec } from '../tool-registry';
 import { HTTP_REQUEST_SPEC } from '../http-request-tool';
+import { GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import { WEB_FETCH_SPEC } from '../web-fetch';
 import { WEB_SEARCH_SPEC } from '../web-search';
 import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
@@ -80,6 +81,7 @@ export function isAllowedFlowToolStepName(
     toolName === WEB_SEARCH_SPEC.name ||
     toolName === WEB_FETCH_SPEC.name ||
     toolName === HTTP_REQUEST_SPEC.name ||
+    toolName === GENERATE_IMAGE_SPEC.name ||
     toolName === VAULT_LIST_SPEC.name ||
     isAnyBrowserToolName(toolName) ||
     isComputerToolName(toolName)

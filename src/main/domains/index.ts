@@ -465,6 +465,7 @@ export function createDomains(
     controlActions,
     skills,
     vault,
+    secrets,
     attachments,
     getChannelBridge: () => bridges.channel,
     getEngineeringCapabilities: () => bridges.engineeringCapabilities,
@@ -662,6 +663,7 @@ export function createDomains(
     startComputerUseIfEnabled: computer.startIfEnabled,
     async close() {
       bots.close();
+      tools.close();
       watchers.close();
       webhooks.close();
       skills.close();

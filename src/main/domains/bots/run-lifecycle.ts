@@ -57,7 +57,8 @@ import {
   formatMobileTurnContextLines,
   getEphemeralRunClientContext,
 } from '../device-location-tool';
-import { recordGuardBaseline } from '../flow-guard';
+import { formatCheckScriptPromptBlock, recordGuardBaseline } from '../flow-guard';
+import { buildScheduleReportedFailurePatch, consumeScheduleFailureStage } from '../tools/flow-runtime-tools';
 import { localDateString } from '../memory-model';
 import {
   computeMemoryTurnDelta,
@@ -177,6 +178,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
+    const checkScriptBlock = isSchedule ? formatCheckScriptPromptBlock(input) : undefined;
+    if (checkScriptBlock) current = `${checkScriptBlock}\n\n${current}`;
     const isObjectCall = run.request.trigger === 'object_call';
     const historyScope = input.historyScope ?? (isObjectCall ? 'none' : undefined);
 
@@ -866,6 +869,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: unknown[] }
     >('flow_no_update_stage', run.id);
     if (noUpdateStage) store.remove('flow_no_update_stage', run.id);
+    const failureStage = consumeScheduleFailureStage(store, run.id);
+    if (failureStage && run.status === 'succeeded')
+      patchRun(buildScheduleReportedFailurePatch(run, failureStage.reason));
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const isManualTestRun = run.request.trigger === 'schedule_trial' || run.request.origin?.manualTest === true;
     const rawBareNoUpdate =

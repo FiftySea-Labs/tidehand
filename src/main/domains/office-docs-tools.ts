@@ -17,6 +17,11 @@ import { HostError, type Data, type Execution, type Store } from '../../shared/h
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
+import {
+  createElectronOffscreenRenderer,
+  renderMarkdownToHtml,
+  type HtmlOffscreenRenderer,
+} from './html-offscreen-renderer';
 import { extractPdfText } from './pdf-extract';
 import { within } from './skills';
 import {
@@ -670,6 +675,37 @@ export const docsMakePptxSchema = z.strictObject({
     .max(50),
 });
 
+const MAX_RENDER_PDF_SOURCE_CHARS = 512_000;
+
+export const docsRenderPdfSchema = z
+  .strictObject({
+    path: z.string().trim().min(1).max(4096).describe('Workspace-relative output path ending with .pdf.'),
+    markdown: z.string().min(1).max(MAX_RENDER_PDF_SOURCE_CHARS).optional().describe('Markdown content to render.'),
+    html: z.string().min(1).max(MAX_RENDER_PDF_SOURCE_CHARS).optional().describe('Self-contained HTML to render.'),
+    htmlPath: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4096)
+      .optional()
+      .describe('Authorized workspace path to a local .html/.htm file.'),
+    title: z.string().trim().min(1).max(200).optional().describe('Optional document title.'),
+    pageSize: z.enum(['A4', 'Letter', 'Legal']).optional().describe('Page size (default A4).'),
+    landscape: z.boolean().optional().describe('Landscape orientation (default false).'),
+    printBackground: z.boolean().optional().describe('Include background colors/graphics (default true).'),
+    overwrite: z.boolean().optional().describe('Overwrite an existing file at path (default true).'),
+  })
+  .superRefine((val, ctx) => {
+    const count =
+      (val.markdown !== undefined ? 1 : 0) + (val.html !== undefined ? 1 : 0) + (val.htmlPath !== undefined ? 1 : 0);
+    if (count !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide exactly one of markdown, html, or htmlPath.',
+      });
+    }
+  });
+
 export const DOCS_INSPECT_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_inspect_pdf',
   domain: 'docs',
@@ -734,12 +770,26 @@ export const DOCS_MAKE_PPTX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
+export const DOCS_RENDER_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'docs_render_pdf',
+  domain: 'workspace',
+  description:
+    'Render Markdown, self-contained HTML, or a workspace HTML file to a local .pdf document (can then be delivered via attach_file).',
+  searchAlias: 'docs_render_pdf pdf export markdown html print 生成pdf 导出pdf',
+  schema: docsRenderPdfSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+  maxInputChars: MAX_RENDER_PDF_SOURCE_CHARS + 8_192,
+});
+
 export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   DOCS_INSPECT_PDF_SPEC,
   DOCS_READ_SHEET_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_MAKE_DOCX_SPEC,
   DOCS_MAKE_PPTX_SPEC,
+  DOCS_RENDER_PDF_SPEC,
 ];
 
 export const OFFICE_DOCS_TOOL_NAMES = new Set(OFFICE_DOCS_TOOL_SPECS.map((spec) => spec.name));
@@ -848,7 +898,8 @@ async function writeScopedDocument(deps: {
   toolName: string;
   rawPath: string;
   expectedExt: string;
-  bytes: Uint8Array;
+  bytes: Uint8Array | (() => Promise<Uint8Array>);
+  overwrite?: boolean;
   intent: () => void;
   approveWrite: (relPath: string) => Promise<void>;
   turnChanges?: TurnChanges;
@@ -862,6 +913,7 @@ async function writeScopedDocument(deps: {
     rawPath,
     expectedExt,
     bytes,
+    overwrite = true,
     intent,
     approveWrite,
     turnChanges,
@@ -902,6 +954,9 @@ async function writeScopedDocument(deps: {
   if (!within(realWs, realpathSync(probe))) throw new HostError('RESOURCE_OUT_OF_SCOPE');
   const relPath = relative(realWs, candidate).replace(/\\/g, '/');
   if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
+  if (!overwrite && existsSync(candidate)) {
+    throw new HostError('FILE_ALREADY_EXISTS', { path: relPath });
+  }
 
   const isGroupChannel =
     execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
@@ -909,11 +964,12 @@ async function writeScopedDocument(deps: {
     await approveWrite(relPath);
   }
 
+  const payload = typeof bytes === 'function' ? await bytes() : bytes;
   intent();
   if (!ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
   mkdirSync(dirname(candidate), { recursive: true });
-  writeFileSync(candidate, bytes);
-  return { path: relPath, bytes: bytes.byteLength };
+  writeFileSync(candidate, payload);
+  return { path: relPath, bytes: payload.byteLength };
 }
 
 export async function executeOfficeDocsTool(deps: {
@@ -927,9 +983,21 @@ export async function executeOfficeDocsTool(deps: {
   turnChanges?: TurnChanges;
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
+  htmlRenderer?: HtmlOffscreenRenderer;
 }): Promise<Data> {
-  const { store, execution, activeGrants, name, input, intent, approveWrite, turnChanges, principalPolicy, dataRoot } =
-    deps;
+  const {
+    store,
+    execution,
+    activeGrants,
+    name,
+    input,
+    intent,
+    approveWrite,
+    turnChanges,
+    principalPolicy,
+    dataRoot,
+    htmlRenderer,
+  } = deps;
 
   if (name === DOCS_INSPECT_PDF_SPEC.name) {
     const parsed = parseToolArguments(name, docsInspectPdfSchema, input, DOCS_INSPECT_PDF_SPEC.inputSchema);
@@ -1039,6 +1107,62 @@ export async function executeOfficeDocsTool(deps: {
       dataRoot,
     });
     return { ok: true, format: 'docx', path: saved.path, bytes: saved.bytes, sectionCount: parsed.sections.length };
+  }
+
+  if (name === DOCS_RENDER_PDF_SPEC.name) {
+    const parsed = parseToolArguments(name, docsRenderPdfSchema, input, DOCS_RENDER_PDF_SPEC.inputSchema);
+    if (extname(parsed.path).toLowerCase() !== '.pdf') {
+      throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Output path must end with .pdf.' });
+    }
+    let sourceHtml: string;
+    if (parsed.markdown !== undefined) {
+      sourceHtml = renderMarkdownToHtml(parsed.markdown, parsed.title);
+    } else if (parsed.html !== undefined) {
+      sourceHtml = parsed.html;
+    } else {
+      const resolved = await resolveReadableDocPath(
+        store,
+        execution,
+        activeGrants,
+        parsed.htmlPath!,
+        principalPolicy,
+        dataRoot,
+      );
+      const htmlExt = extname(resolved.realPath).toLowerCase();
+      if (htmlExt !== '.html' && htmlExt !== '.htm') {
+        throw new HostError('INVALID_FIELD', { field: 'htmlPath', reason: 'Expected an .html or .htm file.' });
+      }
+      sourceHtml = readFileSync(resolved.realPath, 'utf8');
+    }
+    const renderer = htmlRenderer ?? createElectronOffscreenRenderer();
+    const saved = await writeScopedDocument({
+      store,
+      execution,
+      toolName: name,
+      rawPath: parsed.path,
+      expectedExt: '.pdf',
+      overwrite: parsed.overwrite ?? true,
+      bytes: () =>
+        renderer.renderHtmlToPdf({
+          html: sourceHtml,
+          title: parsed.title,
+          pageSize: parsed.pageSize,
+          landscape: parsed.landscape,
+          printBackground: parsed.printBackground,
+          signal: execution.signal,
+        }),
+      intent,
+      approveWrite,
+      turnChanges,
+      principalPolicy,
+      dataRoot,
+    });
+    return {
+      ok: true,
+      path: saved.path,
+      bytes: saved.bytes,
+      ...(saved.bytes < 2048 ? { warning: 'Generated PDF is unusually small; inspect with docs_inspect_pdf.' } : {}),
+    };
   }
 
   // docs_make_pptx

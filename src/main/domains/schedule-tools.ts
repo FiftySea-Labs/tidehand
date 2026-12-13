@@ -41,6 +41,7 @@ import {
   ownsSchedule,
   previewNextRuns,
   resolveRequestedExternalChannels,
+  resolveRequestedSchedulePreRunGuard,
   resolveScheduleRule,
   resolveTargetMeta,
   type ScheduleOccurrenceRecord,
@@ -61,6 +62,7 @@ import {
   scheduleDeleteSchema,
   scheduleGetSchema,
   scheduleListSchema,
+  schedulePreRunGuardSchema,
   scheduleRunNowSchema,
   scheduleSetEnabledSchema,
   scheduleUpdateSchema,
@@ -90,6 +92,7 @@ export {
   scheduleDeleteSchema,
   scheduleGetSchema,
   scheduleListSchema,
+  schedulePreRunGuardSchema,
   scheduleRunNowSchema,
   scheduleSetEnabledSchema,
   scheduleUpdateSchema,
@@ -141,7 +144,7 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
   if (
     run.request.executor.kind !== 'bot' ||
     run.request.trigger === 'object_call' ||
-    (run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true)
+    run.request.origin?.readOnlyOnly === true
   ) {
     return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
   }
@@ -389,6 +392,7 @@ export async function executeScheduleTool(
         time: rule.time,
         timeZone: rule.timeZone,
         ...optionalTimingFields(rule),
+        ...(rule.preRunGuard ? { preRunGuard: rule.preRunGuard } : {}),
         ...(rule.instruction !== undefined ? { instruction: rule.instruction } : {}),
         ...(rule.input ? { input: rule.input } : {}),
         ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt } : {}),
@@ -469,16 +473,26 @@ export async function executeScheduleTool(
       targetLabel = `Flow · ${targetFlow.name}`;
     }
 
-    const highRiskScheduleTarget = evaluateHighRiskScheduleTarget({
-      store,
+    const requestedGuard = resolveRequestedSchedulePreRunGuard({
       mode,
-      callerBotId: botId,
-      callerBotRecord,
-      callerWorkspace,
-      targetId,
-      targetFlow,
-      flowInput: validatedInput,
+      rawPreRunGuard: input.preRunGuard,
+      run,
+      toolName: name,
+      nonOwner,
+      isExternalGroup: isExternalGroupChannel(run),
     });
+    const highRiskScheduleTarget =
+      requestedGuard.requiresHighRiskApproval ||
+      evaluateHighRiskScheduleTarget({
+        store,
+        mode,
+        callerBotId: botId,
+        callerBotRecord,
+        callerWorkspace,
+        targetId,
+        targetFlow,
+        flowInput: validatedInput,
+      });
 
     const boundSessionRecord = sessionId
       ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, sessionId)
@@ -512,6 +526,7 @@ export async function executeScheduleTool(
       time: timing.time,
       timeZone: timing.timeZone,
       ...optionalTimingFields(timing),
+      ...(requestedGuard.preRunGuard ? { preRunGuard: requestedGuard.preRunGuard } : {}),
       enabled,
       nextRuns: nextRuns.map((item) => item.local),
       ...(mode === 'bot'
@@ -557,6 +572,7 @@ export async function executeScheduleTool(
       enabled,
       catchUp: input.catchUp === true && timing.frequency === 'once',
       ...(mode === 'bot' && input.silentByDefault === true ? { silentByDefault: true } : {}),
+      ...(requestedGuard.preRunGuard ? { preRunGuard: requestedGuard.preRunGuard } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
       channelDelivery,
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
@@ -602,6 +618,7 @@ export async function executeScheduleTool(
       mode: saved.mode,
       enabled: saved.enabled,
       boundToCurrentSession: Boolean(saved.sessionId),
+      ...(saved.preRunGuard ? { preRunGuard: saved.preRunGuard } : {}),
       channelDelivery: saved.channelDelivery,
       nextRuns: enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(readiness && !readiness.ready ? { readiness } : {}),
@@ -705,10 +722,23 @@ export async function executeScheduleTool(
       }
     }
 
+    const requestedUpdateGuard =
+      input.preRunGuard !== undefined
+        ? resolveRequestedSchedulePreRunGuard({
+            mode: existing.mode,
+            rawPreRunGuard: input.preRunGuard,
+            run,
+            toolName: name,
+            nonOwner,
+            isExternalGroup: isExternalGroupChannel(run),
+          })
+        : undefined;
+    const nextPreRunGuard = requestedUpdateGuard ? requestedUpdateGuard.preRunGuard : existing.preRunGuard;
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
     const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const highRiskScheduleTarget =
       isCrossObjectMutation ||
+      requestedUpdateGuard?.requiresHighRiskApproval === true ||
       evaluateHighRiskScheduleTarget({
         store,
         mode: existing.mode,
@@ -757,6 +787,7 @@ export async function executeScheduleTool(
           ...(existing.mode === 'bot' && input.silentByDefault !== undefined
             ? { silentByDefault: input.silentByDefault }
             : {}),
+          ...(input.preRunGuard !== undefined ? { preRunGuard: nextPreRunGuard ?? { mode: 'none' } } : {}),
           ...(nextExternalChannelLabels !== undefined ? { externalChannels: nextExternalChannelLabels } : {}),
           ...(existing.mode === 'flow' && input.input !== undefined ? { input: nextFlowInput } : {}),
         },
@@ -793,6 +824,7 @@ export async function executeScheduleTool(
       ...(latest.mode === 'bot' && (input.silentByDefault ?? latest.silentByDefault) === true
         ? { silentByDefault: true }
         : {}),
+      ...(nextPreRunGuard ? { preRunGuard: nextPreRunGuard } : {}),
       ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
       ...(nextChannelDelivery ? { channelDelivery: nextChannelDelivery } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
@@ -834,6 +866,7 @@ export async function executeScheduleTool(
       version: saved.version,
       name: saved.name,
       enabled: saved.enabled,
+      ...(saved.preRunGuard ? { preRunGuard: saved.preRunGuard } : {}),
       ...(saved.channelDelivery && !nonOwner ? { channelDelivery: saved.channelDelivery } : {}),
       nextRuns: saved.enabled ? previewNextRuns(saved, 3, commitNow) : [],
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
@@ -899,16 +932,18 @@ export async function executeScheduleTool(
       }
       const callerBotId = run.request.executor.id;
       const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-      highRiskToggleTarget = evaluateHighRiskScheduleTarget({
-        store,
-        mode: existing.mode,
-        callerBotId,
-        callerBotRecord,
-        callerWorkspace,
-        targetId: existing.targetId,
-        targetFlow,
-        flowInput: existing.input,
-      });
+      highRiskToggleTarget =
+        existing.preRunGuard?.mode === 'check_script' ||
+        evaluateHighRiskScheduleTarget({
+          store,
+          mode: existing.mode,
+          callerBotId,
+          callerBotRecord,
+          callerWorkspace,
+          targetId: existing.targetId,
+          targetFlow,
+          flowInput: existing.input,
+        });
     }
 
     const targetMeta = resolveTargetMeta(store, existing);

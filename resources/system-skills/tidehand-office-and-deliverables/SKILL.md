@@ -11,8 +11,9 @@ Use this Skill when reading existing PDFs/spreadsheets or producing polished doc
 ## Inspection & Generation Tools (via `tool_search` / `tool_call`)
 
 - **Inspect existing documents**: `docs_inspect_pdf` (text, pages, metadata) and `docs_read_sheet` (worksheets, formulas, cell tables).
-- **Generate native Office documents**: `docs_make_xlsx`, `docs_make_docx`, and `docs_make_pptx` (writes into the bound workspace or isolated Flow run output directory).
-- **Interactive / visual previews**: `render_html_preview` for self-contained offline HTML/SVG charts or diagrams, `render_interactive_card` for structured confirmation/review cards, and Markdown fenced blocks (`svg`, `html-preview`, `mermaid`, `chart`, `$$` / `\[...\]` math) rendered natively across Desktop and Mobile.
+- **Generate native Office documents & PDFs**: `docs_make_xlsx`, `docs_make_docx`, `docs_make_pptx`, and `docs_render_pdf` (HTML/Markdown to clean paginated PDF via offscreen print engine; writes into the bound workspace or isolated Flow run output directory).
+- **Generate or edit images (BYOK)**: `generate_image` reuses your configured OpenAI, Google Gemini, or xAI API key directly (zero cloud credit gateway), validates generated pixels, and stages inline attachments for Desktop and Mobile.
+- **Interactive / visual previews & self-check**: `render_html_preview` for self-contained offline HTML/SVG charts or diagrams, `html_preview` for headless offscreen screenshot + console error self-checks before delivering HTML artifacts, `render_interactive_card` for structured confirmation/review cards, and Markdown fenced blocks (`svg`, `html-preview`, `mermaid`, `chart`, `$$` / `\[...\]` math) rendered natively across Desktop and Mobile.
 
 ## Delivery Quality Discipline
 

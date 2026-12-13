@@ -17,13 +17,21 @@ import {
   executeFlowOrScheduleNoUpdate,
   executeFlowRequestApproval,
   executeScheduleOpenItem,
+  executeScheduleReportFailure,
   FLOW_NO_UPDATE_SPEC,
   SCHEDULE_NO_UPDATE_SPEC,
   SCHEDULE_OPEN_ITEM_SPEC,
+  SCHEDULE_REPORT_FAILURE_SPEC,
 } from './flow-runtime-tools';
 import { LEDGER_TABLE, type listRunGrants, type Receipt } from './grant-handlers';
 import { BUILTIN_MEMORY_TOOL_NAMES, executeMemoryOrHistoryTool, PROPOSE_MEMORY_SPEC } from './memory-tools';
-import { executeRenderHtmlPreview, executeRenderInteractiveCard, RENDER_HTML_PREVIEW_SPEC } from './presentation-tools';
+import {
+  executeHtmlPreview,
+  executeRenderHtmlPreview,
+  executeRenderInteractiveCard,
+  HTML_PREVIEW_SPEC,
+  RENDER_HTML_PREVIEW_SPEC,
+} from './presentation-tools';
 import type { createSecurityStampValidator } from './security-stamps';
 import type { ToolExecutionContext } from '../../tools/types';
 import { ASK_USER_SPEC, executeAskUser } from '../ask-user-tool';
@@ -32,6 +40,7 @@ import { BOT_LIFECYCLE_TOOL_NAMES, executeBotLifecycleTool } from '../bot-lifecy
 import { CHANNEL_OUTBOUND_TOOL_NAMES, executeChannelOutboundTool } from '../channel-outbound-tools';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { executeFlowLifecycleTool, FLOW_LIFECYCLE_TOOL_NAMES } from '../flow-lifecycle-tools';
+import { executeGenerateImage, GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import { RENDER_INTERACTIVE_CARD_TOOL } from '../interactive-card';
 import type { createMcp } from '../mcp';
 import { executeOfferMobileActions, OFFER_MOBILE_ACTIONS_SPEC } from '../mobile-action-tools';
@@ -58,6 +67,7 @@ import {
   SETTINGS_TOOL_NAMES,
 } from '../settings-tools';
 import { isShellAllowed, RUN_SHELL_SPEC } from '../shell-tool';
+import { TERMINAL_TOOL_NAMES } from '../terminal-tools';
 import { isWorkspaceSkillId } from '../skill-files';
 import {
   CREATE_SKILL_SPEC,
@@ -297,18 +307,21 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
         execution.run.request.executor.id,
       );
       if (!isShellAllowed('bot', entity)) {
+        const isShellTool = (toolName: string) => toolName === RUN_SHELL_SPEC.name || TERMINAL_TOOL_NAMES.has(toolName);
         if (Array.isArray(execution.prepared.tools)) {
-          execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
+          execution.prepared.tools = execution.prepared.tools.filter((tool) => !isShellTool(tool.name));
         }
         const currentIndex =
           preparedIndices.get(execution.prepared) ??
           (execution.run?.id ? deps.preparedIndicesByRunId?.get(execution.run.id) : undefined);
-        if (currentIndex?.byName.has(RUN_SHELL_SPEC.name)) {
+        if (currentIndex && [...currentIndex.byName.keys()].some(isShellTool)) {
           const nextByName = new Map(currentIndex.byName);
-          nextByName.delete(RUN_SHELL_SPEC.name);
+          for (const k of [...nextByName.keys()]) {
+            if (isShellTool(k)) nextByName.delete(k);
+          }
           const nextIndex: PreparedToolIndex = {
-            deferred: currentIndex.deferred.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
-            all: currentIndex.all.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
+            deferred: currentIndex.deferred.filter((spec) => !isShellTool(spec.name)),
+            all: currentIndex.all.filter((spec) => !isShellTool(spec.name)),
             byName: nextByName,
           };
           preparedIndices.set(execution.prepared, nextIndex);
@@ -538,6 +551,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       turnChanges: extras?.turnChanges,
       principalPolicy: runPolicy,
       dataRoot: extras?.dataRoot,
+      htmlRenderer: extras?.htmlRenderer,
     });
     return { handled: true, result };
   }
@@ -629,8 +643,48 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
     return { handled: true, result: executeFlowOrScheduleNoUpdate(store, execution, name, input, intent) };
   }
 
+  if (name === SCHEDULE_REPORT_FAILURE_SPEC.name) {
+    return { handled: true, result: executeScheduleReportFailure(store, execution, input, intent) };
+  }
+
   if (name === RENDER_HTML_PREVIEW_SPEC.name) {
     return { handled: true, result: executeRenderHtmlPreview(execution, input, intent) };
+  }
+
+  if (name === HTML_PREVIEW_SPEC.name) {
+    return {
+      handled: true,
+      result: await executeHtmlPreview(input, extras?.htmlRenderer, { signal: execution.signal, intent }),
+    };
+  }
+
+  if (name === GENERATE_IMAGE_SPEC.name) {
+    return {
+      handled: true,
+      result: await executeGenerateImage(
+        {
+          store,
+          secrets: extras?.secrets,
+          activeGrants: effectiveReadGrants,
+          principalPolicy: runPolicy,
+          dataRoot: extras?.dataRoot,
+          stageRunAttachment: extras?.stageRunAttachment,
+          turnChanges: extras?.turnChanges,
+          onIntent: intent,
+          fetchImpl: extras?.imageFetch,
+          approveWrite: async (relPath) => {
+            await approve(execution, name, { path: relPath }, undefined, {
+              destinationOverride: `Workspace (${relPath})`,
+              riskLevel: 'low',
+              sessionScopeKey: 'workspace:edit',
+              sessionScopeLabel: 'Edit workspace files',
+            });
+          },
+        },
+        execution,
+        input,
+      ),
+    };
   }
 
   if (name === OFFER_MOBILE_ACTIONS_SPEC.name) {

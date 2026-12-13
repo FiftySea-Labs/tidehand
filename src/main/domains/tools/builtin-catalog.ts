@@ -5,6 +5,7 @@ import {
   CANCEL_BOT_TASK_SPEC,
   GET_BOT_TASK_SPEC,
   MANAGE_GROUP_CHAT_SPEC,
+  MESSAGE_SIDE_TASK_SPEC,
   START_BOT_TASK_SPEC,
   START_SIDE_TASK_SPEC,
 } from '../bot-collab-tools';
@@ -20,6 +21,7 @@ import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
 import { HTTP_REQUEST_SPEC } from '../http-request-tool';
+import { GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import { OFFER_MOBILE_ACTIONS_SPEC } from '../mobile-action-tools';
 import {
   DELEGATE_TO_BOT_SPEC,
@@ -33,6 +35,7 @@ import {
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_SHEET_SPEC,
+  DOCS_RENDER_PDF_SPEC,
 } from '../office-docs-tools';
 import {
   PROACTIVE_EMIT_FEEDBACK_SPEC,
@@ -44,6 +47,7 @@ import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } 
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
 import { SETTINGS_TOOL_SPECS } from '../settings-tools';
 import { RUN_SHELL_SPEC } from '../shell-tool';
+import { TERMINAL_TOOL_SPECS } from '../terminal-tools';
 import {
   BIND_SKILL_SPEC,
   CREATE_SKILL_SPEC,
@@ -64,6 +68,7 @@ import {
   INVOKE_FLOW_TOOL_DEF,
   SCHEDULE_NO_UPDATE_SPEC,
   SCHEDULE_OPEN_ITEM_SPEC,
+  SCHEDULE_REPORT_FAILURE_SPEC,
 } from './flow-runtime-tools';
 import {
   FORGET_MEMORY_SPEC,
@@ -73,7 +78,7 @@ import {
   SESSION_HISTORY_READ_SPEC,
   SESSION_HISTORY_SEARCH_SPEC,
 } from './memory-tools';
-import { RENDER_HTML_PREVIEW_SPEC, RENDER_INTERACTIVE_CARD_SPEC } from './presentation-tools';
+import { HTML_PREVIEW_SPEC, RENDER_HTML_PREVIEW_SPEC, RENDER_INTERACTIVE_CARD_SPEC } from './presentation-tools';
 import { CREATE_FLOW_SPEC, INVOKE_BOT_SPEC, INVOKE_FLOW_SPEC, wrapStaticSpec } from './types';
 
 const INVOKE_FLOW_TOOL_SPEC = wrapStaticSpec(INVOKE_FLOW_TOOL_DEF, 'flow_bot', 'L0_auto', 'direct', {
@@ -89,6 +94,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     ...WORKSPACE_READ_SPECS,
     ...WORKSPACE_WRITE_SPECS,
     RUN_SHELL_SPEC,
+    ...TERMINAL_TOOL_SPECS,
     // Web, HTTP, Vault & Result Cache
     WEB_SEARCH_SPEC,
     WEB_FETCH_SPEC,
@@ -101,6 +107,8 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     ASK_USER_SPEC,
     ATTACH_FILE_SPEC,
     RENDER_HTML_PREVIEW_SPEC,
+    HTML_PREVIEW_SPEC,
+    GENERATE_IMAGE_SPEC,
     RENDER_INTERACTIVE_CARD_SPEC,
     OFFER_MOBILE_ACTIONS_SPEC,
     REQUEST_USER_LOCATION_SPEC,
@@ -129,6 +137,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     GET_BOT_TASK_SPEC,
     CANCEL_BOT_TASK_SPEC,
     START_SIDE_TASK_SPEC,
+    MESSAGE_SIDE_TASK_SPEC,
     ...SESSION_LIFECYCLE_TOOL_SPECS,
     // Skills
     READ_SKILL_SPEC,
@@ -149,6 +158,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     // Schedules & Proactive
     ...ALL_SCHEDULE_SPECS,
     SCHEDULE_NO_UPDATE_SPEC,
+    SCHEDULE_REPORT_FAILURE_SPEC,
     SCHEDULE_OPEN_ITEM_SPEC,
     PROACTIVE_EMIT_FEEDBACK_SPEC,
     PROACTIVE_QUEUE_BRIEFING_SPEC,
@@ -162,6 +172,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     DOCS_MAKE_XLSX_SPEC,
     DOCS_MAKE_DOCX_SPEC,
     DOCS_MAKE_PPTX_SPEC,
+    DOCS_RENDER_PDF_SPEC,
     // Built-in Browser
     ...BUILTIN_BROWSER_SPECS,
     // Engineering & Declarative Owner Modules

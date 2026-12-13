@@ -28,6 +28,7 @@ import {
   executeInvokeFlowTool,
   INVOKE_FLOW_TOOL_DEF,
   reconcileDirectFlowToolSuccess,
+  SCHEDULE_FAILURE_STAGE_TABLE,
 } from './tools/flow-runtime-tools';
 import {
   createGrantAndOptOutHandlers,
@@ -74,7 +75,8 @@ import {
   PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from './proactive-tools';
-import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
+import { executeRunShell, RUN_SHELL_SPEC, type ShellApprovalRequest } from './shell-tool';
+import { createTerminalManager, TERMINAL_TOOL_NAMES } from './terminal-tools';
 import { checkExecutor } from './skills';
 import {
   DISCOVERY_TOOL_NAMES,
@@ -206,13 +208,14 @@ export function createTools(
     validatePrepared,
   } = stamps;
 
-  function buildExecutionContext(execution: Execution): ToolExecutionContext {
+  const terminalManager = createTerminalManager();
+  const buildExecutionContext = (execution: Execution): ToolExecutionContext => {
     const run = execution.run;
     const principalPolicy = resolveRunPolicy(run);
     const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
     const isGroupChannel = isExternalGroupChannel(run);
     const isNativeGroupChat = isNativeGroupChatRun(run);
-    const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+    const isReadOnlyHeartbeat = run.request.origin?.readOnlyOnly === true;
     const allowBrowser = !nonOwnerRun || principalPolicy?.capabilities.allowHostMcpAndCua === true;
     const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
     const workspace = resolveExecutorWorkspace(store, run, principalPolicy, extras?.dataRoot);
@@ -236,7 +239,7 @@ export function createTools(
       trustedAutoApprove,
       directApplyAllowed,
     };
-  }
+  };
 
   const handlers = createGrantAndOptOutHandlers({
     store,
@@ -345,15 +348,17 @@ export function createTools(
       });
     }
 
-    // Read-Only-First Heartbeat hard allowlist / default-deny guard
-    if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) {
+    // Read-Only hard allowlist / default-deny guard (covers proactive heartbeats and readOnly side tasks)
+    if (execution.run.request.origin?.readOnlyOnly === true) {
+      const isProactiveTrigger = execution.run.request.trigger === 'proactive';
       const spec = getPreparedToolIndex(execution)?.byName.get(name);
       const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
-      const isReadOnlyHeartbeatAllowed =
+      const isReadOnlyAllowed =
         DISCOVERY_TOOL_NAMES.has(name) ||
-        name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
-        name === PROACTIVE_QUEUE_BRIEFING_SPEC.name ||
-        name === PROACTIVE_STAY_SILENT_SPEC.name ||
+        (isProactiveTrigger &&
+          (name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
+            name === PROACTIVE_QUEUE_BRIEFING_SPEC.name ||
+            name === PROACTIVE_STAY_SILENT_SPEC.name)) ||
         (mcpFound !== undefined && isReadOnlySafeMcpTool(mcpFound.tool.name, mcpFound.tool.annotations)) ||
         (spec !== undefined &&
           spec.domain !== 'mcp' &&
@@ -363,11 +368,12 @@ export function createTools(
           name !== DELEGATE_TO_BOT_SPEC.name &&
           name !== START_BOT_TASK_SPEC.name &&
           name !== START_SIDE_TASK_SPEC.name);
-      if (!isReadOnlyHeartbeatAllowed) {
+      if (!isReadOnlyAllowed) {
         throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
           toolName: name,
-          reason:
-            'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.',
+          reason: isProactiveTrigger
+            ? 'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.'
+            : 'This run is restricted to read-only tools.',
         });
       }
     }
@@ -524,79 +530,95 @@ export function createTools(
       });
     }
 
-    // Controlled workspace shell execution
-    if (name === RUN_SHELL_SPEC.name) {
+    // Controlled workspace shell & managed background terminal execution
+    if (name === RUN_SHELL_SPEC.name || TERMINAL_TOOL_NAMES.has(name)) {
+      const approveShell = async (req: ShellApprovalRequest) => {
+        const usesVault = req.vaultEnv.length > 0;
+        const isUnsandboxed = !req.sandboxed;
+        const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
+        const isHighRiskShell = isDangerous || isUnsandboxed;
+        const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
+          ? 'high'
+          : req.assessment.risk === 'safe_readonly'
+            ? 'low'
+            : 'medium';
+        await approve(
+          execution,
+          name,
+          {
+            command: req.command,
+            cwd: req.cwd,
+            ...(req.allowNetwork ? { allowNetwork: true } : {}),
+            ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
+          },
+          undefined,
+          {
+            approvalType: 'controlled_shell',
+            destinationOverride: req.sandboxed
+              ? `Workspace Shell (${req.cwd} · Sandboxed)`
+              : `Workspace Shell (${req.cwd} · Unsandboxed)`,
+            destructive: isDangerous,
+            riskLevel: shellRiskLevel,
+            sensitiveReason:
+              req.assessment.risk === 'dangerous_blocked'
+                ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
+                : usesVault
+                  ? 'SHELL_VAULT_ENV_REVIEW'
+                  : req.allowNetwork
+                    ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                    : !req.sandboxed
+                      ? 'SHELL_UNSANDBOXED_REVIEW'
+                      : 'TOOL_APPROVAL_REQUIRED',
+            sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
+            sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
+            extraDetails: {
+              shellRisk: req.assessment.risk,
+              shellCatastrophic: req.assessment.catastrophic,
+              shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
+              sandboxed: req.sandboxed,
+              sandboxEngine: req.sandboxEngine,
+              ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
+            },
+          },
+        );
+      };
+      const shellExecOptions = {
+        computerUseEnabled:
+          execution.prepared.metadata?.computerUseEnabled === true &&
+          allowHostMcpAndCua &&
+          !ctx.isReadOnlyHeartbeat &&
+          Boolean(
+            computer?.isReady() &&
+              (execution.run.request.executor.kind === 'bot' || ctx.trustedAutoApprove
+                ? !isComputerUseOptedOut(execution.run.request.executor)
+                : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
+          ),
+        beforeExecute,
+      };
+      if (TERMINAL_TOOL_NAMES.has(name)) {
+        return terminalManager.execute({
+          name,
+          store,
+          execution,
+          input,
+          intent,
+          approveShell,
+          principalPolicy: runPolicy,
+          dataRoot: extras?.dataRoot,
+          vault: extras?.vault,
+          options: shellExecOptions,
+        });
+      }
       return executeRunShell(
         store,
         execution,
         input,
         intent,
-        async (req) => {
-          const usesVault = req.vaultEnv.length > 0;
-          const isUnsandboxed = !req.sandboxed;
-          const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
-          const isHighRiskShell = isDangerous || isUnsandboxed;
-          const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
-            ? 'high'
-            : req.assessment.risk === 'safe_readonly'
-              ? 'low'
-              : 'medium';
-          await approve(
-            execution,
-            RUN_SHELL_SPEC.name,
-            {
-              command: req.command,
-              cwd: req.cwd,
-              ...(req.allowNetwork ? { allowNetwork: true } : {}),
-              ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
-            },
-            undefined,
-            {
-              approvalType: 'controlled_shell',
-              destinationOverride: req.sandboxed
-                ? `Workspace Shell (${req.cwd} · Sandboxed)`
-                : `Workspace Shell (${req.cwd} · Unsandboxed)`,
-              destructive: isDangerous,
-              riskLevel: shellRiskLevel,
-              sensitiveReason:
-                req.assessment.risk === 'dangerous_blocked'
-                  ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                  : usesVault
-                    ? 'SHELL_VAULT_ENV_REVIEW'
-                    : req.allowNetwork
-                      ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                      : !req.sandboxed
-                        ? 'SHELL_UNSANDBOXED_REVIEW'
-                        : 'TOOL_APPROVAL_REQUIRED',
-              sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
-              sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
-              extraDetails: {
-                shellRisk: req.assessment.risk,
-                shellCatastrophic: req.assessment.catastrophic,
-                shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
-                sandboxed: req.sandboxed,
-                sandboxEngine: req.sandboxEngine,
-                ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
-              },
-            },
-          );
-        },
+        approveShell,
         runPolicy,
         extras?.dataRoot,
         extras?.vault,
-        {
-          computerUseEnabled:
-            execution.prepared.metadata?.computerUseEnabled === true &&
-            allowHostMcpAndCua &&
-            !ctx.isReadOnlyHeartbeat &&
-            Boolean(
-              computer?.isReady() &&
-                (execution.run.request.executor.kind === 'bot' || ctx.trustedAutoApprove
-                  ? !isComputerUseOptedOut(execution.run.request.executor)
-                  : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
-            ),
-          beforeExecute,
-        },
+        shellExecOptions,
       );
     }
 
@@ -999,10 +1021,12 @@ export function createTools(
   }
 
   function settle(run: Run) {
+    terminalManager.disposeForRun(run.id);
     preparedIndicesByRunId.delete(run.id);
     toolResultCache.clearRun(run.id);
     primedBrowserRuns.delete(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
+    if (store.get(SCHEDULE_FAILURE_STAGE_TABLE, run.id)) store.remove(SCHEDULE_FAILURE_STAGE_TABLE, run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
       'schedule_open_item_stage',
       run.id,
@@ -1031,5 +1055,6 @@ export function createTools(
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
     settle,
+    close: () => terminalManager.closeAll(),
   };
 }
