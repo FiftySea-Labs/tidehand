@@ -22,10 +22,18 @@ const DEFAULT_SESSION_WARN_COOLDOWN_MS = 10_000;
 const MAX_SESSION_WARN_KEYS = 128;
 const sessionWarnAt = new Map<string, number>();
 
-function parseLoggableDeviceId(raw: unknown): string | undefined {
+export function parseLoggableDeviceId(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   return SAFE_LOG_DEVICE_ID_RE.test(trimmed) ? trimmed : undefined;
+}
+
+export function sanitizeLogReason(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  // Strip ASCII control characters and bound length for safe structured logging of untrusted close reasons.
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 64 ? `${cleaned.slice(0, 64)}…` : cleaned;
 }
 
 function shouldEmitSessionWarn(key: string, ts: number, cooldownMs: number): boolean {
@@ -126,7 +134,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     sendPacket(lane, { kind: 'frame', frame, msgId: `${lane}:${frame.seq}` }, `out:${lane}:${frame.seq}`);
   }
 
-  function teardown(code?: number, reason?: string): void {
+  function teardown(code?: number, reason?: string, fromLinkClose = false): void {
     if (closed) return;
     closed = true;
     const prevDeviceId = deviceCtx?.deviceId;
@@ -138,15 +146,16 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     pendingVerifyConfirm = undefined;
     handshakeDeviceId = undefined;
     scheduler.detachLink(false);
-    if (code !== undefined) options.link.close(code, reason);
+    if (!fromLinkClose && code !== undefined) options.link.close(code, reason);
     if (prevDeviceId) options.gateway.disconnectDevice(prevDeviceId);
     if (wasAuthenticated && prevDeviceId) {
       const safeDeviceId = parseLoggableDeviceId(prevDeviceId);
+      const safeReason = sanitizeLogReason(reason);
       sessionLog.info('Remote peer disconnected', {
         mode: options.link.mode,
         ...(safeDeviceId ? { deviceId: safeDeviceId } : {}),
         ...(code !== undefined ? { closeCode: code } : {}),
-        ...(reason ? { reason } : {}),
+        ...(safeReason ? { reason: safeReason } : {}),
         durationMs,
       });
     }
@@ -162,7 +171,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
         teardown(1011, 'internal_error');
       });
   });
-  const offClose = options.link.onClose((code, reason) => teardown(code, reason));
+  const offClose = options.link.onClose((code, reason) => teardown(code, reason, true));
 
   async function handleWireText(raw: string): Promise<void> {
     if (closed) return;

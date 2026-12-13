@@ -101,10 +101,11 @@ export function StatusPill(props: {
   }
 
   const indicator = resolveClientConnectionIndicator(state);
+  const normalizedReason = state.kind === 'reconnecting' ? state.reason?.toUpperCase() : undefined;
   const showDiagnosticsShortcut =
     state.kind === 'reconnecting' &&
     state.attempt >= 2 &&
-    (!state.reason || REPEATED_CONNECT_ERROR_REASONS.has(state.reason));
+    (!normalizedReason || REPEATED_CONNECT_ERROR_REASONS.has(normalizedReason));
 
   return (
     <View

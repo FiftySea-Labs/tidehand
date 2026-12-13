@@ -1,7 +1,6 @@
 import QRCode from 'qrcode';
 import {
   decodeStandardBase64,
-  evaluateRelayInfoCompatibility,
   isOfficialRelayUrl,
   isPairingSafeDirectUrl,
   isRelayEnvironment,
@@ -10,7 +9,6 @@ import {
   OFFICIAL_RELAY_URLS,
   openWebhookEnvelope,
   RELAY_CLOSE_DEVICE_REMOVED,
-  REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
   validateRelayBaseUrl,
   type RelayEnvironment,
@@ -60,6 +58,7 @@ import { resetCachedMacSystemProxy } from './proxy-agent';
 import type { RemotePushService } from './push';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
 import { createRelayHostTokenResolver } from './relay-host-token';
+import { probeRelayServer } from './relay-probe';
 
 export const DEFAULT_RELAY_HTTP_URL = 'https://relay.tidehand.app';
 const remoteServiceLog = createLogger('remote:service');
@@ -244,6 +243,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let powerBlockerId: number | undefined;
   let registerRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let registerAttempt = 0;
+  let startListenersInFlight: Promise<void> | undefined;
+  let lastNetworkResumeAt = 0;
   let paused = false;
   let closed = false;
   const hostTokenResolver = createRelayHostTokenResolver({
@@ -294,6 +295,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       getLanServer: () => lanServer,
       getRelayClient: () => relayClient,
       isActive: () => !closed && !paused,
+      onInfo: (message, meta) => remoteServiceLog.info(message, meta),
       onWarn: (message, meta) => remoteServiceLog.warn(message, meta),
     }),
   });
@@ -610,7 +612,18 @@ export function createRemoteService(options: RemoteServiceOptions) {
     }
   }
 
-  async function startListeners(): Promise<void> {
+  function startListeners(): Promise<void> {
+    if (startListenersInFlight) return startListenersInFlight;
+    const run = startListenersInternal().finally(() => {
+      if (startListenersInFlight === run) {
+        startListenersInFlight = undefined;
+      }
+    });
+    startListenersInFlight = run;
+    return run;
+  }
+
+  async function startListenersInternal(): Promise<void> {
     if (closed || paused) return;
     const settings = devices.getSettings();
     if (!settings.enabled) return;
@@ -1016,43 +1029,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
       return getState();
     },
 
-    'remote.probeRelay': async (input) => {
-      if (typeof input.url !== 'string' || !input.url.trim()) {
-        throw new HostError('INVALID_RELAY_URL');
-      }
-      const baseUrl = normalizeRelayUrl(input.url);
-      const started = Date.now();
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5_000);
-      try {
-        const res = await fetch(new URL('/v1/info', baseUrl), { signal: ctrl.signal });
-        if (!res.ok) throw new HostError('RELAY_UNREACHABLE', { status: res.status });
-        const body = (await res.json()) as unknown;
-        const compat = evaluateRelayInfoCompatibility(body, REMOTE_PROTOCOL_VERSION);
-        if (!compat.compatible) {
-          throw new HostError('PROTOCOL_VERSION_MISMATCH', {
-            expected: compat.expectedProtocolVersion,
-            actual: compat.actualProtocolVersion,
-          });
-        }
-        return {
-          ok: true,
-          url: baseUrl,
-          protocolVersion: compat.protocolVersion,
-          product: compat.product,
-          ...(compat.runtime ? { runtime: compat.runtime } : {}),
-          capabilities: compat.capabilities,
-          missingRecommendedCapabilities: compat.missingRecommendedCapabilities,
-          upgradeRecommended: compat.upgradeRecommended,
-          latencyMs: Date.now() - started,
-        };
-      } catch (err) {
-        if (err instanceof HostError) throw err;
-        throw new HostError('RELAY_UNREACHABLE');
-      } finally {
-        clearTimeout(timer);
-      }
-    },
+    'remote.probeRelay': (input) =>
+      probeRelayServer({
+        url: input.url,
+        proxyMode: devices.getSettings().relayProxyMode ?? 'auto',
+        resolveSystemProxy: options.resolveSystemProxy,
+      }),
 
     'remote.startLocalRelay': async (input) => {
       const port = typeof input.port === 'number' && Number.isInteger(input.port) && input.port >= 0 ? input.port : 0;
@@ -1455,8 +1437,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
       notifyChange();
     },
     onNetworkResume(): void {
-      resetCachedMacSystemProxy();
       if (closed || paused) return;
+      const ts = now();
+      // Coalesce bursty multi-window `online` notifications into a single resume wave.
+      if (lastNetworkResumeAt > 0 && ts - lastNetworkResumeAt < 500) return;
+      lastNetworkResumeAt = ts;
+      resetCachedMacSystemProxy();
       const settings = devices.getSettings();
       if (!settings.enabled) return;
       if (settings.allowOverlayDirect !== false) {
@@ -1467,6 +1453,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
         return;
       }
       if (settings.relayMode !== 'lan_only') {
+        if (registerRetryTimer && hostTokenResolver.lastErrorCode === 'RATE_LIMITED') {
+          return;
+        }
         clearRegisterRetry();
         registerAttempt = 0;
         void startListeners()

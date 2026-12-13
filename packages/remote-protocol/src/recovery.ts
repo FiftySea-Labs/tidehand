@@ -234,6 +234,12 @@ export class ConnectionRecoveryController {
     this.slowNetworkFloorExpiresMono = 0;
   }
 
+  private clearSlowNetworkFloorIfStable(): void {
+    if (this.onlineSinceMono !== null && this.mono() - this.onlineSinceMono >= this.stableResetMs) {
+      this.clearSlowNetworkFloor();
+    }
+  }
+
   private recordSlowNetworkFailure(code: string | undefined, usedRetryIndex: number): void {
     if (
       code !== 'RELAY_CONNECT_TIMEOUT' &&
@@ -334,6 +340,7 @@ export class ConnectionRecoveryController {
       }
 
       // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
+      this.clearSlowNetworkFloorIfStable();
       this.inHostOfflineStandby = false;
       this.onlineSinceMono = null;
       this.abortInFlightConnect();
@@ -388,6 +395,7 @@ export class ConnectionRecoveryController {
         ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
         : true;
       if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
+      this.clearSlowNetworkFloorIfStable();
       this.onlineSinceMono = null;
       this.disconnectTransport('network_moved');
       this.attempt = 0;

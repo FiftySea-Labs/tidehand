@@ -29,6 +29,7 @@ import { createRemotePairingBackend } from './pairing-backend';
 import { performRelayHttpRequest } from './proxy-agent';
 import { createHostRelayClient } from './relay-client';
 import { createRemoteService } from './service';
+import { attachHostSessionRunner, sanitizeLogReason } from './session-runner';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -1160,4 +1161,190 @@ test('AC-4/AC-5: performRelayHttpRequest enforces timeout + CONNECT proxy tunnel
   assert.equal(lanDecided, true);
   assert.equal(peerSyncScheduled, 1);
   assert.ok(warnings.some((w) => w.includes('scheduling durable peer sync')));
+});
+
+test('AC-4/AC-6 CR regressions: proxy CONNECT timeout closes pending TCP socket, direct body stall times out, and probeOrReconnect respects 429 cooldown', async () => {
+  // 1. Blackhole proxy CONNECT timeout must destroy pending TCP socket immediately (no FD leak).
+  let serverSocketClosed = false;
+  const blackholeSockets = new Set<net.Socket>();
+  const blackholeProxy = net.createServer((sock) => {
+    blackholeSockets.add(sock);
+    sock.resume();
+    sock.on('close', () => {
+      serverSocketClosed = true;
+      blackholeSockets.delete(sock);
+    });
+    // Intentionally never reply to HTTP CONNECT.
+  });
+  await new Promise<void>((resolve) => blackholeProxy.listen(0, '127.0.0.1', resolve));
+  const blackholePort = (blackholeProxy.address() as AddressInfo).port;
+  try {
+    await assert.rejects(
+      performRelayHttpRequest({
+        url: 'https://relay.example.invalid/v1/peers/admit',
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        proxyUrl: `http://127.0.0.1:${blackholePort}`,
+        timeoutMs: 80,
+      }),
+      /RELAY_HTTP_TIMEOUT/,
+    );
+    const closeDeadline = Date.now() + 1_000;
+    while (!serverSocketClosed && Date.now() < closeDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(serverSocketClosed, true, 'pending proxy CONNECT socket must close immediately on timeout');
+  } finally {
+    for (const s of blackholeSockets) s.destroy();
+    await new Promise<void>((resolve) => blackholeProxy.close(() => resolve()));
+  }
+
+  // 2. Direct HTTP response that sends 200 headers + partial body then stalls must still time out.
+  const bodyHangServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"partial":');
+    // Intentionally never call res.end().
+  });
+  await new Promise<void>((resolve) => bodyHangServer.listen(0, '127.0.0.1', resolve));
+  const bodyHangPort = (bodyHangServer.address() as AddressInfo).port;
+  try {
+    await assert.rejects(
+      performRelayHttpRequest({
+        url: `http://127.0.0.1:${bodyHangPort}/v1/info`,
+        method: 'GET',
+        timeoutMs: 90,
+      }),
+      /RELAY_HTTP_TIMEOUT/,
+    );
+  } finally {
+    bodyHangServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => bodyHangServer.close(() => resolve()));
+  }
+
+  // 3. probeOrReconnect must respect active 429 Retry-After cooldown instead of bypassing rate limit.
+  let rateLimitedRequests = 0;
+  const rlServer = createServer((_req, res) => {
+    rateLimitedRequests++;
+    res.writeHead(429, { 'retry-after': '10' });
+    res.end('Too Many Requests');
+  });
+  await new Promise<void>((resolve) => rlServer.listen(0, '127.0.0.1', resolve));
+  const rlPort = (rlServer.address() as AddressInfo).port;
+  const fixture = await setupPairedHostFixture();
+  const rlClient = createHostRelayClient({
+    relayHttpUrl: `http://127.0.0.1:${rlPort}`,
+    relayWsUrl: `ws://127.0.0.1:${rlPort}/v1/ws`,
+    hostToken: 'test-token',
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+  });
+  try {
+    rlClient.start();
+    const firstDeadline = Date.now() + 1_500;
+    while (rateLimitedRequests < 1 && Date.now() < firstDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(rateLimitedRequests, 1);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Calling probeOrReconnect during 10s 429 cooldown must NOT issue an immediate reconnect.
+    rlClient.probeOrReconnect('network_resume', 200);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(rateLimitedRequests, 1, 'probeOrReconnect must not bypass active 429 Retry-After cooldown');
+  } finally {
+    rlClient.close();
+    fixture.gateway.close();
+    rlServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => rlServer.close(() => resolve()));
+  }
+});
+
+test('AC-3/AC-6 CR regressions: session-runner avoids re-entrant link.close, sanitizes untrusted reasons, and onNetworkResume respects 429 & dedupes bursts', async () => {
+  // 1. sanitizeLogReason strips control characters and caps length at 64 chars.
+  assert.equal(sanitizeLogReason('  peer\r\n\tclosed\x00now  '), 'peer   closed now');
+  assert.equal(sanitizeLogReason('   \n\t  '), undefined);
+  const longReason = sanitizeLogReason('x'.repeat(100));
+  assert.equal(longReason, `${'x'.repeat(64)}…`);
+
+  // 2. link.onClose triggering teardown must NOT re-entrantly call link.close().
+  const fixture = await setupPairedHostFixture();
+  let closeCalls = 0;
+  let fireClose: ((code: number, reason: string) => void) | undefined;
+  const fakeLink = {
+    mode: 'relay' as const,
+    bufferedAmount: () => 0,
+    send() {},
+    close() {
+      closeCalls++;
+    },
+    onOpen: () => () => {},
+    onFrame: () => () => {},
+    onDrain: () => () => {},
+    onClose(fn: (code: number, reason: string) => void) {
+      fireClose = fn;
+      return () => {};
+    },
+  };
+  const runner = attachHostSessionRunner({
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+    link: fakeLink,
+  });
+  fireClose?.(1006, 'remote_drop');
+  assert.equal(closeCalls, 0, 'teardown triggered by link.onClose must not re-entrantly call link.close()');
+  runner.close();
+  fixture.gateway.close();
+
+  // 3. onNetworkResume must coalesce rapid multi-window bursts and preserve active 429 registration cooldown.
+  let regHits = 0;
+  const reg429Server = createServer((req, res) => {
+    if (req.url === '/v1/hosts/register') {
+      regHits++;
+      res.writeHead(429, { 'retry-after': '15' });
+      res.end('rate limited');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => reg429Server.listen(0, '127.0.0.1', resolve));
+  const regPort = (reg429Server.address() as AddressInfo).port;
+  const svcFixture = await setupPairedHostFixture();
+  let clock = 1_700_000_000_000;
+  const svc = createRemoteService({
+    store: createMemoryStore(),
+    secrets: {
+      async get() {
+        return undefined;
+      },
+      async set() {},
+    },
+    getIdentity: () => svcFixture.identitySvc.ensure(),
+    gateway: svcFixture.gateway,
+    lanHost: '127.0.0.1',
+    lanPort: 0,
+    advertiseMdns: false,
+    defaultRelayUrl: `http://127.0.0.1:${regPort}`,
+    now: () => clock,
+  });
+  try {
+    await svc.handlers['remote.setEnabled']({ enabled: true });
+    assert.equal(regHits, 1);
+
+    // Rapid burst + even after 1s debounce, active RATE_LIMITED retry timer must not be cleared.
+    svc.onNetworkResume();
+    svc.onNetworkResume();
+    clock += 1_000;
+    svc.onNetworkResume();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(regHits, 1, 'onNetworkResume must not bypass active 429 registration cooldown');
+  } finally {
+    await svc.close();
+    svcFixture.gateway.close();
+    reg429Server.closeAllConnections?.();
+    await new Promise<void>((resolve) => reg429Server.close(() => resolve()));
+  }
 });

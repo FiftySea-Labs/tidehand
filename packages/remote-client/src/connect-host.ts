@@ -121,7 +121,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
   }
 
   const attemptAbort = new AbortController();
-  const overallTimeoutMs = options.overallTimeoutMs ?? 15_000;
+  const overallTimeoutMs = options.overallTimeoutMs ?? 18_000;
   let timedOutOverall = false;
   const onOuterAbort = () => {
     if (!attemptAbort.signal.aborted) attemptAbort.abort();

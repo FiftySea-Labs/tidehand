@@ -11,6 +11,7 @@ export interface PairingBackendHostRefs {
   getLanServer: () => HostLanServer | undefined;
   getRelayClient: () => HostRelayClient | undefined;
   isActive: () => boolean;
+  onInfo?: (message: string, meta: Record<string, unknown>) => void;
   onWarn: (message: string, meta: Record<string, unknown>) => void;
 }
 
@@ -102,17 +103,24 @@ export function createRemotePairingBackend(refs: PairingBackendHostRefs): HostPa
         // Also register the device's relay token hash on the relay if online so
         // a phone paired over local Wi-Fi can immediately roam onto cellular.
         const activeRelay = refs.getRelayClient();
-        if (approve && cert && relayToken && activeRelay && activeRelay.status === 'online') {
-          const tokenHash = createHash('sha256').update(relayToken, 'utf8').digest('hex');
-          await activeRelay.admitPeer(cert.deviceId, tokenHash).catch((err) => {
-            refs.onWarn('Initial relay peer admission failed after LAN pairing; scheduling durable peer sync', {
-              deviceId: cert.deviceId,
-              error: err instanceof Error ? err.message : String(err),
+        if (approve && cert && relayToken) {
+          if (activeRelay && activeRelay.status === 'online') {
+            const tokenHash = createHash('sha256').update(relayToken, 'utf8').digest('hex');
+            await activeRelay.admitPeer(cert.deviceId, tokenHash).catch((err) => {
+              refs.onWarn('Initial relay peer admission failed after LAN pairing; scheduling durable peer sync', {
+                deviceId: cert.deviceId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              if (refs.isActive() && refs.getRelayClient() === activeRelay) {
+                activeRelay.schedulePeerSync();
+              }
             });
-            if (refs.isActive() && refs.getRelayClient() === activeRelay) {
-              activeRelay.schedulePeerSync();
-            }
-          });
+          } else if (activeRelay) {
+            refs.onInfo?.('Relay is not online after LAN pairing; peer admission will sync on reconnect', {
+              deviceId: cert.deviceId,
+              relayStatus: activeRelay.status,
+            });
+          }
         }
         return;
       }

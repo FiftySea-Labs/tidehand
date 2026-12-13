@@ -54,15 +54,37 @@ export function classifyRelaySocketError(event: unknown): RelaySocketErrorClassi
   const raw = extractSocketErrorMessage(event).toLowerCase();
   if (!raw) return { category: 'transport_error' };
 
-  if (/\b429\b/.test(raw) || raw.includes('too many requests') || raw.includes('rate limit')) {
+  // Strip URLs and IPv6 literal segments before matching 3-digit HTTP status codes
+  // so addresses like `[2606:4700:401::1]:443` or `[2606:4700:429::1]:443` never false-positive.
+  const scrubbedForStatus = raw
+    .replace(/(?:https?|wss?):\/\/\S+/g, ' ')
+    .replace(/\[[0-9a-f:.]+\](?::\d+)?/g, ' ')
+    .replace(/\b(?:[0-9a-f]{1,4}:){2,}[0-9a-f:.]*\b/g, ' ');
+
+  if (
+    /(?:^|\b(?:http(?:\/[0-9.]+)?|status|code|response|returned|got|error)\D{0,12})\b429\b|\b429\b\s+(?:too\s+many|rate)/.test(
+      scrubbedForStatus,
+    ) ||
+    raw.includes('too many requests') ||
+    raw.includes('rate limit')
+  ) {
     return { category: 'rate_limited', httpStatus: 429, retryAfterMs: DEFAULT_RATE_LIMIT_RETRY_AFTER_MS };
   }
-  if (/\b401\b/.test(raw) || raw.includes('unauthorized')) {
+  if (
+    /(?:^|\b(?:http(?:\/[0-9.]+)?|status|code|response|returned|got|error)\D{0,12})\b401\b|\b401\b\s+unauthorized/.test(
+      scrubbedForStatus,
+    ) ||
+    raw.includes('unauthorized')
+  ) {
     return { category: 'auth_rejected', httpStatus: 401 };
   }
-  const proxyStatusMatch = /\b(403|407|502|503|504)\b/.exec(raw);
+  const proxyStatusMatch =
+    /(?:(?:^|\b(?:http(?:\/[0-9.]+)?|status|code|response|returned|got|error)\D{0,12})\b(403|407|502|503|504)\b|\b(403|407|502|503|504)\b\s+(?:forbidden|proxy|bad\s+gateway|service\s+unavailable|gateway\s+timeout))/.exec(
+      scrubbedForStatus,
+    );
+  const matchedProxyStatus = proxyStatusMatch ? Number(proxyStatusMatch[1] ?? proxyStatusMatch[2]) : undefined;
   if (
-    proxyStatusMatch ||
+    matchedProxyStatus !== undefined ||
     raw.includes('proxy') ||
     raw.includes('bad gateway') ||
     raw.includes('service unavailable') ||
@@ -71,7 +93,7 @@ export function classifyRelaySocketError(event: unknown): RelaySocketErrorClassi
   ) {
     return {
       category: 'proxy_or_gateway',
-      ...(proxyStatusMatch ? { httpStatus: Number(proxyStatusMatch[1]) } : {}),
+      ...(matchedProxyStatus !== undefined ? { httpStatus: matchedProxyStatus } : {}),
     };
   }
   if (
@@ -290,6 +312,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      clearHeartbeat();
       cleanupAbort();
       ws.close(1000, 'connect_timeout');
       reject(new RemoteProtocolError('RELAY_CONNECT_TIMEOUT'));
@@ -300,6 +323,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearHeartbeat();
       ws.close(1000, 'aborted');
       reject(new RemoteProtocolError('TRANSPORT_ABORTED'));
     };
@@ -334,6 +358,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearHeartbeat();
       cleanupAbort();
       const classified = classifyRelaySocketError(ev);
       if (classified.category === 'rate_limited') {
@@ -356,6 +381,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
       if (!settled) {
         settled = true;
         clearTimeout(timer);
+        clearHeartbeat();
         cleanupAbort();
         if (code === RELAY_CLOSE_DEVICE_REMOVED || reason === 'DEVICE_REVOKED') {
           reject(new RemoteProtocolError('DEVICE_REVOKED', { code, reason }));

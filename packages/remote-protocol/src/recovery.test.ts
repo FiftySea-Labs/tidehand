@@ -951,8 +951,67 @@ test('AC-2: slow-network timeout floor persists across manual retry, expires aft
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(seenRetryIndexes[5], 0);
 
-  // Also ensure details.retryAfterMs on RemoteProtocolError enforces Retry-After backoff.
+  // Stable online session (>= stableResetMs) must clear slowNetworkFloor on BOTH onTransportClosed
+  // AND foreground/same-network probeAlive-failure rebuilds within the 2-minute TTL.
   ctrl.stop();
+  const fgSeenIndexes: number[] = [];
+  let fgFailCount = 2;
+  let fgProbeAlive = true;
+  const fgCtrl = new ConnectionRecoveryController({
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0,
+    stableResetMs: 10_000,
+    connect: async (_reason, _signal, ctx) => {
+      fgSeenIndexes.push(ctx?.retryIndex ?? -1);
+      if (fgFailCount > 0) {
+        fgFailCount--;
+        throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
+      }
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    probeAlive: async () => fgProbeAlive,
+  });
+  // Fail twice (retryIndex 0, then 1) -> slowNetworkFloor = 2; 3rd attempt succeeds at retryIndex 2.
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(fgSeenIndexes.slice(0, 3), [0, 1, 2]);
+  assert.equal(fgCtrl.currentState.kind, 'online');
+
+  // Stay online 15s (>= 10s stableResetMs, still << 120s TTL), then background + foreground with failed probe.
+  mono += 15_000;
+  wall += 15_000;
+  fgProbeAlive = false;
+  await fgCtrl.onAppStateChange('background');
+  mono += 3_000;
+  wall += 3_000;
+  await fgCtrl.onAppStateChange('active');
+  assert.equal(fgSeenIndexes[3], 0, 'foreground rebuild after stable session must clear slowNetworkFloor back to 0');
+
+  // Raise floor again, connect, stay online >= 10s, then drop via onTransportClosed -> clears floor back to 0.
+  fgFailCount = 1;
+  fgCtrl.onTransportClosed(1006, 'short_drop');
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fgSeenIndexes[4], 0);
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fgSeenIndexes[5], 1);
+  assert.equal(fgCtrl.currentState.kind, 'online');
+  mono += 15_000;
+  wall += 15_000;
+  fgCtrl.onTransportClosed(1006, 'after_stable');
+  fgCtrl.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fgSeenIndexes[6], 0, 'onTransportClosed after stable session must clear slowNetworkFloor back to 0');
+  fgCtrl.stop();
+
+  // Also ensure details.retryAfterMs on RemoteProtocolError enforces Retry-After backoff.
   const rateLimitedCtrl = new ConnectionRecoveryController({
     now: () => wall,
     monotonicNow: () => mono,

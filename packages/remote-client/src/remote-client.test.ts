@@ -264,6 +264,17 @@ test('AC-1: classifyRelaySocketError categorizes native WebSocket errors safely 
   assert.deepEqual(classifyRelaySocketError({ message: 'The Internet connection appears to be offline (-1009)' }), {
     category: 'network_unreachable',
   });
+  // IPv6 literals containing 401/429 hex segments must NEVER false-positive as HTTP 401 or 429.
+  assert.deepEqual(classifyRelaySocketError({ message: 'connect ECONNREFUSED [2606:4700:401::1]:443' }), {
+    category: 'network_unreachable',
+  });
+  assert.deepEqual(classifyRelaySocketError({ message: 'connect ETIMEDOUT [2606:4700:429::1]:443' }), {
+    category: 'timeout',
+  });
+  assert.deepEqual(
+    classifyRelaySocketError({ message: 'TLS error connecting to wss://relay-429.example.com/v1/ws?code=401' }),
+    { category: 'tls_failed' },
+  );
   assert.deepEqual(classifyRelaySocketError(undefined), { category: 'transport_error' });
 
   // Live relay link: 429 must call onRetryAfter and reject RATE_LIMITED.
@@ -318,4 +329,73 @@ test('AC-1: classifyRelaySocketError categorizes native WebSocket errors safely 
       return true;
     },
   );
+});
+
+test('AC-2: MultiHostPool.retryHost preserves slowNetworkFloor and 429 Retry-After cooldown across manual retries', async () => {
+  const workspaceCache = new WorkspaceFrameCache(createMemoryKv());
+  let wall = 1_700_000_000_000;
+  let mono = 50_000;
+  const seenRetryIndexes: number[] = [];
+  let mode: 'timeout' | 'rate_limited' | 'ok' = 'timeout';
+
+  const pool = createMultiHostPool({
+    workspaceCache,
+    now: () => wall,
+    monotonicNow: () => mono,
+    connectHost: async (_profile, _subMode, _reason, _signal, ctx) => {
+      seenRetryIndexes.push(ctx?.retryIndex ?? -1);
+      if (mode === 'timeout') {
+        throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
+      }
+      if (mode === 'rate_limited') {
+        throw new RemoteProtocolError('RATE_LIMITED', { reason: 'http_429', retryAfterMs: 15_000 });
+      }
+      return {
+        mode: 'full',
+        route: 'relay',
+        promoteToFull: async () => {},
+        demoteToPresence: async () => {},
+        close: () => {},
+      };
+    },
+  });
+
+  try {
+    pool.addHost({
+      hostId: 'host-slow',
+      alias: 'Mac',
+      hostPubKey: 'pk',
+      relayUrl: 'https://relay.tidehand.app',
+      order: 0,
+    });
+
+    assert.equal(pool.retryHost('missing-host'), false);
+
+    // Attempt 1 fails with timeout at retryIndex 0 -> raises slowNetworkFloor to 1.
+    pool.start('host-slow');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(seenRetryIndexes, [0]);
+
+    // Manual retryHost() must keep relaxed retryIndex=1 instead of tearing down the pool back to 0.
+    mode = 'rate_limited';
+    assert.equal(pool.retryHost('host-slow'), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(seenRetryIndexes, [0, 1]);
+
+    // While 15s 429 cooldown is active, manual retryHost() must NOT bypass Retry-After.
+    mode = 'ok';
+    assert.equal(pool.retryHost('host-slow'), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(seenRetryIndexes, [0, 1], 'retryHost during 429 cooldown must respect Retry-After');
+
+    // Once cooldown expires, manual retryHost() connects cleanly using preserved slowNetworkFloor (1).
+    wall += 15_001;
+    mono += 15_001;
+    assert.equal(pool.retryHost('host-slow'), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(seenRetryIndexes, [0, 1, 1]);
+    assert.equal(pool.getSnapshot()[0]?.connectionState.kind, 'online');
+  } finally {
+    pool.stopAll();
+  }
 });
