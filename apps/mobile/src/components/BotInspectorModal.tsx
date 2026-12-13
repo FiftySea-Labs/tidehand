@@ -30,6 +30,7 @@ import { BotInspectorActivityTab } from './bot-inspector/BotInspectorActivityTab
 import { BotInspectorOverviewTab, type BotInspectorActionRow } from './bot-inspector/BotInspectorOverviewTab';
 import { BotInspectorProactiveView } from './bot-inspector/BotInspectorProactiveView';
 import { botInspectorStyles as styles } from './bot-inspector/botInspectorStyles';
+import { MobileBotAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -484,15 +485,18 @@ export function BotInspectorModal(props: {
             </Text>
           </Pressable>
         ) : (
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-              {bot?.name ?? 'BOT'}
-            </Text>
-            {bot?.summary ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                {bot.summary}
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            {bot ? <MobileBotAvatar bot={bot} size={26} cutoutColor={theme.colors.surface} /> : null}
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
+                {bot?.name ?? 'BOT'}
               </Text>
-            ) : null}
+              {bot?.summary ? (
+                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                  {bot.summary}
+                </Text>
+              ) : null}
+            </View>
           </View>
         )}
         <Pressable onPress={props.onClose} hitSlop={8}>

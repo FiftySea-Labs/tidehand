@@ -1,33 +1,90 @@
 import { type EntityAvatarConfig, resolveBotAvatar } from '@tidehand/avatar-kit';
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import { useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { previewNewBotAvatar } from '../features/avatar/preview';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
-import {
-  defaultMobileBotFallbackRole,
-  fallbackMobileBotTemplates,
-  type MobileBotTemplate,
-} from '../features/onboarding/onboardingTypes';
+import { useKeyCommand } from '../features/keyboard/useKeyCommand';
+import { fallbackMobileBotTemplates, type MobileBotTemplate } from '../features/onboarding/onboardingTypes';
 import { canElevateRemotePrivilege, formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
+import { useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { AvatarPickerSheet } from './AvatarPickerSheet';
-import { MobileBotAvatar } from './EntityAvatar';
-import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
-import { mobilePolicyRank, PermissionPolicyPicker, type MobilePermissionPolicy } from './PermissionPolicyPicker';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { AvatarPickerContent } from './AvatarPickerSheet';
+import { BotEditorFormView } from './bot-editor/BotEditorFormView';
+import { BotEditorGroupSubView } from './bot-editor/BotEditorGroupSubView';
+import { BotEditorRoleSubView } from './bot-editor/BotEditorRoleSubView';
+import {
+  areAvatarConfigsEqual,
+  buildBotCreatePayload,
+  buildBotUpdatePatch,
+  buildInitialBotEditorDraft,
+  isBotEditorDirty,
+  MAX_BOT_STARTER_PROMPTS,
+  type BotEditorDraft,
+} from './bot-editor/botEditorHelpers';
+import type { MobilePermissionPolicy } from './PermissionPolicyPicker';
 import { Reicon } from './Reicon';
 
+type EditorSubView = 'form' | 'avatar' | 'role' | 'group';
+
 /**
- * Minimalist Create / Edit / Archive BOT modal (`remote.botCreate`, `remote.botUpdate`,
+ * Mounted inside `AdaptiveSheetModal` so its `escape` subscription registers AFTER `SafeModal`'s
+ * own escape listener in the LIFO key-command stack, routing iPad hardware keyboard Escape through
+ * subview back-navigation and the unsaved-changes guard.
+ */
+function BotEditorEscapeGuard(props: { active: boolean; onEscape: () => void }) {
+  useKeyCommand(
+    'escape',
+    () => {
+      props.onEscape();
+      return true;
+    },
+    props.active,
+  );
+  return null;
+}
+
+/**
+ * Lightweight compositor-only transition wrapper (`opacity` + `translateX`, 150ms) for in-sheet
+ * subview navigation, collapsing immediately to 0ms under Reduce Motion.
+ */
+function AnimatedSubViewFrame(props: { animate: boolean; direction: 'forward' | 'back'; children: React.ReactNode }) {
+  const { theme } = useMobileTheme();
+  const shouldAnimate = props.animate && !theme.reduceMotion;
+  const opacity = useSharedValue(shouldAnimate ? 0 : 1);
+  const translateX = useSharedValue(shouldAnimate ? (props.direction === 'forward' ? 14 : -10) : 0);
+
+  useEffect(() => {
+    if (!shouldAnimate) {
+      opacity.value = 1;
+      translateX.value = 0;
+      return;
+    }
+    opacity.value = withTiming(1, { duration: MOBILE_MOTION.fast, easing: MOBILE_EASE_OUT });
+    translateX.value = withTiming(0, { duration: MOBILE_MOTION.fast, easing: MOBILE_EASE_OUT });
+  }, [opacity, shouldAnimate, translateX]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ translateX: translateX.value }],
+  }));
+
+  return <Animated.View style={[styles.subViewFrame, animatedStyle]}>{props.children}</Animated.View>;
+}
+
+/**
+ * Full-featured adaptive Create / Edit / Archive BOT modal (`remote.botCreate`, `remote.botUpdate`,
  * `remote.botArchive`), strictly respecting mobile security boundaries:
  * - Zero host path inputs (host provisions isolated workspace automatically);
- * - Supports full three-tier permission management and Shell toggle for authorized Owners,
- *   while degrading to monotonic tightening on legacy hosts and locking non-Owner dedicated BOTs;
- * - Supports Owner full edit and M18 dedicated BOT self-service.
+ * - Sticky top navigation header with Cancel / Save (always 1 tap away regardless of scroll);
+ * - Top centered 76px Hero Avatar with 0px scroll and in-sheet Avatar Picker subview (zero nested `<Modal>`);
+ * - Bounded Role & Instructions preview with dedicated fullscreen in-sheet writing subview;
+ * - Unsaved-changes guard on Cancel / Back / Escape and isolated Archive Danger Zone with native confirmation.
  */
 export function BotEditorModal(props: {
   visible: boolean;
@@ -78,29 +135,39 @@ export function BotEditorModal(props: {
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const canElevate = props.ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
   const isEdit = props.mode === 'edit' && Boolean(props.bot);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
-  const [summary, setSummary] = useState('');
-  const [choice, setChoice] = useState<EntityAvatarConfig>();
-  const [archivedBots, setArchivedBots] = useState<MobileBotSummary[]>([]);
-  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
-  const roster = useRosterStore((s) => (props.visible && !isEdit ? s.bots : undefined));
-  const avatar = useMemo(
-    () =>
-      isEdit && props.bot
-        ? (choice ?? resolveBotAvatar(props.bot))
-        : previewNewBotAvatar(roster ?? [], archivedBots, choice),
-    [isEdit, props.bot, choice, roster, archivedBots],
+  const botId = props.bot?.id ?? '';
+
+  // Snapshot the BOT baseline when the modal opens (or switches target entity/host) so background
+  // roster refreshes never wipe unsaved edits or kick the user out of active subviews.
+  const [baselineBot, setBaselineBot] = useState<MobileBotSummary | undefined>(props.bot);
+  const [draft, setDraft] = useState<BotEditorDraft>(() =>
+    buildInitialBotEditorDraft({ isEdit, bot: props.bot, ownerAccess: props.ownerAccess }),
   );
-  const [groupId, setGroupId] = useState<string>('');
-  const [startersText, setStartersText] = useState('');
-  const [permissionPolicy, setPermissionPolicy] = useState<MobilePermissionPolicy>('workspace_auto');
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [confirmArchive, setConfirmArchive] = useState(false);
+  const [subView, setSubView] = useState<EditorSubView>('form');
+  const [subViewDir, setSubViewDir] = useState<'forward' | 'back'>('forward');
+  const [subViewAnimated, setSubViewAnimated] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState<EntityAvatarConfig | undefined>(undefined);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [archivedBots, setArchivedBots] = useState<MobileBotSummary[]>([]);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
-  const botTemplates = fallbackMobileBotTemplates(props.language);
+  const initializedKeyRef = useRef<string | null>(null);
+  const latestBotRef = useRef(props.bot);
+  latestBotRef.current = props.bot;
+
+  const roster = useRosterStore((s) => (props.visible && !isEdit ? s.bots : undefined));
+  const botTemplates = useMemo(() => fallbackMobileBotTemplates(props.language), [props.language]);
+
+  const activeBaselineBot = isEdit ? (baselineBot ?? props.bot) : undefined;
+
+  const avatar = useMemo(
+    () =>
+      isEdit && activeBaselineBot
+        ? (draft.avatarChoice ?? resolveBotAvatar(activeBaselineBot))
+        : previewNewBotAvatar(roster ?? [], archivedBots, draft.avatarChoice),
+    [isEdit, activeBaselineBot, draft.avatarChoice, roster, archivedBots],
+  );
 
   useEffect(() => {
     if (!props.visible || isEdit) return;
@@ -114,91 +181,136 @@ export function BotEditorModal(props: {
     };
   }, [props.visible, isEdit, hostId, listArchivedBots]);
 
-  useEffect(() => {
-    if (!props.visible) return;
-    setErrorText(null);
-    setConfirmArchive(false);
-    setShowAdvanced(false);
-    setAvatarPickerOpen(false);
-    setChoice(undefined);
-    setSelectedTemplateId(null);
-    if (isEdit && props.bot) {
-      setName(props.bot.name);
-      setRole(props.bot.role ?? '');
-      setSummary(props.bot.summary ?? '');
-      setGroupId(props.bot.groupId ?? '');
-      setStartersText((props.bot.starterPrompts ?? []).join('\n'));
-      setPermissionPolicy(props.bot.permissionPolicy ?? 'workspace_auto');
-    } else {
-      setName('');
-      setRole('');
-      setSummary('');
-      setGroupId('');
-      setStartersText('');
-      setPermissionPolicy(props.ownerAccess ? 'workspace_auto' : 'ask');
-    }
-  }, [props.visible, isEdit, props.bot, props.ownerAccess, hostId]);
+  const expectedInitKey = props.visible ? `${isEdit ? 'edit' : 'create'}:${botId}:${hostId ?? ''}` : null;
 
-  const canSubmit = name.trim().length > 0 && !busy;
+  useEffect(() => {
+    if (!expectedInitKey) {
+      initializedKeyRef.current = null;
+      setAvatarUploading(false);
+      return;
+    }
+    if (initializedKeyRef.current === expectedInitKey) return;
+    initializedKeyRef.current = expectedInitKey;
+    const snap = isEdit ? latestBotRef.current : undefined;
+    setBaselineBot(snap);
+    setErrorText(null);
+    setSubView('form');
+    setSubViewDir('back');
+    setSubViewAnimated(false);
+    setAvatarDraft(undefined);
+    setAvatarUploading(false);
+    setSelectedTemplateId(null);
+    setDraft(buildInitialBotEditorDraft({ isEdit, bot: snap, ownerAccess: props.ownerAccess }));
+  }, [expectedInitKey, isEdit, props.ownerAccess]);
+
+  const dirty = useMemo(
+    () => isBotEditorDirty(draft, { isEdit, bot: activeBaselineBot, ownerAccess: props.ownerAccess }),
+    [draft, isEdit, activeBaselineBot, props.ownerAccess],
+  );
+  const canSubmit = draft.name.trim().length > 0 && !busy && (!isEdit || dirty);
+
+  function navigateToSubView(next: EditorSubView, direction: 'forward' | 'back') {
+    setSubViewAnimated(true);
+    setSubViewDir(direction);
+    setSubView(next);
+  }
 
   function applyTemplate(tpl: MobileBotTemplate) {
     setSelectedTemplateId(tpl.id);
-    setName(tpl.name);
-    setRole(tpl.role);
-    setSummary(tpl.summary);
-    setStartersText(tpl.starterPrompts.join('\n'));
+    setDraft((prev) => ({
+      ...prev,
+      name: tpl.name,
+      role: tpl.role,
+      summary: tpl.summary,
+      starterPrompts: tpl.starterPrompts.slice(0, MAX_BOT_STARTER_PROMPTS),
+    }));
+  }
+
+  function handleOpenAvatarPicker() {
+    Keyboard.dismiss();
+    setAvatarDraft(avatar);
+    setAvatarUploading(false);
+    navigateToSubView('avatar', 'forward');
+  }
+
+  function handleCancelAvatarPicker() {
+    Keyboard.dismiss();
+    setAvatarDraft(undefined);
+    setAvatarUploading(false);
+    navigateToSubView('form', 'back');
+  }
+
+  function handleApplyAvatarPicker() {
+    if (avatarUploading) return;
+    Keyboard.dismiss();
+    if (avatarDraft && !areAvatarConfigsEqual(avatarDraft, avatar)) {
+      setDraft((prev) => ({ ...prev, avatarChoice: avatarDraft }));
+    }
+    setAvatarDraft(undefined);
+    navigateToSubView('form', 'back');
+  }
+
+  function handleNativeSheetClose() {
+    Keyboard.dismiss();
+    // On iOS `pageSheet`, UIKit invokes `onRequestClose` after native swipe-down dismissal has
+    // already committed, so `props.onClose()` MUST run unconditionally even when `busy` is true
+    // to prevent external `visible` state from desyncing and locking the modal permanently.
+    if (Platform.OS === 'ios') {
+      props.onClose();
+      return;
+    }
+    handleRequestClose();
+  }
+
+  function handleRequestClose() {
+    if (busy) return;
+    Keyboard.dismiss();
+    if (subView === 'avatar') {
+      handleCancelAvatarPicker();
+      return;
+    }
+    if (subView !== 'form') {
+      navigateToSubView('form', 'back');
+      return;
+    }
+    if (!dirty) {
+      props.onClose();
+      return;
+    }
+    Alert.alert(
+      tMobile(props.language, 'mobile.bots.discardChangesTitle'),
+      tMobile(props.language, 'mobile.bots.discardChangesMessage'),
+      [
+        { text: tMobile(props.language, 'mobile.bots.keepEditing'), style: 'cancel' },
+        {
+          text: tMobile(props.language, 'mobile.bots.discardChangesAction'),
+          style: 'destructive',
+          onPress: () => props.onClose(),
+        },
+      ],
+      { cancelable: true },
+    );
   }
 
   async function handleSave() {
     if (!canSubmit) return;
+    Keyboard.dismiss();
     setBusy(true);
     setErrorText(null);
-    const effectiveRole = role.trim() || defaultMobileBotFallbackRole(props.language);
-    const starterPrompts = startersText
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, 4);
     try {
       let result: MobileBotSummary | undefined;
-      if (isEdit && props.bot && props.onSaveUpdate) {
-        const baselinePolicy: MobilePermissionPolicy = props.bot.permissionPolicy ?? 'workspace_auto';
-        const patch: Parameters<NonNullable<typeof props.onSaveUpdate>>[2] = {
-          name: name.trim(),
-          role: effectiveRole,
-          summary: summary.trim() || undefined,
-          ...(choice ? { avatar: choice } : {}),
-          starterPrompts,
-        };
-        let isElevating = false;
-        if (props.ownerAccess) {
-          patch.groupId = groupId || null;
-          if (permissionPolicy !== baselinePolicy) {
-            patch.permissionPolicy = permissionPolicy;
-            if (mobilePolicyRank(permissionPolicy) > mobilePolicyRank(baselinePolicy)) {
-              isElevating = true;
-            }
-          }
-        } else if (permissionPolicy === 'ask' && baselinePolicy !== 'ask') {
-          patch.permissionPolicy = 'ask';
-        }
-        if (isElevating) {
-          patch.confirmedHighRisk = true;
-        }
-        result = await props.onSaveUpdate(props.bot.id, props.bot.version ?? 1, patch);
-      } else {
-        const nextPolicy: MobilePermissionPolicy = props.ownerAccess ? permissionPolicy : 'ask';
-        const isElevating = nextPolicy === 'trusted';
-        result = await props.onSaveCreate({
-          name: name.trim(),
-          role: effectiveRole,
-          summary: summary.trim() || undefined,
-          ...(choice ? { avatar: choice } : {}),
-          starterPrompts: starterPrompts.length > 0 ? starterPrompts : undefined,
-          groupId: props.ownerAccess && groupId ? groupId : undefined,
-          permissionPolicy: nextPolicy,
-          ...(isElevating ? { confirmedHighRisk: true } : {}),
+      if (isEdit && activeBaselineBot && props.onSaveUpdate) {
+        const patch = buildBotUpdatePatch(draft, activeBaselineBot, {
+          language: props.language,
+          ownerAccess: props.ownerAccess,
         });
+        result = await props.onSaveUpdate(activeBaselineBot.id, activeBaselineBot.version ?? 1, patch);
+      } else {
+        const payload = buildBotCreatePayload(draft, {
+          language: props.language,
+          ownerAccess: props.ownerAccess,
+        });
+        result = await props.onSaveCreate(payload);
       }
       props.onClose();
       if (result) props.onSaved?.(result);
@@ -209,16 +321,33 @@ export function BotEditorModal(props: {
     }
   }
 
-  async function handleArchive() {
-    if (!props.bot || !props.onArchive || busy) return;
-    if (!confirmArchive) {
-      setConfirmArchive(true);
-      return;
-    }
+  function handleRequestArchive() {
+    if (!activeBaselineBot || !props.onArchive || busy) return;
+    const targetBot = activeBaselineBot;
+    Keyboard.dismiss();
+    Alert.alert(
+      tMobile(props.language, 'mobile.bots.archiveBotConfirmTitle', { name: targetBot.name }),
+      tMobile(props.language, 'mobile.bots.archiveBotConfirmMessage'),
+      [
+        { text: tMobile(props.language, 'common.action.cancel'), style: 'cancel' },
+        {
+          text: tMobile(props.language, 'mobile.bots.archiveBot'),
+          style: 'destructive',
+          onPress: () => {
+            void executeArchive(targetBot);
+          },
+        },
+      ],
+      { cancelable: true },
+    );
+  }
+
+  async function executeArchive(targetBot: MobileBotSummary) {
+    if (!props.onArchive) return;
     setBusy(true);
     setErrorText(null);
     try {
-      await props.onArchive(props.bot.id, props.bot.version ?? 1);
+      await props.onArchive(targetBot.id, targetBot.version ?? 1);
       props.onClose();
       props.onArchived?.();
     } catch (err) {
@@ -228,361 +357,301 @@ export function BotEditorModal(props: {
     }
   }
 
+  const headerTitle =
+    subView === 'avatar'
+      ? tMobile(props.language, 'common.avatar.edit')
+      : subView === 'role'
+        ? tMobile(props.language, 'mobile.bots.roleInstructions')
+        : subView === 'group'
+          ? tMobile(props.language, 'mobile.bots.chooseGroup')
+          : isEdit
+            ? tMobile(props.language, 'mobile.bots.editBot')
+            : tMobile(props.language, 'mobile.bots.newBot');
+
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {isEdit ? tMobile(props.language, 'mobile.bots.editBot') : tMobile(props.language, 'mobile.bots.newBot')}
+    <AdaptiveSheetModal
+      visible={props.visible}
+      onClose={handleNativeSheetClose}
+      showIosGrabber
+      maxWidth={560}
+      testID="botEditor.sheet"
+    >
+      <BotEditorEscapeGuard active={props.visible} onEscape={handleRequestClose} />
+
+      {/* Sticky Top Navigation Header */}
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+        <View style={styles.headerSideLeft}>
+          {subView === 'form' ? (
+            <Pressable
+              disabled={busy}
+              onPress={handleRequestClose}
+              hitSlop={8}
+              testID="botEditor.cancelButton"
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.headerTextBtn, pressed ? styles.pressed : null]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 15, fontWeight: '500' }} numberOfLines={1}>
+                {tMobile(props.language, 'common.action.cancel')}
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              disabled={busy}
+              onPress={subView === 'avatar' ? handleCancelAvatarPicker : () => navigateToSubView('form', 'back')}
+              hitSlop={8}
+              testID="botEditor.backButton"
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.headerBackBtn, pressed ? styles.pressed : null]}
+            >
+              <Reicon name="back" color={theme.colors.text} size={17} boxSize={20} />
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }} numberOfLines={1}>
+                {tMobile(props.language, 'common.action.back')}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
+          {headerTitle}
         </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
+
+        <View style={styles.headerSideRight}>
+          {subView === 'form' ? (
+            <Pressable
+              disabled={!canSubmit}
+              onPress={() => void handleSave()}
+              hitSlop={6}
+              testID="botEditor.submitButton"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canSubmit }}
+              style={({ pressed }) => [
+                styles.headerSavePill,
+                {
+                  backgroundColor: theme.colors.ctaNeutral,
+                  opacity: !canSubmit ? 0.35 : pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={theme.colors.onCtaNeutral} />
+              ) : (
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                  {isEdit
+                    ? tMobile(props.language, 'common.action.save')
+                    : tMobile(props.language, 'common.action.create')}
+                </Text>
+              )}
+            </Pressable>
+          ) : subView === 'avatar' ? (
+            <Pressable
+              disabled={busy || avatarUploading}
+              onPress={handleApplyAvatarPicker}
+              hitSlop={6}
+              testID="botEditor.applyAvatarButton"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy || avatarUploading }}
+              style={({ pressed }) => [
+                styles.headerSavePill,
+                {
+                  backgroundColor: theme.colors.ctaNeutral,
+                  opacity: busy || avatarUploading ? 0.45 : pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              {avatarUploading ? (
+                <ActivityIndicator size="small" color={theme.colors.onCtaNeutral} />
+              ) : (
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                  {tMobile(props.language, 'mobile.bots.applyAvatar')}
+                </Text>
+              )}
+            </Pressable>
+          ) : subView === 'role' ? (
+            <Pressable
+              onPress={() => {
+                Keyboard.dismiss();
+                navigateToSubView('form', 'back');
+              }}
+              hitSlop={6}
+              testID="botEditor.roleDoneButton"
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.headerSavePill,
+                {
+                  backgroundColor: theme.colors.ctaNeutral,
+                  opacity: pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                {tMobile(props.language, 'common.action.done')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       {errorText ? (
-        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]} accessibilityRole="alert">
+          <Reicon name="alertCircle" color={theme.colors.danger} size={15} boxSize={18} />
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 13, flex: 1, lineHeight: 18 }}>{errorText}</Text>
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 540 }}>
-        {!isEdit ? (
-          <View style={{ gap: 8 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.onboarding.templatePickerLabel')}
-            </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {botTemplates.map((tpl) => {
-                const selected = selectedTemplateId === tpl.id;
-                return (
-                  <Pressable
-                    key={tpl.id}
-                    onPress={() => applyTemplate(tpl)}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 4,
-                      paddingHorizontal: 12,
-                      paddingVertical: 7,
-                      borderRadius: 999,
-                      borderWidth: 1,
-                      borderColor: selected ? theme.colors.accent : theme.colors.border,
-                      backgroundColor: selected ? theme.colors.surface : theme.colors.background,
-                    }}
-                  >
-                    <MobileBotAvatar bot={tpl} size={20} />
-                    <Text
-                      style={{
-                        color: selected ? theme.colors.accent : theme.colors.text,
-                        fontSize: 12.5,
-                        fontWeight: selected ? '600' : '500',
-                      }}
-                    >
-                      {tpl.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
+      <AnimatedSubViewFrame key={subView} animate={subViewAnimated} direction={subViewDir}>
+        {subView === 'form' ? (
+          <BotEditorFormView
+            language={props.language}
+            isEdit={isEdit}
+            botId={activeBaselineBot?.id}
+            ownerAccess={props.ownerAccess}
+            canElevate={canElevate}
+            busy={busy}
+            isHeroActive={props.visible && subView === 'form'}
+            avatar={avatar}
+            name={draft.name}
+            summary={draft.summary}
+            role={draft.role}
+            groupId={draft.groupId}
+            starterPrompts={draft.starterPrompts}
+            permissionPolicy={draft.permissionPolicy}
+            baselinePolicy={isEdit ? (activeBaselineBot?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto'}
+            botGroups={props.botGroups}
+            botTemplates={botTemplates}
+            selectedTemplateId={selectedTemplateId}
+            onApplyTemplate={applyTemplate}
+            onChangeName={(name) => setDraft((prev) => ({ ...prev, name }))}
+            onChangeSummary={(summary) => setDraft((prev) => ({ ...prev, summary }))}
+            onChangeRole={(role) => setDraft((prev) => ({ ...prev, role }))}
+            onChangeStarterPrompt={(index, value) =>
+              setDraft((prev) => ({
+                ...prev,
+                starterPrompts: prev.starterPrompts.map((item, i) => (i === index ? value : item)),
+              }))
+            }
+            onAddStarterPrompt={() =>
+              setDraft((prev) => ({
+                ...prev,
+                starterPrompts:
+                  prev.starterPrompts.length >= MAX_BOT_STARTER_PROMPTS
+                    ? prev.starterPrompts
+                    : [...prev.starterPrompts, ''],
+              }))
+            }
+            onRemoveStarterPrompt={(index) =>
+              setDraft((prev) => ({
+                ...prev,
+                starterPrompts: prev.starterPrompts.filter((_, i) => i !== index),
+              }))
+            }
+            onChangePermissionPolicy={(permissionPolicy) => setDraft((prev) => ({ ...prev, permissionPolicy }))}
+            onOpenAvatarPicker={handleOpenAvatarPicker}
+            onOpenRoleEditor={() => navigateToSubView('role', 'forward')}
+            onOpenGroupPicker={() => {
+              Keyboard.dismiss();
+              navigateToSubView('group', 'forward');
+            }}
+            onRequestArchive={isEdit && props.onArchive ? handleRequestArchive : undefined}
+          />
         ) : null}
 
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.name')}
-          </Text>
-          <TextInput
-            maxLength={120}
-            value={name}
-            onChangeText={setName}
-            placeholder={tMobile(props.language, 'mobile.bots.eGCodeReviewerWeekly')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
-            ]}
+        {subView === 'avatar' ? (
+          <AvatarPickerContent
+            active={props.visible && subView === 'avatar'}
+            language={props.language}
+            entity="bot"
+            entityId={activeBaselineBot?.id ?? (draft.name.trim() || 'new-bot')}
+            name={draft.name.trim() || 'B'}
+            value={avatarDraft ?? avatar}
+            onUploadPhoto={uploadAvatar}
+            onChange={setAvatarDraft}
+            onUploadingChange={setAvatarUploading}
+            fillHeight
+            cutoutColor={theme.colors.surface}
           />
-        </View>
-
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.roleInstructions')}
-          </Text>
-          <TextInput
-            multiline
-            value={role}
-            onChangeText={setRole}
-            placeholder={tMobile(props.language, 'mobile.bots.describeWhatThisBotOwns')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              styles.multiline,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
-            ]}
-          />
-        </View>
-
-        <Pressable
-          onPress={() => setAvatarPickerOpen(true)}
-          style={styles.avatarPreviewRow}
-          accessibilityRole="button"
-          accessibilityLabel={tMobile(props.language, 'common.avatar.edit')}
-        >
-          <MobileBotAvatar bot={{ id: props.bot?.id ?? 'new-bot', name: name.trim() || 'B', avatar }} size={52} />
-          <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flex: 1 }}>
-            {tMobile(props.language, 'common.avatar.title')}
-          </Text>
-          <Text style={{ color: theme.colors.action, fontSize: 14, fontWeight: '500' }}>
-            {tMobile(props.language, 'common.avatar.edit')}
-          </Text>
-        </Pressable>
-
-        <Pressable onPress={() => setShowAdvanced((v) => !v)} style={[styles.rowBetween, { paddingVertical: 4 }]}>
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.moreOptionsSummaryGroupStarters')}
-          </Text>
-          <Reicon
-            name={showAdvanced ? 'chevronDown' : 'chevronRight'}
-            color={theme.colors.muted}
-            size={15}
-            boxSize={18}
-          />
-        </Pressable>
-
-        {showAdvanced ? (
-          <View style={{ gap: 14 }}>
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.bots.summary')}
-              </Text>
-              <TextInput
-                maxLength={240}
-                value={summary}
-                onChangeText={setSummary}
-                placeholder={tMobile(props.language, 'mobile.bots.shownUnderTitleOptional')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-
-            {props.ownerAccess && props.botGroups.length > 0 ? (
-              <View style={{ gap: 6 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.group2')}
-                </Text>
-                <View style={styles.chipRow}>
-                  <Pressable
-                    onPress={() => setGroupId('')}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !groupId ? theme.colors.selected : theme.colors.quiet,
-                        borderColor: !groupId ? theme.colors.accent : 'transparent',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{ color: !groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
-                    >
-                      {tMobile(props.language, 'mobile.bots.ungrouped')}
-                    </Text>
-                  </Pressable>
-                  {props.botGroups.map((g) => {
-                    const active = groupId === g.id;
-                    return (
-                      <Pressable
-                        key={g.id}
-                        onPress={() => setGroupId(g.id)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
-                        >
-                          {g.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
-
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.bots.starterPromptsOnePerLine')}
-              </Text>
-              <TextInput
-                multiline
-                value={startersText}
-                onChangeText={setStartersText}
-                placeholder={tMobile(props.language, 'mobile.bots.summarizeTodaysChanges')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    minHeight: 76,
-                    textAlignVertical: 'top',
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-
-            {props.ownerAccess ? (
-              <>
-                <PermissionPolicyPicker
-                  language={props.language}
-                  entityKind="bot"
-                  value={permissionPolicy}
-                  baselinePolicy={isEdit ? (props.bot?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto'}
-                  canElevate={canElevate}
-                  disabled={busy}
-                  onChange={setPermissionPolicy}
-                />
-
-                {!canElevate &&
-                (isEdit ? (props.bot?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto') !== 'trusted' ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-                    {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
-                  </Text>
-                ) : null}
-              </>
-            ) : null}
-
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-              {tMobile(props.language, 'mobile.bots.macAutomaticallyAssignsAnIsolated')}
-            </Text>
-          </View>
         ) : null}
 
-        <Pressable
-          disabled={!canSubmit}
-          onPress={() => void handleSave()}
-          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
-          testID="botEditor.submitButton"
-        >
-          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-            {busy
-              ? '…'
-              : isEdit
-                ? tMobile(props.language, 'mobile.bots.saveChanges')
-                : tMobile(props.language, 'mobile.bots.createBot')}
-          </Text>
-        </Pressable>
-
-        {isEdit && props.onArchive ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void handleArchive()}
-            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
-            testID="botEditor.archiveButton"
-          >
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
-              {confirmArchive
-                ? tMobile(props.language, 'mobile.bots.tapAgainToConfirmArchive')
-                : tMobile(props.language, 'mobile.bots.archiveBot')}
-            </Text>
-          </Pressable>
+        {subView === 'role' ? (
+          <BotEditorRoleSubView
+            language={props.language}
+            value={draft.role}
+            busy={busy}
+            onChange={(role) => setDraft((prev) => ({ ...prev, role }))}
+          />
         ) : null}
-      </ScrollView>
-      <AvatarPickerSheet
-        visible={avatarPickerOpen}
-        language={props.language}
-        entity="bot"
-        entityId={props.bot?.id ?? (name.trim() || 'new-bot')}
-        name={name.trim() || 'B'}
-        value={avatar}
-        onUploadPhoto={uploadAvatar}
-        onChange={setChoice}
-        onClose={() => setAvatarPickerOpen(false)}
-      />
-    </KeyboardAwareBottomSheet>
+
+        {subView === 'group' ? (
+          <BotEditorGroupSubView
+            language={props.language}
+            groups={props.botGroups}
+            selectedGroupId={draft.groupId}
+            busy={busy}
+            onSelect={(groupId) => {
+              setDraft((prev) => ({ ...prev, groupId }));
+              navigateToSubView('form', 'back');
+            }}
+          />
+        ) : null}
+      </AnimatedSubViewFrame>
+    </AdaptiveSheetModal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetHead: {
+  header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
+    paddingHorizontal: 14,
+    height: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  headerSideLeft: {
+    minWidth: 74,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  headerSideRight: {
+    minWidth: 74,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  headerTextBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  headerBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingVertical: 6,
+  },
+  headerSavePill: {
+    height: 32,
+    minWidth: 56,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
+  subViewFrame: {
+    flex: 1,
   },
-  multiline: {
-    minHeight: 96,
-    textAlignVertical: 'top',
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  avatarPreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  primaryBtn: {
-    borderRadius: 999,
-    paddingVertical: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dangerBtn: {
-    borderRadius: 999,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+  pressed: {
+    opacity: 0.72,
   },
 });
