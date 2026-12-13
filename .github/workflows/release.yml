@@ -125,7 +125,7 @@ jobs:
           if [ "$TIDEHAND_SOURCEMAPS_HIDDEN" = "1" ]; then
             node scripts/upload-sourcemaps.mjs --platform desktop --dir out --clean
           fi
-          npx electron-builder --config electron-builder.config.cjs --mac --${{ matrix.arch }} --publish never
+          pnpm exec electron-builder --config electron-builder.config.cjs --mac --${{ matrix.arch }} --publish never
       - name: Notarize & staple macOS DMG (${{ matrix.arch }})
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -187,7 +187,7 @@ jobs:
           TIDEHAND_SENTRY_DSN_DESKTOP: ${{ secrets.TIDEHAND_SENTRY_DSN_DESKTOP }}
         run: |
           pnpm run build:desktop
-          npx electron-builder --config electron-builder.config.cjs --win --x64 --publish never
+          pnpm exec electron-builder --config electron-builder.config.cjs --win --x64 --publish never
       - name: Verify Windows update artifacts (Gate F)
         shell: bash
         env:
@@ -238,7 +238,7 @@ jobs:
           TIDEHAND_SENTRY_DSN_DESKTOP: ${{ secrets.TIDEHAND_SENTRY_DSN_DESKTOP }}
         run: |
           pnpm run build:desktop
-          npx electron-builder --config electron-builder.config.cjs --linux --${{ matrix.arch }} --publish never
+          pnpm exec electron-builder --config electron-builder.config.cjs --linux --${{ matrix.arch }} --publish never
       - name: Verify Linux update artifacts (Gate F)
         env:
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
