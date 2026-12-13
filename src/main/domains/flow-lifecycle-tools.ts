@@ -24,7 +24,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
-import { getFlowGrantMode, type PrincipalAclPolicy } from '../remote/acl';
+import { getFlowGrantMode, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { applyFlowGraphOps, type FlowEdge, type FlowGraphOp } from '../../shared/flow-graph';
 import type { Flow, FlowStep, Flows } from './flows';
 import { FLOW_DEFINITION_SCHEMA } from './object-calls';
@@ -43,6 +43,72 @@ const FLOW_POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   workspace_auto: 1,
   trusted: 2,
 };
+
+const FLOW_BUILDER_ALWAYS_FORBIDDEN_KEYS = new Set([
+  'permissionPolicy',
+  'allowShell',
+  'workspaceRoots',
+  'preRunGuard',
+  'browserProfile',
+  'mcpServerIds',
+  'mcpAllowlist',
+]);
+
+function assertFlowBuilderTargetFlowId(run: Run, toolName: string, targetFlowId: string): void {
+  if (targetFlowId !== run.request.executor.id) {
+    throw new HostError('PERMISSION_DENIED', {
+      toolName,
+      flowId: targetFlowId,
+      expectedFlowId: run.request.executor.id,
+      reason: 'Flow Builder can only inspect or edit its own Flow.',
+    });
+  }
+}
+
+function assertNoFlowBuilderPermissionMutation(
+  toolName: string,
+  existing: Flow,
+  definitionPatch: Data,
+  skillIds: readonly string[] | undefined,
+): void {
+  if (skillIds !== undefined) {
+    throw new HostError('PERMISSION_DENIED', {
+      toolName,
+      field: 'skillIds',
+      reason: 'Flow Builder cannot modify skill bindings.',
+    });
+  }
+  for (const key of FLOW_BUILDER_ALWAYS_FORBIDDEN_KEYS) {
+    if (Object.hasOwn(definitionPatch, key)) {
+      throw new HostError('PERMISSION_DENIED', {
+        toolName,
+        field: key,
+        reason: `Flow Builder cannot modify "${key}".`,
+      });
+    }
+  }
+  if (
+    Object.hasOwn(definitionPatch, 'allowWorkspaceWrite') &&
+    definitionPatch.allowWorkspaceWrite !== (existing.allowWorkspaceWrite === true)
+  ) {
+    throw new HostError('PERMISSION_DENIED', {
+      toolName,
+      field: 'allowWorkspaceWrite',
+      reason: 'Flow Builder cannot modify workspace write permissions.',
+    });
+  }
+  if (Object.hasOwn(definitionPatch, 'workspacePath')) {
+    const existingWs = typeof existing.workspacePath === 'string' ? existing.workspacePath.trim() : '';
+    const nextWs = typeof definitionPatch.workspacePath === 'string' ? definitionPatch.workspacePath.trim() : '';
+    if (nextWs !== existingWs) {
+      throw new HostError('PERMISSION_DENIED', {
+        toolName,
+        field: 'workspacePath',
+        reason: 'Flow Builder cannot modify workspacePath.',
+      });
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // P0: Flow iteration & run-history inspection tools
@@ -333,11 +399,18 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     recordControlAction,
   } = deps;
   const run = execution.run;
-  if (run.request.executor.kind !== 'bot') {
+  const isFlowBuilder = run.request.trigger === 'flow_builder' && run.request.executor.kind === 'flow';
+  if (run.request.executor.kind !== 'bot' && !isFlowBuilder) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
   if (isExternalGroupChannel(run) || isNonOwnerChannelOrigin(run.request.origin)) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+  if (isFlowBuilder && (nonOwnerRun || (principalPolicy && !isOwnerPolicy(principalPolicy)))) {
+    throw new HostError('PERMISSION_DENIED', {
+      toolName: name,
+      reason: 'Flow Builder tools are restricted to the host owner.',
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -345,6 +418,9 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === LIST_FLOW_RUNS_SPEC.name) {
     const parsed = parseToolArguments(name, listFlowRunsSchema, input, LIST_FLOW_RUNS_SPEC.inputSchema);
+    if (isFlowBuilder) {
+      assertFlowBuilderTargetFlowId(run, name, parsed.flowId);
+    }
     const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
     if (nonOwnerRun && (!memberAcl || getFlowGrantMode(memberAcl, parsed.flowId) === 'none')) {
       throw new HostError('FLOW_NOT_FOUND');
@@ -353,7 +429,13 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     const limit = parsed.limit ?? 10;
     const rows = store
       .list<Run>('runs')
-      .filter((r) => r.request.executor.kind === 'flow' && r.request.executor.id === flow.id)
+      .filter(
+        (r) =>
+          r.request.executor.kind === 'flow' &&
+          r.request.executor.id === flow.id &&
+          r.request.trigger !== 'flow_builder' &&
+          r.request.trigger !== 'flow_retrospective',
+      )
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit);
     intent();
@@ -380,6 +462,9 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === GET_FLOW_RUN_SPEC.name) {
     const parsed = parseToolArguments(name, getFlowRunSchema, input, GET_FLOW_RUN_SPEC.inputSchema);
+    if (isFlowBuilder) {
+      assertFlowBuilderTargetFlowId(run, name, parsed.flowId);
+    }
     const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
     if (nonOwnerRun && (!memberAcl || getFlowGrantMode(memberAcl, parsed.flowId) === 'none')) {
       throw new HostError('FLOW_NOT_FOUND');
@@ -411,9 +496,27 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // update_flow (Tier 2 F10 confirmation + Undo)
   // -------------------------------------------------------------------------
   assertNoSecretFields(input);
-  assertOwnerSettingsWrite(store, run, nonOwnerRun, 'flow_lifecycle');
+  if (isFlowBuilder) {
+    const originKind = typeof run.request.origin?.kind === 'string' ? run.request.origin.kind : '';
+    if (
+      originKind === 'webhook' ||
+      originKind === 'schedule' ||
+      run.request.origin?.isGroupChat === true ||
+      Boolean(run.request.target.groupChatId)
+    ) {
+      throw new HostError('PERMISSION_DENIED', {
+        toolName: name,
+        reason: 'Flow Builder edits require an interactive host-owner session.',
+      });
+    }
+  } else {
+    assertOwnerSettingsWrite(store, run, nonOwnerRun, 'flow_lifecycle');
+  }
 
   const parsed = parseToolArguments(name, updateFlowSchema, input, UPDATE_FLOW_SPEC.inputSchema);
+  if (isFlowBuilder) {
+    assertFlowBuilderTargetFlowId(run, name, parsed.flowId);
+  }
   const definitionPatch = parsed.definition ?? {};
   const patchKeys = Object.keys(definitionPatch);
   const opsList = parsed.ops as FlowGraphOp[] | undefined;
@@ -426,6 +529,9 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
 
   const flowsApi = flows();
   const existing = flowsApi.active(parsed.flowId);
+  if (isFlowBuilder) {
+    assertNoFlowBuilderPermissionMutation(name, existing, definitionPatch, parsed.skillIds);
+  }
   const mergedDefinition: Data = {
     ...flowToEditableDefinition(existing),
     ...definitionPatch,
@@ -499,7 +605,12 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
           }
         >(STORE_TABLES.bots, execution.run.request.executor.id)
       : undefined;
-  const staticDelegationWidened = hasFlowStaticDelegationWidened(store, existing, mergedDefinition, callerBotRecord);
+  const staticDelegationWidened = hasFlowStaticDelegationWidened(
+    store,
+    existing,
+    mergedDefinition,
+    isFlowBuilder ? existing : callerBotRecord,
+  );
   const existingStepsById = new Map((existing.steps ?? []).map((s) => [s.id, s]));
   const stepChildPolicyWidened =
     Array.isArray(mergedDefinition.steps) &&
@@ -530,7 +641,14 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     staticDelegationWidened ||
     stepChildPolicyWidened;
 
-  if (
+  if (isFlowBuilder) {
+    if (flowPermissionWidened) {
+      throw new HostError('PERMISSION_DENIED', {
+        toolName: name,
+        reason: 'Flow Builder cannot widen Flow permissions or bindings.',
+      });
+    }
+  } else if (
     shouldRequireToolApproval({
       approvalTier: flowPermissionWidened ? 'L3_destructive' : UPDATE_FLOW_SPEC.approvalTier,
       trustedAutoApprove,
@@ -604,22 +722,24 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
 
   const callerBotId = run.request.executor.id;
   const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
-  const controlAction = recordControlAction?.({
-    runId: run.id,
-    botId: callerBotId,
-    sessionId,
-    kind: 'flow_update',
-    targetId: saved.id,
-    targetName: saved.name,
-    summary: `Updated Flow "${saved.name}" (${patchKeys.length > 0 ? patchKeys.join(', ') : 'skills'})`,
-    summaryMeta: {
-      op: 'updated',
-      fields: patchKeys.length > 0 ? patchKeys : ['skills'],
-    },
-    targetRoute: `flows/${saved.id}`,
-    beforeSnapshot,
-    afterVersion: saved.version,
-  });
+  const controlAction = isFlowBuilder
+    ? undefined
+    : recordControlAction?.({
+        runId: run.id,
+        botId: callerBotId,
+        sessionId,
+        kind: 'flow_update',
+        targetId: saved.id,
+        targetName: saved.name,
+        summary: `Updated Flow "${saved.name}" (${patchKeys.length > 0 ? patchKeys.join(', ') : 'skills'})`,
+        summaryMeta: {
+          op: 'updated',
+          fields: patchKeys.length > 0 ? patchKeys : ['skills'],
+        },
+        targetRoute: `flows/${saved.id}`,
+        beforeSnapshot,
+        afterVersion: saved.version,
+      });
 
   return {
     updated: true,

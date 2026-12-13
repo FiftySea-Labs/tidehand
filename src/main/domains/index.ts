@@ -1,3 +1,4 @@
+import type { createAttention } from '../runtime/attention';
 import type { TrackProcess } from '../runtime/process-registry';
 import {
   HostError,
@@ -28,6 +29,7 @@ import { createGroupChats } from './group-chats';
 import { createLibrary, type LibraryArtifactReader } from './library';
 import { createFlows, isScheduledOrWebhookFlowRun, type Flows } from './flows';
 import { createFlowRetrospective, type FlowRetrospective } from './flow-retrospective';
+import { createFlowBuilderService, prepareFlowBuilderRun } from './flow-builder';
 import { executeDagFlow } from './flow-dag-runner';
 import { createMemory } from './memory';
 import { createMemoryCuration } from './memory-curation';
@@ -65,6 +67,8 @@ import { createPortability } from './portability';
 import { createWorkspaceFiles } from './workspace-files';
 import { createComposerMentions } from './composer-mentions';
 import { createRemoteAclStore, resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
+import { resolveOriginPrincipalId } from '../remote/acl/grants';
+import { formatNonBlockingAskUserAnswer } from './ask-user-tool';
 import type { TccGuardHooks } from './tools/tcc-guard';
 import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
@@ -499,7 +503,77 @@ export function createDomains(
     watchers,
     webhooks,
     getTccGuard: () => bridges.tccGuard,
+    nonBlockingAskUser: (() => {
+      const ctrl = (
+        runs as Runs & {
+          attentionControls?: ReturnType<typeof createAttention>;
+        }
+      ).attentionControls;
+      return ctrl
+        ? {
+            create: ({ run, summary, details }: { run: Run; summary: string; details: Data }) =>
+              ctrl.createNonBlockingInput(run, summary, details),
+            withdraw: (
+              attentionId: string,
+              scope: { botId: string; sessionId?: string; principalId?: string },
+              reason?: string,
+            ) => ctrl.withdrawNonBlockingInput(attentionId, scope, reason),
+          }
+        : undefined;
+    })(),
   });
+  const runtimeRuns = runs as Runs & {
+    attentionControls?: ReturnType<typeof createAttention>;
+    steerActive?: (input: Data) => Promise<unknown> | unknown;
+  };
+  runtimeRuns.attentionControls?.setOnNonBlockingInputAnswered(
+    async ({ record, run, answer, origin, callerOrigin }) => {
+      const origRun = runs.get(record.runId) ?? run;
+      const detailOrigin =
+        record.details?.origin && typeof record.details.origin === 'object' && !Array.isArray(record.details.origin)
+          ? (record.details.origin as Data)
+          : undefined;
+      const effectiveOrigin = origRun?.request.origin ?? origin ?? detailOrigin;
+      // Fail closed if originating run is missing and the card wasn't explicitly an owner card.
+      if (!origRun && (!effectiveOrigin || record.details?.requesterOnly === true)) return;
+      const callerPrincipal = callerOrigin ? resolveOriginPrincipalId(callerOrigin) : undefined;
+      const effectivePrincipal = effectiveOrigin ? resolveOriginPrincipalId(effectiveOrigin) : 'owner';
+      if (callerPrincipal && callerPrincipal !== 'owner' && effectivePrincipal === 'owner') return;
+      const botId =
+        origRun?.request.executor.kind === 'bot'
+          ? origRun.request.executor.id
+          : typeof record.details?.rootBotId === 'string'
+            ? record.details.rootBotId
+            : undefined;
+      const sessionId =
+        origRun?.request.target.sessionId ??
+        (typeof record.details?.rootSessionId === 'string' ? record.details.rootSessionId : undefined);
+      if (!botId || !sessionId) return;
+      const formatted = formatNonBlockingAskUserAnswer(record.details, answer);
+      const submitPayload: Data = {
+        botId,
+        sessionId,
+        text: formatted,
+        requestId: `nb-ask:${record.id}`,
+        ...(effectiveOrigin ? { origin: effectiveOrigin } : {}),
+      };
+      try {
+        const steered = runtimeRuns.steerActive?.(submitPayload);
+        if (steered !== undefined) {
+          await steered;
+          return;
+        }
+        bots.submit(submitPayload);
+      } catch {
+        // Best-effort follow-up delivery for non-blocking ask_user responses; fall back to bots.submit if steer unavailable.
+        try {
+          bots.submit(submitPayload);
+        } catch {
+          // Best-effort fallback submit for non-blocking ask_user responses.
+        }
+      }
+    },
+  );
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
   const composerMentions = createComposerMentions(store, {
     workspaceFiles,
@@ -529,6 +603,43 @@ export function createDomains(
     ...(options.now ? { now: options.now } : {}),
   });
   flowRetrospectiveRef = flowRetrospective;
+  const flowBuilder = createFlowBuilderService({
+    store,
+    aclStore,
+    onFlowUpdated: () => {
+      store.emitScopeChange?.('flows', true);
+    },
+    ...(options.now ? { now: options.now } : {}),
+    runBuilderTurn: async ({ flow, text: userText, selectedStepId, promptContext, signal }) => {
+      if (signal.aborted) throw new HostError('RUN_CANCELLED');
+      const started = runs.start({
+        requestId: `flow-builder:${flow.id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+        trigger: 'flow_builder',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        origin: { kind: 'flow_builder', ...(selectedStepId ? { selectedStepId } : {}) },
+        input: { text: userText, promptContext },
+      });
+      const onAbort = () => {
+        try {
+          runs.cancel(started.id);
+        } catch {
+          // Ignore cancel race.
+        }
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        const settled = await runs.wait(started.id, signal);
+        return {
+          text: settled.text ?? '',
+          runId: settled.id,
+          ...(settled.status !== 'succeeded' ? { error: settled.error ?? 'RUN_FAILED' } : {}),
+        };
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    },
+  });
   const skillRegistryHandlers = createSkillRegistryHandlers();
   const skillLearningSuggestions = createSkillLearningSuggestions(store, {
     skills,
@@ -600,6 +711,7 @@ export function createDomains(
       ...controlActions.handlers,
       ...flows.handlers,
       ...flowRetrospective.handlers,
+      ...flowBuilder.handlers,
       ...memory.handlers,
       ...curation.handlers,
       ...followUps.handlers,
@@ -664,6 +776,7 @@ export function createDomains(
     async close() {
       bots.close();
       tools.close();
+      flowBuilder.dispose();
       watchers.close();
       webhooks.close();
       skills.close();
@@ -726,6 +839,7 @@ export function createDomains(
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);
       if (run.request.trigger === 'memory_curation') return curation.prepare(run);
       if (run.request.trigger === 'flow_retrospective') return flowRetrospective.prepare(run);
+      if (run.request.trigger === 'flow_builder') return prepareFlowBuilderRun(store, run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
       const rawUserText = typeof run.request.input?.text === 'string' ? run.request.input.text : '';
       const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
@@ -791,6 +905,10 @@ export function createDomains(
         flowRetrospective.validatePrepared(run, prepared);
         return;
       }
+      if (run.request.trigger === 'flow_builder') {
+        flows.active(run.request.executor.id);
+        return;
+      }
       if (run.request.trigger === 'follow_up') followUps.check(run);
       tools.validatePrepared(run, prepared, context);
       if (run.startedAt) {
@@ -834,6 +952,10 @@ export function createDomains(
       }
       if (run.request.trigger === 'flow_retrospective') {
         flowRetrospective.settle(run, prepared);
+        commit();
+        return undefined;
+      }
+      if (run.request.trigger === 'flow_builder') {
         commit();
         return undefined;
       }

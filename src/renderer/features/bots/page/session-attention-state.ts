@@ -97,6 +97,8 @@ export function hasScopedPendingAskUser(
     if (
       d.secretHandoff === true ||
       d.ephemeralPrivacy === true ||
+      d.hasSecretQuestion === true ||
+      d.nonBlocking === true ||
       d.requesterOnly === true ||
       d.ownerDmOnly === true ||
       d.approvalRoute === 'owner_dm_only' ||
@@ -133,7 +135,10 @@ export function resolveSessionDisplayActiveRun(
   if (!attentions || attentions.length === 0) return activeRun;
   const ids = new Set(sessionRuns.map((run) => run.id));
   const pending = attentions.filter(
-    (item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope),
+    (item) =>
+      isPendingAttention(item) &&
+      !(item.kind === 'input' && item.details?.nonBlocking === true) &&
+      attentionMatchesScopedRuns(item, ids, lineageScope),
   );
   if (pending.length === 0) return activeRun;
   return {

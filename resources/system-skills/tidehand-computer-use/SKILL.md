@@ -6,7 +6,7 @@ description: macOS desktop GUI automation best practices, accessibility-first co
 
 # TideHand Computer Use
 
-Use this Skill when operating native macOS desktop applications through TideHand's `cua_*` tools or diagnosing why Computer Use is unavailable.
+Use this Skill when operating native macOS desktop applications through TideHand's `cua_*` tools or diagnosing why Computer Use is unavailable. If you only need a single read-only screenshot of a screen or window without GUI input automation, prefer the deferred `capture_screen` tool (owner confirmation + Screen Recording permission only, no `cua-driver` or Accessibility required).
 
 ## Before Acting: Check Live Readiness
 

@@ -56,6 +56,7 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.enterAdditionalOption': 'Enter additional option…',
   'desktop.execution.enterCityOrPlace': 'Enter your city or place (e.g. San Francisco)…',
   'desktop.execution.enterYourPreference': 'Enter your preference…',
+  'desktop.execution.ephemeralSecretInputNote': 'One-time input — hidden and never saved to disk.',
   'desktop.execution.executableFileDirectLaunchIs': 'Executable file: direct launch is disabled for safety.',
   'desktop.execution.executionTraceWaterfall': 'Execution trace waterfall',
   'desktop.execution.exitAnnotate': 'Exit annotate',

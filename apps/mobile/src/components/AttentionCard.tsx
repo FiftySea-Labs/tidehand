@@ -1223,6 +1223,9 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                       <TextInput
                         value={askTexts[q.id] ?? ''}
                         onChangeText={(txt) => setAskTexts((prev) => ({ ...prev, [q.id]: txt }))}
+                        secureTextEntry={q.isSecret === true}
+                        autoCorrect={!q.isSecret}
+                        autoCapitalize={q.isSecret ? 'none' : 'sentences'}
                         placeholder={translateAny('attention.ui.otherPlaceholder')}
                         placeholderTextColor={theme.colors.muted}
                         style={[

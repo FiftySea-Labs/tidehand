@@ -59,7 +59,7 @@ import {
   MAX_TRANSIENT_RUN_RETRIES,
   MAX_TRANSIENT_STEP_RETRIES,
 } from './stream-resilience';
-import { resolveLogicalToolName } from './dispatch-handoff';
+import { unwrapDeferredToolCall } from '../tools/redaction';
 import { resolveToolEffectClass } from './tool-effect';
 import {
   buildStepRelaySnapshot,
@@ -398,13 +398,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const isMutating = input.isMutatingTool
         ? input.isMutatingTool(tool.name, toolInput)
         : resolveToolEffectClass(tool, tool.name, toolInput, input.tools) === 'external_mutation';
+      const unwrapped = unwrapDeferredToolCall(tool.name, toolInput);
+      const askQs = unwrapped.effectiveName === 'ask_user' ? unwrapped.effectiveInput.questions : undefined;
+      const isSecretAsk = Array.isArray(askQs) && askQs.some((q) => record(q).isSecret === true);
       relayRecords.push({
         stepSeq: usageStepSeq,
         id: canonicalId,
         name: tool.name,
-        logicalName: resolveLogicalToolName(tool.name, toolInput),
+        logicalName: unwrapped.effectiveName,
         arguments: toolInput,
-        resultSummary: summarizeRelayToolResult(result, toolCallFailed),
+        resultSummary: isSecretAsk ? '[redacted secret input]' : summarizeRelayToolResult(result, toolCallFailed),
         isError: toolCallFailed,
         mutatingConfirmed: !toolCallFailed && isMutating,
       });

@@ -223,6 +223,8 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ],
   ['open_settings_link', () => 'Link to Settings'],
   ['ask_user', () => 'Ask user for clarification'],
+  ['withdraw_ask_user', () => 'Withdraw pending question'],
+  ['capture_screen', () => 'Capture screen'],
   ['request_user_location', () => 'Request user location'],
   ['offer_mobile_actions', () => 'Offer mobile quick actions'],
   ['vault_list', () => 'List Vault credentials'],

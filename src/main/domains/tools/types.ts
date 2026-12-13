@@ -3,6 +3,7 @@ import { MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../../context/tokens';
 import type {
   AttachmentMeta,
   AttachmentOrigin,
+  Data,
   HostError,
   Run,
   ToolAnnotations,
@@ -39,10 +40,12 @@ import type { Vault } from '../vault';
 import type { WaitsDomain } from '../waits';
 import type { WatchersDomain } from '../watchers';
 import type { createWebSearch } from '../web-search';
-import type { createInboundWebhooks } from '../webhooks';
-import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
+import type { NonBlockingInputScope, WithdrawNonBlockingInputResult } from '../../runtime/attention';
 import type { HtmlOffscreenRenderer } from '../html-offscreen-renderer';
 import type { DomainSecrets } from '../mcp';
+import type { ScreenCaptureHost } from '../screen-capture-tool';
+import type { createInboundWebhooks } from '../webhooks';
+import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
 import type { TccGuardHooks } from './tcc-guard';
 
 export type Outcome = { ok: true; result: unknown } | { ok: false; error: HostError };
@@ -94,6 +97,11 @@ export type ToolsExtras = {
   secrets?: DomainSecrets;
   htmlRenderer?: HtmlOffscreenRenderer;
   imageFetch?: typeof fetch;
+  screenCaptureHost?: ScreenCaptureHost;
+  nonBlockingAskUser?: {
+    create: (params: { run: Run; summary: string; details: Data }) => { id: string };
+    withdraw: (attentionId: string, scope: NonBlockingInputScope, reason?: string) => WithdrawNonBlockingInputResult;
+  };
 };
 
 export const MAX_WRITE_INPUT_CHARS = 2_100_000;

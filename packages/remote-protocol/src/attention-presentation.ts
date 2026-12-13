@@ -531,6 +531,7 @@ export interface AskUserQuestion {
   options?: AskUserOption[];
   required: boolean;
   allowOther?: boolean;
+  isSecret?: boolean;
 }
 
 /**
@@ -574,6 +575,7 @@ export function parseAskUserQuestions(raw: unknown): AskUserQuestion[] {
       ...(rawOptions && rawOptions.length > 0 ? { options: rawOptions } : {}),
       required: rec.required !== false,
       allowOther: rec.allowOther === true,
+      isSecret: rec.isSecret === true,
     });
   }
   return out;

@@ -82,6 +82,7 @@ const BUILTIN_READONLY_TOOLS = new Set([
   'html_preview',
   'proactive_recent_activity',
   'ask_user',
+  'capture_screen',
   'request_user_location',
   'open_settings_link',
   'render_html_preview',

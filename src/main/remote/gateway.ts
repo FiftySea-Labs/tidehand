@@ -577,6 +577,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'flows.saveLayout' ||
           action === 'flows.applyOps' ||
           action === 'flows.rollbackVersion' ||
+          action === 'flows.builder.send' ||
           action === 'flows.retrospective.apply' ||
           action === 'flows.retrospective.rollback' ||
           action === 'flows.retrospective.dismiss' ||
@@ -585,12 +586,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'flows.importFile'
         ) {
           const val = response.value as
-            | { id?: string; flow?: { id?: string }; suggestion?: { flowId?: string } }
+            | { id?: string; flow?: { id?: string }; suggestion?: { flowId?: string }; message?: { flowId?: string } }
             | undefined;
           const fid =
             val?.id ??
             val?.flow?.id ??
             val?.suggestion?.flowId ??
+            val?.message?.flowId ??
             (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
           eventBus.emitFlowsOverview('flow.run.changed', { ...(fid ? { flowId: fid } : {}) });
         } else if (action === 'schedules.runNow') {

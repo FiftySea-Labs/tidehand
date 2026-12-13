@@ -291,11 +291,16 @@ export function AttentionStructuredInput(props: {
                 <Show when={q.type === 'text'}>
                   <input
                     class="attention-text-input"
-                    type="text"
+                    type={q.isSecret ? 'password' : 'text'}
+                    autocomplete={q.isSecret ? 'off' : undefined}
+                    spellcheck={q.isSecret ? false : undefined}
                     placeholder={t('desktop.execution.typeYourAnswer')}
                     value={textValues()[q.id] ?? ''}
                     onInput={(e) => setTextValues((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                   />
+                  <Show when={q.isSecret}>
+                    <p class="attention-privacy-note">{t('desktop.execution.ephemeralSecretInputNote')}</p>
+                  </Show>
                 </Show>
               </div>
             )}

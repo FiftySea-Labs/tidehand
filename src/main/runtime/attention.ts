@@ -112,10 +112,41 @@ export type AttentionListener = {
   onSettled?(record: AttentionRecord): void;
 };
 
-export function createAttention(store: Store, getRun: (id: string) => Run | undefined, now: () => number) {
+export interface NonBlockingInputAnsweredPayload {
+  record: AttentionRecord;
+  run: Run;
+  answer: string;
+  origin?: Data;
+  callerOrigin?: Data;
+}
+
+export interface NonBlockingInputScope {
+  botId: string;
+  sessionId?: string;
+  principalId?: string;
+}
+
+export interface WithdrawNonBlockingInputResult {
+  attentionId: string;
+  withdrawn: boolean;
+  status: string;
+  version: number;
+}
+
+export interface CreateAttentionOptions {
+  onNonBlockingInputAnswered?: (payload: NonBlockingInputAnsweredPayload) => void | Promise<void>;
+}
+
+export function createAttention(
+  store: Store,
+  getRun: (id: string) => Run | undefined,
+  now: () => number,
+  options?: CreateAttentionOptions,
+) {
   const answers = new Map<string, (value: Data | undefined) => void>();
   const fullPayloads = new Map<string, string>();
   const listeners = new Set<AttentionListener>();
+  let onNonBlockingInputAnswered = options?.onNonBlockingInputAnswered;
 
   function close(record: AttentionRecord, status: string, value?: Data) {
     const updated = store.put<AttentionRecord>(STORE_TABLES.attention_requests, {
@@ -204,7 +235,12 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
       if (!record) throw new HostError('NOT_FOUND');
       const run = getRun(record.runId);
-      if (!run || isTerminalRunStatus(run.status) || record.status !== 'pending' || !answers.has(record.id)) {
+      const isNonBlockingInput = record.kind === 'input' && record.details?.nonBlocking === true;
+      if (
+        !run ||
+        record.status !== 'pending' ||
+        (!isNonBlockingInput && (isTerminalRunStatus(run.status) || !answers.has(record.id)))
+      ) {
         throw new HostError('ATTENTION_INACTIVE');
       }
       if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
@@ -227,24 +263,20 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (decision !== 'allow' && decision !== 'deny') throw new HostError('INVALID_INPUT');
       const isSecretHandoff = record.details.secretHandoff === true;
       const isEphemeralPrivacy = record.details.ephemeralPrivacy === true;
-      const shouldRedactAnswer = isSecretHandoff || isEphemeralPrivacy;
+      const hasSecretQuestion = record.details.hasSecretQuestion === true;
+      const shouldRedactAnswer = isSecretHandoff || isEphemeralPrivacy || hasSecretQuestion;
       const isRequesterOnly = record.details.requesterOnly === true;
-      if (isRequesterOnly) {
-        const runOwnerPrincipalId =
-          typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
-            ? run.request.origin.principalId.trim()
-            : 'owner';
-        const callerOrigin =
-          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-            ? (input.origin as Data)
-            : undefined;
-        const callerPrincipalId =
-          typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
-            ? callerOrigin.principalId.trim()
-            : 'owner';
-        if (callerPrincipalId !== runOwnerPrincipalId) {
-          throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
-        }
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const callerPrincipalId = resolveOriginPrincipalId(callerOrigin);
+      const runOwnerPrincipalId = resolveRunPrincipalId(run);
+      if (isRequesterOnly && callerPrincipalId !== runOwnerPrincipalId) {
+        throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
+      }
+      if (isNonBlockingInput && callerPrincipalId !== 'owner' && callerPrincipalId !== runOwnerPrincipalId) {
+        throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
       }
       const allowEmptyAnswer = record.details.allowEmptyAnswer === true;
       const answer = typeof input.answer === 'string' ? input.answer.trim() : '';
@@ -276,8 +308,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
           ? record.details.sessionScopeKey.trim()
           : undefined;
       const autoApprovedSiblings: AttentionRecord[] = [];
+      let settledRecord: AttentionRecord | undefined;
       const settled = store.transaction(() => {
-        const { updated } = close(record, decision === 'allow' ? 'approved' : 'denied');
+        const nextStatus = decision === 'allow' ? (isNonBlockingInput ? 'resolved' : 'approved') : 'denied';
+        const { updated } = close(record, nextStatus);
+        settledRecord = updated;
         const result = { id: record.id, version: updated.version };
         // Zero-touch secret handoff & ephemeral privacy invariant: NEVER persist plaintext credentials or location payloads to attention_responses.
         store.put('attention_responses', {
@@ -316,9 +351,30 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         }
         return result;
       });
-      answers.get(record.id)?.(value);
-      for (const sibling of autoApprovedSiblings) {
-        answers.get(sibling.id)?.({ decision: 'allow', rememberForSession: true });
+      if (isNonBlockingInput) {
+        if (decision === 'allow' && settledRecord && onNonBlockingInputAnswered) {
+          try {
+            const hookResult = onNonBlockingInputAnswered({
+              record: settledRecord,
+              run,
+              answer,
+              origin: run.request.origin,
+              callerOrigin,
+            });
+            if (hookResult && typeof (hookResult as Promise<void>).catch === 'function') {
+              void (hookResult as Promise<void>).catch(() => {
+                // Ignore async follow-up dispatch errors after attention is already resolved.
+              });
+            }
+          } catch {
+            // Ignore synchronous follow-up dispatch errors after attention is already resolved.
+          }
+        }
+      } else {
+        answers.get(record.id)?.(value);
+        for (const sibling of autoApprovedSiblings) {
+          answers.get(sibling.id)?.({ decision: 'allow', rememberForSession: true });
+        }
       }
       return settled;
     },
@@ -413,6 +469,8 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (
         d.secretHandoff === true ||
         d.ephemeralPrivacy === true ||
+        d.hasSecretQuestion === true ||
+        d.nonBlocking === true ||
         d.requesterOnly === true ||
         d.ownerDmOnly === true ||
         d.approvalRoute === 'owner_dm_only' ||
@@ -614,12 +672,73 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     resolveAskUserByMessage,
   });
 
+  function buildPendingRecord(
+    run: Run,
+    kind: AttentionRecord['kind'],
+    details: Data,
+    timestamp: number,
+  ): { record: AttentionRecord; fullRaw: string | undefined; expiresAt: number } {
+    const scheduleId = run.request.origin?.scheduleId;
+    const rule = typeof scheduleId === 'string' ? store.get(STORE_TABLES.schedules, scheduleId) : undefined;
+    const next = typeof rule?.nextAt === 'number' ? rule.nextAt : Infinity;
+    const expiresAt = typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
+    const { __fullRawArguments, ...cleanDetails } = details as Data & { __fullRawArguments?: unknown };
+    const lineageDetails = resolveAttentionRunLineage(store, run, getRun);
+    const mergedDetails: Data = {
+      ...lineageDetails,
+      ...cleanDetails,
+    };
+    let fullRaw = typeof __fullRawArguments === 'string' ? __fullRawArguments : undefined;
+    let enrichedDetails: Data = mergedDetails;
+    if (!extractAttentionPresentation(mergedDetails)) {
+      const executorItem = store.get<Item & { name?: string }>(
+        run.request.executor.kind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows,
+        run.request.executor.id,
+      );
+      const built = buildAttentionPresentation(mergedDetails, kind, {
+        executor: run.request.executor,
+        executorName: typeof executorItem?.name === 'string' ? executorItem.name : undefined,
+      });
+      enrichedDetails = {
+        ...mergedDetails,
+        presentation: built.presentation,
+      };
+      if (built.fullRawArguments && built.presentation.technical.truncated) {
+        fullRaw = built.fullRawArguments;
+      }
+    }
+    const record: AttentionRecord = {
+      id: randomUUID(),
+      version: 1,
+      runId: run.id,
+      kind,
+      status: 'pending',
+      details: enrichedDetails,
+      createdAt: timestamp,
+      expiresAt,
+    };
+    return { record, fullRaw, expiresAt };
+  }
+
+  function notifyCreated(record: AttentionRecord) {
+    for (const listener of listeners) {
+      try {
+        listener.onCreated?.(record);
+      } catch {
+        /* ignore listener errors */
+      }
+    }
+  }
+
   return {
     handlers,
     findEligibleAskUser,
     resolveAskUserByMessage,
+    setOnNonBlockingInputAnswered(handler: CreateAttentionOptions['onNonBlockingInputAnswered']) {
+      onNonBlockingInputAnswered = handler;
+    },
     get(attentionId: string) {
-      return store.get<AttentionRecord>('attention_requests', attentionId);
+      return store.get<AttentionRecord>(STORE_TABLES.attention_requests, attentionId);
     },
     subscribe(listener: AttentionListener) {
       listeners.add(listener);
@@ -627,53 +746,126 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         listeners.delete(listener);
       };
     },
-    ask(run: Run, kind: AttentionRecord['kind'], details: Data, signal: AbortSignal): Promise<Data> {
-      if (signal.aborted) return Promise.reject(new HostError('EXECUTION_CANCELLED'));
-      const timestamp = now();
-      const scheduleId = run.request.origin?.scheduleId;
-      const rule = typeof scheduleId === 'string' ? store.get('schedules', scheduleId) : undefined;
-      const next = typeof rule?.nextAt === 'number' ? rule.nextAt : Infinity;
-      const expiresAt =
-        typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
-      const { __fullRawArguments, ...cleanDetails } = details as Data & { __fullRawArguments?: unknown };
-      const lineageDetails = resolveAttentionRunLineage(store, run, getRun);
-      const mergedDetails: Data = {
-        ...lineageDetails,
-        ...cleanDetails,
-      };
-      let fullRaw = typeof __fullRawArguments === 'string' ? __fullRawArguments : undefined;
-      let enrichedDetails: Data = mergedDetails;
-      if (!extractAttentionPresentation(mergedDetails)) {
-        const executorItem = store.get<Item & { name?: string }>(
-          run.request.executor.kind === 'bot' ? 'bots' : 'flows',
-          run.request.executor.id,
-        );
-        const built = buildAttentionPresentation(mergedDetails, kind, {
-          executor: run.request.executor,
-          executorName: typeof executorItem?.name === 'string' ? executorItem.name : undefined,
+    createNonBlockingInput(run: Run, summary: string, details: Data): AttentionRecord {
+      if (details.hasSecretQuestion === true || details.ephemeralPrivacy === true || details.secretHandoff === true) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'nonBlocking',
+          reason: 'Non-blocking input cannot contain secret questions.',
         });
-        enrichedDetails = {
-          ...mergedDetails,
-          presentation: built.presentation,
-        };
-        if (built.fullRawArguments && built.presentation.technical.truncated) {
-          fullRaw = built.fullRawArguments;
-        }
       }
-      const record: AttentionRecord = {
-        id: randomUUID(),
-        version: 1,
-        runId: run.id,
-        kind,
-        status: 'pending',
-        details: enrichedDetails,
-        createdAt: timestamp,
-        expiresAt,
+      const timestamp = now();
+      const runPrincipalId = resolveRunPrincipalId(run);
+      const isNonOwner = runPrincipalId !== 'owner';
+      const nonBlockingDetails: Data = {
+        ...details,
+        type: typeof details.type === 'string' && details.type ? details.type : 'ask_user',
+        nonBlocking: true,
+        ...(isNonOwner ? { requesterOnly: true } : {}),
+        ...(run.request.origin ? { origin: run.request.origin } : {}),
+        ...(summary && !details.summary ? { summary } : {}),
+        ...(summary && !details.question ? { question: summary } : {}),
       };
+      const { record, fullRaw } = buildPendingRecord(run, 'input', nonBlockingDetails, timestamp);
       if (fullRaw !== undefined) {
         fullPayloads.set(record.id, fullRaw);
       }
-      store.put('attention_requests', record);
+      store.put(STORE_TABLES.attention_requests, record);
+      if (typeof store.afterCommit === 'function') {
+        store.afterCommit(() => notifyCreated(record));
+      } else {
+        notifyCreated(record);
+      }
+      return record;
+    },
+    withdrawNonBlockingInput(
+      attentionId: string,
+      scope: NonBlockingInputScope,
+      reason?: string,
+    ): WithdrawNonBlockingInputResult {
+      const scopeSessionId = typeof scope.sessionId === 'string' ? scope.sessionId.trim() : '';
+      if (!scopeSessionId) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'sessionId',
+          reason: 'Withdrawing a non-blocking ask_user card requires a sessionId.',
+        });
+      }
+      const record = store.get<AttentionRecord>(STORE_TABLES.attention_requests, attentionId);
+      if (!record) {
+        throw new HostError('NOT_FOUND', { attentionId, reason: 'Attention record not found.' });
+      }
+      if (record.kind !== 'input' || record.details?.type !== 'ask_user' || record.details?.nonBlocking !== true) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'attentionId',
+          reason: 'Only non-blocking ask_user attention cards can be withdrawn.',
+        });
+      }
+      const run = getRun(record.runId);
+      const ownerBotId =
+        run?.request.executor.kind === 'bot'
+          ? run.request.executor.id
+          : typeof record.details.rootBotId === 'string'
+            ? record.details.rootBotId
+            : undefined;
+      const ownerSessionId =
+        run?.request.target.sessionId ??
+        (typeof record.details.rootSessionId === 'string' ? record.details.rootSessionId : undefined);
+      if (!ownerBotId || ownerBotId !== scope.botId) {
+        throw new HostError('ACL_FORBIDDEN', {
+          attentionId,
+          reason: 'Cannot withdraw an attention card owned by another BOT.',
+        });
+      }
+      if (!ownerSessionId || ownerSessionId !== scopeSessionId) {
+        throw new HostError('ACL_FORBIDDEN', {
+          attentionId,
+          reason: 'Cannot withdraw an attention card owned by another session.',
+        });
+      }
+      const callerPrincipalId =
+        typeof scope.principalId === 'string' && scope.principalId.trim() ? scope.principalId.trim() : 'owner';
+      const cardPrincipalId = run
+        ? resolveRunPrincipalId(run)
+        : record.details.origin && typeof record.details.origin === 'object' && !Array.isArray(record.details.origin)
+          ? resolveOriginPrincipalId(record.details.origin as Data)
+          : undefined;
+      if (callerPrincipalId !== 'owner' && (!cardPrincipalId || cardPrincipalId !== callerPrincipalId)) {
+        throw new HostError('ACL_FORBIDDEN', {
+          attentionId,
+          reason: 'Cannot withdraw an attention card created by another principal.',
+        });
+      }
+      if (record.status !== 'pending') {
+        return {
+          attentionId: record.id,
+          withdrawn: record.status === 'cancelled' && record.details?.withdrawn === true,
+          status: record.status,
+          version: record.version,
+        };
+      }
+      const recordWithMeta: AttentionRecord = {
+        ...record,
+        details: {
+          ...record.details,
+          withdrawn: true,
+          ...(reason ? { withdrawReason: reason } : {}),
+        },
+      };
+      const { updated } = close(recordWithMeta, 'cancelled');
+      return {
+        attentionId: updated.id,
+        withdrawn: true,
+        status: updated.status,
+        version: updated.version,
+      };
+    },
+    ask(run: Run, kind: AttentionRecord['kind'], details: Data, signal: AbortSignal): Promise<Data> {
+      if (signal.aborted) return Promise.reject(new HostError('EXECUTION_CANCELLED'));
+      const timestamp = now();
+      const { record, fullRaw, expiresAt } = buildPendingRecord(run, kind, details, timestamp);
+      if (fullRaw !== undefined) {
+        fullPayloads.set(record.id, fullRaw);
+      }
+      store.put(STORE_TABLES.attention_requests, record);
       return new Promise<Data>((resolve, reject) => {
         const timeout = setTimeout(
           () => invalidate((item) => item.id === record.id, 'expired'),
@@ -688,17 +880,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
           else reject(new HostError(signal.aborted ? 'EXECUTION_CANCELLED' : 'ATTENTION_INACTIVE'));
         });
         signal.addEventListener('abort', cancel, { once: true });
-        for (const listener of listeners) {
-          try {
-            listener.onCreated?.(record);
-          } catch {
-            /* ignore listener errors */
-          }
-        }
+        notifyCreated(record);
       });
     },
     invalidateRun(runId: string) {
-      invalidate((record) => record.runId === runId, 'cancelled');
+      invalidate((record) => record.runId === runId && record.details?.nonBlocking !== true, 'cancelled');
     },
     /**
      * Auto-settles eligible pending owner approvals for a BOT or Flow that was
@@ -723,7 +909,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       invalidate((record) => record.expiresAt !== undefined && now() >= record.expiresAt, 'expired');
     },
     recover() {
-      invalidate(() => true, 'cancelled');
+      invalidate((record) => record.details?.nonBlocking !== true, 'cancelled');
     },
   };
 }
