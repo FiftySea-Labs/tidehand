@@ -1,5 +1,6 @@
 import type { UnifiedInboxItem, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Sidebar } from '../../src/renderer/app/Sidebar';
 import { InboxPage } from '../../src/renderer/features/operations/inbox/InboxPage';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -152,25 +153,145 @@ describe('InboxPage', () => {
     expect(view.container.querySelector('.uinbox-batch-bar')).not.toBeNull();
   });
 
-  it('switches cleanly between Pending, Unread, and Handled tabs', async () => {
+  it('renders two tabs (Pending with combined count, Handled), merges unread replies as the 4th section, and supports mixed selection + filtered mark-all-read', async () => {
+    const calls: Array<{ action: string; payload: unknown }> = [];
     view = renderWithProviders(() => <InboxPage />, {
       handlers: {
         'inbox.snapshot': () => makeSnapshot(),
         'bots.list': () => [{ id: 'bot-1', name: 'Ops BOT', archived: false }],
+        'inbox.batchAction': (payload) => {
+          calls.push({ action: 'inbox.batchAction', payload });
+          return { action: 'mark_read', results: [], appliedCount: 1, failedCount: 0, undoToken: 'undo-1' };
+        },
+        'inbox.markAllRead': (payload) => {
+          calls.push({ action: 'inbox.markAllRead', payload });
+          return { markedCount: 1, undoToken: 'undo-all' };
+        },
       },
     });
     await flushUi(5);
 
+    // Two top-level tabs: Pending (3 triage + 2 unread = 5) and Handled.
     const tabButtons = Array.from(view.container.querySelectorAll('.uinbox-title-group button')) as HTMLButtonElement[];
-    expect(tabButtons).toHaveLength(3);
+    expect(tabButtons).toHaveLength(2);
+    expect(tabButtons[0]!.textContent).toContain('5');
 
-    tabButtons[1]!.click();
-    await flushUi();
+    // Unread replies render directly in Pending after decide > fix > suggest.
+    const sectionHeads = Array.from(view.container.querySelectorAll('section.uinbox-section h2.uinbox-section-head'));
+    expect(sectionHeads).toHaveLength(4);
     expect(view.container.textContent).toContain('All staging checks passed.');
 
-    tabButtons[2]!.click();
+    // Mixed selection: select a suggest card AND an unread row simultaneously.
+    const suggestCheckbox = view.container.querySelector(
+      'article.uinbox-card[data-item-id="inbox-suggest-1"] input.uinbox-checkbox',
+    ) as HTMLInputElement;
+    const unreadCheckbox = view.container.querySelector(
+      '.uinbox-unread-row[data-item-id="unread-1"] input.uinbox-checkbox',
+    ) as HTMLInputElement;
+    suggestCheckbox.click();
+    unreadCheckbox.click();
+    await flushUi();
+
+    const batchBar = view.container.querySelector('.uinbox-batch-bar');
+    expect(batchBar?.textContent).toContain('Dismiss (1)');
+    expect(batchBar?.textContent).toContain('Mark read (1)');
+
+    // Clicking Mark all read in the Unread section header dispatches inbox.markAllRead when unfiltered.
+    const unreadSection = view.container.querySelector('section.uinbox-section[data-section-group="unread"]');
+    const markAllBtn = unreadSection?.querySelector('.uinbox-section-head-split button') as HTMLButtonElement | null;
+    expect(markAllBtn?.textContent).toContain('Mark all read');
+    markAllBtn!.click();
+    await flushUi();
+    expect(calls.some((c) => c.action === 'inbox.markAllRead')).toBe(true);
+
+    // Switching to Handled tab shows resolved items.
+    const liveTabButtons = Array.from(
+      view.container.querySelectorAll('.uinbox-title-group button'),
+    ) as HTMLButtonElement[];
+    liveTabButtons[1]!.click();
     await flushUi();
     expect(view.container.textContent).toContain('Previous deploy check');
+  });
+
+  it('scopes Unread section Mark all read to visible filtered rows when a source filter is active', async () => {
+    const now = Date.now();
+    const calls: Array<{ action: string; payload: unknown }> = [];
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 1,
+      generatedAt: now,
+      items: [],
+      unreadConversations: [
+        {
+          id: 'unread:bot:bot-1:sess-1',
+          entityKind: 'bot',
+          entityId: 'bot-1',
+          entityName: 'Alpha BOT',
+          sessionId: 'sess-1',
+          sessionTitle: 'Morning brief',
+          unreadCount: 1,
+          lastMessageAt: now - 1_000,
+          preview: 'Alpha reply',
+        },
+        {
+          id: 'unread:bot:bot-2:sess-2',
+          entityKind: 'bot',
+          entityId: 'bot-2',
+          entityName: 'Beta BOT',
+          sessionId: 'sess-2',
+          sessionTitle: 'Nightly check',
+          unreadCount: 1,
+          lastMessageAt: now - 2_000,
+          preview: 'Beta reply',
+        },
+      ],
+      resolved: [],
+      counts: { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: 2 },
+    };
+
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [
+          { id: 'bot-1', name: 'Alpha BOT', archived: false },
+          { id: 'bot-2', name: 'Beta BOT', archived: false },
+        ],
+        'inbox.batchAction': (payload) => {
+          calls.push({ action: 'inbox.batchAction', payload });
+          return { action: 'mark_read', results: [], appliedCount: 1, failedCount: 0, undoToken: 'undo-filtered' };
+        },
+        'inbox.markAllRead': (payload) => {
+          calls.push({ action: 'inbox.markAllRead', payload });
+          return { markedCount: 2, undoToken: 'undo-all' };
+        },
+      },
+    });
+    await flushUi(5);
+
+    const filterBtns = Array.from(view.container.querySelectorAll('.uinbox-filter-pill')) as HTMLButtonElement[];
+    const alphaFilter = filterBtns.find((btn) => btn.textContent?.includes('Alpha BOT'));
+    expect(alphaFilter).toBeDefined();
+    alphaFilter!.click();
+    await flushUi();
+
+    expect(view.container.textContent).toContain('Alpha reply');
+    expect(view.container.textContent).not.toContain('Beta reply');
+
+    const markAllBtn = view.container.querySelector(
+      'section.uinbox-section[data-section-group="unread"] .uinbox-section-head-split button',
+    ) as HTMLButtonElement | null;
+    markAllBtn!.click();
+    await flushUi();
+
+    expect(calls).toEqual([
+      {
+        action: 'inbox.batchAction',
+        payload: {
+          action: 'mark_read',
+          targets: [{ itemId: 'unread:bot:bot-1:sess-1' }],
+        },
+      },
+    ]);
   });
 
   it('routes remote_privilege_elevated Open settings action to settings/remote', async () => {
@@ -575,5 +696,39 @@ describe('InboxPage', () => {
     await flushUi();
     expect(sub?.classList.contains('is-clamped')).toBe(false);
     expect(toggleBtn?.textContent).toContain('Show less');
+  });
+
+  it('renders Sidebar two-tier inbox badge: numeric pill for actionable, quiet dot for unread-only, hidden when clear', async () => {
+    const baseProps = {
+      page: 'bots',
+      kind: 'bots' as const,
+      desktop: true,
+      examples: false,
+      bots: [],
+      flows: [],
+      onKindChange: () => {},
+      onSearch: () => {},
+      onNew: () => {},
+      onToggleExamples: () => {},
+      onNavigate: () => {},
+    };
+
+    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={3} inboxUnreadCount={5} />);
+    await flushUi();
+    expect(view.container.querySelector('.sidebar-inbox-badge')?.textContent).toBe('3');
+    expect(view.container.querySelector('.sidebar-inbox-dot')).toBeNull();
+    view.unmount();
+
+    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={0} inboxUnreadCount={4} />);
+    await flushUi();
+    expect(view.container.querySelector('.sidebar-inbox-badge')).toBeNull();
+    expect(view.container.querySelector('.sidebar-inbox-dot')).not.toBeNull();
+    expect(view.container.querySelector('#workspace-inbox')?.getAttribute('aria-label')).toContain('4');
+    view.unmount();
+
+    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={0} inboxUnreadCount={0} />);
+    await flushUi();
+    expect(view.container.querySelector('.sidebar-inbox-badge')).toBeNull();
+    expect(view.container.querySelector('.sidebar-inbox-dot')).toBeNull();
   });
 });

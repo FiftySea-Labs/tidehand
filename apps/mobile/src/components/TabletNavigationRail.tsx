@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { resolveInboxNavBadge } from '@tidehand/remote-protocol';
 import type { TabletDomain } from '../features/navigation/tabletShell';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -12,7 +13,9 @@ interface RailDestination {
   domain: Exclude<TabletDomain, 'modal'>;
   icon: ReiconName;
   label: string;
+  accessibilityLabel?: string;
   badge?: number;
+  badgeDot?: boolean;
   testID: string;
 }
 
@@ -25,12 +28,19 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
   activeDomain: TabletDomain;
   language: MobileLanguage;
   pendingAttentionCount: number;
+  inboxUnreadCount?: number;
   showLibrary: boolean;
   onSelectDomain: (domain: Exclude<TabletDomain, 'modal'>) => void;
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
-  const { activeDomain, language, pendingAttentionCount, showLibrary, onSelectDomain } = props;
+  const { activeDomain, language, pendingAttentionCount, inboxUnreadCount = 0, showLibrary, onSelectDomain } = props;
+  const inboxBadge = resolveInboxNavBadge({ actionable: pendingAttentionCount, unread: inboxUnreadCount });
+  const inboxAccessibilityLabel = inboxBadge.count
+    ? tMobile(language, 'inbox.badge.aria', { count: inboxBadge.count })
+    : inboxBadge.dot
+      ? tMobile(language, 'inbox.badge.unreadAria', { count: inboxBadge.unread })
+      : translateMobile(language, 'tabInbox');
 
   const primaryDestinations: RailDestination[] = [
     {
@@ -61,7 +71,9 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       domain: 'inbox',
       icon: 'inbox',
       label: translateMobile(language, 'tabInbox'),
-      badge: pendingAttentionCount > 0 ? pendingAttentionCount : undefined,
+      accessibilityLabel: inboxAccessibilityLabel,
+      badge: inboxBadge.count,
+      badgeDot: inboxBadge.dot,
       testID: 'tabletRail.inbox',
     },
   ];
@@ -91,7 +103,7 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
         testID={item.testID}
         accessibilityRole="button"
         accessibilityState={active ? { selected: true } : {}}
-        accessibilityLabel={item.label}
+        accessibilityLabel={item.accessibilityLabel ?? item.label}
         onPress={() => {
           if (Platform.OS === 'ios') {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -122,6 +134,16 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
                 {item.badge > 99 ? '99+' : String(item.badge)}
               </Text>
             </View>
+          ) : item.badgeDot ? (
+            <View
+              style={[
+                styles.badgeDot,
+                {
+                  backgroundColor: theme.colors.action,
+                  borderColor: theme.colors.surface,
+                },
+              ]}
+            />
           ) : null}
         </View>
         <Text
@@ -239,6 +261,15 @@ const styles = StyleSheet.create({
   badgeText: {
     fontSize: 9.5,
     fontWeight: '700',
+  },
+  badgeDot: {
+    position: 'absolute',
+    top: -1,
+    right: -3,
+    width: 9,
+    height: 9,
+    borderRadius: 999,
+    borderWidth: 1.5,
   },
   label: {
     fontSize: 10.5,

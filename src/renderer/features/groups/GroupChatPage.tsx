@@ -27,6 +27,7 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
@@ -229,20 +230,25 @@ export function GroupChatPage(props: {
     },
   );
 
-  // Automatically mark unread completed group sessions as read when opened.
+  const windowFocused = useDocumentVisibleFocused();
+
+  // Automatically mark unread group sessions as read when opened while the window is visible and focused.
   createEffect(
     () => {
       const sid = selectedSessionId();
       const activeSession = (sessions.data() ?? []).find((s) => s.id === sid);
+      const unread =
+        typeof activeSession?.runtimeSummary?.hasUnreadMessage === 'boolean'
+          ? activeSession.runtimeSummary.hasUnreadMessage
+          : Boolean(activeSession?.runtimeSummary?.unreadDone);
       return {
         sid,
-        unread:
-          Boolean(activeSession?.runtimeSummary?.hasUnreadMessage) ||
-          Boolean(activeSession?.runtimeSummary?.unreadDone),
+        unread,
+        active: windowFocused(),
       };
     },
-    ({ sid, unread }) => {
-      if (!sid || !unread) return;
+    ({ sid, unread, active }) => {
+      if (!sid || !unread || !active) return;
       void invoke('groupChats.sessions.markRead', { groupChatId: props.groupChat.id, groupSessionId: sid })
         .then(() => refreshHostViews())
         .catch(() => {});

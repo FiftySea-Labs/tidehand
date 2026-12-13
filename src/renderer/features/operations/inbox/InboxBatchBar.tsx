@@ -73,8 +73,12 @@ export function InboxBatchBar(props: {
         >
           <span class="uinbox-batch-count">{translate('inbox.batch.selected', { count: selectedCount() })}</span>
 
-          <Show when={props.selectedUnreadIds.length > 0 && props.selectedItems.length === 0}>
-            <Action primary disabled={props.busy} onClick={() => props.onBatchAction('mark_read')}>
+          <Show when={props.selectedUnreadIds.length > 0}>
+            <Action
+              primary={props.selectedItems.length === 0}
+              disabled={props.busy}
+              onClick={() => props.onBatchAction('mark_read')}
+            >
               {translate('inbox.batch.markRead', { count: props.selectedUnreadIds.length })}
             </Action>
           </Show>

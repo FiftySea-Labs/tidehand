@@ -64,7 +64,7 @@ import {
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
 import { sendGroupMessageWithRollback } from '../../../src/features/groups/groupSendHelper';
-import { shouldAutoMarkSessionRead } from '../../../src/features/inbox/unreadSyncHelpers';
+import { useAutoMarkSessionRead } from '../../../src/features/inbox/useAutoMarkSessionRead';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
@@ -246,21 +246,14 @@ export default function GroupChatScreen() {
   const trayContextRefsCountRef = useRef(composerKit.trayContextRefs.length);
   trayContextRefsCountRef.current = composerKit.trayContextRefs.length;
 
-  // Automatically mark unread group sessions read when the screen is focused and online,
-  // including sessions with unread bot messages while another round is active.
-  const shouldMarkActiveSessionRead = shouldAutoMarkSessionRead(activeSession);
-  useEffect(() => {
-    if (
-      !isFocused ||
-      connectionState.kind !== 'online' ||
-      !decodedId ||
-      !activeSessionId ||
-      !shouldMarkActiveSessionRead
-    ) {
-      return;
-    }
-    void markGroupSessionRead(decodedId, activeSessionId);
-  }, [activeSessionId, connectionState.kind, decodedId, isFocused, markGroupSessionRead, shouldMarkActiveSessionRead]);
+  useAutoMarkSessionRead({
+    isFocused,
+    online: connectionState.kind === 'online',
+    entityId: decodedId,
+    sessionId: activeSessionId,
+    session: activeSession,
+    markRead: markGroupSessionRead,
+  });
 
   function flashNotice(text: string) {
     setNotice(text);

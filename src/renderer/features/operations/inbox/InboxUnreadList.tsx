@@ -8,12 +8,15 @@ import { timestamp } from '../../../ui/live';
 
 export function InboxUnreadList(props: {
   items: readonly UnreadConversationItem[];
+  leavingIds?: ReadonlySet<string>;
   selectedIds: ReadonlySet<string>;
   focusedId?: string;
   busy: boolean;
   onToggleSelect: (id: string, shiftKey?: boolean) => void;
   onMarkOneRead: (item: UnreadConversationItem) => void;
   onFocusItem: (id: string) => void;
+  onPointerEnterActions?: () => void;
+  onPointerLeaveActions?: () => void;
   setRowRef: (id: string, el: HTMLElement | undefined) => void;
 }) {
   const { t, language } = usePreferences();
@@ -29,54 +32,86 @@ export function InboxUnreadList(props: {
     <div class="uinbox-unread-list">
       <For each={props.items}>
         {(item) => {
-          const selected = () => props.selectedIds.has(item.id);
-          const focused = () => props.focusedId === item.id;
+          const leaving = () => Boolean(props.leavingIds?.has(item.id));
+          const selected = () => !leaving() && props.selectedIds.has(item.id);
+          const focused = () => !leaving() && props.focusedId === item.id;
           return (
             <div
               ref={(el) => props.setRowRef(item.id, el)}
               class="uinbox-unread-row"
               data-item-id={item.id}
+              data-leaving={leaving() ? 'true' : undefined}
               data-selected={selected() ? 'true' : undefined}
               data-focused={focused() ? 'true' : undefined}
-              tabindex={-1}
-              onFocus={() => props.onFocusItem(item.id)}
+              tabindex={leaving() ? undefined : -1}
+              onFocus={() => {
+                if (!leaving()) props.onFocusItem(item.id);
+              }}
             >
-              <input
-                type="checkbox"
-                class="uinbox-checkbox"
-                checked={selected()}
-                aria-label={item.entityName}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onToggleSelect(item.id, e.shiftKey);
-                }}
-              />
-              <span class="uinbox-entity-icon" aria-hidden="true">
-                <Icon name={item.entityKind === 'group' ? 'user' : 'chat'} size="sm" />
-              </span>
-              <a class="uinbox-unread-main" href={linkFor(item)}>
-                <div class="uinbox-unread-head">
-                  <span class="uinbox-unread-title">
-                    <span class="uinbox-unread-dot" aria-hidden="true" />
-                    <span>{item.entityName}</span>
-                    <Show when={item.sessionTitle && item.sessionTitle !== item.entityName}>
-                      <span class="uinbox-meta-sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span class="uinbox-meta-sub">{item.sessionTitle}</span>
-                    </Show>
-                  </span>
-                  <span class="uinbox-age">{timestamp(item.lastMessageAt, language())}</span>
+              <Show
+                when={!leaving()}
+                fallback={
+                  <>
+                    <span class="uinbox-entity-icon" aria-hidden="true">
+                      <Icon name={item.entityKind === 'group' ? 'user' : 'chat'} size="sm" />
+                    </span>
+                    <div class="uinbox-unread-leaving-copy">
+                      <span class="uinbox-entity-name">{item.entityName}</span>
+                      <Show when={item.sessionTitle && item.sessionTitle !== item.entityName}>
+                        <span class="uinbox-meta-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span class="uinbox-meta-sub">{item.sessionTitle}</span>
+                      </Show>
+                    </div>
+                    <span class="uinbox-handled-pill">
+                      <Icon name="check" size="xs" />
+                      <span>{translate('inbox.status.markedRead')}</span>
+                    </span>
+                  </>
+                }
+              >
+                <input
+                  type="checkbox"
+                  class="uinbox-checkbox"
+                  checked={selected()}
+                  aria-label={item.entityName}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onToggleSelect(item.id, e.shiftKey);
+                  }}
+                />
+                <span class="uinbox-entity-icon" aria-hidden="true">
+                  <Icon name={item.entityKind === 'group' ? 'user' : 'chat'} size="sm" />
+                </span>
+                <a class="uinbox-unread-main" href={linkFor(item)}>
+                  <div class="uinbox-unread-head">
+                    <span class="uinbox-unread-title">
+                      <span class="uinbox-unread-dot" aria-hidden="true" />
+                      <span class="uinbox-unread-name">{item.entityName}</span>
+                      <Show when={item.sessionTitle && item.sessionTitle !== item.entityName}>
+                        <span class="uinbox-meta-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span class="uinbox-meta-sub">{item.sessionTitle}</span>
+                      </Show>
+                    </span>
+                    <span class="uinbox-age">{timestamp(item.lastMessageAt, language())}</span>
+                  </div>
+                  <Show when={item.preview}>
+                    <span class="uinbox-unread-preview">{item.preview}</span>
+                  </Show>
+                </a>
+                <div
+                  class="uinbox-unread-hover-btn"
+                  onPointerEnter={() => props.onPointerEnterActions?.()}
+                  onPointerLeave={() => props.onPointerLeaveActions?.()}
+                >
+                  <Action disabled={props.busy} onClick={() => props.onMarkOneRead(item)}>
+                    {translate('inbox.action.markRead')}
+                  </Action>
                 </div>
-                <Show when={item.preview}>
-                  <span class="uinbox-unread-preview">{item.preview}</span>
-                </Show>
-              </a>
-              <div class="uinbox-unread-hover-btn">
-                <Action disabled={props.busy} onClick={() => props.onMarkOneRead(item)}>
-                  {translate('inbox.action.markRead')}
-                </Action>
-              </div>
+              </Show>
             </div>
           );
         }}

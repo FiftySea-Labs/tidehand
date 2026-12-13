@@ -38,6 +38,7 @@ import {
 } from '../library/library-helpers';
 import type { BotInspectorSubpage } from './BotInspector';
 import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
+import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { AttentionItem } from '../operations/live-types';
@@ -635,7 +636,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     }
   }
 
-  // Automatically mark unread completed conversations as read when opened/viewed.
+  const windowFocused = useDocumentVisibleFocused();
+
+  // Automatically mark unread completed conversations as read when opened/viewed
+  // while the window is visible and actively focused.
   createEffect(
     () => {
       const cur = session();
@@ -649,10 +653,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       return {
         sid: selected(),
         unread,
+        active: windowFocused(),
       };
     },
-    ({ sid, unread }) => {
-      if (!sid || !unread) return;
+    ({ sid, unread, active }) => {
+      if (!sid || !unread || !active) return;
       void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })
         .then(() => refreshHostViews())
         .catch(() => {});

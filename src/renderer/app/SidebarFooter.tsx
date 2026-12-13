@@ -15,6 +15,7 @@ export function SidebarFooter(props: {
   desktop: boolean;
   examples: boolean;
   attentionCount: number;
+  inboxUnreadCount?: number;
   activeHostId: string | 'local';
   remoteHosts: readonly RemoteHostPublicEntry[];
   onSelectHost?: (hostId: string | 'local') => void;
@@ -149,7 +150,14 @@ export function SidebarFooter(props: {
         <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
           <Icon name="layers" />
           <span>{t('desktop.base.workspaceMenu')}</span>
-          <Show when={props.attentionCount}>
+          <Show
+            when={props.attentionCount}
+            fallback={
+              <Show when={(props.inboxUnreadCount ?? 0) > 0}>
+                <span class="nav-unread-dot" aria-hidden="true" />
+              </Show>
+            }
+          >
             <span class="nav-count" aria-label={`${t('desktop.base.inbox')} ${props.attentionCount}`}>
               {props.attentionCount}
             </span>
@@ -167,7 +175,14 @@ export function SidebarFooter(props: {
               >
                 <Icon name={item.icon} />
                 <span>{t(`desktop.base.${item.key}`)}</span>
-                <Show when={item.key === 'inbox' && props.attentionCount}>
+                <Show
+                  when={item.key === 'inbox' && props.attentionCount}
+                  fallback={
+                    <Show when={item.key === 'inbox' && (props.inboxUnreadCount ?? 0) > 0}>
+                      <span class="nav-unread-dot" aria-hidden="true" />
+                    </Show>
+                  }
+                >
                   <span class="nav-count">{props.attentionCount}</span>
                 </Show>
               </a>

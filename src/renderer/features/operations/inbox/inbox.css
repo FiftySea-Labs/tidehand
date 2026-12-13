@@ -143,6 +143,17 @@
   color: var(--muted);
 }
 
+.uinbox-section-head-split {
+  justify-content: space-between;
+}
+
+.uinbox-section-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .uinbox-group-dot {
   width: 6px;
   height: 6px;
@@ -161,6 +172,10 @@
 
 .uinbox-group-dot[data-group="suggest"] {
   background: var(--status-info);
+}
+
+.uinbox-group-dot[data-group="unread"] {
+  background: var(--action);
 }
 
 .uinbox-section-count {
@@ -759,38 +774,72 @@
   overflow-y: auto;
 }
 
-/* Unread conversations list */
+/* Unread conversations list — lightweight L1 surface below L2/L3 triage cards */
 .uinbox-unread-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .uinbox-unread-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid transparent;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
   background: transparent;
   transition:
     background-color var(--motion-fast, 150ms) var(--ease-out, ease),
-    border-color var(--motion-fast, 150ms) var(--ease-out, ease);
+    opacity var(--motion-base, 220ms) var(--ease-out, ease);
 }
 
-.uinbox-unread-row:hover {
+.uinbox-unread-row:last-child {
+  border-bottom: 0;
+}
+
+.uinbox-unread-row:hover:not([data-leaving="true"]) {
   background: var(--quiet);
 }
 
 .uinbox-unread-row[data-selected="true"] {
   background: var(--raised);
-  border-color: var(--action);
 }
 
 .uinbox-unread-row[data-focused="true"] {
   outline: 2px solid var(--action);
-  outline-offset: 1px;
+  outline-offset: -2px;
+}
+
+.uinbox-unread-row[data-leaving="true"] {
+  opacity: 0.56;
+  pointer-events: none;
+}
+
+.uinbox-unread-leaving-copy {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.uinbox-unread-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uinbox-empty-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
 }
 
 .uinbox-unread-main {

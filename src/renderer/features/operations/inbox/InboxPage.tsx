@@ -1,7 +1,7 @@
 import {
-  formatLocalizedInboxTitle,
+  computeUnifiedInboxPendingCount,
   inboxEntityKey,
-  resolveInboxItemKindLabelKey,
+  UNIFIED_INBOX_DISPLAY_GROUPS,
   UNIFIED_INBOX_GROUPS,
   type InboxBatchActionResponse,
   type InboxBatchActionType,
@@ -9,7 +9,7 @@ import {
   type InboxMarkAllReadResponse,
   type InboxUndoResponse,
   type ResolvedInboxItem,
-  type UnifiedInboxGroup,
+  type UnifiedInboxDisplayGroup,
   type UnifiedInboxItem,
   type UnifiedInboxSnapshot,
   type UnreadConversationItem,
@@ -19,16 +19,22 @@ import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId 
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../../ui/components';
-import { ErrorNotice, Loading, timestamp } from '../../../ui/live';
+import { ErrorNotice, Loading } from '../../../ui/live';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
 import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './FlowOptimizationBody';
+import { InboxHandledList } from './InboxHandledList';
 import type { InboxItemHandlers } from './InboxItemBody';
 import { InboxTriageCard, sourceLinkForItem } from './InboxTriageCard';
 import { InboxUnreadList } from './InboxUnreadList';
 import { createLeavingTracker } from './useLeaving';
 import './inbox.css';
 
-type InboxTab = 'pending' | 'unread' | 'handled';
+type InboxTab = 'pending' | 'handled';
+
+interface FrozenInboxView {
+  items: readonly UnifiedInboxItem[];
+  unread: readonly UnreadConversationItem[];
+}
 
 const UNDO_TOAST_MS = 5_000;
 
@@ -43,24 +49,24 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
 
 /**
  * Unified Desktop Operations Inbox (`/inbox`):
- * - 3 priority groups (`decide > fix > suggest`) + `Unread` + `Handled`
- * - Zero nested chrome single-container triage cards
- * - 900ms anti-misclick grace strip + pointer-hover layout freeze
+ * - Two-tab layout (`Pending` | `Handled`) with 4 priority groups (`decide > fix > suggest > unread`)
+ * - Zero nested chrome single-container triage cards + lightweight L1 unread reply rows
+ * - 900ms anti-misclick grace strip + pointer-hover layout freeze across triage & unread rows
  * - Conflict-free keyboard triage (`↑↓`/`J`/`K`, `X`, `Shift+↑↓`, `E`, `R`, `O`, `⌘Z`, `Esc`)
- * - Strict D2-A batch safety (never batch-approves `decide` items)
+ * - Strict D2-A batch safety (never batch-approves `decide` items; allows mixed non-high-risk & unread selection)
  */
 export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void }) {
-  const { t, language } = usePreferences();
+  const { t } = usePreferences();
   const translate = (key: string, params?: Record<string, string | number>) =>
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
 
   const [tab, setTab] = createSignal<InboxTab>('pending');
   const [sourceFilter, setSourceFilter] = createSignal<string>('all');
-  const [groupFilter, setGroupFilter] = createSignal<UnifiedInboxGroup | 'all'>('all');
+  const [groupFilter, setGroupFilter] = createSignal<UnifiedInboxDisplayGroup | 'all'>('all');
   const [selectedIds, setSelectedIds] = createSignal<ReadonlySet<string>>(new Set());
   const [focusedId, setFocusedId] = createSignal<string | undefined>(undefined);
   const [undoToast, setUndoToast] = createSignal<UndoToastState | undefined>(undefined);
-  const [hoverFrozenItems, setHoverFrozenItems] = createSignal<readonly UnifiedInboxItem[] | undefined>(undefined);
+  const [hoverFrozen, setHoverFrozen] = createSignal<FrozenInboxView | undefined>(undefined);
 
   let lastToggledId: string | undefined;
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,25 +105,38 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   const resolvedItems = () => snapshotQuery.data()?.resolved ?? [];
   const counts = () =>
     snapshotQuery.data()?.counts ?? { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: 0 };
+  const pendingTabCount = () => computeUnifiedInboxPendingCount(counts());
 
-  // Pointer-hover layout freeze: when hovering over an active card, hold row order steady
-  // and reveal a subtle "+N new pending · Refresh" pill instead of shifting rows under cursor.
+  // Pointer-hover layout freeze: when hovering over an active card or unread row action,
+  // hold row order steady and reveal a subtle "+N new pending · Refresh" pill instead of shifting rows under cursor.
   const displayBaseItems = createMemo<readonly UnifiedInboxItem[]>(() => {
-    const frozen = hoverFrozenItems();
+    const frozen = hoverFrozen()?.items;
     if (!frozen) return liveItems();
     const liveById = new Map(liveItems().map((item) => [item.id, item]));
-    // Keep existing items in frozen order if still live; resolved items drop through to `leaving`.
     return frozen.map((item) => liveById.get(item.id)).filter((item): item is UnifiedInboxItem => Boolean(item));
   });
 
+  const displayBaseUnread = createMemo<readonly UnreadConversationItem[]>(() => {
+    const frozen = hoverFrozen()?.unread;
+    if (!frozen) return unreadItems();
+    const liveById = new Map(unreadItems().map((item) => [item.id, item]));
+    return frozen.map((item) => liveById.get(item.id)).filter((item): item is UnreadConversationItem => Boolean(item));
+  });
+
   const deferredNewCount = createMemo(() => {
-    const frozen = hoverFrozenItems();
+    const frozen = hoverFrozen();
     if (!frozen) return 0;
-    const frozenIds = new Set(frozen.map((item) => item.id));
-    return liveItems().filter((item) => !frozenIds.has(item.id)).length;
+    const frozenItemIds = new Set(frozen.items.map((item) => item.id));
+    const frozenUnreadIds = new Set(frozen.unread.map((item) => item.id));
+    return (
+      liveItems().filter((item) => !frozenItemIds.has(item.id)).length +
+      unreadItems().filter((item) => !frozenUnreadIds.has(item.id)).length
+    );
   });
 
   const leavingMap = createLeavingTracker(displayBaseItems);
+  const leavingUnreadMap = createLeavingTracker(displayBaseUnread);
+  const leavingUnreadIds = createMemo(() => new Set(leavingUnreadMap().keys()));
 
   const visibleWithLeaving = createMemo<UnifiedInboxItem[]>(() => {
     const base = displayBaseItems();
@@ -132,12 +151,32 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     return merged;
   });
 
-  // Dynamic source filter pills (only shown when >= 2 distinct sources exist)
+  const visibleUnreadWithLeaving = createMemo<UnreadConversationItem[]>(() => {
+    const base = displayBaseUnread();
+    const seen = new Set(base.map((i) => i.id));
+    const merged: UnreadConversationItem[] = [...base];
+    for (const gone of leavingUnreadMap().values()) {
+      if (!seen.has(gone.id)) {
+        seen.add(gone.id);
+        merged.push(gone);
+      }
+    }
+    return merged;
+  });
+
+  // Dynamic source filter pills aggregating both triage items and unread conversations
   const sourceOptions = createMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
     for (const item of visibleWithLeaving()) {
       const key = item.entity.kind === 'system' ? 'system' : inboxEntityKey(item.entity);
       const label = item.entity.kind === 'system' ? translate('inbox.filter.system') : item.entity.name;
+      const existing = map.get(key);
+      if (existing) existing.count += 1;
+      else map.set(key, { key, label, count: 1 });
+    }
+    for (const unread of visibleUnreadWithLeaving()) {
+      const key = inboxEntityKey({ kind: unread.entityKind, id: unread.entityId });
+      const label = unread.entityName;
       const existing = map.get(key);
       if (existing) existing.count += 1;
       else map.set(key, { key, label, count: 1 });
@@ -150,6 +189,15 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     ({ activeSource, opts }) => {
       if (activeSource !== 'all' && !opts.some((opt) => opt.key === activeSource)) {
         setSourceFilter('all');
+      }
+    },
+  );
+
+  createEffect(
+    () => ({ activeGroup: groupFilter(), c: counts() }),
+    ({ activeGroup, c }) => {
+      if (activeGroup !== 'all' && c[activeGroup] === 0) {
+        setGroupFilter('all');
       }
     },
   );
@@ -167,6 +215,18 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     }),
   );
 
+  const filteredUnread = createMemo(() => {
+    const grp = groupFilter();
+    if (grp !== 'all' && grp !== 'unread') return [];
+    const src = sourceFilter();
+    return visibleUnreadWithLeaving().filter((u) => {
+      if (src === 'all') return true;
+      return inboxEntityKey({ kind: u.entityKind, id: u.entityId }) === src;
+    });
+  });
+
+  const liveFilteredUnread = createMemo(() => filteredUnread().filter((u) => !leavingUnreadMap().has(u.id)));
+
   const sections = createMemo(() =>
     UNIFIED_INBOX_GROUPS.map((group) => {
       const rows = filteredItems().filter((item) => item.group === group);
@@ -180,10 +240,8 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     ({ currentTab, items, unread }) => {
       const validIds = new Set<string>(
         currentTab === 'pending'
-          ? items.filter((i) => i.batchActions.length > 0).map((i) => i.id)
-          : currentTab === 'unread'
-            ? unread.map((u) => u.id)
-            : [],
+          ? [...items.filter((i) => i.batchActions.length > 0).map((i) => i.id), ...unread.map((u) => u.id)]
+          : [],
       );
       setSelectedIds((prev) => {
         let changed = false;
@@ -199,13 +257,12 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
 
   const orderedNavIds = createMemo(() => {
     if (tab() === 'pending') {
-      return sections()
+      const itemIds = sections()
         .flatMap((s) => s.rows)
         .filter((i) => !leavingMap().has(i.id))
         .map((i) => i.id);
-    }
-    if (tab() === 'unread') {
-      return unreadItems().map((u) => u.id);
+      const unreadIds = liveFilteredUnread().map((u) => u.id);
+      return [...itemIds, ...unreadIds];
     }
     return [];
   });
@@ -214,10 +271,13 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     const navIds = orderedNavIds();
     const eligibleSet = new Set(
       tab() === 'pending'
-        ? liveItems()
-            .filter((i) => i.batchActions.length > 0)
-            .map((i) => i.id)
-        : unreadItems().map((u) => u.id),
+        ? [
+            ...liveItems()
+              .filter((i) => i.batchActions.length > 0)
+              .map((i) => i.id),
+            ...unreadItems().map((u) => u.id),
+          ]
+        : [],
     );
     if (!eligibleSet.has(id)) return;
 
@@ -259,7 +319,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   });
 
   async function runRefresh() {
-    setHoverFrozenItems(undefined);
+    setHoverFrozen(undefined);
     refreshHostViews();
     await snapshotQuery.refresh();
   }
@@ -546,12 +606,25 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     );
   }
 
-  function handleMarkAllRead() {
+  function handleMarkVisibleUnreadRead() {
+    const visible = liveFilteredUnread();
+    if (visible.length === 0) return;
+    const isFilteredBySource = sourceFilter() !== 'all';
     void action.execute(
       async () => {
-        const res = await invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope: 'all' });
-        if (res.markedCount > 0) {
-          showUndoToast(translate('inbox.batch.markedAllRead', { count: res.markedCount }), res.undoToken);
+        if (!isFilteredBySource) {
+          const res = await invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope: 'all' });
+          if (res.markedCount > 0) {
+            showUndoToast(translate('inbox.batch.markedAllRead', { count: res.markedCount }), res.undoToken);
+          }
+          return;
+        }
+        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+          action: 'mark_read',
+          targets: visible.map((u) => ({ itemId: u.id })),
+        });
+        if (res.appliedCount > 0) {
+          showUndoToast(translate('inbox.batch.markedAllRead', { count: res.appliedCount }), res.undoToken);
         }
       },
       () => void runRefresh(),
@@ -692,7 +765,15 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
           res = await invoke<InboxBatchActionResponse>('inbox.batchAction', { action: batchAction, targets });
         }
 
-        clearSelection();
+        const actedIds = new Set(targets.map((t) => t.itemId));
+        setSelectedIds((prev) => {
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (!actedIds.has(id)) next.add(id);
+          }
+          if (next.size === 0) lastToggledId = undefined;
+          return next;
+        });
         const hasCapped = res.results.some((r) => r.errorCode === 'BATCH_CONCURRENCY_CAPPED');
         if (hasCapped) {
           showUndoToast(translate('inbox.batch.retryCapped', { applied: res.appliedCount }));
@@ -776,26 +857,28 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
 
     if (tab() === 'pending') {
       const activeItem = liveItems().find((i) => i.id === activeId);
-      if (!activeItem) return;
-      if ((key === 'e' || key === 'E') && activeItem.group !== 'decide') {
-        event.preventDefault();
-        if (activeItem.batchActions.includes('dismiss')) itemHandlers.onDismiss(activeItem);
-        else if (activeItem.batchActions.includes('close_follow_up')) itemHandlers.onFollowUpClose(activeItem, 'close');
-        else if (activeItem.batchActions.includes('dismiss_proactive'))
-          itemHandlers.onProactiveAction(activeItem, 'dismiss');
-        else if (activeItem.batchActions.includes('reject_memory')) itemHandlers.onRejectMemory(activeItem);
-      } else if ((key === 'r' || key === 'R') && activeItem.batchActions.includes('retry_run')) {
-        event.preventDefault();
-        itemHandlers.onRetryRun(activeItem);
-      } else if (key === 'o' || key === 'O') {
-        const link = sourceLinkForItem(activeItem);
-        if (link) {
+      if (activeItem) {
+        if ((key === 'e' || key === 'E') && activeItem.group !== 'decide') {
           event.preventDefault();
-          const hash = link.href.replace(/^#\/?/, '');
-          go(hash);
+          if (activeItem.batchActions.includes('dismiss')) itemHandlers.onDismiss(activeItem);
+          else if (activeItem.batchActions.includes('close_follow_up'))
+            itemHandlers.onFollowUpClose(activeItem, 'close');
+          else if (activeItem.batchActions.includes('dismiss_proactive'))
+            itemHandlers.onProactiveAction(activeItem, 'dismiss');
+          else if (activeItem.batchActions.includes('reject_memory')) itemHandlers.onRejectMemory(activeItem);
+        } else if ((key === 'r' || key === 'R') && activeItem.batchActions.includes('retry_run')) {
+          event.preventDefault();
+          itemHandlers.onRetryRun(activeItem);
+        } else if (key === 'o' || key === 'O') {
+          const link = sourceLinkForItem(activeItem);
+          if (link) {
+            event.preventDefault();
+            const hash = link.href.replace(/^#\/?/, '');
+            go(hash);
+          }
         }
+        return;
       }
-    } else if (tab() === 'unread') {
       const entry = unreadItems().find((u) => u.id === activeId);
       if (!entry) return;
       if (key === 'e' || key === 'E') {
@@ -812,42 +895,20 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     }
   }
 
-  function statusLabel(status: string): { text: string; tone: 'ok' | 'danger' | 'neutral' } {
-    const key = status.toLowerCase();
-    if (key === 'approved' || key === 'allowed' || key === 'accepted' || key === 'applied') {
-      return {
-        text: translate(
-          key === 'applied'
-            ? 'inbox.flowOpt.status.applied'
-            : key === 'accepted'
-              ? 'inbox.status.accepted'
-              : 'inbox.status.handled',
-        ),
-        tone: 'ok',
-      };
-    }
-    if (key === 'rolled_back') {
-      return { text: translate('inbox.flowOpt.status.rolled_back'), tone: 'neutral' };
-    }
-    if (key === 'handed_off') {
-      return { text: translate('inbox.flowOpt.status.handed_off'), tone: 'neutral' };
-    }
-    if (key === 'denied' || key === 'rejected') {
-      return { text: translate('inbox.status.rejected'), tone: 'danger' };
-    }
-    if (key === 'dismissed') {
-      return { text: translate('inbox.status.dismissed'), tone: 'neutral' };
-    }
-    if (key === 'stale') {
-      return { text: translate('inbox.status.stale'), tone: 'neutral' };
-    }
-    return { text: status, tone: 'neutral' };
-  }
-
   const activeGroupsCount = createMemo(() => {
-    const groups = new Set(visibleWithLeaving().map((i) => i.group));
+    const groups = new Set<UnifiedInboxDisplayGroup>(visibleWithLeaving().map((i) => i.group));
+    if (visibleUnreadWithLeaving().length > 0) groups.add('unread');
     return groups.size;
   });
+
+  const freezeLayoutOnHover = () => {
+    if (!hoverFrozen()) {
+      setHoverFrozen({ items: liveItems(), unread: unreadItems() });
+    }
+  };
+  const releaseHoverFreezeIfClean = () => {
+    if (deferredNewCount() === 0) setHoverFrozen(undefined);
+  };
 
   const onWindowKeyDown = (event: KeyboardEvent) => {
     // Yield to any open modal dialog or popover.
@@ -871,16 +932,9 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                 {
                   value: 'pending',
                   label:
-                    counts().totalPending > 0
-                      ? `${translate('inbox.tab.pending')} ${counts().totalPending}`
+                    pendingTabCount() > 0
+                      ? `${translate('inbox.tab.pending')} ${pendingTabCount()}`
                       : translate('inbox.tab.pending'),
-                },
-                {
-                  value: 'unread',
-                  label:
-                    counts().unread > 0
-                      ? `${translate('inbox.tab.unread')} ${counts().unread}`
-                      : translate('inbox.tab.unread'),
                 },
                 { value: 'handled', label: translate('inbox.tab.handled') },
               ]}
@@ -888,21 +942,16 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
               onChange={(next) => {
                 setTab(next as InboxTab);
                 clearSelection();
-                setHoverFrozenItems(undefined);
+                setHoverFrozen(undefined);
               }}
             />
           </div>
 
           <div class="uinbox-header-actions">
             <Show when={deferredNewCount() > 0}>
-              <button type="button" class="uinbox-new-pill" onClick={() => setHoverFrozenItems(undefined)}>
+              <button type="button" class="uinbox-new-pill" onClick={() => setHoverFrozen(undefined)}>
                 {translate('inbox.status.pendingNew', { count: deferredNewCount() })}
               </button>
-            </Show>
-            <Show when={tab() === 'unread' && unreadItems().length > 0}>
-              <Action disabled={action.pending()} onClick={handleMarkAllRead}>
-                {translate('inbox.action.markAllRead')}
-              </Action>
             </Show>
           </div>
         </div>
@@ -918,7 +967,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
               >
                 {translate('inbox.filter.all')}
               </button>
-              <For each={UNIFIED_INBOX_GROUPS}>
+              <For each={UNIFIED_INBOX_DISPLAY_GROUPS}>
                 {(grp) => (
                   <Show when={counts()[grp] > 0}>
                     <button
@@ -964,15 +1013,29 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
 
       <Show when={tab() === 'pending'}>
         <Show
-          when={sections().length > 0}
+          when={sections().length > 0 || filteredUnread().length > 0}
           fallback={
             <Show when={!snapshotQuery.loading()}>
-              <Empty
-                icon="inbox"
-                label={translate(
-                  sourceFilter() !== 'all' || groupFilter() !== 'all' ? 'inbox.empty.filtered' : 'inbox.empty.pending',
-                )}
-              />
+              <div class="uinbox-empty-wrap">
+                <Empty
+                  icon="inbox"
+                  label={translate(
+                    sourceFilter() !== 'all' || groupFilter() !== 'all'
+                      ? 'inbox.empty.filtered'
+                      : 'inbox.empty.pending',
+                  )}
+                />
+                <Show when={sourceFilter() !== 'all' || groupFilter() !== 'all'}>
+                  <Action
+                    onClick={() => {
+                      setSourceFilter('all');
+                      setGroupFilter('all');
+                    }}
+                  >
+                    {translate('inbox.action.showAll')}
+                  </Action>
+                </Show>
+              </div>
             </Show>
           }
         >
@@ -1002,12 +1065,8 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                             error={action.error()}
                             onToggleSelect={toggleSelect}
                             onFocusItem={setFocusedId}
-                            onPointerEnterActions={() => {
-                              if (!hoverFrozenItems()) setHoverFrozenItems(liveItems());
-                            }}
-                            onPointerLeaveActions={() => {
-                              if (deferredNewCount() === 0) setHoverFrozenItems(undefined);
-                            }}
+                            onPointerEnterActions={freezeLayoutOnHover}
+                            onPointerLeaveActions={releaseHoverFreezeIfClean}
                             setCardRef={(id, el) => {
                               if (el) rowRefs.set(id, el);
                               else rowRefs.delete(id);
@@ -1021,32 +1080,42 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                 );
               }}
             </For>
-          </div>
-        </Show>
-      </Show>
 
-      <Show when={tab() === 'unread'}>
-        <Show
-          when={unreadItems().length > 0}
-          fallback={
-            <Show when={!snapshotQuery.loading()}>
-              <Empty icon="inbox" label={translate('inbox.empty.unread')} />
+            <Show when={filteredUnread().length > 0}>
+              <section class="uinbox-section" data-section-group="unread">
+                <div class="uinbox-section-head uinbox-section-head-split">
+                  <h2 class="uinbox-section-head uinbox-section-head-main">
+                    <span class="uinbox-group-dot" data-group="unread" aria-hidden="true" />
+                    <span>{translate('inbox.group.unread')}</span>
+                    <Show when={liveFilteredUnread().length > 0}>
+                      <span class="uinbox-section-count">{liveFilteredUnread().length}</span>
+                    </Show>
+                  </h2>
+                  <Show when={liveFilteredUnread().length > 0}>
+                    <Action disabled={action.pending()} onClick={handleMarkVisibleUnreadRead}>
+                      {translate('inbox.action.markAllRead')}
+                    </Action>
+                  </Show>
+                </div>
+                <InboxUnreadList
+                  items={filteredUnread()}
+                  leavingIds={leavingUnreadIds()}
+                  selectedIds={selectedIds()}
+                  focusedId={focusedId()}
+                  busy={action.pending()}
+                  onToggleSelect={toggleSelect}
+                  onMarkOneRead={handleMarkOneRead}
+                  onFocusItem={setFocusedId}
+                  onPointerEnterActions={freezeLayoutOnHover}
+                  onPointerLeaveActions={releaseHoverFreezeIfClean}
+                  setRowRef={(id, el) => {
+                    if (el) rowRefs.set(id, el);
+                    else rowRefs.delete(id);
+                  }}
+                />
+              </section>
             </Show>
-          }
-        >
-          <InboxUnreadList
-            items={unreadItems()}
-            selectedIds={selectedIds()}
-            focusedId={focusedId()}
-            busy={action.pending()}
-            onToggleSelect={toggleSelect}
-            onMarkOneRead={handleMarkOneRead}
-            onFocusItem={setFocusedId}
-            setRowRef={(id, el) => {
-              if (el) rowRefs.set(id, el);
-              else rowRefs.delete(id);
-            }}
-          />
+          </div>
         </Show>
       </Show>
 
@@ -1059,50 +1128,13 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             </Show>
           }
         >
-          <div class="uinbox-handled-list">
-            <For each={resolvedItems()}>
-              {(entry) => {
-                const st = statusLabel(entry.status);
-                return (
-                  <div class="uinbox-handled-row">
-                    <div class="uinbox-handled-copy">
-                      <span class="uinbox-handled-title">{formatLocalizedInboxTitle(entry, translate)}</span>
-                      <span class="uinbox-handled-meta">
-                        {entry.entity.name} · {translate(resolveInboxItemKindLabelKey(entry))} ·{' '}
-                        {timestamp(entry.resolvedAt, language())}
-                      </span>
-                    </div>
-                    <div class="uinbox-handled-right">
-                      <span class="uinbox-status-label" data-tone={st.tone}>
-                        {st.text}
-                      </span>
-                      <Show when={entry.restorable}>
-                        <Action disabled={action.pending()} onClick={() => handleRestoreHandled(entry)}>
-                          {translate('inbox.action.restore')}
-                        </Action>
-                      </Show>
-                      <Show when={entry.kind === 'flow_optimization' && entry.status === 'applied'}>
-                        <Action disabled={action.pending()} onClick={() => handleRollbackFlowOptimization(entry)}>
-                          {translate('inbox.flowOpt.rollback')}
-                        </Action>
-                      </Show>
-                      <Show
-                        when={
-                          entry.kind === 'skill_learning_suggestion' &&
-                          entry.status === 'applied' &&
-                          Boolean(entry.rollbackActionId)
-                        }
-                      >
-                        <Action disabled={action.pending()} onClick={() => handleRollbackSkillSuggestion(entry)}>
-                          {translate('inbox.flowOpt.rollback')}
-                        </Action>
-                      </Show>
-                    </div>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
+          <InboxHandledList
+            items={resolvedItems()}
+            busy={action.pending()}
+            onRestore={handleRestoreHandled}
+            onRollbackFlowOptimization={handleRollbackFlowOptimization}
+            onRollbackSkillSuggestion={handleRollbackSkillSuggestion}
+          />
         </Show>
       </Show>
 

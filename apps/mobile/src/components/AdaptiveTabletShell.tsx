@@ -25,7 +25,7 @@ import {
   type TabletShellGeometry,
 } from '../features/navigation/tabletShell';
 import { canViewLibraryOnHost } from '../features/security/aclPermissions';
-import { useHostSessionStore, usePendingAttentionCount } from '../stores/remoteStores';
+import { useHostSessionStore, useInboxUnreadCount, usePendingAttentionCount } from '../stores/remoteStores';
 import { MOBILE_EASE_IN, MOBILE_EASE_OUT } from '../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -138,6 +138,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     })),
   );
   const pendingAttentionCount = usePendingAttentionCount();
+  const inboxUnreadCount = useInboxUnreadCount();
   const showLibrary = canViewLibraryOnHost(hostCapabilities);
 
   const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
@@ -627,6 +628,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               activeDomain={routeContext.domain}
               language={language}
               pendingAttentionCount={pendingAttentionCount}
+              inboxUnreadCount={inboxUnreadCount}
               showLibrary={showLibrary}
               onSelectDomain={navigateDomain}
             />

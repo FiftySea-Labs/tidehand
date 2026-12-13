@@ -2,12 +2,13 @@ import { defineTranslation } from '../../message';
 import { enInbox } from '../en/inbox';
 
 export const zhCNInbox = defineTranslation(enInbox, {
-  'inbox.tab.pending': '需处理',
+  'inbox.tab.pending': '待处理',
   'inbox.tab.unread': '未读回复',
   'inbox.tab.handled': '已处理',
   'inbox.group.decide': '等你决定',
   'inbox.group.fix': '需要修复',
   'inbox.group.suggest': '建议与跟进',
+  'inbox.group.unread': '未读回复',
   'inbox.filter.all': '全部',
   'inbox.filter.system': '系统',
   'inbox.filter.bySource': '按来源筛选',
@@ -63,6 +64,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.action.switchAndRetry': '切换并重试',
   'inbox.action.markRead': '标为已读',
   'inbox.action.markAllRead': '全部标为已读',
+  'inbox.action.showAll': '显示全部',
   'inbox.action.releaseBrowserLock': '结束接管',
   'inbox.action.resumeAutomation': '恢复启用',
   'inbox.action.reply': '回复',
@@ -86,6 +88,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.batch.markedAllRead': '已将 {count} 条对话标为已读',
   'inbox.batch.undone': '已撤销 {count} 项操作',
   'inbox.status.handled': '已处理',
+  'inbox.status.markedRead': '已标为已读',
   'inbox.status.handledElsewhere': '已由其他设备处理',
   'inbox.status.dismissed': '已忽略',
   'inbox.status.accepted': '已采纳',
@@ -104,6 +107,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.empty.handled': '暂无近期已处理记录',
   'inbox.empty.filtered': '当前筛选条件下无条目',
   'inbox.badge.aria': '待处理（{count} 项等待确认）',
+  'inbox.badge.unreadAria': '待处理（{count} 条未读回复）',
   'inbox.badge.emptyAria': '待处理',
   'inbox.replyPlaceholder': '输入快捷回复…',
   'inbox.editMemoryPlaceholder': '采纳前可编辑记忆内容…',

@@ -81,7 +81,7 @@ import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachme
 import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
 import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
 import { useBotChatSlashAndSend } from '../../../src/features/bots/useBotChatSlashAndSend';
-import { shouldAutoMarkSessionRead } from '../../../src/features/inbox/unreadSyncHelpers';
+import { useAutoMarkSessionRead } from '../../../src/features/inbox/useAutoMarkSessionRead';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -462,11 +462,14 @@ export default function BotChatScreen() {
     fetchCatalog: getMentionCatalog,
   });
 
-  const shouldMarkActiveRead = shouldAutoMarkSessionRead(activeConversation);
-  useEffect(() => {
-    if (isFocused && connectionState.kind === 'online' && botId && resolvedSessionId && shouldMarkActiveRead)
-      void markConversationRead(botId, resolvedSessionId);
-  }, [botId, connectionState.kind, isFocused, markConversationRead, resolvedSessionId, shouldMarkActiveRead]);
+  useAutoMarkSessionRead({
+    isFocused,
+    online: connectionState.kind === 'online',
+    entityId: botId,
+    sessionId: resolvedSessionId,
+    session: activeConversation,
+    markRead: markConversationRead,
+  });
 
   // Preload archived conversations when opening the session switcher sheet so the Archived tab is populated.
   useEffect(() => {

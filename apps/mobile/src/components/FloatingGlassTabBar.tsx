@@ -131,7 +131,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
               >
                 <View style={styles.iconWrap}>
                   <Reicon name={iconName} color={tint} size={18} strokeWidth={focused ? 1.75 : 1.5} />
-                  {badge !== undefined && badge !== null && Number(badge) > 0 ? (
+                  {typeof badge === 'number' && badge > 0 ? (
                     <View
                       style={[
                         styles.badge,
@@ -142,9 +142,19 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
                       ]}
                     >
                       <Text style={[styles.badgeText, { color: theme.colors.onAction }]}>
-                        {Number(badge) > 99 ? '99+' : String(badge)}
+                        {badge > 99 ? '99+' : String(badge)}
                       </Text>
                     </View>
+                  ) : badge === '' ? (
+                    <View
+                      style={[
+                        styles.badgeDot,
+                        {
+                          backgroundColor: theme.colors.action,
+                          borderColor: badgeCutout,
+                        },
+                      ]}
+                    />
                   ) : null}
                 </View>
                 <Text
@@ -233,5 +243,14 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '700',
     lineHeight: 11,
+  },
+  badgeDot: {
+    position: 'absolute',
+    top: -1,
+    right: -3,
+    width: 9,
+    height: 9,
+    borderRadius: 999,
+    borderWidth: 1.5,
   },
 });
