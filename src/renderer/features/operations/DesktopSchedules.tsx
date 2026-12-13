@@ -312,6 +312,12 @@ export function DesktopSchedules(props: {
                                       {timestamp(item.nextAt, language(), item.timeZone)}
                                     </span>
                                   </Show>
+                                  <Show when={!item.enabled}>
+                                    <span class="schedule-meta-sep" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span>{t('desktop.base.paused')}</span>
+                                  </Show>
                                   <Show when={showTz()}>
                                     <span class="schedule-meta-sep" aria-hidden="true">
                                       ·
@@ -341,17 +347,14 @@ export function DesktopSchedules(props: {
                                 >
                                   <Icon name="play" size="sm" />
                                 </button>
-                                <SwitchControl
-                                  label={item.name}
-                                  checked={item.enabled}
-                                  disabled={busyIds().has(item.id)}
-                                  onChange={(checked) => void toggleScheduleEnabled(item, checked)}
-                                />
                               </div>
-                              <span class={['schedule-status-badge', item.enabled ? 'is-enabled' : 'is-paused']}>
-                                <span class="schedule-status-dot" aria-hidden="true" />
-                                <span>{t(item.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}</span>
-                              </span>
+                              <SwitchControl
+                                size="sm"
+                                label={item.name}
+                                checked={item.enabled}
+                                disabled={busyIds().has(item.id)}
+                                onChange={(checked) => void toggleScheduleEnabled(item, checked)}
+                              />
                               <Icon name="next" class="schedule-entry-chevron" />
                             </div>
                           </div>

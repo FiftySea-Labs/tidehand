@@ -500,6 +500,7 @@ export function EntityAutomationSection(props: {
                           </div>
                         </Show>
                         <SwitchControl
+                          size="sm"
                           label={rule.name}
                           checked={rule.enabled}
                           disabled={props.archived || action.pending()}
@@ -633,6 +634,7 @@ export function EntityAutomationSection(props: {
                         </div>
                       </Show>
                       <SwitchControl
+                        size="sm"
                         label={item.name}
                         checked={item.enabled}
                         disabled={props.archived || action.pending()}
@@ -672,6 +674,7 @@ export function EntityAutomationSection(props: {
                       </div>
                     </Show>
                     <SwitchControl
+                      size="sm"
                       label={item.name}
                       checked={item.enabled}
                       disabled={props.archived || action.pending()}
