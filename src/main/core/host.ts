@@ -1133,6 +1133,10 @@ export function createCoreHost(
     pause,
     resume,
     onChannelsSystemResume: () => channels.onSystemResume(),
+    onNetworkOnlineResume: () => {
+      channels.onSystemResume();
+      remoteService.onNetworkResume();
+    },
     diagnostics,
     telemetry,
     updates,

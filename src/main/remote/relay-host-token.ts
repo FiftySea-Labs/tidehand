@@ -4,6 +4,12 @@ import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import type { RelayServerHandle } from '@tidehand/remote-relay';
 import { createLogger } from '../diagnostics/logger';
 import type { HostIdentity, SecretVault } from './identity';
+import {
+  isPrivateOrLoopbackHost,
+  performRelayHttpRequest,
+  resolveSystemProxyForUrl,
+  type RelayProxyMode,
+} from './proxy-agent';
 
 const RELAY_REGISTER_TIMEOUT_MS = 12_000;
 const remoteServiceLog = createLogger('remote:service');
@@ -27,6 +33,8 @@ export interface RelayHostTokenResolverOptions {
   getLocalRelay: () => RelayServerHandle | undefined;
   getIdentity: () => Promise<HostIdentity>;
   secrets?: SecretVault;
+  getProxyMode?: () => RelayProxyMode;
+  resolveSystemProxy?: (url: string) => Promise<string | undefined>;
   now: () => number;
   onRateLimited: (retryAfterMs: number) => void;
 }
@@ -90,23 +98,54 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
         seed.fill(0);
       }
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), RELAY_REGISTER_TIMEOUT_MS);
-      timer.unref?.();
+      const registerUrl = new URL('/v1/hosts/register', httpUrl);
+      const registerBody = JSON.stringify({
+        hostId: identity.hostId,
+        hostPubKey: proof.hostPubKey,
+        ts: proof.ts,
+        sig: proof.sig,
+      });
+      const proxyMode = options.getProxyMode?.() ?? 'direct';
+      const targetIsPrivate = isPrivateOrLoopbackHost(registerUrl.hostname);
+      const resolveProxy = async (): Promise<string | undefined> => {
+        if (targetIsPrivate) return undefined;
+        const resolver = options.resolveSystemProxy ?? ((url: string) => resolveSystemProxyForUrl(url));
+        return resolver(httpUrl).catch(() => undefined);
+      };
+
       try {
-        const res = await fetch(new URL('/v1/hosts/register', httpUrl), {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            hostId: identity.hostId,
-            hostPubKey: proof.hostPubKey,
-            ts: proof.ts,
-            sig: proof.sig,
-          }),
-          signal: ctrl.signal,
-        });
+        const initialProxyUrl = proxyMode === 'system' ? await resolveProxy() : undefined;
+        let res: Awaited<ReturnType<typeof performRelayHttpRequest>>;
+        try {
+          res = await performRelayHttpRequest({
+            url: registerUrl,
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: registerBody,
+            timeoutMs: RELAY_REGISTER_TIMEOUT_MS,
+            proxyUrl: initialProxyUrl,
+          });
+        } catch (firstErr) {
+          if (!initialProxyUrl && proxyMode === 'auto') {
+            const fallbackProxyUrl = await resolveProxy();
+            if (fallbackProxyUrl) {
+              res = await performRelayHttpRequest({
+                url: registerUrl,
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: registerBody,
+                timeoutMs: RELAY_REGISTER_TIMEOUT_MS,
+                proxyUrl: fallbackProxyUrl,
+              });
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
         if (res.status === 429) {
-          const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), options.now());
+          const retryMs = parseRetryAfterMs(res.getHeader('retry-after'), options.now());
           lastErrorCode = 'RATE_LIMITED';
           remoteServiceLog.warn('Relay host registration rate limited', { origin, retryAfterMs: retryMs });
           if (retryMs !== undefined) options.onRateLimited(retryMs);
@@ -145,8 +184,6 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
           error: err instanceof Error ? err.message : String(err),
         });
         throw err;
-      } finally {
-        clearTimeout(timer);
       }
     })();
 

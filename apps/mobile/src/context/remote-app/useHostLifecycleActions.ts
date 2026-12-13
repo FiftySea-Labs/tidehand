@@ -583,6 +583,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       return;
     }
     if (hostId) {
+      if (poolRef.current?.retryHost(hostId)) {
+        return;
+      }
       await rebuildMultiHostPool(hostId);
     }
   }, [

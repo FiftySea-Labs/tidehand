@@ -670,7 +670,7 @@ registerDesktopRendererEventBridges({
   allowedSender,
   onLogs: (entries) => host?.diagnostics.logger.ingestRendererLogs(entries),
   onNetworkChange: (kind) => remoteClients?.onNetworkChange(kind),
-  onOnlineResume: () => host?.onChannelsSystemResume(),
+  onOnlineResume: () => host?.onNetworkOnlineResume(),
 });
 
 async function startDesktopApp() {

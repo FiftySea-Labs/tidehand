@@ -309,6 +309,23 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
     controllers.get(hostId)?.cancelInFlightConnect(reason);
   }
 
+  /**
+   * Triggers a manual reconnect on an existing host controller without tearing
+   * down the pool, preserving adaptive slow-network floor memory and active
+   * `Retry-After` cooldowns. Returns `false` if the host is not tracked or is in
+   * a terminal state requiring a full pool rebuild.
+   */
+  function retryHost(hostId: string): boolean {
+    const controller = controllers.get(hostId);
+    if (!controller) return false;
+    const kind = controller.currentState.kind;
+    if (kind === 'revoked' || kind === 'protocol_incompatible') return false;
+    if (kind === 'connecting') return true;
+    controller.start();
+    emit();
+    return true;
+  }
+
   function updateHostAttentions(hostId: string, items: TAttention[]): void {
     attentionsByHost.set(hostId, items);
     emit();
@@ -404,6 +421,7 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
     switchActiveHost,
     demoteAllToPresence,
     cancelConnecting,
+    retryHost,
     updateHostAttentions,
     listAggregatedPendingAttention,
     reportHostClosed,

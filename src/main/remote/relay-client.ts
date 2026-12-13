@@ -25,10 +25,16 @@ import type { HostIdentity } from './identity';
 import {
   createRelayProxyAgent,
   isPrivateOrLoopbackHost,
+  performRelayHttpRequest,
   resolveSystemProxyForUrl,
   type RelayProxyMode,
 } from './proxy-agent';
-import { attachHostSessionRunner, type HostSessionRunner } from './session-runner';
+import {
+  attachHostSessionRunner,
+  parseLoggableDeviceId,
+  sanitizeLogReason,
+  type HostSessionRunner,
+} from './session-runner';
 
 const DEFAULT_PING_INTERVAL_MS = 15_000;
 const PEER_OFFLINE_LOG_COOLDOWN_MS = 10_000;
@@ -37,6 +43,8 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000;
 const DEFAULT_STABLE_RESET_MS = 10_000;
 const DEFAULT_PEER_GRACE_MS = 5_000;
 const DEFAULT_ADMIT_RETRY_BASE_MS = 3_000;
+const DEFAULT_CONTROL_TIMEOUT_MS = 12_000;
+const DEFAULT_RESUME_PROBE_TIMEOUT_MS = 3_000;
 const MAX_ADMIT_RETRIES = 5;
 const MAX_BUFFERED_CONTROL_FRAMES_PER_PEER = 64;
 const FAST_FIRST_RECONNECT_BASE_MS = 300;
@@ -90,6 +98,8 @@ export interface HostRelayClientOptions {
   peerGraceMs?: number;
   /** Base delay for retrying failed `/v1/peers/admit-batch` syncs (default 3s). */
   admitRetryBaseMs?: number;
+  /** Maximum time to wait for Relay HTTP control-plane requests before aborting (default 12s). */
+  controlTimeoutMs?: number;
   /** Controls whether outbound Relay WebSockets bypass or follow the OS system proxy (`direct` by default when omitted). */
   getProxyMode?: () => RelayProxyMode;
   /** Optional custom proxy URL resolver (e.g. Electron `session.defaultSession.resolveProxy`). */
@@ -133,9 +143,11 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
   const stableResetMs = options.stableResetMs ?? DEFAULT_STABLE_RESET_MS;
   const peerGraceMs = options.peerGraceMs ?? DEFAULT_PEER_GRACE_MS;
   const admitRetryBaseMs = options.admitRetryBaseMs ?? DEFAULT_ADMIT_RETRY_BASE_MS;
+  const controlTimeoutMs = options.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
   const relayOrigin = redactRelayOrigin(options.relayHttpUrl);
 
   let ws: WebSocket | undefined;
+  let wsAgent: ReturnType<typeof createRelayProxyAgent> | undefined;
   let status: 'stopped' | 'connecting' | 'online' | 'error' = 'stopped';
   let stopped = true;
   let attempt = 0;
@@ -148,6 +160,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   let peerGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let admitRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let resumeProbeTimer: ReturnType<typeof setTimeout> | undefined;
   let admitRetryAttempt = 0;
   let connectSeq = 0;
   let autoUseSystemProxy = false;
@@ -179,6 +192,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     if (admitRetryTimer) {
       clearTimeout(admitRetryTimer);
       admitRetryTimer = undefined;
+    }
+    if (resumeProbeTimer) {
+      clearTimeout(resumeProbeTimer);
+      resumeProbeTimer = undefined;
     }
   }
 
@@ -406,6 +423,8 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     const startedAt = now();
     const usedProxy = Boolean(proxyUrl);
     const agent = proxyUrl ? createRelayProxyAgent(proxyUrl, options.relayWsUrl) : undefined;
+    wsAgent?.destroy();
+    wsAgent = agent;
     const socket = new WebSocket(options.relayWsUrl, {
       headers: { authorization: `Bearer ${options.hostToken}` },
       ...(agent ? { agent } : {}),
@@ -428,6 +447,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         }
         options.onHandshakeTimeout?.();
         setStatus('error');
+        if (wsAgent === agent) {
+          wsAgent = undefined;
+        }
+        agent?.destroy();
         try {
           socket.terminate();
         } catch {
@@ -507,6 +530,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     socket.on('message', (raw) => {
       // Any valid inbound frame proves the socket path is alive.
       missedHeartbeats = 0;
+      if (resumeProbeTimer) {
+        clearTimeout(resumeProbeTimer);
+        resumeProbeTimer = undefined;
+      }
       let env: RelayEnvelope;
       try {
         env = JSON.parse(raw.toString('utf8')) as RelayEnvelope;
@@ -577,7 +604,16 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
 
       if (env.kind === 'presence' && typeof env.payload?.peerId === 'string' && env.payload.online === false) {
         const peer = peerRunners.get(env.payload.peerId);
-        peer?.close(1001, 'peer_offline');
+        if (peer) {
+          const safeDeviceId = parseLoggableDeviceId(env.payload.peerId);
+          const safeReason = sanitizeLogReason(env.payload.reason);
+          relayLog.info('Relay peer went offline', {
+            origin: relayOrigin,
+            ...(safeDeviceId ? { deviceId: safeDeviceId } : {}),
+            ...(safeReason ? { reason: safeReason } : {}),
+          });
+          peer.close(1001, 'peer_offline');
+        }
         return;
       }
 
@@ -619,6 +655,44 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         }
         const peer = ensurePeerRunner(env.from);
         peer.deliver(env.ciphertext);
+      }
+    });
+
+    socket.on('unexpected-response', (_req, res) => {
+      res.resume();
+      if (ws !== socket) return;
+      const statusCode = res.statusCode ?? 0;
+      if (statusCode === 429) {
+        const rawRetry = res.headers['retry-after'];
+        const headerVal = Array.isArray(rawRetry) ? rawRetry[0] : rawRetry;
+        const retryMs = parseRetryAfterMs(headerVal ?? null, now()) ?? 5_000;
+        retryAfterUntil = Math.max(retryAfterUntil, now() + Math.min(retryMs, 10 * 60 * 1000));
+        relayLog.warn('Relay WebSocket upgrade rate limited', {
+          origin: relayOrigin,
+          viaProxy: usedProxy,
+          retryAfterMs: retryMs,
+        });
+      } else {
+        relayLog.warn('Relay WebSocket unexpected HTTP response', {
+          origin: relayOrigin,
+          viaProxy: usedProxy,
+          statusCode,
+        });
+      }
+      setStatus('error');
+      clearSocketTimers();
+      ws = undefined;
+      if (wsAgent === agent) {
+        wsAgent = undefined;
+      }
+      agent?.destroy();
+      try {
+        socket.terminate();
+      } catch {
+        socket.close();
+      }
+      if (!stopped) {
+        scheduleReconnect(statusCode === 429 ? 5_000 : 0);
       }
     });
 
@@ -685,6 +759,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
 
   function connectOnce(): void {
     if (stopped) return;
+    const seq = ++connectSeq;
     clearSocketTimers();
     setStatus('connecting');
     const proxyMode = options.getProxyMode?.() ?? 'direct';
@@ -700,7 +775,6 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       openWebSocket(undefined);
       return;
     }
-    const seq = ++connectSeq;
     const resolver = options.resolveSystemProxy ?? ((url: string) => resolveSystemProxyForUrl(url));
     void resolver(options.relayWsUrl)
       .catch(() => undefined)
@@ -710,21 +784,83 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       });
   }
 
+  async function resolveControlProxyUrl(forceSystemProxy = false): Promise<string | undefined> {
+    const proxyMode = options.getProxyMode?.() ?? 'direct';
+    let targetIsPrivate = false;
+    try {
+      targetIsPrivate = isPrivateOrLoopbackHost(new URL(options.relayHttpUrl).hostname);
+    } catch {
+      targetIsPrivate = false;
+    }
+    if (targetIsPrivate) return undefined;
+    const shouldResolve = proxyMode === 'system' || (proxyMode === 'auto' && (forceSystemProxy || autoUseSystemProxy));
+    if (!shouldResolve) return undefined;
+    const resolver = options.resolveSystemProxy ?? ((url: string) => resolveSystemProxyForUrl(url));
+    return resolver(options.relayHttpUrl).catch(() => undefined);
+  }
+
+  async function fetchRelayHttpWithProxyFallback(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    pathname: string,
+    headers?: Record<string, string>,
+    serializedBody?: string,
+  ): Promise<Awaited<ReturnType<typeof performRelayHttpRequest>>> {
+    const targetUrl = new URL(pathname, options.relayHttpUrl);
+    const initialProxyUrl = await resolveControlProxyUrl(false);
+
+    try {
+      return await performRelayHttpRequest({
+        url: targetUrl,
+        method,
+        headers,
+        body: serializedBody,
+        timeoutMs: controlTimeoutMs,
+        proxyUrl: initialProxyUrl,
+      });
+    } catch (err) {
+      if (options.getProxyMode?.() !== 'auto') throw err;
+      // In `auto` mode, support bidirectional fallback: direct -> system proxy on stalls,
+      // and system proxy -> direct when the proxy was turned off or died.
+      if (!initialProxyUrl) {
+        const fallbackProxyUrl = await resolveControlProxyUrl(true);
+        if (!fallbackProxyUrl) throw err;
+        const res = await performRelayHttpRequest({
+          url: targetUrl,
+          method,
+          headers,
+          body: serializedBody,
+          timeoutMs: controlTimeoutMs,
+          proxyUrl: fallbackProxyUrl,
+        });
+        autoUseSystemProxy = true;
+        return res;
+      }
+      const res = await performRelayHttpRequest({
+        url: targetUrl,
+        method,
+        headers,
+        body: serializedBody,
+        timeoutMs: controlTimeoutMs,
+      });
+      autoUseSystemProxy = false;
+      return res;
+    }
+  }
+
   async function relayRequest<T = Record<string, unknown>>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     pathname: string,
     body?: Record<string, unknown>,
   ): Promise<T> {
-    const res = await fetch(new URL(pathname, options.relayHttpUrl), {
-      method,
-      headers: {
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        authorization: `Bearer ${options.hostToken}`,
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const headers: Record<string, string> = {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      authorization: `Bearer ${options.hostToken}`,
+    };
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    const res = await fetchRelayHttpWithProxyFallback(method, pathname, headers, serializedBody);
+
     if (res.status === 429) {
-      const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now()) ?? 5_000;
+      const retryMs = parseRetryAfterMs(res.getHeader('retry-after'), now()) ?? 5_000;
       retryAfterUntil = Math.max(retryAfterUntil, now() + Math.min(retryMs, 10 * 60 * 1000));
       relayLog.warn('Relay control request rate limited', {
         origin: relayOrigin,
@@ -822,6 +958,80 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     async admitPeer(deviceId: string, tokenHash: string) {
       await relayPost('/v1/peers/admit', { deviceId, tokenHash });
     },
+    schedulePeerSync() {
+      if (stopped || !ws || ws.readyState !== WebSocket.OPEN) return;
+      admitRetryAttempt = 0;
+      scheduleAdmitRetry(ws);
+    },
+    probeOrReconnect(reason = 'network_resume', probeTimeoutMs = DEFAULT_RESUME_PROBE_TIMEOUT_MS) {
+      if (stopped) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        // Invalidate any in-flight async proxy resolution and detach stale CONNECTING/CLOSING sockets
+        // before reconnecting so delayed close events cannot race or overwrite the fresh connection.
+        connectSeq++;
+        if (ws) {
+          const stale = ws;
+          const staleAgent = wsAgent;
+          ws = undefined;
+          wsAgent = undefined;
+          clearSocketTimers();
+          staleAgent?.destroy();
+          try {
+            stale.terminate();
+          } catch {
+            stale.close();
+          }
+        }
+        const remainingCooldownMs = retryAfterUntil - now();
+        if (remainingCooldownMs > 0) {
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = undefined;
+              connectOnce();
+            }, remainingCooldownMs);
+            reconnectTimer.unref?.();
+          }
+          return;
+        }
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+        attempt = 0;
+        connectOnce();
+        return;
+      }
+      if (resumeProbeTimer) return;
+      const activeSocket = ws;
+      resumeProbeTimer = setTimeout(() => {
+        resumeProbeTimer = undefined;
+        if (stopped || ws !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
+        relayLog.warn('Relay resume liveness probe timed out; terminating stale socket', {
+          origin: relayOrigin,
+          reason,
+          timeoutMs: probeTimeoutMs,
+          uptimeMs: connectedAt > 0 ? Math.max(0, now() - connectedAt) : 0,
+        });
+        setStatus('error');
+        try {
+          activeSocket.terminate();
+        } catch {
+          activeSocket.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'resume_probe_timeout');
+        }
+      }, probeTimeoutMs);
+      resumeProbeTimer.unref?.();
+      try {
+        activeSocket.send(RELAY_PING_FRAME);
+      } catch {
+        clearTimeout(resumeProbeTimer);
+        resumeProbeTimer = undefined;
+        try {
+          activeSocket.terminate();
+        } catch {
+          activeSocket.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'resume_probe_send_failed');
+        }
+      }
+    },
     async revokeDevice(deviceId: string) {
       peerRunners.get(deviceId)?.close(4410, 'revoked');
       await relayPost('/v1/peers/revoke', { deviceId }).catch((err) => {
@@ -834,7 +1044,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     },
     async probeCapabilities(): Promise<string[]> {
       try {
-        const res = await fetch(new URL('/v1/info', options.relayHttpUrl));
+        const res = await fetchRelayHttpWithProxyFallback('GET', '/v1/info');
         if (!res.ok) return [];
         const compat = evaluateRelayInfoCompatibility(await res.json());
         return compat.compatible ? compat.capabilities : [];
@@ -923,6 +1133,9 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         ws.close(1000, 'host_stopped');
         ws = undefined;
       }
+      wsAgent?.destroy();
+      wsAgent = undefined;
+      connectSeq++;
       setStatus('stopped');
     },
   };

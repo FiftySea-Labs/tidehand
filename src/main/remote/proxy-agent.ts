@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
-import type https from 'node:https';
+import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
@@ -178,6 +178,14 @@ export function hasCachedMacSystemProxy(): boolean {
 }
 
 /**
+ * Invalidates the cached macOS `scutil --proxy` snapshot so system wake or
+ * network transitions immediately re-evaluate proxy settings.
+ */
+export function resetCachedMacSystemProxy(): void {
+  cachedScutilSnapshot = undefined;
+}
+
+/**
  * Resolves an HTTP(S) CONNECT proxy URL for a target Relay URL while always
  * bypassing loopback and private LAN/overlay addresses.
  */
@@ -241,6 +249,8 @@ export async function resolveSystemProxyForUrl(
 class HttpConnectTunnelAgent extends http.Agent {
   private readonly proxyUrl: URL;
   private readonly secureTarget: boolean;
+  private readonly pendingSockets = new Set<net.Socket>();
+  private destroyed = false;
 
   constructor(proxyUrl: string, secureTarget: boolean) {
     super({ keepAlive: false });
@@ -250,19 +260,39 @@ class HttpConnectTunnelAgent extends http.Agent {
     (this as unknown as { protocol: string }).protocol = secureTarget ? 'https:' : 'http:';
   }
 
+  override destroy(): void {
+    this.destroyed = true;
+    for (const sock of this.pendingSockets) {
+      sock.destroy();
+    }
+    this.pendingSockets.clear();
+    super.destroy();
+  }
+
   override createConnection(
     options: https.RequestOptions & { host?: string; hostname?: string; port?: number | string; servername?: string },
     callback?: (err: Error | null, stream: Duplex) => void,
   ): Duplex | null {
-    const targetHost = options.hostname || options.host || 'localhost';
+    if (this.destroyed) {
+      callback?.(new Error('PROXY_AGENT_DESTROYED'), null as unknown as Duplex);
+      return null;
+    }
+
+    const rawTargetHost = options.hostname || options.host || 'localhost';
+    const cleanTargetHost = rawTargetHost.replace(/^\[|\]$/g, '');
     const targetPort = Number(options.port) || (this.secureTarget ? 443 : 80);
-    const proxyHost = this.proxyUrl.hostname;
+    const connectAuthority = cleanTargetHost.includes(':')
+      ? `[${cleanTargetHost}]:${targetPort}`
+      : `${cleanTargetHost}:${targetPort}`;
+    const proxyHost = this.proxyUrl.hostname.replace(/^\[|\]$/g, '');
     const proxyPort = Number(this.proxyUrl.port) || (this.proxyUrl.protocol === 'https:' ? 443 : 80);
     const proxyIsTls = this.proxyUrl.protocol === 'https:';
+    const proxyServerName = net.isIP(proxyHost) === 0 ? proxyHost : undefined;
 
     const rawSocket: net.Socket = proxyIsTls
-      ? tls.connect({ host: proxyHost, port: proxyPort, servername: proxyHost })
+      ? tls.connect({ host: proxyHost, port: proxyPort, ...(proxyServerName ? { servername: proxyServerName } : {}) })
       : net.connect({ host: proxyHost, port: proxyPort });
+    this.pendingSockets.add(rawSocket);
 
     let headerBuf = '';
     let settled = false;
@@ -270,6 +300,7 @@ class HttpConnectTunnelAgent extends http.Agent {
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
+      this.pendingSockets.delete(rawSocket);
       rawSocket.removeListener('data', onData);
       rawSocket.removeListener('error', onError);
       rawSocket.removeListener('close', onPrematureClose);
@@ -281,6 +312,10 @@ class HttpConnectTunnelAgent extends http.Agent {
     const onPrematureClose = () => fail(new Error('PROXY_CONNECT_CLOSED'));
 
     const onData = (chunk: Buffer) => {
+      if (this.destroyed || settled) {
+        fail(new Error('PROXY_AGENT_DESTROYED'));
+        return;
+      }
       headerBuf += chunk.toString('latin1');
       const headerEnd = headerBuf.indexOf('\r\n\r\n');
       if (headerEnd === -1) {
@@ -296,6 +331,7 @@ class HttpConnectTunnelAgent extends http.Agent {
       }
 
       settled = true;
+      this.pendingSockets.delete(rawSocket);
       rawSocket.removeListener('data', onData);
       rawSocket.removeListener('error', onError);
       rawSocket.removeListener('close', onPrematureClose);
@@ -310,9 +346,11 @@ class HttpConnectTunnelAgent extends http.Agent {
         return;
       }
 
+      const rawServerName = (options.servername || cleanTargetHost).replace(/^\[|\]$/g, '');
+      const tlsServerName = net.isIP(rawServerName) === 0 ? rawServerName : undefined;
       const tlsSocket = tls.connect({
         socket: rawSocket,
-        servername: options.servername || targetHost,
+        ...(tlsServerName ? { servername: tlsServerName } : {}),
         rejectUnauthorized: options.rejectUnauthorized !== false,
       });
       callback?.(null, tlsSocket);
@@ -329,12 +367,16 @@ class HttpConnectTunnelAgent extends http.Agent {
           ).toString('base64')}\r\n`
         : '';
     const connectReq =
-      `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\n` +
-      `Host: ${targetHost}:${targetPort}\r\n` +
+      `CONNECT ${connectAuthority} HTTP/1.1\r\n` +
+      `Host: ${connectAuthority}\r\n` +
       authHeader +
       `Proxy-Connection: keep-alive\r\n\r\n`;
 
     const writeConnect = () => {
+      if (this.destroyed || settled) {
+        fail(new Error('PROXY_AGENT_DESTROYED'));
+        return;
+      }
       rawSocket.write(connectReq);
     };
     if (proxyIsTls) {
@@ -351,4 +393,263 @@ class HttpConnectTunnelAgent extends http.Agent {
 export function createRelayProxyAgent(proxyUrl: string, targetWsUrl: string): http.Agent {
   const secureTarget = targetWsUrl.startsWith('wss:') || targetWsUrl.startsWith('https:');
   return new HttpConnectTunnelAgent(proxyUrl, secureTarget);
+}
+
+export interface RelayHttpResponseLike {
+  readonly status: number;
+  readonly ok: boolean;
+  getHeader(name: string): string | null;
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+}
+
+export interface PerformRelayHttpRequestOptions {
+  url: string | URL;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  proxyUrl?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_RELAY_HTTP_TIMEOUT_MS = 12_000;
+const MAX_RELAY_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Performs a bounded-timeout Relay control-plane HTTP request.
+ * Uses standard `fetch` when dialing directly (preserving test mocks) and tunnels
+ * through `HttpConnectTunnelAgent` when an HTTP(S) proxy URL is provided.
+ */
+export async function performRelayHttpRequest(options: PerformRelayHttpRequestOptions): Promise<RelayHttpResponseLike> {
+  if (options.signal?.aborted) {
+    throw new Error('RELAY_HTTP_ABORTED');
+  }
+  const targetUrl = options.url instanceof URL ? options.url : new URL(options.url);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RELAY_HTTP_TIMEOUT_MS;
+
+  if (!options.proxyUrl) {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = () => ctrl.abort();
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            ctrl.abort();
+          }, timeoutMs)
+        : undefined;
+    timer?.unref?.();
+    try {
+      const res = await fetchImpl(targetUrl, {
+        method: options.method,
+        headers: options.headers,
+        ...(options.body !== undefined ? { body: options.body } : {}),
+        signal: ctrl.signal,
+      });
+      const getHeader = (name: string) => res.headers?.get?.(name) ?? null;
+
+      // Buffer and validate the response body while the timeout/abort guard is still active
+      // so a stalled response body after headers cannot hang control-plane requests indefinitely.
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let totalBytes = 0;
+        const onAbortBody = () => {
+          void reader.cancel(new Error(timedOut ? 'RELAY_HTTP_TIMEOUT' : 'RELAY_HTTP_ABORTED')).catch(() => {});
+        };
+        ctrl.signal.addEventListener('abort', onAbortBody, { once: true });
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              totalBytes += value.byteLength;
+              if (totalBytes > MAX_RELAY_HTTP_RESPONSE_BYTES) {
+                await reader.cancel(new Error('RELAY_HTTP_RESPONSE_TOO_LARGE')).catch(() => {});
+                throw new Error('RELAY_HTTP_RESPONSE_TOO_LARGE');
+              }
+              chunks.push(value);
+            }
+          }
+          if (ctrl.signal.aborted) {
+            throw new Error(timedOut ? 'RELAY_HTTP_TIMEOUT' : 'RELAY_HTTP_ABORTED');
+          }
+        } finally {
+          ctrl.signal.removeEventListener('abort', onAbortBody);
+        }
+        const rawText = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString(
+          'utf8',
+        );
+        return {
+          status: res.status,
+          ok: res.ok,
+          getHeader,
+          json: async () => JSON.parse(rawText),
+          text: async () => rawText,
+        };
+      }
+
+      if (typeof res.text === 'function') {
+        const rawText = await res.text();
+        if (ctrl.signal.aborted) {
+          throw new Error(timedOut ? 'RELAY_HTTP_TIMEOUT' : 'RELAY_HTTP_ABORTED');
+        }
+        if (Buffer.byteLength(rawText, 'utf8') > MAX_RELAY_HTTP_RESPONSE_BYTES) {
+          throw new Error('RELAY_HTTP_RESPONSE_TOO_LARGE');
+        }
+        return {
+          status: res.status,
+          ok: res.ok,
+          getHeader,
+          json: async () => JSON.parse(rawText),
+          text: async () => rawText,
+        };
+      }
+
+      const parsed = typeof res.json === 'function' ? await res.json() : {};
+      if (ctrl.signal.aborted) {
+        throw new Error(timedOut ? 'RELAY_HTTP_TIMEOUT' : 'RELAY_HTTP_ABORTED');
+      }
+      return {
+        status: res.status,
+        ok: res.ok,
+        getHeader,
+        json: async () => parsed,
+        text: async () => JSON.stringify(parsed),
+      };
+    } catch (err) {
+      if (timedOut) throw new Error('RELAY_HTTP_TIMEOUT');
+      if (options.signal?.aborted) throw new Error('RELAY_HTTP_ABORTED');
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onOuterAbort);
+    }
+  }
+
+  const isHttps = targetUrl.protocol === 'https:';
+  const agent = createRelayProxyAgent(options.proxyUrl, targetUrl.toString());
+  const transport = isHttps ? https : http;
+  const reqHeaders: Record<string, string> = { ...(options.headers ?? {}) };
+  if (options.body !== undefined) {
+    reqHeaders['content-length'] = String(Buffer.byteLength(options.body, 'utf8'));
+  }
+
+  return new Promise<RelayHttpResponseLike>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const req = transport.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: options.method,
+        headers: reqHeaders,
+        agent,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+          totalBytes += buf.byteLength;
+          if (totalBytes > MAX_RELAY_HTTP_RESPONSE_BYTES) {
+            fail(new Error('RELAY_HTTP_RESPONSE_TOO_LARGE'));
+            res.destroy();
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const rawText = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          resolve({
+            status,
+            ok: status >= 200 && status < 300,
+            getHeader: (name) => {
+              const val = res.headers[name.toLowerCase()];
+              if (Array.isArray(val)) return val.join(', ');
+              return typeof val === 'string' ? val : null;
+            },
+            json: async () => JSON.parse(rawText),
+            text: async () => rawText,
+          });
+        });
+        res.on('error', (err) => fail(err));
+      },
+    );
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      options.signal?.removeEventListener('abort', onOuterAbort);
+      agent.destroy();
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      req.destroy();
+      reject(err);
+    };
+
+    const onOuterAbort = () => fail(new Error('RELAY_HTTP_ABORTED'));
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => fail(new Error('RELAY_HTTP_TIMEOUT')), timeoutMs);
+      timer.unref?.();
+    }
+
+    req.on('error', (err) => fail(err));
+    if (options.body !== undefined) {
+      req.write(options.body, 'utf8');
+    }
+    req.end();
+  });
+}
+
+export interface PerformRelayHttpWithProxyModeOptions extends Omit<PerformRelayHttpRequestOptions, 'proxyUrl'> {
+  proxyMode: RelayProxyMode;
+  resolveSystemProxy?: (url: string) => Promise<string | undefined>;
+}
+
+/**
+ * Executes a bounded-timeout Relay HTTP request honoring `direct` / `system` / `auto`
+ * proxy policies (including loopback/private bypass and `auto` direct -> system proxy fallback).
+ */
+export async function performRelayHttpWithProxyMode(
+  options: PerformRelayHttpWithProxyModeOptions,
+): Promise<RelayHttpResponseLike> {
+  const targetUrl = options.url instanceof URL ? options.url : new URL(options.url);
+  const canUseProxy = !isPrivateOrLoopbackHost(targetUrl.hostname);
+  const resolveProxy = async (): Promise<string | undefined> => {
+    if (!canUseProxy) return undefined;
+    const resolver = options.resolveSystemProxy ?? ((url: string) => resolveSystemProxyForUrl(url));
+    return resolver(targetUrl.toString()).catch(() => undefined);
+  };
+
+  const initialProxyUrl = options.proxyMode === 'system' ? await resolveProxy() : undefined;
+  try {
+    return await performRelayHttpRequest({ ...options, url: targetUrl, proxyUrl: initialProxyUrl });
+  } catch (err) {
+    if (options.proxyMode === 'auto' && !initialProxyUrl) {
+      const fallbackProxyUrl = await resolveProxy();
+      if (fallbackProxyUrl) {
+        return performRelayHttpRequest({ ...options, url: targetUrl, proxyUrl: fallbackProxyUrl });
+      }
+    }
+    throw err;
+  }
 }
