@@ -369,7 +369,14 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     options.onChange?.();
   }
 
-  const relayMigrationDeps = () => ({ storage: options.storage, indexByHost, saveIndexState, pool, onChange: emit });
+  const relayMigrationDeps = () => ({
+    storage: options.storage,
+    indexByHost,
+    saveIndexState,
+    pool,
+    isCurrentSession: (id: string, s: ConnectedHostSession) => sessions.get(id) === s,
+    onChange: emit,
+  });
 
   function attachSessionListeners(
     hostId: string,

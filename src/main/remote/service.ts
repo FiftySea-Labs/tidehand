@@ -386,12 +386,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
     });
   }
 
-  function resolveRelayHostToken(
-    httpUrl: string,
-    overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean },
-  ): Promise<string | undefined> {
-    return hostTokenResolver.resolve(httpUrl, overrides);
-  }
+  const resolveRelayHostToken = hostTokenResolver.resolve;
 
   const relayMigration = createRelayMigrationCoordinator({
     devices,
@@ -845,6 +840,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
             )?.trim(),
           )
         : false;
+    const migrationBridge = relayMigration.getBridgeStatus();
 
     return {
       settings,
@@ -881,7 +877,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         status: relayClient?.status ?? 'stopped',
         ...(relayErrorCode ? { errorCode: relayErrorCode } : {}),
         diagnostics: relayDiagnostics.getSummary(),
-        ...(relayMigration.getBridgeStatus() ? { migrationBridge: relayMigration.getBridgeStatus() } : {}),
+        ...(migrationBridge ? { migrationBridge } : {}),
         localRelay: {
           running: Boolean(localRelay),
           port: localRelay?.port,
@@ -896,6 +892,34 @@ export function createRemoteService(options: RemoteServiceOptions) {
       principals: aclStore.listPrincipals(),
     };
   }
+
+  const adoptRelayClient = (nextClient: HostRelayClient | undefined, nextOrigin?: string) => {
+    clearRegisterRetry();
+    registerAttempt = 0;
+    relayClient = nextClient;
+    activeRelayOrigin = nextOrigin;
+    relaySupportsWebhooks = false;
+    if (nextOrigin) relayErrorCode = undefined;
+    if (nextClient?.status === 'online') {
+      void syncPublicWebhooksToRelay()
+        .then(() => drainPendingWebhooksFromRelay())
+        .catch(() => undefined);
+    }
+  };
+
+  const relaySwitchDeps = () => ({
+    getActiveRelayOrigin: () => activeRelayOrigin,
+    getCurrentRelayClient: () => relayClient,
+    canCommitSwitch: () => !closed && !paused,
+    resolveRelayHttpUrl,
+    toWsUrl,
+    resolveHostToken: resolveRelayHostToken,
+    persistHostToken: (url: string, token: string) => hostTokenResolver.persist(url, token),
+    getLastRegisterErrorCode: () => hostTokenResolver.lastErrorCode,
+    createClient: createBoundRelayClient,
+    adoptRelayClient,
+    startListenersIfEnabled: () => startListeners(),
+  });
 
   const commitSettings = (patch: Parameters<typeof devices.updateSettings>[0], input: Data) => {
     devices.updateSettings(patch, readOptionalVersion(input));
@@ -935,27 +959,11 @@ export function createRemoteService(options: RemoteServiceOptions) {
 
     'remote.setRelayMode': async (input) => {
       await relayMigration.executeSetRelayMode({
+        ...relaySwitchDeps(),
         input,
         expectedVersion: readOptionalVersion(input),
         secrets: options.secrets,
-        activeRelayOrigin,
-        currentRelayClient: relayClient,
-        resolveRelayHttpUrl,
-        toWsUrl,
-        resolveHostToken: resolveRelayHostToken,
-        getLastRegisterErrorCode: () => hostTokenResolver.lastErrorCode,
         deleteCachedHostToken: (url) => hostTokenResolver.delete(url),
-        createClient: createBoundRelayClient,
-        adoptRelayClient: (nextClient, nextOrigin) => {
-          clearRegisterRetry();
-          registerAttempt = 0;
-          relayClient = nextClient;
-          if (nextOrigin) {
-            activeRelayOrigin = nextOrigin;
-            relayErrorCode = undefined;
-          }
-        },
-        startListenersIfEnabled: () => startListeners(),
       });
       notifyChange();
       return getState();
@@ -1019,22 +1027,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
       if (!isRelayEnvironment(input.relayEnv)) {
         throw new HostError('INVALID_INPUT', { field: 'relayEnv' });
       }
-      const saved = devices.updateSettings(
-        { relayEnv: input.relayEnv, relayMode: 'default' },
-        readOptionalVersion(input),
-      );
-      clearRegisterRetry();
-      registerAttempt = 0;
-      const oldRelay = relayClient;
-      relayClient = undefined;
-      await relayMigration.executeCutover({
-        targetEndpoint: buildRelayEndpointDescriptor(saved, resolveRelayHttpUrl, now),
-        oldRelayClient: oldRelay,
+      await relayMigration.executeSetRelayEnv({
+        ...relaySwitchDeps(),
+        relayEnv: input.relayEnv,
         allowMigrationBridge: input.allowMigrationBridge !== false,
+        expectedVersion: readOptionalVersion(input),
       });
-      if (devices.getSettings().enabled) {
-        await startListeners();
-      }
       notifyChange();
       return getState();
     },
@@ -1301,6 +1299,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
     'remote.disconnectAll': () => {
       lanServer?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
       relayClient?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
+      relayMigration.stopBridgeNow();
       options.gateway.disconnectAllDevices();
       audit.record({
         deviceId: 'host',

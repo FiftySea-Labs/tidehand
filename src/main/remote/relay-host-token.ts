@@ -59,9 +59,20 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
   const inFlight = new Map<string, Promise<string | undefined>>();
   let lastErrorCode: string | undefined;
 
+  async function persist(httpUrl: string, hostToken: string): Promise<void> {
+    cachedTokens.set(httpUrl, hostToken);
+    const vaultKey = relayHostTokenVaultKey(httpUrl);
+    await options.secrets?.set(vaultKey, hostToken).catch((err) => {
+      remoteServiceLog.warn('Failed to persist relay host token in secret vault', {
+        origin: redactRelayOrigin(httpUrl),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+
   async function resolve(
     httpUrl: string,
-    overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean },
+    overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean; persist?: boolean },
   ): Promise<string | undefined> {
     if (options.relayConfig && options.relayConfig.httpUrl === httpUrl) {
       return options.relayConfig.hostToken;
@@ -207,13 +218,9 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
         const body = (await res.json()) as { hostToken?: string; rotated?: boolean };
         if (typeof body.hostToken === 'string' && body.hostToken) {
           lastErrorCode = undefined;
-          cachedTokens.set(httpUrl, body.hostToken);
-          await options.secrets?.set(vaultKey, body.hostToken).catch((err) => {
-            remoteServiceLog.warn('Failed to persist relay host token in secret vault', {
-              origin,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
+          if (overrides?.persist !== false) {
+            await persist(httpUrl, body.hostToken);
+          }
           remoteServiceLog.info(
             body.rotated ? 'Recovered relay host token via Ed25519 proof' : 'Registered host with relay',
             {
@@ -250,6 +257,7 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
 
   return {
     resolve,
+    persist,
     get lastErrorCode(): string | undefined {
       return lastErrorCode;
     },

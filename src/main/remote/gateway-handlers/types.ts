@@ -13,6 +13,8 @@ export interface RemoteDeviceContext {
   principalId?: string;
   transportMode?: 'lan' | 'overlay' | 'relay';
   capabilities?: ReadonlySet<string>;
+  /** Per-connection ownership token so stale session teardown never evicts a newer migrated session. */
+  sessionToken?: symbol;
 }
 
 export interface GatewayNativeActionContext {

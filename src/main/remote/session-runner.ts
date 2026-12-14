@@ -97,6 +97,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
   }
 
   const createdAt = now();
+  const runnerSessionToken = Symbol('host-session-runner');
   let authenticatedAt = 0;
   let pendingVerifyConfirm:
     | ((confirm: Extract<WirePacket, { kind: 'handshake' }>['message']) => EncryptedSession)
@@ -147,7 +148,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     handshakeDeviceId = undefined;
     scheduler.detachLink(false);
     if (!fromLinkClose && code !== undefined) options.link.close(code, reason);
-    if (prevDeviceId) options.gateway.disconnectDevice(prevDeviceId);
+    if (prevDeviceId) options.gateway.disconnectDevice(prevDeviceId, runnerSessionToken);
     if (wasAuthenticated && prevDeviceId) {
       const safeDeviceId = parseLoggableDeviceId(prevDeviceId);
       const safeReason = sanitizeLogReason(reason);
@@ -226,6 +227,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
                     : 'mobile'),
                 principalId: record?.principalId || 'owner',
                 transportMode: options.link.mode,
+                sessionToken: runnerSessionToken,
               };
               options.devices.touchDevice(targetDeviceId);
               return established;

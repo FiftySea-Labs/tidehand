@@ -58,6 +58,7 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
   const preWarmTimeoutMs = options.preWarmTimeoutMs ?? DEFAULT_PREWARM_TIMEOUT_MS;
 
   let migrationEpoch = 0;
+  let switchQueue: Promise<void> = Promise.resolve();
   let pendingBarrier:
     | {
         epoch: number;
@@ -141,14 +142,33 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
     return true;
   }
 
+  function runSerializedSwitch<T>(work: () => Promise<T>): Promise<T> {
+    const next = switchQueue.then(work, work);
+    switchQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   function handleDeviceAck(deviceId: string, ack: RelayMigrationAckPayload): void {
-    const changed =
-      ack.status === 'applied'
-        ? options.devices.markDeviceRelayMigrationStatus(deviceId, { status: 'applied', revision: ack.revision })
-        : options.devices.markDeviceRelayMigrationStatus(deviceId, {
-            status: 'blocked',
-            reason: ack.reason === 'PINNED_TRANSPORT_UNAVAILABLE' ? 'PINNED_TRANSPORT_UNAVAILABLE' : 'LEGACY_CLIENT',
-          });
+    let changed = false;
+    if (ack.status === 'applied') {
+      changed = options.devices.markDeviceRelayMigrationStatus(deviceId, { status: 'applied', revision: ack.revision });
+    } else if (ack.reason === 'PINNED_TRANSPORT_UNAVAILABLE') {
+      changed = options.devices.markDeviceRelayMigrationStatus(deviceId, {
+        status: 'blocked',
+        reason: 'PINNED_TRANSPORT_UNAVAILABLE',
+      });
+    } else if (ack.reason === 'INVALID_ENDPOINT') {
+      // Do not misclassify an endpoint validation failure as a legacy client requiring QR re-pair.
+      migrationLog.warn('Peer rejected relay endpoint migration as invalid', { deviceId, revision: ack.revision });
+    } else {
+      changed = options.devices.markDeviceRelayMigrationStatus(deviceId, {
+        status: 'blocked',
+        reason: 'LEGACY_CLIENT',
+      });
+    }
 
     if (pendingBarrier && ack.revision >= pendingBarrier.revision) {
       pendingBarrier.waitingDeviceIds.delete(deviceId);
@@ -255,10 +275,12 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
       };
     }
 
-    // Strict zero-relay boundary (M17 §3.1): never retain any bridge when entering `lan_only`.
+    // Strict zero-relay boundary (M17 §3.1): never retain any bridge when entering `lan_only`
+    // or when the previous relay client itself is no longer healthy/online.
     const unsyncedOffline = options.devices.listUnsyncedActiveDeviceIds(params.targetEndpoint.revision);
     const shouldKeepBridge =
       params.targetEndpoint.mode !== 'lan_only' &&
+      params.oldRelayClient.status === 'online' &&
       params.allowMigrationBridge !== false &&
       bridgeTtlMs > 0 &&
       unsyncedOffline.length > 0;
@@ -334,17 +356,18 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
     registerSecretOverride?: string;
     resolveHostToken: (
       httpUrl: string,
-      overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean },
+      overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean; persist?: boolean },
     ) => Promise<string | undefined>;
     getLastRegisterErrorCode: () => string | undefined;
     createClient: (opts: { httpUrl: string; wsUrl: string; hostToken: string; spkiPin?: string }) => HostRelayClient;
-  }): Promise<HostRelayClient> {
+  }): Promise<{ client: HostRelayClient; hostToken: string }> {
     let hostToken: string | undefined;
     try {
       hostToken = await params.resolveHostToken(params.targetHttpUrl, {
         ...(params.targetSpkiPin !== undefined ? { spkiPin: params.targetSpkiPin } : {}),
         ...(params.registerSecretOverride !== undefined ? { registerSecret: params.registerSecretOverride } : {}),
         forceFresh: true,
+        persist: false,
       });
     } catch {
       throw new HostError(params.getLastRegisterErrorCode() ?? 'RELAY_UNREACHABLE');
@@ -364,99 +387,238 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
       candidate.close();
       throw new HostError('RELAY_UNREACHABLE');
     }
-    return candidate;
+    return { client: candidate, hostToken };
   }
 
   async function executeSetRelayMode(params: {
     input: Data;
     expectedVersion?: number;
     secrets?: SecretVault;
-    activeRelayOrigin?: string;
-    currentRelayClient?: HostRelayClient;
+    getActiveRelayOrigin: () => string | undefined;
+    getCurrentRelayClient: () => HostRelayClient | undefined;
+    canCommitSwitch: () => boolean;
     resolveRelayHttpUrl: (s: RemoteSettingsRecord) => string;
     toWsUrl: (httpUrl: string) => string;
     resolveHostToken: (
       httpUrl: string,
-      overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean },
+      overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean; persist?: boolean },
     ) => Promise<string | undefined>;
+    persistHostToken: (httpUrl: string, token: string) => Promise<void>;
     getLastRegisterErrorCode: () => string | undefined;
     deleteCachedHostToken: (httpUrl: string) => void;
     createClient: (opts: { httpUrl: string; wsUrl: string; hostToken: string; spkiPin?: string }) => HostRelayClient;
     adoptRelayClient: (client: HostRelayClient | undefined, origin?: string) => void;
     startListenersIfEnabled: () => Promise<void>;
-  }): Promise<void> {
-    const prevSettings = options.devices.getSettings();
-    if (params.expectedVersion !== undefined && prevSettings.version !== params.expectedVersion) {
-      throw new HostError('VERSION_CONFLICT');
-    }
-    const mutation = parseSetRelayModeMutation(params.input, prevSettings);
-    const nextHttpUrl =
-      mutation.mode === 'lan_only'
-        ? ''
-        : mutation.mode === 'custom' && mutation.customRelayUrl
-          ? mutation.customRelayUrl
-          : params.resolveRelayHttpUrl({ ...prevSettings, relayMode: 'default' });
-    const nextSpkiPin =
-      mutation.mode === 'custom'
-        ? mutation.shouldUpdatePin
-          ? mutation.customRelaySpkiPin
-          : prevSettings.customRelaySpkiPin
-        : undefined;
+  }): Promise<{ migratedOnlineCount: number; bridgeActive: boolean }> {
+    return runSerializedSwitch(async () => {
+      const prevSettings = options.devices.getSettings();
+      if (params.expectedVersion !== undefined && prevSettings.version !== params.expectedVersion) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+      const mutation = parseSetRelayModeMutation(params.input, prevSettings);
+      const prevHttpUrl = prevSettings.relayMode === 'lan_only' ? '' : params.resolveRelayHttpUrl(prevSettings);
+      const nextHttpUrl =
+        mutation.mode === 'lan_only'
+          ? ''
+          : mutation.mode === 'custom' && mutation.customRelayUrl
+            ? mutation.customRelayUrl
+            : params.resolveRelayHttpUrl({ ...prevSettings, relayMode: 'default' });
+      const nextSpkiPin =
+        mutation.mode === 'custom'
+          ? mutation.shouldUpdatePin
+            ? mutation.customRelaySpkiPin
+            : prevSettings.customRelaySpkiPin
+          : undefined;
 
-    let preWarmed: HostRelayClient | undefined;
-    if (
-      prevSettings.enabled &&
-      params.currentRelayClient?.status === 'online' &&
-      mutation.mode !== 'lan_only' &&
-      nextHttpUrl &&
-      (nextHttpUrl !== params.activeRelayOrigin ||
-        nextSpkiPin !== prevSettings.customRelaySpkiPin ||
-        Boolean(mutation.registerSecretAction))
-    ) {
-      preWarmed = await preWarmRelayClient({
-        targetHttpUrl: nextHttpUrl,
-        targetWsUrl: params.toWsUrl(nextHttpUrl),
-        targetSpkiPin: nextSpkiPin,
-        registerSecretOverride:
-          mutation.registerSecretAction?.kind === 'set'
-            ? mutation.registerSecretAction.value
-            : mutation.registerSecretAction?.kind === 'clear'
-              ? ''
-              : undefined,
-        resolveHostToken: params.resolveHostToken,
-        getLastRegisterErrorCode: params.getLastRegisterErrorCode,
-        createClient: params.createClient,
+      const currentClientAtStart = params.getCurrentRelayClient();
+      const isNoOp =
+        mutation.mode === prevSettings.relayMode &&
+        nextHttpUrl === prevHttpUrl &&
+        nextSpkiPin === prevSettings.customRelaySpkiPin &&
+        !mutation.registerSecretAction;
+      if (
+        isNoOp &&
+        (!prevSettings.enabled || mutation.mode === 'lan_only' || currentClientAtStart?.status === 'online')
+      ) {
+        return { migratedOnlineCount: 0, bridgeActive: Boolean(activeBridge) };
+      }
+
+      const activeOriginAtStart = params.getActiveRelayOrigin();
+      let preWarmed: { client: HostRelayClient; hostToken: string } | undefined;
+      if (
+        prevSettings.enabled &&
+        params.canCommitSwitch() &&
+        currentClientAtStart?.status === 'online' &&
+        mutation.mode !== 'lan_only' &&
+        nextHttpUrl &&
+        (nextHttpUrl !== activeOriginAtStart ||
+          nextSpkiPin !== prevSettings.customRelaySpkiPin ||
+          Boolean(mutation.registerSecretAction))
+      ) {
+        preWarmed = await preWarmRelayClient({
+          targetHttpUrl: nextHttpUrl,
+          targetWsUrl: params.toWsUrl(nextHttpUrl),
+          targetSpkiPin: nextSpkiPin,
+          registerSecretOverride:
+            mutation.registerSecretAction?.kind === 'set'
+              ? mutation.registerSecretAction.value
+              : mutation.registerSecretAction?.kind === 'clear'
+                ? ''
+                : undefined,
+          resolveHostToken: params.resolveHostToken,
+          getLastRegisterErrorCode: params.getLastRegisterErrorCode,
+          createClient: params.createClient,
+        });
+      }
+
+      if (preWarmed && (!params.canCommitSwitch() || !options.devices.getSettings().enabled)) {
+        preWarmed.client.close();
+        preWarmed = undefined;
+      }
+
+      let saved: RemoteSettingsRecord;
+      try {
+        saved = options.devices.updateSettings(
+          {
+            relayMode: mutation.mode,
+            ...(mutation.customRelayUrl ? { customRelayUrl: mutation.customRelayUrl } : {}),
+            ...(mutation.shouldUpdatePin ? { customRelaySpkiPin: mutation.customRelaySpkiPin } : {}),
+          },
+          params.expectedVersion,
+        );
+        await applyRelayRegisterSecretMutation(mutation, params.secrets);
+        if (preWarmed) {
+          await params.persistHostToken(nextHttpUrl, preWarmed.hostToken);
+        }
+      } catch (err) {
+        preWarmed?.client.close();
+        throw err;
+      }
+
+      if (mutation.mode === 'custom' && mutation.customRelayUrl && !preWarmed) {
+        params.deleteCachedHostToken(mutation.customRelayUrl);
+      }
+
+      const liveOldRelay = params.getCurrentRelayClient();
+      if (preWarmed && params.canCommitSwitch() && options.devices.getSettings().enabled) {
+        params.adoptRelayClient(preWarmed.client, nextHttpUrl);
+      } else {
+        preWarmed?.client.close();
+        params.adoptRelayClient(undefined, undefined);
+      }
+
+      const cutover = await executeCutover({
+        targetEndpoint: buildRelayEndpointDescriptor(saved, params.resolveRelayHttpUrl, now),
+        oldRelayClient: liveOldRelay,
+        allowMigrationBridge: params.input.allowMigrationBridge !== false,
       });
-    }
 
-    const saved = options.devices.updateSettings(
-      {
-        relayMode: mutation.mode,
-        ...(mutation.customRelayUrl ? { customRelayUrl: mutation.customRelayUrl } : {}),
-        ...(mutation.shouldUpdatePin ? { customRelaySpkiPin: mutation.customRelaySpkiPin } : {}),
-      },
-      params.expectedVersion,
-    );
-    await applyRelayRegisterSecretMutation(mutation, params.secrets);
-    if (mutation.mode === 'custom' && mutation.customRelayUrl && !preWarmed) {
-      params.deleteCachedHostToken(mutation.customRelayUrl);
-    }
-
-    if (preWarmed) {
-      params.adoptRelayClient(preWarmed, nextHttpUrl);
-    } else {
-      params.adoptRelayClient(undefined, undefined);
-    }
-
-    await executeCutover({
-      targetEndpoint: buildRelayEndpointDescriptor(saved, params.resolveRelayHttpUrl, now),
-      oldRelayClient: params.currentRelayClient,
-      allowMigrationBridge: params.input.allowMigrationBridge !== false,
+      if (!preWarmed && params.canCommitSwitch() && options.devices.getSettings().enabled) {
+        await params.startListenersIfEnabled();
+      }
+      return {
+        migratedOnlineCount: cutover.notifiedOnlineCount,
+        bridgeActive: cutover.bridgeActive,
+      };
     });
+  }
 
-    if (!preWarmed && options.devices.getSettings().enabled) {
-      await params.startListenersIfEnabled();
-    }
+  async function executeSetRelayEnv(params: {
+    relayEnv: NonNullable<RemoteSettingsRecord['relayEnv']>;
+    allowMigrationBridge?: boolean;
+    expectedVersion?: number;
+    getActiveRelayOrigin: () => string | undefined;
+    getCurrentRelayClient: () => HostRelayClient | undefined;
+    canCommitSwitch: () => boolean;
+    resolveRelayHttpUrl: (s: RemoteSettingsRecord) => string;
+    toWsUrl: (httpUrl: string) => string;
+    resolveHostToken: (
+      httpUrl: string,
+      overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean; persist?: boolean },
+    ) => Promise<string | undefined>;
+    persistHostToken: (httpUrl: string, token: string) => Promise<void>;
+    getLastRegisterErrorCode: () => string | undefined;
+    createClient: (opts: { httpUrl: string; wsUrl: string; hostToken: string; spkiPin?: string }) => HostRelayClient;
+    adoptRelayClient: (client: HostRelayClient | undefined, origin?: string) => void;
+    startListenersIfEnabled: () => Promise<void>;
+  }): Promise<{ migratedOnlineCount: number; bridgeActive: boolean }> {
+    return runSerializedSwitch(async () => {
+      const prevSettings = options.devices.getSettings();
+      if (params.expectedVersion !== undefined && prevSettings.version !== params.expectedVersion) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+      const nextHttpUrl = params.resolveRelayHttpUrl({
+        ...prevSettings,
+        relayMode: 'default',
+        relayEnv: params.relayEnv,
+      });
+      const currentClientAtStart = params.getCurrentRelayClient();
+      const isNoOp =
+        prevSettings.relayMode === 'default' &&
+        (prevSettings.relayEnv ?? 'production') === params.relayEnv &&
+        (!prevSettings.enabled || currentClientAtStart?.status === 'online');
+      if (isNoOp) {
+        return { migratedOnlineCount: 0, bridgeActive: Boolean(activeBridge) };
+      }
+
+      let preWarmed: { client: HostRelayClient; hostToken: string } | undefined;
+      if (
+        prevSettings.enabled &&
+        params.canCommitSwitch() &&
+        currentClientAtStart?.status === 'online' &&
+        nextHttpUrl &&
+        nextHttpUrl !== params.getActiveRelayOrigin()
+      ) {
+        preWarmed = await preWarmRelayClient({
+          targetHttpUrl: nextHttpUrl,
+          targetWsUrl: params.toWsUrl(nextHttpUrl),
+          resolveHostToken: params.resolveHostToken,
+          getLastRegisterErrorCode: params.getLastRegisterErrorCode,
+          createClient: params.createClient,
+        });
+      }
+
+      if (preWarmed && (!params.canCommitSwitch() || !options.devices.getSettings().enabled)) {
+        preWarmed.client.close();
+        preWarmed = undefined;
+      }
+
+      let saved: RemoteSettingsRecord;
+      try {
+        saved = options.devices.updateSettings(
+          { relayEnv: params.relayEnv, relayMode: 'default' },
+          params.expectedVersion,
+        );
+        if (preWarmed) {
+          await params.persistHostToken(nextHttpUrl, preWarmed.hostToken);
+        }
+      } catch (err) {
+        preWarmed?.client.close();
+        throw err;
+      }
+
+      const liveOldRelay = params.getCurrentRelayClient();
+      if (preWarmed && params.canCommitSwitch() && options.devices.getSettings().enabled) {
+        params.adoptRelayClient(preWarmed.client, nextHttpUrl);
+      } else {
+        preWarmed?.client.close();
+        params.adoptRelayClient(undefined, undefined);
+      }
+
+      const cutover = await executeCutover({
+        targetEndpoint: buildRelayEndpointDescriptor(saved, params.resolveRelayHttpUrl, now),
+        oldRelayClient: liveOldRelay,
+        allowMigrationBridge: params.allowMigrationBridge !== false,
+      });
+
+      if (!preWarmed && params.canCommitSwitch() && options.devices.getSettings().enabled) {
+        await params.startListenersIfEnabled();
+      }
+      return {
+        migratedOnlineCount: cutover.notifiedOnlineCount,
+        bridgeActive: cutover.bridgeActive,
+      };
+    });
   }
 
   function handleDeviceDisabled(deviceId: string): void {
@@ -486,6 +648,7 @@ export function createRelayMigrationCoordinator(options: RelayMigrationCoordinat
     preWarmTimeoutMs,
     preWarmRelayClient,
     executeSetRelayMode,
+    executeSetRelayEnv,
     handleDeviceAck,
     handleDeviceDisabled,
     handleDeviceRevoked,

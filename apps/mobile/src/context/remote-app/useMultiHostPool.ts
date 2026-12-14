@@ -240,6 +240,15 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         modelCatalogCache.invalidateHost(profile.hostId);
         connectionsByHostRef.current.set(profile.hostId, conn);
 
+        const commitUpdatedCred = (updated: PairedHostCredential | null): void => {
+          if (!updated) return;
+          credsByHostRef.current.set(updated.hostId, updated);
+          if (activeHostRef.current?.hostId === updated.hostId) {
+            activeHostRef.current = updated;
+            setActiveHost(updated);
+          }
+        };
+
         // Sync fresh LAN endpoints advertised inside encrypted `session.ready` (P7).
         const freshLanHints = (
           conn.ready.lanHints?.length ? conn.ready.lanHints : conn.ready.lanHint ? [conn.ready.lanHint] : []
@@ -250,11 +259,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           if (cred && cred.lanHint !== freshLanHints[0]) {
             void hostManager
               .updateHostLanHint(cred.hostId, freshLanHints[0]!)
-              .then((updated) => {
-                if (!updated) return;
-                credsByHostRef.current.set(cred.hostId, updated);
-                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
-              })
+              .then(commitUpdatedCred)
               .catch(() => {});
           }
         }
@@ -269,82 +274,90 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           if (cred) {
             void hostManager
               .updateHostOverlayHints(cred.hostId, freshOverlayHints)
-              .then((updated) => {
-                if (!updated) return;
-                credsByHostRef.current.set(cred.hostId, updated);
-                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
-              })
+              .then(commitUpdatedCred)
               .catch(() => {});
           }
         } else if (conn.ready.effectiveAcl && !conn.ready.effectiveAcl.isOwner) {
           overlayHintsByHostRef.current.delete(profile.hostId);
         }
 
-        const applyMobileRelayEndpointUpdate = async (
+        let relayMigrationQueue: Promise<void> = Promise.resolve();
+        const applyMobileRelayEndpointUpdate = (
           incoming: RelayEndpointDescriptor,
           cutoverImminent: boolean,
         ): Promise<void> => {
-          const latestCred = credsByHostRef.current.get(profile.hostId) ?? cred;
-          if (!latestCred) return;
-          const outcome = evaluateIncomingRelayEndpoint(latestCred, incoming, {
-            supportsPinnedTransport: isPinnedTransportAvailable(),
-            currentRoute: conn.route,
-            cutoverImminent,
-          });
-          if (outcome.decision === 'ignore_stale') return;
-          if (outcome.decision === 'blocked') {
-            if (outcome.reason === 'PINNED_TRANSPORT_UNAVAILABLE') {
-              mobileToast.warning(currentMobileI18n().formatError('PINNED_TRANSPORT_UNAVAILABLE').message, {
-                id: `relay-migrate-upgrade-${profile.hostId}`,
-              });
+          const step = relayMigrationQueue.then(async () => {
+            if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(profile.hostId) !== conn) {
+              return;
             }
-            void conn.rpc
-              .invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>)
-              .catch(() => {});
-            return;
-          }
-          if (outcome.decision === 'noop') {
-            if (outcome.credChanged) {
-              const updated = await hostManager
-                .updateHostRelayEndpoint(latestCred.hostId, {
-                  relayUrl: outcome.nextCred.relayUrl,
-                  relayPin: outcome.nextCred.relayPin,
-                  relayConfigRevision: incoming.revision,
-                })
-                .catch(() => null);
-              if (updated) {
-                credsByHostRef.current.set(latestCred.hostId, updated);
-                if (activeHostRef.current?.hostId === latestCred.hostId) setActiveHost(updated);
+            const latestCred = credsByHostRef.current.get(profile.hostId) ?? cred;
+            if (!latestCred) return;
+            const outcome = evaluateIncomingRelayEndpoint(latestCred, incoming, {
+              supportsPinnedTransport: isPinnedTransportAvailable(),
+              currentRoute: conn.route,
+              cutoverImminent,
+            });
+            if (outcome.decision === 'ignore_stale') return;
+            if (outcome.decision === 'blocked') {
+              if (outcome.reason === 'PINNED_TRANSPORT_UNAVAILABLE') {
+                mobileToast.warning(currentMobileI18n().formatError('PINNED_TRANSPORT_UNAVAILABLE').message, {
+                  id: `relay-migrate-upgrade-${profile.hostId}`,
+                });
               }
+              void conn.rpc
+                .invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>)
+                .catch(() => {});
+              return;
             }
-            void conn.rpc
-              .invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>)
-              .catch(() => {});
-            return;
-          }
-          const updated = await hostManager
-            .updateHostRelayEndpoint(latestCred.hostId, {
-              relayUrl: outcome.nextCred.relayUrl,
-              relayPin: outcome.nextCred.relayPin,
-              relayConfigRevision: incoming.revision,
-            })
-            .catch(() => null);
-          if (updated) {
-            credsByHostRef.current.set(latestCred.hostId, updated);
-            if (activeHostRef.current?.hostId === latestCred.hostId) setActiveHost(updated);
-          }
-          poolInstance.updateHostRelayEndpoint(profile.hostId, {
-            relayUrl: outcome.nextCred.relayUrl,
-            relayPin: outcome.nextCred.relayPin,
+            if (outcome.decision === 'noop') {
+              if (outcome.credChanged) {
+                const updated = await hostManager
+                  .updateHostRelayEndpoint(latestCred.hostId, {
+                    relayUrl: outcome.nextCred.relayUrl,
+                    relayPin: outcome.nextCred.relayPin,
+                    relayConfigRevision: incoming.revision,
+                  })
+                  .catch(() => null);
+                if (!updated) return;
+                commitUpdatedCred(updated);
+              }
+              void conn.rpc
+                .invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>)
+                .catch(() => {});
+              return;
+            }
+            const updated = await hostManager
+              .updateHostRelayEndpoint(latestCred.hostId, {
+                relayUrl: outcome.nextCred.relayUrl,
+                relayPin: outcome.nextCred.relayPin,
+                relayConfigRevision: incoming.revision,
+              })
+              .catch(() => null);
+            // Never ACK `applied` or reconnect if persisting the migrated credential failed.
+            if (!updated) return;
+            commitUpdatedCred(updated);
+            poolInstance.updateHostRelayEndpoint(profile.hostId, {
+              relayUrl: updated.relayUrl,
+              relayPin: updated.relayPin,
+            });
+            if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(profile.hostId) !== conn) {
+              return;
+            }
+            try {
+              await conn.rpc.invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>);
+            } catch {
+              // Best-effort ACK; host cutover barrier also bounds wait time.
+            }
+            if (
+              outcome.shouldReconnectRelay &&
+              poolRef.current === poolInstance &&
+              connectionsByHostRef.current.get(profile.hostId) === conn
+            ) {
+              poolInstance.reconnectHostNow(profile.hostId, 'relay_migrated');
+            }
           });
-          try {
-            await conn.rpc.invoke('remote.ackRelayMigration', outcome.ack as unknown as Record<string, unknown>);
-          } catch {
-            // Best-effort ACK; host cutover barrier also bounds wait time.
-          }
-          if (outcome.shouldReconnectRelay && connectionsByHostRef.current.get(profile.hostId) === conn) {
-            poolInstance.reconnectHostNow(profile.hostId, 'relay_migrated');
-          }
+          relayMigrationQueue = step.catch(() => {});
+          return step;
         };
 
         if (conn.ready.relayEndpoint) {

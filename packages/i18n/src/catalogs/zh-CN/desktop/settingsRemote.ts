@@ -290,6 +290,8 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.relayMigrationBridgeDesc':
     '{count} 台离线设备待同步新中继 · 全部同步后或约 {minutes} 分钟后自动关闭。',
   'desktop.settingsRemote.stopMigrationBridge': '立即停止',
+  'desktop.settingsRemote.relaySwitchedToast': '中继已切换。',
+  'desktop.settingsRemote.relaySwitchedWithMigratedToast': '中继已切换 · 已自动迁移 {count} 台已配对设备。',
   'desktop.settingsRemote.deviceRelaySyncPending': '待同步新中继',
   'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': '需升级移动端',
   'desktop.settingsRemote.deviceRelaySyncLegacy': '需重新扫码',

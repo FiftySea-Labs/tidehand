@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../../ui/components';
 import { SwitchField } from '../../../ui/live';
@@ -319,7 +319,17 @@ export function RemoteHostTransportSection(props: {
 
       <Show when={props.current.relay.migrationBridge}>
         {(bridge) => {
-          const remainingMin = () => Math.max(1, Math.ceil((bridge().expiresAt - Date.now()) / 60_000));
+          const [nowMs, setNowMs] = createSignal(Date.now());
+          createEffect(
+            () => Boolean(props.current.relay.migrationBridge),
+            (active) => {
+              if (!active) return;
+              setNowMs(Date.now());
+              const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+              return () => clearInterval(timer);
+            },
+          );
+          const remainingMin = () => Math.max(1, Math.ceil((bridge().expiresAt - nowMs()) / 60_000));
           return (
             <div class="setting-row" data-testid="relay-migration-bridge-row">
               <div class="setting-label">

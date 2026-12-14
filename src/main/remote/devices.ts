@@ -214,7 +214,7 @@ export function createRemoteDeviceStore(
       const nextCustomPin = 'customRelaySpkiPin' in patch ? patch.customRelaySpkiPin : current.customRelaySpkiPin;
       const relayEndpointChanged =
         nextRelayMode !== current.relayMode ||
-        nextRelayEnv !== current.relayEnv ||
+        (nextRelayEnv ?? 'production') !== (current.relayEnv ?? 'production') ||
         nextCustomUrl !== current.customRelayUrl ||
         nextCustomPin !== current.customRelaySpkiPin;
       const currentRev = current.relayConfigRevision ?? 1;
@@ -232,7 +232,19 @@ export function createRemoteDeviceStore(
         version: current.version + 1,
         updatedAt: now(),
       };
-      return store.put<RemoteSettingsRecord>(REMOTE_SETTINGS_TABLE, next);
+      const saved = store.put<RemoteSettingsRecord>(REMOTE_SETTINGS_TABLE, next);
+      // Clear stale pinned-transport block markers when switching to a relay that does not require SPKI pinning.
+      const targetUsesSpkiPin = nextRelayMode === 'custom' && Boolean(nextCustomPin);
+      if (relayEndpointChanged && !targetUsesSpkiPin) {
+        for (const row of store.list<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE)) {
+          if (row.status === 'active' && row.relaySyncBlockedReason === 'PINNED_TRANSPORT_UNAVAILABLE') {
+            const cleared: RemoteDeviceRecord = { ...row };
+            delete cleared.relaySyncBlockedReason;
+            store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, cleared);
+          }
+        }
+      }
+      return saved;
     });
   }
 
@@ -310,6 +322,7 @@ export function createRemoteDeviceStore(
           principalId: trimmed,
           version: row.version + 1,
         }),
+        getSettings().relayConfigRevision ?? 1,
       );
       accessRevisions?.bumpPeer(deviceId, 'principal_assigned');
       return updated;
@@ -325,6 +338,7 @@ export function createRemoteDeviceStore(
       if (expectedVersion !== undefined && row.version !== expectedVersion) throw new HostError('VERSION_CONFLICT');
       return toPublicView(
         store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, { ...row, name: trimmed, version: row.version + 1 }),
+        getSettings().relayConfigRevision ?? 1,
       );
     });
   }
@@ -340,6 +354,7 @@ export function createRemoteDeviceStore(
           status: enabled ? 'active' : 'disabled',
           version: row.version + 1,
         }),
+        getSettings().relayConfigRevision ?? 1,
       );
       if (enabled) accessRevisions?.markActive(deviceId, 'enabled');
       else accessRevisions?.markDisabled(deviceId, 'disabled');
@@ -405,7 +420,11 @@ export function createRemoteDeviceStore(
     const row = getDevice(deviceId);
     if (!row || row.status !== 'active') return false;
     if (update.status === 'applied') {
-      const nextRev = Math.max(row.syncedRelayRevision ?? 0, update.revision);
+      // Clamp client-reported revision to current host revision so a misbehaving peer
+      // cannot skip future migrations by reporting an artificially huge revision number.
+      const maxRev = getSettings().relayConfigRevision ?? 1;
+      const clampedRev = Math.min(update.revision, maxRev);
+      const nextRev = Math.max(row.syncedRelayRevision ?? 0, clampedRev);
       if (row.syncedRelayRevision === nextRev && row.relaySyncBlockedReason === undefined) {
         return false;
       }

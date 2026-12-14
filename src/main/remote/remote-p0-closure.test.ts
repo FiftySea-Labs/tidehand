@@ -114,6 +114,7 @@ test('P0-3: HostRouter keeps local remote.* management actions on local desktop 
     'remote.setDeviceEnabled',
     'remote.setHostName',
     'remote.setRelayEnv',
+    'remote.stopRelayMigrationBridge',
     'remote.probeRelay',
     'remote.startLocalRelay',
     'remote.stopLocalRelay',

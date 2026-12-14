@@ -4,6 +4,7 @@ import type { Accessor, Setter } from 'solid-js';
 import type { createHostAction } from '../../../app/host';
 import { invoke, refreshHostViews } from '../../../app/host';
 import type { usePreferences } from '../../../i18n/preferences';
+import { toast } from '../../../ui/toast';
 import type { PrincipalAclPolicyView, PrincipalSavePayload } from '../PrincipalAclDrawer';
 import {
   applyPreviewDecidePairing,
@@ -196,7 +197,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           ...(relayMode === 'custom' && sendSecret ? { customRelayRegisterSecret: secretDraft } : {}),
           ...(version !== undefined ? { expectedVersion: version } : {}),
         }),
-      () => {
+      (nextState) => {
         if (sendSecret) setCustomRelaySecretDraft('');
         setCustomRelayPinDraft(undefined);
         bypassSavedPinUrl = undefined;
@@ -208,6 +209,16 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
             // Keep current draft if already normalized.
           }
         }
+        const migratedCount = Array.isArray((nextState as RemoteDesktopState | undefined)?.devices)
+          ? (nextState as RemoteDesktopState).devices.filter(
+              (d) => d.status === 'active' && d.relaySyncStatus === 'synced',
+            ).length
+          : 0;
+        toast.success(
+          migratedCount > 0
+            ? t('desktop.settingsRemote.relaySwitchedWithMigratedToast', { count: migratedCount })
+            : t('desktop.settingsRemote.relaySwitchedToast'),
+        );
         refreshHostViews();
       },
     );

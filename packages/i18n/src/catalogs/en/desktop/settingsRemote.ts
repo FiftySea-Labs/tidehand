@@ -300,8 +300,11 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.clearAccessSecret': 'Clear',
   'desktop.settingsRemote.relayMigrationBridgeTitle': 'Relay migration bridge active',
   'desktop.settingsRemote.relayMigrationBridgeDesc':
-    '{count} offline device(s) pending new relay · Auto-closes in ~{minutes}m once synced.',
+    '{count} offline device(s) pending new relay · Auto-closes once synced or in ~{minutes}m.',
   'desktop.settingsRemote.stopMigrationBridge': 'Stop now',
+  'desktop.settingsRemote.relaySwitchedToast': 'Relay updated.',
+  'desktop.settingsRemote.relaySwitchedWithMigratedToast':
+    'Relay updated · {count} paired device(s) migrated automatically.',
   'desktop.settingsRemote.deviceRelaySyncPending': 'Pending relay sync',
   'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': 'Update mobile app',
   'desktop.settingsRemote.deviceRelaySyncLegacy': 'Re-scan required',

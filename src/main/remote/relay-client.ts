@@ -375,6 +375,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         origin: relayOrigin,
         attempts: admitRetryAttempt,
       });
+      resolveReadyWaiters(false);
       return;
     }
     const delayMs = Math.min(30_000, admitRetryBaseMs * 2 ** admitRetryAttempt);
@@ -704,6 +705,9 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
           viaProxy: usedProxy,
           statusCode,
         });
+        if (statusCode === 401 || statusCode === 403) {
+          resolveReadyWaiters(false);
+        }
       }
       setStatus('error');
       clearSocketTimers();
@@ -913,6 +917,21 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
 
   const getStatus = (): typeof status => status;
 
+  function resetAndClosePeer(deviceId: string, code: number, reason: string): void {
+    const peer = peerRunners.get(deviceId);
+    if (peer && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        const ciphertext = JSON.stringify({ kind: 'session.reset', code, reason });
+        ws.send(
+          JSON.stringify({ v: 1, kind: 'forward', to: deviceId, lane: 'control', ciphertext } satisfies RelayEnvelope),
+        );
+      } catch {
+        // Best-effort reset hint.
+      }
+    }
+    peer?.close(code, reason);
+  }
+
   return {
     get status() {
       return status;
@@ -963,23 +982,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       });
     },
     disconnectDevice(deviceId: string, code = 4401, reason = 'disabled') {
-      const peer = peerRunners.get(deviceId);
-      if (peer && ws && ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(
-            JSON.stringify({
-              v: 1,
-              kind: 'forward',
-              to: deviceId,
-              lane: 'control',
-              ciphertext: JSON.stringify({ kind: 'session.reset', code, reason }),
-            } satisfies RelayEnvelope),
-          );
-        } catch {
-          // Best-effort reset hint.
-        }
-      }
-      peer?.close(code, reason);
+      resetAndClosePeer(deviceId, code, reason);
     },
     disconnectAll(code = 1000, reason = 'host_closed') {
       teardownAllPeers(code, reason);
@@ -1133,7 +1136,7 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       return typeof res.acked === 'number' ? res.acked : 0;
     },
     disconnectPeer(deviceId: string, code = 1000, reason = 'RELAY_MIGRATED') {
-      peerRunners.get(deviceId)?.close(code, reason);
+      resetAndClosePeer(deviceId, code, reason);
     },
     waitUntilReadyAndAdmitted(timeoutMs = 8_000): Promise<boolean> {
       if (stopped) return Promise.resolve(false);

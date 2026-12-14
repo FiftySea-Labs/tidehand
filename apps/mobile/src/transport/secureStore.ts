@@ -37,9 +37,11 @@ export function createMobileCredentialStore(adapter: SecretStorageAdapter) {
       if (!hostId) await adapter.deleteItemAsync(ACTIVE_HOST_KEY);
       else await adapter.setItemAsync(ACTIVE_HOST_KEY, hostId);
     },
-    async saveCredential(cred: PairedHostCredential): Promise<void> {
+    async saveCredential(cred: PairedHostCredential, options?: { setActive?: boolean }): Promise<void> {
       await adapter.setItemAsync(hostCredKey(cred.hostId), JSON.stringify(cred));
-      await adapter.setItemAsync(ACTIVE_HOST_KEY, cred.hostId);
+      if (options?.setActive !== false) {
+        await adapter.setItemAsync(ACTIVE_HOST_KEY, cred.hostId);
+      }
     },
     async loadCredential(hostId: string): Promise<PairedHostCredential | null> {
       const raw = await adapter.getItemAsync(hostCredKey(hostId));
