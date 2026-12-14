@@ -1,7 +1,13 @@
 import type React from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import {
+  AttachSheetGrabber,
+  AttachSheetSectionLabel,
+  AttachSheetShortcutRow,
+  attachSheetSharedStyles,
+} from '../composer/ComposerAttachSheetParts';
 import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { MobileComposerMentionStrip } from '../MobileComposerMentionStrip';
@@ -355,7 +361,6 @@ export function GroupComposerShortcutSheet(props: {
   onTriggerMention: () => void;
   onTriggerSlash: () => void;
 }) {
-  const { theme } = useMobileTheme();
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
@@ -364,60 +369,29 @@ export function GroupComposerShortcutSheet(props: {
       maxWidth={460}
       maxHeightRatio={0.5}
     >
-      <Pressable
-        testID="group.shortcutSheet.mention"
-        onPress={() => {
-          props.onClose();
-          props.onTriggerMention();
-        }}
-        style={styles.sheetRow}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <View
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 12,
-              backgroundColor: theme.colors.quiet,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>@</Text>
-          </View>
-          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-            {tMobile(props.language, 'common.composer.mention.title')}
-          </Text>
-        </View>
-        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-      </Pressable>
-      <Pressable
-        testID="group.shortcutSheet.slash"
-        onPress={() => {
-          props.onClose();
-          props.onTriggerSlash();
-        }}
-        style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <View
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 12,
-              backgroundColor: theme.colors.quiet,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>/</Text>
-          </View>
-          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-            {tMobile(props.language, 'common.composer.slash.title')}
-          </Text>
-        </View>
-        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-      </Pressable>
+      <View style={attachSheetSharedStyles.sheetBody}>
+        <AttachSheetGrabber />
+        <AttachSheetSectionLabel label={tMobile(props.language, 'mobile.bots.attachSectionQuickInput')} />
+        <AttachSheetShortcutRow
+          testID="group.shortcutSheet.mention"
+          sigil="@"
+          label={tMobile(props.language, 'common.composer.mention.title')}
+          onPress={() => {
+            props.onClose();
+            props.onTriggerMention();
+          }}
+        />
+        <AttachSheetShortcutRow
+          testID="group.shortcutSheet.slash"
+          sigil="/"
+          label={tMobile(props.language, 'common.composer.slash.title')}
+          showTopDivider
+          onPress={() => {
+            props.onClose();
+            props.onTriggerSlash();
+          }}
+        />
+      </View>
     </KeyboardAwareBottomSheet>
   );
 }

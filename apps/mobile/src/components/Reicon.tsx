@@ -85,7 +85,9 @@ export type ReiconName =
   | 'activity'
   | 'edit'
   | 'maximize'
-  | 'trash';
+  | 'trash'
+  | 'camera'
+  | 'clipboard';
 
 interface ReiconProps {
   name: ReiconName;
@@ -970,6 +972,31 @@ export const Reicon = React.memo(function Reicon({
               strokeLinejoin="round"
             />
             <Path d="M10 10.75v5.5M14 10.75v5.5" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'camera' && (
+          <>
+            <Path
+              d="M4 8.75A2.25 2.25 0 0 1 6.25 6.5h2.05l1.2-1.75h5l1.2 1.75h2.05A2.25 2.25 0 0 1 20 8.75v8A2.25 2.25 0 0 1 17.75 19H6.25A2.25 2.25 0 0 1 4 16.75v-8Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Circle cx={12} cy={12.5} r={3.1} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'clipboard' && (
+          <>
+            <Path
+              d="M8.75 4.75H7a2 2 0 0 0-2 2v11.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6.75a2 2 0 0 0-2-2h-1.75"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Rect x={8.75} y={3.25} width={6.5} height={3} rx={1} stroke={color} strokeWidth={strokeWidth} />
+            <Path d="M8.75 11.5h6.5M8.75 15h4.25" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
           </>
         )}
       </Svg>

@@ -7,6 +7,19 @@ import type { PickedMobileAssetMeta } from './pickerClient';
 export { normalizeClipboardImageBase64 };
 
 /**
+ * Checks whether the OS clipboard currently holds an image using metadata-only
+ * inspection (`UIPasteboard.general.hasImages` on iOS; `primaryClipDescription`
+ * MIME check on Android), which does not trigger system paste permission prompts.
+ */
+export async function hasImageInClipboard(): Promise<boolean> {
+  try {
+    return Boolean(await Clipboard.hasImageAsync());
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Reads an image currently on the OS clipboard (`expo-clipboard`) and writes it
  * into a UUID-isolated cache slot so it plugs straight into the existing chunked
  * attachment uploader (`uploadAttachment`).
@@ -21,7 +34,7 @@ export async function selectImageFromClipboard(): Promise<PickedMobileAssetMeta 
     throw new Error('CLIPBOARD_NO_IMAGE');
   }
   const normalized = normalizeClipboardImageBase64(img.data);
-  if (!normalized || !normalized.base64) {
+  if (!normalized?.base64) {
     throw new Error('CLIPBOARD_NO_IMAGE');
   }
   const cacheRoot = FileSystem.cacheDirectory ?? '';

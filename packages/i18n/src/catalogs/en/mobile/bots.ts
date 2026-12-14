@@ -155,6 +155,14 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.screenshotPermissionDeniedBody':
     'Allow Photos access in Settings so TideHand can attach your recent screenshot.',
   'mobile.bots.attachmentLimitReached': 'Up to {max} attachments can be added per message',
+  'mobile.bots.attachLocationCityPill': 'City',
+  'mobile.bots.attachLocationPrecisePill': 'Precise',
+  'mobile.bots.attachLocationRow': 'Share location',
+  'mobile.bots.attachPasteAction': 'Paste',
+  'mobile.bots.attachSectionQuickInput': 'Quick input',
+  'mobile.bots.attachTileCamera': 'Camera',
+  'mobile.bots.attachTileFiles': 'Files',
+  'mobile.bots.attachTilePhotos': 'Photos',
   'mobile.bots.voiceListeningHint': 'Listening… tap to finish',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
     'Mac automatically assigns an isolated workspace; custom host folder paths stay Mac-only.',
