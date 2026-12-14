@@ -1,11 +1,17 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { resolveMobileBuildInfo } from '../features/diagnostics/buildInfo';
 import {
+  downloadAndInstallVerifiedApk,
+  isInAppApkInstallerSupported,
+} from '../features/updates/androidInstallerBridge';
+import {
   createMobileUpdateService,
   type ExpoUpdatesAdapter,
+  type MobileApplyUpdateResult,
   type MobileUpdateService,
   type MobileUpdateSnapshot,
 } from '../features/updates/mobileUpdateService';
@@ -85,8 +91,9 @@ function createRuntimeExpoUpdatesAdapter(): ExpoUpdatesAdapter {
 
 interface MobileUpdateContextValue {
   snapshot: MobileUpdateSnapshot;
-  checkNow: () => Promise<void>;
-  applyUpdate: () => Promise<void>;
+  checkNow: () => Promise<MobileUpdateSnapshot>;
+  applyUpdate: () => Promise<MobileApplyUpdateResult>;
+  applyForcedUpdate: () => Promise<MobileApplyUpdateResult>;
   dismissUpdate: () => Promise<void>;
   setPreferences: (patch: { autoOtaEnabled?: boolean }) => Promise<void>;
 }
@@ -105,6 +112,7 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
       androidVersionCode: Constants.expoConfig?.android?.versionCode,
       envCommit: process.env.EXPO_PUBLIC_GIT_COMMIT,
     });
+    const inAppApkInstallerSupported = platform === 'android' && isInAppApkInstallerSupported();
     serviceRef.current = createMobileUpdateService({
       appVersion: buildInfo.appVersion,
       buildNumber: buildInfo.buildNumber,
@@ -113,6 +121,11 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
       storage: getSharedMobilePrefsStorage(),
       updates: createRuntimeExpoUpdatesAdapter(),
       officialPolicyBaseUrl: extra.otaPolicyBaseUrl || undefined,
+      inAppApkInstallerSupported,
+      installApk: inAppApkInstallerSupported
+        ? async ({ version, apkUrl, sha256, onProgress }) =>
+            downloadAndInstallVerifiedApk({ version, apkUrl, sha256 }, onProgress)
+        : undefined,
       openUrl: async (url) => {
         await Linking.openURL(url);
       },
@@ -138,11 +151,15 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
   }, []);
 
   const checkNow = useCallback(async () => {
-    await serviceRef.current!.checkForUpdates({ manual: true });
+    return serviceRef.current!.checkForUpdates({ manual: true });
   }, []);
 
   const applyUpdate = useCallback(async () => {
-    await serviceRef.current!.applyPendingUpdate();
+    return serviceRef.current!.applyPendingUpdate();
+  }, []);
+
+  const applyForcedUpdate = useCallback(async () => {
+    return serviceRef.current!.applyForcedUpdate();
   }, []);
 
   const dismissUpdate = useCallback(async () => {
@@ -154,8 +171,8 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ snapshot, checkNow, applyUpdate, dismissUpdate, setPreferences }),
-    [snapshot, checkNow, applyUpdate, dismissUpdate, setPreferences],
+    () => ({ snapshot, checkNow, applyUpdate, applyForcedUpdate, dismissUpdate, setPreferences }),
+    [snapshot, checkNow, applyUpdate, applyForcedUpdate, dismissUpdate, setPreferences],
   );
 
   return <MobileUpdateContext.Provider value={value}>{props.children}</MobileUpdateContext.Provider>;

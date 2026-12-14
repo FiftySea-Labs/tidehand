@@ -176,7 +176,7 @@ test('AC-UPD-4 & AC-UPD-5: offline RSA-signed OTA publish, Worker manifest verif
     equal(manifestRes.status, 200);
     const bodyText = await manifestRes.text();
     const part = extractMultipartPart(bodyText, 'manifest');
-    ok(part && part.signature);
+    ok(part?.signature);
     equal(verifyExpoPartSignature(part!.content, part!.signature!, publicKeyPem), true);
     // Tampering with 1 byte invalidates RSA signature.
     equal(verifyExpoPartSignature(`${part!.content} `, part!.signature!, publicKeyPem), false);
@@ -267,7 +267,7 @@ test('AC-UPD-4 & AC-UPD-5: offline RSA-signed OTA publish, Worker manifest verif
     );
     equal(rollbackRes.status, 200);
     const dirPart = extractMultipartPart(await rollbackRes.text(), 'directive');
-    ok(dirPart && dirPart.signature);
+    ok(dirPart?.signature);
     equal(verifyExpoPartSignature(dirPart!.content, dirPart!.signature!, publicKeyPem), true);
     equal(JSON.parse(dirPart!.content).type, 'rollBackToEmbedded');
 
@@ -462,4 +462,350 @@ test('AC-M07-7: OTA publish embeds extra.expoClient and loads expo export metada
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('AC-ANDROID-UPD-1: GET /policy.json resolves latest Android APK dynamically via Git v2 + sha256 and caches 300s', async () => {
+  const { bucket } = createMemoryR2AndStore();
+  const cache = createMemoryCache();
+  const pending: Promise<void>[] = [];
+  const expectedSha = 'a'.repeat(64);
+  const calls: string[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith('/git-upload-pack')) {
+      return new Response(
+        [
+          '003e1111111111111111111111111111111111111111 refs/tags/mobile-v0.1.2\n',
+          '003e2222222222222222222222222222222222222222 refs/tags/mobile-v0.1.4\n',
+          '00413333333333333333333333333333333333333333 refs/tags/mobile-v0.1.5-rc.1\n',
+          '0000',
+        ].join(''),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/releases/expanded_assets/mobile-v0.1.4')) {
+      return new Response(
+        [
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-preview.apk">preview</a>',
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-production-apk.apk">prod</a>',
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-production-apk.apk.sha256">sha</a>',
+        ].join('\n'),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/tidehand-mobile-0.1.4-android-production-apk.apk.sha256')) {
+      return new Response(`${expectedSha}  tidehand-mobile-0.1.4-android-production-apk.apk\n`, { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await routeRequest(
+    new Request('https://ota-staging.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { cache, schedule: (p) => pending.push(p), fetchImpl: mockFetch },
+  );
+  await Promise.all(pending);
+  equal(res.status, 200);
+  equal(res.headers.get('cache-control'), 'public, max-age=300');
+  const body = (await res.json()) as {
+    schemaVersion: number;
+    surfaces: { android?: { latestVersion?: string; apkUrl?: string; apkSha256?: string; releaseUrl?: string } };
+  };
+  equal(body.schemaVersion, 1);
+  equal(body.surfaces.android?.latestVersion, '0.1.4');
+  equal(
+    body.surfaces.android?.apkUrl,
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-production-apk.apk',
+  );
+  equal(body.surfaces.android?.apkSha256, expectedSha);
+  equal(body.surfaces.android?.releaseUrl, 'https://github.com/FiftySea-Labs/tidehand/releases/tag/mobile-v0.1.4');
+
+  // Second request hits edge cache with zero upstream calls.
+  const callsAfterFirst = calls.length;
+  const cachedRes = await routeRequest(
+    new Request('https://ota-staging.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { cache, schedule: (p) => pending.push(p), fetchImpl: mockFetch },
+  );
+  equal(cachedRes.status, 200);
+  equal(calls.length, callsAfterFirst);
+});
+
+test('AC-ANDROID-UPD-2: GET /policy.json falls back to Atom and REST API digest, respects R2 overrides, and negative-caches failures', async () => {
+  const expectedSha = 'b'.repeat(64);
+  const { bucket, raw } = createMemoryR2AndStore();
+
+  // Case 1: Git v2 fails, Atom fails, REST API succeeds with asset.digest while skipping drafts.
+  const apiFallbackFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api.github.com/repos/FiftySea-Labs/tidehand/releases')) {
+      return new Response(
+        JSON.stringify([
+          {
+            tag_name: 'mobile-v0.1.9',
+            draft: true,
+            prerelease: false,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.9-android-production-apk.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.9/tidehand-mobile-0.1.9-android-production-apk.apk',
+              },
+            ],
+          },
+          {
+            tag_name: 'mobile-v0.1.5',
+            draft: false,
+            prerelease: false,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.5-android-production-apk.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.5/tidehand-mobile-0.1.5-android-production-apk.apk',
+                digest: `sha256:${expectedSha}`,
+              },
+            ],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response('unavailable', { status: 503 });
+  }) as typeof fetch;
+
+  const apiRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { fetchImpl: apiFallbackFetch },
+  );
+  equal(apiRes.status, 200);
+  const apiBody = (await apiRes.json()) as { surfaces: { android?: { latestVersion?: string; apkSha256?: string } } };
+  equal(apiBody.surfaces.android?.latestVersion, '0.1.5');
+  equal(apiBody.surfaces.android?.apkSha256, expectedSha);
+
+  // Case 2: R2 contains iOS-only policy -> preserves iOS and merges dynamic Android.
+  raw.set(POLICY_OBJECT_KEY, {
+    bytes: Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: '2026-12-14T00:00:00Z',
+        surfaces: {
+          ios: { latestVersion: '0.1.3', minimumVersion: null, storeUrl: 'https://apps.apple.com/app/id6840274664' },
+        },
+      }),
+    ),
+    contentType: 'application/json',
+  });
+  const mergedRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { fetchImpl: apiFallbackFetch },
+  );
+  equal(mergedRes.status, 200);
+  const mergedBody = (await mergedRes.json()) as {
+    surfaces: { ios?: { latestVersion?: string }; android?: { latestVersion?: string } };
+  };
+  equal(mergedBody.surfaces.ios?.latestVersion, '0.1.3');
+  equal(mergedBody.surfaces.android?.latestVersion, '0.1.5');
+
+  // Case 3: R2 explicitly pins Android latestVersion -> zero upstream calls.
+  let upstreamCalled = false;
+  raw.set(POLICY_OBJECT_KEY, {
+    bytes: Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: '2026-12-14T01:00:00Z',
+        surfaces: {
+          android: {
+            latestVersion: '0.1.4',
+            minimumVersion: '0.1.3',
+            apkUrl: 'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/custom.apk',
+          },
+        },
+      }),
+    ),
+    contentType: 'application/json',
+  });
+  const pinnedRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    {
+      fetchImpl: (async () => {
+        upstreamCalled = true;
+        return new Response('', { status: 500 });
+      }) as typeof fetch,
+    },
+  );
+  equal(pinnedRes.status, 200);
+  equal(upstreamCalled, false);
+  const pinnedBody = (await pinnedRes.json()) as {
+    surfaces: { android?: { latestVersion?: string; minimumVersion?: string } };
+  };
+  equal(pinnedBody.surfaces.android?.latestVersion, '0.1.4');
+  equal(pinnedBody.surfaces.android?.minimumVersion, '0.1.3');
+
+  // Case 4: Empty R2 and failing upstream -> 404 with 60s negative edge cache.
+  raw.clear();
+  const negCache = createMemoryCache();
+  const negPending: Promise<void>[] = [];
+  let failedFetches = 0;
+  const failFetch = (async () => {
+    failedFetches++;
+    return new Response('down', { status: 503 });
+  }) as typeof fetch;
+  const missRes1 = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { cache: negCache, schedule: (p) => negPending.push(p), fetchImpl: failFetch },
+  );
+  await Promise.all(negPending);
+  equal(missRes1.status, 404);
+  const callsAfterMiss = failedFetches;
+  const missRes2 = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { cache: negCache, schedule: (p) => negPending.push(p), fetchImpl: failFetch },
+  );
+  equal(missRes2.status, 404);
+  equal(failedFetches, callsAfterMiss);
+});
+
+test('AC-ANDROID-UPD-5: Worker excludes prerelease leapfrogging, debug/unsigned APKs, out-of-order API regressions, and short-caches degraded partial R2', async () => {
+  const { bucket, raw } = createMemoryR2AndStore();
+
+  // 1) Stable tag with preview.apk MUST beat prerelease tag with production-apk; debug/unsigned APKs are rejected.
+  const prereleaseGuardFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/git-upload-pack')) {
+      return new Response(
+        [
+          '00411111111111111111111111111111111111111111 refs/tags/mobile-v0.1.5-rc.1\n',
+          '003e2222222222222222222222222222222222222222 refs/tags/mobile-v0.1.4\n',
+          '003e3333333333333333333333333333333333333333 refs/tags/mobile-v0.1.3\n',
+          '0000',
+        ].join(''),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/releases/expanded_assets/mobile-v0.1.5-rc.1')) {
+      return new Response(
+        '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.5-rc.1/tidehand-mobile-0.1.5-rc.1-android-production-apk.apk">rc</a>',
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/releases/expanded_assets/mobile-v0.1.4')) {
+      return new Response(
+        '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-debug.apk">debug</a>',
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/releases/expanded_assets/mobile-v0.1.3')) {
+      return new Response(
+        '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.3/tidehand-mobile-0.1.3-android-preview.apk">preview</a>',
+        { status: 200 },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const stableOnlyRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { fetchImpl: prereleaseGuardFetch },
+  );
+  equal(stableOnlyRes.status, 200);
+  const stableBody = (await stableOnlyRes.json()) as {
+    surfaces: { android?: { latestVersion?: string; apkUrl?: string } };
+  };
+  equal(stableBody.surfaces.android?.latestVersion, '0.1.3');
+  equal(
+    stableBody.surfaces.android?.apkUrl,
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.3/tidehand-mobile-0.1.3-android-preview.apk',
+  );
+
+  // 2) Tier 2B REST API sorts strictly by SemVer descending even if older maintenance release is returned first.
+  const outOfOrderApiFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api.github.com/repos/FiftySea-Labs/tidehand/releases')) {
+      return new Response(
+        JSON.stringify([
+          {
+            tag_name: 'mobile-v0.1.2',
+            draft: false,
+            prerelease: false,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.2-android-production-apk.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+              },
+            ],
+          },
+          {
+            tag_name: 'mobile-v0.1.6',
+            draft: false,
+            prerelease: false,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.6-android-production-apk.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.6/tidehand-mobile-0.1.6-android-production-apk.apk',
+              },
+            ],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response('down', { status: 503 });
+  }) as typeof fetch;
+
+  const sortedRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    { fetchImpl: outOfOrderApiFetch },
+  );
+  equal(sortedRes.status, 200);
+  const sortedBody = (await sortedRes.json()) as { surfaces: { android?: { latestVersion?: string } } };
+  equal(sortedBody.surfaces.android?.latestVersion, '0.1.6');
+
+  // 3) Partial static R2 policy (iOS only) + failing GitHub upstream returns 200 with degraded 60s TTL (not 300s).
+  raw.set(POLICY_OBJECT_KEY, {
+    bytes: Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: '2026-12-15T00:00:00Z',
+        surfaces: {
+          ios: { latestVersion: '0.1.3', minimumVersion: null, storeUrl: 'https://apps.apple.com/app/id6840274664' },
+        },
+      }),
+    ),
+    contentType: 'application/json',
+  });
+  const degradedCache = createMemoryCache();
+  const degradedPending: Promise<void>[] = [];
+  const degradedRes = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    {
+      cache: degradedCache,
+      schedule: (p) => degradedPending.push(p),
+      fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
+    },
+  );
+  await Promise.all(degradedPending);
+  equal(degradedRes.status, 200);
+  equal(degradedRes.headers.get('cache-control'), 'public, max-age=60');
+  const degradedCachedHit = await routeRequest(
+    new Request('https://ota.tidehand.app/policy.json'),
+    { UPDATES: bucket },
+    {
+      cache: degradedCache,
+      schedule: (p) => degradedPending.push(p),
+      fetchImpl: (async () => new Response('down', { status: 503 })) as typeof fetch,
+    },
+  );
+  equal(degradedCachedHit.headers.get('cache-control'), 'public, max-age=60');
 });

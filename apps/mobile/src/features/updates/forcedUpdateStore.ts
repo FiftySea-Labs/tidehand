@@ -14,6 +14,9 @@ export interface ForcedUpdateTarget {
   minimumVersion: string;
   latestVersion: string;
   installUrl: string;
+  apkUrl?: string;
+  apkSha256?: string;
+  canInstallInApp?: boolean;
   notes?: string;
 }
 
@@ -38,6 +41,9 @@ function isSameTarget(a: ForcedUpdateTarget | null, b: ForcedUpdateTarget | null
     a.minimumVersion === b.minimumVersion &&
     a.latestVersion === b.latestVersion &&
     a.installUrl === b.installUrl &&
+    a.apkUrl === b.apkUrl &&
+    a.apkSha256 === b.apkSha256 &&
+    a.canInstallInApp === b.canInstallInApp &&
     a.notes === b.notes
   );
 }

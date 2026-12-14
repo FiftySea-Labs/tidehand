@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
+import { showApplyUpdateFeedbackToast } from '../features/updates/updateToastFeedback';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -19,10 +20,12 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
   const isOta = pending.kind === 'ota_ready';
   const label = isOta
     ? translateMobile(props.language, 'updateOtaReadyPill')
-    : translateMobile(props.language, 'updateStoreAvailablePill').replace('{version}', pending.version);
-  const cta = isOta
-    ? translateMobile(props.language, 'updateRestartNow')
-    : translateMobile(props.language, 'updateNowAction');
+    : translateMobile(props.language, 'updateStoreAvailablePill', { version: pending.version });
+  const cta = snapshot.installingApk
+    ? translateMobile(props.language, 'updateDownloadingApk', { progress: snapshot.apkDownloadProgress ?? 0 })
+    : isOta
+      ? translateMobile(props.language, 'updateRestartNow')
+      : translateMobile(props.language, 'updateNowAction');
 
   return (
     <View
@@ -38,12 +41,33 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }} numberOfLines={1}>
         {label}
       </Text>
-      <Pressable onPress={() => void applyUpdate()} hitSlop={8}>
-        <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>{cta}</Text>
+      <Pressable
+        disabled={snapshot.installingApk}
+        onPress={() =>
+          void applyUpdate()
+            .then((result) => {
+              showApplyUpdateFeedbackToast(props.language, result);
+            })
+            .catch(() => {})
+        }
+        hitSlop={8}
+      >
+        <Text
+          style={{
+            color: theme.colors.accent,
+            fontSize: 13,
+            fontWeight: '600',
+            opacity: snapshot.installingApk ? 0.6 : 1,
+          }}
+        >
+          {cta}
+        </Text>
       </Pressable>
-      <Pressable onPress={() => void dismissUpdate()} hitSlop={8}>
-        <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>×</Text>
-      </Pressable>
+      {!snapshot.installingApk ? (
+        <Pressable onPress={() => void dismissUpdate().catch(() => {})} hitSlop={8}>
+          <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>×</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

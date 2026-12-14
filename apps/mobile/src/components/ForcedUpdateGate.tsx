@@ -1,10 +1,11 @@
 import type React from 'react';
 import { useEffect } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
 import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
 import { useForcedUpdateTarget } from '../features/updates/forcedUpdateStore';
+import { showApplyUpdateFeedbackToast } from '../features/updates/updateToastFeedback';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 
@@ -16,7 +17,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
  */
 export function ForcedUpdateGate(props: { language: MobileLanguage; children: React.ReactNode }) {
   const target = useForcedUpdateTarget();
-  const { checkNow, snapshot } = useMobileUpdates();
+  const { checkNow, applyForcedUpdate, snapshot } = useMobileUpdates();
   const { theme } = useMobileTheme();
 
   useEffect(() => {
@@ -40,11 +41,29 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
         {target.notes ? <Text style={[styles.notes, { color: theme.colors.muted }]}>{target.notes}</Text> : null}
 
         <Pressable
-          onPress={() => void Linking.openURL(target.installUrl)}
-          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
+          disabled={snapshot.installingApk}
+          onPress={() => {
+            void applyForcedUpdate()
+              .then((result) => {
+                showApplyUpdateFeedbackToast(props.language, result);
+              })
+              .catch(() => {});
+          }}
+          style={[
+            styles.primaryBtn,
+            {
+              backgroundColor: theme.colors.action,
+              borderRadius: theme.radius.pill,
+              opacity: snapshot.installingApk ? 0.7 : 1,
+            },
+          ]}
         >
           <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
-            {translateMobile(props.language, 'updateNowAction')}
+            {snapshot.installingApk
+              ? translateMobile(props.language, 'updateDownloadingApk', {
+                  progress: snapshot.apkDownloadProgress ?? 0,
+                })
+              : translateMobile(props.language, 'updateNowAction')}
           </Text>
         </Pressable>
 

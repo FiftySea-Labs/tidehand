@@ -82,25 +82,28 @@ function RootNavigator() {
   );
   return (
     <MobileErrorBoundary language={language}>
-      <ForcedUpdateGate language={language}>
-        <AppLockProvider language={language}>
-          <KeyCommandHost language={language}>
-            <NativeShareIntentBridge />
-            <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
-            <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-              <DemoModeBanner />
-              <SafeAreaInsetsContext.Provider value={childSafeInsets}>
-                <AdaptiveTabletShell>
-                  <Stack screenOptions={stackScreenOptions} />
-                  <MobileTelemetryNoticePill language={language} />
-                  <MobileSpeechTtsBar language={language} />
-                  <MobileToastHost language={language} />
-                </AdaptiveTabletShell>
-              </SafeAreaInsetsContext.Provider>
-            </View>
-          </KeyCommandHost>
-        </AppLockProvider>
-      </ForcedUpdateGate>
+      <View style={{ flex: 1 }}>
+        <ForcedUpdateGate language={language}>
+          <AppLockProvider language={language}>
+            <KeyCommandHost language={language}>
+              <NativeShareIntentBridge />
+              <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
+              <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+                <DemoModeBanner />
+                <SafeAreaInsetsContext.Provider value={childSafeInsets}>
+                  <AdaptiveTabletShell>
+                    <Stack screenOptions={stackScreenOptions} />
+                    <MobileTelemetryNoticePill language={language} />
+                    <MobileSpeechTtsBar language={language} />
+                  </AdaptiveTabletShell>
+                </SafeAreaInsetsContext.Provider>
+              </View>
+            </KeyCommandHost>
+          </AppLockProvider>
+        </ForcedUpdateGate>
+        {/* Mounted outside ForcedUpdateGate so update verification/permission toasts stay visible on the forced-update screen. */}
+        <MobileToastHost language={language} />
+      </View>
     </MobileErrorBoundary>
   );
 }

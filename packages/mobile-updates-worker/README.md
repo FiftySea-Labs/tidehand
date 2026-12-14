@@ -15,7 +15,7 @@ Zero-database, zero-egress-fee, read-only Expo Updates Protocol v1 server backed
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------- |
 | `GET /manifest`        | Expo Updates Protocol v1 `multipart/mixed` signed manifest or `rollBackToEmbedded` directive (`204` when up to date) | Pointer 30s, Update 24h |
 | `GET /assets/<sha256>` | Immutable content-addressed JS bundle or static asset                                                                | 1 year (`immutable`)    |
-| `GET /policy.json`     | Optional static minimum-version & cold-update policy                                                                 | 30s                     |
+| `GET /policy.json`     | Cold-update & minimum-version policy (R2 static override + dynamic GitHub Releases Android APK fallback)             | 300s (60s miss)         |
 
 ## Self-Hosting Quickstart
 

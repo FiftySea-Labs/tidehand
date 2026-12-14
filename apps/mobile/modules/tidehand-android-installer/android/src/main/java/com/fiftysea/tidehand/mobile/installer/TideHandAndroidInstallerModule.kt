@@ -51,7 +51,7 @@ class TideHandAndroidInstallerModule : Module() {
     }
 
     Function("isInstallerSupported") {
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && declaresInstallPermission()
+      declaresInstallPermission()
     }
 
     Function("isKeepaliveRunning") {
