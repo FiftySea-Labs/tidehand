@@ -64,7 +64,7 @@ import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proacti
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
-import { resolveEffectiveBotSessionSelection } from './session-model-override';
+import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
@@ -148,11 +148,12 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
   async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
     const isInternalReflection = isInternalProactiveReflectionRun(run);
-    const session = getSession(bot.id, text(resolveBotRunSessionId(run), 'sessionId', 200), true);
+    let session = getSession(bot.id, text(resolveBotRunSessionId(run), 'sessionId', 200), true);
     if (!isInternalReflection) {
       autoCompactor.beginTurn(session.id);
       if (await autoCompactor.awaitInFlight(session.id)) {
         bot = getActiveBot(run.request.executor.id);
+        session = getSession(bot.id, session.id, true);
       }
     }
     const input = run.request.input ?? {};
@@ -204,6 +205,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         selectionOverride: run.request.modelOverride ?? session.modelOverride,
       });
       bot = getActiveBot(run.request.executor.id);
+      session = getSession(bot.id, session.id, true);
     }
 
     const remembered = memory(bot.id);
@@ -787,7 +789,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(isInteractiveBotMessage(run) && isOwnerInteractive1on1 && explicitSelection?.kind === 'direct'
+        ...(shouldMarkExplicitModelSwitch({ run, isOwnerInteractive1on1, explicitSelection, session })
           ? { explicitModelSwitch: true }
           : {}),
         ...(isInteractiveBotMessage(run) &&

@@ -109,10 +109,14 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const createBotConversation = useCallback(
-    async (botId: string, title?: string): Promise<MobileConversationItem | undefined> => {
+    async (
+      botId: string,
+      title?: string,
+      options?: { modelOverride?: Record<string, unknown> },
+    ): Promise<MobileConversationItem | undefined> => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return undefined;
-      const created = await ctrl.createConversation(botId, title);
+      const created = await ctrl.createConversation(botId, title, options);
       setConversationsByBot((prev) => ({
         ...prev,
         [botId]: [created, ...(prev[botId] ?? []).filter((c) => c.id !== created.id)],

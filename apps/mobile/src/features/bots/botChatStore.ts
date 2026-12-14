@@ -936,10 +936,15 @@ export function createBotChatController(
       return client.invoke<MobileConversationItem[]>('conversations.list', { botId });
     },
 
-    async createConversation(botId: string, title?: string): Promise<MobileConversationItem> {
+    async createConversation(
+      botId: string,
+      title?: string,
+      options?: { modelOverride?: Record<string, unknown> },
+    ): Promise<MobileConversationItem> {
       return client.invoke<MobileConversationItem>('conversations.create', {
         botId,
         ...(title ? { title } : {}),
+        ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
       });
     },
 

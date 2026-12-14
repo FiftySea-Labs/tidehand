@@ -739,7 +739,9 @@ export function resolveAttemptEffortAndRouting(params: {
 }): {
   effort: string | undefined;
   fastTier: string | undefined;
-  routing: { id: string; version: number; effectiveId: string; effectiveVersion: number } | undefined;
+  routing:
+    | { id: string; version: number; effectiveId: string; effectiveVersion: number; modelKey?: string }
+    | undefined;
 } {
   const effortChain = [
     params.selection.effort,
@@ -757,6 +759,7 @@ export function resolveAttemptEffortAndRouting(params: {
           version: params.snapshot.route.version,
           effectiveId: params.snapshot.effective.id,
           effectiveVersion: params.snapshot.effective.version,
+          ...(params.selection.kind === 'providerRoute' ? { modelKey: params.selection.modelKey } : {}),
         }
       : undefined;
   return { effort, fastTier, routing };
@@ -881,7 +884,8 @@ export function resolveExplicitSwitchIntent(params: {
       prepared.metadata?.explicitRouteSwitchEligible === true &&
       (selection.kind === 'modelRoute' || selection.kind === 'providerRoute') &&
       previous !== undefined &&
-      previous.routing?.id !== selection.routeId,
+      (previous.routing?.id !== selection.routeId ||
+        (selection.kind === 'providerRoute' && previous.routing?.modelKey !== selection.modelKey)),
   );
   return {
     explicitSwitch,

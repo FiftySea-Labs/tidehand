@@ -70,6 +70,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.sessionModelSwitched': 'Using {model} for this conversation',
   'mobile.bots.sessionModelSwitchedNextTurn': 'Using {model} from the next message',
   'mobile.bots.sessionModelResetDone': 'Restored default model for this conversation',
+  'mobile.bots.sessionModelResetNextTurn': 'Restored default model — applies on the next message',
   'mobile.bots.botDefaultUpdated': 'Saved as BOT default model',
   'mobile.bots.sessionModelOverrideUnsupportedHost': 'Update your desktop host to switch models per conversation',
   'mobile.bots.resetModelAndRetry': 'Reset to default & retry',

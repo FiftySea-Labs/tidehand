@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data, Execution, Item, Models, ModelSelection } from '../../../shared/host';
+import type { Data, Execution, Item, Models, ModelSelection, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createModels } from '../../models';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
@@ -361,7 +361,8 @@ test('AC-SMO-5: returning from temporary direct override back to default modelRo
           sessionRef: sessionId,
           metadata: {
             handoffSystem: 'Analyst constraints',
-            ...(explicitModelSwitch ? { explicitModelSwitch: true } : {}),
+            ...(explicitModelSwitch && selection.kind === 'direct' ? { explicitModelSwitch: true } : {}),
+            ...(explicitModelSwitch && selection.kind !== 'direct' ? { explicitRouteSwitchEligible: true } : {}),
           },
           messages: [
             { role: 'system', content: 'You are an analyst.' },
@@ -503,6 +504,206 @@ test('AC-SMO-7: ACL enforces session ownership AND canSelectBotModel on conversa
         selection: tempSel,
       }).allowed,
       false,
+    );
+
+    // P1-2: runs.steerCapability must enforce optionalSession ownership check
+    assert.equal(
+      enforcer.authorizeRpc(memberWithModel, 'runs.steerCapability', {
+        botId: 'bot-1',
+        sessionId: 'sess-member',
+      }).allowed,
+      true,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberWithModel, 'runs.steerCapability', {
+        botId: 'bot-1',
+        sessionId: 'sess-owner',
+      }).allowed,
+      false,
+    );
+
+    // P1-1: remote.botSelectModel must block non-owner from mutating owner's shared BOT default,
+    // while still permitting dedicated BOTs owned by that principal.
+    assert.equal(
+      enforcer.authorizeRpc(memberWithModel, 'remote.botSelectModel', {
+        botId: 'bot-1',
+        selection: tempSel,
+      }).allowed,
+      false,
+    );
+    store.put<Item>(STORE_TABLES.bots, {
+      id: 'bot-dedicated',
+      version: 1,
+      name: 'Member Dedicated BOT',
+      role: 'Helper',
+      dedicatedPrincipalId: 'member-1',
+      archived: false,
+    });
+    const memberWithDedicated = aclStore.savePrincipal({
+      id: 'member-1',
+      preset: 'custom',
+      displayName: 'Member With Dedicated',
+      bots: { grants: { 'bot-1': 'chat_isolated', 'bot-dedicated': 'dedicated' } },
+      capabilities: { canSelectBotModel: true },
+    });
+    assert.equal(
+      enforcer.authorizeRpc(memberWithDedicated, 'remote.botSelectModel', {
+        botId: 'bot-dedicated',
+        selection: tempSel,
+      }).allowed,
+      true,
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-3 & P1-5: clearing temporary override back to automaticDefaultSelection skips model_handoff and emits onSessionChanged', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-smo-autodefault-'));
+  const store = openWorkspace(dir);
+  const secretsMap = new Map<string, string>();
+  const secrets = {
+    get: async (k: string) => secretsMap.get(k),
+    set: async (k: string, v: string) => {
+      secretsMap.set(k, v);
+    },
+    remove: async (k: string) => {
+      secretsMap.delete(k);
+    },
+  };
+  const receivedPrompts: Array<{ connectionId: string; messages: Array<{ role: string; content: string }> }> = [];
+  const changedSessions: Array<{ botId: string; sessionId: string }> = [];
+  try {
+    const models = createModels(store, secrets, {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1', contextWindow: 128_000 }],
+          run: async (req) => {
+            req.sent();
+            req.accepted();
+            if (req.messages[0]?.content === 'Reply with OK.') {
+              return { text: 'OK' };
+            }
+            receivedPrompts.push({
+              connectionId: req.connection.id,
+              messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
+            });
+            return {
+              text: `reply-from-${req.connection.id}`,
+              handle: `handle-${req.connection.id}-${receivedPrompts.length}`,
+            };
+          },
+        },
+      },
+    });
+    const api = (action: string, input: Data = {}) =>
+      models.handlers[`models.${action}`]!(input) as Promise<Record<string, unknown>>;
+
+    const connAuto = (await api('saveConnection', {
+      kind: 'pi',
+      name: 'AutoDefaultConn',
+      baseUrl: 'http://127.0.0.1:6201/v1',
+      apiKey: 'sk-auto-1',
+    })) as { id: string };
+    const connTemp = (await api('saveConnection', {
+      kind: 'pi',
+      name: 'TempOverrideConn',
+      baseUrl: 'http://127.0.0.1:6202/v1',
+      apiKey: 'sk-temp-2',
+    })) as { id: string };
+    for (const c of [connAuto, connTemp]) {
+      await api('saveManualModel', { connectionId: c.id, modelId: 'text-1', name: 'Text 1' });
+      await api('test', { connectionId: c.id, modelId: 'text-1' });
+    }
+    await api('setHandoffPolicy', { policy: 'ask_on_cross_provider' });
+
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, secrets, undefined, {
+      root: dir,
+      onSessionChanged: (botId, sessionId) => changedSessions.push({ botId, sessionId }),
+    });
+    runtime.configure(domains, models);
+
+    // BOT has NO saved selection, and workspace has NO saved default -> automaticDefaultSelection picks connAuto.
+    const bot = domains.handlers['bots.save']!({ name: 'NoDefaultBot', role: 'Helper' }) as { id: string };
+    const sess = domains.handlers['conversations.create']!({ botId: bot.id, title: 'AutoDefaultChat' }) as {
+      id: string;
+    };
+
+    const runInteractiveTurn = async (promptText: string) => {
+      const sent = domains.handlers['conversations.send']!({
+        botId: bot.id,
+        sessionId: sess.id,
+        requestId: `req-${Date.now()}-${Math.random()}`,
+        text: promptText,
+      }) as { runId: string };
+      const run = store.get<Run>(STORE_TABLES.runs, sent.runId)!;
+      const prepared = await domains.prepare(run);
+      const approvals: Array<Record<string, unknown>> = [];
+      const res = await models.execute({
+        run,
+        prepared,
+        signal: new AbortController().signal,
+        attempt: () => 'att-auto',
+        phase: () => undefined,
+        delta: () => undefined,
+        callTool: async () => undefined,
+        ask: async (_kind, details) => {
+          approvals.push(details);
+          return { decision: 'allow' };
+        },
+      });
+      domains.settle(
+        {
+          ...run,
+          status: 'succeeded',
+          text: res.text ?? '',
+          finishedAt: Date.now(),
+        },
+        prepared,
+      );
+      return { prepared, approvals };
+    };
+
+    // Turn 1: Automatic default selects one of the two connections deterministically.
+    const t1 = await runInteractiveTurn('Remember TOPIC_ALPHA_123 for later');
+    assert.equal(t1.approvals.length, 0);
+    const autoDefaultConnId = receivedPrompts.at(-1)!.connectionId;
+    const tempOverrideConnId = autoDefaultConnId === connAuto.id ? connTemp.id : connAuto.id;
+
+    // Set temporary override to the other connection -> emits onSessionChanged
+    domains.handlers['conversations.setModelOverride']!({
+      botId: bot.id,
+      sessionId: sess.id,
+      selection: { kind: 'direct', connectionId: tempOverrideConnId, modelId: 'text-1' },
+    });
+    assert.deepEqual(changedSessions, [{ botId: bot.id, sessionId: sess.id }]);
+
+    // Turn 2: Temporary override -> tempOverrideConnId
+    const t2 = await runInteractiveTurn('Analyze TOPIC_ALPHA_123 with Temp');
+    assert.equal(t2.approvals.length, 0);
+    assert.equal(receivedPrompts.at(-1)?.connectionId, tempOverrideConnId);
+    assert.ok(receivedPrompts.at(-1)?.messages.some((m) => m.content.includes('TOPIC_ALPHA_123')));
+
+    // Clear temporary override back to automatic default -> emits onSessionChanged again
+    domains.handlers['conversations.setModelOverride']!({
+      botId: bot.id,
+      sessionId: sess.id,
+      selection: null,
+    });
+    assert.equal(changedSessions.length, 2);
+
+    // Turn 3: Back to automatic default -> MUST mark explicitModelSwitch, 0 approvals, preserve history!
+    receivedPrompts.length = 0;
+    const t3 = await runInteractiveTurn('Continue discussing TOPIC_ALPHA_123');
+    assert.equal(t3.prepared.metadata?.explicitModelSwitch, true);
+    assert.equal(t3.approvals.length, 0, 'Clearing override back to automatic default must not trigger model_handoff');
+    assert.equal(receivedPrompts.at(-1)?.connectionId, autoDefaultConnId);
+    assert.ok(
+      receivedPrompts.at(-1)?.messages.some((m) => m.content.includes('TOPIC_ALPHA_123')),
+      'Clearing override back to automatic default must preserve bounded conversation history',
     );
   } finally {
     store.close();

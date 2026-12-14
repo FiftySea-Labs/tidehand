@@ -29,7 +29,15 @@ const MODELS: ModelDirectory = {
     },
   ],
   models: [
-    { id: 'default-1', connectionId: 'conn-default', name: 'Default Model', modelKey: 'default-1', available: true },
+    {
+      id: 'default-1',
+      connectionId: 'conn-default',
+      name: 'Default Model',
+      modelKey: 'default-1',
+      available: true,
+      efforts: ['low', 'medium', 'high'],
+      fast: true,
+    },
     { id: 'temp-1', connectionId: 'conn-temp', name: 'Temp Opus', modelKey: 'temp-1', available: true },
   ],
   routes: [],
@@ -173,5 +181,66 @@ describe('ComposerModelControl & ChatTurnErrorCard session model override UX', (
     expect(primaryBtn?.textContent).toContain('Reset to default & retry');
     primaryBtn!.click();
     expect(resetClicked).toBe(1);
+  });
+
+  it('exposes Reasoning Effort and Fast controls for the active default model when opening composer modal without override', async () => {
+    const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const session: Conversation = {
+      id: 'sess-default',
+      version: 1,
+      botId: 'bot-1',
+      title: 'Default Session',
+      purpose: 'chat',
+      archived: false,
+      updatedAt: Date.now(),
+    };
+
+    view = renderWithProviders(
+      () => (
+        <ComposerModelControl
+          bot={BOT}
+          session={session}
+          models={MODELS}
+          draftOverride={undefined}
+          onDraftOverrideChange={() => undefined}
+          open
+          onOpenChange={() => undefined}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => MODELS,
+          'conversations.setModelOverride': (input) => {
+            calls.push({ action: 'conversations.setModelOverride', input: (input ?? {}) as Record<string, unknown> });
+            return { ...session, modelOverride: (input as { selection?: ModelSelection })?.selection };
+          },
+          'bots.save': (input) => {
+            calls.push({ action: 'bots.save', input: (input ?? {}) as Record<string, unknown> });
+            return BOT;
+          },
+        },
+      },
+    );
+    await flushUi();
+    await flushUi();
+
+    // Footer reset button should stay hidden when no session override is active yet.
+    expect(document.body.querySelector('.model-picker-footer')).toBeNull();
+
+    // Effort buttons for the active default model must be rendered and clickable.
+    const highBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'high',
+    );
+    expect(highBtn).toBeDefined();
+    highBtn!.click();
+    await flushUi();
+
+    const setCall = calls.find((c) => c.action === 'conversations.setModelOverride');
+    expect(setCall?.input).toEqual({
+      botId: 'bot-1',
+      sessionId: 'sess-default',
+      selection: { kind: 'direct', connectionId: 'conn-default', modelId: 'default-1', effort: 'high' },
+    });
+    expect(calls.some((c) => c.action === 'bots.save')).toBe(false);
   });
 });

@@ -27,7 +27,6 @@ import {
   enrichBotsList,
   resolveCallerPrincipalId,
   resolveSessionReadCursor,
-  withSessionReadCursor,
 } from './entity-list-enrichment';
 import {
   canAccessBotMemory,
@@ -82,6 +81,7 @@ import {
 } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import {
+  applySessionMarkRead,
   applySessionModelOverride,
   applySessionPinned,
   applySessionPlanMode,
@@ -148,6 +148,7 @@ export function createBots(
     onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
     onPreCompaction?: (botId: string) => void;
     onSessionCompacted?: (botId: string, sessionId: string) => void;
+    onSessionChanged?: (botId: string, sessionId: string) => void;
     onSessionBoundary?: (botId: string) => void;
     onProactiveSettle?: OnProactiveSettle;
     onBotDeleted?: (botId: string) => void;
@@ -962,24 +963,7 @@ export function createBots(
     },
     'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
     'conversations.setPinned': (input) => applySessionPinned({ store, getSession, now: nowMs }, input),
-    'conversations.markRead': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        const origin =
-          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-            ? (input.origin as Data)
-            : undefined;
-        const callerPrincipalId =
-          typeof origin?.principalId === 'string' && origin.principalId.trim()
-            ? origin.principalId.trim()
-            : OWNER_PRINCIPAL_ID;
-        const session = getSession(botId, sessionId);
-        return store.put<Session>(
-          'bot_sessions',
-          withSessionReadCursor(session, callerPrincipalId, session.lastAssistantMessageAt),
-        );
-      }),
+    'conversations.markRead': (input) => applySessionMarkRead({ store, getSession }, input),
     'conversations.archive': (input) => {
       const updated = changeSession(input, () => ({ archived: true, pinned: false }));
       autoCompactor.resetSessionFailures(updated.id);
@@ -1059,6 +1043,7 @@ export function createBots(
           getActiveBot: active,
           getSession,
           invalidateSessionWarmPrefix: (sid) => autoCompactor.invalidateSessionWarmPrefix(sid),
+          onSessionChanged: extras?.onSessionChanged,
           now: nowMs,
         },
         input,

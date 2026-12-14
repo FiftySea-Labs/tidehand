@@ -1,31 +1,16 @@
 import { createEffect, createMemo, Show } from 'solid-js';
 import type { ModelSelection } from '../../../../shared/host';
+import { selectionsEqual } from '../../../../shared/model-selection';
 import { createHostAction, invoke, refreshHostViews } from '../../../app/host';
 import { href } from '../../../app/navigation';
+import { useRemoteContext } from '../../../app/remote-context';
+import { canEditBotAvatarForHost } from '../../../app/remote-privilege-gates';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { modelLabel, ModelPicker } from '../../settings/ModelPicker';
 import type { ModelDirectory } from '../../settings/model-types';
 import type { Bot, Conversation } from '../live-types';
-
-function selectionsEqual(a: ModelSelection | undefined, b: ModelSelection | undefined): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  if (a.kind !== b.kind) return false;
-  if ((a.effort ?? '') !== (b.effort ?? '')) return false;
-  if ((a.fast === true) !== (b.fast === true)) return false;
-  if (a.kind === 'direct' && b.kind === 'direct') {
-    return a.connectionId === b.connectionId && a.modelId === b.modelId;
-  }
-  if (a.kind === 'providerRoute' && b.kind === 'providerRoute') {
-    return a.routeId === b.routeId && a.modelKey === b.modelKey;
-  }
-  if (a.kind === 'modelRoute' && b.kind === 'modelRoute') {
-    return a.routeId === b.routeId;
-  }
-  return false;
-}
 
 function isSelectionUnavailable(models: ModelDirectory | undefined, sel: ModelSelection | undefined): boolean {
   if (!models || !sel) return false;
@@ -60,7 +45,9 @@ export function ComposerModelControl(props: {
   onError?: (err: unknown) => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const modelAction = createHostAction();
+  const canPromoteToDefault = createMemo(() => canEditBotAvatarForHost(remote.activeHost(), props.bot));
 
   // Discard unsaved draft override whenever switching BOTs or attaching to a persisted session.
   createEffect(
@@ -212,13 +199,14 @@ export function ComposerModelControl(props: {
             <ModelPicker
               label={t('desktop.base.model')}
               emptyLabel={t('desktop.bots.resetToDefaultModel')}
-              selection={activeOverride()}
+              selection={effectiveSelection()}
+              showClear={hasOverride()}
               autoOpen
               onChange={(next) => applySessionOverride(next)}
             />
             <div class="dialog-footer-actions">
               <div class="composer-model-footer-links">
-                <Show when={hasOverride()}>
+                <Show when={hasOverride() && canPromoteToDefault()}>
                   <button
                     type="button"
                     class="text-link"

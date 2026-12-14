@@ -70,6 +70,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.sessionModelSwitched': '当前对话已临时切换为 {model}',
   'mobile.bots.sessionModelSwitchedNextTurn': '已切换为 {model}，将在下条消息生效',
   'mobile.bots.sessionModelResetDone': '当前对话已恢复默认模型',
+  'mobile.bots.sessionModelResetNextTurn': '已恢复默认模型，将在下条消息生效',
   'mobile.bots.botDefaultUpdated': '已设为助手默认模型',
   'mobile.bots.sessionModelOverrideUnsupportedHost': '请升级桌面主机以支持单对话临时切换模型',
   'mobile.bots.resetModelAndRetry': '恢复默认模型并重试',

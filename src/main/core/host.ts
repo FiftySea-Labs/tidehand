@@ -133,6 +133,7 @@ export type CoreHostAdapters = {
       onBotGroupsChanged?: () => void;
       onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
       onSessionCompacted?: (botId: string, sessionId: string) => void;
+      onSessionChanged?: (botId: string, sessionId: string) => void;
       onSkillsHotReload?: (skillId: string) => void;
       artifacts?: import('../domains/library').LibraryArtifactReader;
     },
@@ -351,6 +352,10 @@ export function createCoreHost(
     onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
     onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
     onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
+    onSessionChanged: (botId, sid) => {
+      onChange();
+      remoteHooks.sessionChanged?.(botId, sid);
+    },
     onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
     computerOptions: {
       fetchAsset: fetchRuntime,

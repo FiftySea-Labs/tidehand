@@ -557,7 +557,8 @@ export function BotComposer(props: {
     else if (cmdId === 'to-flow') {
       const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
       if (arg) {
-        void props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, []);
+        const pendingOverride = props.session ? undefined : draftModelOverride();
+        void props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, [], undefined, pendingOverride);
       } else {
         lastDraftSeen = base;
         props.setDraft(base);

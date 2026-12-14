@@ -3,6 +3,7 @@ import test from 'node:test';
 import { areBotConversationsEqual } from '../../context/remote-app/helpers';
 import type { MobileConversationItem, MobileModelCatalog } from './botChatStore';
 import { resolveEffectiveModelSelection } from './modelSelection';
+import { normalizeMobileSessionModelOverride, resolveMobileModelPickerSelectionPlan } from './sessionModelPickerLogic';
 
 const CATALOG: MobileModelCatalog = {
   selection: { kind: 'direct', connectionId: 'conn-ws', modelId: 'ws-default' },
@@ -64,4 +65,61 @@ test('areBotConversationsEqual detects session modelOverride changes', () => {
   ];
   assert.equal(areBotConversationsEqual(base, base), true);
   assert.equal(areBotConversationsEqual(base, overridden), false);
+});
+
+test('P0-1: Mobile empty-draft composer selection stages draft override and NEVER falls back to persist_bot_default', () => {
+  const botDefault = { kind: 'direct', connectionId: 'conn-bot', modelId: 'bot-default' };
+  const tempSel = { kind: 'direct', connectionId: 'conn-temp', modelId: 'opus-temp', effort: 'high' };
+
+  // Empty/new conversation (resolvedSessionId: undefined) in session scope -> MUST stage draft, NEVER mutate BOT default!
+  const emptyPlan = resolveMobileModelPickerSelectionPlan({
+    scope: 'session',
+    botId: 'bot-1',
+    resolvedSessionId: undefined,
+    selection: tempSel,
+    botSelection: botDefault,
+    catalog: CATALOG,
+  });
+  assert.equal(emptyPlan.kind, 'stage_draft');
+  if (emptyPlan.kind === 'stage_draft') {
+    assert.deepEqual(emptyPlan.normalizedOverride, tempSel);
+    assert.equal(emptyPlan.selectionKey, 'direct:conn-temp:opus-temp');
+  }
+
+  // Selecting the exact same model as BOT default on an empty draft normalizes to undefined (clears draft override).
+  const sameAsDefaultPlan = resolveMobileModelPickerSelectionPlan({
+    scope: 'session',
+    botId: 'bot-1',
+    resolvedSessionId: undefined,
+    selection: botDefault,
+    botSelection: botDefault,
+    catalog: CATALOG,
+  });
+  assert.equal(sameAsDefaultPlan.kind, 'stage_draft');
+  if (sameAsDefaultPlan.kind === 'stage_draft') {
+    assert.equal(sameAsDefaultPlan.normalizedOverride, undefined);
+  }
+  assert.equal(normalizeMobileSessionModelOverride(botDefault, botDefault, CATALOG), undefined);
+
+  // Persisted conversation in session scope -> persist_session
+  const persistedPlan = resolveMobileModelPickerSelectionPlan({
+    scope: 'session',
+    botId: 'bot-1',
+    resolvedSessionId: 'sess-1',
+    selection: tempSel,
+    botSelection: botDefault,
+    catalog: CATALOG,
+  });
+  assert.equal(persistedPlan.kind, 'persist_session');
+
+  // Only explicit bot scope -> persist_bot_default
+  const botPlan = resolveMobileModelPickerSelectionPlan({
+    scope: 'bot',
+    botId: 'bot-1',
+    resolvedSessionId: undefined,
+    selection: tempSel,
+    botSelection: botDefault,
+    catalog: CATALOG,
+  });
+  assert.equal(botPlan.kind, 'persist_bot_default');
 });

@@ -114,6 +114,9 @@ export type Session = Item & {
 - Policy evaluation requires **both**:
   1. Session write ownership (`createSessionOwnerWriteEvaluator({ allowIdAlias: true })`, identical to `conversations.setPlanMode`), and
   2. `policy.capabilities.canSelectBotModel === true`.
+- `runs.steerCapability` enforces `optionalSession: true` so non-owner callers cannot inspect steer capability against another principal's private session.
+- `remote.botSelectModel` restricts non-owner callers to dedicated BOTs they own (`bot.dedicatedPrincipalId === policy.id`) in addition to `canSelectBotModel === true`, preventing shared-BOT default model mutations.
+- Calling `conversations.setModelOverride` triggers the host's `onSessionChanged` hook, bumping the remote sync revision and emitting `bot:<botId>:sessions` (`sessions.changed`) so Desktop and Mobile devices stay in sync in real time.
 - Result: Non-owner members with `canSelectBotModel` can temporarily override models strictly inside their own sessions without touching the owner's BOT default.
 
 ## 6. Runtime Context Continuity & Edge-Case Safeguards
@@ -124,8 +127,8 @@ Previously, `run-lifecycle.ts` and `dispatch.ts` only set `explicitModelSwitch: 
 
 **Fix**:
 
-- In `run-lifecycle.ts`, treat any interactive owner 1:1 turn with a resolved selection (both `direct` and `modelRoute` / `providerRoute`) as eligible for `explicitModelSwitch: true` when switching destinations explicitly (including setting or clearing `session.modelOverride`).
-- In `dispatch.ts`, allow `allowMetadataExplicitSwitch` for interactive explicit switches regardless of whether the target `selection.kind` is `direct`, `modelRoute`, or `providerRoute` (keeping subagent/unattended/non-owner guards intact), ensuring `preserveBoundedHistory = true` and `buildBoundedHandoffMessages()` always carry full system context, working-state ledger, and bounded conversation history.
+- In `run-lifecycle.ts`, treat any interactive owner 1:1 turn with a resolved selection (both `direct` and `modelRoute` / `providerRoute`) — as well as an explicit reset back to the automatic default (`modelOverrideUpdatedAt >= lastAssistantMessageAt` with `modelOverride === undefined`) — as eligible for `explicitModelSwitch: true` when switching destinations explicitly, and refresh the `Session` record after any `await` on pre-turn compaction so concurrent switches take effect immediately.
+- In `dispatch.ts`, persist `modelKey` on `OwnedSession.routing` for `providerRoute` selections and allow `allowMetadataExplicitSwitch` for interactive explicit switches across `direct`, `modelRoute`, and `providerRoute` (including switching `modelKey` within the same `providerRoute`), keeping subagent/unattended/non-owner guards intact so `preserveBoundedHistory = true` and `buildBoundedHandoffMessages()` always carry full system context, working-state ledger, and bounded conversation history.
 
 ### 6.2 Full Runtime Synchronization Points
 

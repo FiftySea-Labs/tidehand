@@ -1,30 +1,44 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { HostError, type Data, type ModelSelection, type Run, type Store } from '../../../shared/host';
+import { selectionsEqual } from '../../../shared/model-selection';
 import { savedDefaultSelection } from '../../models/handoff-policy';
 import { readSubagentRoleSlot } from '../../models/role-routing';
 import { defaultSelection } from '../../models/settings';
+import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { selection as parseSelectionInput, text } from '../common';
+import { withSessionReadCursor } from '../entity-list-enrichment';
 import type { Bot, Session } from './types';
 
+export { selectionsEqual };
+
 /**
- * Compares two ModelSelection objects structurally (ignoring undefined optional flags).
+ * Returns true when the user explicitly cleared a conversation's temporary model override
+ * since the last assistant turn, signaling an intentional return to the default model/route
+ * even when that default resolves via automatic fallback with no saved explicit selection.
  */
-export function selectionsEqual(a: ModelSelection | undefined, b: ModelSelection | undefined): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  if (a.kind !== b.kind) return false;
-  if ((a.effort ?? '') !== (b.effort ?? '')) return false;
-  if ((a.fast === true) !== (b.fast === true)) return false;
-  if (a.kind === 'direct' && b.kind === 'direct') {
-    return a.connectionId === b.connectionId && a.modelId === b.modelId;
-  }
-  if (a.kind === 'providerRoute' && b.kind === 'providerRoute') {
-    return a.routeId === b.routeId && a.modelKey === b.modelKey;
-  }
-  if (a.kind === 'modelRoute' && b.kind === 'modelRoute') {
-    return a.routeId === b.routeId;
-  }
-  return false;
+export function isReturnedToDefaultAfterOverride(session: Session): boolean {
+  return (
+    typeof session.modelOverrideUpdatedAt === 'number' &&
+    !session.modelOverride &&
+    session.modelOverrideUpdatedAt >= (session.lastAssistantMessageAt ?? 0)
+  );
+}
+
+/**
+ * Determines whether an interactive BOT run represents an intentional user model/route selection
+ * (including explicitly clearing a temporary session override back to the automatic default).
+ */
+export function shouldMarkExplicitModelSwitch(params: {
+  readonly run: Run;
+  readonly isOwnerInteractive1on1: boolean;
+  readonly explicitSelection: ModelSelection | undefined;
+  readonly session: Session;
+}): boolean {
+  return (
+    params.run.request.trigger === 'bot_message' &&
+    params.isOwnerInteractive1on1 &&
+    (params.explicitSelection?.kind === 'direct' || isReturnedToDefaultAfterOverride(params.session))
+  );
 }
 
 /**
@@ -147,6 +161,7 @@ export interface SessionModelOverrideDeps {
   readonly getActiveBot: (botId: string) => Bot;
   readonly getSession: (botId: string, sessionId: string, requireActive?: boolean) => Session;
   readonly invalidateSessionWarmPrefix: (sessionId: string) => void;
+  readonly onSessionChanged?: (botId: string, sessionId: string) => void;
   readonly now?: () => number;
 }
 
@@ -192,6 +207,7 @@ export function applySessionModelOverride(deps: SessionModelOverrideDeps, input:
 
   if (changed) {
     deps.invalidateSessionWarmPrefix(saved.id);
+    deps.onSessionChanged?.(saved.botId, saved.id);
   }
   return saved;
 }
@@ -231,5 +247,28 @@ export function applySessionPlanMode(
       version: session.version + 1,
       updatedAt: deps.now?.() ?? Date.now(),
     });
+  });
+}
+
+export function applySessionMarkRead(
+  deps: Pick<SessionModelOverrideDeps, 'store' | 'getSession'>,
+  input: Data,
+): Session {
+  return deps.store.transaction(() => {
+    const botId = text(input.botId, 'botId', 200);
+    const sessionId = text(input.sessionId, 'sessionId', 200);
+    const origin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const callerPrincipalId =
+      typeof origin?.principalId === 'string' && origin.principalId.trim()
+        ? origin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const session = deps.getSession(botId, sessionId);
+    return deps.store.put<Session>(
+      STORE_TABLES.bot_sessions,
+      withSessionReadCursor(session, callerPrincipalId, session.lastAssistantMessageAt),
+    );
   });
 }
