@@ -11,16 +11,20 @@ import {
   type EdgeCacheLike,
   type GitHubReleaseRecord,
   extractApkUrlFromExpandedAssets,
+  extractMobileTagsFromGitLsRefs,
+  extractMobileTagsFromMatchingRefsApi,
   extractReleaseTagsFromAtom,
   handleWorkerRequest,
   parseLatestMacYaml,
   parseLatestWinYaml,
+  rankAndroidApkAsset,
   resolveLatestAndroidApk,
   resolveLatestDesktopRelease,
   resolveLatestWindowsRelease,
   selectAndroidApkFromApi,
   selectDesktopReleaseFromApi,
   selectWindowsReleaseFromApi,
+  sortMobileTagsDescending,
 } from '../apps/site/worker/release-resolver.ts';
 
 const SAMPLE_LATEST_MAC_YML = `version: 0.2.4
@@ -183,6 +187,78 @@ files:
       null,
     );
   });
+
+  it('sorts mobile-v* tags by numeric SemVer descending, parses Git ls-refs & matching-refs, and prefers release APK over preview APK', () => {
+    assert.deepEqual(
+      sortMobileTagsDescending([
+        'mobile-v0.1.9',
+        'mobile-v0.1.10',
+        'mobile-v0.2.0-1',
+        'mobile-v0.2.0-rc.1',
+        'mobile-v0.2.0-rc.10',
+        'mobile-v0.2.0-rc.2',
+        'mobile-v0.2.0-a..b',
+        'mobile-v0.1.2',
+        'mobile-v0.1.10',
+        'v0.1.14',
+      ]),
+      [
+        'mobile-v0.1.10',
+        'mobile-v0.1.9',
+        'mobile-v0.1.2',
+        'mobile-v0.2.0-rc.10',
+        'mobile-v0.2.0-rc.2',
+        'mobile-v0.2.0-rc.1',
+        'mobile-v0.2.0-1',
+      ],
+    );
+
+    const lsRefsPayload = [
+      '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.2',
+      '00483506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.2^{}',
+      '00463506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.10',
+      '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.9',
+      '0000',
+    ].join('\n');
+    assert.deepEqual(extractMobileTagsFromGitLsRefs(lsRefsPayload), [
+      'mobile-v0.1.10',
+      'mobile-v0.1.9',
+      'mobile-v0.1.2',
+    ]);
+
+    assert.deepEqual(
+      extractMobileTagsFromMatchingRefsApi([
+        { ref: 'refs/tags/mobile-v0.1.2' },
+        { ref: 'refs/tags/mobile-v0.1.11' },
+        { ref: 'refs/tags/v0.1.14' },
+      ]),
+      ['mobile-v0.1.11', 'mobile-v0.1.2'],
+    );
+
+    const multiApkHtml = `
+      <ul>
+        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0/tidehand-mobile-0.2.0-android-preview.apk">Preview</a></li>
+        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0/tidehand-mobile-0.2.0-android.apk">Release</a></li>
+        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0/tidehand-mobile-0.2.0-android-production-apk.apk">Production APK</a></li>
+      </ul>
+    `;
+    assert.equal(
+      extractApkUrlFromExpandedAssets(multiApkHtml, 'mobile-v0.2.0'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0/tidehand-mobile-0.2.0-android-production-apk.apk',
+    );
+    assert.ok(
+      rankAndroidApkAsset('tidehand-mobile-0.1.2-android-production-apk.apk') >
+        rankAndroidApkAsset('tidehand-mobile-0.1.2-android.apk'),
+    );
+    assert.ok(
+      rankAndroidApkAsset('tidehand-mobile-0.1.2-android.apk') >
+        rankAndroidApkAsset('tidehand-mobile-0.1.2-android-preview.apk'),
+    );
+    assert.ok(
+      rankAndroidApkAsset('tidehand-mobile-0.1.2-android-preview.apk') >
+        rankAndroidApkAsset('tidehand-mobile-0.1.2-android-debug.apk'),
+    );
+  });
 });
 
 describe('site release resolver — multi-tier resolution & zero-404 fallback', () => {
@@ -306,15 +382,42 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
     assert.equal(resolved.sha256Url, LATEST_RELEASE_URL);
   });
 
-  it('resolves Android APK via Atom feed + expanded_assets without hitting api.github.com', async () => {
+  it('resolves Android APK via Git Smart HTTP v2 ls-refs even when releases.atom has only desktop/relay tags and api.github.com is rate-limited', async () => {
     let apiCalls = 0;
-    const mockFetch = (async (input: string | URL | Request) => {
+    const desktopOnlyAtom = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><link href="https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.1.14"/></entry>
+  <entry><link href="https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.1.13"/></entry>
+  <entry><link href="https://github.com/FiftySea-Labs/tidehand/releases/tag/relay-v0.1.4"/></entry>
+</feed>`;
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('/releases.atom')) {
-        return new Response(SAMPLE_RELEASES_ATOM, { status: 200 });
+      if (url.endsWith('.git/git-upload-pack')) {
+        assert.equal(init?.method, 'POST');
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get('Git-Protocol'), 'version=2');
+        assert.match(String(init?.body ?? ''), /ref-prefix refs\/tags\/mobile-v/);
+        return new Response(
+          [
+            '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.2',
+            '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.3',
+            '0000',
+          ].join('\n'),
+          { status: 200 },
+        );
+      }
+      // Newer tag mobile-v0.1.3 only has AAB/IPA (no APK) -> must cleanly fall back to mobile-v0.1.2.
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.3')) {
+        return new Response(
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.3/tidehand-mobile-0.1.3-android-production.aab">AAB</a>',
+          { status: 200 },
+        );
       }
       if (url.endsWith('/releases/expanded_assets/mobile-v0.1.2')) {
         return new Response(SAMPLE_EXPANDED_ASSETS_HTML, { status: 200 });
+      }
+      if (url.endsWith('/releases.atom')) {
+        return new Response(desktopOnlyAtom, { status: 200 });
       }
       if (url.includes('api.github.com')) {
         apiCalls += 1;
@@ -329,6 +432,209 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
     assert.equal(
       android.url,
       'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+  });
+
+  it('falls back to Atom feed when Git Smart HTTP v2 fails, and to git/matching-refs API when both fail', async () => {
+    let apiCalls = 0;
+    const atomMockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('.git/git-upload-pack')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      if (url.endsWith('/releases.atom')) {
+        return new Response(SAMPLE_RELEASES_ATOM, { status: 200 });
+      }
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.2')) {
+        return new Response(SAMPLE_EXPANDED_ASSETS_HTML, { status: 200 });
+      }
+      if (url.includes('api.github.com')) {
+        apiCalls += 1;
+        return new Response('Rate limited', { status: 403 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const viaAtom = await resolveLatestAndroidApk(atomMockFetch);
+    assert.equal(viaAtom.fallback, false);
+    assert.equal(apiCalls, 0);
+    assert.equal(
+      viaAtom.url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+
+    const matchingRefsMockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('.git/git-upload-pack') || url.endsWith('/releases.atom')) {
+        return new Response('Unavailable', { status: 503 });
+      }
+      if (url.includes('/git/matching-refs/tags/mobile-v')) {
+        return new Response(JSON.stringify([{ ref: 'refs/tags/mobile-v0.1.2' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/releases/tags/mobile-v0.1.2')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'mobile-v0.1.2',
+            draft: false,
+            prerelease: true,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.2-android-preview.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const viaMatchingRefs = await resolveLatestAndroidApk(matchingRefsMockFetch);
+    assert.equal(viaMatchingRefs.fallback, false);
+    assert.equal(
+      viaMatchingRefs.url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+  });
+
+  it('cancels non-2xx upstream bodies, falls through to Tier 2B-2 releases scan, and short-circuits on 403/429 rate limits', async () => {
+    let canceledCount = 0;
+    const makeTrackedErrorResponse = (status: number): Response => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`error ${status}`));
+          controller.close();
+        },
+        cancel() {
+          canceledCount += 1;
+        },
+      });
+      return new Response(stream, { status });
+    };
+
+    // Tier 1, Tier 2A, and Tier 2B-1 return non-2xx (non-rate-limit) -> bodies canceled, falls through to Tier 2B-2.
+    const tier2b2Fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('.git/git-upload-pack')) return makeTrackedErrorResponse(503);
+      if (url.endsWith('/releases.atom')) return makeTrackedErrorResponse(502);
+      if (url.includes('/git/matching-refs/tags/mobile-v')) return makeTrackedErrorResponse(500);
+      if (url.includes('/releases?per_page=100')) {
+        return new Response(
+          JSON.stringify([
+            {
+              tag_name: 'mobile-v0.1.2',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: 'tidehand-mobile-0.1.2-android-production-apk.apk',
+                  browser_download_url:
+                    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return makeTrackedErrorResponse(404);
+    }) as typeof fetch;
+
+    const viaTier2b2 = await resolveLatestAndroidApk(tier2b2Fetch);
+    assert.equal(viaTier2b2.fallback, false);
+    assert.equal(
+      viaTier2b2.url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+    );
+    assert.equal(canceledCount, 3);
+
+    // Tier 2B-1: newer prerelease tag + older stable tag -> prefers stable production APK.
+    const tier2b1MixedFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('.git/git-upload-pack') || url.endsWith('/releases.atom')) {
+        return new Response('err', { status: 503 });
+      }
+      if (url.includes('/git/matching-refs/tags/mobile-v')) {
+        return new Response(JSON.stringify([{ ref: 'refs/tags/mobile-v0.1.3' }, { ref: 'refs/tags/mobile-v0.1.2' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/releases/tags/mobile-v0.1.3')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'mobile-v0.1.3',
+            draft: false,
+            prerelease: true,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.3-android-preview.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.3/tidehand-mobile-0.1.3-android-preview.apk',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/releases/tags/mobile-v0.1.2')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'mobile-v0.1.2',
+            draft: false,
+            prerelease: false,
+            assets: [
+              {
+                name: 'tidehand-mobile-0.1.2-android-production-apk.apk',
+                browser_download_url:
+                  'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const viaMixed2b1 = await resolveLatestAndroidApk(tier2b1MixedFetch);
+    assert.equal(viaMixed2b1.fallback, false);
+    assert.equal(
+      viaMixed2b1.url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+    );
+
+    // Tier 2B-1 rate limit (429) must stop probing remaining tags and skip Tier 2B-2.
+    const calledUrls: string[] = [];
+    const rateLimitedFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(url);
+      if (url.endsWith('.git/git-upload-pack') || url.endsWith('/releases.atom')) {
+        return new Response('err', { status: 503 });
+      }
+      if (url.includes('/git/matching-refs/tags/mobile-v')) {
+        return new Response(JSON.stringify([{ ref: 'refs/tags/mobile-v0.1.4' }, { ref: 'refs/tags/mobile-v0.1.3' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/releases/tags/mobile-v0.1.4')) {
+        return new Response('Rate limited', { status: 429 });
+      }
+      return new Response('Unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    const rateLimited = await resolveLatestAndroidApk(rateLimitedFetch);
+    assert.equal(rateLimited.fallback, true);
+    assert.equal(rateLimited.url, RELEASES_URL);
+    assert.equal(
+      calledUrls.some((u) => u.endsWith('/releases/tags/mobile-v0.1.3') || u.includes('/releases?per_page=100')),
+      false,
     );
   });
 
@@ -370,6 +676,7 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
       'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0-rc.1/tidehand-mobile-0.2.0-android-preview.apk',
     );
 
+    // Mixed assets on the same release: always prefer production-apk over staging preview APK.
     const mixedAssetsRelease: GitHubReleaseRecord = {
       tag_name: 'mobile-v0.1.2',
       draft: false,
@@ -391,14 +698,39 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
       selectAndroidApkFromApi([mixedAssetsRelease]),
       'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
     );
-    const mixedExpandedHtml = `
-      <ul>
-        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk">Preview APK</a></li>
-        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk">Prod APK</a></li>
-      </ul>
-    `;
+
+    // Cross-tag preference: a newer preview-only tag must not hijack users away from an older production-apk tag.
+    const crossTagMockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('.git/git-upload-pack')) {
+        return new Response(
+          [
+            '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.2',
+            '00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.3',
+            '0000',
+          ].join('\n'),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.3')) {
+        return new Response(
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.3/tidehand-mobile-0.1.3-android-preview.apk">Preview</a>',
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.2')) {
+        return new Response(
+          '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk">Prod</a>',
+          { status: 200 },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const crossTag = await resolveLatestAndroidApk(crossTagMockFetch);
+    assert.equal(crossTag.fallback, false);
     assert.equal(
-      extractApkUrlFromExpandedAssets(mixedExpandedHtml, 'mobile-v0.1.2'),
+      crossTag.url,
       'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
     );
 
@@ -501,6 +833,14 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
         });
         return res;
       }
+      if (url.endsWith('.git/git-upload-pack')) {
+        return new Response('00453506091b991d173fa0784636e158feac55fc601c refs/tags/mobile-v0.1.2\n0000', {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.2')) {
+        return new Response(SAMPLE_EXPANDED_ASSETS_HTML, { status: 200 });
+      }
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
 
@@ -584,6 +924,35 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
     assert.equal(iosRes.headers.get('Location'), TESTFLIGHT_URL);
     assert.equal(iosRes.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
 
+    // Android APK redirect (MISS + Cloudflare-inflated HIT must both return no-store)
+    const androidMiss = await handleWorkerRequest(
+      new Request('https://tidehand.app/download/android'),
+      {},
+      { fetchImpl: mockFetch, edgeCache: cache },
+    );
+    assert.equal(androidMiss.status, 302);
+    assert.equal(
+      androidMiss.headers.get('Location'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+    assert.equal(androidMiss.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
+    assert.equal(
+      cache.getStoredHeader('https://tidehand.app/download/android', 'Cache-Control'),
+      `public, s-maxage=${EDGE_CACHE_TTL_SECONDS}, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+    );
+
+    const androidHit = await handleWorkerRequest(
+      new Request('https://tidehand.app/download/Android', { method: 'HEAD' }),
+      {},
+      { fetchImpl: mockFetch, edgeCache: cache },
+    );
+    assert.equal(androidHit.status, 302);
+    assert.equal(
+      androidHit.headers.get('Location'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+    assert.equal(androidHit.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
+
     // /api/release MISS + HIT (even when cache HIT has inflated max-age=14400)
     const apiMiss = await handleWorkerRequest(
       new Request('https://tidehand.app/api/release'),
@@ -650,6 +1019,20 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
     assert.equal(body.ok, false);
     assert.equal(body.fallback, true);
     assert.equal(body.releaseUrl, LATEST_RELEASE_URL);
+
+    // /download/android full upstream failure stores 60s edge TTL while keeping client no-store.
+    const androidFallbackRes = await handleWorkerRequest(
+      new Request('https://tidehand.app/download/android'),
+      {},
+      { fetchImpl: failingFetch, edgeCache: cache },
+    );
+    assert.equal(androidFallbackRes.status, 302);
+    assert.equal(androidFallbackRes.headers.get('Location'), RELEASES_URL);
+    assert.equal(androidFallbackRes.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
+    assert.equal(
+      cache.getStoredHeader('https://tidehand.app/download/android', 'Cache-Control'),
+      `public, s-maxage=${FALLBACK_CACHE_TTL_SECONDS}, max-age=${FALLBACK_CACHE_TTL_SECONDS}`,
+    );
   });
 });
 

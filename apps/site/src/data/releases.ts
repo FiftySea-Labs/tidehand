@@ -9,7 +9,10 @@ export const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`;
 export const LATEST_MAC_MANIFEST_URL = `${LATEST_RELEASE_URL}/download/latest-mac.yml`;
 export const LATEST_WIN_MANIFEST_URL = `${LATEST_RELEASE_URL}/download/latest.yml`;
 export const RELEASES_ATOM_URL = `${RELEASES_URL}.atom`;
-export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`;
+export const GITHUB_GIT_UPLOAD_PACK_URL = `https://github.com/${GITHUB_REPO}.git/git-upload-pack`;
+export const GITHUB_MOBILE_TAGS_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/git/matching-refs/tags/mobile-v`;
+export const GITHUB_RELEASE_BY_TAG_API_PREFIX = `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/`;
+export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100`;
 export const GITHUB_LATEST_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const TESTFLIGHT_URL = 'https://testflight.apple.com/join/YjJfxQmq';
 
