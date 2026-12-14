@@ -4,9 +4,8 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   Text,
-  TextInput,
+  type TextInput,
   useWindowDimensions,
   View,
   type NativeScrollEvent,
@@ -27,6 +26,10 @@ import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { MobileConversationShareHost } from '../../../src/components/bot-chat/MobileConversationShareHost';
+import {
+  GroupChatFloatingComposer,
+  GroupComposerShortcutSheet,
+} from '../../../src/components/group-chat/GroupChatFloatingComposer';
 import { GroupChatMessageRow } from '../../../src/components/group-chat/GroupChatMessageRow';
 import { GroupLiveStreamFooter } from '../../../src/components/group-chat/GroupLiveStreamFooter';
 import { groupChatScreenStyles as styles } from '../../../src/components/group-chat/groupChatScreenStyles';
@@ -36,18 +39,13 @@ import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
 import { MobileChatTopScrim } from '../../../src/components/MobileChatTopScrim';
 import { resolveMobileChatTopScrimHeight } from '../../../src/features/bots/mobileChatChromeLayers';
 import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
-import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
-import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type { MobileBotSummary, MobileChatAttachment } from '../../../src/features/bots/botChatStore';
 import { useMobileGroupConversationShare } from '../../../src/features/bots/useMobileConversationShare';
 import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
-import {
-  resolveComposerInputMetrics,
-  resolveComposerMentionSegmentColors,
-} from '../../../src/features/composer/composerInputMetrics';
+import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
 import { makeGroupDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
@@ -57,7 +55,7 @@ import {
   formatGroupHeaderTitle,
   selectNextGroupSessionAfterDelete,
 } from '../../../src/features/groups/group-chat-helpers';
-import { renderMobileMentionText, type MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
+import type { MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
 import {
   canChatInGroup,
@@ -263,7 +261,8 @@ export default function GroupChatScreen() {
     mobileToast.neutral(text);
   }, []);
 
-  function handleSelectSlashCommand(cmd: SlashCommandSpec) {
+  function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
+    const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';
     if (cmd.id === 'new') {
       setDraft('');
       composerKit.clearComposerState();
@@ -277,8 +276,12 @@ export default function GroupChatScreen() {
       return;
     }
     if (cmd.id === 'help') {
-      setDraft('');
-      composerKit.clearComposerState();
+      if (keepDraft) {
+        composerKit.dismissPalette();
+      } else {
+        setDraft('');
+        composerKit.clearComposerState();
+      }
       flashNotice('/new · /help · @');
       return;
     }
@@ -425,8 +428,10 @@ export default function GroupChatScreen() {
     onNotice: flashNotice,
   });
 
-  const anyModalOpen = showInspector || groupShare.choiceVisible;
+  const [showShortcutSheet, setShowShortcutSheet] = useState(false);
+  const anyModalOpen = showInspector || groupShare.choiceVisible || showShortcutSheet;
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
+  const showGroupShortcutStrip = writable && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
 
   useEffect(() => {
     if (anyModalOpen && composerFocused) {
@@ -449,7 +454,10 @@ export default function GroupChatScreen() {
   }, [chatKeyboardHeight]);
 
   const topChromeHeight = insets.top + 56;
-  const bottomComposerClearance = (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) + (replyTo ? 40 : 0);
+  const bottomComposerClearance =
+    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) +
+    (replyTo ? 40 : 0) +
+    (showGroupShortcutStrip ? 36 : 0);
 
   const navSourceMessages = useMemo(
     () =>
@@ -864,235 +872,28 @@ export default function GroupChatScreen() {
               },
             ]}
           >
-            <View
-              style={{
-                width: '100%',
-                maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
-                gap: 8,
-              }}
-            >
-              {composerKit.trigger && writable ? (
-                <MobileMentionPalette
-                  mode={composerKit.trigger.mode}
-                  isGroupChat
-                  hasWorkspace={composerKit.hasWorkspace}
-                  language={language}
-                  category={composerKit.category}
-                  onCategoryChange={composerKit.setCategory}
-                  drillDir={composerKit.drillDir}
-                  onStepBackDir={composerKit.stepBackDir}
-                  onDrillDir={composerKit.setDrillDir}
-                  mentionItems={composerKit.mentionItems}
-                  slashItems={composerKit.slashItems}
-                  loading={composerKit.loading}
-                  onSelectMention={composerKit.selectMention}
-                  onSelectSlash={handleSelectSlashCommand}
-                  onDismiss={composerKit.dismissPalette}
-                />
-              ) : null}
-
-              {composerKit.trayContextRefs.length > 0 && writable ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  keyboardShouldPersistTaps="always"
-                  contentContainerStyle={styles.contextTray}
-                >
-                  {composerKit.trayContextRefs.map((ctx) => (
-                    <View
-                      key={`${ctx.kind}:${ctx.id}`}
-                      style={[
-                        styles.contextTrayChip,
-                        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Reicon
-                        name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
-                        color={theme.colors.textSecondary}
-                        size={13}
-                        boxSize={16}
-                      />
-                      <Text
-                        style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
-                        numberOfLines={1}
-                      >
-                        {ctx.label}
-                      </Text>
-                      <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
-                        <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
-                      </Pressable>
-                    </View>
-                  ))}
-                </ScrollView>
-              ) : null}
-
-              {replyTo ? (
-                <View
-                  style={[
-                    styles.noticePill,
-                    {
-                      backgroundColor: theme.colors.surface,
-                      borderColor: theme.colors.border,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                    {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
-                    {renderMobileMentionText(replyTo.text)}
-                  </Text>
-                  <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
-                    <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-                  </Pressable>
-                </View>
-              ) : null}
-
-              {writable && composerKit.trackedMentions.length > 0 ? (
-                <MobileComposerMentionStrip mentions={composerKit.trackedMentions} />
-              ) : null}
-
-              {!writable ? (
-                <LiquidGlassSurface
-                  cornerRadius={24}
-                  glassStyle="regular"
-                  contentStyle={{
-                    paddingHorizontal: 18,
-                    paddingVertical: 14,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                    {groupChat?.archived
-                      ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
-                      : tMobile(language, 'mobile.bots.readOnlyAccess')}
-                  </Text>
-                </LiquidGlassSurface>
-              ) : (
-                <LiquidGlassSurface
-                  cornerRadius={28}
-                  glassStyle="regular"
-                  interactive
-                  contentStyle={styles.composerInner}
-                >
-                  <Pressable
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      composerKit.insertAtTrigger();
-                      inputRef.current?.focus();
-                    }}
-                    accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
-                    style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
-                  >
-                    <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
-                      @
-                    </Text>
-                  </Pressable>
-
-                  <TextInput
-                    ref={inputRef}
-                    value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-                    style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
-                    onFocus={() => setComposerFocused(true)}
-                    onBlur={() => setComposerFocused(false)}
-                    onChangeText={composerKit.onChangeText}
-                    onSelectionChange={(e) => {
-                      const { start, end } = e.nativeEvent.selection;
-                      composerKit.onSelectionChange(start, end);
-                    }}
-                    multiline
-                    placeholder={
-                      voiceListening
-                        ? translateMobile(language, 'chatVoiceListening')
-                        : tMobile(language, 'mobile.bots.messageGroupToMention')
-                    }
-                    placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-                  >
-                    {composerKit.trackedMentions.length > 0
-                      ? composerKit.draftSegments.map((seg, idx) =>
-                          seg.kind === 'mention' ? (
-                            <Text
-                              key={idx}
-                              style={{
-                                fontSize: composerInputMetrics.fontSize,
-                                lineHeight: composerInputMetrics.lineHeight,
-                                ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
-                                fontWeight: '600',
-                              }}
-                            >
-                              {seg.text}
-                            </Text>
-                          ) : (
-                            <Text
-                              key={idx}
-                              style={{
-                                color: theme.colors.text,
-                                fontSize: composerInputMetrics.fontSize,
-                                lineHeight: composerInputMetrics.lineHeight,
-                              }}
-                            >
-                              {seg.text}
-                            </Text>
-                          ),
-                        )
-                      : null}
-                  </TextInput>
-
-                  <Pressable
-                    onPress={() => void handleVoiceToggle()}
-                    style={[
-                      styles.iconBtn,
-                      { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
-                    ]}
-                  >
-                    <Reicon
-                      name="mic"
-                      color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                      size={17}
-                      boxSize={22}
-                    />
-                  </Pressable>
-
-                  {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
-                    <Pressable
-                      onPress={() => void cancelGroupRound(activeRoundId)}
-                      style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
-                    >
-                      <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      onPress={() => void handleSend()}
-                      disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
-                      style={[
-                        styles.sendCircle,
-                        {
-                          backgroundColor:
-                            draft.trim() || composerKit.trayContextRefs.length > 0
-                              ? theme.colors.action
-                              : theme.colors.quiet,
-                        },
-                      ]}
-                    >
-                      <Reicon
-                        name="arrowUp"
-                        color={
-                          draft.trim() || composerKit.trayContextRefs.length > 0
-                            ? theme.colors.onAction
-                            : theme.colors.muted
-                        }
-                        size={16}
-                        boxSize={20}
-                      />
-                    </Pressable>
-                  )}
-                </LiquidGlassSurface>
-              )}
-            </View>
+            <GroupChatFloatingComposer
+              maxWidth={adaptive.isWide ? adaptive.readingMaxWidth : undefined}
+              language={language}
+              writable={writable}
+              groupChat={groupChat}
+              draft={draft}
+              sending={sending}
+              activeRoundId={activeRoundId}
+              voiceListening={voiceListening}
+              replyTo={replyTo}
+              showGroupShortcutStrip={showGroupShortcutStrip}
+              inputRef={inputRef}
+              composerInputMetrics={composerInputMetrics}
+              composerKit={composerKit}
+              onClearReply={() => setReplyTo(null)}
+              onSelectSlashCommand={handleSelectSlashCommand}
+              onOpenShortcutSheet={() => setShowShortcutSheet(true)}
+              onComposerFocusChange={setComposerFocused}
+              onToggleVoice={() => void handleVoiceToggle()}
+              onCancelRound={(roundId) => void cancelGroupRound(roundId)}
+              onSend={() => void handleSend()}
+            />
           </KeyboardStickyView>
         )}
       </View>
@@ -1176,6 +977,24 @@ export default function GroupChatScreen() {
           }
         }}
         onClose={() => setShowInspector(false)}
+      />
+
+      <GroupComposerShortcutSheet
+        visible={showShortcutSheet}
+        language={language}
+        onClose={() => setShowShortcutSheet(false)}
+        onTriggerMention={() => {
+          setTimeout(() => {
+            const res = composerKit.toggleMentionTrigger();
+            if (res.opened) inputRef.current?.focus();
+          }, 120);
+        }}
+        onTriggerSlash={() => {
+          setTimeout(() => {
+            const res = composerKit.toggleSlashTrigger();
+            if (res.opened && !res.synthetic) inputRef.current?.focus();
+          }, 120);
+        }}
       />
 
       <ChatNavigationSheet controller={chatNav} language={language} />

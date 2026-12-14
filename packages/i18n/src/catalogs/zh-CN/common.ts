@@ -363,6 +363,16 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.composer.slash.toFlowPrompt':
     '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
   'common.composer.slash.help': '查看命令与快捷键',
+  'common.composer.placeholder.desktop': '输入消息，/ 命令或 @ 引用…',
+  'common.composer.placeholder.desktopGroup': '发消息，@ 提及成员或 / 命令…',
+  'common.composer.placeholder.mobile': '输入消息，/ 或 @…',
+  'common.composer.placeholder.mobileGroup': '发消息，@ 或 /…',
+  'common.composer.trigger.mentionButton': '引用上下文 (@)',
+  'common.composer.trigger.slashButton': '快捷命令与技能 (/)',
+  'common.composer.trigger.switchMention': '@ 引用',
+  'common.composer.trigger.switchSlash': '/ 命令',
+  'common.composer.help.mentionAll': '引用文件、目录、附件、BOT、技能、流程或历史对话',
+  'common.composer.help.slashSkill': '直接调用已启用的工作区或全局技能',
   // Long-message collapse/expand (Desktop & Mobile)
   'common.longMsg.expandAll': '展开全部（共 {lines} 行）',
   'common.longMsg.collapse': '收起',

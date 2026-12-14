@@ -129,6 +129,7 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
   onSelectMention: (item: MentionCandidate) => void;
   onSelectSlash: (cmd: SlashCommandSpec) => void;
   onSelectSlashSkill?: (skill: SlashSkillItem) => void;
+  onSwitchMode?: (mode: 'mention' | 'slash') => void;
   onDismiss: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -210,11 +211,50 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
               );
             })}
           </ScrollView>
+          {props.onSwitchMode ? (
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                props.onSwitchMode?.('slash');
+              }}
+              hitSlop={6}
+              style={[styles.modeSwitchChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary }}>
+                {tMobile(language, 'common.composer.trigger.switchSlash')}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable onPress={props.onDismiss} hitSlop={8} style={styles.dismissBtn}>
             <Reicon name="x" color={theme.colors.muted} size={15} boxSize={20} />
           </Pressable>
         </View>
-      ) : null}
+      ) : (
+        <View
+          style={[styles.tabsBar, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+        >
+          <Text style={[styles.slashHeadTitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+            {tMobile(language, 'common.composer.slash.title')}
+          </Text>
+          {props.onSwitchMode ? (
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                props.onSwitchMode?.('mention');
+              }}
+              hitSlop={6}
+              style={[styles.modeSwitchChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary }}>
+                {tMobile(language, 'common.composer.trigger.switchMention')}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={props.onDismiss} hitSlop={8} style={styles.dismissBtn}>
+            <Reicon name="x" color={theme.colors.muted} size={15} boxSize={20} />
+          </Pressable>
+        </View>
+      )}
 
       {props.mode === 'mention' && props.drillDir ? (
         <View
@@ -448,6 +488,19 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  slashHeadTitle: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    paddingLeft: 4,
+  },
+  modeSwitchChip: {
+    flexShrink: 0,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   dirCrumb: {
     flexDirection: 'row',

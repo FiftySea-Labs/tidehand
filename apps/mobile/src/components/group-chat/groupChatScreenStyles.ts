@@ -122,6 +122,26 @@ export const groupChatScreenStyles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
+  composerShortcutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
+  composerSigilPill: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerSigilText: {
+    fontSize: 13.5,
+    lineHeight: 16,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
   input: {
     flex: 1,
     maxHeight: 110,
@@ -146,5 +166,12 @@ export const groupChatScreenStyles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
   },
 });

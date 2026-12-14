@@ -145,6 +145,10 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
           onSelectMention={composerKit.selectMention}
           onSelectSlash={props.onSelectSlashCommand}
           onSelectSlashSkill={composerKit.selectSlashSkill}
+          onSwitchMode={(mode) => {
+            const res = composerKit.switchPaletteMode(mode);
+            if (res.opened && !res.synthetic) inputRef.current?.focus();
+          }}
           onDismiss={composerKit.dismissPalette}
         />
       ) : null}
@@ -193,60 +197,132 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
 
       {showComposerStatusStrip ? (
         <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
-          <Pressable
-            disabled={!canSwitchModel}
-            onPress={() => {
-              Keyboard.dismiss();
-              props.onComposerFocusChange(false);
-              props.onOpenModelPicker();
-            }}
-            testID="bot.composerModelPill"
-            style={[
-              styles.composerStatusPill,
-              {
-                backgroundColor: resolvedModelUnavailable
-                  ? theme.colors.dangerBg
-                  : props.isSessionModelOverride
-                    ? theme.colors.selected
-                    : theme.colors.surface,
-                borderColor: resolvedModelUnavailable
-                  ? theme.colors.danger
-                  : props.isSessionModelOverride
-                    ? theme.colors.accent
-                    : theme.colors.border,
-                flexShrink: 1,
-              },
-            ]}
-          >
-            <Reicon
-              name={resolvedModelUnavailable ? 'alertCircle' : 'sparkles'}
-              color={
-                resolvedModelUnavailable
-                  ? theme.colors.dangerFg
-                  : props.isSessionModelOverride
-                    ? theme.colors.accent
-                    : theme.colors.muted
-              }
-              size={13}
-              boxSize={15}
-            />
-            <Text
-              style={{
-                color: resolvedModelUnavailable
-                  ? theme.colors.dangerFg
-                  : props.isSessionModelOverride
-                    ? theme.colors.accent
-                    : theme.colors.textSecondary,
-                fontSize: 11.5,
-                fontWeight: '600',
-                flexShrink: 1,
+          <View style={styles.composerStatusStart}>
+            <Pressable
+              testID="bot.slashButton"
+              accessibilityLabel={tMobile(language, 'common.composer.trigger.slashButton')}
+              accessibilityState={{ selected: composerKit.trigger?.mode === 'slash' }}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                const res = composerKit.toggleSlashTrigger();
+                if (res.opened && !res.synthetic) inputRef.current?.focus();
               }}
-              numberOfLines={1}
+              style={[
+                styles.composerSigilPill,
+                {
+                  backgroundColor:
+                    composerKit.trigger?.mode === 'slash' ? theme.colors.accentWash : theme.colors.surface,
+                  borderColor: composerKit.trigger?.mode === 'slash' ? theme.colors.accent : theme.colors.border,
+                },
+              ]}
             >
-              {composerModelLabel}
-            </Text>
-            {canSwitchModel ? <Reicon name="chevronDown" color={theme.colors.muted} size={11} boxSize={13} /> : null}
-          </Pressable>
+              <Text
+                allowFontScaling={false}
+                style={[
+                  styles.composerSigilText,
+                  {
+                    color: composerKit.trigger?.mode === 'slash' ? theme.colors.accent : theme.colors.textSecondary,
+                  },
+                ]}
+              >
+                /
+              </Text>
+            </Pressable>
+
+            <Pressable
+              testID="bot.mentionButton"
+              accessibilityLabel={tMobile(language, 'common.composer.trigger.mentionButton')}
+              accessibilityState={{ selected: composerKit.trigger?.mode === 'mention' }}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                const res = composerKit.toggleMentionTrigger();
+                if (res.opened) inputRef.current?.focus();
+              }}
+              style={[
+                styles.composerSigilPill,
+                {
+                  backgroundColor:
+                    composerKit.trigger?.mode === 'mention' ? theme.colors.accentWash : theme.colors.surface,
+                  borderColor: composerKit.trigger?.mode === 'mention' ? theme.colors.accent : theme.colors.border,
+                },
+              ]}
+            >
+              <Text
+                allowFontScaling={false}
+                style={[
+                  styles.composerSigilText,
+                  {
+                    color: composerKit.trigger?.mode === 'mention' ? theme.colors.accent : theme.colors.textSecondary,
+                  },
+                ]}
+              >
+                @
+              </Text>
+            </Pressable>
+
+            <Pressable
+              disabled={!canSwitchModel}
+              onPress={() => {
+                Keyboard.dismiss();
+                props.onComposerFocusChange(false);
+                props.onOpenModelPicker();
+              }}
+              testID="bot.composerModelPill"
+              style={[
+                styles.composerStatusPill,
+                {
+                  backgroundColor: resolvedModelUnavailable
+                    ? theme.colors.dangerBg
+                    : props.isSessionModelOverride
+                      ? theme.colors.selected
+                      : theme.colors.surface,
+                  borderColor: resolvedModelUnavailable
+                    ? theme.colors.danger
+                    : props.isSessionModelOverride
+                      ? theme.colors.accent
+                      : theme.colors.border,
+                  flexShrink: 1,
+                  minWidth: 0,
+                },
+              ]}
+            >
+              <Reicon
+                name={resolvedModelUnavailable ? 'alertCircle' : 'sparkles'}
+                color={
+                  resolvedModelUnavailable
+                    ? theme.colors.dangerFg
+                    : props.isSessionModelOverride
+                      ? theme.colors.accent
+                      : theme.colors.muted
+                }
+                size={13}
+                boxSize={15}
+              />
+              <Text
+                style={{
+                  color: resolvedModelUnavailable
+                    ? theme.colors.dangerFg
+                    : props.isSessionModelOverride
+                      ? theme.colors.accent
+                      : theme.colors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: '600',
+                  flexShrink: 1,
+                }}
+                numberOfLines={1}
+              >
+                {composerModelLabel}
+              </Text>
+              {canSwitchModel ? (
+                <Reicon
+                  name="chevronDown"
+                  color={props.isSessionModelOverride ? theme.colors.accent : theme.colors.muted}
+                  size={11}
+                  boxSize={13}
+                />
+              ) : null}
+            </Pressable>
+          </View>
 
           {sessionContextSnap ? (
             <Pressable
@@ -258,7 +334,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
               testID="bot.composerContextPill"
               style={[
                 styles.composerStatusPill,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, flexShrink: 0 },
               ]}
             >
               <ContextRing percent={composerCtxPct} size={13} strokeWidth={2} />
@@ -317,21 +393,6 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             </Pressable>
           ) : null}
 
-          <Pressable
-            testID="bot.mentionButton"
-            accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => {});
-              composerKit.insertAtTrigger();
-              inputRef.current?.focus();
-            }}
-            style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
-          >
-            <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
-              @
-            </Text>
-          </Pressable>
-
           <TextInput
             testID="bot.composerInput"
             ref={inputRef}
@@ -347,7 +408,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             placeholder={
               voiceListening
                 ? translateMobile(language, 'chatVoiceListening')
-                : translateMobile(language, 'chatPlaceholder')
+                : tMobile(language, 'common.composer.placeholder.mobile')
             }
             placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
             style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}

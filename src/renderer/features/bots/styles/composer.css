@@ -409,6 +409,76 @@
   min-width: 30px;
   min-height: 30px;
 }
+.composer-sigil-btn {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--muted);
+}
+.composer-sigil-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.composer-sigil-btn.is-active,
+.composer-sigil-btn[aria-pressed="true"] {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.composer-sigil-btn.is-active:hover:not(:disabled),
+.composer-sigil-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.composer-tool-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin-inline: 3px;
+  flex: none;
+}
+.composer-plus-menu .nav-link {
+  justify-content: space-between;
+}
+.composer-plus-menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.composer-plus-sigil {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted);
+}
+.composer-plus-kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--quiet);
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex: none;
+}
+.composer-plus-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
+}
+.composer-group-triggers {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-bottom: 1px;
+}
 .composer-end .dictation-mic-btn {
   width: 32px;
   height: 32px;

@@ -191,6 +191,8 @@ export interface BotChatScreenModalsProps {
   onAttachLocation: (precision: MobileLocationPrecision) => void;
   shareController?: MobileConversationShareController;
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onTriggerSlash?: () => void;
+  onTriggerMention?: () => void;
 }
 
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
@@ -310,6 +312,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     locationEnabled,
     onPickAttachment,
     onAttachLocation,
+    onTriggerSlash,
+    onTriggerMention,
   } = props;
 
   const {
@@ -1041,6 +1045,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onClose={() => setShowAttachSheet(false)}
         onPickAttachment={onPickAttachment}
         onAttachLocation={onAttachLocation}
+        onTriggerSlash={onTriggerSlash}
+        onTriggerMention={onTriggerMention}
       />
 
       {props.shareController ? (

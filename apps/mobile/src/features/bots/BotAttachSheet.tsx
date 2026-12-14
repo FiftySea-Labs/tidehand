@@ -15,6 +15,8 @@ export interface BotAttachSheetProps {
   onClose: () => void;
   onPickAttachment: (kind: MobileAttachSourceKind) => void;
   onAttachLocation: (precision: MobileLocationPrecision) => void;
+  onTriggerSlash?: () => void;
+  onTriggerMention?: () => void;
 }
 
 export function BotAttachSheet(props: BotAttachSheetProps) {
@@ -28,9 +30,69 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
     ['file', translateMobile(props.language, 'chatAttachFile')],
   ];
 
+  const hasShortcutRows = Boolean(props.onTriggerSlash || props.onTriggerMention);
+
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxWidth={460} maxHeightRatio={0.7}>
       <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+        {props.onTriggerSlash ? (
+          <Pressable
+            testID="bot.attachSheet.slash"
+            onPress={() => {
+              props.onClose();
+              props.onTriggerSlash?.();
+            }}
+            style={styles.sheetRow}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 12,
+                  backgroundColor: theme.colors.quiet,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>/</Text>
+              </View>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                {tMobile(props.language, 'common.composer.slash.title')}
+              </Text>
+            </View>
+            <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+          </Pressable>
+        ) : null}
+        {props.onTriggerMention ? (
+          <Pressable
+            testID="bot.attachSheet.mention"
+            onPress={() => {
+              props.onClose();
+              props.onTriggerMention?.();
+            }}
+            style={[styles.sheetRow, props.onTriggerSlash ? rowBorderStyle : undefined]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 12,
+                  backgroundColor: theme.colors.quiet,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>@</Text>
+              </View>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                {tMobile(props.language, 'common.composer.mention.title')}
+              </Text>
+            </View>
+            <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+          </Pressable>
+        ) : null}
         {items.map(([kind, label], idx) => (
           <Pressable
             key={kind}
@@ -38,7 +100,7 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
             style={[
               styles.sheetRow,
               {
-                borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                borderTopWidth: idx === 0 && !hasShortcutRows ? 0 : StyleSheet.hairlineWidth,
                 borderTopColor: theme.colors.border,
               },
             ]}

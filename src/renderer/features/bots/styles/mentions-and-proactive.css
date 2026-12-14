@@ -20,6 +20,7 @@
   border-radius: 16px;
   box-shadow: var(--shadow-float);
   overflow: hidden;
+  container-type: inline-size;
   animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
 
@@ -74,6 +75,7 @@
 
 .palette-tabs {
   flex: none;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -82,6 +84,11 @@
 }
 .palette-tabs::-webkit-scrollbar {
   display: none;
+}
+@container (max-width: 720px) {
+  .palette-tabs-bar .palette-kbd-hint {
+    display: none;
+  }
 }
 
 .palette-tab {
@@ -104,6 +111,45 @@
   background: var(--text);
   color: var(--surface);
   font-weight: 600;
+}
+
+.palette-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.palette-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  flex: none;
+}
+.palette-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.palette-mode-btn:hover {
+  color: var(--text);
+}
+.palette-mode-btn.is-active {
+  background: var(--accent-wash);
+  color: var(--accent);
 }
 
 .palette-kbd-hint {

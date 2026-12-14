@@ -5,12 +5,14 @@ import {
   filterSlashCommands,
   filterSlashSkills,
   insertTrackedMention,
+  insertTriggerAtCaret,
   normalizeSlashSkillToken,
   parseSlashInvocation,
   parseSlashSkillInvocation,
   pruneTrackedAttachmentMentions,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
+  removeBareTriggerAtCaret,
   removeTriggerRange,
   serializeDraftToWire,
   splitDraftDisplaySegments,
@@ -74,6 +76,7 @@ export interface UseMobileComposerKitParams {
 
 export interface MobileComposerKitState {
   trigger: ComposerTrigger | undefined;
+  syntheticSlashOpen: boolean;
   category: MentionFilterCategory;
   setCategory: (cat: MentionFilterCategory) => void;
   drillDir: string | undefined;
@@ -90,7 +93,11 @@ export interface MobileComposerKitState {
   selection: { start: number; end: number };
   onSelectionChange: (start: number, end: number) => void;
   onChangeText: (nextText: string) => void;
+  /** Idempotent `@` insertion/toggle (replaces legacy duplicate-inserting behavior). */
   insertAtTrigger: () => void;
+  toggleMentionTrigger: () => { opened: boolean };
+  toggleSlashTrigger: () => { opened: boolean; synthetic: boolean };
+  switchPaletteMode: (mode: 'mention' | 'slash') => { opened: boolean; synthetic: boolean };
   insertAttachmentRef: (att: MobileStagedAttachmentRef) => void;
   selectMention: (item: MentionCandidate) => void;
   selectSlashSkill: (skill: SlashSkillItem) => void;
@@ -124,6 +131,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   const [category, setCategory] = useState<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = useState<string | undefined>(undefined);
   const [dismissedKey, setDismissedKey] = useState<string | undefined>(undefined);
+  const [syntheticSlashOpen, setSyntheticSlashOpen] = useState(false);
   const [catalogData, setCatalogData] = useState<MentionCatalogPayload | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [recency, setRecency] = useState<Record<string, number>>(() => ({ ...mobileRecencyMap }));
@@ -131,6 +139,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   const prevDraftRef = useRef(draft);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+  const lastAtAddedLeadSpaceRef = useRef(false);
 
   // Reset tracked mentions and tray when draft is cleared externally (e.g., after sending or switching chats).
   useEffect(() => {
@@ -148,6 +157,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     setCategory('all');
     setDrillDir(undefined);
     setDismissedKey(undefined);
+    setSyntheticSlashOpen(false);
+    lastAtAddedLeadSpaceRef.current = false;
     setCatalogData(undefined);
   }, [hostId, botId, groupChatId]);
 
@@ -162,12 +173,18 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     });
   }, [draft, selection.start, selection.end, trackedMentions, catalogData, fallbackItems]);
 
-  const trigger = useMemo(() => {
+  const typedTrigger = useMemo(() => {
     if (!rawTrigger) return undefined;
     const key = `${rawTrigger.mode}:${rawTrigger.start}:${rawTrigger.query}`;
     if (dismissedKey === key) return undefined;
     return rawTrigger;
   }, [rawTrigger, dismissedKey]);
+
+  const trigger = useMemo<ComposerTrigger | undefined>(() => {
+    if (typedTrigger) return typedTrigger;
+    if (syntheticSlashOpen) return { mode: 'slash', query: '', start: 0, end: 0 };
+    return undefined;
+  }, [typedTrigger, syntheticSlashOpen]);
 
   useEffect(() => {
     if (!rawTrigger) {
@@ -313,6 +330,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   const onChangeText = useCallback(
     (nextText: string) => {
+      if (syntheticSlashOpen) setSyntheticSlashOpen(false);
       const prevText = prevDraftRef.current;
       const prevSel = selectionRef.current;
       const result = applyMobileTextChangeWithAtomicMentions(prevText, nextText, trackedMentions, prevSel);
@@ -326,23 +344,114 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       const nextSel = result.selection ?? { start: inferredPos, end: inferredPos };
       setSelection(nextSel);
     },
-    [trackedMentions, setDraft],
+    [syntheticSlashOpen, trackedMentions, setDraft],
   );
 
-  const insertAtTrigger = useCallback(() => {
-    const pos = Math.max(0, Math.min(selectionRef.current.start, draft.length));
-    const end = Math.max(pos, Math.min(selectionRef.current.end, draft.length));
-    const before = draft.slice(0, pos);
-    const after = draft.slice(end);
-    const needSpace = before.length > 0 && !/[\s\n([{"'（【「]$/.test(before);
-    const inserted = needSpace ? ' @' : '@';
-    const nextText = `${before}${inserted}${after}`;
-    const nextCaret = before.length + inserted.length;
-    prevDraftRef.current = nextText;
+  const toggleMentionTrigger = useCallback((): { opened: boolean } => {
+    setSyntheticSlashOpen(false);
+    if (typedTrigger?.mode === 'mention') {
+      if (typedTrigger.query === '') {
+        const cleaned = removeBareTriggerAtCaret(draft, trackedMentions, typedTrigger, {
+          hadLeadSpace: lastAtAddedLeadSpaceRef.current,
+        });
+        lastAtAddedLeadSpaceRef.current = false;
+        prevDraftRef.current = cleaned.text;
+        setDismissedKey(undefined);
+        setTrackedMentions(cleaned.tracked);
+        setDraft(cleaned.text);
+        setSelection({ start: cleaned.caret, end: cleaned.caret });
+      } else {
+        setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+      }
+      return { opened: false };
+    }
+
+    let baseText = draft;
+    let baseTracked = trackedMentions;
+    let sel = selectionRef.current;
+    if (typedTrigger?.mode === 'slash' && typedTrigger.query === '') {
+      const cleaned = removeBareTriggerAtCaret(baseText, baseTracked, typedTrigger);
+      baseText = cleaned.text;
+      baseTracked = cleaned.tracked;
+      sel = { start: cleaned.caret, end: cleaned.caret };
+    }
+
+    const inserted = insertTriggerAtCaret(baseText, baseTracked, sel, '@');
+    lastAtAddedLeadSpaceRef.current = inserted.inserted ? inserted.addedLeadSpace : lastAtAddedLeadSpaceRef.current;
+    prevDraftRef.current = inserted.text;
     setDismissedKey(undefined);
-    setDraft(nextText);
-    setSelection({ start: nextCaret, end: nextCaret });
-  }, [draft, setDraft]);
+    setTrackedMentions(inserted.tracked);
+    setDraft(inserted.text);
+    setSelection({ start: inserted.caret, end: inserted.caret });
+    return { opened: true };
+  }, [draft, trackedMentions, typedTrigger, setDraft]);
+
+  const insertAtTrigger = useCallback(() => {
+    toggleMentionTrigger();
+  }, [toggleMentionTrigger]);
+
+  const toggleSlashTrigger = useCallback((): { opened: boolean; synthetic: boolean } => {
+    if (syntheticSlashOpen) {
+      setSyntheticSlashOpen(false);
+      return { opened: false, synthetic: false };
+    }
+    if (typedTrigger?.mode === 'slash') {
+      if (typedTrigger.query === '') {
+        const cleaned = removeBareTriggerAtCaret(draft, trackedMentions, typedTrigger);
+        prevDraftRef.current = cleaned.text;
+        setDismissedKey(undefined);
+        setTrackedMentions(cleaned.tracked);
+        setDraft(cleaned.text);
+        setSelection({ start: cleaned.caret, end: cleaned.caret });
+      } else {
+        setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+      }
+      return { opened: false, synthetic: false };
+    }
+
+    let baseText = draft;
+    let baseTracked = trackedMentions;
+    let nextCaret = selectionRef.current.start;
+    if (typedTrigger?.mode === 'mention' && typedTrigger.query === '') {
+      const cleaned = removeBareTriggerAtCaret(baseText, baseTracked, typedTrigger, {
+        hadLeadSpace: lastAtAddedLeadSpaceRef.current,
+      });
+      lastAtAddedLeadSpaceRef.current = false;
+      baseText = cleaned.text;
+      baseTracked = cleaned.tracked;
+      nextCaret = cleaned.caret;
+    }
+
+    setDismissedKey(undefined);
+    if (!baseText.trim()) {
+      const inserted = insertTriggerAtCaret('', [], { start: 0, end: 0 }, '/');
+      prevDraftRef.current = inserted.text;
+      setTrackedMentions(inserted.tracked);
+      setDraft(inserted.text);
+      setSelection({ start: inserted.caret, end: inserted.caret });
+      return { opened: true, synthetic: false };
+    }
+
+    if (baseText !== draft) {
+      prevDraftRef.current = baseText;
+      setTrackedMentions(baseTracked);
+      setDraft(baseText);
+      setSelection({ start: nextCaret, end: nextCaret });
+    }
+    setSyntheticSlashOpen(true);
+    return { opened: true, synthetic: true };
+  }, [draft, trackedMentions, typedTrigger, syntheticSlashOpen, setDraft]);
+
+  const switchPaletteMode = useCallback(
+    (mode: 'mention' | 'slash'): { opened: boolean; synthetic: boolean } => {
+      if (mode === 'mention') {
+        const res = toggleMentionTrigger();
+        return { opened: res.opened, synthetic: false };
+      }
+      return toggleSlashTrigger();
+    },
+    [toggleMentionTrigger, toggleSlashTrigger],
+  );
 
   const stepBackDir = useCallback(() => {
     setDrillDir((cur) => {
@@ -379,7 +488,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   const selectMention = useCallback(
     (item: MentionCandidate) => {
-      if (trigger?.mode !== 'mention') return;
+      if (typedTrigger?.mode !== 'mention') return;
+      lastAtAddedLeadSpaceRef.current = false;
       setRecency(recordMobileMentionUsage(item.kind, item.id));
       setDismissedKey(undefined);
       setDrillDir(undefined);
@@ -389,7 +499,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       const inserted = insertTrackedMention(
         draft,
         trackedMentions,
-        { start: trigger.start, end: trigger.end },
+        { start: typedTrigger.start, end: typedTrigger.end },
         { kind: item.kind, id: item.id, label: item.label },
       );
       prevDraftRef.current = inserted.text;
@@ -397,15 +507,16 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       setDraft(inserted.text);
       setSelection({ start: inserted.caret, end: inserted.caret });
     },
-    [trigger, draft, trackedMentions, setDraft],
+    [typedTrigger, draft, trackedMentions, setDraft],
   );
 
   const selectSlashSkill = useCallback(
     (skill: SlashSkillItem) => {
-      if (trigger?.mode !== 'slash') return;
+      const wasSynthetic = syntheticSlashOpen;
+      if (!wasSynthetic && typedTrigger?.mode !== 'slash') return;
+      setSyntheticSlashOpen(false);
       setRecency(recordMobileMentionUsage('skill', skill.id));
       setDismissedKey(undefined);
-      const removed = removeTriggerRange(draft, trackedMentions, { start: trigger.start, end: trigger.end });
       setTrayContextRefs((prev) => {
         if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
         return [
@@ -418,12 +529,18 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
           },
         ];
       });
-      prevDraftRef.current = removed.text;
-      setTrackedMentions(removed.tracked);
-      setDraft(removed.text);
-      setSelection({ start: removed.caret, end: removed.caret });
+      if (!wasSynthetic && typedTrigger?.mode === 'slash') {
+        const removed = removeTriggerRange(draft, trackedMentions, {
+          start: typedTrigger.start,
+          end: typedTrigger.end,
+        });
+        prevDraftRef.current = removed.text;
+        setTrackedMentions(removed.tracked);
+        setDraft(removed.text);
+        setSelection({ start: removed.caret, end: removed.caret });
+      }
     },
-    [trigger, draft, trackedMentions, setDraft],
+    [syntheticSlashOpen, typedTrigger, draft, trackedMentions, setDraft],
   );
 
   const removeTrayRef = useCallback((kind: 'file' | 'dir' | 'skill', id: string) => {
@@ -431,16 +548,22 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, []);
 
   const dismissPalette = useCallback(() => {
-    if (!trigger) return;
-    setDismissedKey(`${trigger.mode}:${trigger.start}:${trigger.query}`);
-  }, [trigger]);
+    if (syntheticSlashOpen) {
+      setSyntheticSlashOpen(false);
+      return;
+    }
+    if (!typedTrigger) return;
+    setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+  }, [syntheticSlashOpen, typedTrigger]);
 
   const clearComposerState = useCallback(() => {
     prevDraftRef.current = '';
+    lastAtAddedLeadSpaceRef.current = false;
     setTrackedMentions([]);
     setTrayContextRefs([]);
     setDrillDir(undefined);
     setDismissedKey(undefined);
+    setSyntheticSlashOpen(false);
     setSelection({ start: 0, end: 0 });
   }, []);
 
@@ -494,6 +617,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   return {
     trigger,
+    syntheticSlashOpen,
     category,
     setCategory,
     drillDir,
@@ -511,6 +635,9 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     onSelectionChange,
     onChangeText,
     insertAtTrigger,
+    toggleMentionTrigger,
+    toggleSlashTrigger,
+    switchPaletteMode,
     insertAttachmentRef,
     selectMention,
     selectSlashSkill,

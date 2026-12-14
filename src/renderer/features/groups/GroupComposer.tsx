@@ -6,6 +6,7 @@ import {
   parseSlashInvocation,
   rankMentionCandidates,
   serializeDraftToWire,
+  type ComposerTrigger,
   type MentionCandidate,
   type MentionFilterCategory,
   type SlashCommandSpec,
@@ -31,6 +32,7 @@ import {
 import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency';
 import { SpeechTtsBar } from '../bots/SpeechTtsBar';
 import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
+import { ComposerShortcutTriggers, createComposerTriggerController } from '../bots/composer/ComposerShortcutTriggers';
 import { registerInlineSpeechHost, useSpeechTtsState } from '../bots/useSpeechTts';
 import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
@@ -64,10 +66,12 @@ export function GroupComposer(props: {
   const [drillDir, setDrillDir] = createSignal<string>();
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string>();
+  const [syntheticSlashOpen, setSyntheticSlashOpen] = createSignal(false);
   const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse>();
   const [catalogTruncated, setCatalogTruncated] = createSignal(false);
   const [catalogLoading, setCatalogLoading] = createSignal(false);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
+  let groupComposerAnchorRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
 
   const botsById = createMemo(() => new Map(props.members.map((b) => [b.id, b])));
@@ -85,12 +89,19 @@ export function GroupComposer(props: {
     });
   });
 
-  const trigger = createMemo(() => {
+  const typedTrigger = createMemo(() => {
     const match = rawTrigger();
     if (!match) return undefined;
     const key = `${match.mode}:${match.start}:${match.query}`;
     if (dismissedTriggerKey() === key) return undefined;
     return match;
+  });
+
+  const trigger = createMemo<ComposerTrigger | undefined>(() => {
+    const typed = typedTrigger();
+    if (typed) return typed;
+    if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
+    return undefined;
   });
 
   createEffect(
@@ -123,8 +134,17 @@ export function GroupComposer(props: {
       setTrayContextRefs([]);
       setDrillDir(undefined);
       setMentionCategory('all');
+      triggerActions.reset();
     },
   );
+
+  const onGroupPointerDown = (event: PointerEvent) => {
+    if (syntheticSlashOpen() && groupComposerAnchorRef && !groupComposerAnchorRef.contains(event.target as Node)) {
+      setSyntheticSlashOpen(false);
+    }
+  };
+  document.addEventListener('pointerdown', onGroupPointerDown);
+  onCleanup(() => document.removeEventListener('pointerdown', onGroupPointerDown));
 
   // Build an instant local fallback catalog of @all + group members while the host catalog loads.
   const localMemberCandidates = createMemo<MentionCandidate[]>(() => {
@@ -257,9 +277,30 @@ export function GroupComposer(props: {
     setDrillDir(parentIdx > 0 ? cur.slice(0, parentIdx) : undefined);
   }
 
+  const isDisabled = () => Boolean(props.readOnly || props.groupChat.archived || props.members.length === 0);
+
+  const triggerActions = createComposerTriggerController({
+    disabled: isDisabled,
+    draft,
+    trackedMentions,
+    typedTrigger,
+    syntheticSlashOpen,
+    setSyntheticSlashOpen,
+    getSelection: () => editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() },
+    applyDraftWithCaret: (nextText, nextTracked, nextCaret) => {
+      setDraft(nextText);
+      setTrackedMentions(nextTracked);
+      focusAt(nextCaret);
+    },
+    focusEditor: () => editorHandle?.focus(),
+    dismissCurrentTrigger: (active) => setDismissedTriggerKey(`${active.mode}:${active.start}:${active.query}`),
+    clearDismissed: () => setDismissedTriggerKey(undefined),
+  });
+
   function insertMentionCandidate(candidate: MentionCandidate) {
-    const active = trigger();
+    const active = typedTrigger();
     if (active?.mode !== 'mention') return;
+    triggerActions.markMentionPicked();
     setRecencyMap(recordMentionUsage(candidate.kind, candidate.id));
     setDrillDir(undefined);
 
@@ -278,7 +319,9 @@ export function GroupComposer(props: {
     focusAt(res.caret);
   }
 
-  function runSlashCommand(spec: SlashCommandSpec) {
+  function runSlashCommand(spec: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
+    const keepDraft = Boolean(options?.preserveDraft) && spec.id !== 'new';
+    setSyntheticSlashOpen(false);
     if (spec.id === 'new') {
       setDraft('');
       setTrackedMentions([]);
@@ -289,10 +332,12 @@ export function GroupComposer(props: {
       return;
     }
     if (spec.id === 'help') {
-      setDraft('');
-      setTrackedMentions([]);
-      setCaretPos(0);
-      setSelEndPos(0);
+      if (!keepDraft) {
+        setDraft('');
+        setTrackedMentions([]);
+        setCaretPos(0);
+        setSelEndPos(0);
+      }
       props.onNotice?.('/new · /help · @');
       return;
     }
@@ -362,7 +407,7 @@ export function GroupComposer(props: {
         event.preventDefault();
         if (active.mode === 'slash') {
           const cmd = slashItems()[paletteIndex()] ?? slashItems()[0];
-          if (cmd) runSlashCommand(cmd);
+          if (cmd) runSlashCommand(cmd, { preserveDraft: syntheticSlashOpen() });
         } else {
           const picked = mentionItems()[paletteIndex()] ?? mentionItems()[0];
           if (picked) insertMentionCandidate(picked.item);
@@ -371,7 +416,9 @@ export function GroupComposer(props: {
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (drillDir()) {
+        if (syntheticSlashOpen()) {
+          setSyntheticSlashOpen(false);
+        } else if (drillDir()) {
           setDrillDir(undefined);
         } else {
           setDismissedTriggerKey(`${active.mode}:${active.start}:${active.query}`);
@@ -416,10 +463,12 @@ export function GroupComposer(props: {
     return lead ? t('desktop.nav.typeToMentionLeadResponds', { name: lead.name }) : t('desktop.nav.typeToMentionABot');
   });
 
-  const isDisabled = () => Boolean(props.readOnly || props.groupChat.archived || props.members.length === 0);
   const speechState = useSpeechTtsState();
   const speechActive = () => speechState().status !== 'idle' && Boolean(speechState().messageId);
-  onCleanup(registerInlineSpeechHost());
+  createEffect(
+    () => true,
+    () => registerInlineSpeechHost(),
+  );
 
   return (
     <div ref={useToastBottomAnchor('group-composer')} class="composer-wrap">
@@ -447,7 +496,7 @@ export function GroupComposer(props: {
         </div>
       </Show>
 
-      <div class="group-composer-wrap">
+      <div ref={groupComposerAnchorRef} class="group-composer-wrap">
         <Show when={trigger()}>
           {(active) => (
             <UnifiedMentionPalette
@@ -466,7 +515,8 @@ export function GroupComposer(props: {
               onDrillDir={setDrillDir}
               onHover={setPaletteIndex}
               onSelectMention={insertMentionCandidate}
-              onSelectSlash={runSlashCommand}
+              onSelectSlash={(cmd) => runSlashCommand(cmd, { preserveDraft: syntheticSlashOpen() })}
+              onSwitchMode={triggerActions.switchPaletteMode}
             />
           )}
         </Show>
@@ -528,17 +578,30 @@ export function GroupComposer(props: {
           </Show>
 
           <div class="composer-group-input-row">
+            <div class="composer-group-triggers">
+              <ComposerShortcutTriggers
+                activeMode={trigger()?.mode}
+                disabled={isDisabled()}
+                mentionTestId="group-composer-mention-trigger"
+                slashTestId="group-composer-slash-trigger"
+                onToggleMention={triggerActions.toggleMentionTrigger}
+                onToggleSlash={triggerActions.toggleSlashTrigger}
+              />
+            </div>
             <div class="composer-editor-stack">
               <RichComposerInput
                 value={draft()}
                 trackedMentions={trackedMentions()}
                 ariaLabel={t('desktop.base.message')}
-                placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
+                placeholder={
+                  props.readOnly ? t('desktop.nav.readOnlyAccess') : t('common.composer.placeholder.desktopGroup')
+                }
                 disabled={isDisabled()}
                 editorRef={(h) => {
                   editorHandle = h;
                 }}
                 onChange={(nextText, nextTracked, sel) => {
+                  if (syntheticSlashOpen()) setSyntheticSlashOpen(false);
                   setDraft(nextText);
                   setTrackedMentions(nextTracked);
                   setCaretPos(sel.start);
