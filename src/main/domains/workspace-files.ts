@@ -24,7 +24,25 @@ const MAX_QUERY_SCAN_ENTRIES = 4_000;
 const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
 
 function normalizeSearchText(value: string): string {
-  return value.normalize('NFC').toLowerCase();
+  return value.normalize('NFC').replace(/\\/g, '/').toLowerCase();
+}
+
+function basenameMatchRank(name: string, normalizedQuery: string): number {
+  const normName = normalizeSearchText(name);
+  if (normName === normalizedQuery) return 0;
+  const dot = normName.lastIndexOf('.');
+  const stem = dot > 0 ? normName.slice(0, dot) : normName;
+  if (stem === normalizedQuery) return 1;
+  if (normName.startsWith(normalizedQuery)) return 2;
+  return 3;
+}
+
+function pathMatchRank(displayPath: string, normalizedQuery: string): number {
+  const normPath = normalizeSearchText(displayPath);
+  if (normPath === normalizedQuery) return 0;
+  if (normPath.endsWith(`/${normalizedQuery}`)) return 1;
+  if (normPath.startsWith(normalizedQuery)) return 2;
+  return 3;
 }
 
 export type WorkspaceFileEntry = {
@@ -169,7 +187,7 @@ function resolveTargetInRoots(
  */
 const ENTRY_STAT_CONCURRENCY = 8;
 
-type ResolvedDirEntry = {
+export type ResolvedDirEntry = {
   name: string;
   real: string;
   rel: string;
@@ -178,22 +196,32 @@ type ResolvedDirEntry = {
   size: number;
 };
 
-/** Resolves `realpath` + `stat` for visible directory entries with bounded concurrency, preserving input order. */
-async function resolveEntriesConcurrently(
+/**
+ * Resolves `realpath` + `stat` for visible directory entries with bounded concurrency,
+ * truncating to `remainingBudget` before issuing filesystem I/O so huge flat directories
+ * never trigger unbounded `realpath`/`stat` spikes.
+ */
+export async function resolveEntriesConcurrently(
   root: string,
   currentDir: string,
   entries: Array<{ name: string }>,
-): Promise<ResolvedDirEntry[]> {
+  remainingBudget?: number,
+): Promise<{ resolved: ResolvedDirEntry[]; truncatedByBudget: boolean }> {
   const visible = entries.filter((entry) => !IGNORED_NAMES.has(entry.name) && !entry.name.startsWith('.'));
-  if (!visible.length) return [];
-  const results: Array<ResolvedDirEntry | null> = new Array(visible.length).fill(null);
+  if (!visible.length) return { resolved: [], truncatedByBudget: false };
+  const hasBudget = typeof remainingBudget === 'number' && Number.isFinite(remainingBudget);
+  const budgetCap = hasBudget ? Math.max(0, Math.floor(remainingBudget)) : visible.length;
+  const truncatedByBudget = hasBudget && visible.length > budgetCap;
+  const bounded = truncatedByBudget ? visible.slice(0, budgetCap) : visible;
+  if (!bounded.length) return { resolved: [], truncatedByBudget };
+  const results: Array<ResolvedDirEntry | null> = new Array(bounded.length).fill(null);
   let cursor = 0;
-  const workerCount = Math.min(ENTRY_STAT_CONCURRENCY, visible.length);
+  const workerCount = Math.min(ENTRY_STAT_CONCURRENCY, bounded.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (cursor < visible.length) {
+      while (cursor < bounded.length) {
         const idx = cursor++;
-        const entry = visible[idx]!;
+        const entry = bounded[idx]!;
         const candidate = join(currentDir, entry.name);
         try {
           const real = await realpath(candidate);
@@ -215,7 +243,10 @@ async function resolveEntriesConcurrently(
       }
     }),
   );
-  return results.filter((entry): entry is ResolvedDirEntry => entry !== null);
+  return {
+    resolved: results.filter((entry): entry is ResolvedDirEntry => entry !== null),
+    truncatedByBudget,
+  };
 }
 
 export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { id: string; workspacePath?: string }) {
@@ -232,11 +263,10 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
       const scanCap = query ? MAX_QUERY_SCAN_ENTRIES : MAX_SCAN_ENTRIES;
       const basenameMatches: WorkspaceFileEntry[] = [];
       const pathMatches: WorkspaceFileEntry[] = [];
+      let exactBasenameCount = 0;
       let scanned = 0;
 
-      const shouldStop = () =>
-        scanned >= scanCap ||
-        (query ? (isPathQuery ? pathMatches.length >= limit : basenameMatches.length >= limit) : false);
+      const shouldStop = () => scanned >= scanCap || (query && !isPathQuery ? exactBasenameCount >= limit : false);
 
       const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
         if (depth > MAX_DEPTH || shouldStop()) return;
@@ -247,7 +277,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           return;
         }
         entries.sort((a, b) => a.name.localeCompare(b.name));
-        const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+        const { resolved } = await resolveEntriesConcurrently(root, currentDir, entries, scanCap - scanned);
         for (const entry of resolved) {
           if (shouldStop()) break;
           scanned++;
@@ -270,8 +300,11 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
             basenameMatches.push(item);
           } else if (!isPathQuery && normalizeSearchText(entry.name).includes(query)) {
             basenameMatches.push(item);
+            if (normalizeSearchText(entry.name) === query) {
+              exactBasenameCount++;
+            }
           } else if (normalizeSearchText(displayPath).includes(query)) {
-            if (pathMatches.length < limit) pathMatches.push(item);
+            pathMatches.push(item);
           }
         }
       };
@@ -279,13 +312,18 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
       for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
       basenameMatches.sort((a, b) => {
         if (query) {
-          const aExact = normalizeSearchText(a.name).startsWith(query) ? 0 : 1;
-          const bExact = normalizeSearchText(b.name).startsWith(query) ? 0 : 1;
-          if (aExact !== bExact) return aExact - bExact;
+          const rankDiff = basenameMatchRank(a.name, query) - basenameMatchRank(b.name, query);
+          if (rankDiff !== 0) return rankDiff;
         }
         return a.displayPath.localeCompare(b.displayPath);
       });
-      pathMatches.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
+      pathMatches.sort((a, b) => {
+        if (query) {
+          const rankDiff = pathMatchRank(a.displayPath, query) - pathMatchRank(b.displayPath, query);
+          if (rankDiff !== 0) return rankDiff;
+        }
+        return a.displayPath.localeCompare(b.displayPath);
+      });
 
       return {
         roots: roots.map((r) => r.label),
@@ -334,7 +372,13 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           const bDir = b.isDirectory() ? 0 : 1;
           return aDir - bDir || a.name.localeCompare(b.name);
         });
-        const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+        const { resolved, truncatedByBudget } = await resolveEntriesConcurrently(
+          root,
+          currentDir,
+          entries,
+          scanCap - scanned,
+        );
+        if (truncatedByBudget) truncated = true;
         for (const entry of resolved) {
           if (shouldStop()) {
             truncated = true;
@@ -505,7 +549,13 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
         const bDir = b.isDirectory() ? 0 : 1;
         return aDir - bDir || a.name.localeCompare(b.name);
       });
-      const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+      const { resolved, truncatedByBudget } = await resolveEntriesConcurrently(
+        root,
+        currentDir,
+        entries,
+        scanCap - scanned,
+      );
+      if (truncatedByBudget) truncated = true;
       for (const entry of resolved) {
         if (shouldStop()) {
           truncated = true;
@@ -628,7 +678,13 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           return;
         }
         rawEntries.sort((a, b) => a.name.localeCompare(b.name));
-        const safeEntries = await resolveEntriesConcurrently(resolved.matchedRoot.root, dirPath, rawEntries);
+        const { resolved: safeEntries, truncatedByBudget } = await resolveEntriesConcurrently(
+          resolved.matchedRoot.root,
+          dirPath,
+          rawEntries,
+          50 - entries.length,
+        );
+        if (truncatedByBudget) dirTruncated = true;
         for (const item of safeEntries) {
           if (entries.length >= 50) {
             dirTruncated = true;

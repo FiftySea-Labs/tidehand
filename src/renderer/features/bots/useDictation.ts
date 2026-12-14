@@ -137,8 +137,10 @@ export function createDictationController(options: {
   let timer: ReturnType<typeof setInterval> | undefined;
   let startedAt = 0;
   let captureEpoch = 0;
+  let starting = false;
 
-  function ingestAudioFrame(input: Float32Array, sampleRate: number) {
+  function ingestAudioFrame(input: Float32Array, sampleRate: number, epoch: number) {
+    if (epoch !== captureEpoch) return;
     let sumSq = 0;
     for (let i = 0; i < input.length; i++) sumSq += input[i]! * input[i]!;
     const rms = Math.sqrt(sumSq / Math.max(1, input.length));
@@ -202,6 +204,7 @@ export function createDictationController(options: {
 
   onCleanup(() => {
     captureEpoch += 1;
+    starting = false;
     pcmChunks = [];
     pcmSampleCount = 0;
     stopCaptureHandles();
@@ -234,10 +237,34 @@ export function createDictationController(options: {
   }
 
   async function start() {
-    if (options.disabled() || recording() || transcribing()) return;
+    if (options.disabled() || starting || recording() || transcribing()) return;
+    starting = true;
     const epoch = ++captureEpoch;
     stopSpeechTts();
     setErrorCode(undefined);
+
+    let localStream: MediaStream | undefined;
+    let localCtx: AudioContext | undefined;
+    let localSourceNode: MediaStreamAudioSourceNode | undefined;
+    let localBlobUrl: string | undefined;
+
+    const cleanupLocalAttempt = () => {
+      try {
+        localSourceNode?.disconnect();
+      } catch {
+        /* ignore */
+      }
+      if (sourceNode === localSourceNode) sourceNode = undefined;
+      closeAudioContextSafely(localCtx);
+      if (audioCtx === localCtx) audioCtx = undefined;
+      if (localBlobUrl && workletBlobUrl === localBlobUrl) {
+        URL.revokeObjectURL(localBlobUrl);
+        workletBlobUrl = undefined;
+      }
+      stopStreamTracks(localStream);
+      if (mediaStream === localStream) mediaStream = undefined;
+    };
+
     try {
       const perm = await invoke<{ micPermission: string }>('dictation.requestMicPermission').catch(() => ({
         micPermission: 'unsupported',
@@ -254,13 +281,15 @@ export function createDictationController(options: {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      localStream = stream;
       if (epoch !== captureEpoch) {
-        stopStreamTracks(stream);
+        cleanupLocalAttempt();
         return;
       }
       mediaStream = stream;
 
       let ctx = new AudioContext();
+      localCtx = ctx;
       audioCtx = ctx;
       if (typeof ctx.resume === 'function') {
         try {
@@ -269,63 +298,69 @@ export function createDictationController(options: {
           // Continue to capture fallback if initial resume times out or rejects.
         }
         if (epoch !== captureEpoch) {
-          stopCaptureHandles();
+          cleanupLocalAttempt();
           return;
         }
       }
 
-      sourceNode = ctx.createMediaStreamSource(stream);
+      localSourceNode = ctx.createMediaStreamSource(stream);
+      sourceNode = localSourceNode;
       pcmChunks = [];
       pcmSampleCount = 0;
-      startedAt = Date.now();
-      setElapsedSec(0);
-      setRecording(true);
 
       let sampleRate = ctx.sampleRate || DICTATION_SAMPLE_RATE;
       let attachedWorklet = false;
       if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
         try {
           const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-          workletBlobUrl = URL.createObjectURL(blob);
+          localBlobUrl = URL.createObjectURL(blob);
+          workletBlobUrl = localBlobUrl;
           await withTimeout(
-            ctx.audioWorklet.addModule(workletBlobUrl),
+            ctx.audioWorklet.addModule(localBlobUrl),
             WORKLET_ADD_MODULE_TIMEOUT_MS,
             'AudioWorklet.addModule',
           );
           if (epoch !== captureEpoch) {
-            stopCaptureHandles();
+            cleanupLocalAttempt();
             return;
           }
           workletNode = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME);
           workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
             if (event.data instanceof Float32Array) {
-              ingestAudioFrame(event.data, sampleRate);
+              ingestAudioFrame(event.data, sampleRate, epoch);
             }
           };
           silentGain = ctx.createGain();
           silentGain.gain.value = 0;
-          sourceNode.connect(workletNode);
+          localSourceNode.connect(workletNode);
           workletNode.connect(silentGain);
           silentGain.connect(ctx.destination);
           setCaptureEngine('worklet');
           attachedWorklet = true;
         } catch {
-          // Close potentially wedged worklet context, revoke blob URL, and fall back to ScriptProcessorNode.
-          if (workletBlobUrl) {
-            URL.revokeObjectURL(workletBlobUrl);
+          // Close potentially wedged worklet context, revoke blob URL, and fall back to ScriptProcessorNode
+          // only if this capture epoch is still active.
+          if (localBlobUrl && workletBlobUrl === localBlobUrl) {
+            URL.revokeObjectURL(localBlobUrl);
             workletBlobUrl = undefined;
           }
+          localBlobUrl = undefined;
           try {
-            sourceNode?.disconnect();
+            localSourceNode?.disconnect();
           } catch {
             // Best-effort disconnect before recreating fallback context.
           }
+          if (sourceNode === localSourceNode) sourceNode = undefined;
+          localSourceNode = undefined;
           closeAudioContextSafely(ctx);
+          if (audioCtx === ctx) audioCtx = undefined;
+          localCtx = undefined;
           if (epoch !== captureEpoch) {
-            stopCaptureHandles();
+            cleanupLocalAttempt();
             return;
           }
           ctx = new AudioContext();
+          localCtx = ctx;
           audioCtx = ctx;
           if (typeof ctx.resume === 'function') {
             try {
@@ -334,25 +369,34 @@ export function createDictationController(options: {
               // Proceed with fallback ScriptProcessorNode attachment.
             }
             if (epoch !== captureEpoch) {
-              stopCaptureHandles();
+              cleanupLocalAttempt();
               return;
             }
           }
-          sourceNode = ctx.createMediaStreamSource(stream);
+          localSourceNode = ctx.createMediaStreamSource(stream);
+          sourceNode = localSourceNode;
           sampleRate = ctx.sampleRate || DICTATION_SAMPLE_RATE;
         }
+      }
+
+      if (epoch !== captureEpoch) {
+        cleanupLocalAttempt();
+        return;
       }
 
       if (!attachedWorklet) {
         scriptNode = ctx.createScriptProcessor(4096, 1, 1);
         scriptNode.onaudioprocess = (event) => {
-          ingestAudioFrame(event.inputBuffer.getChannelData(0), sampleRate);
+          ingestAudioFrame(event.inputBuffer.getChannelData(0), sampleRate, epoch);
         };
-        sourceNode.connect(scriptNode);
+        localSourceNode.connect(scriptNode);
         scriptNode.connect(ctx.destination);
         setCaptureEngine('script-processor');
       }
 
+      startedAt = Date.now();
+      setElapsedSec(0);
+      setRecording(true);
       timer = setInterval(() => {
         const sec = Math.floor((Date.now() - startedAt) / 1000);
         setElapsedSec(sec);
@@ -361,15 +405,23 @@ export function createDictationController(options: {
         }
       }, 250);
     } catch {
-      if (epoch !== captureEpoch) return;
+      if (epoch !== captureEpoch) {
+        cleanupLocalAttempt();
+        return;
+      }
       stopCaptureHandles();
       setErrorCode('DICTATION_MIC_DENIED');
+    } finally {
+      if (epoch === captureEpoch) {
+        starting = false;
+      }
     }
   }
 
   async function stopAndTranscribe() {
-    if (!recording()) return;
-    const epoch = captureEpoch;
+    if (!recording() && !starting) return;
+    const epoch = ++captureEpoch;
+    starting = false;
     const captured = pcmChunks;
     pcmChunks = [];
     pcmSampleCount = 0;
@@ -381,6 +433,7 @@ export function createDictationController(options: {
 
   function cancel() {
     captureEpoch += 1;
+    starting = false;
     pcmChunks = [];
     pcmSampleCount = 0;
     stopCaptureHandles();
@@ -401,7 +454,7 @@ export function createDictationController(options: {
   }
 
   function toggle() {
-    if (recording()) void stopAndTranscribe();
+    if (recording() || starting) void stopAndTranscribe();
     else void start();
   }
 

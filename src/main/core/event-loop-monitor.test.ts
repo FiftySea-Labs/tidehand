@@ -1,6 +1,10 @@
 import { equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
-import { createEventLoopDelayMonitor } from './event-loop-monitor';
+import {
+  createEventLoopDelayMonitor,
+  DEFAULT_EVENT_LOOP_RESOLUTION_MS,
+  MAX_EVENT_LOOP_SAMPLE_DELAY_MS,
+} from './event-loop-monitor';
 
 test('createEventLoopDelayMonitor survives monotonic clock rollbacks without throwing and measures forward stalls', () => {
   let clockMs = 100;
@@ -31,6 +35,45 @@ test('createEventLoopDelayMonitor survives monotonic clock rollbacks without thr
     monitor.reset();
     equal(monitor.max, 0);
     equal(monitor.percentile(95), 0);
+  } finally {
+    monitor.disable();
+  }
+});
+
+test('createEventLoopDelayMonitor defaults to 100ms resolution and ignores sleep-wake jumps or non-finite deltas', () => {
+  equal(DEFAULT_EVENT_LOOP_RESOLUTION_MS, 100);
+  equal(MAX_EVENT_LOOP_SAMPLE_DELAY_MS, 60_000);
+
+  let clockMs = 1_000;
+  const monitor = createEventLoopDelayMonitor({
+    now: () => clockMs,
+  });
+
+  monitor.enable();
+  try {
+    // Expected next tick is 1_100 (100ms default resolution); 1_112 -> 12ms delay.
+    clockMs = 1_112;
+    monitor.sampleNow();
+    equal(Math.round(monitor.max / 1e6), 12);
+
+    // System sleep/suspend forward jump (> 60_000ms) must be skipped without polluting max/p95.
+    clockMs = 1_112 + 100 + 90_000;
+    monitor.sampleNow();
+    equal(Math.round(monitor.max / 1e6), 12);
+
+    // Extreme huge jump (would exceed histogram bounds / ERR_OUT_OF_RANGE) and NaN/Infinity must be ignored.
+    clockMs = Number.NaN;
+    monitor.sampleNow();
+    clockMs = Number.POSITIVE_INFINITY;
+    monitor.sampleNow();
+    clockMs = 1e14;
+    monitor.sampleNow();
+    equal(Math.round(monitor.max / 1e6), 12);
+
+    // Subsequent normal stall after resync records cleanly.
+    clockMs = 1e14 + 135;
+    monitor.sampleNow();
+    equal(Math.round(monitor.max / 1e6), 35);
   } finally {
     monitor.disable();
   }

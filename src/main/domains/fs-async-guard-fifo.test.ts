@@ -129,3 +129,79 @@ test('executeReadFile magic-byte sniffing rejects a POSIX named pipe immediately
     await rm(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('executeReadFile rejects .pdf and .zip named pipes (FIFOs) via O_NONBLOCK + O_NOFOLLOW + isFile() before sniffing or PDF extraction', {
+  skip: !IS_POSIX,
+}, async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'tidehand-fifo-pdf-data-'));
+  const wsRoot = await mkdtemp(join(tmpdir(), 'tidehand-fifo-pdf-ws-'));
+  const pdfFifo = join(wsRoot, 'trap.pdf');
+  const zipFifo = join(wsRoot, 'trap.zip');
+  const store = openWorkspace(dataRoot);
+  try {
+    execFileSync('mkfifo', [pdfFifo]);
+    execFileSync('mkfifo', [zipFifo]);
+    store.put('bots', {
+      id: 'bot-fifo-pdf',
+      name: 'FIFO PDF Bot',
+      role: 'Tester',
+      workspacePath: wsRoot,
+      permissionPolicy: 'ask',
+    });
+
+    for (const fileName of ['trap.pdf', 'trap.zip']) {
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 90);
+      abortTimer.unref?.();
+
+      const execution: Execution = {
+        run: {
+          id: `run-${fileName}`,
+          request: {
+            requestId: `req-${fileName}`,
+            trigger: 'bot_message',
+            executor: { kind: 'bot', id: 'bot-fifo-pdf' },
+            target: {},
+            input: { text: `read ${fileName}` },
+          },
+          status: 'running',
+          lastSeq: 0,
+          text: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        prepared: {
+          messages: [],
+          tools: [],
+          sessionMode: 'new_ephemeral',
+        },
+        signal: controller.signal,
+        attempt: () => `att-${fileName}`,
+        delta: () => {},
+        phase: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      };
+
+      const startedAt = Date.now();
+      let caught: unknown;
+      try {
+        await executeReadFile(store, execution, [], { path: fileName }, undefined, dataRoot);
+      } catch (err) {
+        caught = err;
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      const elapsedMs = Date.now() - startedAt;
+      ok(caught instanceof HostError, `Expected HostError for ${fileName}, got ${String(caught)}`);
+      equal(caught.code, 'RESOURCE_UNREADABLE', `Expected RESOURCE_UNREADABLE for ${fileName}, got ${caught.code}`);
+      ok(elapsedMs < 80, `Expected immediate non-blocking rejection for ${fileName} (< 80ms), took ${elapsedMs}ms`);
+    }
+  } finally {
+    await unblockFifoForCleanup(pdfFifo);
+    await unblockFifoForCleanup(zipFifo);
+    store.close();
+    await rm(wsRoot, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});

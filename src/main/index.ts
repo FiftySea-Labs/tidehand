@@ -311,15 +311,20 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
   }
 }
 
+function ensureAndFocusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 function openDeepLink(rawUrl: string) {
   const link = parseTideHandDeepLink(rawUrl);
   if (!link) return;
   if (link.kind === 'pair') {
     pendingPairUri = link.uri;
-    if (!mainWindow && app.isReady()) createWindow();
-    if (mainWindow?.isMinimized()) mainWindow.restore();
-    mainWindow?.show();
-    mainWindow?.focus();
+    if (app.isReady()) ensureAndFocusMainWindow();
     notifyRenderer();
     return;
   }
@@ -338,10 +343,7 @@ function openDeepLink(rawUrl: string) {
 
 function openPath(path: string) {
   pendingNavigation = path;
-  if (!mainWindow) createWindow();
-  if (mainWindow?.isMinimized()) mainWindow.restore();
-  mainWindow?.show();
-  mainWindow?.focus();
+  ensureAndFocusMainWindow();
   notifyRenderer();
 }
 
@@ -646,7 +648,7 @@ ipcMain.on('presentation:set', (event, language: unknown, theme: unknown) => {
   }
   if (!appearance && (theme === 'auto' || theme === 'light' || theme === 'dark')) {
     nativeTheme.themeSource = theme === 'auto' ? 'system' : theme;
-    mainWindow?.setBackgroundColor(windowBackground());
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBackground());
   }
 });
 
@@ -1116,7 +1118,7 @@ async function startDesktopApp() {
   powerMonitor.on('suspend', () => wakeCoordinator?.suspend());
   powerMonitor.on('resume', () => wakeCoordinator?.resume());
   app.on('activate', () => {
-    if (!mainWindow) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 }
 
@@ -1132,13 +1134,7 @@ else {
       openDeepLink(deepLinkArg);
       return;
     }
-    if (app.isReady()) {
-      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    if (app.isReady()) ensureAndFocusMainWindow();
   });
   void app.whenReady().then(() => startDesktopApp());
 }

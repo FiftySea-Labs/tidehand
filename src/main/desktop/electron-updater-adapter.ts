@@ -288,6 +288,7 @@ export async function createElectronUpdaterBackend(
   let lastRelease: UpdateReleaseInfo | undefined;
   let downloadedFilePath: string | undefined;
   let downloadedFileSize: number | undefined;
+  let cachedArtifactStatus: 'unknown' | 'valid' | 'corrupted' = 'unknown';
   let repairedDownloadOnce = false;
 
   function recordDownloadedArtifact(rawPath: unknown): void {
@@ -298,6 +299,7 @@ export async function createElectronUpdaterBackend(
       if (info.isFile() && info.size > 0) {
         downloadedFilePath = candidate;
         downloadedFileSize = info.size;
+        cachedArtifactStatus = 'valid';
       }
     } catch {
       // Ignore unstatable paths; integrity verification will handle missing files.
@@ -305,14 +307,28 @@ export async function createElectronUpdaterBackend(
   }
 
   function isCachedArtifactIntact(): boolean {
-    if (effectivePlatform !== 'darwin' || !downloadedFilePath || downloadedFileSize === undefined) {
+    if (effectivePlatform !== 'darwin') {
+      return true;
+    }
+    if (cachedArtifactStatus === 'corrupted') {
+      return false;
+    }
+    if (cachedArtifactStatus === 'unknown' || !downloadedFilePath || downloadedFileSize === undefined) {
       return true;
     }
     try {
-      if (!existsSync(downloadedFilePath)) return false;
+      if (!existsSync(downloadedFilePath)) {
+        cachedArtifactStatus = 'corrupted';
+        return false;
+      }
       const info = statSync(downloadedFilePath);
-      return info.isFile() && info.size === downloadedFileSize && info.size > 0;
+      const intact = info.isFile() && info.size === downloadedFileSize && info.size > 0;
+      if (!intact) {
+        cachedArtifactStatus = 'corrupted';
+      }
+      return intact;
     } catch {
+      cachedArtifactStatus = 'corrupted';
       return false;
     }
   }
@@ -325,19 +341,30 @@ export async function createElectronUpdaterBackend(
         // Best-effort removal of stale or truncated cached artifact.
       }
     }
+    cachedArtifactStatus = 'corrupted';
+    downloadedFilePath = undefined;
+    downloadedFileSize = undefined;
     if (repairedDownloadOnce) {
       throw new HostError('UPDATE_DOWNLOAD_CORRUPTED', {
         reason: 'CACHED_UPDATE_ARTIFACT_MISSING_OR_TRUNCATED',
       });
     }
     repairedDownloadOnce = true;
-    downloadedFilePath = undefined;
-    downloadedFileSize = undefined;
-    const files = await adapter!.downloadUpdate(activeToken);
+    let files: unknown;
+    try {
+      files = await adapter!.downloadUpdate(activeToken);
+    } catch (error) {
+      cachedArtifactStatus = 'corrupted';
+      const classified = classifyDesktopUpdateError(error);
+      throw new HostError(classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code, {
+        summary: sanitizeUpdateErrorSummary(error),
+      });
+    }
     if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
       recordDownloadedArtifact(files[0]);
     }
     if (!downloadedFilePath || !isCachedArtifactIntact()) {
+      cachedArtifactStatus = 'corrupted';
       throw new HostError('UPDATE_DOWNLOAD_CORRUPTED', {
         reason: 'CACHED_UPDATE_ARTIFACT_MISSING_OR_TRUNCATED',
       });
@@ -427,6 +454,7 @@ export async function createElectronUpdaterBackend(
       activeToken = outcome.cancellationToken;
       downloadedFilePath = undefined;
       downloadedFileSize = undefined;
+      cachedArtifactStatus = 'unknown';
       repairedDownloadOnce = false;
       const { owner, repo } = splitGithubRepo(config.githubRepo);
       const releaseUrl =
@@ -465,6 +493,7 @@ export async function createElectronUpdaterBackend(
       try {
         downloadedFilePath = undefined;
         downloadedFileSize = undefined;
+        cachedArtifactStatus = 'unknown';
         repairedDownloadOnce = false;
         const files = await adapter!.downloadUpdate(activeToken);
         if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {

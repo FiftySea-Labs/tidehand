@@ -170,7 +170,11 @@ function matchChromePageValues(): void {
         target.Promise.resolve(undefined),
       );
       natives.set(stub, methodName);
-      Object.defineProperty(navProto, methodName, { ...descriptor, value: stub });
+      try {
+        Object.defineProperty(navProto, methodName, { ...descriptor, value: stub });
+      } catch {
+        // Ignore non-configurable navigator properties in restricted runtimes.
+      }
     }
   };
 

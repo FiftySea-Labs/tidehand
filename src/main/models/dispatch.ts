@@ -1023,7 +1023,7 @@ export async function dispatch(
         }
         continue;
       }
-      if (isConnectionRejectingErrorCode(effectiveCode) || effectiveCode === 'MODEL_QUOTA_EXHAUSTED') {
+      if (isConnectionRejectingErrorCode(effectiveCode)) {
         rejectedConnections.add(connection.id);
       }
       const effectSummary = attemptGuards.effectSummary();

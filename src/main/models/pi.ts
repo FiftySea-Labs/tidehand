@@ -273,6 +273,14 @@ function buildCloudSdkEnv(
   return cloudSdkEnv;
 }
 
+/** Attaches a diagnostic `phase` while preserving `RunError` `outcome` and `retryable`. */
+export function attachPiErrorPhase(err: HostError, phase: string): HostError {
+  const details: Data = { ...(err.details ?? {}), phase };
+  return err instanceof RunError
+    ? new RunError(err.code, err.outcome, err.retryable, details)
+    : new HostError(err.code, details);
+}
+
 export function createPi(
   processes: ChildProcesses,
   root: string,
@@ -551,7 +559,7 @@ export function createPi(
                 { unsettledTools, code: err.code },
                 activeLogContext,
               );
-              complete.reject(new HostError(err.code, { ...(err.details ?? {}), phase: 'tool_execution' }));
+              complete.reject(attachPiErrorPhase(err, 'tool_execution'));
               return;
             }
             complete.reject(err);

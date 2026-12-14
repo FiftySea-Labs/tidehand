@@ -10,7 +10,7 @@ import { AcpUpdateTranslator, executeAcpTurn } from './acp/index';
 import { isMidTurnAutoFallbackEligibleCode } from './dispatch-diagnostics';
 import { createModels } from './index';
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
-import { createPi } from './pi';
+import { attachPiErrorPhase, createPi } from './pi';
 import { ChildProcesses } from './process';
 import { isStepRelayEligibleCutoffCode } from './step-relay';
 import { RunError, type Connection, type Runtime, type RuntimeInput } from './types';
@@ -238,24 +238,37 @@ test('AcpUpdateTranslator inserts paragraph separator between agent_thought_chun
   equal(chunks.join(''), '**Step 1** checking files\n\n**Step 2**');
 });
 
-test('MODEL_PAYMENT_REQUIRED and MODEL_QUOTA_EXHAUSTED are eligible for step relay and mid-turn auto-fallback with connection rejection', async () => {
+test('MODEL_PAYMENT_REQUIRED rejects connection while MODEL_QUOTA_EXHAUSTED keeps other models on multi-model connection eligible consistently across unexecuted and mid-turn paths', async () => {
   equal(isStepRelayEligibleCutoffCode('MODEL_PAYMENT_REQUIRED'), true);
   equal(isStepRelayEligibleCutoffCode('MODEL_QUOTA_EXHAUSTED'), true);
   equal(isMidTurnAutoFallbackEligibleCode('MODEL_PAYMENT_REQUIRED'), true);
   equal(isMidTurnAutoFallbackEligibleCode('MODEL_QUOTA_EXHAUSTED'), true);
 
-  for (const errorCode of ['MODEL_PAYMENT_REQUIRED', 'MODEL_QUOTA_EXHAUSTED'] as const) {
+  async function runFallbackScenario(params: {
+    errorCode: 'MODEL_PAYMENT_REQUIRED' | 'MODEL_QUOTA_EXHAUSTED';
+    phase: 'unexecuted' | 'mid-turn';
+    primaryModelBAlsoFails?: boolean;
+  }) {
     const store = memoryStore();
     const secrets = new Map<string, string>();
     const attemptedModels: string[] = [];
     const run: Runtime['run'] = async (input) => {
       attemptedModels.push(`${input.connection.name}/${input.modelId}`);
-      input.sent();
-      input.accepted();
-      if (input.connection.name === 'Primary') {
-        throw new RunError(errorCode, 'failed', false);
+      if (params.phase === 'mid-turn') {
+        input.sent();
+        input.accepted();
       }
-      return { text: `recovered-from-${errorCode}` };
+      if (input.connection.name === 'Primary' && (input.modelId === 'model-a' || params.primaryModelBAlsoFails)) {
+        if (params.phase === 'unexecuted') {
+          throw new RunError(params.errorCode, 'unexecuted', true);
+        }
+        throw new RunError(params.errorCode, 'failed', false);
+      }
+      if (params.phase === 'unexecuted') {
+        input.sent();
+        input.accepted();
+      }
+      return { text: `recovered-${input.connection.name}/${input.modelId}` };
     };
     const models = createModels(
       store,
@@ -313,7 +326,7 @@ test('MODEL_PAYMENT_REQUIRED and MODEL_QUOTA_EXHAUSTED are eligible for step rel
 
       const route = await api<{ id: string }>('saveRoute', {
         kind: 'modelRoute',
-        name: `Route ${errorCode}`,
+        name: `Route ${params.errorCode} ${params.phase}`,
         strategy: 'order',
         autoFallback: true,
         candidates: [
@@ -325,9 +338,9 @@ test('MODEL_PAYMENT_REQUIRED and MODEL_QUOTA_EXHAUSTED are eligible for step rel
       const selection: ModelSelection = { kind: 'modelRoute', routeId: route.id };
       const exec: Execution = {
         run: {
-          id: `run-${errorCode}`,
+          id: `run-${params.errorCode}-${params.phase}`,
           request: {
-            requestId: `req-${errorCode}`,
+            requestId: `req-${params.errorCode}-${params.phase}`,
             trigger: 'bot_message',
             executor: { kind: 'bot', id: 'bot-1' },
             target: {},
@@ -351,15 +364,41 @@ test('MODEL_PAYMENT_REQUIRED and MODEL_QUOTA_EXHAUSTED are eligible for step rel
       };
 
       const out = await models.execute(exec);
-      equal(out.text, `recovered-from-${errorCode}`);
-      deepEqual(
-        attemptedModels,
-        ['Primary/model-a', 'Backup/model-c'],
-        `Expected failed connection Primary to be rejected on ${errorCode} and skip Primary/model-b`,
-      );
+      return { out, attemptedModels };
     } finally {
       await models.close?.();
     }
+  }
+
+  // Account-level payment failure rejects the entire connection on both unexecuted and mid-turn paths.
+  for (const phase of ['unexecuted', 'mid-turn'] as const) {
+    const res = await runFallbackScenario({ errorCode: 'MODEL_PAYMENT_REQUIRED', phase });
+    equal(res.out.text, 'recovered-Backup/model-c');
+    deepEqual(
+      res.attemptedModels,
+      ['Primary/model-a', 'Backup/model-c'],
+      `MODEL_PAYMENT_REQUIRED (${phase}) must reject Primary connection and skip Primary/model-b`,
+    );
+  }
+
+  // Model-level quota exhaustion excludes only the failed candidate on both unexecuted and mid-turn paths,
+  // preserving sibling models with independent quota on the same multi-model connection.
+  for (const phase of ['unexecuted', 'mid-turn'] as const) {
+    const sameConnRes = await runFallbackScenario({ errorCode: 'MODEL_QUOTA_EXHAUSTED', phase });
+    equal(sameConnRes.out.text, 'recovered-Primary/model-b');
+    deepEqual(
+      sameConnRes.attemptedModels,
+      ['Primary/model-a', 'Primary/model-b'],
+      `MODEL_QUOTA_EXHAUSTED (${phase}) must not blacklist other available models on the same connection`,
+    );
+
+    const backupRes = await runFallbackScenario({
+      errorCode: 'MODEL_QUOTA_EXHAUSTED',
+      phase,
+      primaryModelBAlsoFails: true,
+    });
+    equal(backupRes.out.text, 'recovered-Backup/model-c');
+    deepEqual(backupRes.attemptedModels, ['Primary/model-a', 'Primary/model-b', 'Backup/model-c']);
   }
 });
 
@@ -472,4 +511,22 @@ rl.on('line', (line) => {
     upstream.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('attachPiErrorPhase preserves RunError outcome and retryable metadata when attaching phase', () => {
+  const originalRunErr = new RunError('MODEL_RUNTIME_FAILED', 'failed', true, { reason: 'exit_1' });
+  const enrichedRunErr = attachPiErrorPhase(originalRunErr, 'tool_execution');
+  ok(enrichedRunErr instanceof RunError, 'Expected RunError to remain a RunError instance');
+  equal(enrichedRunErr.code, 'MODEL_RUNTIME_FAILED');
+  equal(enrichedRunErr.outcome, 'failed');
+  equal(enrichedRunErr.retryable, true);
+  equal(enrichedRunErr.details?.reason, 'exit_1');
+  equal(enrichedRunErr.details?.phase, 'tool_execution');
+
+  const originalHostErr = new HostError('MODEL_RUNTIME_EXITED', { exitCode: 1 });
+  const enrichedHostErr = attachPiErrorPhase(originalHostErr, 'tool_execution');
+  ok(enrichedHostErr instanceof HostError);
+  equal(enrichedHostErr instanceof RunError, false);
+  equal(enrichedHostErr.details?.exitCode, 1);
+  equal(enrichedHostErr.details?.phase, 'tool_execution');
 });

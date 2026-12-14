@@ -264,7 +264,7 @@ export function createCoreHost(
     }, 50);
   });
 
-  const eventLoop = createEventLoopDelayMonitor({ resolution: 20 });
+  const eventLoop = createEventLoopDelayMonitor();
   eventLoop.enable();
 
   const buildCommit = resolveMainBuildCommit({

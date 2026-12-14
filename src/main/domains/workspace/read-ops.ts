@@ -58,19 +58,19 @@ async function readMagicHeader(realPath: string, length: number, signal?: AbortS
 }
 
 async function isPdfTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
-  if (extname(realPath).toLowerCase() === '.pdf') return true;
   try {
     const sample = await readMagicHeader(realPath, 5, signal);
-    return sample.toString('latin1') === '%PDF-';
-  } catch {
+    return extname(realPath).toLowerCase() === '.pdf' || sample.toString('latin1') === '%PDF-';
+  } catch (err) {
+    if (err instanceof HostError) throw err;
     return false;
   }
 }
 
 async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
-  if (extname(realPath).toLowerCase() === '.zip') return true;
   try {
     const sample = await readMagicHeader(realPath, 4, signal);
+    if (extname(realPath).toLowerCase() === '.zip') return true;
     return (
       sample.length >= 4 &&
       sample[0] === 0x50 &&
@@ -79,7 +79,8 @@ async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promi
         (sample[2] === 0x05 && sample[3] === 0x06) ||
         (sample[2] === 0x07 && sample[3] === 0x08))
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof HostError) throw err;
     return false;
   }
 }

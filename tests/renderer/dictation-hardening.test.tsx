@@ -174,6 +174,93 @@ describe('Desktop dictation hardening (5-min cap, worklet fallback timeout, canc
     }
   });
 
+  it('stopping while AudioWorklet.addModule() is hanging leaks zero AudioContext, MediaStream, or setInterval timers', async () => {
+    vi.useFakeTimers();
+    const revokeSpy = vi.fn();
+    URL.createObjectURL = vi.fn(() => 'blob:hung-worklet');
+    URL.revokeObjectURL = revokeSpy;
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    let notifyAddModuleCalled!: () => void;
+    const addModuleCalled = new Promise<void>((resolve) => {
+      notifyAddModuleCalled = resolve;
+    });
+    const createdContexts: Array<{ close: ReturnType<typeof vi.fn>; createScriptProcessor: ReturnType<typeof vi.fn> }> =
+      [];
+
+    class HungWorkletAudioContext {
+      sampleRate = 16_000;
+      destination = {};
+      audioWorklet = {
+        addModule: vi.fn(() => {
+          notifyAddModuleCalled();
+          return new Promise<void>(() => {});
+        }),
+      };
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {});
+      createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: vi.fn() });
+      createGain = () => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() });
+      createScriptProcessor = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }));
+      constructor() {
+        createdContexts.push(this);
+      }
+    }
+
+    const track = { stop: vi.fn() };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track] })) },
+      configurable: true,
+    });
+    (globalThis as { AudioContext?: unknown }).AudioContext = HungWorkletAudioContext;
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = class {};
+
+    bridge = installMockBridge({
+      handlers: {
+        'dictation.requestMicPermission': () => ({ micPermission: 'granted' }),
+      },
+    });
+
+    let ctrl!: ReturnType<typeof createDictationController>;
+    let disposeRoot!: () => void;
+    createRoot((dispose) => {
+      disposeRoot = dispose;
+      ctrl = createDictationController({
+        disabled: () => false,
+        onTranscript: () => {},
+      });
+    });
+
+    try {
+      const startPromise = ctrl.start();
+      await addModuleCalled;
+
+      // recording() must stay false until worklet or ScriptProcessorNode is actually attached.
+      expect(ctrl.recording()).toBe(false);
+
+      // User stops dictation while addModule() is still hanging.
+      await ctrl.stopAndTranscribe();
+      expect(ctrl.recording()).toBe(false);
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(createdContexts).toHaveLength(1);
+      expect(createdContexts[0]!.close).toHaveBeenCalledTimes(1);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:hung-worklet');
+
+      // Advance past the 2s addModule timeout so the hung start() wakes up into its catch block.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await startPromise;
+
+      // Must NOT spawn a fallback AudioContext, ScriptProcessorNode, or 250ms interval timer.
+      expect(createdContexts).toHaveLength(1);
+      expect(createdContexts[0]!.createScriptProcessor).not.toHaveBeenCalled();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(ctrl.recording()).toBe(false);
+    } finally {
+      setIntervalSpy.mockRestore();
+      disposeRoot();
+    }
+  });
+
   it('cancelling mid-getUserMedia stops returned MediaStream tracks immediately and never starts recording', async () => {
     let resolveStream!: (stream: { getTracks: () => Array<{ stop: ReturnType<typeof vi.fn> }> }) => void;
     let notifyGumCalled!: () => void;
