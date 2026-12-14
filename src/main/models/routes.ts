@@ -80,6 +80,7 @@ export type Candidate = {
   weight: number;
   quota?: RouteQuota;
   retryAt?: number;
+  reservePercent?: number;
 };
 export type RouteResult = {
   selection: ModelSelection;
@@ -311,13 +312,22 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       candidate.reason = 'MODEL_CONCURRENCY_LIMIT';
     else if (options.tools && !modelSupportsTools(connection, model)) candidate.reason = 'MODEL_TOOLS_UNVERIFIED';
     else {
-      const metrics = quotaMetrics(quota, now, candidate.modelId);
+      const effectiveReserve =
+        selection.kind === 'direct' ? 0 : Math.max(effective?.reservePercent ?? 0, accountPool?.reservePercent ?? 0);
+      const metrics = quotaMetrics(quota, now, candidate.modelId, effectiveReserve);
       if (metrics.blocked) {
         candidate.reason = 'MODEL_QUOTA_EXHAUSTED';
         candidate.retryAt = metrics.retryAt;
       } else if (metrics.spent && !connection.allowCredits) {
+        // Check disabled paid credits before the reserve floor so 0%-remaining accounts
+        // with allowCredits=false report MODEL_CREDITS_DISABLED instead of blaming reservePercent.
+        // Accounts with allowCredits=true still fall through to the reserve floor check below.
         candidate.reason = 'MODEL_CREDITS_DISABLED';
         candidate.retryAt = metrics.retryAt;
+      } else if (effectiveReserve > 0 && metrics.belowReserve) {
+        candidate.reason = 'MODEL_QUOTA_BELOW_RESERVE';
+        candidate.reservePercent = effectiveReserve;
+        candidate.retryAt = metrics.reserveRetryAt;
       } else {
         candidate.status = 'eligible';
       }
@@ -565,5 +575,6 @@ export function candidateSummary(candidate: Candidate): Data {
     reason: candidate.reason,
     identityEpoch: candidate.connection?.identityEpoch,
     retryAt: candidate.retryAt,
+    ...(candidate.reservePercent !== undefined ? { reservePercent: candidate.reservePercent } : {}),
   };
 }

@@ -1,6 +1,14 @@
 import { normalizeLocale, weekdayOrder } from '@tidehand/i18n';
 import { createSignal, For, Show } from 'solid-js';
-import { routeStrategy, strategies, type RouteStrategy, type RouteWindow } from '../../../shared/model-routing';
+import {
+  RECOMMENDED_ROUTE_RESERVE_PERCENT,
+  ROUTE_RESERVE_PERCENTS,
+  routeStrategy,
+  sanitizeRouteReservePercent,
+  strategies,
+  type RouteStrategy,
+  type RouteWindow,
+} from '../../../shared/model-routing';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, IconButton } from '../../ui/components';
@@ -25,6 +33,7 @@ export type RoutePreviewData = {
     status: string;
     reason?: string;
     retryAt?: number;
+    reservePercent?: number;
     quotaObservedAt?: number;
   }>;
 };
@@ -128,6 +137,9 @@ export function RouteEditorView(props: {
   const [automatic, setAutomatic] = createSignal(props.route?.autoFallback ?? true);
   const [windows, setWindows] = createSignal<RouteWindow[]>(props.route?.windows ?? []);
   const [effort, setEffort] = createSignal(props.route?.effort ?? '');
+  const [reservePercent, setReservePercent] = createSignal<number | undefined>(
+    sanitizeRouteReservePercent(props.route?.reservePercent),
+  );
   const [entries, setEntries] = createSignal<Candidate[]>(props.route?.candidates ?? []);
   const [preferImages, setPreferImages] = createSignal(props.route?.preferImages ?? false);
   const [includeImages, setIncludeImages] = createSignal(false);
@@ -205,6 +217,24 @@ export function RouteEditorView(props: {
 
   const activeStrategy = () => (strategy() === 'cheapest' && !cheapestAvailable() ? 'expiring' : strategy());
   const mainOptions = () => strategies.slice(0, 3).filter((value) => value !== 'cheapest' || cheapestAvailable());
+  const reserveOptions = () => {
+    const current = reservePercent();
+    const values: number[] = [...ROUTE_RESERVE_PERCENTS];
+    if (current !== undefined && !values.includes(current)) {
+      values.push(current);
+      values.sort((a, b) => a - b);
+    }
+    return [
+      { value: '0', label: t('desktop.settingsModels.quotaReserveOff') },
+      ...values.map((pct) => ({
+        value: String(pct),
+        label:
+          pct === RECOMMENDED_ROUTE_RESERVE_PERCENT
+            ? t('desktop.settingsModels.quotaReserveRecommended', { percent: String(pct) })
+            : `${pct}%`,
+      })),
+    ];
+  };
   const remaining = () =>
     variants().filter((entry) => !entries().some((existing) => candidateKey(existing) === candidateKey(entry)));
 
@@ -284,6 +314,7 @@ export function RouteEditorView(props: {
     candidates: entries(),
     windows: kind() === 'modelRoute' ? windows() : undefined,
     effort: effort() || null,
+    reservePercent: reservePercent() ?? null,
     preferImages: preferImages(),
   });
 
@@ -395,6 +426,24 @@ export function RouteEditorView(props: {
                 ...strategies.slice(3).map((value) => ({ value, label: strategyLabel(value, t) })),
               ]}
               onChange={(next) => setStrategy(next as RouteStrategy)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <label for="route-reserve-select" class="setting-label">
+              <span>{t('desktop.settingsModels.quotaReserve')}</span>
+              <small class="muted">{t('desktop.settingsModels.quotaReserveDescription')}</small>
+            </label>
+            <SelectMenu
+              id="route-reserve-select"
+              variant="compact"
+              align="end"
+              class="setting-select"
+              ariaLabel={t('desktop.settingsModels.quotaReserve')}
+              disabled={props.readOnly}
+              value={String(reservePercent() ?? 0)}
+              options={reserveOptions()}
+              onChange={(next) => setReservePercent(sanitizeRouteReservePercent(Number(next)))}
             />
           </div>
 

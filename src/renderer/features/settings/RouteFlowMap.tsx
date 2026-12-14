@@ -130,7 +130,14 @@ export function RouteFlowMap(props: {
                         </span>
                         <span class="route-flow-route-copy">
                           <strong>{route.name}</strong>
-                          <small class="muted">{strategyLabel(route.strategy, t)}</small>
+                          <small class="muted">
+                            {[
+                              strategyLabel(route.strategy, t),
+                              route.reservePercent ? `≥${route.reservePercent}%` : undefined,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </small>
                         </span>
                       </button>
                     )}

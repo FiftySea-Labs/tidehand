@@ -93,11 +93,11 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
   },
   {
     key: 'smart-routes-and-resilience',
-    title: 'Smart Routing, Single-Step Retries & Step-Relay Failover',
+    title: 'Smart Routing, Quota Reserve Floor, Single-Step Retries & Step-Relay Failover',
     oneLiner:
-      'Custom routes with autoFallback switch sources automatically, retry transient 5xx steps in place, and relay mid-turn Pi work without duplicating confirmed writes.',
+      'Custom routes and provider pools support optional quota reserve floors (reservePercent), automatic cross-provider switching, transient 5xx retries, and Pi step-relay failover.',
     detail:
-      'Enabling "Switch sources automatically" (autoFallback) on a custom Smart Route directly authorizes cross-provider switching and bounded history handoff without a separate global handoff toggle (system automatic pools still confirm cross-provider switches by default). During multi-step Pi runs, TideHand retries transient upstream HTTP 500/502/503/529 and pre-output SSE server errors in place before failing a step, and can perform a bounded Pi-to-Pi step relay to the next route candidate while preserving confirmed external mutations without re-executing them (staying fail-closed if a mutating tool is still in flight). New MiniMax API-Key connections default to OpenAI Chat (/v1), while MiniMax OAuth connections use the Anthropic endpoint (/anthropic).',
+      'Smart Routes (modelRoute, providerRoute, and automatic account pools) support an optional Minimum quota reserve (reservePercent, integer 1..99, recommended 10%): once a subscription source’s tightest active quota window drops to or below the reserve floor, routing skips it (returning MODEL_QUOTA_BELOW_RESERVE if all sources hit the floor) and routes to the next eligible subscription or pay-as-you-go API key without silently burning paid overage; nested providerRoute + accountPool routes enforce the stricter Math.max reserve. Enabling "Switch sources automatically" (autoFallback) on a custom Smart Route directly authorizes cross-provider switching and bounded history handoff without a separate global handoff toggle (system automatic pools still confirm cross-provider switches by default). During multi-step Pi runs, TideHand retries transient upstream HTTP 500/502/503/529 and pre-output SSE server errors in place before failing a step, and can perform a bounded Pi-to-Pi step relay to the next route candidate while preserving confirmed external mutations without re-executing them (staying fail-closed if a mutating tool is still in flight). New MiniMax API-Key connections default to OpenAI Chat (/v1), while MiniMax OAuth connections use the Anthropic endpoint (/anthropic). External IM channels (Feishu, Telegram, and WeChat) support bidirectional photo and file attachments.',
   },
 ];
 

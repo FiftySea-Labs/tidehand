@@ -16,6 +16,7 @@ export interface HostErrorDetails {
   readonly toolName?: unknown;
   readonly reason?: unknown;
   readonly retryAfterMs?: unknown;
+  readonly reservePercent?: unknown;
   readonly timeoutKind?: unknown;
   readonly timeoutMs?: unknown;
   readonly outputLimit?: {
@@ -90,6 +91,7 @@ const CANDIDATE_REASON_ALIASES: Readonly<Record<string, ErrorCatalogKey>> = {
   MODEL_CONNECTION_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
   MODEL_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
   MODEL_QUOTA_EXHAUSTED: 'errors.candidate.MODEL_QUOTA_EXHAUSTED',
+  MODEL_QUOTA_BELOW_RESERVE: 'errors.candidate.MODEL_QUOTA_BELOW_RESERVE',
   MODEL_CREDITS_DISABLED: 'errors.candidate.MODEL_CREDITS_DISABLED',
   MODEL_ACCOUNT_PAUSED: 'errors.candidate.MODEL_ACCOUNT_PAUSED',
   MODEL_CONCURRENCY_LIMIT: 'errors.candidate.MODEL_CONCURRENCY_LIMIT',
@@ -334,6 +336,20 @@ export function formatHostError(
       message: t('errors.host.MODEL_OPENCODE_FREE_LIMIT_RETRY', {
         retryAfter: formatRetryAfterWindow(retryAfterMs, locale),
       }),
+      technicalCode: code,
+    };
+  }
+  const reservePercent =
+    typeof details?.reservePercent === 'number' &&
+    Number.isInteger(details.reservePercent) &&
+    details.reservePercent >= 1 &&
+    details.reservePercent <= 99
+      ? details.reservePercent
+      : undefined;
+  if (code === 'MODEL_QUOTA_BELOW_RESERVE' && reservePercent !== undefined) {
+    return {
+      code,
+      message: t('errors.host.MODEL_QUOTA_BELOW_RESERVE_PERCENT', { reservePercent: String(reservePercent) }),
       technicalCode: code,
     };
   }

@@ -639,8 +639,20 @@ export function buildDispatchExhaustedError(params: {
   const retryAt = Math.min(
     ...params.snapshot.candidates.flatMap((candidate) => (candidate.retryAt ? [candidate.retryAt] : [])),
   );
+  const belowReserveCandidates = params.snapshot.candidates.filter(
+    (candidate) => candidate.reason === 'MODEL_QUOTA_BELOW_RESERVE',
+  );
+  const reservePercents = belowReserveCandidates.flatMap((candidate) =>
+    typeof candidate.reservePercent === 'number' ? [candidate.reservePercent] : [],
+  );
+  const reservePercent = reservePercents.length > 0 ? Math.max(...reservePercents) : undefined;
   const finalCode =
-    params.terminalCode ?? (Number.isFinite(retryAt) ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_NO_ELIGIBLE_CANDIDATE');
+    params.terminalCode ??
+    (belowReserveCandidates.length > 0
+      ? 'MODEL_QUOTA_BELOW_RESERVE'
+      : Number.isFinite(retryAt)
+        ? 'MODEL_QUOTA_EXHAUSTED'
+        : 'MODEL_NO_ELIGIBLE_CANDIDATE');
   let switchOffer = params.switchOffer;
   if (!switchOffer && !params.snapshot.autoFallback && params.selection.kind !== 'direct') {
     const failedTarget = params.lastFailedCandidate ?? params.snapshot.candidates.find((c) => c.connection);
@@ -655,6 +667,7 @@ export function buildDispatchExhaustedError(params: {
   return new HostError(finalCode, {
     ...(params.lastErrorDetails ?? {}),
     ...(primaryReason ? { reason: primaryReason } : {}),
+    ...(finalCode === 'MODEL_QUOTA_BELOW_RESERVE' && reservePercent !== undefined ? { reservePercent } : {}),
     candidates: params.snapshot.candidates.map(params.candidateSummary),
     retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
     ...(switchOffer ? { switchOffer } : {}),

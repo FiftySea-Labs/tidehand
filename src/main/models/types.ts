@@ -112,6 +112,7 @@ export type Route = Item & {
   removed?: boolean;
   preferImages?: boolean;
   effort?: string;
+  reservePercent?: number;
   windows?: RouteWindow[];
   enabled: boolean;
   autoFallback: boolean;

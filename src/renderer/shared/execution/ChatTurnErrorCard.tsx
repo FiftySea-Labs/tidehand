@@ -30,6 +30,7 @@ function isModelConfigErrorCode(code: string | undefined): boolean {
     code === 'MODEL_CONNECTION_DISABLED' ||
     code === 'MODEL_DISABLED' ||
     code === 'MODEL_QUOTA_EXHAUSTED' ||
+    code === 'MODEL_QUOTA_BELOW_RESERVE' ||
     code === 'MODEL_PAYMENT_REQUIRED' ||
     code === 'MODEL_CREDITS_DISABLED' ||
     code === 'MODEL_ACCOUNT_PAUSED'

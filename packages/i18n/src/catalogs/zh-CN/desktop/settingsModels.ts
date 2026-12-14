@@ -277,6 +277,12 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
     '优先使用剩余多且即将重置的订阅配额，避免浪费；读不到额度时按顺序排。',
   'desktop.settingsModels.providerDocumentation': '查看官方文档',
   'desktop.settingsModels.quotaChecked': '额度读取',
+  'desktop.settingsModels.quotaReserve': '最低额度预留',
+  'desktop.settingsModels.quotaReserveDescription':
+    '当订阅来源剩余额度降至或低于该比例时停止选用，自动切至其他可用来源；不影响按量计费的 API Key。',
+  'desktop.settingsModels.quotaReserveOff': '不预留 (0%)',
+  'desktop.settingsModels.quotaReserveRecommended': '{percent}%（推荐）',
+  'desktop.settingsModels.quotaReserveSummary': '预留 ≥{percent}%',
   'desktop.settingsModels.quotaUnavailableConfiguredOrder': '无可比较额度 · 按配置顺序',
   'desktop.settingsModels.readOnlyScanOfClaude':
     '只读扫描本机 Claude Code、Codex、OpenCode、Alma 与 CC Switch 配置；密钥脱敏显示，确认前不会写入任何数据。',

@@ -81,6 +81,7 @@ export interface ModelRoute {
   preferImages?: boolean;
   windows?: RouteWindow[];
   effort?: string;
+  reservePercent?: number;
   autoFallback: boolean;
   enabled: boolean;
   candidates: { connectionId: string; modelId?: string; enabled?: boolean; weight?: number; effort?: string }[];

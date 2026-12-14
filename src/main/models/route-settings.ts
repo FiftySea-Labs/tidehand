@@ -69,6 +69,21 @@ export function routeSettings(
         : undefined;
     const effort =
       input.effort === null ? undefined : input.effort === undefined ? existing?.effort : asText(input.effort, 64);
+    let reservePercent: number | undefined;
+    if (input.reservePercent === null || input.reservePercent === 0) {
+      reservePercent = undefined;
+    } else if (input.reservePercent === undefined) {
+      reservePercent = existing?.reservePercent;
+    } else if (
+      typeof input.reservePercent === 'number' &&
+      Number.isInteger(input.reservePercent) &&
+      input.reservePercent >= 1 &&
+      input.reservePercent <= 99
+    ) {
+      reservePercent = input.reservePercent;
+    } else {
+      throw new HostError('MODEL_ROUTE_RESERVE_INVALID');
+    }
     const sources = new Set(
       candidates.map((candidate) => {
         const connection = store.get<Connection>(TABLE.connection, candidate.connectionId);
@@ -85,6 +100,7 @@ export function routeSettings(
       candidates,
       windows,
       effort,
+      ...(reservePercent !== undefined ? { reservePercent } : {}),
       automatic: existing?.automatic,
       accountPool: existing?.accountPool,
       preferImages:
