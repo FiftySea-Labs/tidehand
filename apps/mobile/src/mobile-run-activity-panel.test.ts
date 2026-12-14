@@ -16,7 +16,8 @@ test('RunActivityPanel preserves manual expand/collapse across same-run updates 
   assert.match(src, /onPress=\{\(\) => setUserOverride\(expanded \? 'collapsed' : 'expanded'\)\}/);
 });
 
-test('mobile ChatTurnErrorCard forwards failedRun.runId to RunActivityPanel', () => {
+test('mobile ChatTurnErrorCard forwards failedRun.runId to RunActivityPanel and classifies MODEL_QUOTA_BELOW_RESERVE', () => {
   const src = readFileSync(join(mobileRoot, 'src/components/ChatTurnErrorCard.tsx'), 'utf8');
   assert.match(src, /<RunActivityPanel[\s\S]*?runId=\{failedRun\.runId\}/);
+  assert.match(src, /function isModelConfigErrorCode[\s\S]*?code === 'MODEL_QUOTA_BELOW_RESERVE'/);
 });

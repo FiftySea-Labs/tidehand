@@ -9,6 +9,7 @@ import {
   TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES,
   TELEGRAM_PHOTO_MAX_OUTBOUND_BYTES,
   TelegramChannelDriver,
+  validateTelegramFilePath,
 } from './telegram';
 import type { InboundChannelMessage } from './types';
 
@@ -598,4 +599,264 @@ test('createChannels integrates Telegram inbound photo staging, oversized 20 MB 
 
   // Oversized inbound file triggered the 20 MB user notice
   assert.ok(sentTexts.some((item) => item.text.includes('20 MB')));
+});
+
+test('validateTelegramFilePath handles literal %, preserves pre-encoded %20, rejects traversal, and downloadInboundMedia sets redirect: error', async () => {
+  // Literal '%' must be percent-encoded without throwing URIError.
+  assert.equal(validateTelegramFilePath('documents/report 50%.pdf'), 'documents/report%2050%25.pdf');
+  // Pre-encoded '%20' must NOT be double-encoded into '%2520'.
+  assert.equal(validateTelegramFilePath('documents/my%20file.pdf'), 'documents/my%20file.pdf');
+  // Mixed valid '%20' and literal '%' encodes cleanly.
+  assert.equal(validateTelegramFilePath('documents/report%2050%.pdf'), 'documents/report%2050%25.pdf');
+  // Path traversal, absolute paths, schemes, and encoded separators/control chars are strictly rejected.
+  assert.equal(validateTelegramFilePath('documents/%2e%2e/secret'), undefined);
+  assert.equal(validateTelegramFilePath('documents/%2E./secret'), undefined);
+  assert.equal(validateTelegramFilePath('../etc/passwd'), undefined);
+  assert.equal(validateTelegramFilePath('/abs/path'), undefined);
+  assert.equal(validateTelegramFilePath('documents/a%2fb.pdf'), undefined);
+  assert.equal(validateTelegramFilePath('documents/a%5cb.pdf'), undefined);
+  assert.equal(validateTelegramFilePath('documents/a%00b.pdf'), undefined);
+  assert.equal(validateTelegramFilePath('https://evil.example/file.png'), undefined);
+
+  const downloadRequests: Array<{ url: string; redirect?: RequestRedirect }> = [];
+  const pdfBytes = Buffer.from('%PDF-1.4\n');
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/getMe')) {
+      return jsonResponse({ ok: true, result: { id: 999, username: 'tidehand_bot', first_name: 'TideHand' } });
+    }
+    if (url.endsWith('/getUpdates')) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    }
+    if (url.endsWith('/getFile')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { file_id?: string };
+      if (body.file_id === 'literal-pct') {
+        return jsonResponse({
+          ok: true,
+          result: { file_id: 'literal-pct', file_path: 'documents/report 50%.pdf', file_size: pdfBytes.byteLength },
+        });
+      }
+      if (body.file_id === 'pre-encoded') {
+        return jsonResponse({
+          ok: true,
+          result: { file_id: 'pre-encoded', file_path: 'documents/my%20file.pdf', file_size: pdfBytes.byteLength },
+        });
+      }
+      if (body.file_id === 'encoded-traversal') {
+        return jsonResponse({
+          ok: true,
+          result: { file_id: 'encoded-traversal', file_path: 'documents/%2e%2e/secret' },
+        });
+      }
+    }
+    if (url.includes('/file/bot')) {
+      downloadRequests.push({ url, redirect: init?.redirect });
+      return new Response(pdfBytes, { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return jsonResponse({ ok: false, error_code: 400 }, 400);
+  };
+
+  const driver = new TelegramChannelDriver('ch-tg-path', {
+    apiBaseUrl: 'http://127.0.0.1:9999',
+    fetchImpl,
+  });
+  await driver.start(
+    { botToken: '123456:PATH_TEST_TOKEN' },
+    {},
+    { onStatus: () => {}, onMessage: () => {}, onAction: () => {} },
+  );
+
+  const results = await driver.downloadInboundMedia([
+    { kind: 'file', fileKey: 'literal-pct', fileName: 'report 50%.pdf' },
+    { kind: 'file', fileKey: 'pre-encoded', fileName: 'my file.pdf' },
+    { kind: 'file', fileKey: 'encoded-traversal', fileName: 'secret' },
+  ]);
+
+  await driver.stop();
+
+  assert.equal(results[0]?.ok, true);
+  assert.equal(results[1]?.ok, true);
+  assert.deepEqual(results[2], { ok: false, errorCode: 'TELEGRAM_MEDIA_INVALID_PATH', fileName: 'secret' });
+
+  assert.equal(downloadRequests.length, 2);
+  assert.ok(downloadRequests[0]?.url.endsWith('/documents/report%2050%25.pdf'));
+  assert.equal(downloadRequests[0]?.redirect, 'error');
+  assert.ok(downloadRequests[1]?.url.endsWith('/documents/my%20file.pdf'));
+  assert.equal(downloadRequests[1]?.redirect, 'error');
+});
+
+test('createChannels forwards message_thread_id to Telegram sendApprovalCard only for owner DM topics and omits it for group or guest approvals', async () => {
+  const { store, secrets } = createMemoryStoreAndSecrets();
+  store.put('bots', { id: 'bot-1', name: 'Test Bot', archived: false });
+
+  const sentMessages: Array<{ chat_id: string; text: string; message_thread_id?: number }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = url.split('/').pop() ?? '';
+    if (method === 'getMe') {
+      return jsonResponse({ ok: true, result: { id: 888, username: 'approval_bot', first_name: 'ApprovalBot' } });
+    }
+    if (method === 'getUpdates') {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    }
+    if (method === 'sendMessage') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        chat_id: string;
+        text: string;
+        message_thread_id?: number;
+      };
+      sentMessages.push(body);
+      return jsonResponse({ ok: true, result: { message_id: 700 + sentMessages.length } });
+    }
+    return jsonResponse({ ok: true, result: {} });
+  };
+
+  const runsById = new Map<string, Run>();
+  const runs = {
+    get: (id: string) => runsById.get(id),
+    wait: async (id: string) => runsById.get(id),
+    cancel: () => {},
+  } as unknown as Runs;
+
+  const channels = createChannels(
+    store,
+    runs,
+    secrets,
+    {
+      submitBotMessage: () => ({ runId: 'run-unused', sessionId: 'sess-unused', messageId: 'msg-unused' }),
+      respondAttention: () => ({}),
+      getAttention: (id) => ({
+        id,
+        version: 1,
+        runId: 'run-owner-dm-topic',
+        kind: 'approval',
+        status: 'pending',
+        details: {},
+      }),
+    },
+    (channel) => new TelegramChannelDriver(channel.id, { apiBaseUrl: 'http://127.0.0.1:9999', fetchImpl }),
+  );
+
+  const saved = (await channels.handlers['channels.save']({
+    platform: 'telegram',
+    name: 'Approval TG',
+    enabled: true,
+    defaultBotId: 'bot-1',
+    credentials: { botToken: '123456:APPROVAL_TOKEN' },
+  })) as { id: string };
+
+  // Seed paired ownerDmChatId on the channel record.
+  const rec = store.get<Item>('channels', saved.id)!;
+  store.put('channels', { ...rec, ownerDmChatId: '500', ownerUserId: '500' });
+
+  // 1. Owner DM topic run -> MUST forward message_thread_id.
+  runsById.set('run-owner-dm-topic', {
+    id: 'run-owner-dm-topic',
+    version: 1,
+    lastSeq: 1,
+    createdAt: Date.now(),
+    status: 'running',
+    text: '',
+    request: {
+      requestId: 'req-1',
+      executor: { kind: 'bot', id: 'bot-1' },
+      trigger: 'bot_message',
+      target: { sessionId: 'sess-1' },
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        chatId: '500',
+        chatType: 'dm',
+        isOwner: true,
+        threadId: '777',
+      },
+    },
+  });
+
+  // 2. Group topic run -> routes to ownerDmChatId and MUST omit group threadId.
+  runsById.set('run-group-topic', {
+    id: 'run-group-topic',
+    version: 1,
+    lastSeq: 1,
+    createdAt: Date.now(),
+    status: 'running',
+    text: '',
+    request: {
+      requestId: 'req-2',
+      executor: { kind: 'bot', id: 'bot-1' },
+      trigger: 'bot_message',
+      target: { sessionId: 'sess-2' },
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        chatId: '-100123456',
+        chatType: 'group',
+        isOwner: true,
+        threadId: '888',
+      },
+    },
+  });
+
+  // 3. Guest DM topic run -> routes to ownerDmChatId and MUST omit guest threadId.
+  runsById.set('run-guest-dm-topic', {
+    id: 'run-guest-dm-topic',
+    version: 1,
+    lastSeq: 1,
+    createdAt: Date.now(),
+    status: 'running',
+    text: '',
+    request: {
+      requestId: 'req-3',
+      executor: { kind: 'bot', id: 'bot-1' },
+      trigger: 'bot_message',
+      target: { sessionId: 'sess-3' },
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        chatId: '600',
+        chatType: 'dm',
+        isOwner: false,
+        threadId: '999',
+      },
+    },
+  });
+
+  channels.onAttentionCreated({
+    id: 'att-owner-dm',
+    runId: 'run-owner-dm-topic',
+    kind: 'approval',
+    details: { toolLabel: 'Shell', argumentSummary: 'ls -la' },
+  });
+  channels.onAttentionCreated({
+    id: 'att-group',
+    runId: 'run-group-topic',
+    kind: 'approval',
+    details: { toolLabel: 'Shell', argumentSummary: 'git status' },
+  });
+  channels.onAttentionCreated({
+    id: 'att-guest-dm',
+    runId: 'run-guest-dm-topic',
+    kind: 'approval',
+    details: { toolLabel: 'Shell', argumentSummary: 'pwd' },
+  });
+
+  await waitFor(() => sentMessages.length === 3);
+  await channels.close();
+
+  const ownerDmCard = sentMessages.find((m) => m.text.includes('ls -la'));
+  const groupCard = sentMessages.find((m) => m.text.includes('git status'));
+  const guestCard = sentMessages.find((m) => m.text.includes('pwd'));
+
+  assert.equal(ownerDmCard?.chat_id, '500');
+  assert.equal(ownerDmCard?.message_thread_id, 777);
+
+  assert.equal(groupCard?.chat_id, '500');
+  assert.equal(groupCard?.message_thread_id, undefined);
+
+  assert.equal(guestCard?.chat_id, '500');
+  assert.equal(guestCard?.message_thread_id, undefined);
 });

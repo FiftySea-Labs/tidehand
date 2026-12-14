@@ -847,23 +847,34 @@ export function createChannels(
       isOwnerDm && record.details.sessionApprovalEligible === true && record.details.destructive !== true,
     );
     const sourceLabel = isGroup ? `${channel.name} (Group)` : !isOwnerDm ? `${channel.name} (Guest DM)` : channel.name;
+    // Protocol guard: only forward origin.threadId when delivering back to the owner's own DM topic.
+    // Never pass a group or guest chat's threadId when routing an approval card to ownerDmChatId,
+    // because Telegram rejects unknown topic IDs in a private chat with HTTP 400.
+    const approvalThreadId =
+      isOwnerDm && typeof run.request.origin.threadId === 'string' && run.request.origin.threadId
+        ? run.request.origin.threadId
+        : undefined;
 
     void driver
-      .sendApprovalCard(targetChatId, {
-        attentionId: record.id,
-        title: toolLabel,
-        executorName,
-        sourceLabel,
-        summary: redactForChannel(channel.id, rawSummary),
-        ...(canRememberForSession
-          ? {
-              sessionApprovalEligible: true,
-              sessionScopeLabel:
-                typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
-            }
-          : {}),
-        expiresAt: record.expiresAt,
-      })
+      .sendApprovalCard(
+        targetChatId,
+        {
+          attentionId: record.id,
+          title: toolLabel,
+          executorName,
+          sourceLabel,
+          summary: redactForChannel(channel.id, rawSummary),
+          ...(canRememberForSession
+            ? {
+                sessionApprovalEligible: true,
+                sessionScopeLabel:
+                  typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
+              }
+            : {}),
+          expiresAt: record.expiresAt,
+        },
+        approvalThreadId ? { threadId: approvalThreadId } : undefined,
+      )
       .then((sent) => {
         const live = hooks.getAttention(record.id);
         if (!live || live.status !== 'pending') {

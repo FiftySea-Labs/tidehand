@@ -197,7 +197,11 @@ export interface ChannelDriver {
     options?: { replyToMessageId?: string; threadId?: string },
   ): Promise<{ messageId?: string }>;
   downloadInboundMedia?(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]>;
-  sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }>;
+  sendApprovalCard(
+    chatId: string,
+    spec: ApprovalCardSpec,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }>;
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
   sendTyping?(chatId: string, active: boolean): Promise<void>;
   triggerReconnect?(): void;

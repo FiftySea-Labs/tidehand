@@ -318,13 +318,16 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       if (metrics.blocked) {
         candidate.reason = 'MODEL_QUOTA_EXHAUSTED';
         candidate.retryAt = metrics.retryAt;
+      } else if (metrics.spent && !connection.allowCredits) {
+        // Check disabled paid credits before the reserve floor so 0%-remaining accounts
+        // with allowCredits=false report MODEL_CREDITS_DISABLED instead of blaming reservePercent.
+        // Accounts with allowCredits=true still fall through to the reserve floor check below.
+        candidate.reason = 'MODEL_CREDITS_DISABLED';
+        candidate.retryAt = metrics.retryAt;
       } else if (effectiveReserve > 0 && metrics.belowReserve) {
         candidate.reason = 'MODEL_QUOTA_BELOW_RESERVE';
         candidate.reservePercent = effectiveReserve;
         candidate.retryAt = metrics.reserveRetryAt;
-      } else if (metrics.spent && !connection.allowCredits) {
-        candidate.reason = 'MODEL_CREDITS_DISABLED';
-        candidate.retryAt = metrics.retryAt;
       } else {
         candidate.status = 'eligible';
       }

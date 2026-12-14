@@ -186,7 +186,14 @@ function inferTelegramMimeType(
   return isImage ? 'image/jpeg' : 'application/octet-stream';
 }
 
-function validateTelegramFilePath(rawPath: string | undefined): string | undefined {
+/**
+ * Validates a Telegram `getFile` `file_path` and returns a safely percent-encoded relative path.
+ * Accepts literal `%` characters (e.g. `documents/report 50%.pdf`) without throwing and avoids
+ * double-encoding already-percent-encoded segments (e.g. `documents/my%20file.pdf`), while
+ * strictly rejecting traversal (`..`, `%2e%2e`), absolute/scheme paths, slashes, backslashes,
+ * NUL bytes, and ASCII control characters in both raw and decoded forms.
+ */
+export function validateTelegramFilePath(rawPath: string | undefined): string | undefined {
   if (typeof rawPath !== 'string') return undefined;
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('\\')) return undefined;
@@ -194,18 +201,40 @@ function validateTelegramFilePath(rawPath: string | undefined): string | undefin
   if (trimmed.includes('\\') || /^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) return undefined;
   const segments = trimmed.split('/');
   if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return undefined;
+
+  const encodedSegments: string[] = [];
   for (const seg of segments) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(seg);
-    } catch {
+    let hasForbiddenEncodedByte = false;
+    // Decode only valid contiguous `%XX` runs so literal `%` (e.g. `50%`) never throws URIError,
+    // and check every `%XX` byte for control chars, NUL, `/`, or `\` even inside invalid UTF-8 runs.
+    const decoded = seg.replace(/(?:%[0-9a-f]{2})+/giu, (run) => {
+      for (let i = 0; i < run.length; i += 3) {
+        const byte = Number.parseInt(run.slice(i + 1, i + 3), 16);
+        if (byte <= 0x1f || byte === 0x7f || byte === 0x2f || byte === 0x5c) {
+          hasForbiddenEncodedByte = true;
+        }
+      }
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        // Non-UTF-8 `%XX` sequence (e.g. literal `%FF` in filename): keep raw text for re-encoding.
+        return run;
+      }
+    });
+    if (
+      hasForbiddenEncodedByte ||
+      !decoded ||
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      /[\u0000-\u001f\u007f]/u.test(decoded)
+    ) {
       return undefined;
     }
-    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
-      return undefined;
-    }
+    encodedSegments.push(encodeURIComponent(decoded));
   }
-  return segments.map((seg) => encodeURIComponent(seg)).join('/');
+  return encodedSegments.join('/');
 }
 
 function pickBestTelegramPhoto(photos: readonly TelegramPhotoSize[]): TelegramPhotoSize | undefined {
@@ -624,6 +653,8 @@ export class TelegramChannelDriver implements ChannelDriver {
       try {
         const response = await this.fetchImpl(`${this.apiBaseUrl}/file/bot${this.token}/${encodedPath}`, {
           method: 'GET',
+          // Block unexpected HTTP redirects so the bot token URL is never forwarded off-origin.
+          redirect: 'error',
           signal: controller.signal,
         });
         if (!response.ok) {

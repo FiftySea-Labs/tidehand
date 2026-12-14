@@ -466,3 +466,85 @@ test('all-candidates-below-reserve emits MODEL_QUOTA_BELOW_RESERVE with localize
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('0% exhausted with credits=true classifies allowCredits=false as MODEL_CREDITS_DISABLED while allowCredits=true still enforces reserve floor', () => {
+  const dir = makeTempDir('th-reserve-credits-order-');
+  try {
+    const store = openWorkspace(dir);
+    const now = Date.now();
+    const resetAt = now + 25 * 60_000;
+
+    const { connection: creditsDisabled } = seedConnectionAndModel(store, {
+      id: 'sub-no-credits',
+      name: 'Sub No Credits',
+      kind: 'codex',
+      authMode: 'subscription',
+      modelId: 'gpt-5',
+      modelKey: 'openai/gpt-5',
+      allowCredits: false,
+      createdAt: 1,
+    });
+    const { connection: creditsEnabled } = seedConnectionAndModel(store, {
+      id: 'sub-with-credits',
+      name: 'Sub With Credits',
+      kind: 'codex',
+      authMode: 'subscription',
+      modelId: 'gpt-5',
+      modelKey: 'openai/gpt-5',
+      allowCredits: true,
+      createdAt: 2,
+    });
+
+    writeQuota(store, creditsDisabled, {
+      observedAt: now,
+      credits: true,
+      windows: [{ remaining: 0, resetsAt: resetAt, minutes: 300 }],
+    });
+    writeQuota(store, creditsEnabled, {
+      observedAt: now,
+      credits: true,
+      windows: [{ remaining: 0, resetsAt: resetAt, minutes: 300 }],
+    });
+
+    store.put<Route>(TABLE.route, {
+      id: 'route-credits-disabled',
+      version: 1,
+      name: 'Reserve + credits disabled',
+      kind: 'modelRoute',
+      strategy: 'order',
+      reservePercent: 10,
+      enabled: true,
+      autoFallback: true,
+      candidates: [{ connectionId: creditsDisabled.id, modelId: 'gpt-5', enabled: true }],
+    });
+    store.put<Route>(TABLE.route, {
+      id: 'route-credits-enabled',
+      version: 1,
+      name: 'Reserve + credits enabled',
+      kind: 'modelRoute',
+      strategy: 'order',
+      reservePercent: 10,
+      enabled: true,
+      autoFallback: true,
+      candidates: [{ connectionId: creditsEnabled.id, modelId: 'gpt-5', enabled: true }],
+    });
+
+    // Case 1: 0% + credits=true + allowCredits=false -> MODEL_CREDITS_DISABLED (not MODEL_QUOTA_BELOW_RESERVE).
+    const disabledSel: ModelSelection = { kind: 'modelRoute', routeId: 'route-credits-disabled' };
+    const disabledSnap = resolve(store, disabledSel, { allowFreshRoute: true });
+    assert.equal(disabledSnap.picked, undefined);
+    assert.equal(disabledSnap.candidates[0]?.reason, 'MODEL_CREDITS_DISABLED');
+    assert.equal(disabledSnap.candidates[0]?.retryAt, resetAt);
+    assert.equal(disabledSnap.candidates[0]?.reservePercent, undefined);
+
+    // Case 2: 0% + credits=true + allowCredits=true with reservePercent=10 -> MODEL_QUOTA_BELOW_RESERVE.
+    const enabledSel: ModelSelection = { kind: 'modelRoute', routeId: 'route-credits-enabled' };
+    const enabledSnap = resolve(store, enabledSel, { allowFreshRoute: true });
+    assert.equal(enabledSnap.picked, undefined);
+    assert.equal(enabledSnap.candidates[0]?.reason, 'MODEL_QUOTA_BELOW_RESERVE');
+    assert.equal(enabledSnap.candidates[0]?.reservePercent, 10);
+    assert.equal(enabledSnap.candidates[0]?.retryAt, resetAt);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
