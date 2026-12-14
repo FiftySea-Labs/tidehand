@@ -17,6 +17,13 @@ const otaCertPath =
 const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
 const easOwner = process.env.EAS_OWNER?.trim() || '';
 const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
+const MOBILE_RELEASE_META = {
+  version: '0.1.3',
+  iosVersion: '0.1.2',
+} as const;
+const targetPlatform =
+  (process.env.TIDEHAND_MOBILE_PLATFORM || process.env.EAS_BUILD_PLATFORM)?.trim().toLowerCase() || '';
+const resolvedAppVersion = targetPlatform === 'ios' ? MOBILE_RELEASE_META.iosVersion : MOBILE_RELEASE_META.version;
 
 const otaChannel = appEnv === 'preview' ? 'preview' : 'production';
 
@@ -50,7 +57,7 @@ export default {
     name: 'TideHand',
     slug: easSlug,
     ...(easOwner ? { owner: easOwner } : {}),
-    version: '0.1.2',
+    version: resolvedAppVersion,
     scheme: 'tidehand',
     icon: './assets/icons/app-icon.png',
     splash: {
@@ -67,7 +74,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '61',
+      buildNumber: '62',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -111,7 +118,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 45,
+      versionCode: 46,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
