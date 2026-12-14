@@ -23,6 +23,13 @@ import {
 import { shouldPreserveProseBeforeTool } from '../policy/step-narration-policy';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
 import {
+  extractCodexServerVersion,
+  parseCodexSupportedEfforts,
+  resolveCodexIdleTimeoutMs,
+  resolveCodexTurnEffort,
+  selectDefaultCodexEffort,
+} from './codex-effort';
+import {
   buildCodexDeveloperInstructions,
   formatCodexHandle,
   formatCodexTurnText,
@@ -102,20 +109,7 @@ export function codexFastTier(model: Data): string | undefined {
   return legacy.includes('fast') ? 'fast' : undefined;
 }
 
-const isCodexOptInEffort = (e: string) => e.trim().toLowerCase() === 'persistent';
-export function parseCodexSupportedEfforts(model: Data): string[] {
-  const levels = Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [];
-  const uniq = levels
-    .flatMap((l) => str(record(l).reasoningEffort)?.trim() ?? [])
-    .filter((e, i, a) => a.findIndex((x) => x.toLowerCase() === e.toLowerCase()) === i);
-  return [...uniq.filter((e) => !isCodexOptInEffort(e)), ...uniq.filter(isCodexOptInEffort)];
-}
-export function selectDefaultCodexEffort(efforts: readonly string[], reportedDefault?: string): string | undefined {
-  const eligible = efforts.filter((t) => !isCodexOptInEffort(t));
-  const def = reportedDefault?.trim();
-  if (def && eligible.includes(def)) return def;
-  return ['medium', 'high', 'low', 'xhigh', 'minimal'].find((t) => eligible.includes(t)) ?? eligible[0];
-}
+export { parseCodexSupportedEfforts, selectDefaultCodexEffort };
 
 export function createCodex(
   processes: ChildProcesses,
@@ -126,6 +120,7 @@ export function createCodex(
   const profiles = codexProfiles(root, localHome);
   const logins = new Map<string, ProtocolClient>();
   const loginFailures = new Map<string, string>();
+  const serverVersions = new WeakMap<ProtocolClient, string>();
   async function connect(
     connection: Connection,
     dir: string,
@@ -204,7 +199,7 @@ export function createCodex(
       'jsonrpc',
     );
     try {
-      await client.call(
+      const initResult = await client.call(
         'initialize',
         {
           clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
@@ -212,6 +207,8 @@ export function createCodex(
         },
         timeout,
       );
+      const serverVersion = extractCodexServerVersion(initResult);
+      if (serverVersion) serverVersions.set(client, serverVersion);
       client.tell('initialized');
       return client;
     } catch (error) {
@@ -542,7 +539,12 @@ export function createCodex(
           const interrupt = () => {
             if (turnId) void client.call('turn/interrupt', { threadId, turnId }).catch(() => {});
           };
-          const complete = completion<RuntimeOutput>(input.signal, interrupt);
+          const resolvedEffort = resolveCodexTurnEffort(input.effort, serverVersions.get(client));
+          const complete = completion<RuntimeOutput>(
+            input.signal,
+            interrupt,
+            resolveCodexIdleTimeoutMs(resolvedEffort),
+          );
           client.disconnect = complete.reject;
           client.request = async (method, params) => {
             if (method.includes('requestApproval')) {
@@ -987,7 +989,7 @@ export function createCodex(
                 threadId,
                 cwd,
                 approvalPolicy: threadPerms.approvalPolicy,
-                effort: input.effort && input.effort !== 'none' ? input.effort : undefined,
+                effort: resolvedEffort,
                 model: input.modelId,
                 summary: 'auto',
                 ...(input.fastTier !== undefined ? { serviceTier: input.fastTier } : {}),

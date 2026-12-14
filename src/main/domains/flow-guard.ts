@@ -481,6 +481,36 @@ export interface CheckScriptGuardResult {
   diagnostic?: string;
 }
 
+const NODE_STDERR_WARNING_LINE_RE =
+  /^(?:\(node:\d+\)\s+(?:\[[^\]]+\]\s+)?(?:\w*Warning|ExperimentalWarning|DeprecationWarning):|\(Use\s+`?node\s+--trace-[^)]+\)?$)/iu;
+const STDERR_PRIORITY_ERROR_RE =
+  /\b(?:Error|TypeError|SyntaxError|ReferenceError|RangeError|URIError|EvalError|AssertionError|AggregateError|ERR_[A-Z0-9_]+)\b|Cannot find module|\b(?:ENOENT|EACCES|EPERM|ECONNREFUSED|UnhandledPromiseRejection)\b/u;
+
+/**
+ * Extracts a concise actionable error summary from `check_script` stderr, skipping
+ * leading Node runtime warnings and prioritizing concrete error lines (or falling back
+ * to the tail rather than the head so warnings never mask the real failure).
+ */
+export function extractCheckScriptErrorSummary(rawStderr: string, maxChars = 300): string {
+  const trimmed = rawStderr.trim();
+  if (!trimmed) return '';
+  const lines = trimmed
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const nonWarningLines = lines.filter((line) => !NODE_STDERR_WARNING_LINE_RE.test(line));
+  if (nonWarningLines.length === 0) {
+    return trimmed.length > maxChars ? trimmed.slice(-maxChars) : trimmed;
+  }
+  const errorIdx = nonWarningLines.findIndex((line) => STDERR_PRIORITY_ERROR_RE.test(line));
+  if (errorIdx >= 0) {
+    const focused = nonWarningLines.slice(errorIdx).join('\n');
+    return focused.length > maxChars ? focused.slice(0, maxChars) : focused;
+  }
+  const joined = nonWarningLines.join('\n');
+  return joined.length > maxChars ? joined.slice(-maxChars) : joined;
+}
+
 /**
  * Executes a zero-token pre-run check script under `<workspacePath>/scripts/<script>` inside
  * the host process sandbox. Fails closed on path traversal or symlink escape (never executes
@@ -748,7 +778,7 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
       if (settled) return;
       settled = true;
       cleanup();
-      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim().slice(0, 300);
+      const stderrText = extractCheckScriptErrorSummary(Buffer.concat(stderrChunks).toString('utf8'), 300);
       if (timedOut) {
         resolveResult({
           shouldRun: true,

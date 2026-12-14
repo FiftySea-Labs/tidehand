@@ -120,6 +120,12 @@ export interface StoreTableRecordMap {
     ownerOnly?: boolean;
   };
   channel_outbound_deliveries: ChannelOutboundDeliveryRecord;
+  channel_thread_roots: Item & {
+    channelId: string;
+    threadId: string;
+    rootMessageId: string;
+    updatedAt: number;
+  };
   channels: Item & { kind?: string; name?: string; enabled?: boolean };
   computer_use_settings: Item & { enabled?: boolean };
   connections: Item & { kind?: string; name?: string };
@@ -223,6 +229,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'capability_refs',
   'channel_approval_cards',
   'channel_outbound_deliveries',
+  'channel_thread_roots',
   'channels',
   'computer_use_settings',
   'connections',

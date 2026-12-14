@@ -2,6 +2,7 @@ import { extname } from 'node:path';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data } from '../../shared/host';
 import { ConnectionRetry } from './retry';
+import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
   ChannelBotIdentity,
@@ -117,12 +118,8 @@ const PHOTO_RASTER_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const PHOTO_RASTER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
 function chunkText(text: string): string[] {
-  if (text.length <= MAX_MESSAGE_LEN) return [text];
-  const chunks: string[] = [];
-  for (let offset = 0; offset < text.length; offset += MAX_MESSAGE_LEN) {
-    chunks.push(text.slice(offset, offset + MAX_MESSAGE_LEN));
-  }
-  return chunks;
+  const parts = chunkChannelText(text, { maxChars: MAX_MESSAGE_LEN });
+  return parts.length > 0 ? parts : [text];
 }
 
 function sanitizeTelegramFileName(raw: string | undefined, fallback: string): string {

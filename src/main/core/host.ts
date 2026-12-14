@@ -66,7 +66,12 @@ import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createHostCompactionSummarizer } from './host/compaction-summarizer';
-import { bindRemoteDomainHooks, type RemoteDomainHooks } from './host/remote-domain-hooks';
+import {
+  bindRemoteDomainHooks,
+  createBriefingDeliveredHandler,
+  createScheduleAutoPauseHandler,
+  type RemoteDomainHooks,
+} from './host/remote-domain-hooks';
 import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
 import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
@@ -811,6 +816,7 @@ export function createCoreHost(
       });
     }
     channels.onRunSettled(run);
+    scheduler.onRunSettled(run);
     const flowRecord =
       run.request.executor.kind === 'flow'
         ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>('flows', run.request.executor.id)
@@ -879,6 +885,11 @@ export function createCoreHost(
   const shutdownAbort = new AbortController();
   const scheduler = createScheduler(store, runtime, domains, Date.now, {
     emitScheduleSelfHealed: remoteEventBus.emitScheduleSelfHealed,
+    onScheduleAutoPaused: createScheduleAutoPauseHandler({
+      notifyInbox: () => unifiedInbox?.notifyChanged(),
+      onChange,
+      sendUrgentPush: (p) => remotePush.onRunSettled({ ...p, quietHours: settings?.getQuietHours?.() }),
+    }),
     aclStore: remoteAcl,
     dataRoot: root,
   });
@@ -906,29 +917,10 @@ export function createCoreHost(
   domains.bindRuntimePorts?.({
     engineeringCapabilities: { ssh: settings.getBehavior().sshEnabled !== false, android: false },
     getGlobalQuietHours: () => settings.getQuietHours(),
-    onBriefingDelivered: (info) => {
-      if (info.botNotificationLevel === 'muted') return;
-      const key = `briefing:${info.botId}:${Date.now()}`;
-      settings.notifyBriefing({
-        key,
-        botId: info.botId,
-        sessionId: info.sessionId,
-        title: `${info.botName} · ${info.title}`,
-        body: info.summary,
-      });
-      void remotePush
-        .onRunSettled({
-          runId: key,
-          sessionId: info.sessionId,
-          entityName: info.botName,
-          status: 'succeeded',
-          summary: `${info.title}: ${info.summary}`.slice(0, 180),
-          isProactive: true,
-          botNotificationLevel: info.botNotificationLevel,
-          quietHours: settings.getQuietHours(),
-        })
-        .catch(() => {});
-    },
+    onBriefingDelivered: createBriefingDeliveredHandler({
+      notifyBriefing: (info) => settings.notifyBriefing(info),
+      sendBriefingPush: (p) => remotePush.onRunSettled({ ...p, quietHours: settings.getQuietHours() }),
+    }),
   });
   domains.startWatchers?.();
 

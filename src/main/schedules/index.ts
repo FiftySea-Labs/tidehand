@@ -33,7 +33,7 @@ import {
   resolveOriginPrincipalId,
   resolveRunPrincipalId,
 } from '../remote/acl';
-import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
+import { formatNominalLocal, nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 import {
   buildManualScheduleOccurrence,
   isScheduleRuleVisibleToPrincipal,
@@ -64,15 +64,101 @@ type Rule = Item &
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
+    consecutiveUnattendedBlocks?: number;
+    autoPausedAt?: number;
+    autoPausedReason?: string;
   };
 
 type Occurrence = ScheduleOccurrence;
 
 const tolerance = 90_000;
 export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
+const UNATTENDED_BLOCK_AUTO_PAUSE_THRESHOLD = 2;
 const oneDay = 86_400_000;
 const object = (value: unknown): Data | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Data) : undefined;
+
+function detectUnattendedBlockReason(run: Run): string | undefined {
+  const blocked = run.result?.unattendedBlocked;
+  if (blocked && typeof blocked === 'object') {
+    const rec = blocked as Record<string, unknown>;
+    const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : 'UNATTENDED_BLOCKED';
+    const toolName = typeof rec.toolName === 'string' && rec.toolName.trim() ? rec.toolName.trim() : undefined;
+    return toolName ? `${reason} (${toolName})` : reason;
+  }
+  if (blocked === true) return 'UNATTENDED_BLOCKED';
+  if (run.result?.mcpAuthRequired) return 'MCP_AUTH_REQUIRED';
+  if (run.result?.browserAuthRequired) return 'BROWSER_AUTH_REQUIRED';
+  if (
+    run.status === 'failed' &&
+    (run.error === 'MODEL_AUTH_REQUIRED' ||
+      run.error === 'MODEL_AUTH_FAILED' ||
+      run.error === 'UNATTENDED_APPROVAL_REQUIRED')
+  ) {
+    return run.error;
+  }
+  return undefined;
+}
+
+function collapseOfflineMissedSlots(
+  rule: Rule,
+  firstPoint: TimePoint,
+  timestamp: number,
+  cold: boolean,
+): { missedCount: number; lastMissedPoint: TimePoint; nextValidPoint: TimePoint | undefined } {
+  const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
+  const missBefore = cold ? timestamp - coldGraceWindow : timestamp - tolerance;
+  const fixedStepMs =
+    rule.frequency === 'interval'
+      ? (rule.intervalMinutes ?? 60) * 60_000
+      : rule.frequency === 'hourly'
+        ? 60 * 60_000
+        : rule.frequency === 'daily'
+          ? oneDay
+          : rule.frequency === 'weekly'
+            ? 7 * oneDay
+            : undefined;
+
+  if (fixedStepMs !== undefined && missBefore > firstPoint.at) {
+    const steps = Math.max(0, Math.floor((missBefore - 1 - firstPoint.at) / fixedStepMs));
+    const missedCount = steps + 1;
+    const lastMissedAt = firstPoint.at + steps * fixedStepMs;
+    const lastMissedPoint: TimePoint =
+      steps === 0
+        ? firstPoint
+        : {
+            at: lastMissedAt,
+            scheduledForUtc: lastMissedAt,
+            nominalLocal: formatNominalLocal(lastMissedAt, rule.timeZone),
+          };
+    const nextValidPoint = nextPoint(rule, lastMissedAt);
+    return { missedCount, lastMissedPoint, nextValidPoint };
+  }
+
+  // Bounded walk for non-fixed-step calendars (weekdays, monthly, cron) with O(1) tail jump.
+  let missedCount = 1;
+  let lastMissedPoint = firstPoint;
+  let cursor = nextPoint(rule, firstPoint.at);
+  const MAX_COUNT_STEPS = 256;
+  while (cursor && cursor.at < missBefore && missedCount < MAX_COUNT_STEPS) {
+    lastMissedPoint = cursor;
+    missedCount += 1;
+    cursor = nextPoint(rule, cursor.at);
+  }
+  if (cursor && cursor.at < missBefore) {
+    const jumped = nextPoint(rule, missBefore - 1);
+    return {
+      missedCount,
+      lastMissedPoint: {
+        at: missBefore - 1,
+        scheduledForUtc: missBefore - 1,
+        nominalLocal: formatNominalLocal(missBefore - 1, rule.timeZone),
+      },
+      nextValidPoint: jumped,
+    };
+  }
+  return { missedCount, lastMissedPoint, nextValidPoint: cursor };
+}
 
 function identifier(value: unknown) {
   if (typeof value !== 'string' || !value || value.length > 180) throw new HostError('INVALID_INPUT');
@@ -82,6 +168,15 @@ function identifier(value: unknown) {
 export interface SchedulerOptions {
   onSelfHealSession?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
   emitScheduleSelfHealed?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
+  onScheduleAutoPaused?: (info: {
+    scheduleId: string;
+    scheduleName: string;
+    executor: ObjectRef;
+    sessionId?: string;
+    reason: string;
+    consecutiveBlocks: number;
+    autoPausedAt: number;
+  }) => void;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   dataRoot?: string;
 }
@@ -464,6 +559,42 @@ export function createScheduler(
       const rule = store.get<Rule>('schedules', ruleId);
       const point = rule?.point;
       if (!rule?.enabled || rule.deleted || !point || point.at > timestamp) return undefined;
+      const late = timestamp - point.at;
+      const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
+      const optInOnceCatchUp = rule.frequency === 'once' && rule.catchUp === true;
+      const withinStartupGrace = cold && rule.frequency !== 'once' && late > 0 && late <= coldGraceWindow;
+      const missed = withinStartupGrace ? false : late > tolerance || (cold && late > 0);
+      const catchUp = missed && optInOnceCatchUp && late <= oneDay;
+
+      if (point.scheduledForUtc !== undefined && missed && !catchUp && rule.frequency !== 'once') {
+        const collapsed = collapseOfflineMissedSlots(rule, point, timestamp, cold);
+        savePoint(rule, collapsed.nextValidPoint);
+        const collapsedPoint = collapsed.lastMissedPoint;
+        const collapsedKey =
+          collapsedPoint.scheduledForUtc === undefined
+            ? `${rule.timeZone}:${collapsedPoint.nominalLocal}`
+            : String(collapsedPoint.scheduledForUtc);
+        const collapsedId = `${rule.id}:${collapsedKey}`;
+        if (!store.get(STORE_TABLES.schedule_occurrences, collapsedId)) {
+          store.put(STORE_TABLES.schedule_occurrences, {
+            id: collapsedId,
+            scheduleId: rule.id,
+            scheduleVersion: rule.version,
+            scheduledForUtc: collapsedPoint.scheduledForUtc,
+            nominalLocal: collapsedPoint.nominalLocal,
+            status: 'missed',
+            reason: 'APP_UNAVAILABLE',
+            ...(collapsed.missedCount > 1
+              ? {
+                  missedCount: collapsed.missedCount,
+                  missedFromUtc: point.scheduledForUtc,
+                }
+              : {}),
+          });
+        }
+        return undefined;
+      }
+
       savePoint(rule, nextPoint(rule, point.at));
       const key =
         point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
@@ -481,12 +612,6 @@ export function createScheduler(
         store.put('schedule_occurrences', { ...occurrence, reason: 'DST_GAP' });
         return undefined;
       }
-      const late = timestamp - point.at;
-      const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
-      const optInOnceCatchUp = rule.frequency === 'once' && rule.catchUp === true;
-      const withinStartupGrace = cold && rule.frequency !== 'once' && late > 0 && late <= coldGraceWindow;
-      const missed = withinStartupGrace ? false : late > tolerance || (cold && late > 0);
-      const catchUp = missed && optInOnceCatchUp && late <= oneDay;
       if (missed && !catchUp) {
         store.put('schedule_occurrences', { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
         return undefined;
@@ -700,7 +825,18 @@ export function createScheduler(
       const rule = current(input);
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
       if (rule.enabled === input.enabled) return rule;
-      const nextRule = { ...rule, enabled: input.enabled, version: rule.version + 1 };
+      const nextRule: Rule = {
+        ...rule,
+        enabled: input.enabled,
+        version: rule.version + 1,
+        ...(input.enabled
+          ? {
+              consecutiveUnattendedBlocks: undefined,
+              autoPausedAt: undefined,
+              autoPausedReason: undefined,
+            }
+          : {}),
+      };
       const value = savePoint(nextRule, nextRule.enabled ? nextPoint(nextRule, now()) : undefined);
       runtime.invalidateSchedule(rule.id);
       plan();
@@ -768,9 +904,86 @@ export function createScheduler(
       });
     },
   };
+  function onRunSettled(run: Run): void {
+    if (run.request.trigger !== 'schedule') return;
+    const scheduleId =
+      typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
+        ? run.request.origin.scheduleId.trim()
+        : undefined;
+    if (!scheduleId) return;
+
+    const blockReason = detectUnattendedBlockReason(run);
+    let autoPausedEvent:
+      | {
+          scheduleId: string;
+          scheduleName: string;
+          executor: ObjectRef;
+          sessionId?: string;
+          reason: string;
+          consecutiveBlocks: number;
+          autoPausedAt: number;
+        }
+      | undefined;
+
+    store.transaction(() => {
+      const rule = store.get<Rule>(STORE_TABLES.schedules, scheduleId);
+      if (!rule || rule.deleted || !rule.enabled) return;
+      if (blockReason) {
+        const nextCount = (rule.consecutiveUnattendedBlocks ?? 0) + 1;
+        if (nextCount >= UNATTENDED_BLOCK_AUTO_PAUSE_THRESHOLD) {
+          const pausedAt = now();
+          store.put<Rule>(STORE_TABLES.schedules, {
+            ...rule,
+            enabled: false,
+            version: rule.version + 1,
+            point: undefined,
+            nextAt: undefined,
+            consecutiveUnattendedBlocks: nextCount,
+            autoPausedAt: pausedAt,
+            autoPausedReason: blockReason,
+          });
+          autoPausedEvent = {
+            scheduleId: rule.id,
+            scheduleName: rule.name,
+            executor: { kind: rule.mode, id: rule.targetId },
+            ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
+            reason: blockReason,
+            consecutiveBlocks: nextCount,
+            autoPausedAt: pausedAt,
+          };
+        } else {
+          store.put<Rule>(STORE_TABLES.schedules, {
+            ...rule,
+            consecutiveUnattendedBlocks: nextCount,
+          });
+        }
+      } else if (run.status === 'succeeded' || run.status === 'partial') {
+        if (
+          rule.consecutiveUnattendedBlocks !== undefined ||
+          rule.autoPausedAt !== undefined ||
+          rule.autoPausedReason !== undefined
+        ) {
+          store.put<Rule>(STORE_TABLES.schedules, {
+            ...rule,
+            consecutiveUnattendedBlocks: undefined,
+            autoPausedAt: undefined,
+            autoPausedReason: undefined,
+          });
+        }
+      }
+    });
+
+    if (autoPausedEvent) {
+      runtime.invalidateSchedule(autoPausedEvent.scheduleId);
+      plan();
+      options?.onScheduleAutoPaused?.(autoPausedEvent);
+    }
+  }
+
   return {
     handlers,
     reconcile,
+    onRunSettled,
     runNow(
       id: string,
       requestId: string,

@@ -71,9 +71,32 @@ function extractGuardToolOutput(content) {
   return undefined;
 }
 
+function mergeStreamUsage(base, incoming) {
+  if (!incoming || typeof incoming !== 'object') return base;
+  const next = { ...(base ?? {}) };
+  let updated = false;
+  for (const key of ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']) {
+    const val = incoming[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      if (val > 0 || next[key] === undefined) {
+        next[key] = val;
+        updated = true;
+      }
+    }
+  }
+  const outVal = incoming.output_tokens;
+  if (typeof outVal === 'number' && Number.isFinite(outVal) && outVal >= 0) {
+    next.output_tokens = Math.max(next.output_tokens ?? 0, outVal);
+    updated = true;
+  }
+  return updated ? next : base;
+}
+
 function createMessageObserver() {
   let lastToolStreamAt = 0;
   let lastRootStopReason;
+  let currentMessageUsage;
+  let currentMessageId;
   return {
     observe(message) {
       if (!message || typeof message !== 'object') return;
@@ -81,17 +104,32 @@ function createMessageObserver() {
         emit({ type: 'compaction', phase: 'end' });
         return;
       }
-      if (
-        message.type === 'stream_event' &&
-        message.event?.type === 'content_block_start' &&
-        message.event?.content_block?.type === 'tool_use'
-      ) {
-        const now = Date.now();
-        if (now - lastToolStreamAt >= 5_000) {
-          lastToolStreamAt = now;
-          emit({ type: 'activity', source: 'claude_tool_stream' });
+      if (message.type === 'stream_event' && !message.parent_tool_use_id) {
+        const eventType = message.event?.type;
+        if (eventType === 'message_start') {
+          currentMessageId = typeof message.event?.message?.id === 'string' ? message.event.message.id : undefined;
+          currentMessageUsage = mergeStreamUsage(undefined, message.event?.message?.usage);
+          return;
         }
-        return;
+        if (eventType === 'message_delta' && message.event?.usage && typeof message.event.usage === 'object') {
+          currentMessageUsage = mergeStreamUsage(currentMessageUsage, message.event.usage);
+          if (currentMessageUsage) {
+            emit({
+              type: 'usage',
+              usage: { ...currentMessageUsage },
+              ...(currentMessageId ? { messageId: currentMessageId } : {}),
+            });
+          }
+          return;
+        }
+        if (eventType === 'content_block_start' && message.event?.content_block?.type === 'tool_use') {
+          const now = Date.now();
+          if (now - lastToolStreamAt >= 5_000) {
+            lastToolStreamAt = now;
+            emit({ type: 'activity', source: 'claude_tool_stream' });
+          }
+          return;
+        }
       }
       const parentToolUseId =
         typeof message.parent_tool_use_id === 'string' && message.parent_tool_use_id
@@ -146,6 +184,14 @@ function createMessageObserver() {
     },
     stopReason() {
       return lastRootStopReason;
+    },
+    mergeAssistantUsage(messageId, usage) {
+      const merged =
+        messageId && messageId === currentMessageId
+          ? mergeStreamUsage(currentMessageUsage, usage)
+          : mergeStreamUsage(undefined, usage);
+      if (messageId && messageId === currentMessageId) currentMessageUsage = merged;
+      return merged ?? usage;
     },
   };
 }
@@ -338,7 +384,12 @@ async function runCliSession(frame, opts) {
       message.message?.model !== '<synthetic>' &&
       message.message?.usage
     ) {
-      emit({ type: 'usage', usage: message.message.usage });
+      const msgId = typeof message.message?.id === 'string' ? message.message.id : undefined;
+      emit({
+        type: 'usage',
+        usage: observer.mergeAssistantUsage(msgId, message.message.usage),
+        ...(msgId ? { messageId: msgId } : {}),
+      });
     } else if (message.type === 'result') {
       resultEmitted = true;
       closePrompt?.();
@@ -369,9 +420,13 @@ async function runCliSession(frame, opts) {
       if (!resultEmitted) emit({ type: 'failed', error: err instanceof Error ? err.message : 'Claude CLI failed' });
       resolve();
     });
-    child.once('close', (code) => {
-      if (!resultEmitted && code !== 0) {
-        emit({ type: 'failed', error: stderrTail.trim() || `Claude CLI exited with code ${code ?? 'unknown'}` });
+    child.once('close', (code, signal) => {
+      if (!resultEmitted && ((code !== null && code !== 0) || Boolean(signal))) {
+        const stderrSummary = stderrTail.trim();
+        const error = signal
+          ? `Claude CLI terminated by signal ${signal}${signal === 'SIGKILL' ? ' (possible OOM / out-of-memory kill)' : ''}${stderrSummary ? `: ${stderrSummary}` : ''}`
+          : stderrSummary || `Claude CLI exited with code ${code ?? 'unknown'}`;
+        emit({ type: 'failed', error, ...(signal ? { signal } : {}), ...(code !== null ? { exitCode: code } : {}) });
       } else {
         emit({ type: 'ended' });
       }
@@ -690,7 +745,12 @@ lines.on('line', async (line) => {
         message.message?.model !== '<synthetic>' &&
         message.message?.usage
       ) {
-        emit({ type: 'usage', usage: message.message.usage });
+        const msgId = typeof message.message?.id === 'string' ? message.message.id : undefined;
+        emit({
+          type: 'usage',
+          usage: sdkObserver.mergeAssistantUsage(msgId, message.message.usage),
+          ...(msgId ? { messageId: msgId } : {}),
+        });
       } else if (message.type === 'result') {
         closePrompt?.();
         emit({

@@ -28,14 +28,14 @@ import {
   normalizeClaudeEffort,
   type ClaudeControlClient,
 } from './claude-native-client';
-import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import {
-  evaluateNativeToolDecision,
-  isSensitivePath,
-  isTrustedOwnerExecutionProfile,
-  trustedSshAgentEnv,
-  type ToolExecutionProfile,
-} from './execution-profile';
+  buildClaudeSandboxSettings,
+  CLAUDE_ALWAYS_DISALLOWED,
+  classifyClaudeNativeTool,
+  isClaudeOfflineSandboxActive,
+} from './claude-policy';
+import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
+import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
@@ -57,122 +57,13 @@ import {
   type RuntimeOutput,
 } from './types';
 
-export { buildClaudePostCompactContext, normalizeClaudeEffort };
-
-const CLAUDE_READONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
-const CLAUDE_SAFE_STATEFUL_TOOLS = new Set(['TodoWrite', 'BashOutput', 'KillShell', 'KillBash']);
-const CLAUDE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const CLAUDE_SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
-
-export function classifyClaudeNativeTool(toolName: string): {
-  isWrite: boolean;
-  isShell: boolean;
-  isUnknownTool: boolean;
-} {
-  const isShell = CLAUDE_SHELL_TOOLS.has(toolName);
-  const isWrite = CLAUDE_WRITE_TOOLS.has(toolName);
-  const isKnownSafe =
-    CLAUDE_READONLY_TOOLS.has(toolName) ||
-    CLAUDE_SAFE_STATEFUL_TOOLS.has(toolName) ||
-    toolName.startsWith('mcp__tidehand__');
-  return {
-    isWrite,
-    isShell,
-    isUnknownTool: !isShell && !isWrite && !isKnownSafe,
-  };
-}
-const CLAUDE_ALWAYS_DISALLOWED = [
-  'EnterPlanMode',
-  'ExitPlanMode',
-  'AskUserQuestion',
-  'NotebookEdit',
-  'Task',
-  'Agent',
-  'CronCreate',
-  'CronDelete',
-  'CronList',
-  'ScheduleWakeup',
-  'RemoteTrigger',
-  'ListAgents',
-  'Workflow',
-  'WebFetch',
-];
-
-/**
- * Builds Claude Code's native OS sandbox settings for non-trusted native shell sessions.
- * Keeps `autoAllowBashIfSandboxed: false` so TideHand's permission policy remains authoritative.
- */
-export function buildClaudeSandboxSettings(
-  profile: ToolExecutionProfile | undefined,
-  options?: { platform?: NodeJS.Platform; dataRoot?: string },
-): Data | undefined {
-  if (
-    !profile ||
-    profile.nonOwner ||
-    profile.mode === 'host_controlled_strict' ||
-    !profile.allowNativeFileTools ||
-    !profile.allowNativeShell ||
-    !profile.workspacePath
-  ) {
-    return undefined;
-  }
-  if (isTrustedOwnerExecutionProfile(profile) && !profile.planMode && profile.allowNativeFileWrites !== false) {
-    return undefined;
-  }
-  const cwd = profile.workspacePath;
-  const effectiveDataRoot = options?.dataRoot ?? profile.dataRoot;
-  const allowWrite: string[] = [];
-  if (profile.allowNativeFileWrites !== false) {
-    const seen = new Set<string>();
-    const addPath = (raw: string | undefined) => {
-      const trimmed = raw?.trim();
-      if (!trimmed || seen.has(trimmed)) return;
-      if (trimmed !== cwd && (!isAbsolute(trimmed) || isSensitivePath(trimmed, effectiveDataRoot, cwd))) return;
-      seen.add(trimmed);
-      allowWrite.push(trimmed);
-    };
-    addPath(cwd);
-    for (const dir of profile.writableDirs ?? []) addPath(dir);
-  }
-  const platform = options?.platform ?? process.platform;
-  const offlineWorkspaceAuto = profile.permissionPolicy === 'workspace_auto';
-  return {
-    enabled: true,
-    autoAllowBashIfSandboxed: false,
-    allowUnsandboxedCommands: false,
-    failIfUnavailable: platform === 'darwin',
-    filesystem: {
-      allowWrite,
-    },
-    ...(offlineWorkspaceAuto ? { network: { allowedDomains: [] } } : {}),
-  };
-}
-
-/**
- * Returns true only when Claude Code's OS sandbox is configured fail-closed with
- * offline network denial (`network.allowedDomains: []`) for an owner `workspace_auto`
- * shell session.
- */
-export function isClaudeOfflineSandboxActive(
-  sandbox: Data | undefined,
-  profile: ToolExecutionProfile | undefined,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!sandbox || !profile) return false;
-  if (sandbox.enabled !== true || sandbox.allowUnsandboxedCommands !== false) return false;
-  if ((platform !== 'darwin' && platform !== 'linux') || sandbox.failIfUnavailable !== true) return false;
-  const network = record(sandbox.network);
-  const allowedDomains = Array.isArray(network.allowedDomains) ? network.allowedDomains : undefined;
-  if (!allowedDomains || allowedDomains.length > 0) return false;
-  return Boolean(
-    !profile.nonOwner &&
-      profile.mode !== 'host_controlled_strict' &&
-      profile.permissionPolicy === 'workspace_auto' &&
-      !profile.planMode &&
-      profile.allowNativeShell &&
-      profile.allowNativeFileWrites !== false,
-  );
-}
+export {
+  buildClaudePostCompactContext,
+  buildClaudeSandboxSettings,
+  classifyClaudeNativeTool,
+  isClaudeOfflineSandboxActive,
+  normalizeClaudeEffort,
+};
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   {
@@ -627,6 +518,10 @@ export function createClaude(
           let needsParagraphBreakAfterUiTool = false;
           let handle: string | undefined;
           let lastStepContextTokens: number | undefined;
+          let lastStepInputTokens: number | undefined;
+          let lastStepCacheTokens = 0;
+          let lastUsageMessageId: string | undefined;
+          let distinctUsageSteps = 0;
           let claudeUsageSeq = 0;
           const archiveClaudeInterim = () => {
             if (text.trim().length === 0) return;
@@ -846,8 +741,21 @@ export function createClaude(
             if (event.type === 'usage' && event.usage) {
               const stepUsage = normalizeAnthropicUsage(event.usage);
               if (stepUsage) {
+                const msgId = str(event.messageId);
+                const sameMessage = Boolean(msgId && msgId === lastUsageMessageId);
+                if (!sameMessage) {
+                  distinctUsageSteps += 1;
+                  lastUsageMessageId = msgId;
+                }
                 if (typeof stepUsage.contextTokens === 'number' && stepUsage.contextTokens > 0) {
-                  lastStepContextTokens = stepUsage.contextTokens;
+                  lastStepContextTokens = sameMessage
+                    ? Math.max(lastStepContextTokens ?? 0, stepUsage.contextTokens)
+                    : stepUsage.contextTokens;
+                  const stepCache = (stepUsage.cacheReadTokens ?? 0) + (stepUsage.cacheWriteTokens ?? 0);
+                  lastStepCacheTokens = sameMessage ? Math.max(lastStepCacheTokens, stepCache) : stepCache;
+                  lastStepInputTokens = sameMessage
+                    ? Math.max(lastStepInputTokens ?? 0, stepUsage.inputTokens ?? 0)
+                    : stepUsage.inputTokens;
                 }
                 input.reportUsage?.(stepUsage, {
                   mode: 'step',
@@ -861,9 +769,22 @@ export function createClaude(
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
                 const rawUsage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const isSingleRequestLateCacheResult = Boolean(
+                  rawUsage &&
+                    distinctUsageSteps <= 1 &&
+                    lastStepCacheTokens === 0 &&
+                    lastStepInputTokens !== undefined &&
+                    (rawUsage.inputTokens ?? 0) <= lastStepInputTokens,
+                );
+                const resolvedContextTokens =
+                  lastStepContextTokens !== undefined
+                    ? isSingleRequestLateCacheResult
+                      ? Math.max(rawUsage?.contextTokens ?? 0, lastStepContextTokens)
+                      : lastStepContextTokens
+                    : rawUsage?.contextTokens;
                 const usage =
-                  rawUsage && lastStepContextTokens !== undefined
-                    ? { ...rawUsage, contextTokens: lastStepContextTokens }
+                  rawUsage && resolvedContextTokens !== undefined
+                    ? { ...rawUsage, contextTokens: resolvedContextTokens }
                     : rawUsage;
                 const resolvedText = text.trim().length > 0 ? text : (str(event.text) ?? lastArchivedText);
                 complete.resolve({
@@ -944,7 +865,12 @@ export function createClaude(
               } else if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
                 complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
               } else {
-                complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+                complete.reject(
+                  new HostError(
+                    'MODEL_RUNTIME_DISCONNECTED',
+                    detail ? { message: redactText(detail, { maxLength: 512 }) } : undefined,
+                  ),
+                );
               }
             }
           };

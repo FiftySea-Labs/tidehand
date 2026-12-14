@@ -595,6 +595,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
       <ModelPicker
         label={t('desktop.base.model')}
         emptyLabel={t('desktop.base.inheritDefault')}
+        excludeOptInEfforts
         selection={selection()}
         onChange={setSelection}
       />

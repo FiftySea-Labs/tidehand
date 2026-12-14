@@ -24,17 +24,55 @@ export type RouteDecision =
 const stateTable = 'model_route_cursor';
 const active = new WeakMap<Store, Map<string, number>>();
 const recentFailuresByStore = new WeakMap<Store, Map<string, number>>();
+const refusalCooldownByStore = new WeakMap<Store, Map<string, { strikes: number; cooldownUntil: number }>>();
 const FAILURE_COOLDOWN_MS = 15 * 60_000;
+const REFUSAL_COOLDOWN_STRIKE_THRESHOLD = 2;
+const REFUSAL_COOLDOWN_BASE_MS = 10 * 60_000;
+const REFUSAL_COOLDOWN_MAX_MS = 60 * 60_000;
 const KEEP_HEADROOM_GAP = 20;
 
-export function recordCandidateFailure(store: Store, candidateKey: string, now = Date.now()): void {
+export function recordCandidateFailure(
+  store: Store,
+  candidateKey: string,
+  now = Date.now(),
+  options?: { refusal?: boolean },
+): void {
   const map = recentFailuresByStore.get(store) ?? new Map<string, number>();
   recentFailuresByStore.set(store, map);
   map.set(candidateKey, now);
+  if (options?.refusal) {
+    const refusalMap =
+      refusalCooldownByStore.get(store) ?? new Map<string, { strikes: number; cooldownUntil: number }>();
+    refusalCooldownByStore.set(store, refusalMap);
+    const prev = refusalMap.get(candidateKey);
+    const strikes = (prev?.strikes ?? 0) + 1;
+    let cooldownUntil = prev?.cooldownUntil ?? 0;
+    if (strikes >= REFUSAL_COOLDOWN_STRIKE_THRESHOLD) {
+      const exponent = strikes - REFUSAL_COOLDOWN_STRIKE_THRESHOLD;
+      const durationMs = Math.min(REFUSAL_COOLDOWN_MAX_MS, REFUSAL_COOLDOWN_BASE_MS * 2 ** exponent);
+      cooldownUntil = now + durationMs;
+    }
+    refusalMap.set(candidateKey, { strikes, cooldownUntil });
+  }
 }
 
 export function clearCandidateFailure(store: Store, candidateKey: string): void {
   recentFailuresByStore.get(store)?.delete(candidateKey);
+  refusalCooldownByStore.get(store)?.delete(candidateKey);
+}
+
+export function getRefusalCooldownCandidates(store: Store, now = Date.now()): Set<string> {
+  const map = refusalCooldownByStore.get(store);
+  const out = new Set<string>();
+  if (!map) return out;
+  for (const [key, entry] of map.entries()) {
+    if (entry.cooldownUntil > now) {
+      out.add(key);
+    } else if (entry.cooldownUntil > 0 && now - entry.cooldownUntil > REFUSAL_COOLDOWN_MAX_MS) {
+      map.delete(key);
+    }
+  }
+  return out;
 }
 
 export function getRecentFailedCandidates(store: Store, now = Date.now()): Set<string> {

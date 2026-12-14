@@ -114,6 +114,7 @@ export function FlowStartModal(props: {
             <ModelPicker
               label={t('desktop.base.modelOverride')}
               emptyLabel={t('desktop.base.inheritDefault')}
+              excludeOptInEfforts
               selection={modelOverride()}
               onChange={setModelOverride}
             />

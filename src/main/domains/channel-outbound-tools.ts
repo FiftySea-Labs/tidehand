@@ -40,6 +40,7 @@ export interface ChannelBridge {
     chatId: string;
     text: string;
     runId?: string;
+    threadId?: string;
   }): Promise<{ delivered: boolean; messageId?: string; channelId: string; chatId: string }>;
 }
 

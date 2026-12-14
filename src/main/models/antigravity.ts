@@ -166,6 +166,23 @@ function withGoogleAccountChooser(rawUrl: string): string | undefined {
   return url.toString();
 }
 
+export function isAntigravityTransientInvalidArgument(message: string): boolean {
+  if (!/\bINVALID_ARGUMENT\b/iu.test(message)) return false;
+  if (!/Request contains an invalid argument\.?/iu.test(message)) return false;
+  if (/\b(?:fieldViolations?|badRequest|invalid\s+field|must\s+be|contents\[\d+\]|parts\[\d+\])\b/iu.test(message)) {
+    return false;
+  }
+  return true;
+}
+
+export function isAntigravityCatalogPlaceholderError(message: string): boolean {
+  return /\bunknown\s+model(?:\s+key)?\s+['"]?MODEL_PLACEHOLDER_M\d+['"]?/iu.test(message);
+}
+
+export function isAntigravityEvictAndRetryError(message: string): boolean {
+  return isAntigravityTransientInvalidArgument(message) || isAntigravityCatalogPlaceholderError(message);
+}
+
 export function classifyAntigravityError(message: string, code?: number): string {
   if (
     code === -32000 ||
@@ -184,6 +201,9 @@ export function classifyAntigravityError(message: string, code?: number): string
     )
   ) {
     return 'MODEL_RATE_LIMITED';
+  }
+  if (isAntigravityEvictAndRetryError(message)) {
+    return 'MODEL_UPSTREAM_TEMPORARY';
   }
   if (
     /\bmodel\b.{0,60}\b(?:not found|not supported|does not exist|unavailable|retired)\b|\bunknown model\b/iu.test(
@@ -814,135 +834,173 @@ export function createAntigravity(
         },
       };
 
-      return executeAcpTurn(
-        processes,
-        trackedInput,
-        {
-          profileId: 'antigravity',
-          bridgeOptions: {
-            maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
-            toolCallDeadlineMs: ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,
-          },
-          ...(localExternalMcps.length > 0 ? { extraSuppressedExternalMcps: localExternalMcps } : {}),
-          ...(allowedNativeTools.length > 0 ? { allowedNativeTools } : {}),
-          extraDisallowedNativeTools: conflictingTools,
-          desiredSessionMode,
-          poolable: true,
-          poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${allowWebSearch ? 'web' : 'noweb'}:${nativePoolSuffix}`,
-          ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
-          prepareSpawn: async (dir) => {
-            const binary = await resolveBinary(input.connection, input.signal);
-            input.signal.throwIfAborted();
-            preparedState = await profiles.prepare(input.connection, {
-              isolatedTargetDir: join(dir, 'gemini-local'),
-              ephemeralHomeDir: dir,
-            });
-            const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
-            const isIsolatedSubscription = input.connection.authMode === 'subscription';
-            const env = processEnv(dir, binary, {
-              ...proxyEnv,
-              ...(input.credentials.envVars ?? {}),
-              AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-              GEMINI_HOME: preparedState.geminiDir,
-              ...(isIsolatedSubscription ? { WSL_DISTRO_NAME: ANTIGRAVITY_WSL_ENV_VALUE } : {}),
-              ...(isApiKey && input.credentials.apiKey ? { GEMINI_API_KEY: input.credentials.apiKey } : {}),
-            });
-            if (!isIsolatedSubscription) {
-              delete env.WSL_DISTRO_NAME;
-            }
-            const geminiDir = preparedState.geminiDir;
-            const appDataDir = preparedState.appDataDir;
-            const cwd = resolveAcpSessionCwd(dir, input.executionProfile, supportsNative);
-            return {
-              command: binary,
-              args: buildAcpArgs(geminiDir, appDataDir),
-              cwd,
-              env,
-              newSessionParams: {
-                _meta: { antigravity: { disabledTools } },
+      const MAX_TRANSIENT_EVICT_RETRIES = 2;
+      for (let retryAttempt = 0; ; retryAttempt += 1) {
+        hadSideEffect = false;
+        let shouldEvictAndRetry = false;
+        try {
+          return await executeAcpTurn(
+            processes,
+            trackedInput,
+            {
+              profileId: 'antigravity',
+              bridgeOptions: {
+                maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
+                toolCallDeadlineMs: ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,
               },
-              resolveSpilloverReadOnlyDirs: (activeSessionId: string) =>
-                buildAntigravitySpilloverRoots(geminiDir, appDataDir, activeSessionId),
-              protectedRuntimeDirs: [geminiDir],
-            };
-          },
-          onDispose: async () => {
-            await preparedState?.cleanup?.();
-          },
-          afterInitialize: async (client, hello) => {
-            const authMethods = Array.isArray(hello.authMethods) ? hello.authMethods.map(record) : [];
-            if (isApiKey && input.credentials.apiKey && authMethods.some((item) => item.id === 'gemini-api-key')) {
-              try {
-                await client.call('authenticate', { methodId: 'gemini-api-key' }, 15_000);
-              } catch (error) {
+              ...(localExternalMcps.length > 0 ? { extraSuppressedExternalMcps: localExternalMcps } : {}),
+              ...(allowedNativeTools.length > 0 ? { allowedNativeTools } : {}),
+              extraDisallowedNativeTools: conflictingTools,
+              desiredSessionMode,
+              poolable: true,
+              poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${allowWebSearch ? 'web' : 'noweb'}:${nativePoolSuffix}`,
+              ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
+              prepareSpawn: async (dir) => {
+                const binary = await resolveBinary(input.connection, input.signal);
+                input.signal.throwIfAborted();
+                preparedState = await profiles.prepare(input.connection, {
+                  isolatedTargetDir: join(dir, 'gemini-local'),
+                  ephemeralHomeDir: dir,
+                });
+                const proxyEnv = await buildModelProxyEnv({
+                  targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+                });
+                const isIsolatedSubscription = input.connection.authMode === 'subscription';
+                const env = processEnv(dir, binary, {
+                  ...proxyEnv,
+                  ...(input.credentials.envVars ?? {}),
+                  AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+                  GEMINI_HOME: preparedState.geminiDir,
+                  ...(isIsolatedSubscription ? { WSL_DISTRO_NAME: ANTIGRAVITY_WSL_ENV_VALUE } : {}),
+                  ...(isApiKey && input.credentials.apiKey ? { GEMINI_API_KEY: input.credentials.apiKey } : {}),
+                });
+                if (!isIsolatedSubscription) {
+                  delete env.WSL_DISTRO_NAME;
+                }
+                const geminiDir = preparedState.geminiDir;
+                const appDataDir = preparedState.appDataDir;
+                const cwd = resolveAcpSessionCwd(dir, input.executionProfile, supportsNative);
+                return {
+                  command: binary,
+                  args: buildAcpArgs(geminiDir, appDataDir),
+                  cwd,
+                  env,
+                  newSessionParams: {
+                    _meta: { antigravity: { disabledTools } },
+                  },
+                  resolveSpilloverReadOnlyDirs: (activeSessionId: string) =>
+                    buildAntigravitySpilloverRoots(geminiDir, appDataDir, activeSessionId),
+                  protectedRuntimeDirs: [geminiDir],
+                };
+              },
+              onDispose: async () => {
+                await preparedState?.cleanup?.();
+              },
+              afterInitialize: async (client, hello) => {
+                const authMethods = Array.isArray(hello.authMethods) ? hello.authMethods.map(record) : [];
+                if (isApiKey && input.credentials.apiKey && authMethods.some((item) => item.id === 'gemini-api-key')) {
+                  try {
+                    await client.call('authenticate', { methodId: 'gemini-api-key' }, 15_000);
+                  } catch (error) {
+                    if (error instanceof ProtocolError) {
+                      throw new HostError(
+                        classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode),
+                      );
+                    }
+                    throw error;
+                  }
+                }
+              },
+              classifyError: (error) => {
+                if (error instanceof RunError) return error;
                 if (error instanceof ProtocolError) {
-                  throw new HostError(
-                    classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode),
+                  const detail = error.protocolMessage ?? error.message;
+                  if (detail && isAntigravityEvictAndRetryError(detail)) {
+                    pool.evictConnection(input.connection.id);
+                    shouldEvictAndRetry = true;
+                  }
+                  const code = classifyAntigravityError(detail, error.protocolCode);
+                  if (code === 'MODEL_CONTEXT_OVERFLOW') {
+                    return new RunError(code, 'unexecuted', true, {
+                      reason: 'CONTEXT_LENGTH_EXCEEDED',
+                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                    });
+                  }
+                  if (code === 'MODEL_SESSION_REFUSED') {
+                    return new RunError(code, 'unexecuted', true);
+                  }
+                  if (code === 'MODEL_UPSTREAM_TEMPORARY') {
+                    return new RunError(
+                      code,
+                      hadSideEffect ? 'failed' : 'unexecuted',
+                      !hadSideEffect,
+                      detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : undefined,
+                    );
+                  }
+                  const validationUrl = detail ? extractAntigravityValidationUrl(detail) : undefined;
+                  if (validationUrl || /VALIDATION_REQUIRED|verify_account/iu.test(detail ?? '')) {
+                    return new RunError('MODEL_AUTH_REQUIRED', 'failed', false, {
+                      reason: 'VALIDATION_REQUIRED',
+                      ...(validationUrl ? { validationUrl } : {}),
+                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                    });
+                  }
+                  return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
+                }
+                if (error instanceof HostError) {
+                  if (error.code === 'MODEL_UPSTREAM_TEMPORARY') {
+                    return new RunError(
+                      error.code,
+                      hadSideEffect ? 'failed' : 'unexecuted',
+                      !hadSideEffect,
+                      error.details,
+                    );
+                  }
+                  return new RunError(error.code, 'failed', false);
+                }
+                const fallbackDetail = error instanceof Error ? error.message : String(error ?? '');
+                if (fallbackDetail && isAntigravityEvictAndRetryError(fallbackDetail)) {
+                  pool.evictConnection(input.connection.id);
+                  shouldEvictAndRetry = true;
+                }
+                if (fallbackDetail && classifyAntigravityError(fallbackDetail) === 'MODEL_UPSTREAM_TEMPORARY') {
+                  return new RunError(
+                    'MODEL_UPSTREAM_TEMPORARY',
+                    hadSideEffect ? 'failed' : 'unexecuted',
+                    !hadSideEffect,
+                    {
+                      protocolMessage: redactText(fallbackDetail, { maxLength: 512 }),
+                    },
                   );
                 }
-                throw error;
-              }
-            }
-          },
-          classifyError: (error) => {
-            if (error instanceof RunError) return error;
-            if (error instanceof ProtocolError) {
-              const detail = error.protocolMessage ?? error.message;
-              const code = classifyAntigravityError(detail, error.protocolCode);
-              if (code === 'MODEL_CONTEXT_OVERFLOW') {
-                return new RunError(code, 'unexecuted', true, {
-                  reason: 'CONTEXT_LENGTH_EXCEEDED',
-                  ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                });
-              }
-              if (code === 'MODEL_SESSION_REFUSED') {
-                return new RunError(code, 'unexecuted', true);
-              }
-              if (code === 'MODEL_UPSTREAM_TEMPORARY') {
-                return new RunError(
-                  code,
-                  hadSideEffect ? 'failed' : 'unexecuted',
-                  !hadSideEffect,
-                  detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : undefined,
-                );
-              }
-              const validationUrl = detail ? extractAntigravityValidationUrl(detail) : undefined;
-              if (validationUrl || /VALIDATION_REQUIRED|verify_account/iu.test(detail ?? '')) {
-                return new RunError('MODEL_AUTH_REQUIRED', 'failed', false, {
-                  reason: 'VALIDATION_REQUIRED',
-                  ...(validationUrl ? { validationUrl } : {}),
-                  ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                });
-              }
-              return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
-            }
-            if (error instanceof HostError) {
-              if (error.code === 'MODEL_UPSTREAM_TEMPORARY') {
-                return new RunError(error.code, hadSideEffect ? 'failed' : 'unexecuted', !hadSideEffect, error.details);
-              }
-              return new RunError(error.code, 'failed', false);
-            }
-            const fallbackDetail = error instanceof Error ? error.message : String(error ?? '');
-            if (fallbackDetail && classifyAntigravityError(fallbackDetail) === 'MODEL_UPSTREAM_TEMPORARY') {
-              return new RunError('MODEL_UPSTREAM_TEMPORARY', hadSideEffect ? 'failed' : 'unexecuted', !hadSideEffect, {
-                protocolMessage: redactText(fallbackDetail, { maxLength: 512 }),
-              });
-            }
-            return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
-          },
-          resolveAccountFingerprint: () => {
-            if (input.connection.accountFingerprint) return input.connection.accountFingerprint;
-            if (!preparedState) return undefined;
-            const seed =
-              preparedState.email ??
-              (isApiKey
-                ? `apikey:${input.connection.id}`
-                : `${input.connection.authMode ?? 'subscription'}:${preparedState.sourceGeminiDir ?? preparedState.geminiDir}`);
-            return profiles.fingerprintFromState(seed);
-          },
-        },
-        pool,
-      );
+                return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
+              },
+              resolveAccountFingerprint: () => {
+                if (input.connection.accountFingerprint) return input.connection.accountFingerprint;
+                if (!preparedState) return undefined;
+                const seed =
+                  preparedState.email ??
+                  (isApiKey
+                    ? `apikey:${input.connection.id}`
+                    : `${input.connection.authMode ?? 'subscription'}:${preparedState.sourceGeminiDir ?? preparedState.geminiDir}`);
+                return profiles.fingerprintFromState(seed);
+              },
+            },
+            pool,
+          );
+        } catch (err) {
+          if (
+            shouldEvictAndRetry &&
+            !hadSideEffect &&
+            !input.signal.aborted &&
+            retryAttempt < MAX_TRANSIENT_EVICT_RETRIES
+          ) {
+            pool.evictConnection(input.connection.id);
+            continue;
+          }
+          throw err;
+        }
+      }
     },
     evictConnection(connectionId: string) {
       pool.evictConnection(connectionId);

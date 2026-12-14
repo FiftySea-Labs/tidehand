@@ -59,7 +59,7 @@ import {
   writeUpdateInstallRecord,
 } from './desktop/update-install-guard';
 import type { UpdateSystemIdleState } from './desktop/update-readiness';
-import { createWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
+import { bindWakePowerMonitor, createDesktopWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
 import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
@@ -1053,23 +1053,13 @@ async function startDesktopApp() {
   });
   syncTrayState();
 
-  wakeCoordinator = createWakeCoordinator({
-    onPause: () => {
-      host?.diagnostics.markSuspended();
-      host?.pause();
-      void remoteClients?.onSystemSuspend();
-      syncTrayState();
-    },
-    onResume: () => {
-      resetModelProxyCache();
-      host?.diagnostics.markResumed();
-      host?.resume();
-      host?.onChannelsSystemResume();
-      host?.updates.onSystemResume();
-      void remoteClients?.onSystemResume();
-      syncTrayState();
-    },
+  wakeCoordinator = createDesktopWakeCoordinator({
+    getHost: () => host,
+    getRemoteClients: () => remoteClients,
+    resetModelProxyCache,
+    syncTrayState,
     isOnline: () => net.isOnline(),
+    getSystemIdleTimeSec: () => powerMonitor.getSystemIdleTime(),
   });
 
   app.on('child-process-gone', (_event, details) => {
@@ -1115,8 +1105,7 @@ async function startDesktopApp() {
       broadcastToWindows({ appearance: appearance.getSnapshot() });
     }
   });
-  powerMonitor.on('suspend', () => wakeCoordinator?.suspend());
-  powerMonitor.on('resume', () => wakeCoordinator?.resume());
+  if (wakeCoordinator) bindWakePowerMonitor(wakeCoordinator, powerMonitor);
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });

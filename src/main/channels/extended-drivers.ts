@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
   ChannelBotIdentity,
@@ -245,20 +246,26 @@ export class DiscordChannelDriver implements ChannelDriver {
   }
 
   async sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }> {
-    const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${this.botToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        content: text.slice(0, 2000),
-        ...(replyToMessageId ? { message_reference: { message_id: replyToMessageId } } : {}),
-      }),
-    });
-    const data = (await res.json()) as { id?: string };
-    if (!res.ok) throw new Error(`Discord send failed (${res.status})`);
-    return { messageId: data.id };
+    const parts = chunkChannelText(text, { maxChars: 1900 });
+    const chunks = parts.length > 0 ? parts : [text.slice(0, 1900)];
+    let lastId: string | undefined;
+    for (const chunk of chunks) {
+      const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${this.botToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          content: chunk,
+          ...(replyToMessageId && !lastId ? { message_reference: { message_id: replyToMessageId } } : {}),
+        }),
+      });
+      const data = (await res.json()) as { id?: string };
+      if (!res.ok) throw new Error(`Discord send failed (${res.status})`);
+      lastId = data.id;
+    }
+    return { messageId: lastId };
   }
 
   async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {

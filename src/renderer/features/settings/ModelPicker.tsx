@@ -89,6 +89,7 @@ export function ModelPicker(props: {
   selection?: ModelSelection;
   showClear?: boolean;
   requireTools?: boolean;
+  excludeOptInEfforts?: boolean;
   autoOpen?: boolean;
   onChange: (selection?: ModelSelection) => void;
 }) {
@@ -370,7 +371,8 @@ export function ModelPicker(props: {
   const efforts = () => [
     ...new Set(
       [...selectedModels().flatMap((model) => model.efforts ?? []), props.selection?.effort].filter(
-        (effort): effort is string => !!effort,
+        (effort): effort is string =>
+          !!effort && (!props.excludeOptInEfforts || effort.trim().toLowerCase() !== 'persistent'),
       ),
     ),
   ];

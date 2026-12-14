@@ -1002,7 +1002,7 @@ rl.on('line', (line) => {
 // 6. R8-P1-6 & R8-P2-3: Claude steer lifecycle, priority: "now", reply/finishing queue fallback
 // ============================================================================
 
-test('R8-P1-6 & R8-P2-3: Claude native client injects priority:now while working/in-tool and returns ok:false during reply or final message_stop', async () => {
+test('R8-P1-6 & R8-P2-3: Claude native client injects priority:now while thinking, omits it during tool execution, and returns ok:false during reply or final message_stop', async () => {
   const base = mkdtempSync(join(tmpdir(), 'tidehand-r8-steer-'));
   const receivedFrames: Data[] = [];
   const fakeCli = writeFakeCli(
@@ -1089,7 +1089,7 @@ rl.on('line', (line) => {
       }
       if (event.type === 'tool_boundary' && !sentToolSteer) {
         sentToolSteer = true;
-        // After tool_use + message_stop, tool execution is still active: steer must succeed with `priority: 'now'`.
+        // After tool_use + message_stop, tool execution is active: steer must succeed without priority: 'now' so active tools are not aborted.
         setTimeout(() => {
           void client.call('steer', { prompt: 'steer-during-tool' }).then((res) => {
             assert.equal(res.ok, true);
@@ -1135,7 +1135,7 @@ rl.on('line', (line) => {
     }));
     assert.deepEqual(steers, [
       { content: 'steer-working', priority: 'now' },
-      { content: 'steer-during-tool', priority: 'now' },
+      { content: 'steer-during-tool', priority: null },
     ]);
   } finally {
     client.close();

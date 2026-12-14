@@ -174,6 +174,17 @@ function countIndexedRecords(store: Store, spec: Pick<IndexedQuerySpec, 'scope' 
 }
 
 /**
+ * Queries persisted `schedule_occurrences` rows filtered by `scheduleId` in SQL
+ * rather than scanning every schedule's history in memory.
+ */
+export function listScheduleOccurrencesByScheduleId<T extends Item>(store: Store, scheduleId: string): T[] {
+  return executeIndexedQuery<T>(store, {
+    scope: STORE_TABLES.schedule_occurrences,
+    where: [{ op: 'eq', path: 'scheduleId', value: scheduleId }],
+  });
+}
+
+/**
  * Queries a page of BOT conversation messages using the partial expression index
  * `idx_records_messages_session_seq` (O(log N + limit) instead of full-table scan).
  */
