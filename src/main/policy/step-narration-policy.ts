@@ -29,15 +29,18 @@ export const NON_ARCHIVING_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const TOOL_NAMESPACE_PREFIXES = [
+  'meta.',
   'presentation.',
   'settings.',
   'schedule.',
   'schedules.',
   'memory.',
+  'memory_history.',
   'proactive.',
   'skills.',
   'flow.',
   'flows.',
+  'flow_bot.',
   'mcp__tidehand__',
   'mcp_tidehand_',
   'mcp_tidehand.',
@@ -54,19 +57,78 @@ const DELIVERY_PROSE_MIN_LIST_ITEMS = 3;
 
 const MARKDOWN_HEADING_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/m;
 const MARKDOWN_TABLE_DIVIDER_RE = /^[ \t]{0,3}\|?[ \t]*:?-{3,}:?[ \t]*\|[-:| \t]*$/m;
-const MARKDOWN_LIST_ITEM_RE = /^[ \t]{0,3}(?:[-*+][ \t]+|\d{1,3}[.)][ \t]+)\S/gm;
+const MARKDOWN_LIST_ITEM_RE = /^[ \t]{0,3}(?:[-*+•][ \t]+|\d{1,3}(?:[.)][ \t]+|、[ \t]*))\S/gm;
 const MARKDOWN_IMAGE_RE = /!\[[^\]\n]*\]\([^)\s]+(?:\s[^)]*)?\)/;
 const HTML_IMAGE_RE = /<img(?=[\s/>])[^<>]*\ssrc\s*=\s*["']?[^\s"'<>]+[^<>]*>/i;
 const RAW_TOOL_MARKUP_RE = /<(?:invoke|tool_call|minimax:tool_call|function_calls|antml:invoke)\b|\]<\]minimax\[>\[/i;
 
 function stripToolNamespace(raw: string): string {
-  const trimmed = raw.trim();
-  for (const prefix of TOOL_NAMESPACE_PREFIXES) {
-    if (trimmed.startsWith(prefix)) {
-      return trimmed.slice(prefix.length);
+  let current = raw.trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const prefix of TOOL_NAMESPACE_PREFIXES) {
+      if (current.startsWith(prefix)) {
+        current = current.slice(prefix.length);
+        changed = true;
+        break;
+      }
     }
   }
-  return trimmed;
+  return current;
+}
+
+/**
+ * Strips fenced Markdown code blocks (` ``` ` / `~~~`) line-by-line so comments like `# foo`
+ * or example tags inside code fences are not misclassified as Markdown headings or raw leaks.
+ */
+function stripFencedCodeBlocks(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let activeFenceChar: '`' | '~' | null = null;
+  let activeFenceLen = 0;
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!activeFenceChar) {
+      const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (openMatch) {
+        activeFenceChar = openMatch[1]![0] as '`' | '~';
+        activeFenceLen = openMatch[1]!.length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeMatch = activeFenceChar === '`' ? /^(`{3,})[ \t]*$/.exec(trimmed) : /^(~{3,})[ \t]*$/.exec(trimmed);
+      if (closeMatch && closeMatch[1]!.length >= activeFenceLen) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * Strips inline Markdown backtick code spans so technical prose quoting `` `<tool_call>` ``
+ * or `` `<invoke>` `` is not mistaken for leaked raw tool-call XML.
+ */
+function stripInlineCodeSpans(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let tickLen = 1;
+      while (i + tickLen < text.length && text[i + tickLen] === '`') tickLen += 1;
+      const closing = text.indexOf('`'.repeat(tickLen), i + tickLen);
+      if (closing !== -1) {
+        i = closing + tickLen;
+        continue;
+      }
+    }
+    out += text[i];
+    i += 1;
+  }
+  return out;
 }
 
 /**
@@ -100,7 +162,7 @@ export function collectNonArchivingToolContext(
 } {
   const exposedNonArchivingNames = collectExposedNonArchivingToolNames(bridge);
   const exposedToolCallNames = new Set<string>();
-  for (const wrapper of ['tool_call', 'invoke_flow_tool'] as const) {
+  for (const wrapper of ['tool_call', 'invoke_flow_tool', 'tidehand_run_tool'] as const) {
     const alias = bridge?.exposedNameFor?.(wrapper);
     if (typeof alias === 'string' && alias.trim()) {
       exposedToolCallNames.add(alias.trim());
@@ -121,7 +183,7 @@ export function isToolCallWrapperName(
   const trimmed = rawName.trim();
   if (!trimmed) return false;
   const stripped = stripToolNamespace(trimmed);
-  if (stripped === 'tool_call' || stripped === 'invoke_flow_tool') return true;
+  if (stripped === 'tool_call' || stripped === 'invoke_flow_tool' || stripped === 'tidehand_run_tool') return true;
   return Boolean(
     exposedToolCallNames &&
       exposedToolCallNames.size > 0 &&
@@ -160,7 +222,9 @@ export function isNonArchivingToolName(
         ? input.name.trim()
         : typeof input.toolName === 'string' && input.toolName.trim()
           ? input.toolName.trim()
-          : undefined;
+          : typeof input.tool === 'string' && input.tool.trim()
+            ? input.tool.trim()
+            : undefined;
     if (wrappedTarget) {
       return isNonArchivingToolName(wrappedTarget, undefined, exposedNonArchivingNames, exposedToolCallNames);
     }
@@ -180,13 +244,17 @@ export function isDeliveryProseText(text: string | undefined): boolean {
   if (!text || typeof text !== 'string') return false;
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
-  if (RAW_TOOL_MARKUP_RE.test(trimmed)) return false;
+  const proseWithoutFences = stripFencedCodeBlocks(trimmed);
+  const proseWithoutCode = stripInlineCodeSpans(proseWithoutFences);
+  if (RAW_TOOL_MARKUP_RE.test(proseWithoutCode)) return false;
   if (trimmed.length >= DELIVERY_PROSE_MIN_LENGTH) return true;
-  if (MARKDOWN_HEADING_RE.test(trimmed)) return true;
-  if (MARKDOWN_IMAGE_RE.test(trimmed) || HTML_IMAGE_RE.test(trimmed)) return true;
-  if (trimmed.length >= DELIVERY_PROSE_TABLE_MIN_LENGTH && MARKDOWN_TABLE_DIVIDER_RE.test(trimmed)) return true;
+  if (MARKDOWN_HEADING_RE.test(proseWithoutFences)) return true;
+  if (MARKDOWN_IMAGE_RE.test(proseWithoutFences) || HTML_IMAGE_RE.test(proseWithoutFences)) return true;
+  if (trimmed.length >= DELIVERY_PROSE_TABLE_MIN_LENGTH && MARKDOWN_TABLE_DIVIDER_RE.test(proseWithoutFences)) {
+    return true;
+  }
   if (trimmed.length >= DELIVERY_PROSE_LIST_MIN_LENGTH) {
-    const listItems = trimmed.match(MARKDOWN_LIST_ITEM_RE);
+    const listItems = proseWithoutFences.match(MARKDOWN_LIST_ITEM_RE);
     if ((listItems?.length ?? 0) >= DELIVERY_PROSE_MIN_LIST_ITEMS) return true;
   }
   return false;

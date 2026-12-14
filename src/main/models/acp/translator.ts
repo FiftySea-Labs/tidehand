@@ -216,6 +216,8 @@ export class AcpUpdateTranslator {
         structuredServer === 'tidehand' ||
         isToolCallWrapperName(machineName ?? title, this.toolCallExposedNames) ||
         isToolCallWrapperName(displayTitle, this.toolCallExposedNames);
+      const structuredArgs = record(rawInput.Arguments ?? rawInput.arguments);
+      const structuredInput = Object.keys(structuredArgs).length > 0 ? structuredArgs : rawInput;
       const preserveProse =
         shouldPreserveProseBeforeTool({
           toolName: machineName ?? title,
@@ -226,7 +228,12 @@ export class AcpUpdateTranslator {
         }) ||
         isNonArchivingToolName(displayTitle, rawInput, this.nonArchivingExposedNames, this.toolCallExposedNames) ||
         (allowStructuredToolLookup &&
-          isNonArchivingToolName(structuredTool, rawInput, this.nonArchivingExposedNames, this.toolCallExposedNames));
+          isNonArchivingToolName(
+            structuredTool,
+            structuredInput,
+            this.nonArchivingExposedNames,
+            this.toolCallExposedNames,
+          ));
       if (preserveProse) {
         if (this.text.trim().length > 0) {
           this.needsParagraphBreak = true;

@@ -224,15 +224,20 @@ rl.on('line', (line) => {
     const turnId = 'turn-1';
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: '## 更新检查结论\\n当前已是最新版。' } });
-    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: '## 更新检查结论\\n当前已是最新版。' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: '更新入口如下： ' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: '更新入口如下： ' } } });
+    send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'dyn-1', type: 'dynamicToolCall' } } });
+    send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'cmp-1', type: 'contextCompaction' } } });
     send({ id: 'srv-call-1', method: 'item/tool/call', params: { threadId: 'thr-1', turnId, callId: 'c1', tool: 'open_settings_link', arguments: { scope: 'settings', page: 'updates' } } });
   } else if (msg.id === 'srv-call-1') {
     const turnId = 'turn-1';
-    send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'cmd-1', type: 'commandExecution', name: 'run_shell' } } });
     send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-2', delta: '**待核实**：无灰度 feed。' } });
-    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage', text: '**待核实**：无灰度 feed。' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-2', delta: '## 补充结论\\n当前已是最新版。' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage', text: '## 补充结论\\n当前已是最新版。' } } });
+    send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'cmd-1', type: 'commandExecution', name: 'run_shell' } } });
+    send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-3', type: 'agentMessage' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-3', delta: '**待核实**：无灰度 feed。' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-3', type: 'agentMessage', text: '**待核实**：无灰度 feed。' } } });
     send({ method: 'turn/completed', params: { threadId: 'thr-1', turnId, turn: { id: turnId, status: 'completed' } } });
   }
 });
@@ -242,6 +247,7 @@ rl.on('line', (line) => {
 
     const codex = createCodex(processes, join(dir, 'codex-profiles'), undefined, async () => fakeCodex);
     let codexArchiveCount = 0;
+    const codexStreamed: string[] = [];
     const codexConn: Connection = {
       id: 'c-codex-prose-guard',
       version: 1,
@@ -272,15 +278,21 @@ rl.on('line', (line) => {
       signal: new AbortController().signal,
       sent: () => {},
       accepted: () => {},
-      delta: () => {},
+      delta: (chunk) => codexStreamed.push(chunk),
       archiveInterimText: () => {
         codexArchiveCount += 1;
       },
       ask: async () => ({}),
       callTool: async () => ({ ok: true }),
     });
-    assert.equal(codexArchiveCount, 0, 'Codex must preserve prose on open_settings_link and delivery-prose heading');
-    assert.equal(codexOut.text, '## 更新检查结论\n当前已是最新版。\n\n**待核实**：无灰度 feed。');
+    assert.equal(
+      codexArchiveCount,
+      0,
+      'Codex must preserve short lead-in across dynamicToolCall/contextCompaction item/started and open_settings_link',
+    );
+    const expectedCodexText = '更新入口如下： \n\n## 补充结论\n当前已是最新版。\n\n**待核实**：无灰度 feed。';
+    assert.equal(codexOut.text, expectedCodexText, 'Codex finalizeText must preserve \\n\\n even after trailing space');
+    assert.equal(codexStreamed.join(''), expectedCodexText, 'Codex live stream must match settled text byte-for-byte');
 
     // 3. Claude harness
     const fakeClaude = join(dir, 'fake-claude');
@@ -441,13 +453,15 @@ rl.on('line', (line) => {
       },
       {
         bridge: {
-          exposedNames: new Set(['tidehand_12', 'tidehand_13']),
+          exposedNames: new Set(['tidehand_0', 'tidehand_12', 'tidehand_13']),
           exposedNameFor: (name: string) =>
-            name === 'open_settings_link'
-              ? 'tidehand_12'
-              : name === 'schedule_set_open_item'
-                ? 'tidehand_13'
-                : undefined,
+            name === 'tool_call'
+              ? 'tidehand_0'
+              : name === 'open_settings_link'
+                ? 'tidehand_12'
+                : name === 'schedule_set_open_item'
+                  ? 'tidehand_13'
+                  : undefined,
         } as unknown as NonNullable<ConstructorParameters<typeof AcpUpdateTranslator>[1]>['bridge'],
       },
     );
@@ -455,6 +469,22 @@ rl.on('line', (line) => {
     translator.handle({ sessionUpdate: 'tool_call', toolCallId: 'a1', name: 'read_file' });
     assert.equal(acpArchiveCount, 1, 'brief chatter before read_file archives');
 
+    translator.handle({ sessionUpdate: 'agent_message_chunk', content: { text: '更新入口如下：' } });
+    translator.handle({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'a1b',
+      name: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'tidehand',
+        ToolName: 'tidehand_0',
+        Arguments: { name: 'open_settings_link', arguments: { page: 'updates' } },
+      },
+    });
+    assert.equal(
+      acpArchiveCount,
+      1,
+      'ACP structured call_mcp_tool wrapping tidehand_0(open_settings_link) must unwrap nested Arguments and preserve lead-in prose',
+    );
     translator.handle({ sessionUpdate: 'agent_message_chunk', content: { text: '## 筛选结论\n已完成复核。' } });
     translator.handle({ sessionUpdate: 'tool_call', toolCallId: 'a2', name: 'tidehand_12' });
     translator.handle({ sessionUpdate: 'tool_call', toolCallId: 'a3', name: 'tidehand_13' });
@@ -462,7 +492,7 @@ rl.on('line', (line) => {
     translator.handle({ sessionUpdate: 'agent_message_chunk', content: { text: '**待核实**：无。' } });
     translator.finish();
     assert.equal(acpArchiveCount, 1, 'open_settings_link, schedule_set_open_item, and delivery prose must not archive');
-    assert.equal(translator.accumulatedText, '## 筛选结论\n已完成复核。\n\n**待核实**：无。');
+    assert.equal(translator.accumulatedText, '更新入口如下：\n\n## 筛选结论\n已完成复核。\n\n**待核实**：无。');
   } finally {
     processes.close();
     rmSync(dir, { recursive: true, force: true });

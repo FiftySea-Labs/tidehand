@@ -28,7 +28,11 @@ import {
   formatCodexTurnText,
   parseCodexHandle,
 } from './codex-prompt';
-import { classifyCodexTurnFailure, extractCodexItemObservationEvent } from './codex-item-events';
+import {
+  classifyCodexTurnFailure,
+  extractCodexItemObservationEvent,
+  isCodexNonArchivingItemType,
+} from './codex-item-events';
 import { codexProfiles } from './codex-profile';
 import * as codexPerms from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
@@ -507,7 +511,7 @@ export function createCodex(
             const currentParts = currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '').filter(Boolean);
             let joinedCurrent = '';
             for (const part of currentParts) {
-              if (joinedCurrent && !/\s$/u.test(joinedCurrent) && !/^\s/u.test(part)) {
+              if (joinedCurrent && !joinedCurrent.endsWith('\n') && !part.startsWith('\n')) {
                 joinedCurrent += `\n\n${part}`;
               } else {
                 joinedCurrent += part;
@@ -722,13 +726,7 @@ export function createCodex(
               if (observedItemEvent) input.onEvent?.(observedItemEvent);
               const rawItem = record(params.item);
               const itemType = str(rawItem.type);
-              if (
-                frame.method === 'item/started' &&
-                itemType &&
-                itemType !== 'agentMessage' &&
-                itemType !== 'reasoning' &&
-                itemType !== 'userMessage'
-              ) {
+              if (frame.method === 'item/started' && itemType && !isCodexNonArchivingItemType(itemType)) {
                 const rawToolName = str(rawItem.tool) ?? str(rawItem.name);
                 const mappedTool = rawToolName ? toolByExposedName.get(rawToolName) : undefined;
                 const rawToolArgs = record(rawItem.arguments ?? rawItem.input);
