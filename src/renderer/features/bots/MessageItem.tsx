@@ -10,6 +10,7 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -87,11 +88,11 @@ export function MessageItem(props: {
   const [editText, setEditText] = createSignal('');
   const [showCompactionSummary, setShowCompactionSummary] = createSignal(false);
   const [moreOpen, setMoreOpen] = createSignal(false);
+  const [moreAnchorEl, setMoreAnchorEl] = createSignal<HTMLButtonElement | undefined>(undefined);
   const [shareMenuOpen, setShareMenuOpen] = createSignal(false);
   const [delegationExpanded, setDelegationExpanded] = createSignal(false);
   const [userExpanded, setUserExpanded] = createSignal(false);
   const [assistantFolded, setAssistantFolded] = createSignal(false);
-  let moreWrapRef: HTMLDivElement | undefined;
 
   // Auto-expand collapsed user/assistant messages when find-in-conversation matches them.
   createEffect(
@@ -103,25 +104,6 @@ export function MessageItem(props: {
       }
     },
   );
-
-  createEffect(moreOpen, (open) => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (moreWrapRef && !moreWrapRef.contains(event.target as Node)) setMoreOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setMoreOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  });
 
   async function copyMessage() {
     try {
@@ -363,96 +345,105 @@ export function MessageItem(props: {
                       </button>
                     </Show>
                     <Show when={hasUserOverflow()}>
-                      <div ref={moreWrapRef} class="msg-more-wrap">
+                      <div class="msg-more-wrap">
                         <button
                           type="button"
                           class="msg-action-btn msg-action-more-btn"
                           aria-expanded={moreOpen() ? 'true' : 'false'}
                           aria-haspopup="menu"
                           title={t('common.action.moreActions')}
-                          onClick={() => setMoreOpen((v) => !v)}
+                          onClick={(event) => {
+                            setMoreAnchorEl(event.currentTarget);
+                            setMoreOpen((v) => !v);
+                          }}
                         >
                           <Icon name="more" size="md" />
                         </button>
-                        <Show when={moreOpen()}>
-                          <div role="menu" class="action-popover msg-more-menu msg-more-menu-end">
-                            <Show when={props.onSideQuestion}>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                class="nav-link"
-                                title={t('desktop.bots.sideQuestionAboutThis')}
-                                onClick={() => {
-                                  setMoreOpen(false);
-                                  props.onSideQuestion?.(props.message.text.slice(0, 1200));
-                                }}
-                              >
-                                <Icon name="help" size="sm" />
-                                <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
-                              </button>
-                            </Show>
-                            <Show when={!props.archived}>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                class="nav-link"
-                                title={t('desktop.bots.forkFromHere')}
-                                onClick={() => {
-                                  setMoreOpen(false);
-                                  props.onFork(props.message);
-                                }}
-                              >
-                                <Icon name="fork" size="sm" />
-                                <span>{t('desktop.bots.forkFromHere')}</span>
-                              </button>
-                            </Show>
-                            <Show when={!props.busy && !props.archived && props.onRewind}>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                class="nav-link"
-                                title={t('desktop.bots.rewindToHere')}
-                                onClick={() => {
-                                  setMoreOpen(false);
-                                  props.onRewind?.(props.message);
-                                }}
-                              >
-                                <Icon name="history" size="sm" />
-                                <span>{t('desktop.bots.rewindToHere')}</span>
-                              </button>
-                            </Show>
-                            <Show when={props.onShareText && props.onStartShareImage && canShareUser()}>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                class="nav-link"
-                                onClick={() => {
-                                  setMoreOpen(false);
-                                  props.onStartShareImage?.(props.message.id);
-                                }}
-                              >
-                                <Icon name="image" size="sm" />
-                                <span>{t('common.share.longImage')}</span>
-                              </button>
-                            </Show>
-                            <Show when={!props.busy && !props.archived}>
-                              <div class="msg-more-divider" />
-                              <button
-                                type="button"
-                                role="menuitem"
-                                class="nav-link danger-link"
-                                title={t('desktop.bots.deleteMessage')}
-                                onClick={() => {
-                                  setMoreOpen(false);
-                                  props.onDelete(props.message);
-                                }}
-                              >
-                                <Icon name="trash" size="sm" />
-                                <span>{t('desktop.bots.deleteMessage')}</span>
-                              </button>
-                            </Show>
-                          </div>
-                        </Show>
+                        <AnchoredMenuPortal
+                          open={moreOpen()}
+                          anchorEl={moreAnchorEl()}
+                          align="end"
+                          preferPlacement="up"
+                          minWidth={184}
+                          class="msg-more-menu"
+                          onClose={() => setMoreOpen(false)}
+                        >
+                          <Show when={props.onSideQuestion}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              title={t('desktop.bots.sideQuestionAboutThis')}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                props.onSideQuestion?.(props.message.text.slice(0, 1200));
+                              }}
+                            >
+                              <Icon name="help" size="sm" />
+                              <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
+                            </button>
+                          </Show>
+                          <Show when={!props.archived}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              title={t('desktop.bots.forkFromHere')}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                props.onFork(props.message);
+                              }}
+                            >
+                              <Icon name="fork" size="sm" />
+                              <span>{t('desktop.bots.forkFromHere')}</span>
+                            </button>
+                          </Show>
+                          <Show when={!props.busy && !props.archived && props.onRewind}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              title={t('desktop.bots.rewindToHere')}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                props.onRewind?.(props.message);
+                              }}
+                            >
+                              <Icon name="history" size="sm" />
+                              <span>{t('desktop.bots.rewindToHere')}</span>
+                            </button>
+                          </Show>
+                          <Show when={props.onShareText && props.onStartShareImage && canShareUser()}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              onClick={() => {
+                                setMoreOpen(false);
+                                props.onStartShareImage?.(props.message.id);
+                              }}
+                            >
+                              <Icon name="image" size="sm" />
+                              <span>{t('common.share.longImage')}</span>
+                            </button>
+                          </Show>
+                          <Show when={!props.busy && !props.archived}>
+                            <div class="msg-more-divider" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link danger-link"
+                              title={t('desktop.bots.deleteMessage')}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                props.onDelete(props.message);
+                              }}
+                            >
+                              <Icon name="trash" size="sm" />
+                              <span>{t('desktop.bots.deleteMessage')}</span>
+                            </button>
+                          </Show>
+                        </AnchoredMenuPortal>
                       </div>
                     </Show>
                   </div>
@@ -770,99 +761,106 @@ export function MessageItem(props: {
               </button>
             </Show>
             <Show when={hasBotOverflow()}>
-              <div ref={moreWrapRef} class="msg-more-wrap">
+              <div class="msg-more-wrap">
                 <button
                   type="button"
                   class="msg-action-btn msg-action-more-btn"
                   aria-expanded={moreOpen() ? 'true' : 'false'}
                   aria-haspopup="menu"
                   title={t('common.action.moreActions')}
-                  onClick={() => setMoreOpen((v) => !v)}
+                  onClick={(event) => {
+                    setMoreAnchorEl(event.currentTarget);
+                    setMoreOpen((v) => !v);
+                  }}
                 >
                   <Icon name="more" size="md" />
                 </button>
-                <Show when={moreOpen()}>
-                  <div role="menu" class="action-popover msg-more-menu">
-                    <Show when={canReadAloud()}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="nav-link"
-                        aria-pressed={isSpeakingThis() ? 'true' : 'false'}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          toggleSpeakMessage(props.message.id, props.message.text, {
-                            botId: props.bot.id,
-                            botName: props.bot.name,
-                            sessionId: props.sessionId,
-                          });
-                        }}
-                      >
-                        <Icon name={isSpeakingThis() ? 'stop' : 'volume'} size="sm" />
-                        <span>
-                          {isSpeakingThis() ? t('desktop.bots.stopReadingAloud') : t('desktop.bots.readAloud')}
-                        </span>
-                      </button>
-                    </Show>
-                    <Show when={props.onSideQuestion}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="nav-link"
-                        title={t('desktop.bots.sideQuestionAboutThis')}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          props.onSideQuestion?.(props.message.text.slice(0, 1200));
-                        }}
-                      >
-                        <Icon name="help" size="sm" />
-                        <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
-                      </button>
-                    </Show>
-                    <Show when={!props.archived}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="nav-link"
-                        title={t('desktop.bots.forkFromHere')}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          props.onFork(props.message);
-                        }}
-                      >
-                        <Icon name="fork" size="sm" />
-                        <span>{t('desktop.bots.forkFromHere')}</span>
-                      </button>
-                    </Show>
-                    <Show when={props.message.runId}>
-                      <a
-                        role="menuitem"
-                        class="nav-link"
-                        href={href(`runs/${props.message.runId}`)}
-                        onClick={() => setMoreOpen(false)}
-                      >
-                        <Icon name="terminal" size="sm" />
-                        <span>{t('desktop.base.runDetails')}</span>
-                      </a>
-                    </Show>
-                    <Show when={!props.busy && !props.archived}>
-                      <div class="msg-more-divider" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="nav-link danger-link"
-                        title={t('desktop.bots.deleteMessage')}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          props.onDelete(props.message);
-                        }}
-                      >
-                        <Icon name="trash" size="sm" />
-                        <span>{t('desktop.bots.deleteMessage')}</span>
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
+                <AnchoredMenuPortal
+                  open={moreOpen()}
+                  anchorEl={moreAnchorEl()}
+                  align="start"
+                  preferPlacement="up"
+                  minWidth={184}
+                  class="msg-more-menu"
+                  onClose={() => setMoreOpen(false)}
+                >
+                  <Show when={canReadAloud()}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="nav-link"
+                      aria-pressed={isSpeakingThis() ? 'true' : 'false'}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        toggleSpeakMessage(props.message.id, props.message.text, {
+                          botId: props.bot.id,
+                          botName: props.bot.name,
+                          sessionId: props.sessionId,
+                        });
+                      }}
+                    >
+                      <Icon name={isSpeakingThis() ? 'stop' : 'volume'} size="sm" />
+                      <span>{isSpeakingThis() ? t('desktop.bots.stopReadingAloud') : t('desktop.bots.readAloud')}</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onSideQuestion}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="nav-link"
+                      title={t('desktop.bots.sideQuestionAboutThis')}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        props.onSideQuestion?.(props.message.text.slice(0, 1200));
+                      }}
+                    >
+                      <Icon name="help" size="sm" />
+                      <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
+                    </button>
+                  </Show>
+                  <Show when={!props.archived}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="nav-link"
+                      title={t('desktop.bots.forkFromHere')}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        props.onFork(props.message);
+                      }}
+                    >
+                      <Icon name="fork" size="sm" />
+                      <span>{t('desktop.bots.forkFromHere')}</span>
+                    </button>
+                  </Show>
+                  <Show when={props.message.runId}>
+                    <a
+                      role="menuitem"
+                      class="nav-link"
+                      href={href(`runs/${props.message.runId}`)}
+                      onClick={() => setMoreOpen(false)}
+                    >
+                      <Icon name="terminal" size="sm" />
+                      <span>{t('desktop.base.runDetails')}</span>
+                    </a>
+                  </Show>
+                  <Show when={!props.busy && !props.archived}>
+                    <div class="msg-more-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="nav-link danger-link"
+                      title={t('desktop.bots.deleteMessage')}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        props.onDelete(props.message);
+                      }}
+                    >
+                      <Icon name="trash" size="sm" />
+                      <span>{t('desktop.bots.deleteMessage')}</span>
+                    </button>
+                  </Show>
+                </AnchoredMenuPortal>
               </div>
             </Show>
           </div>

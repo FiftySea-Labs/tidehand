@@ -22,6 +22,7 @@ export function AnchoredMenuPortal(
     role?: 'menu' | 'dialog';
     ariaLabel?: string;
     align?: 'start' | 'end';
+    preferPlacement?: 'up' | 'down';
     minWidth?: number;
     maxHeight?: number;
     onClose: () => void;
@@ -56,6 +57,7 @@ export function AnchoredMenuPortal(
     anchorEl: HTMLElement | null | undefined,
     anchorPoint: AnchorPoint | undefined,
     align: 'start' | 'end' | undefined,
+    preferPlacement: 'up' | 'down' | undefined,
     minWidthOpt: number | undefined,
     maxHeightOpt: number | undefined,
   ) {
@@ -72,6 +74,7 @@ export function AnchoredMenuPortal(
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         align: anchorPoint ? 'start' : (align ?? 'end'),
+        preferPlacement: anchorPoint ? 'down' : preferPlacement,
         maxHeight: maxHeightOpt ?? 360,
       }),
     );
@@ -84,13 +87,16 @@ export function AnchoredMenuPortal(
         props.anchorEl,
         props.anchorPoint ? { x: props.anchorPoint.x, y: props.anchorPoint.y } : undefined,
         props.align,
+        props.preferPlacement,
         props.minWidth,
         props.maxHeight,
       ] as const,
-    ([isOpen, anchorEl, anchorPoint, align, minWidth, maxHeight]) => {
+    ([isOpen, anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight]) => {
       if (!isOpen) return;
-      reposition(anchorEl, anchorPoint, align, minWidth, maxHeight);
-      const raf = requestAnimationFrame(() => reposition(anchorEl, anchorPoint, align, minWidth, maxHeight));
+      reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+      const raf = requestAnimationFrame(() =>
+        reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight),
+      );
 
       const onPointerDown = (event: PointerEvent) => {
         const target = event.target as Node | null;

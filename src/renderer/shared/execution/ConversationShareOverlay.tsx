@@ -3,8 +3,9 @@ import {
   buildConversationShareHtml,
   renderMentionDisplayText,
 } from '@tidehand/composer-kit';
-import { type Accessor, createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { type Accessor, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
@@ -253,82 +254,76 @@ export function MessageSharePopoverButton(props: {
 }) {
   const { t } = usePreferences();
   const [open, setOpen] = createSignal(false);
-  let wrapRef: HTMLDivElement | undefined;
+  const [triggerEl, setTriggerEl] = createSignal<HTMLButtonElement | undefined>(undefined);
 
   const setMenuOpen = (next: boolean) => {
     setOpen(next);
     props.onOpenChange?.(next);
   };
 
-  createEffect(open, (isOpen) => {
-    if (!isOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (wrapRef && !wrapRef.contains(event.target as Node)) setMenuOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
+  onCleanup(() => {
+    if (open()) props.onOpenChange?.(false);
   });
 
   return (
-    <div ref={wrapRef} class="msg-share-wrap">
+    <div class="msg-share-wrap">
       <button
         type="button"
         class="msg-action-btn"
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="menu"
         title={t('common.action.share')}
-        onClick={() => setMenuOpen(!open())}
+        onClick={(event) => {
+          setTriggerEl(event.currentTarget);
+          setMenuOpen(!open());
+        }}
       >
         <Icon name="share" size="md" />
       </button>
-      <Show when={open()}>
-        <div role="menu" class={['action-popover msg-share-menu', { 'msg-share-menu-end': Boolean(props.alignEnd) }]}>
-          <button
-            type="button"
-            role="menuitem"
-            class="msg-share-item"
-            onClick={() => {
-              setMenuOpen(false);
-              props.onShareText();
-            }}
-          >
-            <span class="msg-share-item-icon">
-              <Icon name="file" size="sm" />
-            </span>
-            <span class="msg-share-item-copy">
-              <span class="msg-share-item-title">{t('common.share.text')}</span>
-              <span class="msg-share-item-desc">{t('common.share.textDesc')}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            class="msg-share-item"
-            onClick={() => {
-              setMenuOpen(false);
-              props.onShareLongImage();
-            }}
-          >
-            <span class="msg-share-item-icon">
-              <Icon name="image" size="sm" />
-            </span>
-            <span class="msg-share-item-copy">
-              <span class="msg-share-item-title">{t('common.share.longImage')}</span>
-              <span class="msg-share-item-desc">{t('common.share.longImageDesc')}</span>
-            </span>
-          </button>
-        </div>
-      </Show>
+      <AnchoredMenuPortal
+        open={open()}
+        anchorEl={triggerEl()}
+        align={props.alignEnd ? 'end' : 'start'}
+        preferPlacement="up"
+        minWidth={210}
+        class="msg-share-menu"
+        onClose={() => setMenuOpen(false)}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="msg-share-item"
+          onClick={() => {
+            setMenuOpen(false);
+            props.onShareText();
+          }}
+        >
+          <span class="msg-share-item-icon">
+            <Icon name="file" size="sm" />
+          </span>
+          <span class="msg-share-item-copy">
+            <span class="msg-share-item-title">{t('common.share.text')}</span>
+            <span class="msg-share-item-desc">{t('common.share.textDesc')}</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="msg-share-item"
+          onClick={() => {
+            setMenuOpen(false);
+            props.onShareLongImage();
+          }}
+        >
+          <span class="msg-share-item-icon">
+            <Icon name="image" size="sm" />
+          </span>
+          <span class="msg-share-item-copy">
+            <span class="msg-share-item-title">{t('common.share.longImage')}</span>
+            <span class="msg-share-item-desc">{t('common.share.longImageDesc')}</span>
+          </span>
+        </button>
+      </AnchoredMenuPortal>
     </div>
   );
 }

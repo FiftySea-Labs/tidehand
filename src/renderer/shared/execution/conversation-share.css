@@ -7,10 +7,7 @@
 }
 
 .action-popover.msg-share-menu {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
+  margin: 0;
   min-width: 210px;
   padding: 5px;
   border-radius: 12px;
@@ -20,11 +17,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.action-popover.msg-share-menu.msg-share-menu-end {
-  left: auto;
-  right: 0;
 }
 
 .msg-share-item {

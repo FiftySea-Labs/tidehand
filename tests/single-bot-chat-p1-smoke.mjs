@@ -325,7 +325,7 @@ try {
   // Fork from the assistant message via hover overflow menu
   await page.locator('.message-bot').first().hover();
   await page.locator('.message-bot .msg-action-more-btn').first().click();
-  await page.locator('.message-bot .msg-more-menu button[title="从此处分叉"]').click();
+  await page.locator('.msg-more-menu button[title="从此处分叉"]').click();
   await page.waitForTimeout(400);
   // Open SessionPopover to verify Fork badge and Export Markdown icon
   await page.locator('.session-popover-wrap > button').click();
