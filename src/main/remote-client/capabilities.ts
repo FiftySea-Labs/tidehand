@@ -1,4 +1,8 @@
-import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from '@tidehand/remote-protocol';
+import {
+  RELAY_MIGRATE_CAPABILITY,
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
+} from '@tidehand/remote-protocol';
 
 /**
  * Full capability set advertised by the Desktop Remote Client during E2EE session
@@ -31,6 +35,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'schedule-auto-session-v1',
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   WORKSPACE_SKILL_TRUST_CAPABILITY,
+  RELAY_MIGRATE_CAPABILITY,
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);

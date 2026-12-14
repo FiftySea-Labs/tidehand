@@ -518,6 +518,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'remote.syncSnapshot',
       'remote.pushRegister',
       'remote.pushUnregister',
+      'remote.ackRelayMigration',
       'remote.transferCommit',
       'remote.transferCancel',
       'search.global',

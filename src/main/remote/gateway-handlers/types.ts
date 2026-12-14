@@ -13,6 +13,8 @@ export interface RemoteDeviceContext {
   principalId?: string;
   transportMode?: 'lan' | 'overlay' | 'relay';
   capabilities?: ReadonlySet<string>;
+  /** Per-connection ownership token so stale session teardown never evicts a newer migrated session. */
+  sessionToken?: symbol;
 }
 
 export interface GatewayNativeActionContext {
@@ -31,6 +33,14 @@ export interface GatewayNativeActionContext {
   computePayloadEtag: (value: unknown) => string;
   negotiatedCapabilities: (deviceId: string) => Set<string>;
   notifyAclChanged: (principalId?: string) => void;
+  onRelayMigrationAck?: (
+    deviceId: string,
+    ack: {
+      revision: number;
+      status: 'applied' | 'blocked';
+      reason?: 'PINNED_TRANSPORT_UNAVAILABLE' | 'INVALID_ENDPOINT';
+    },
+  ) => void;
 }
 
 export type GatewayNativeActionHandler = (

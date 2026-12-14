@@ -9,6 +9,7 @@ import {
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
   type EffectiveAclView,
+  type RelayEndpointDescriptor,
   type RemoteLane,
   type RemoteTopic,
 } from './types';
@@ -34,6 +35,7 @@ export interface SessionReadyInfo {
   lanHint?: string;
   lanHints?: string[];
   overlayHints?: string[];
+  relayEndpoint?: RelayEndpointDescriptor;
 }
 
 export type TopicEventHandler = (event: Extract<RemoteMessage, { kind: 'topic.event' }>) => void;
@@ -180,6 +182,7 @@ export class RemoteRpcClient {
         ...(msg.lanHint ? { lanHint: msg.lanHint } : {}),
         ...(msg.lanHints?.length ? { lanHints: msg.lanHints } : {}),
         ...(msg.overlayHints?.length ? { overlayHints: msg.overlayHints } : {}),
+        ...(msg.relayEndpoint ? { relayEndpoint: msg.relayEndpoint } : {}),
       });
       return;
     }

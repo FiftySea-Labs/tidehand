@@ -37,6 +37,25 @@ export function createMobileHostManager(params: {
     else await params.secrets.setItemAsync(HOST_INDEX_KEY, JSON.stringify([...new Set(ids)]));
   }
 
+  // Serialize per-host credential read-modify-write updates so concurrent session.ready
+  // metadata refreshes (lanHint, overlayHints, relayEndpoint, hostName) never overwrite each other.
+  const credWriteQueues = new Map<string, Promise<unknown>>();
+  function serializeHostWrite<T>(hostId: string, work: () => Promise<T>): Promise<T> {
+    const prev = credWriteQueues.get(hostId) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    credWriteQueues.set(hostId, tail);
+    void tail.finally(() => {
+      if (credWriteQueues.get(hostId) === tail) {
+        credWriteQueues.delete(hostId);
+      }
+    });
+    return next;
+  }
+
   return {
     async listHosts(): Promise<PairedHostCredential[]> {
       const ids = await readHostIds();
@@ -73,21 +92,26 @@ export function createMobileHostManager(params: {
     async renameHost(hostId: string, alias: string): Promise<PairedHostCredential | null> {
       const trimmed = alias.trim();
       if (!trimmed) return null;
-      const cred = await creds.loadCredential(hostId);
-      if (!cred) return null;
-      const updated: PairedHostCredential = { ...cred, hostName: trimmed };
-      await creds.saveCredential(updated);
-      return updated;
+      return serializeHostWrite(hostId, async () => {
+        const cred = await creds.loadCredential(hostId);
+        if (!cred) return null;
+        if (cred.hostName === trimmed) return cred;
+        const updated: PairedHostCredential = { ...cred, hostName: trimmed };
+        await creds.saveCredential(updated, { setActive: false });
+        return updated;
+      });
     },
 
     async updateHostLanHint(hostId: string, lanHint: string): Promise<PairedHostCredential | null> {
       const trimmed = lanHint.trim();
       if (!trimmed) return null;
-      const cred = await creds.loadCredential(hostId);
-      if (!cred || cred.lanHint === trimmed) return cred;
-      const updated: PairedHostCredential = { ...cred, lanHint: trimmed };
-      await creds.saveCredential(updated);
-      return updated;
+      return serializeHostWrite(hostId, async () => {
+        const cred = await creds.loadCredential(hostId);
+        if (!cred || cred.lanHint === trimmed) return cred;
+        const updated: PairedHostCredential = { ...cred, lanHint: trimmed };
+        await creds.saveCredential(updated, { setActive: false });
+        return updated;
+      });
     },
 
     async updateHostOverlayHints(
@@ -95,15 +119,47 @@ export function createMobileHostManager(params: {
       overlayHints: readonly string[],
     ): Promise<PairedHostCredential | null> {
       const next = [...new Set(overlayHints.map((item) => item.trim()).filter(Boolean))].slice(0, 8);
-      const cred = await creds.loadCredential(hostId);
-      if (!cred) return null;
-      const prev = cred.overlayHints ?? [];
-      if (prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
-        return cred;
-      }
-      const updated: PairedHostCredential = { ...cred, overlayHints: next };
-      await creds.saveCredential(updated);
-      return updated;
+      return serializeHostWrite(hostId, async () => {
+        const cred = await creds.loadCredential(hostId);
+        if (!cred) return null;
+        const prev = cred.overlayHints ?? [];
+        if (prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+          return cred;
+        }
+        const updated: PairedHostCredential = { ...cred, overlayHints: next };
+        await creds.saveCredential(updated, { setActive: false });
+        return updated;
+      });
+    },
+
+    async updateHostRelayEndpoint(
+      hostId: string,
+      endpoint: { relayUrl: string; relayPin?: string; relayConfigRevision: number },
+    ): Promise<PairedHostCredential | null> {
+      const nextUrl = endpoint.relayUrl.trim();
+      const nextPin = endpoint.relayPin?.trim() || undefined;
+      return serializeHostWrite(hostId, async () => {
+        const cred = await creds.loadCredential(hostId);
+        if (!cred) return null;
+        if (
+          cred.relayUrl === nextUrl &&
+          (cred.relayPin || undefined) === nextPin &&
+          cred.relayConfigRevision === endpoint.relayConfigRevision
+        ) {
+          return cred;
+        }
+        const updated: PairedHostCredential = {
+          ...cred,
+          relayUrl: nextUrl,
+          relayConfigRevision: endpoint.relayConfigRevision,
+          ...(nextPin ? { relayPin: nextPin } : {}),
+        };
+        if (!nextPin) {
+          delete updated.relayPin;
+        }
+        await creds.saveCredential(updated, { setActive: false });
+        return updated;
+      });
     },
 
     /**

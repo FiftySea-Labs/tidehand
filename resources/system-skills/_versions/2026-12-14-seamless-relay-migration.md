@@ -1,0 +1,6 @@
+# 2026-12-14 · Seamless Zero-Re-Pair Relay Migration
+
+- Added `relay-migrate-v1` capability, `session.ready.relayEndpoint` handshake descriptor, `host:status` `relay.endpointUpdated` E2EE push, and `remote.ackRelayMigration` RPC acknowledgment so already-paired Mobile and Desktop-to-Desktop clients automatically migrate when a Host switches relays without re-scanning QR codes.
+- Added Make-Before-Break pre-warm cutover (`preWarmRelayClient` registration + `/v1/peers/admit-batch` before disconnecting the previous relay), LAN/Overlay handshake convergence, and a 15-minute auto-closing migration bridge for offline devices (auto-terminates when all active devices sync, supports immediate manual stop via `remote.stopRelayMigrationBridge`, and is strictly disabled on `lan_only`).
+- Added mobile anti-lockout guardrail rejecting self-signed `spkiPin` credential overwrites when running on older native binaries without `tidehand-pinned-transport`, plus quiet Desktop settings visibility for active migration bridge and per-device relay sync status.
+- Updated `docs/self-hosted-relay.md`, `resources/system-skills/tidehand-secrets-and-integrations/SKILL.md`, and `src/main/capabilities/product-catalog.ts` in sync.

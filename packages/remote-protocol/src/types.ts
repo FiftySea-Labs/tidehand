@@ -11,6 +11,37 @@ export const REMOTE_PRIVILEGE_ELEVATE_CAPABILITY = 'remote-privilege-elevate-v1'
 /** Capability advertised when host & client support workspace skill trust management (`skills.trustWorkspace`). */
 export const WORKSPACE_SKILL_TRUST_CAPABILITY = 'workspace-skill-trust-v1';
 
+/** Capability advertised when host & client support authenticated E2EE relay endpoint migration. */
+export const RELAY_MIGRATE_CAPABILITY = 'relay-migrate-v1';
+
+export type RelayEndpointMode = 'default' | 'custom' | 'lan_only';
+
+/**
+ * Authoritative host relay endpoint descriptor delivered exclusively inside the
+ * mutually authenticated E2EE channel (`session.ready` and `host:status` events).
+ * Never carries `registerSecret` or `hostToken`.
+ */
+export interface RelayEndpointDescriptor {
+  mode: RelayEndpointMode;
+  /** Canonical `https://...` (or loopback `http://...`) origin; empty string `""` when `mode === 'lan_only'`. */
+  url: string;
+  /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed bare IP:port relays. */
+  spkiPin?: string;
+  /** Monotonic positive integer bumped whenever host relay config changes. */
+  revision: number;
+  /** Host epoch timestamp (ms) when this revision was committed. */
+  updatedAt: number;
+}
+
+export type RelayMigrationAckStatus = 'applied' | 'blocked';
+export type RelayMigrationBlockedReason = 'PINNED_TRANSPORT_UNAVAILABLE' | 'INVALID_ENDPOINT';
+
+export interface RelayMigrationAckPayload {
+  revision: number;
+  status: RelayMigrationAckStatus;
+  reason?: RelayMigrationBlockedReason;
+}
+
 /** Maximum serialized frame size accepted on the remote wire (1 MiB). */
 export const MAX_FRAME_BYTES = 1024 * 1024;
 

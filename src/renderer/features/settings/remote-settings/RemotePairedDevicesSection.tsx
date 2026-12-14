@@ -99,6 +99,14 @@ export function RemotePairedDevicesSection(props: {
                       {' · '}
                       {t('desktop.settingsRemote.lastActive')}{' '}
                       {timestamp(device.lastSeenAt ?? device.pairedAt, props.locale)}
+                      <Show when={device.relaySyncStatus && device.relaySyncStatus !== 'synced'}>
+                        {' · '}
+                        {device.relaySyncStatus === 'needs_client_update'
+                          ? t('desktop.settingsRemote.deviceRelaySyncNeedsUpdate')
+                          : device.relaySyncStatus === 'legacy_repair_needed'
+                            ? t('desktop.settingsRemote.deviceRelaySyncLegacy')
+                            : t('desktop.settingsRemote.deviceRelaySyncPending')}
+                      </Show>
                     </p>
                   </div>
 

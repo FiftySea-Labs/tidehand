@@ -80,6 +80,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'dictation.transcribe',
   'remote.pushRegister',
   'remote.pushUnregister',
+  'remote.ackRelayMigration',
   'sidebarPrefs.togglePin',
   'sidebarPrefs.setSortMode',
   'sidebarPrefs.reorder',

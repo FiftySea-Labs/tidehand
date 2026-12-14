@@ -280,6 +280,32 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return true;
   }
 
+  function emitRelayEndpointUpdated(
+    deviceId: string,
+    payload: {
+      migrationId: string;
+      relayEndpoint: {
+        mode: 'default' | 'custom' | 'lan_only';
+        url: string;
+        spkiPin?: string;
+        revision: number;
+        updatedAt: number;
+      };
+      cutoverImminent: boolean;
+    },
+  ): boolean {
+    const state = devices.get(deviceId);
+    if (!state) return false;
+    state.sink({
+      kind: 'topic.event',
+      topic: 'host:status',
+      seq: nextSyntheticSeq(state, 'host:status'),
+      type: 'relay.endpointUpdated',
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    return true;
+  }
+
   function connectedDeviceIds(): string[] {
     return [...devices.keys()];
   }
@@ -858,6 +884,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     unsubscribe,
     evictUnauthorizedTopics,
     emitAclUpdated,
+    emitRelayEndpointUpdated,
     connectedDeviceIds,
     disconnectDevice,
     flushDeviceRunDeltas,

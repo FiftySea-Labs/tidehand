@@ -49,6 +49,7 @@ export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([
   'remote.setKeepAwake',
   'remote.setAllowPrivilegeElevation',
   'remote.setRelayMode',
+  'remote.stopRelayMigrationBridge',
   'remote.setRelayProxyMode',
   'remote.setDirectAccess',
   'remote.setRelayEnv',

@@ -346,6 +346,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               onTrustDiscoveredPin={(pending) => void actions.trustAndSaveDiscoveredPin(pending)}
               onProbeCustomRelay={() => void actions.probeCustomRelay()}
               onSaveCustomRelay={() => void actions.changeRelayMode('custom', customRelayDraft())}
+              onStopRelayMigrationBridge={() => void actions.stopRelayMigrationBridge()}
               onChangeRelayProxyMode={(mode) => void actions.changeRelayProxyMode(mode)}
               onToggleCustomBlindPush={(checked) => void actions.toggleCustomBlindPush(checked)}
               envProbeFeedback={envProbeFeedback()}

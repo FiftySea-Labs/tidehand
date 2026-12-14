@@ -9,6 +9,7 @@ import {
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  RELAY_MIGRATE_CAPABILITY,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   normalizeMobileClientContext,
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
@@ -16,6 +17,8 @@ import {
   WORKSPACE_SKILL_TRUST_CAPABILITY,
   RemoteProtocolError,
   resolveRemoteActionContract,
+  type RelayEndpointDescriptor,
+  type RelayMigrationAckPayload,
   type RemoteMessage,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
@@ -158,10 +161,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     SCHEDULE_AUTO_SESSION_CAPABILITY,
     REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
     WORKSPACE_SKILL_TRUST_CAPABILITY,
+    RELAY_MIGRATE_CAPABILITY,
   ];
   const defaultCapabilities = deps.pushService ? [...baseCapabilities, 'push-seal-v1'] : baseCapabilities;
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
+  const activeSessionTokens = new Map<string, symbol>();
+  let relayMigrationHooks:
+    | {
+        getRelayEndpoint: () => RelayEndpointDescriptor | undefined;
+        onRelayMigrationAck: (deviceId: string, ack: RelayMigrationAckPayload) => void;
+      }
+    | undefined;
   const inflightReads = new Map<string, Promise<HostResponse>>();
   const startedAt = now();
   let syncRevision = 1;
@@ -300,6 +311,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     computePayloadEtag,
     negotiatedCapabilities,
     notifyAclChanged: (principalId) => notifyAclChanged(principalId),
+    onRelayMigrationAck: (deviceId, ack) => relayMigrationHooks?.onRelayMigrationAck(deviceId, ack),
   };
 
   async function executeGatewayNativeAction(
@@ -783,6 +795,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         });
         return;
       }
+      if (device.sessionToken) {
+        activeSessionTokens.set(device.deviceId, device.sessionToken);
+      } else {
+        activeSessionTokens.delete(device.deviceId);
+      }
       deviceCapabilities.set(device.deviceId, agreed);
       eventBus.registerSink(device.deviceId, (ev) => send(ev), device.transportMode, agreed);
       const policy = resolvePolicyForDevice(device);
@@ -795,6 +812,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             .filter((item) => typeof item === 'string' && item.trim().length > 0)
             .slice(0, 8)
         : [];
+      const liveRelayEndpoint = agreed.has(RELAY_MIGRATE_CAPABILITY)
+        ? relayMigrationHooks?.getRelayEndpoint()
+        : undefined;
       send({
         kind: 'session.ready',
         protocolVersion: REMOTE_PROTOCOL_VERSION,
@@ -810,6 +830,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         effectiveAcl: projectEffectiveAcl(policy, deps.store),
         ...(liveLanHints[0] ? { lanHint: liveLanHints[0], lanHints: liveLanHints } : {}),
         ...(liveOverlayHints.length > 0 ? { overlayHints: liveOverlayHints } : {}),
+        ...(liveRelayEndpoint ? { relayEndpoint: liveRelayEndpoint } : {}),
       });
       return;
     }
@@ -930,7 +951,45 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     applyLiveAclToDevice(deviceId);
   }
 
-  function disconnectDevice(deviceId: string): void {
+  function setRelayMigrationHooks(
+    hooks:
+      | {
+          getRelayEndpoint: () => RelayEndpointDescriptor | undefined;
+          onRelayMigrationAck: (deviceId: string, ack: RelayMigrationAckPayload) => void;
+        }
+      | undefined,
+  ): void {
+    relayMigrationHooks = hooks;
+  }
+
+  function notifyRelayEndpointChanged(
+    relayEndpoint: RelayEndpointDescriptor,
+    migrationId: string,
+    cutoverImminent: boolean,
+  ): { notifiedDeviceIds: string[]; legacyDeviceIds: string[] } {
+    const notifiedDeviceIds: string[] = [];
+    const legacyDeviceIds: string[] = [];
+    for (const deviceId of eventBus.connectedDeviceIds()) {
+      const caps = deviceCapabilities.get(deviceId);
+      if (caps?.has(RELAY_MIGRATE_CAPABILITY)) {
+        if (eventBus.emitRelayEndpointUpdated(deviceId, { migrationId, relayEndpoint, cutoverImminent })) {
+          notifiedDeviceIds.push(deviceId);
+        }
+      } else {
+        legacyDeviceIds.push(deviceId);
+      }
+    }
+    return { notifiedDeviceIds, legacyDeviceIds };
+  }
+
+  function disconnectDevice(deviceId: string, expectedSessionToken?: symbol): void {
+    if (expectedSessionToken !== undefined) {
+      const currentToken = activeSessionTokens.get(deviceId);
+      if (currentToken !== undefined && currentToken !== expectedSessionToken) {
+        return;
+      }
+    }
+    activeSessionTokens.delete(deviceId);
     accessRevisions.bumpPeer(deviceId, 'disconnected');
     deviceCapabilities.delete(deviceId);
     eventBus.disconnectDevice(deviceId);
@@ -945,6 +1004,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
   }
 
   function close(): void {
+    activeSessionTokens.clear();
     deviceCapabilities.clear();
     inflightReads.clear();
     eventBus.close();
@@ -961,6 +1021,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     handleMessage,
     notifyAclChanged,
     notifyDeviceAclChanged,
+    setRelayMigrationHooks,
+    notifyRelayEndpointChanged,
     disconnectDevice,
     disconnectAllDevices,
     close,
