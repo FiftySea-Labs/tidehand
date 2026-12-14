@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import * as Sharing from 'expo-sharing';
 import type { VideoViewProps } from 'expo-video';
+import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -192,9 +192,7 @@ export function MobileVideoPlayer(props: {
     if (sharing) return;
     setSharing(true);
     try {
-      const available = await Sharing.isAvailableAsync().catch(() => false);
-      if (!available) return;
-      await Sharing.shareAsync(uri, {
+      await shareFileSafely(uri, {
         mimeType: mimeType || 'video/mp4',
         dialogTitle: name,
       });

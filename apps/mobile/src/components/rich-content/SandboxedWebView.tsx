@@ -1,0 +1,197 @@
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
+
+export type { WebViewMessageEvent };
+export type SandboxedWebViewHandle = WebView;
+import { getEffectiveAppState, subscribeEffectiveAppState } from '../../context/remote-app/appForegroundState';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useMobileLanguage } from '../../stores/remoteStores';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { Reicon } from '../Reicon';
+import {
+  createWebViewRecoveryMachine,
+  getSharedAndroidWebViewPool,
+  WEBVIEW_MEMORY_STORAGE_SHIM_JS,
+  type WebViewSlotPriority,
+} from './webViewBudget';
+
+export interface SandboxedWebViewProps extends WebViewProps {
+  /** Priority for Android's concurrent WebView slot pool (`modal` can evict an older `inline` preview). */
+  slotPriority?: WebViewSlotPriority;
+  /** Optional language override for recovery/placeholder labels. */
+  language?: MobileLanguage;
+  /** Optional callback invoked if recovery exhausts automatic remounts and falls back to placeholder. */
+  onCrashFallback?: () => void;
+  /** Maximum automatic remount attempts after a renderer termination before showing fallback. Defaults to 1. */
+  maxAutoRemounts?: number;
+}
+
+let androidLifecycleBound = false;
+
+function bindAndroidBackgroundLifecycle(): void {
+  if (androidLifecycleBound || Platform.OS !== 'android') return;
+  androidLifecycleBound = true;
+  const pool = getSharedAndroidWebViewPool(true);
+  pool.setBackgrounded(getEffectiveAppState() === 'background');
+  subscribeEffectiveAppState((next) => {
+    pool.setBackgrounded(next === 'background');
+  });
+}
+
+/**
+ * Hardened wrapper around `react-native-webview`:
+ * - Handles Android `onRenderProcessGone` and iOS `onContentProcessDidTerminate`
+ *   so WebView renderer evictions remount once and fall back cleanly instead of
+ *   killing the host application or leaving a blank white screen.
+ * - Enforces a bounded concurrent WebView slot pool on Android (max 3 active,
+ *   releasing on app background, offering tap-to-render when slots are full).
+ * - Injects a zero-persistence in-memory `localStorage`/`sessionStorage` shim
+ *   before page scripts when `domStorageEnabled={false}` so interactive HTML
+ *   previews never crash with `SecurityError`.
+ */
+export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, SandboxedWebViewProps>(
+  function SandboxedWebView(props, ref): React.ReactElement {
+    const {
+      slotPriority = 'inline',
+      language: languageOverride,
+      onCrashFallback,
+      maxAutoRemounts = 1,
+      onRenderProcessGone,
+      onContentProcessDidTerminate,
+      injectedJavaScriptBeforeContentLoaded,
+      javaScriptEnabled,
+      domStorageEnabled,
+      style,
+      ...rest
+    } = props;
+
+    const { theme } = useMobileTheme();
+    const storeLanguage = useMobileLanguage();
+    const language = languageOverride ?? storeLanguage;
+    const instanceId = useId();
+    const isAndroid = Platform.OS === 'android';
+    const pool = useMemo(() => getSharedAndroidWebViewPool(isAndroid), [isAndroid]);
+    const recoveryRef = useRef(createWebViewRecoveryMachine({ maxAutoRemounts }));
+
+    const [remountKey, setRemountKey] = useState(0);
+    const [crashed, setCrashed] = useState(false);
+    const [hasSlot, setHasSlot] = useState(() => !isAndroid || pool.acquire(instanceId, { priority: slotPriority }));
+
+    useEffect(() => {
+      if (!isAndroid) return;
+      bindAndroidBackgroundLifecycle();
+      setHasSlot(pool.acquire(instanceId, { priority: slotPriority }));
+      const unsub = pool.subscribe(() => {
+        if (!pool.isBackgrounded() && !pool.hasSlot(instanceId)) {
+          // Attempt passive re-acquisition when foregrounded or another slot freed.
+          if (pool.getActiveCount() < 3) {
+            pool.acquire(instanceId, { priority: slotPriority });
+          }
+        }
+        setHasSlot(pool.hasSlot(instanceId));
+      });
+      return () => {
+        unsub();
+        pool.release(instanceId);
+      };
+    }, [instanceId, isAndroid, pool, slotPriority]);
+
+    const effectiveInjectedBeforeLoad = useMemo(() => {
+      const needsStorageShim = javaScriptEnabled !== false && domStorageEnabled === false;
+      if (!needsStorageShim) return injectedJavaScriptBeforeContentLoaded;
+      if (!injectedJavaScriptBeforeContentLoaded) return WEBVIEW_MEMORY_STORAGE_SHIM_JS;
+      return `${WEBVIEW_MEMORY_STORAGE_SHIM_JS}\n${injectedJavaScriptBeforeContentLoaded}`;
+    }, [domStorageEnabled, injectedJavaScriptBeforeContentLoaded, javaScriptEnabled]);
+
+    const handleProcessTerminated = () => {
+      const outcome = recoveryRef.current.onProcessTerminated();
+      if (outcome.action === 'remount') {
+        setCrashed(false);
+        setRemountKey(outcome.remountKey);
+        return;
+      }
+      setCrashed(true);
+      onCrashFallback?.();
+    };
+
+    if (crashed) {
+      return (
+        <View style={[styles.fallback, { backgroundColor: theme.colors.surfaceL2 }, style]}>
+          <Reicon name="alertCircle" color={theme.colors.danger} size={18} boxSize={24} />
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, textAlign: 'center' }}>
+            {tMobile(language, 'mobile.workspace.previewReloadRequired')}
+          </Text>
+          <Pressable
+            onPress={() => {
+              const retried = recoveryRef.current.retry();
+              setCrashed(false);
+              setRemountKey(retried.remountKey);
+            }}
+            style={[styles.pill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'common.action.retry')}
+            </Text>
+          </Pressable>
+        </View>
+      );
+    }
+
+    if (isAndroid && !hasSlot) {
+      return (
+        <Pressable
+          onPress={() => {
+            if (pool.promote(instanceId, { priority: slotPriority })) {
+              setHasSlot(true);
+            }
+          }}
+          style={[styles.fallback, { backgroundColor: theme.colors.surfaceL2 }, style]}
+        >
+          <Reicon name="fileText" color={theme.colors.muted} size={18} boxSize={24} />
+          <View style={[styles.pill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.workspace.tapToRenderPreview')}
+            </Text>
+          </View>
+        </Pressable>
+      );
+    }
+
+    return (
+      <WebView
+        key={`sandboxed-wv-${remountKey}`}
+        ref={ref}
+        {...rest}
+        javaScriptEnabled={javaScriptEnabled}
+        domStorageEnabled={domStorageEnabled}
+        injectedJavaScriptBeforeContentLoaded={effectiveInjectedBeforeLoad}
+        onRenderProcessGone={(event) => {
+          onRenderProcessGone?.(event);
+          handleProcessTerminated();
+        }}
+        onContentProcessDidTerminate={(event) => {
+          onContentProcessDidTerminate?.(event);
+          handleProcessTerminated();
+        }}
+        style={style}
+      />
+    );
+  },
+);
+
+const styles = StyleSheet.create({
+  fallback: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: 16,
+  },
+  pill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+});

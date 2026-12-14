@@ -40,6 +40,7 @@ export interface OfflineCacheHydrationDeps {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
+  syncCursorByHostRef?: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
   pageRestoreLockRef: React.MutableRefObject<Map<string, number>>;
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
@@ -69,6 +70,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
+    syncCursorByHostRef,
     pageRestoreLockRef,
     deferredPageWritesRef,
     setBots,
@@ -139,6 +141,9 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       if (overlaidInbox) {
         useAttentionStore.getState().syncUnifiedInbox(hostId, overlaidInbox, hostId);
       }
+      if (hydrated.syncCursor && syncCursorByHostRef) {
+        syncCursorByHostRef.current.set(hostId, hydrated.syncCursor);
+      }
       setHydrationState('cached');
       hydrationStateRef.current = 'cached';
       setQuietStartUntil(Date.now() + QUIET_START_GRACE_MS);
@@ -160,6 +165,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       setQuietStartUntil,
       setSchedules,
       setSidebarPrefs,
+      syncCursorByHostRef,
     ],
   );
 

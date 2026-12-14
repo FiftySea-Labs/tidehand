@@ -24,6 +24,7 @@ export interface LiveMetaPersistenceParams {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
   languageRef: React.MutableRefObject<MobileLanguage>;
+  syncCursorByHostRef?: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
   bots: MobileBotSummary[];
   botGroups: MobileBotGroup[];
   flowGroups: MobileFlowGroup[];
@@ -37,7 +38,11 @@ export interface LiveMetaPersistenceParams {
   language: MobileLanguage;
 }
 
-function buildCurrentMetaPatch(hostId: string, language: MobileLanguage) {
+function buildCurrentMetaPatch(
+  hostId: string,
+  language: MobileLanguage,
+  syncCursor?: { revision: number; aclVersion: number } | null,
+) {
   return buildWorkspaceMetaPatch({
     bots: useRosterStore.getState().bots,
     botGroups: useRosterStore.getState().botGroups,
@@ -51,6 +56,7 @@ function buildCurrentMetaPatch(hostId: string, language: MobileLanguage) {
     hostSummary: useHostSessionStore.getState().hostSummary,
     inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
     language,
+    syncCursor,
   });
 }
 
@@ -66,6 +72,7 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
     activeHostRef,
     hydrationStateRef,
     languageRef,
+    syncCursorByHostRef,
     bots,
     botGroups,
     flowGroups,
@@ -88,7 +95,7 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
     );
     metaPersister.schedule(activeHostId, () => {
       if (activeHostRef.current?.hostId !== activeHostId || hydrationStateRef.current !== 'live') return null;
-      return buildCurrentMetaPatch(activeHostId, languageRef.current);
+      return buildCurrentMetaPatch(activeHostId, languageRef.current, syncCursorByHostRef?.current.get(activeHostId));
     });
   }, [
     activeHostId,
@@ -108,6 +115,7 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
     metaPersister,
     schedules,
     sidebarPrefs,
+    syncCursorByHostRef,
   ]);
 
   // Also persist redacted Unified Inbox updates when inbox.changed arrives while live.
@@ -118,8 +126,8 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
       if (state.unifiedInboxByHost[hostId] === prev.unifiedInboxByHost[hostId]) return;
       metaPersister.schedule(hostId, () => {
         if (activeHostRef.current?.hostId !== hostId || hydrationStateRef.current !== 'live') return null;
-        return buildCurrentMetaPatch(hostId, languageRef.current);
+        return buildCurrentMetaPatch(hostId, languageRef.current, syncCursorByHostRef?.current.get(hostId));
       });
     });
-  }, [activeHostRef, hydrationStateRef, languageRef, metaPersister]);
+  }, [activeHostRef, hydrationStateRef, languageRef, metaPersister, syncCursorByHostRef]);
 }

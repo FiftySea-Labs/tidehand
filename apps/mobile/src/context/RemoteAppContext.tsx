@@ -24,6 +24,7 @@ import type { createAttentionController, MobileAttentionItem } from '../features
 import { DEMO_HOST_ID } from '../features/demo/demoFixtures';
 import {
   createBotChatController,
+  settleStaleStreamingRows,
   type MobileActiveRunStream,
   type MobileBotSummary,
   type MobileChatMessage,
@@ -31,16 +32,15 @@ import {
   type MobileHydratedActiveRun,
   type MobileModelCatalog,
 } from '../features/bots/botChatStore';
+import { sharedModelSwitchWriteFence } from '../features/bots/modelSelection';
 import { createDurableOutboxStore, projectSessionMessagesWithOutbox } from '../features/bots/durableOutbox';
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
-import { applyPendingReadQueueToSnapshot, createDurableReadQueueStore } from '../features/inbox/durableReadQueue';
-import { applyInboxUnreadToRosterSetters } from '../features/inbox/unreadSyncHelpers';
+import { createDurableReadQueueStore } from '../features/inbox/durableReadQueue';
 import {
   createStreamBatcher,
   isRunStatusActive,
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
-  useAttentionStore,
   useChatStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
@@ -123,7 +123,11 @@ import {
   reconcileCaughtTerminalRunTarget,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
-import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
+import {
+  commitHostSnapshotAndOpenFirstBot,
+  fetchHostSnapshotOrLegacy,
+  reconcilePendingReadQueueOnConnect,
+} from './remote-app/hydrateHostSnapshot';
 import { applyHydratedBotActiveRuns, type HydrateBotActiveRunsOptions } from './remote-app/hydrateBotActiveRuns';
 import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
 import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
@@ -328,8 +332,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   /** Preserves untouched BOT conversation lists so identical reloads never trigger re-renders. */
   const setProjectedBotConversations = useCallback((botId: string, incoming: MobileConversationItem[]) => {
+    const fenced = sharedModelSwitchWriteFence.reconcileConversations(botId, incoming);
     setConversationsByBot((prev) =>
-      areBotConversationsEqual(prev[botId], incoming) ? prev : { ...prev, [botId]: incoming },
+      areBotConversationsEqual(prev[botId], fenced) ? prev : { ...prev, [botId]: fenced },
     );
   }, []);
 
@@ -511,6 +516,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
+    syncCursorByHostRef,
     pageRestoreLockRef,
     deferredPageWritesRef,
     ...workspaceSetters,
@@ -831,6 +837,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         languageRef,
         poolRef,
         activeBotSessionRef,
+        isReconnect: hydrationStateRef.current === 'live',
+        syncCursorByHost: syncCursorByHostRef.current,
+        onSettleStaleStreamingRows: (ids) => setMessagesBySession((prev) => settleStaleStreamingRows(prev, ids)),
         pageEtagBySessionRef,
         nextBeforeSeqRef,
         secretStorage,
@@ -856,40 +865,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setProjectedSessionMessages,
         runPageCacheWrite,
       });
-      const pendingReads = durableReadQueue.listHost(hostId);
-      const latestInbox =
-        useAttentionStore.getState().unifiedInboxByHost[hostId] ?? useAttentionStore.getState().unifiedInbox;
-      if (pendingReads.length > 0 && activeHostRef.current?.hostId === hostId) {
-        const { snapshot: overlaid, changed } = applyPendingReadQueueToSnapshot(latestInbox, pendingReads);
-        if (changed && overlaid) {
-          useAttentionStore.getState().syncUnifiedInbox(hostId, overlaid, hostId, { force: true });
-          applyInboxUnreadToRosterSetters({
-            targetHostId: hostId,
-            activeHostId: hostId,
-            snapshot: overlaid,
-            setBots,
-            setGroupChats,
-          });
-        }
-        void durableReadQueue
-          .flushHost(
-            hostId,
-            async (receipt) => {
-              if (receipt.entityKind === 'bot') {
-                await chatCtrl.markConversationRead(receipt.entityId, receipt.sessionId);
-              } else {
-                await rpc.invoke('groupChats.sessions.markRead', {
-                  groupChatId: receipt.entityId,
-                  groupSessionId: receipt.sessionId,
-                });
-              }
-            },
-            latestInbox,
-          )
-          .catch(() => {
-            // Transient reconnect flush errors remain queued for the next reconnect.
-          });
-      }
+      reconcilePendingReadQueueOnConnect({
+        hostId,
+        activeHostId: activeHostRef.current?.hostId,
+        durableReadQueue,
+        chatCtrl,
+        rpc,
+        setBots,
+        setGroupChats,
+      });
       void flushHostOutboxRef.current?.(hostId);
     },
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
@@ -1355,6 +1339,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     activeHostRef,
     hydrationStateRef,
     languageRef,
+    syncCursorByHostRef,
     bots,
     botGroups,
     flowGroups,

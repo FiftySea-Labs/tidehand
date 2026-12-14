@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
-import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
 import {
   buildPdfWebViewHtml,
@@ -11,9 +9,11 @@ import {
   parsePdfWebViewMessage,
   splitPdfBase64Chunks,
 } from '../../features/media/pdfWebViewHtml';
+import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
+import { SandboxedWebView, type SandboxedWebViewHandle, type WebViewMessageEvent } from './SandboxedWebView';
 
 const MAX_WEBVIEW_CRASH_RECOVERIES = 2;
 
@@ -30,7 +30,7 @@ export function MobilePdfPreview(props: {
 }) {
   const { localUri, name, language, compact = false, onExpandFullscreen } = props;
   const { theme } = useMobileTheme();
-  const webViewRef = useRef<WebView | null>(null);
+  const webViewRef = useRef<SandboxedWebViewHandle | null>(null);
   const mountedRef = useRef(true);
   const loadRequestIdRef = useRef(0);
   const pdfTransferIdRef = useRef(0);
@@ -43,7 +43,6 @@ export function MobilePdfPreview(props: {
   const [oversized, setOversized] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [webViewKey, setWebViewKey] = useState(0);
-  const [crashCount, setCrashCount] = useState(0);
   // Monotonic readiness counter: increments on every `{ type: 'ready' }` bridge message so reloads
   // always re-trigger PDF delivery, and resets to 0 only when the WebView instance mounts/remounts.
   const [readyTick, setReadyTick] = useState(0);
@@ -110,7 +109,6 @@ export function MobilePdfPreview(props: {
   }, [localUri]);
 
   useEffect(() => {
-    setCrashCount(0);
     setSearchOpen(false);
     setSearchQuery('');
     setSearchMatches(0);
@@ -186,22 +184,18 @@ export function MobilePdfPreview(props: {
   );
 
   const handleProcessTerminated = useCallback(() => {
-    if (crashCount < MAX_WEBVIEW_CRASH_RECOVERIES) {
-      setCrashCount((c) => c + 1);
-      setReadyTick(0);
-      setWebViewKey((k) => k + 1);
-      return;
-    }
+    setReadyTick(0);
+  }, []);
+
+  const handleCrashFallback = useCallback(() => {
     setErrorMessage(tMobile(language, 'mobile.media.pdfLoadFailed'));
-  }, [crashCount, language]);
+  }, [language]);
 
   const handleShareFallback = useCallback(async () => {
     if (sharing) return;
     setSharing(true);
     try {
-      const available = await Sharing.isAvailableAsync().catch(() => false);
-      if (!available) return;
-      await Sharing.shareAsync(localUri, {
+      await shareFileSafely(localUri, {
         mimeType: 'application/pdf',
         dialogTitle: name,
       });
@@ -258,7 +252,6 @@ export function MobilePdfPreview(props: {
           {!oversized ? (
             <Pressable
               onPress={() => {
-                setCrashCount(0);
                 setReadyTick(0);
                 setWebViewKey((k) => k + 1);
                 void loadSource();
@@ -385,9 +378,12 @@ export function MobilePdfPreview(props: {
       ) : null}
 
       <View style={styles.webViewWrap}>
-        <WebView
+        <SandboxedWebView
           key={webViewInstanceKey}
           ref={webViewRef}
+          slotPriority="modal"
+          language={language}
+          maxAutoRemounts={MAX_WEBVIEW_CRASH_RECOVERIES}
           originWhitelist={['about:blank', 'data:*']}
           source={{ html }}
           javaScriptEnabled
@@ -398,6 +394,7 @@ export function MobilePdfPreview(props: {
           onMessage={handleMessage}
           onRenderProcessGone={handleProcessTerminated}
           onContentProcessDidTerminate={handleProcessTerminated}
+          onCrashFallback={handleCrashFallback}
           style={{ flex: 1, backgroundColor: theme.colors.background }}
         />
 

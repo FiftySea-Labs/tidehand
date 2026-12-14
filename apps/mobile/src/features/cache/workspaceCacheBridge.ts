@@ -33,6 +33,7 @@ export interface LiveWorkspaceMetaSource {
   } | null;
   inboxSnapshot: UnifiedInboxSnapshot | null;
   language: MobileLanguage;
+  syncCursor?: { revision: number; aclVersion: number } | null;
 }
 
 export interface HydratedMobileMetaState {
@@ -56,6 +57,7 @@ export interface HydratedMobileMetaState {
     platform?: string;
   } | null;
   inboxSnapshot: UnifiedInboxSnapshot | null;
+  syncCursor: { revision: number; aclVersion: number } | null;
 }
 
 /**
@@ -72,6 +74,20 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
   }
 
   return {
+    ...(source.syncCursor &&
+    typeof source.syncCursor.revision === 'number' &&
+    Number.isFinite(source.syncCursor.revision) &&
+    source.syncCursor.revision >= 0
+      ? {
+          syncRevision: Math.floor(source.syncCursor.revision),
+          syncAclVersion:
+            typeof source.syncCursor.aclVersion === 'number' &&
+            Number.isFinite(source.syncCursor.aclVersion) &&
+            source.syncCursor.aclVersion >= 0
+              ? Math.floor(source.syncCursor.aclVersion)
+              : 0,
+        }
+      : {}),
     bots: source.bots.map((b) => ({
       id: b.id,
       name: b.name,
@@ -310,6 +326,17 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
       }
     : null;
 
+  const syncCursor =
+    typeof meta.syncRevision === 'number' && Number.isFinite(meta.syncRevision) && meta.syncRevision >= 0
+      ? {
+          revision: Math.floor(meta.syncRevision),
+          aclVersion:
+            typeof meta.syncAclVersion === 'number' && Number.isFinite(meta.syncAclVersion) && meta.syncAclVersion >= 0
+              ? Math.floor(meta.syncAclVersion)
+              : 0,
+        }
+      : null;
+
   return {
     bots,
     botGroups,
@@ -322,6 +349,7 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     hostCapabilities,
     hostSummary,
     inboxSnapshot: meta.inboxSnapshot,
+    syncCursor,
   };
 }
 

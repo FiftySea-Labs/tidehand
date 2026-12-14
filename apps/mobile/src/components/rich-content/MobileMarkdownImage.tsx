@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import { classifyLocalImageHref } from '@tidehand/composer-kit';
 import { openMobileExternalLink } from '../../features/bots/mobileExternalLink';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { classifyImageError, shouldAutoRetryImageOnReconnect, type ImageFailureKind } from './imageRetryPolicy';
 import { SimpleMediaPreviewModal, type MobileArtifactPreviewPayload } from './SimpleMediaPreviewModal';
 import { Reicon } from '../Reicon';
 
@@ -54,15 +56,44 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
   const [localLoading, setLocalLoading] = useState(false);
   const [localFailed, setLocalFailed] = useState(false);
   const [decodeFailed, setDecodeFailed] = useState(false);
+  const [failureKind, setFailureKind] = useState<ImageFailureKind | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [lightbox, setLightbox] = useState<MobileArtifactPreviewPayload | null>(null);
+
+  const hostOnlineEpoch = useHostSessionStore((s) => s.hostOnlineEpoch);
+  const lastOnlineEpochRef = useRef(hostOnlineEpoch);
+  const autoRetryCountRef = useRef(0);
 
   useEffect(() => {
     setRemoteAllowed(Boolean(props.remoteImagesEnabled));
     setLocalResolved(null);
     setLocalFailed(false);
     setDecodeFailed(false);
+    setFailureKind(null);
+    autoRetryCountRef.current = 0;
   }, [props.url, props.remoteImagesEnabled]);
+
+  // Automatically retry transport-failed images (bounded) once the host transitions back online.
+  useEffect(() => {
+    const prevEpoch = lastOnlineEpochRef.current;
+    lastOnlineEpochRef.current = hostOnlineEpoch;
+    if (
+      shouldAutoRetryImageOnReconnect({
+        failed: localFailed || decodeFailed,
+        failureKind,
+        autoRetryCount: autoRetryCountRef.current,
+        maxAutoRetries: 2,
+        prevOnlineEpoch: prevEpoch,
+        nextOnlineEpoch: hostOnlineEpoch,
+      })
+    ) {
+      autoRetryCountRef.current += 1;
+      setLocalFailed(false);
+      setDecodeFailed(false);
+      setFailureKind(null);
+      setRetryNonce((n) => n + 1);
+    }
+  }, [decodeFailed, failureKind, hostOnlineEpoch, localFailed]);
 
   useEffect(() => {
     if (!localRef || !props.onResolveLocalImage) return;
@@ -75,12 +106,18 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
         if (cancelled) return;
         if (res) {
           setLocalResolved(res);
+          setFailureKind(null);
+          autoRetryCountRef.current = 0;
         } else {
           setLocalFailed(true);
+          setFailureKind('transport');
         }
       })
-      .catch(() => {
-        if (!cancelled) setLocalFailed(true);
+      .catch((err) => {
+        if (!cancelled) {
+          setLocalFailed(true);
+          setFailureKind(classifyImageError(err));
+        }
       })
       .finally(() => {
         if (!cancelled) setLocalLoading(false);
@@ -158,7 +195,11 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
         </View>
         {localFailed && props.onResolveLocalImage ? (
           <Pressable
-            onPress={() => setRetryNonce((n) => n + 1)}
+            onPress={() => {
+              autoRetryCountRef.current = 0;
+              setFailureKind(null);
+              setRetryNonce((n) => n + 1);
+            }}
             style={[styles.loadPill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
@@ -196,7 +237,9 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
         </View>
         <Pressable
           onPress={() => {
+            autoRetryCountRef.current = 0;
             setDecodeFailed(false);
+            setFailureKind(null);
             setRetryNonce((n) => n + 1);
           }}
           style={[styles.loadPill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
@@ -222,7 +265,10 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
             style={styles.image}
             contentFit="contain"
             cachePolicy="memory-disk"
-            onError={() => setDecodeFailed(true)}
+            onError={(ev) => {
+              setDecodeFailed(true);
+              setFailureKind(classifyImageError(ev?.error));
+            }}
           />
         </Pressable>
         {props.alt ? (

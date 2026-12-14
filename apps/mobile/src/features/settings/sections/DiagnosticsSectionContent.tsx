@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Network from 'expo-network';
-import * as Sharing from 'expo-sharing';
+import { shareFileSafely } from '../../media/safeSharing';
 import {
   OFFICIAL_RELAY_URLS,
   resolveClientConnectionIndicator,
@@ -302,9 +302,8 @@ export function DiagnosticsSectionContent(props?: { autoRunCheck?: boolean }) {
               const report = buildReport();
               const target = `${FileSystem.cacheDirectory ?? ''}tidehand-diagnostics-${Date.now()}.json`;
               await FileSystem.writeAsStringAsync(target, report).catch(() => {});
-              if (await Sharing.isAvailableAsync().catch(() => false)) {
-                await Sharing.shareAsync(target, { mimeType: 'application/json' }).catch(() => {});
-              } else {
+              const shared = await shareFileSafely(target, { mimeType: 'application/json' });
+              if (!shared.ok && shared.reason !== 'busy') {
                 await Clipboard.setStringAsync(report).catch(() => {});
                 showTransientNotice(tMobile(language, 'mobile.settings.copiedToClipboard'));
               }

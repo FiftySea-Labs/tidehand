@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { SandboxedWebView } from './SandboxedWebView';
 import {
   buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
@@ -78,7 +78,8 @@ export const MobileHtmlArtifactCard = React.memo(function MobileHtmlArtifactCard
           props.renderCodeFallback(props.code)
         ) : (
           <View style={{ height, backgroundColor: theme.colors.surface }}>
-            <WebView
+            <SandboxedWebView
+              language={props.language}
               originWhitelist={['about:blank', 'data:*']}
               source={{ html: sandboxedHtml }}
               javaScriptEnabled

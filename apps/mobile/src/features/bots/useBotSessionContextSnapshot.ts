@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { registerActiveBotViewSession } from '../../context/remote-app/hydrateHostSnapshot';
 import { useSessionUsageTick } from '../../stores/remoteStores';
 import { resolveSessionContextSyncPlan } from './bot-chat-helpers';
 import {
@@ -31,6 +32,8 @@ export function useBotSessionContextSnapshot(params: {
   const effectiveIsOnline = resolvedConnectionKind === 'online';
   const [sessionContextSnap, setSessionContextSnap] = useState<MobileSessionContextSnapshot | null>(null);
   const sessionUsageTick = useSessionUsageTick(activeHostId, sessionId);
+
+  useEffect(() => (botId ? registerActiveBotViewSession(botId, sessionId) : undefined), [botId, sessionId]);
 
   const fetchSeqRef = useRef(0);
   const prevScopeKeyRef = useRef('');

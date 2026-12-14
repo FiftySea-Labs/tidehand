@@ -1,4 +1,5 @@
 import type React from 'react';
+import { useEffect, useRef } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
@@ -21,6 +22,7 @@ import type { MobileAsyncBotTask } from './botChatStore';
 import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
 import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
 import { formatCompactTokens } from './modelSelection';
+import { createPostSendClearGuard } from './postSendClearGuard';
 
 export interface BotChatFloatingComposerBodyProps {
   maxWidth: number | undefined;
@@ -97,6 +99,19 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     sessionContextSnap,
     composerCtxPct,
   } = props;
+
+  const postSendGuardRef = useRef(createPostSendClearGuard({ windowMs: 400 }));
+  const prevDraftRef = useRef(draft);
+
+  useEffect(() => {
+    const prevDraft = prevDraftRef.current;
+    prevDraftRef.current = draft;
+    if (Platform.OS === 'ios' && prevDraft.trim().length > 0 && draft === '') {
+      postSendGuardRef.current.arm(prevDraft);
+      inputRef.current?.clear?.();
+      inputRef.current?.setNativeProps?.({ text: '' });
+    }
+  }, [draft, inputRef]);
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
@@ -401,12 +416,22 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             testID="bot.composerInput"
             ref={inputRef}
             value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-            onChangeText={composerKit.onChangeText}
+            onChangeText={(nextText) => {
+              if (Platform.OS === 'ios' && postSendGuardRef.current.shouldSuppressChange(nextText)) {
+                inputRef.current?.clear?.();
+                inputRef.current?.setNativeProps?.({ text: '' });
+                return;
+              }
+              composerKit.onChangeText(nextText);
+            }}
             onSelectionChange={(e) => {
               const { start, end } = e.nativeEvent.selection;
               composerKit.onSelectionChange(start, end);
             }}
-            onFocus={() => props.onComposerFocusChange(true)}
+            onFocus={() => {
+              postSendGuardRef.current.disarm();
+              props.onComposerFocusChange(true);
+            }}
             onBlur={() => props.onComposerFocusChange(false)}
             multiline
             placeholder={
@@ -469,7 +494,14 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                   ? translateMobile(language, 'chatSteer')
                   : translateMobile(language, 'chatSend')
             }
-            onPress={props.onSend}
+            onPress={() => {
+              if (Platform.OS === 'ios' && canSend && draft.trim()) {
+                postSendGuardRef.current.arm(draft);
+                inputRef.current?.clear?.();
+                inputRef.current?.setNativeProps?.({ text: '' });
+              }
+              props.onSend();
+            }}
             style={[
               styles.sendCircle,
               {

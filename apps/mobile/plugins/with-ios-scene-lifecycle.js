@@ -66,6 +66,8 @@ public class AppDelegate: ExpoAppDelegate {
 #if os(iOS) || os(tvOS)
 public class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   public var window: UIWindow?
+  private var isSceneActive = false
+  private var isSceneInBackground = false
 
   public func scene(
     _ scene: UIScene,
@@ -90,6 +92,7 @@ public class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       in: window,
       launchOptions: launchOptions.isEmpty ? nil : launchOptions
     )
+    window.makeKeyAndVisible()
     appDelegate.pendingLaunchOptions = nil
 
     for userActivity in connectionOptions.userActivities {
@@ -127,18 +130,40 @@ public class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
   public func sceneDidBecomeActive(_ scene: UIScene) {
     (UIApplication.shared.delegate as? AppDelegate)?.applicationDidBecomeActive(UIApplication.shared)
+    if !isSceneActive {
+      isSceneActive = true
+      isSceneInBackground = false
+      NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared)
+    }
+    if let activeWindow = self.window {
+      activeWindow.setNeedsLayout()
+      NotificationCenter.default.post(name: NSNotification.Name("RCTWindowFrameDidChangeNotification"), object: activeWindow)
+    }
   }
 
   public func sceneWillResignActive(_ scene: UIScene) {
     (UIApplication.shared.delegate as? AppDelegate)?.applicationWillResignActive(UIApplication.shared)
+    if isSceneActive {
+      isSceneActive = false
+      NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
+    }
   }
 
   public func sceneWillEnterForeground(_ scene: UIScene) {
     (UIApplication.shared.delegate as? AppDelegate)?.applicationWillEnterForeground(UIApplication.shared)
+    if isSceneInBackground {
+      isSceneInBackground = false
+      NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: UIApplication.shared)
+    }
   }
 
   public func sceneDidEnterBackground(_ scene: UIScene) {
     (UIApplication.shared.delegate as? AppDelegate)?.applicationDidEnterBackground(UIApplication.shared)
+    if !isSceneInBackground {
+      isSceneActive = false
+      isSceneInBackground = true
+      NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: UIApplication.shared)
+    }
   }
 }
 #endif
@@ -195,9 +220,109 @@ const PODFILE_XCODE_COMPAT_SNIPPET = `
     end
 `;
 
+const PODFILE_RN_UISCENE_PATCH_MARKER = '# [tidehand:rn-uiscene-lifecycle-patch]';
+const PODFILE_RN_UISCENE_PATCH_SNIPPET = `
+    ${PODFILE_RN_UISCENE_PATCH_MARKER}
+    rn_pkg_json = File.expand_path('../node_modules/react-native/package.json', __dir__)
+    rn_version = File.exist?(rn_pkg_json) ? (JSON.parse(File.read(rn_pkg_json))['version'] rescue '') : ''
+    if rn_version.start_with?('0.79.')
+      rn_root = File.dirname(rn_pkg_json)
+
+      rct_utils_m = File.join(rn_root, 'React/Base/RCTUtils.m')
+      if File.exist?(rct_utils_m)
+        src = File.read(rct_utils_m)
+        unless src.include?('[tidehand:uiscene-active-check]')
+          anchor = "BOOL RCTIsAppActive(void)\\n{\\n  return [RCTSharedApplication() applicationState] == UIApplicationStateActive;\\n}"
+          replacement = <<~OBJC.chomp
+            BOOL RCTIsAppActive(void)
+            {
+              // [tidehand:uiscene-active-check] Treat foreground-active UIWindowScene as active under UIScene lifecycle.
+              UIApplication *app = RCTSharedApplication();
+              if ([app applicationState] == UIApplicationStateActive) {
+                return YES;
+              }
+              for (UIScene *scene in app.connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
+                  return YES;
+                }
+              }
+              return NO;
+            }
+          OBJC
+          patched = src.sub(anchor, replacement)
+          if patched != src
+            File.chmod(0o644, rct_utils_m)
+            File.write(rct_utils_m, patched)
+          end
+        end
+      end
+
+      rct_app_state_mm = File.join(rn_root, 'React/CoreModules/RCTAppState.mm')
+      if File.exist?(rct_app_state_mm)
+        src = File.read(rct_app_state_mm)
+        unless src.include?('[tidehand:uiscene-appstate]')
+          patched = src.sub(
+            "  return states[@(RCTSharedApplication().applicationState)] ?: @\\"unknown\\";",
+            "  // [tidehand:uiscene-appstate] Prefer active UIScene state when UIApplicationSceneManifest is enabled.\\n  if (RCTIsAppActive()) {\\n    return @\\"active\\";\\n  }\\n  return states[@(RCTSharedApplication().applicationState)] ?: @\\"unknown\\";"
+          ).sub(
+            "         UIApplicationWillEnterForegroundNotification\\n       ]) {",
+            "         UIApplicationWillEnterForegroundNotification,\\n         UISceneDidActivateNotification,\\n         UISceneWillDeactivateNotification,\\n         UISceneWillEnterForegroundNotification,\\n         UISceneDidEnterBackgroundNotification\\n       ]) {"
+          ).sub(
+            "  if ([notification.name isEqualToString:UIApplicationWillResignActiveNotification]) {\\n    newState = @\\"inactive\\";\\n  } else if ([notification.name isEqualToString:UIApplicationWillEnterForegroundNotification]) {\\n    newState = @\\"background\\";",
+            "  if ([notification.name isEqualToString:UIApplicationWillResignActiveNotification] || [notification.name isEqualToString:UISceneWillDeactivateNotification]) {\\n    newState = @\\"inactive\\";\\n  } else if ([notification.name isEqualToString:UIApplicationWillEnterForegroundNotification] || [notification.name isEqualToString:UISceneWillEnterForegroundNotification]) {\\n    newState = @\\"background\\";\\n  } else if ([notification.name isEqualToString:UISceneDidActivateNotification]) {\\n    newState = @\\"active\\";\\n  } else if ([notification.name isEqualToString:UISceneDidEnterBackgroundNotification]) {\\n    newState = @\\"background\\";"
+          )
+          if patched != src
+            File.chmod(0o644, rct_app_state_mm)
+            File.write(rct_app_state_mm, patched)
+          end
+        end
+      end
+
+      rct_device_info_mm = File.join(rn_root, 'React/CoreModules/RCTDeviceInfo.mm')
+      if File.exist?(rct_device_info_mm)
+        src = File.read(rct_device_info_mm)
+        unless src.include?('[tidehand:uiscene-deviceinfo]')
+          patched = src.sub(
+            "  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(interfaceFrameDidChange)\\n                                               name:UIApplicationDidBecomeActiveNotification\\n                                             object:nil];",
+            "  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(interfaceFrameDidChange)\\n                                               name:UIApplicationDidBecomeActiveNotification\\n                                             object:nil];\\n  // [tidehand:uiscene-deviceinfo] Re-sync dimensions and keyWindow observation on UIScene activation.\\n  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(interfaceOrientationDidChange)\\n                                               name:UISceneDidActivateNotification\\n                                             object:nil];\\n  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(interfaceFrameDidChange)\\n                                               name:UISceneDidActivateNotification\\n                                             object:nil];"
+          ).sub(
+            "  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];",
+            "  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];\\n  [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];"
+          )
+          if patched != src
+            File.chmod(0o644, rct_device_info_mm)
+            File.write(rct_device_info_mm, patched)
+          end
+        end
+      end
+
+      rct_key_window_proxy_mm = File.join(rn_root, 'React/Base/UIKitProxies/RCTKeyWindowValuesProxy.mm')
+      if File.exist?(rct_key_window_proxy_mm)
+        src = File.read(rct_key_window_proxy_mm)
+        unless src.include?('[tidehand:uiscene-keywindow-kvo]')
+          patched = src.sub(
+            "  BOOL _isObserving;",
+            "  BOOL _isObserving;\\n  __weak UIWindow *_observedWindow;"
+          ).sub(
+            "  RCTUnsafeExecuteOnMainQueueSync(^{\n    [RCTKeyWindow() addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];\n  });\n\n  [[NSNotificationCenter defaultCenter] addObserver:self\n                                           selector:@selector(_interfaceOrientationDidChange)\n                                               name:UIApplicationDidBecomeActiveNotification\n                                             object:nil];",
+            "  // [tidehand:uiscene-keywindow-kvo] Attach frame KVO whenever keyWindow becomes available after scene activation.\\n  [self _reattachKeyWindowObserverIfNeeded];\\n  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(_handleSceneOrAppActive)\\n                                               name:UIApplicationDidBecomeActiveNotification\\n                                             object:nil];\\n  [[NSNotificationCenter defaultCenter] addObserver:self\\n                                           selector:@selector(_handleSceneOrAppActive)\\n                                               name:UISceneDidActivateNotification\\n                                             object:nil];"
+          ).sub(
+            "- (void)_interfaceOrientationDidChange",
+            "- (void)_reattachKeyWindowObserverIfNeeded\\n{\\n  RCTUnsafeExecuteOnMainQueueSync(^{\n    UIWindow *keyWindow = RCTKeyWindow();\n    if (keyWindow != nil && keyWindow != _observedWindow) {\n      if (_observedWindow != nil) {\n        @try { [_observedWindow removeObserver:self forKeyPath:kFrameKeyPath]; } @catch (NSException *ignored) {}\n      }\n      _observedWindow = keyWindow;\n      [keyWindow addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];\n      {\n        std::lock_guard<std::mutex> lock(_mutex);\n        _currentWindowSize = keyWindow.bounds.size;\n        _currentInterfaceOrientation = keyWindow.windowScene.interfaceOrientation;\n      }\n      [[NSNotificationCenter defaultCenter] postNotificationName:RCTWindowFrameDidChangeNotification object:self];\n    }\n  });\\n}\\n\\n- (void)_handleSceneOrAppActive\\n{\\n  [self _reattachKeyWindowObserverIfNeeded];\\n  [self _interfaceOrientationDidChange];\\n}\\n\\n- (void)_interfaceOrientationDidChange"
+          )
+          if patched != src
+            File.chmod(0o644, rct_key_window_proxy_mm)
+            File.write(rct_key_window_proxy_mm, patched)
+          end
+        end
+      end
+    end
+`;
+
 /**
  * Adopts UIKit UIScene lifecycle (`UIApplicationSceneManifest` + `SceneDelegate`)
- * required by iOS 27+ SDK, and applies Xcode 26/27+ CocoaPods compatibility fixes
+ * required by iOS 27+ SDK, applies React Native 0.79 UIScene AppState/DeviceInfo
+ * compatibility patches, and applies Xcode 26/27+ CocoaPods compatibility fixes
  * (minimum deployment target >= 15.1 and `FMT_USE_CONSTEVAL=0`).
  */
 function withIosSceneLifecycle(config) {
@@ -228,13 +353,19 @@ function withIosSceneLifecycle(config) {
     (mod) => {
       const podfilePath = path.join(mod.modRequest.platformProjectRoot, 'Podfile');
       if (fs.existsSync(podfilePath)) {
-        const original = fs.readFileSync(podfilePath, 'utf8');
-        if (!original.includes(PODFILE_XCODE_COMPAT_MARKER)) {
-          const anchor = 'installer.target_installation_results.pod_target_installation_results';
-          if (original.includes(anchor)) {
-            const updated = original.replace(anchor, `${PODFILE_XCODE_COMPAT_SNIPPET.trimStart()}\n    ${anchor}`);
-            fs.writeFileSync(podfilePath, updated, 'utf8');
-          }
+        let updated = fs.readFileSync(podfilePath, 'utf8');
+        const anchor = 'installer.target_installation_results.pod_target_installation_results';
+        let changed = false;
+        if (updated.includes(anchor) && !updated.includes(PODFILE_XCODE_COMPAT_MARKER)) {
+          updated = updated.replace(anchor, `${PODFILE_XCODE_COMPAT_SNIPPET.trimStart()}\n    ${anchor}`);
+          changed = true;
+        }
+        if (updated.includes(anchor) && !updated.includes(PODFILE_RN_UISCENE_PATCH_MARKER)) {
+          updated = updated.replace(anchor, `${PODFILE_RN_UISCENE_PATCH_SNIPPET.trimStart()}\n    ${anchor}`);
+          changed = true;
+        }
+        if (changed) {
+          fs.writeFileSync(podfilePath, updated, 'utf8');
         }
       }
       return mod;
@@ -246,3 +377,4 @@ function withIosSceneLifecycle(config) {
 
 module.exports = withIosSceneLifecycle;
 module.exports.SCENE_APP_DELEGATE_SWIFT = SCENE_APP_DELEGATE_SWIFT;
+module.exports.PODFILE_RN_UISCENE_PATCH_SNIPPET = PODFILE_RN_UISCENE_PATCH_SNIPPET;

@@ -401,6 +401,7 @@ export interface HostSessionStoreState {
   testEntryEnabled: boolean;
   relayEnv: RelayEnvironment;
   connectionState: ConnectionState;
+  hostOnlineEpoch: number;
   pairingState: RemotePairingProgressState;
   activeHost: PairedHostCredential | null;
   hostPoolEntries: HostPoolEntryState[];
@@ -425,6 +426,7 @@ export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
   testEntryEnabled: false,
   relayEnv: 'production',
   connectionState: { kind: 'unpaired' },
+  hostOnlineEpoch: 0,
   pairingState: { phase: 'idle' },
   activeHost: null,
   hostPoolEntries: [],
@@ -435,7 +437,16 @@ export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
   effectiveAcl: null,
   hostCapabilities: EMPTY_CAPABILITIES,
   securityEvents: [],
-  patch: (partial) => set(partial),
+  patch: (partial) =>
+    set((state) => {
+      const nextConnection = partial.connectionState;
+      const becameOnline =
+        nextConnection !== undefined && nextConnection.kind === 'online' && state.connectionState.kind !== 'online';
+      if (becameOnline && partial.hostOnlineEpoch === undefined) {
+        return { ...partial, hostOnlineEpoch: state.hostOnlineEpoch + 1 };
+      }
+      return partial;
+    }),
 }));
 
 export interface RosterStoreState {

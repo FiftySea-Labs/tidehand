@@ -20,6 +20,7 @@ import {
   toCacheableConversations,
   type createDebouncedMetaPersister,
 } from '../../features/cache/workspaceCacheBridge';
+import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import {
   normalizeMobileFlowList,
   normalizeScheduleList,
@@ -31,6 +32,8 @@ import {
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
+import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { type createNativePushSealBridge, resolveNativePushToken } from '../../features/notifications/nativePushToken';
 import { registerHostSealedPush, type PushRegistrationStatus } from '../../features/notifications/pushRegistration';
 import type { MobileLanguage } from '../../i18n';
@@ -50,6 +53,8 @@ import type { HostSummarySnapshot } from './types';
 
 export interface FetchedHostSnapshot {
   hasFreshSnapshot: boolean;
+  unchanged?: boolean;
+  activeRunIds?: ReadonlySet<string>;
   summary: HostSummarySnapshot | null;
   attList: MobileAttentionItem[] | null;
   botList: MobileBotSummary[] | null;
@@ -58,6 +63,66 @@ export interface FetchedHostSnapshot {
   prefsRes: MobileSidebarPrefs | null;
   groupChatList: MobileGroupChat[] | null;
   overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null;
+}
+
+const activeBotViewCounts = new Map<string, number>();
+const activeBotViewSession = new Map<string, string | undefined>();
+
+/**
+ * Tracks actively mounted mobile BOT chat screens so reconnect snapshot refreshes
+ * only reload sessions currently viewed by the user.
+ */
+export function registerActiveBotViewSession(botId: string, sessionId?: string): () => void {
+  if (!botId) return () => {};
+  activeBotViewCounts.set(botId, (activeBotViewCounts.get(botId) ?? 0) + 1);
+  activeBotViewSession.set(botId, sessionId);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const remaining = (activeBotViewCounts.get(botId) ?? 1) - 1;
+    if (remaining <= 0) {
+      activeBotViewCounts.delete(botId);
+      activeBotViewSession.delete(botId);
+    } else {
+      activeBotViewCounts.set(botId, remaining);
+    }
+  };
+}
+
+export function getSubscribedBotSessionsSnapshot(): Map<string, string | undefined> {
+  return new Map(activeBotViewSession);
+}
+
+/**
+ * Selects which BOT conversation snapshots to fetch after a host snapshot commit:
+ * - On reconnect (`isReconnect: true`), skips sessions no longer subscribed by any active view
+ *   and fetches only actively subscribed `(botId, sessionId)` targets.
+ * - On initial cold connect (`isReconnect: false`), fetches subscribed targets if present,
+ *   otherwise warms the first BOT in the roster.
+ */
+export function selectReconnectSnapshotTarget(params: {
+  botList: readonly { id: string }[] | null;
+  subscribedBotSessions: ReadonlyMap<string, string | undefined>;
+  isReconnect: boolean;
+}): Array<{ botId: string; sessionId?: string }> {
+  const { botList, subscribedBotSessions, isReconnect } = params;
+  if (subscribedBotSessions.size > 0) {
+    const validBotIds = botList ? new Set(botList.map((b) => b.id)) : null;
+    const targets: Array<{ botId: string; sessionId?: string }> = [];
+    for (const [botId, sessionId] of subscribedBotSessions.entries()) {
+      if (validBotIds && !validBotIds.has(botId)) continue;
+      targets.push({ botId, sessionId });
+    }
+    return targets;
+  }
+  if (isReconnect) {
+    return [];
+  }
+  if (botList?.[0]) {
+    return [{ botId: botList[0].id, sessionId: undefined }];
+  }
+  return [];
 }
 
 export async function fetchHostSnapshotOrLegacy(params: {
@@ -83,6 +148,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
   let groupChatList: MobileGroupChat[] | null = null;
   let overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null = null;
 
+  const cachedCursor = syncCursorByHost.get(hostId);
   const syncPromise = rpc.hasNegotiatedCapability('sync-v1')
     ? rpc
         .invoke<{
@@ -100,11 +166,40 @@ export async function fetchHostSnapshotOrLegacy(params: {
           attentions?: MobileAttentionItem[];
           inboxSnapshot?: UnifiedInboxSnapshot;
           activeEntityRuns?: ActiveEntityRunSummary[];
-        }>('remote.syncSnapshot', { sinceRevision: 0, sinceAclVersion: -1 })
+        }>('remote.syncSnapshot', {
+          sinceRevision: cachedCursor?.revision ?? 0,
+          sinceAclVersion: cachedCursor?.aclVersion ?? -1,
+        })
         .catch(() => null)
     : Promise.resolve(null);
 
   const [, snapshot] = await Promise.all([rpc.subscribe(initialTopics as never).catch(() => {}), syncPromise]);
+
+  let activeRunIds: ReadonlySet<string> | undefined;
+
+  if (snapshot && snapshot.unchanged === true && typeof snapshot.revision === 'number') {
+    syncCursorByHost.set(hostId, {
+      revision: snapshot.revision,
+      aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : (cachedCursor?.aclVersion ?? 0),
+    });
+    if (Array.isArray(snapshot.activeEntityRuns)) {
+      useRunStreamStore.getState().setActiveEntityRuns(snapshot.activeEntityRuns);
+      activeRunIds = new Set(snapshot.activeEntityRuns.map((r) => r.runId));
+    }
+    return {
+      hasFreshSnapshot: true,
+      unchanged: true,
+      activeRunIds,
+      summary: null,
+      attList: null,
+      botList: null,
+      groupList: null,
+      flowGroupList: null,
+      prefsRes: null,
+      groupChatList: null,
+      overview: null,
+    };
+  }
 
   if (snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') {
     syncCursorByHost.set(hostId, {
@@ -131,6 +226,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
     }
     if (Array.isArray(snapshot.activeEntityRuns)) {
       useRunStreamStore.getState().setActiveEntityRuns(snapshot.activeEntityRuns);
+      activeRunIds = new Set(snapshot.activeEntityRuns.map((r) => r.runId));
     }
   } else {
     const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all([
@@ -170,7 +266,18 @@ export async function fetchHostSnapshotOrLegacy(params: {
     prefsRes !== null ||
     Array.isArray(groupChatList);
 
-  return { hasFreshSnapshot, summary, attList, botList, groupList, flowGroupList, prefsRes, groupChatList, overview };
+  return {
+    hasFreshSnapshot,
+    activeRunIds,
+    summary,
+    attList,
+    botList,
+    groupList,
+    flowGroupList,
+    prefsRes,
+    groupChatList,
+    overview,
+  };
 }
 
 export async function commitHostSnapshotAndOpenFirstBot(params: {
@@ -183,6 +290,10 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   languageRef: { current: MobileLanguage };
   poolRef: { current: ReturnType<typeof createMultiHostPool> | null };
   activeBotSessionRef: { current: Map<string, string> };
+  subscribedBotSessions?: ReadonlyMap<string, string | undefined>;
+  isReconnect?: boolean;
+  syncCursorByHost?: ReadonlyMap<string, { revision: number; aclVersion: number }>;
+  onSettleStaleStreamingRows?: (activeRunIds: ReadonlySet<string>) => void;
   pageEtagBySessionRef: { current: Map<string, string> };
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
   secretStorage: ReturnType<typeof createMobileSecretStorage>;
@@ -223,7 +334,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     params.setAttentions(attList);
     params.poolRef.current?.updateHostAttentions(hostId, attList);
   }
-  if (botList !== null) params.setBots(botList);
+  if (botList !== null) params.setBots(sharedModelSwitchWriteFence.reconcileBotList(botList));
   if (Array.isArray(groupList)) params.setBotGroups(groupList);
   if (Array.isArray(flowGroupList)) params.setFlowGroups(flowGroupList);
   if (prefsRes) params.setSidebarPrefs(prefsRes);
@@ -258,6 +369,10 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     })
     .catch(() => {});
 
+  if (fetched.activeRunIds && params.onSettleStaleStreamingRows) {
+    params.onSettleStaleStreamingRows(fetched.activeRunIds);
+  }
+
   const immediatePatch = buildWorkspaceMetaPatch({
     bots: botList ?? useRosterStore.getState().bots,
     botGroups: Array.isArray(groupList) ? groupList : useRosterStore.getState().botGroups,
@@ -271,31 +386,40 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     hostSummary: summary ?? useHostSessionStore.getState().hostSummary,
     inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
     language: params.languageRef.current,
+    syncCursor: params.syncCursorByHost?.get(hostId),
   });
-  void params.workspaceCache
-    .saveSkeleton(hostId, immediatePatch)
-    .then((saved) => {
-      if (saved) params.metaPersister.recordSaved(hostId, immediatePatch);
-    })
-    .catch(() => {});
+  if (!fetched.unchanged) {
+    void params.workspaceCache
+      .saveSkeleton(hostId, immediatePatch)
+      .then((saved) => {
+        if (saved) params.metaPersister.recordSaved(hostId, immediatePatch);
+      })
+      .catch(() => {});
+  }
 
-  if (botList?.[0]) {
-    const firstBotId = botList[0].id;
-    const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id), firstBotId);
+  const snapshotTargets = selectReconnectSnapshotTarget({
+    botList: botList ?? useRosterStore.getState().bots,
+    subscribedBotSessions: params.subscribedBotSessions ?? getSubscribedBotSessionsSnapshot(),
+    isReconnect: Boolean(params.isReconnect),
+  });
+
+  for (const target of snapshotTargets) {
+    const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id, target.sessionId), target.botId);
     if (!opened || params.activeHostRef.current?.hostId !== hostId) return;
-    params.setConversationsByBot((prev) => ({ ...prev, [firstBotId]: opened.sessions }));
+    const fencedSessions = sharedModelSwitchWriteFence.reconcileConversations(target.botId, opened.sessions);
+    params.setConversationsByBot((prev) => ({ ...prev, [target.botId]: fencedSessions }));
     if (opened.sessions.length > 0) {
       params.runPageCacheWrite(hostId, () =>
         params.workspaceCache.saveBotConversations(hostId, {
-          [firstBotId]: toCacheableConversations(firstBotId, opened.sessions),
+          [target.botId]: toCacheableConversations(target.botId, opened.sessions),
         }),
       );
     }
     if (opened.activeSessionId) {
-      params.activeBotSessionRef.current.set(firstBotId, opened.activeSessionId);
+      params.activeBotSessionRef.current.set(target.botId, opened.activeSessionId);
     }
     if (opened.activeRuns) {
-      params.hydrateBotActiveRuns(firstBotId, opened.activeRuns, opened.activeSessionId, rpc);
+      params.hydrateBotActiveRuns(target.botId, opened.activeRuns, opened.activeSessionId, rpc);
     }
     if (opened.activeSessionId && opened.page) {
       const sid = opened.activeSessionId;
@@ -306,7 +430,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
       params.setProjectedSessionMessages(sid, opened.page.messages);
       params.runPageCacheWrite(hostId, () =>
         params.workspaceCache.saveSessionSnapshot(hostId, {
-          botId: firstBotId,
+          botId: target.botId,
           sessionId: sid,
           title: activeConv?.title,
           lastSeq: opened.page!.messages.at(-1)?.seq ?? 0,
@@ -364,6 +488,51 @@ export function partitionHydratedBotRuns(
     topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
   }
   return { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe };
+}
+
+export function reconcilePendingReadQueueOnConnect(params: {
+  hostId: string;
+  activeHostId: string | undefined;
+  durableReadQueue: DurableReadQueueStore;
+  chatCtrl: ReturnType<typeof createBotChatController>;
+  rpc: RemoteRpcClient;
+  setBots: (updater: (prev: MobileBotSummary[]) => MobileBotSummary[]) => void;
+  setGroupChats: (updater: (prev: MobileGroupChat[]) => MobileGroupChat[]) => void;
+}): void {
+  const { hostId, activeHostId, durableReadQueue, chatCtrl, rpc, setBots, setGroupChats } = params;
+  const pendingReads = durableReadQueue.listHost(hostId);
+  const latestInbox =
+    useAttentionStore.getState().unifiedInboxByHost[hostId] ?? useAttentionStore.getState().unifiedInbox;
+  if (pendingReads.length === 0 || activeHostId !== hostId) return;
+  const { snapshot: overlaid, changed } = applyPendingReadQueueToSnapshot(latestInbox, pendingReads);
+  if (changed && overlaid) {
+    useAttentionStore.getState().syncUnifiedInbox(hostId, overlaid, hostId, { force: true });
+    applyInboxUnreadToRosterSetters({
+      targetHostId: hostId,
+      activeHostId: hostId,
+      snapshot: overlaid,
+      setBots,
+      setGroupChats,
+    });
+  }
+  void durableReadQueue
+    .flushHost(
+      hostId,
+      async (receipt) => {
+        if (receipt.entityKind === 'bot') {
+          await chatCtrl.markConversationRead(receipt.entityId, receipt.sessionId);
+        } else {
+          await rpc.invoke('groupChats.sessions.markRead', {
+            groupChatId: receipt.entityId,
+            groupSessionId: receipt.sessionId,
+          });
+        }
+      },
+      latestInbox,
+    )
+    .catch(() => {
+      // Transient reconnect flush errors remain queued for the next reconnect.
+    });
 }
 
 export { mergeHydratedPausedQueuedRuns } from './helpers';

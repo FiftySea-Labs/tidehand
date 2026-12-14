@@ -20,6 +20,7 @@ import { MobileToastHost } from '../src/components/toast';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
+import { notifyForegroundInteraction } from '../src/context/remote-app/appForegroundState';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
@@ -82,7 +83,12 @@ function RootNavigator() {
   );
   return (
     <MobileErrorBoundary language={language}>
-      <View style={{ flex: 1 }}>
+      <View
+        style={{ flex: 1 }}
+        onTouchStart={() => {
+          notifyForegroundInteraction();
+        }}
+      >
         <ForcedUpdateGate language={language}>
           <AppLockProvider language={language}>
             <KeyCommandHost language={language}>

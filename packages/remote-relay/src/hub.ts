@@ -22,14 +22,18 @@ export interface RelayHubLimits {
   maxConnections: number;
   maxBulkBufferedBytes: number;
   maxHardBufferedBytes: number;
+  drainWatchMs?: number;
   burstLimits?: RelayBurstLimits;
 }
+
+export const DEFAULT_RELAY_DRAIN_WATCH_MS = 100;
 
 export const DEFAULT_RELAY_HUB_LIMITS: RelayHubLimits = {
   idleTimeoutMs: 75_000,
   maxConnections: 1024,
   maxBulkBufferedBytes: 8 * 1024 * 1024,
   maxHardBufferedBytes: 16 * 1024 * 1024,
+  drainWatchMs: DEFAULT_RELAY_DRAIN_WATCH_MS,
   burstLimits: {
     windowMs: 5_000,
     maxBulkFramesPerWindow: 400,
@@ -41,6 +45,8 @@ interface ActiveSocket {
   ws: WebSocket;
   peer: RelayPeerRecord;
   lastInboundAt: number;
+  drainWatchTimer?: ReturnType<typeof setTimeout>;
+  lastObservedBufferedBytes?: number;
 }
 
 /**
@@ -84,6 +90,7 @@ export class RelayHub {
 
     const previous = this.activeByPeer.get(peer.peerId);
     if (previous) {
+      this.clearDrainWatch(previous);
       this.activeByPeer.delete(peer.peerId);
       previous.ws.close(RELAY_CLOSE_REPLACED, 'replaced by newer connection');
     }
@@ -158,6 +165,7 @@ export class RelayHub {
     });
 
     ws.on('close', () => {
+      this.clearDrainWatch(entry);
       if (this.activeByPeer.get(peer.peerId) === entry) {
         this.activeByPeer.delete(peer.peerId);
         this.burstBuckets.delete(peer.peerId);
@@ -191,6 +199,7 @@ export class RelayHub {
   ): void {
     const entry = this.activeByPeer.get(peerId);
     if (!entry) return;
+    this.clearDrainWatch(entry);
     this.activeByPeer.delete(peerId);
     this.burstBuckets.delete(peerId);
     entry.ws.close(code, reason);
@@ -202,6 +211,7 @@ export class RelayHub {
   closeAll(code = 1001, reason = 'relay shutting down'): void {
     clearInterval(this.idleTimer);
     for (const entry of [...this.activeByPeer.values()]) {
+      this.clearDrainWatch(entry);
       entry.ws.close(code, reason);
     }
     this.activeByPeer.clear();
@@ -224,10 +234,50 @@ export class RelayHub {
     }
   }
 
+  private clearDrainWatch(entry: ActiveSocket): void {
+    if (entry.drainWatchTimer) {
+      clearTimeout(entry.drainWatchTimer);
+      entry.drainWatchTimer = undefined;
+    }
+    entry.lastObservedBufferedBytes = undefined;
+  }
+
+  private scheduleDrainWatch(entry: ActiveSocket): void {
+    if (entry.drainWatchTimer) return;
+    const watchMs = Math.max(10, this.limits.drainWatchMs ?? DEFAULT_RELAY_DRAIN_WATCH_MS);
+    entry.lastObservedBufferedBytes = entry.ws.bufferedAmount;
+    const arm = () => {
+      entry.drainWatchTimer = setTimeout(() => {
+        entry.drainWatchTimer = undefined;
+        if (entry.ws.readyState !== WebSocket.OPEN || this.activeByPeer.get(entry.peer.peerId) !== entry) {
+          entry.lastObservedBufferedBytes = undefined;
+          return;
+        }
+        const currentBuffered = entry.ws.bufferedAmount;
+        if (currentBuffered <= this.limits.maxHardBufferedBytes) {
+          entry.lastObservedBufferedBytes = undefined;
+          return;
+        }
+        const previousBuffered = entry.lastObservedBufferedBytes;
+        if (previousBuffered !== undefined && currentBuffered < previousBuffered) {
+          // Socket is actively draining; record progress and re-arm for another window.
+          entry.lastObservedBufferedBytes = currentBuffered;
+          arm();
+          return;
+        }
+        // Buffer remained above the hard limit with zero drain progress over the watch window.
+        entry.lastObservedBufferedBytes = undefined;
+        entry.ws.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+      }, watchMs);
+      entry.drainWatchTimer.unref?.();
+    };
+    arm();
+  }
+
   private sendEnvelope(entry: ActiveSocket, envelope: RelayEnvelope): boolean {
     if (entry.ws.readyState !== WebSocket.OPEN) return false;
     if (entry.ws.bufferedAmount > this.limits.maxHardBufferedBytes) {
-      entry.ws.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+      this.scheduleDrainWatch(entry);
       return false;
     }
     entry.ws.send(JSON.stringify(envelope));

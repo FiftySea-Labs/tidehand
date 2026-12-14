@@ -80,23 +80,70 @@ export async function resolveNativePushToken(): Promise<
   return { ok: true, token, ...(apnsEnvironment ? { apnsEnvironment } : {}) };
 }
 
+export interface HostPushRegistrationDeduplicator {
+  shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): boolean;
+  markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): void;
+  clearHost(hostId: string): void;
+  clearAll(): void;
+}
+
+/**
+ * Deduplicates `registerHostSealedPush` calls per `(hostId, token, apnsEnvironment)`
+ * so repeated Android FCM token emissions never trigger redundant host RPC traffic,
+ * while still allowing re-registration after host disconnect/unpair or token rotation.
+ */
+export function createHostPushRegistrationDeduplicator(): HostPushRegistrationDeduplicator {
+  const registeredKeyByHost = new Map<string, string>();
+  const makeKey = (token: string, apnsEnvironment?: ApnsEnvironment) => `${token.trim()}|${apnsEnvironment ?? ''}`;
+
+  return {
+    shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): boolean {
+      const normalized = token.trim();
+      if (!hostId || !normalized) return false;
+      return registeredKeyByHost.get(hostId) !== makeKey(normalized, apnsEnvironment);
+    },
+
+    markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): void {
+      const normalized = token.trim();
+      if (!hostId || !normalized) return;
+      registeredKeyByHost.set(hostId, makeKey(normalized, apnsEnvironment));
+    },
+
+    clearHost(hostId: string): void {
+      registeredKeyByHost.delete(hostId);
+    },
+
+    clearAll(): void {
+      registeredKeyByHost.clear();
+    },
+  };
+}
+
 /**
  * Subscribes to OS push token rotations (APNs / FCM) so the mobile client can
- * automatically re-register refreshed tokens with connected Mac hosts.
+ * automatically re-register refreshed tokens with connected Mac hosts while
+ * suppressing duplicate identical emissions.
  */
 export function subscribeNativePushTokenChanges(
   onToken: (token: string, apnsEnvironment?: ApnsEnvironment) => void,
 ): () => void {
   const notifications = loadExpoNotificationsJs();
   if (!notifications?.addPushTokenListener) return () => {};
+  let lastEmittedKey = '';
+  const emitIfChanged = (token: string, apnsEnvironment?: ApnsEnvironment) => {
+    const key = `${token}|${apnsEnvironment ?? ''}`;
+    if (key === lastEmittedKey) return;
+    lastEmittedKey = key;
+    onToken(token, apnsEnvironment);
+  };
   try {
     const sub = notifications.addPushTokenListener((device) => {
       const token = typeof device?.data === 'string' ? device.data.trim() : '';
       if (!token) return;
       if (device?.type === 'ios') {
-        void resolveIosApnsEnvironment().then((env) => onToken(token, env));
+        void resolveIosApnsEnvironment().then((env) => emitIfChanged(token, env));
       } else {
-        onToken(token);
+        emitIfChanged(token);
       }
     });
     return () => sub?.remove?.();

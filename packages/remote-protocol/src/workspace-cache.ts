@@ -206,6 +206,8 @@ export interface WorkspaceMetaSnapshot {
   hostId: string;
   savedAt: number;
   writeId?: string;
+  syncRevision?: number;
+  syncAclVersion?: number;
   bots: CachedBotSkeleton[];
   botGroups: CachedBotGroup[];
   flowGroups: CachedFlowGroup[];
@@ -234,6 +236,8 @@ export interface WorkspaceFrameDocument extends WorkspaceMetaSnapshot {
 }
 
 export interface WorkspaceMetaPatch {
+  syncRevision?: number;
+  syncAclVersion?: number;
   bots?: CachedBotSkeleton[];
   botGroups?: CachedBotGroup[];
   flowGroups?: CachedFlowGroup[];
@@ -251,6 +255,8 @@ interface WorkspaceMetaDocument {
   hostId: string;
   savedAt: number;
   writeId: string;
+  syncRevision?: number;
+  syncAclVersion?: number;
   bots: CachedBotSkeleton[];
   botGroups?: CachedBotGroup[];
   flowGroups?: CachedFlowGroup[];
@@ -481,6 +487,11 @@ function sanitizeConversationsByBot(
   return out;
 }
 
+function sanitizeNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
 function parseMetaDocument(
   raw: string | null,
   hostId: string,
@@ -496,11 +507,15 @@ function parseMetaDocument(
       if (nowMs - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
         return { expired: true, snapshot: null };
       }
+      const syncRevision = sanitizeNonNegativeInt(parsed.syncRevision);
+      const syncAclVersion = sanitizeNonNegativeInt(parsed.syncAclVersion);
       return {
         snapshot: {
           hostId: parsed.hostId,
           savedAt: parsed.savedAt,
           ...(parsed.writeId ? { writeId: parsed.writeId } : {}),
+          ...(syncRevision !== undefined ? { syncRevision } : {}),
+          ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
           bots: Array.isArray(parsed.bots) ? sanitizeBots(parsed.bots) : [],
           botGroups: Array.isArray(parsed.botGroups) ? sanitizeBotGroups(parsed.botGroups) : [],
           flowGroups: Array.isArray(parsed.flowGroups) ? sanitizeFlowGroups(parsed.flowGroups) : [],
@@ -842,6 +857,10 @@ export class WorkspaceFrameCache {
 
       const savedAt = this.now();
       const writeId = this.nextWriteId();
+      const syncRevision =
+        patch.syncRevision !== undefined ? sanitizeNonNegativeInt(patch.syncRevision) : existing?.syncRevision;
+      const syncAclVersion =
+        patch.syncAclVersion !== undefined ? sanitizeNonNegativeInt(patch.syncAclVersion) : existing?.syncAclVersion;
       const bots = sanitizeBots(patch.bots ?? existing?.bots ?? []);
       const botGroups = sanitizeBotGroups(patch.botGroups ?? existing?.botGroups ?? []);
       const flowGroups = sanitizeFlowGroups(patch.flowGroups ?? existing?.flowGroups ?? []);
@@ -862,6 +881,8 @@ export class WorkspaceFrameCache {
         hostId,
         savedAt,
         writeId,
+        ...(syncRevision !== undefined ? { syncRevision } : {}),
+        ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
         bots,
         botGroups,
         flowGroups,
@@ -884,6 +905,8 @@ export class WorkspaceFrameCache {
         hostId,
         savedAt,
         writeId,
+        ...(syncRevision !== undefined ? { syncRevision } : {}),
+        ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
         bots,
         botGroups,
         flowGroups,
