@@ -528,7 +528,8 @@ export function buildConversationShareHtml(options: BuildConversationShareHtmlOp
     '-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
   const css = `
 *{box-sizing:border-box;}
-html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;}
+html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;scrollbar-width:none;}
+html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;}
 .sh-stage{width:${width}px;padding:24px 22px 20px;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;gap:16px;}
 .sh-header{padding-bottom:10px;border-bottom:1px solid ${border};}
 .sh-title{font-size:13px;font-weight:600;color:${textSecondary};letter-spacing:-0.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}

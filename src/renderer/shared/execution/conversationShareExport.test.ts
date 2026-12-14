@@ -80,14 +80,36 @@ test('renderShareHtmlToPngBlob propagates SHARE_CONTENT_TOO_LARGE and honors Abo
   await assert.rejects(() => renderShareHtmlToPngBlob('<html></html>', 560, 2, ac.signal), /SHARE_EXPORT_ABORTED/);
 
   const prevWindow = (globalThis as { window?: unknown }).window;
+  const actions: string[] = [];
   (globalThis as { window?: unknown }).window = {
     tidehand: {
-      invoke: async () => ({ ok: false, error: { code: 'SHARE_CONTENT_TOO_LARGE' } }),
+      invoke: async (action: string) => {
+        actions.push(action);
+        if (action === 'shareImage.cancel') return { ok: true, value: { cancelled: true } };
+        return { ok: false, error: { code: 'SHARE_CONTENT_TOO_LARGE' } };
+      },
       subscribe: () => () => {},
     },
   };
   try {
     await assert.rejects(() => renderShareHtmlToPngBlob('<html></html>', 560, 2), /SHARE_CONTENT_TOO_LARGE/);
+
+    // Aborting an in-flight render propagates shareImage.cancel to main process
+    const inFlightAbort = new AbortController();
+    (globalThis as { window?: unknown }).window = {
+      tidehand: {
+        invoke: (action: string) => {
+          actions.push(action);
+          if (action === 'shareImage.cancel') return Promise.resolve({ ok: true, value: { cancelled: true } });
+          return new Promise(() => {});
+        },
+        subscribe: () => () => {},
+      },
+    };
+    const p = renderShareHtmlToPngBlob('<html></html>', 560, 2, inFlightAbort.signal);
+    inFlightAbort.abort();
+    await assert.rejects(() => p, /SHARE_EXPORT_ABORTED/);
+    assert.ok(actions.includes('shareImage.cancel'));
   } finally {
     if (prevWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;

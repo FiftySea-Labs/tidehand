@@ -264,6 +264,68 @@ interface LayoutCursor {
   images: ShareSvgImage[];
 }
 
+function decodeBase64PrefixBytes(base64: string, maxBytes: number): Uint8Array | null {
+  const clean = base64.replace(/\s+/g, '');
+  if (!clean) return null;
+  const charsNeeded = Math.min(clean.length, Math.ceil(maxBytes / 3) * 4);
+  const slice = clean.slice(0, charsNeeded - (charsNeeded % 4));
+  if (!slice) return null;
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(slice);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    const buf = Buffer.from(slice, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses intrinsic pixel dimensions from embedded PNG (IHDR) or JPEG (SOF0/1/2)
+ * `data:image/*` URIs so SVG fallback cards preserve natural image aspect ratios.
+ */
+export function parseEmbeddedImageDimensions(dataUri: string): { width: number; height: number } | null {
+  const commaIdx = dataUri.indexOf(',');
+  if (commaIdx < 0) return null;
+  const header = dataUri.slice(0, commaIdx).toLowerCase();
+  const payload = dataUri.slice(commaIdx + 1);
+  if (!header.includes(';base64')) return null;
+
+  if (header.includes('image/png')) {
+    const bytes = decodeBase64PrefixBytes(payload, 32);
+    if (!bytes || bytes.length < 24) return null;
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+    const width = ((bytes[16]! << 24) | (bytes[17]! << 16) | (bytes[18]! << 8) | bytes[19]!) >>> 0;
+    const height = ((bytes[20]! << 24) | (bytes[21]! << 16) | (bytes[22]! << 8) | bytes[23]!) >>> 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  if (header.includes('image/jpeg') || header.includes('image/jpg')) {
+    const bytes = decodeBase64PrefixBytes(payload, 4096);
+    if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+    let offset = 2;
+    while (offset + 8 < bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      const marker = bytes[offset + 1]!;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const len = (bytes[offset + 2]! << 8) | bytes[offset + 3]!;
+      if (len < 2 || offset + 2 + len > bytes.length) break;
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const height = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+        const width = (bytes[offset + 7]! << 8) | bytes[offset + 8]!;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += 2 + len;
+    }
+  }
+
+  return null;
+}
+
 function layoutAttachments(
   cursor: LayoutCursor,
   attachments: readonly ShareCardAttachment[],
@@ -277,8 +339,21 @@ function layoutAttachments(
   const chipAtts = attachments.filter((att) => !(att.kind === 'image' && att.dataUri?.startsWith('data:image/')));
 
   for (const img of imageAtts) {
-    const imgW = Math.min(maxWidth, 260);
-    const imgH = 180;
+    const maxImgW = Math.min(maxWidth, 280);
+    const maxImgH = 320;
+    const parsed = parseEmbeddedImageDimensions(img.dataUri!);
+    let imgW = Math.min(maxImgW, 260);
+    let imgH = 180;
+    if (parsed) {
+      const ratio = parsed.width / parsed.height;
+      if (ratio >= maxImgW / maxImgH) {
+        imgW = Math.min(maxImgW, Math.max(80, parsed.width));
+        imgH = Math.max(48, Math.min(maxImgH, Math.round(imgW / ratio)));
+      } else {
+        imgH = Math.min(maxImgH, Math.max(80, parsed.height));
+        imgW = Math.max(48, Math.min(maxImgW, Math.round(imgH * ratio)));
+      }
+    }
     cursor.images.push({
       x,
       y: cursor.y,
@@ -424,18 +499,25 @@ function layoutAssistantMarkdown(
       continue;
     }
 
-    // Display math fence $$ ... $$ or \[ ... \]
-    if (trimmed === '$$' || trimmed === '\\[') {
+    // Display math fence $$ ... $$ or \[ ... \] (both multi-line and single-line)
+    const singleLineMath = /^\$\$(.+)\$\$$/.exec(trimmed) ?? /^\\\[(.+)\\\]$/.exec(trimmed);
+    if (trimmed === '$$' || trimmed === '\\[' || singleLineMath) {
       startBlock();
-      const endTok = trimmed === '$$' ? '$$' : '\\]';
-      const mathLines: string[] = [];
-      i += 1;
-      while (i < lines.length && (lines[i] ?? '').trim() !== endTok) {
-        mathLines.push(lines[i] ?? '');
+      let expr = '';
+      if (singleLineMath) {
+        expr = (singleLineMath[1] ?? '').trim();
         i += 1;
+      } else {
+        const endTok = trimmed === '$$' ? '$$' : '\\]';
+        const mathLines: string[] = [];
+        i += 1;
+        while (i < lines.length && (lines[i] ?? '').trim() !== endTok) {
+          mathLines.push(lines[i] ?? '');
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        expr = mathLines.join('\n').trim();
       }
-      if (i < lines.length) i += 1;
-      const expr = mathLines.join('\n').trim() || '';
       const wrapped = wrapSvgTextLines(expr, contentWidth - 24, 13, true);
       const lineH = 19;
       const boxH = Math.max(1, wrapped.length) * lineH + 20;
@@ -523,6 +605,70 @@ function layoutAssistantMarkdown(
       const cellPadY = 7;
       const cellFontSize = 12;
       const cellLineH = 17;
+
+      // Wide tables with narrow columns (< 56px) degrade cleanly into stacked key-value row blocks
+      // so cell copy never overlaps neighboring columns in static vector exports.
+      if (colW < 56) {
+        const innerW = contentWidth - cellPadX * 2;
+        const cleanHeaders = headers.map((h) => normalizeInlineMarkdownPlain(h));
+        const stackedBlocks = (bodyRows.length > 0 ? bodyRows : [cleanHeaders]).map((row) => {
+          const entryLines: Array<{ text: string; bold: boolean }> = [];
+          for (let colIdx = 0; colIdx < colCount; colIdx += 1) {
+            const label = cleanHeaders[colIdx] ?? `Col ${colIdx + 1}`;
+            const val = normalizeInlineMarkdownPlain(row[colIdx] ?? '');
+            const combined = bodyRows.length > 0 ? `${label}: ${val}` : label;
+            for (const wl of wrapSvgTextLines(combined, innerW, cellFontSize)) {
+              entryLines.push({ text: wl, bold: bodyRows.length === 0 });
+            }
+          }
+          return {
+            lines: entryLines,
+            height: Math.max(1, entryLines.length) * cellLineH + cellPadY * 2,
+          };
+        });
+        const totalH = stackedBlocks.reduce((acc, b) => acc + b.height, 0);
+        const cardY = cursor.y;
+        cursor.rects.push({
+          x,
+          y: cardY,
+          width: contentWidth,
+          height: totalH,
+          rx: 12,
+          fill: colors.surfaceL2,
+          stroke: colors.border,
+          strokeWidth: 1,
+        });
+        let ry = cardY;
+        stackedBlocks.forEach((blk, blkIdx) => {
+          if (blkIdx > 0) {
+            cursor.lines.push({
+              x1: x,
+              y1: ry,
+              x2: x + contentWidth,
+              y2: ry,
+              stroke: colors.border,
+              strokeWidth: 1,
+            });
+          }
+          let ty = ry + cellPadY + cellFontSize;
+          for (const lineItem of blk.lines) {
+            if (lineItem.text) {
+              cursor.texts.push({
+                x: x + cellPadX,
+                y: ty,
+                text: lineItem.text,
+                fontSize: cellFontSize,
+                fontWeight: lineItem.bold ? '600' : '400',
+                fill: lineItem.bold ? colors.text : colors.textSecondary,
+              });
+            }
+            ty += cellLineH;
+          }
+          ry += blk.height;
+        });
+        cursor.y = cardY + totalH;
+        continue;
+      }
 
       const allRows = [headers, ...bodyRows];
       const measuredRows = allRows.map((row) => {
@@ -657,7 +803,8 @@ function layoutAssistantMarkdown(
         const body = m[3] ?? '';
         const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(body);
         const itemX = x + indentPx;
-        const markerW = 20;
+        const marker = ordered ? m[2]! : '•';
+        const markerW = taskMatch ? 20 : Math.max(20, Math.ceil(measureSvgTextWidth(marker, 14.5) + 6));
         const textX = itemX + markerW;
         const textMaxW = Math.max(60, contentWidth - indentPx - markerW);
         const lineH = 22.5;
@@ -697,7 +844,6 @@ function layoutAssistantMarkdown(
             cursor.y += lineH;
           }
         } else {
-          const marker = ordered ? m[2]! : '•';
           cursor.texts.push({
             x: itemX,
             y: cursor.y + 15,
@@ -733,6 +879,8 @@ function layoutAssistantMarkdown(
         /^(`{3,}|~{3,})/.test(curTrim) ||
         curTrim === '$$' ||
         curTrim === '\\[' ||
+        /^\$\$(.+)\$\$$/.test(curTrim) ||
+        /^\\\[(.+)\\\]$/.test(curTrim) ||
         /^#{1,6}\s+/.test(curTrim) ||
         curTrim.startsWith('>') ||
         /^(\s*)([-*+]|\d+\.)\s+/.test(cur) ||

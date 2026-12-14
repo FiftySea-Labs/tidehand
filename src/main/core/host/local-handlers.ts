@@ -35,6 +35,7 @@ export interface HostLocalHandlersDeps {
  */
 export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
   const { root, store, domains, runs, artifacts, platform, eventLoop } = deps;
+  let activeShareRenderAbort: AbortController | null = null;
 
   async function openSafeHttpLink(input: Data) {
     if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
@@ -162,17 +163,36 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const width = typeof input.width === 'number' && Number.isFinite(input.width) ? input.width : 560;
       const scale = typeof input.scale === 'number' && Number.isFinite(input.scale) ? input.scale : 2;
       const appearance: 'light' | 'dark' = input.appearance === 'dark' ? 'dark' : 'light';
-      const rendered = await createElectronOffscreenRenderer().renderShareHtmlToPng({
-        html: input.html,
-        width,
-        scale,
-        appearance,
-      });
-      return {
-        base64: rendered.pngBuffer.toString('base64'),
-        width: rendered.width,
-        height: rendered.height,
-      };
+
+      // Cancel any superseded in-flight share export so rapid Light/Dark theme toggles
+      // do not queue stale renders behind the serialized offscreen BrowserWindow.
+      activeShareRenderAbort?.abort();
+      const abortController = new AbortController();
+      activeShareRenderAbort = abortController;
+      try {
+        const rendered = await createElectronOffscreenRenderer().renderShareHtmlToPng({
+          html: input.html,
+          width,
+          scale,
+          appearance,
+          signal: abortController.signal,
+        });
+        return {
+          base64: rendered.pngBuffer.toString('base64'),
+          width: rendered.width,
+          height: rendered.height,
+        };
+      } finally {
+        if (activeShareRenderAbort === abortController) {
+          activeShareRenderAbort = null;
+        }
+      }
+    },
+
+    'shareImage.cancel': () => {
+      activeShareRenderAbort?.abort();
+      activeShareRenderAbort = null;
+      return { cancelled: true };
     },
 
     'artifactSandbox.openLink': openSafeHttpLink,

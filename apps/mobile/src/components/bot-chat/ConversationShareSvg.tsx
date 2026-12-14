@@ -1,16 +1,22 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { PixelRatio, Platform, StyleSheet, View } from 'react-native';
 import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import {
   buildConversationShareSvgLayout,
   type BuildConversationShareSvgLayoutOptions,
   type ConversationShareSvgLayout,
 } from '@tidehand/composer-kit';
+import { computeSvgMountedDimensions } from '../../features/bots/nativeShareSnapshot';
 import type { ConversationShareExportResult } from './ConversationShareWebView';
 
 export interface ConversationShareSvgHandle {
   exportPng: (options: BuildConversationShareSvgLayoutOptions) => Promise<ConversationShareExportResult>;
   cancel: () => void;
+}
+
+export interface ConversationShareSvgProps {
+  /** Optional test identifier for accessibility queries. */
+  testID?: string;
 }
 
 const SVG_EXPORT_TIMEOUT_MS = 18_000;
@@ -35,15 +41,10 @@ const MONO_FONT = Platform.select({ ios: 'Menlo', android: 'monospace', default:
  * Pure `react-native-svg` (`svg.toDataURL()`) long-image PNG renderer.
  *
  * Mounted on-screen at `opacity: 0.01` with `pointerEvents="none"` only while an export is
- * active so UIKit/Android View never suspends its native layer, then unmounted immediately
- * after PNG capture to reclaim memory. Works on all binaries via OTA without native WebView
- * canvas tainting.
+ * active so UIKit/Android View never suspends its native layer, sized in logical pt/dp via
+ * `PixelRatio.get()` so native `toDataURL()` produces exact bounded target pixels (<= 12M px)
+ * across 1x/2x/3x displays, then unmounted immediately after capture.
  */
-export interface ConversationShareSvgProps {
-  /** Optional test identifier for accessibility queries. */
-  testID?: string;
-}
-
 export const ConversationShareSvg = forwardRef<ConversationShareSvgHandle, ConversationShareSvgProps>(
   function ConversationShareSvg(_props, ref) {
     const svgRef = useRef<SvgWithDataUrl | null>(null);
@@ -159,39 +160,38 @@ export const ConversationShareSvg = forwardRef<ConversationShareSvgHandle, Conve
       [settlePending],
     );
 
-    // Wait for mounted SVG + any embedded data:image/* nodes (with bounded timeout) before invoking toDataURL.
+    // Trigger immediately once all embedded images have loaded (or when there are no images).
     useEffect(() => {
       if (!activeJob) return;
       const { key, layout } = activeJob;
-      const totalImages = layout.images.length;
-      const imagesReady = totalImages === 0 || settledImagesCount >= totalImages;
+      if (layout.images.length > 0 && settledImagesCount < layout.images.length) return;
 
       let raf1 = 0;
       let raf2 = 0;
-      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const scheduleCapture = () => {
-        raf1 = requestAnimationFrame(() => {
-          raf2 = requestAnimationFrame(() => {
-            triggerCapture(key, layout);
-          });
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          triggerCapture(key, layout);
         });
-      };
-
-      if (imagesReady) {
-        scheduleCapture();
-      } else {
-        fallbackTimer = setTimeout(scheduleCapture, IMAGE_READY_TIMEOUT_MS);
-      }
+      });
 
       return () => {
         if (raf1) cancelAnimationFrame(raf1);
         if (raf2) cancelAnimationFrame(raf2);
-        if (fallbackTimer) clearTimeout(fallbackTimer);
       };
     }, [activeJob, settledImagesCount, triggerCapture]);
 
-    const handleImageSettled = useCallback(() => {
+    // Fixed per-job deadline for embedded images so partial image loads never reset the timeout.
+    useEffect(() => {
+      if (!activeJob || activeJob.layout.images.length === 0) return;
+      const { key, layout } = activeJob;
+      const deadlineTimer = setTimeout(() => {
+        triggerCapture(key, layout);
+      }, IMAGE_READY_TIMEOUT_MS);
+      return () => clearTimeout(deadlineTimer);
+    }, [activeJob, triggerCapture]);
+
+    const handleImageSettledForJob = useCallback((jobKey: number) => {
+      if (pendingRef.current?.key !== jobKey) return;
       setSettledImagesCount((c) => c + 1);
     }, []);
 
@@ -204,25 +204,27 @@ export const ConversationShareSvg = forwardRef<ConversationShareSvgHandle, Conve
 
     if (!activeJob) return null;
 
-    const { layout } = activeJob;
+    const { key: jobKey, layout } = activeJob;
+    const mounted = computeSvgMountedDimensions(layout.renderWidth, layout.renderHeight, PixelRatio.get());
 
     return (
       <View
         pointerEvents="none"
         collapsable={false}
-        style={[styles.host, { width: layout.renderWidth, height: layout.renderHeight }]}
+        style={[styles.host, { width: mounted.width, height: mounted.height }]}
       >
         <Svg
+          key={jobKey}
           ref={(node) => {
             svgRef.current = node as unknown as SvgWithDataUrl | null;
           }}
-          width={layout.renderWidth}
-          height={layout.renderHeight}
+          width={mounted.width}
+          height={mounted.height}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
         >
           <Defs>
             {layout.images.map((img, idx) => (
-              <ClipPath key={`clip-${idx}`} id={`sh-img-clip-${idx}`}>
+              <ClipPath key={`clip-${jobKey}-${idx}`} id={`sh-img-clip-${jobKey}-${idx}`}>
                 <Rect x={img.x} y={img.y} width={img.width} height={img.height} rx={img.rx} ry={img.rx} />
               </ClipPath>
             ))}
@@ -264,7 +266,7 @@ export const ConversationShareSvg = forwardRef<ConversationShareSvgHandle, Conve
           ))}
 
           {layout.images.map((img, idx) => (
-            <G key={`img-${idx}`}>
+            <G key={`img-${jobKey}-${idx}`}>
               <SvgImage
                 x={img.x}
                 y={img.y}
@@ -272,8 +274,8 @@ export const ConversationShareSvg = forwardRef<ConversationShareSvgHandle, Conve
                 height={img.height}
                 href={{ uri: img.href }}
                 preserveAspectRatio="xMidYMid meet"
-                clipPath={`url(#sh-img-clip-${idx})`}
-                onLoad={handleImageSettled}
+                clipPath={`url(#sh-img-clip-${jobKey}-${idx})`}
+                onLoad={() => handleImageSettledForJob(jobKey)}
               />
               <Rect
                 x={img.x}

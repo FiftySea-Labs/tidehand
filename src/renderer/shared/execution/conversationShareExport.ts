@@ -164,7 +164,12 @@ export async function renderShareHtmlToPngBlob(
   let onAbort: (() => void) | undefined;
   const abortPromise = signal
     ? new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(new Error('SHARE_EXPORT_ABORTED'));
+        onAbort = () => {
+          void invoke('shareImage.cancel').catch(() => {
+            // Best-effort cancellation propagation to the main-process offscreen queue.
+          });
+          reject(new Error('SHARE_EXPORT_ABORTED'));
+        };
         signal.addEventListener('abort', onAbort, { once: true });
       })
     : undefined;

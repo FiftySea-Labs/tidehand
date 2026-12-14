@@ -11,7 +11,11 @@ import {
   type ShareCardMessage,
   type ShareCardThemeColors,
 } from './conversation-share';
-import { buildConversationShareSvgLayout, wrapSvgTextLines } from './conversation-share-svg-layout';
+import {
+  buildConversationShareSvgLayout,
+  parseEmbeddedImageDimensions,
+  wrapSvgTextLines,
+} from './conversation-share-svg-layout';
 
 const LIGHT_COLORS: ShareCardThemeColors = {
   background: '#FFFFFF',
@@ -243,4 +247,77 @@ test('wrapSvgTextLines wraps long CJK strings cleanly within max width', () => {
   const lines = wrapSvgTextLines('这是一段非常长的中文测试文本用于验证无空格字符也能在指定宽度内自动换行', 140, 14);
   assert.ok(lines.length >= 3);
   assert.ok(lines.every((l) => l.length > 0));
+});
+
+test('buildConversationShareHtml hides scrollbars on html/body so tall captures never include scrollbars', () => {
+  const html = buildConversationShareHtml({
+    selectedMessages: [{ id: 'm1', role: 'assistant', senderName: 'Bot', text: 'Tall content' }],
+    colors: LIGHT_COLORS,
+    width: 560,
+  });
+  assert.ok(html.includes('scrollbar-width:none'));
+  assert.ok(html.includes('::-webkit-scrollbar'));
+});
+
+test('buildConversationShareSvgLayout handles wide tables, 3-digit ordered lists, single-line math, and PNG aspect ratio', () => {
+  // 10-column table (colW < 56 on 390px card) -> stacked rows, never overlapping
+  const headers = Array.from({ length: 10 }, (_, idx) => `C${idx + 1}`).join(' | ');
+  const sep = Array.from({ length: 10 }, () => '---').join(' | ');
+  const vals = Array.from({ length: 10 }, (_, idx) => `V${idx + 1}`).join(' | ');
+
+  // Valid PNG header with width=200, height=400 (portrait 1:2)
+  const pngHeader = Buffer.alloc(24);
+  pngHeader.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 0);
+  pngHeader.writeUInt32BE(200, 16);
+  pngHeader.writeUInt32BE(400, 20);
+  const portraitDataUri = `data:image/png;base64,${pngHeader.toString('base64')}`;
+
+  assert.deepEqual(parseEmbeddedImageDimensions(portraitDataUri), { width: 200, height: 400 });
+
+  const layout = buildConversationShareSvgLayout({
+    selectedMessages: [
+      {
+        id: 'a1',
+        role: 'assistant',
+        senderName: 'Bot',
+        text: [
+          `100. Ordered item with wide marker`,
+          '',
+          `$$E = mc^2$$`,
+          '',
+          `\\[a^2 + b^2 = c^2\\]`,
+          '',
+          `| ${headers} |`,
+          `| ${sep} |`,
+          `| ${vals} |`,
+        ].join('\n'),
+        attachments: [{ kind: 'image', name: 'portrait.png', dataUri: portraitDataUri }],
+      },
+    ],
+    colors: LIGHT_COLORS,
+    width: 390,
+  });
+
+  // 3-digit ordered list text must start well after "100." marker
+  const markerText = layout.texts.find((t) => t.text === '100.');
+  const itemText = layout.texts.find((t) => t.text.includes('Ordered item'));
+  assert.ok(markerText && itemText);
+  assert.ok(itemText.x >= markerText.x + 32);
+
+  // Single-line display math renders centered without raw $$ or \[ delimiters
+  assert.ok(layout.texts.some((t) => t.text === 'E = mc^2' && t.textAnchor === 'middle'));
+  assert.ok(layout.texts.some((t) => t.text === 'a^2 + b^2 = c^2' && t.textAnchor === 'middle'));
+  assert.equal(
+    layout.texts.some((t) => t.text.includes('$$') || t.text.includes('\\[')),
+    false,
+  );
+
+  // Wide 10-column table stacks into key-value lines anchored at left content padding
+  assert.ok(layout.texts.some((t) => t.text.includes('C1: V1')));
+  assert.ok(layout.texts.some((t) => t.text.includes('C10: V10')));
+
+  // Portrait 1:2 PNG preserves portrait aspect ratio (height > width, bounded <= 320)
+  assert.equal(layout.images.length, 1);
+  assert.ok(layout.images[0]!.height > layout.images[0]!.width);
+  assert.ok(layout.images[0]!.height <= 320);
 });

@@ -20,7 +20,11 @@ import {
   type MobileShareChoiceTarget,
   type MobileShareSelectionState,
 } from './mobileConversationShareModel';
-import { exportConversationSharePngWithFallback, normalizeShareExportErrorCode } from './nativeShareSnapshot';
+import {
+  cancelNativeShareSnapshot,
+  exportConversationSharePngWithFallback,
+  normalizeShareExportErrorCode,
+} from './nativeShareSnapshot';
 
 const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -128,6 +132,7 @@ export function useMobileConversationShare(
       mountedRef.current = false;
       exportSeqRef.current += 1;
       pendingShareTextRef.current = null;
+      cancelNativeShareSnapshot();
       svgExporterRef.current?.cancel();
     };
   }, []);
@@ -135,6 +140,7 @@ export function useMobileConversationShare(
   useEffect(() => {
     exportSeqRef.current += 1;
     pendingShareTextRef.current = null;
+    cancelNativeShareSnapshot();
     svgExporterRef.current?.cancel();
     setChoiceTarget(null);
     setSelectMode(false);
@@ -210,6 +216,7 @@ export function useMobileConversationShare(
 
   const cancelSelection = useCallback(() => {
     exportSeqRef.current += 1;
+    cancelNativeShareSnapshot();
     svgExporterRef.current?.cancel();
     setBusy(false);
     setSelectMode(false);

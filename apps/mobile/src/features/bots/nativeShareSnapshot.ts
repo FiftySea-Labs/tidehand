@@ -6,6 +6,7 @@ export interface NativeShareSnapshotResult {
 
 interface TideHandShareSnapshotNativeModule {
   renderHtmlToPng: (html: string, width: number, scale: number) => Promise<NativeShareSnapshotResult>;
+  cancel?: () => Promise<void>;
 }
 
 let cachedModule: TideHandShareSnapshotNativeModule | null | undefined;
@@ -26,6 +27,36 @@ function getNativeShareSnapshotModule(): TideHandShareSnapshotNativeModule | nul
 
 export function isNativeShareSnapshotAvailable(): boolean {
   return getNativeShareSnapshotModule() !== null;
+}
+
+/**
+ * Best-effort cancellation of any active native snapshot render (iOS/Android).
+ */
+export function cancelNativeShareSnapshot(): void {
+  const mod = getNativeShareSnapshotModule();
+  if (mod && typeof mod.cancel === 'function') {
+    void mod.cancel().catch(() => {
+      // Best-effort cancellation.
+    });
+  }
+}
+
+/**
+ * Converts target physical pixel dimensions into React Native logical pt/dp dimensions
+ * so `<Svg width={...} height={...}>` + `toDataURL()` (which multiplies by screen DPR on
+ * both iOS UIGraphicsImageRenderer and Android SvgView) outputs exact target pixel sizes
+ * without overshooting the 12M-pixel OOM ceiling on 3x devices.
+ */
+export function computeSvgMountedDimensions(
+  renderWidth: number,
+  renderHeight: number,
+  pixelRatio: number,
+): { width: number; height: number } {
+  const safeDpr = Math.max(1, Number.isFinite(pixelRatio) ? pixelRatio : 1);
+  return {
+    width: Math.max(1, Math.round(renderWidth / safeDpr)),
+    height: Math.max(1, Math.round(renderHeight / safeDpr)),
+  };
 }
 
 /**

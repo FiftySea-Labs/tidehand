@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exportConversationSharePngWithFallback, normalizeShareExportErrorCode } from './nativeShareSnapshot';
+import {
+  computeSvgMountedDimensions,
+  exportConversationSharePngWithFallback,
+  normalizeShareExportErrorCode,
+} from './nativeShareSnapshot';
 
 test('exportConversationSharePngWithFallback uses native engine when available and succeeds', async () => {
   let svgCalled = false;
@@ -83,4 +87,19 @@ test('normalizeShareExportErrorCode extracts semantic codes from native errors',
   );
   assert.equal(normalizeShareExportErrorCode(new Error('Wrapped: SHARE_EXPORT_TIMEOUT')), 'SHARE_EXPORT_TIMEOUT');
   assert.equal(normalizeShareExportErrorCode({ code: 'ERR_SHARE_BLANK_CAPTURE' }), 'ERR_SHARE_BLANK_CAPTURE');
+});
+
+test('computeSvgMountedDimensions converts physical pixels to logical pt/dp across 1x/2x/3x DPR without OOM overshoot', () => {
+  // Target 780x8256 physical pixels (6.44M px) on 3x iPhone Pro -> 260x2752 pt
+  // so UIGraphicsImageRenderer / Android SvgView at 3x produces exact 780x8256 px (never 2340x24768!)
+  const dpr3 = computeSvgMountedDimensions(780, 8256, 3);
+  assert.deepEqual(dpr3, { width: 260, height: 2752 });
+  assert.equal(dpr3.width * 3, 780);
+  assert.equal(dpr3.height * 3, 8256);
+
+  const dpr2 = computeSvgMountedDimensions(780, 1600, 2);
+  assert.deepEqual(dpr2, { width: 390, height: 800 });
+
+  const dpr1 = computeSvgMountedDimensions(780, 1600, 1);
+  assert.deepEqual(dpr1, { width: 780, height: 1600 });
 });

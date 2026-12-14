@@ -1010,24 +1010,38 @@ export function createElectronOffscreenRenderer(
             }
 
             const tiles = planShareCaptureTiles(stageHeight);
+            const viewportH = Math.min(stageHeight, 1200);
             let useCdp = false;
             try {
               handle.win.webContents.debugger.attach('1.3');
               handle.debuggerAttached = true;
               await handle.win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
                 width: stageWidth,
-                height: Math.min(stageHeight, 1200),
+                height: viewportH,
                 deviceScaleFactor: metrics.effectiveScale,
                 mobile: false,
               });
+              try {
+                await handle.win.webContents.debugger.sendCommand('Emulation.setScrollbarsHidden', { hidden: true });
+              } catch {
+                // Best-effort scrollbar hiding; CSS already hides scrollbars on html/body.
+              }
               useCdp = true;
             } catch {
               useCdp = false;
             }
 
+            const assertActive = () => {
+              if (opts.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+              if (handle.win.isDestroyed()) {
+                throw new HostError('RENDER_FAILED', { message: 'Offscreen window destroyed during capture.' });
+              }
+            };
+
             const pngTiles: Buffer[] = [];
             if (useCdp) {
               for (const tile of tiles) {
+                assertActive();
                 const shot = (await handle.win.webContents.debugger.sendCommand('Page.captureScreenshot', {
                   format: 'png',
                   fromSurface: true,
@@ -1046,22 +1060,40 @@ export function createElectronOffscreenRenderer(
                 pngTiles.push(Buffer.from(shot.data, 'base64'));
               }
             } else {
+              // Fixed viewport height + scrolled rect capture avoids OS minimum-window-height clamping
+              // on short tail tiles and enforces `metrics.effectiveScale` via bounded tile resizing.
+              handle.win.setContentSize(stageWidth, viewportH);
+              const maxScrollY = Math.max(0, stageHeight - viewportH);
               for (const tile of tiles) {
-                handle.win.setContentSize(stageWidth, tile.height);
+                assertActive();
+                const targetScrollY = Math.min(tile.y, maxScrollY);
+                const rectY = tile.y - targetScrollY;
                 await evalInIsolatedWorld(
                   handle.win.webContents,
-                  `window.scrollTo(0, ${tile.y}); new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 25))))`,
+                  `window.scrollTo(0, ${targetScrollY}); new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 25))))`,
                 );
-                const captured = await handle.win.webContents.capturePage({
+                assertActive();
+                let captured = await handle.win.webContents.capturePage({
                   x: 0,
-                  y: 0,
+                  y: rectY,
                   width: stageWidth,
                   height: tile.height,
                 });
+                const targetTileW = metrics.outWidth;
+                const targetTileH = Math.max(1, Math.round(tile.height * metrics.effectiveScale));
+                const capSize = captured.getSize();
+                if (capSize.width > targetTileW || capSize.height > targetTileH) {
+                  captured = captured.resize({
+                    width: targetTileW,
+                    height: targetTileH,
+                    quality: 'good',
+                  });
+                }
                 pngTiles.push(captured.toPNG());
               }
             }
 
+            assertActive();
             if (pngTiles.length === 1) {
               const singlePng = pngTiles[0]!;
               const img = electron.nativeImage.createFromBuffer(singlePng);

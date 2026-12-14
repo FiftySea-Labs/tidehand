@@ -39,9 +39,15 @@ export function planShareCaptureTiles(
   return tiles;
 }
 
+const MAX_STITCHED_BGRA_PIXELS = 16_000_000;
+const MAX_TILE_WIDTH_TOLERANCE = 2;
+
 /**
  * Vertically stitches one or more contiguous BGRA (4 bytes/pixel) Electron
  * `NativeImage.toBitmap()` slices into a single BGRA buffer of `(outWidth, outHeight)`.
+ *
+ * Rejects tile width mismatches exceeding 2 px and edge-extends tiny 1-2 px rounding
+ * deltas with the row's trailing pixel so seams never show transparent black bars.
  */
 export function stitchBgraTiles(tiles: readonly BgraTile[]): {
   bitmap: Buffer;
@@ -54,17 +60,38 @@ export function stitchBgraTiles(tiles: readonly BgraTile[]): {
   }
   const width = nonEmpty[0]!.width;
   const totalHeight = nonEmpty.reduce((sum, t) => sum + t.height, 0);
+  if (width * totalHeight > MAX_STITCHED_BGRA_PIXELS) {
+    throw new Error('SHARE_CONTENT_TOO_LARGE');
+  }
+  for (const tile of nonEmpty) {
+    if (Math.abs(tile.width - width) > MAX_TILE_WIDTH_TOLERANCE) {
+      throw new Error('SHARE_TILE_WIDTH_MISMATCH');
+    }
+  }
+
   const out = Buffer.alloc(width * totalHeight * 4);
   const targetRowBytes = width * 4;
 
   let destRow = 0;
   for (const tile of nonEmpty) {
     const srcRowBytes = tile.width * 4;
-    const copyBytes = Math.min(targetRowBytes, srcRowBytes);
+    const copyCols = Math.min(width, tile.width);
+    const copyBytes = copyCols * 4;
     for (let row = 0; row < tile.height; row += 1) {
       const srcOffset = row * srcRowBytes;
       const dstOffset = (destRow + row) * targetRowBytes;
       tile.bitmap.copy(out, dstOffset, srcOffset, srcOffset + copyBytes);
+      // Edge-repeat the final pixel if a tile is 1-2 px narrower due to subpixel rounding.
+      if (copyCols < width && copyCols > 0) {
+        const lastPxOffset = srcOffset + (copyCols - 1) * 4;
+        for (let col = copyCols; col < width; col += 1) {
+          const padDst = dstOffset + col * 4;
+          out[padDst] = tile.bitmap[lastPxOffset]!;
+          out[padDst + 1] = tile.bitmap[lastPxOffset + 1]!;
+          out[padDst + 2] = tile.bitmap[lastPxOffset + 2]!;
+          out[padDst + 3] = tile.bitmap[lastPxOffset + 3]!;
+        }
+      }
     }
     destRow += tile.height;
   }
@@ -73,40 +100,49 @@ export function stitchBgraTiles(tiles: readonly BgraTile[]): {
 }
 
 /**
- * Samples a grid across a BGRA bitmap to detect blank/solid-fill capture failures
- * (for example, when a hidden renderer flushes before paint completes).
+ * Samples a dense 48x48 grid plus the bottom footer band across a BGRA bitmap to detect
+ * blank/solid-fill capture failures without false positives on minimal single-line cards.
  */
 export function hasVisibleBgraVariation(bitmap: Buffer, width: number, height: number): boolean {
   if (width <= 0 || height <= 0 || bitmap.length < width * height * 4) return false;
-  const cols = Math.min(width, 24);
-  const rows = Math.min(height, 24);
+  const cols = Math.min(width, 48);
+  const rows = Math.min(height, 48);
   let refR = -1;
   let refG = -1;
   let refB = -1;
   let refA = -1;
 
+  const checkPixel = (px: number, py: number): boolean => {
+    const idx = (py * width + px) * 4;
+    const b = bitmap[idx]!;
+    const g = bitmap[idx + 1]!;
+    const red = bitmap[idx + 2]!;
+    const a = bitmap[idx + 3]!;
+    if (refA < 0) {
+      refR = red;
+      refG = g;
+      refB = b;
+      refA = a;
+      return false;
+    }
+    return Math.abs(red - refR) > 3 || Math.abs(g - refG) > 3 || Math.abs(b - refB) > 3 || Math.abs(a - refA) > 3;
+  };
+
   for (let r = 0; r < rows; r += 1) {
     const py = Math.min(height - 1, Math.floor(((r + 0.5) * height) / rows));
     for (let c = 0; c < cols; c += 1) {
       const px = Math.min(width - 1, Math.floor(((c + 0.5) * width) / cols));
-      const idx = (py * width + px) * 4;
-      const b = bitmap[idx]!;
-      const g = bitmap[idx + 1]!;
-      const red = bitmap[idx + 2]!;
-      const a = bitmap[idx + 3]!;
-      if (refA < 0) {
-        refR = red;
-        refG = g;
-        refB = b;
-        refA = a;
-      } else if (
-        Math.abs(red - refR) > 3 ||
-        Math.abs(g - refG) > 3 ||
-        Math.abs(b - refB) > 3 ||
-        Math.abs(a - refA) > 3
-      ) {
-        return true;
-      }
+      if (checkPixel(px, py)) return true;
+    }
+  }
+
+  // Explicitly sweep the bottom footer band (brand mark + wordmark) on tall or sparse cards.
+  const footerStartY = Math.max(0, height - Math.max(24, Math.floor(height * 0.1)));
+  const footerStepY = Math.max(1, Math.floor((height - footerStartY) / 8));
+  const footerStepX = Math.max(1, Math.floor(width / 48));
+  for (let py = footerStartY; py < height; py += footerStepY) {
+    for (let px = 0; px < width; px += footerStepX) {
+      if (checkPixel(px, py)) return true;
     }
   }
   return false;

@@ -5,10 +5,11 @@ import WebKit
 /// Native iOS HTML-to-PNG snapshot module for conversation long-image sharing.
 ///
 /// Renders zero-script offline HTML inside a transient low-alpha (`0.01`) window
-/// backed by a `.nonPersistent()` `WKWebView`, then captures tiled bands via
-/// `WKWebView.takeSnapshot(with:)` and stitches them into a single HiDPI PNG.
+/// backed by a `.nonPersistent()` `WKWebView`, captures tiled bands via
+/// `WKWebView.takeSnapshot(with:)`, stitches them, releases the WebView immediately,
+/// and encodes PNG base64 on a background queue.
 public final class TideHandShareSnapshotModule: Module {
-  private var activeRenderers = Set<ShareHtmlSnapshotRenderer>()
+  private var activeRenderer: ShareHtmlSnapshotRenderer?
 
   public func definition() -> ModuleDefinition {
     Name("TideHandShareSnapshot")
@@ -18,15 +19,19 @@ public final class TideHandShareSnapshotModule: Module {
         promise.reject("ERR_SHARE_MODULE_RELEASED", "Share snapshot module was released.")
         return
       }
+      // Supersede any previous in-flight render to keep peak memory bounded to one WebView.
+      self.activeRenderer?.cancel(code: "SHARE_EXPORT_SUPERSEDED", message: "Superseded by a newer share export.")
+      self.activeRenderer = nil
+
       let renderer = ShareHtmlSnapshotRenderer(
         html: html,
         logicalWidth: width,
         requestedScale: scale
       )
-      self.activeRenderers.insert(renderer)
+      self.activeRenderer = renderer
       renderer.start { [weak self, weak renderer] result in
-        if let renderer {
-          self?.activeRenderers.remove(renderer)
+        if let self, let renderer, self.activeRenderer === renderer {
+          self.activeRenderer = nil
         }
         switch result {
         case .success(let payload):
@@ -35,6 +40,11 @@ public final class TideHandShareSnapshotModule: Module {
           promise.reject(err.code, err.message)
         }
       }
+    }.runOnQueue(.main)
+
+    AsyncFunction("cancel") { [weak self] () in
+      self?.activeRenderer?.cancel(code: "SHARE_EXPORT_CANCELLED", message: "Share export cancelled.")
+      self?.activeRenderer = nil
     }.runOnQueue(.main)
   }
 }
@@ -45,6 +55,7 @@ private struct ShareSnapshotError: Error {
 }
 
 private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
+  private static let maxHtmlUtf8Bytes = 16 * 1024 * 1024
   private static let maxSourcePixels: Double = 12_000_000
   private static let maxOutputPixels: Double = 12_000_000
   private static let tileViewportHeight: CGFloat = 760
@@ -77,7 +88,10 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
       finish(.failure(ShareSnapshotError(code: "ERR_SHARE_EMPTY_HTML", message: "Share HTML is empty.")))
       return
     }
-
+    guard html.utf8.count <= Self.maxHtmlUtf8Bytes else {
+      finish(.failure(ShareSnapshotError(code: "SHARE_CONTENT_TOO_LARGE", message: "Share HTML exceeds size limit.")))
+      return
+    }
     guard let windowScene = Self.findActiveWindowScene() else {
       finish(.failure(ShareSnapshotError(code: "ERR_SHARE_NO_WINDOW_SCENE", message: "No active UIWindowScene.")))
       return
@@ -122,6 +136,10 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     wv.loadHTMLString(html, baseURL: Self.localBaseUrl)
   }
 
+  func cancel(code: String, message: String) {
+    finish(.failure(ShareSnapshotError(code: code, message: message)))
+  }
+
   // MARK: - WKNavigationDelegate
 
   func webView(
@@ -129,7 +147,9 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
-    if navigationAction.navigationType == .other, let url = navigationAction.request.url {
+    if navigationAction.navigationType == .other,
+       navigationAction.targetFrame?.isMainFrame == true,
+       let url = navigationAction.request.url {
       let scheme = url.scheme?.lowercased() ?? ""
       if url.absoluteString == "about:blank" || (scheme == "https" && url.host == "tidehand-share.local") {
         decisionHandler(.allow)
@@ -262,7 +282,7 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     guard !settled else { return }
 
     if offsetY >= stageH {
-      stitchAndFinish(
+      stitchAndEncode(
         slices: slices,
         effectiveScale: effectiveScale,
         outW: outW,
@@ -280,8 +300,12 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     webView.scrollView.setContentOffset(CGPoint(x: 0, y: targetScrollY), animated: false)
 
     let settleScript = "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 25)))); return true;"
-    webView.callAsyncJavaScript(settleScript, arguments: [:], in: nil, in: .defaultClient) { [weak self] _ in
+    webView.callAsyncJavaScript(settleScript, arguments: [:], in: nil, in: .defaultClient) { [weak self] settleResult in
       guard let self, !self.settled else { return }
+      if case .failure(let err) = settleResult {
+        self.finish(.failure(ShareSnapshotError(code: "ERR_SHARE_SETTLE_FAILED", message: err.localizedDescription)))
+        return
+      }
       let snapConfig = WKSnapshotConfiguration()
       snapConfig.rect = CGRect(x: 0, y: rectYInViewport, width: stageW, height: tileH)
       snapConfig.snapshotWidth = NSNumber(value: Double(stageW))
@@ -315,53 +339,55 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     }
   }
 
-  private func stitchAndFinish(
+  private func stitchAndEncode(
     slices: [(y: CGFloat, height: CGFloat, image: UIImage)],
     effectiveScale: CGFloat,
     outW: Int,
     outH: Int,
     backgroundColor: UIColor
   ) {
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1.0
-    format.opaque = true
+    // Release WebView & transient window before PNG encoding to keep peak RSS low.
+    teardownWebViewResources()
 
-    let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
-    let stitched = renderer.image { ctx in
-      backgroundColor.setFill()
-      ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
-      for slice in slices {
-        let destY = floor(slice.y * effectiveScale)
-        let destBottom = min(CGFloat(outH), ceil((slice.y + slice.height) * effectiveScale))
-        let destH = max(1, destBottom - destY)
-        slice.image.draw(in: CGRect(x: 0, y: destY, width: CGFloat(outW), height: destH))
+    let stitched: UIImage = autoreleasepool {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = true
+      let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
+      return renderer.image { ctx in
+        backgroundColor.setFill()
+        ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+        for slice in slices {
+          let destY = floor(slice.y * effectiveScale)
+          let destBottom = min(CGFloat(outH), ceil((slice.y + slice.height) * effectiveScale))
+          let destH = max(1, destBottom - destY)
+          slice.image.draw(in: CGRect(x: 0, y: destY, width: CGFloat(outW), height: destH))
+        }
       }
     }
 
-    guard let cgImage = stitched.cgImage, Self.hasVisibleVariation(cgImage: cgImage) else {
-      finish(.failure(ShareSnapshotError(code: "ERR_SHARE_BLANK_CAPTURE", message: "Snapshot appeared blank.")))
-      return
+    // Offload blank-frame validation, PNG compression, and base64 encoding off the main thread.
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let outcome: Result<[String: Any], ShareSnapshotError> = autoreleasepool {
+        guard let cgImage = stitched.cgImage, Self.hasVisibleVariation(cgImage: cgImage) else {
+          return .failure(ShareSnapshotError(code: "ERR_SHARE_BLANK_CAPTURE", message: "Snapshot appeared blank."))
+        }
+        guard let pngData = stitched.pngData(), !pngData.isEmpty else {
+          return .failure(ShareSnapshotError(code: "ERR_SHARE_ENCODE_FAILED", message: "Failed to encode PNG."))
+        }
+        return .success([
+          "base64": pngData.base64EncodedString(),
+          "width": outW,
+          "height": outH
+        ])
+      }
+      DispatchQueue.main.async { [weak self] in
+        self?.finish(outcome)
+      }
     }
-
-    guard let pngData = stitched.pngData(), !pngData.isEmpty else {
-      finish(.failure(ShareSnapshotError(code: "ERR_SHARE_ENCODE_FAILED", message: "Failed to encode PNG.")))
-      return
-    }
-
-    finish(.success([
-      "base64": pngData.base64EncodedString(),
-      "width": outW,
-      "height": outH
-    ]))
   }
 
-  private func finish(_ result: Result<[String: Any], ShareSnapshotError>) {
-    guard !settled else { return }
-    settled = true
-
-    timeoutTimer?.invalidate()
-    timeoutTimer = nil
-
+  private func teardownWebViewResources() {
     webView?.navigationDelegate = nil
     webView?.stopLoading()
     webView?.removeFromSuperview()
@@ -370,6 +396,15 @@ private final class ShareHtmlSnapshotRenderer: NSObject, WKNavigationDelegate {
     hostWindow?.isHidden = true
     hostWindow?.rootViewController = nil
     hostWindow = nil
+  }
+
+  private func finish(_ result: Result<[String: Any], ShareSnapshotError>) {
+    guard !settled else { return }
+    settled = true
+
+    timeoutTimer?.invalidate()
+    timeoutTimer = nil
+    teardownWebViewResources()
 
     let cb = completion
     completion = nil
