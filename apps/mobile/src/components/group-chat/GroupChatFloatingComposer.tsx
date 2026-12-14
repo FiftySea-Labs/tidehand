@@ -1,0 +1,423 @@
+import type React from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
+import { LiquidGlassSurface } from '../LiquidGlassSurface';
+import { MobileComposerMentionStrip } from '../MobileComposerMentionStrip';
+import { MobileMentionPalette } from '../MobileMentionPalette';
+import { Reicon } from '../Reicon';
+import {
+  resolveComposerMentionSegmentColors,
+  type ComposerInputMetrics,
+} from '../../features/composer/composerInputMetrics';
+import type { useMobileComposerKit } from '../../features/composer/useMobileComposerKit';
+import {
+  renderMobileMentionText,
+  type MobileGroupChat,
+  type MobileGroupMessage,
+} from '../../features/groups/groupChatStore';
+import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
+
+export interface GroupChatFloatingComposerProps {
+  maxWidth: number | undefined;
+  language: MobileLanguage;
+  writable: boolean;
+  groupChat: MobileGroupChat | undefined;
+  draft: string;
+  sending: boolean;
+  activeRoundId: string | undefined;
+  voiceListening: boolean;
+  replyTo: MobileGroupMessage | null;
+  showGroupShortcutStrip: boolean;
+  inputRef: React.RefObject<TextInput | null>;
+  composerInputMetrics: ComposerInputMetrics;
+  composerKit: ReturnType<typeof useMobileComposerKit>;
+  onClearReply: () => void;
+  onSelectSlashCommand: (cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) => void;
+  onOpenShortcutSheet: () => void;
+  onComposerFocusChange: (focused: boolean) => void;
+  onToggleVoice: () => void;
+  onCancelRound: (roundId: string) => void;
+  onSend: () => void;
+}
+
+/**
+ * Floating composer body for Multi-BOT Group Chats on Mobile.
+ * Matches 1:1 BOT chat ergonomics: streamlined single-line capsule (`+`, wide input, voice, send),
+ * focused `/` and `@` shortcut strip above the capsule, and palette `@ | /` switching.
+ */
+export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps) {
+  const { theme } = useMobileTheme();
+  const {
+    maxWidth,
+    language,
+    writable,
+    groupChat,
+    draft,
+    sending,
+    activeRoundId,
+    voiceListening,
+    replyTo,
+    showGroupShortcutStrip,
+    inputRef,
+    composerInputMetrics,
+    composerKit,
+  } = props;
+
+  return (
+    <View style={{ width: '100%', maxWidth, gap: 8 }}>
+      {composerKit.trigger && writable ? (
+        <MobileMentionPalette
+          mode={composerKit.trigger.mode}
+          isGroupChat
+          hasWorkspace={composerKit.hasWorkspace}
+          language={language}
+          category={composerKit.category}
+          onCategoryChange={composerKit.setCategory}
+          drillDir={composerKit.drillDir}
+          onStepBackDir={composerKit.stepBackDir}
+          onDrillDir={composerKit.setDrillDir}
+          mentionItems={composerKit.mentionItems}
+          slashItems={composerKit.slashItems}
+          loading={composerKit.loading}
+          onSelectMention={composerKit.selectMention}
+          onSelectSlash={(cmd) => props.onSelectSlashCommand(cmd, { preserveDraft: composerKit.syntheticSlashOpen })}
+          onSwitchMode={(mode) => {
+            const res = composerKit.switchPaletteMode(mode);
+            if (res.opened && !res.synthetic) inputRef.current?.focus();
+          }}
+          onDismiss={composerKit.dismissPalette}
+        />
+      ) : null}
+
+      {composerKit.trayContextRefs.length > 0 && writable ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={styles.contextTray}
+        >
+          {composerKit.trayContextRefs.map((ctx) => (
+            <View
+              key={`${ctx.kind}:${ctx.id}`}
+              style={[
+                styles.contextTrayChip,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon
+                name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
+                color={theme.colors.textSecondary}
+                size={13}
+                boxSize={16}
+              />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
+                numberOfLines={1}
+              >
+                {ctx.label}
+              </Text>
+              <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
+                <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {replyTo ? (
+        <View
+          style={[
+            styles.noticePill,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+            },
+          ]}
+        >
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
+            {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
+            {renderMobileMentionText(replyTo.text)}
+          </Text>
+          <Pressable onPress={props.onClearReply} hitSlop={6}>
+            <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {writable && composerKit.trackedMentions.length > 0 ? (
+        <MobileComposerMentionStrip mentions={composerKit.trackedMentions} />
+      ) : null}
+
+      {showGroupShortcutStrip ? (
+        <View style={styles.composerShortcutRow} testID="group.composerShortcutStrip">
+          <Pressable
+            testID="group.slashButton"
+            accessibilityLabel={tMobile(language, 'common.composer.trigger.slashButton')}
+            accessibilityState={{ selected: composerKit.trigger?.mode === 'slash' }}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              const res = composerKit.toggleSlashTrigger();
+              if (res.opened && !res.synthetic) inputRef.current?.focus();
+            }}
+            style={[
+              styles.composerSigilPill,
+              {
+                backgroundColor: composerKit.trigger?.mode === 'slash' ? theme.colors.accentWash : theme.colors.surface,
+                borderColor: composerKit.trigger?.mode === 'slash' ? theme.colors.accent : theme.colors.border,
+              },
+            ]}
+          >
+            <Text
+              allowFontScaling={false}
+              style={[
+                styles.composerSigilText,
+                { color: composerKit.trigger?.mode === 'slash' ? theme.colors.accent : theme.colors.textSecondary },
+              ]}
+            >
+              /
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="group.mentionButton"
+            accessibilityLabel={tMobile(language, 'common.composer.trigger.mentionButton')}
+            accessibilityState={{ selected: composerKit.trigger?.mode === 'mention' }}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              const res = composerKit.toggleMentionTrigger();
+              if (res.opened) inputRef.current?.focus();
+            }}
+            style={[
+              styles.composerSigilPill,
+              {
+                backgroundColor:
+                  composerKit.trigger?.mode === 'mention' ? theme.colors.accentWash : theme.colors.surface,
+                borderColor: composerKit.trigger?.mode === 'mention' ? theme.colors.accent : theme.colors.border,
+              },
+            ]}
+          >
+            <Text
+              allowFontScaling={false}
+              style={[
+                styles.composerSigilText,
+                { color: composerKit.trigger?.mode === 'mention' ? theme.colors.accent : theme.colors.textSecondary },
+              ]}
+            >
+              @
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {!writable ? (
+        <LiquidGlassSurface
+          cornerRadius={24}
+          glassStyle="regular"
+          contentStyle={{
+            paddingHorizontal: 18,
+            paddingVertical: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+            {groupChat?.archived
+              ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
+              : tMobile(language, 'mobile.bots.readOnlyAccess')}
+          </Text>
+        </LiquidGlassSurface>
+      ) : (
+        <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
+          <Pressable
+            testID="group.addButton"
+            onPress={() => {
+              if (Platform.OS === 'ios') {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              }
+              props.onOpenShortcutSheet();
+            }}
+            accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+            style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
+          >
+            <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
+          </Pressable>
+
+          <TextInput
+            ref={inputRef}
+            value={composerKit.trackedMentions.length === 0 ? draft : undefined}
+            style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
+            onFocus={() => props.onComposerFocusChange(true)}
+            onBlur={() => props.onComposerFocusChange(false)}
+            onChangeText={composerKit.onChangeText}
+            onSelectionChange={(e) => {
+              const { start, end } = e.nativeEvent.selection;
+              composerKit.onSelectionChange(start, end);
+            }}
+            multiline
+            placeholder={
+              voiceListening
+                ? translateMobile(language, 'chatVoiceListening')
+                : tMobile(language, 'common.composer.placeholder.mobileGroup')
+            }
+            placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+          >
+            {composerKit.trackedMentions.length > 0
+              ? composerKit.draftSegments.map((seg, idx) =>
+                  seg.kind === 'mention' ? (
+                    <Text
+                      key={idx}
+                      style={{
+                        fontSize: composerInputMetrics.fontSize,
+                        lineHeight: composerInputMetrics.lineHeight,
+                        ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
+                        fontWeight: '600',
+                      }}
+                    >
+                      {seg.text}
+                    </Text>
+                  ) : (
+                    <Text
+                      key={idx}
+                      style={{
+                        color: theme.colors.text,
+                        fontSize: composerInputMetrics.fontSize,
+                        lineHeight: composerInputMetrics.lineHeight,
+                      }}
+                    >
+                      {seg.text}
+                    </Text>
+                  ),
+                )
+              : null}
+          </TextInput>
+
+          <Pressable
+            onPress={props.onToggleVoice}
+            style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
+          >
+            <Reicon
+              name="mic"
+              color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+              size={17}
+              boxSize={22}
+            />
+          </Pressable>
+
+          {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
+            <Pressable
+              onPress={() => props.onCancelRound(activeRoundId)}
+              style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
+            >
+              <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={props.onSend}
+              disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
+              style={[
+                styles.sendCircle,
+                {
+                  backgroundColor:
+                    draft.trim() || composerKit.trayContextRefs.length > 0 ? theme.colors.action : theme.colors.quiet,
+                },
+              ]}
+            >
+              <Reicon
+                name="arrowUp"
+                color={
+                  draft.trim() || composerKit.trayContextRefs.length > 0 ? theme.colors.onAction : theme.colors.muted
+                }
+                size={16}
+                boxSize={20}
+              />
+            </Pressable>
+          )}
+        </LiquidGlassSurface>
+      )}
+    </View>
+  );
+}
+
+/** Bottom fallback sheet for unfocused Group Chat `+` button. */
+export function GroupComposerShortcutSheet(props: {
+  visible: boolean;
+  language: MobileLanguage;
+  onClose: () => void;
+  onDismiss?: () => void;
+  onTriggerMention: () => void;
+  onTriggerSlash: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  return (
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      maxWidth={460}
+      maxHeightRatio={0.5}
+    >
+      <Pressable
+        testID="group.shortcutSheet.mention"
+        onPress={() => {
+          props.onClose();
+          props.onTriggerMention();
+        }}
+        style={styles.sheetRow}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              backgroundColor: theme.colors.quiet,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>@</Text>
+          </View>
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+            {tMobile(props.language, 'common.composer.mention.title')}
+          </Text>
+        </View>
+        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+      </Pressable>
+      <Pressable
+        testID="group.shortcutSheet.slash"
+        onPress={() => {
+          props.onClose();
+          props.onTriggerSlash();
+        }}
+        style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              backgroundColor: theme.colors.quiet,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '700' }}>/</Text>
+          </View>
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+            {tMobile(props.language, 'common.composer.slash.title')}
+          </Text>
+        </View>
+        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+      </Pressable>
+    </KeyboardAwareBottomSheet>
+  );
+}

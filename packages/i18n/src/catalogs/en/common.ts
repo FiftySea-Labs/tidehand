@@ -362,6 +362,16 @@ export const enCommon = defineMessages('common', {
   'common.composer.slash.toFlowPrompt':
     'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
   'common.composer.slash.help': 'Commands and shortcuts',
+  'common.composer.placeholder.desktop': 'Message, / for commands, @ for context…',
+  'common.composer.placeholder.desktopGroup': 'Message the group, @ to mention or / for commands…',
+  'common.composer.placeholder.mobile': 'Message, / or @…',
+  'common.composer.placeholder.mobileGroup': 'Message group, @ or /…',
+  'common.composer.trigger.mentionButton': 'Reference context (@)',
+  'common.composer.trigger.slashButton': 'Commands & skills (/)',
+  'common.composer.trigger.switchMention': '@ Context',
+  'common.composer.trigger.switchSlash': '/ Commands',
+  'common.composer.help.mentionAll': 'Reference files, folders, attachments, BOTs, skills, flows, or chats',
+  'common.composer.help.slashSkill': 'Invoke an enabled workspace or global skill directly',
   // Long-message collapse/expand (Desktop & Mobile)
   'common.longMsg.expandAll': 'Show all ({lines} lines)',
   'common.longMsg.collapse': 'Collapse',

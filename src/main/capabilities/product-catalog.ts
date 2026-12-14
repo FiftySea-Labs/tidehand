@@ -251,6 +251,19 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '4. If a temporarily selected model later becomes unavailable or hits quota limits, the inline turn error card offers a one-click "Reset to default & retry" action without silently sending prompts to another provider.',
     ].join('\n'),
   },
+  {
+    key: 'composer-shortcuts',
+    title: 'Composer Quick Commands (/) & Context Mentions (@)',
+    summary:
+      'Trigger / commands, enabled Skills, and 8-kind @ context references by clicking or typing across Desktop and Mobile.',
+    aliases: ['slash', 'mention', 'composer', 'shortcut', '快捷命令', '引用上下文', '输入框'],
+    content: [
+      '1. On Desktop (1:1 BOT chats and Multi-BOT Group Chats), click the bare-at-rest @ or / buttons beside the composer (or choose them from the + menu) or type @ / @-fullwidth anywhere and / (or Chinese dunhao) at message start.',
+      '2. On Mobile, tap the input to focus and use the compact / and @ triggers in the focused status strip above the capsule, or tap + to access / and @ from the bottom sheet even before focusing.',
+      '3. Clicking / while the draft already has text opens a synthetic command palette without erasing the draft: picking a Skill attaches it to the top tray, and running non-destructive commands (/plan, /model, /compact, /export, /side, /help) keeps existing draft text intact.',
+      '4. Clicking @ or / again toggles the palette closed and cleans up any bare sigil; the palette header also provides a quick @ / mode switch.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

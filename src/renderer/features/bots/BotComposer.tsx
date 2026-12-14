@@ -2,7 +2,6 @@ import {
   detectComposerTrigger,
   filterSlashCommands,
   filterSlashSkills,
-  getFileVisualKind,
   handleAtomicMentionBackspace,
   hydrateWireToDraft,
   insertTrackedMention,
@@ -15,6 +14,7 @@ import {
   removeTriggerRange,
   renderMentionDisplayText,
   serializeDraftToWire,
+  type ComposerTrigger,
   type MentionCandidate,
   type MentionFilterCategory,
   type SlashCommandSpec,
@@ -23,7 +23,7 @@ import {
   type TrackedDraftMention,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import type { DictationStateSnapshot } from '../../../shared/dictation';
 import type { ModelSelection, Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -37,8 +37,6 @@ import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import type { ModelDirectory } from '../settings/model-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
-import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
-import { fileVisualToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import { ContextGauge } from './ContextGauge';
 import {
   getCachedMentionCatalog,
@@ -52,9 +50,15 @@ import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { SpeechTtsBar } from './SpeechTtsBar';
 import { createDictationController } from './useDictation';
 import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
+import { ComposerAttachmentsStrip } from './composer/ComposerAttachmentsStrip';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
 import { ComposerModelControl } from './composer/ComposerModelControl';
 import { ComposerQueueCollar, QueuedEditModal, type EditingQueuedRun } from './composer/ComposerQueueCollar';
+import {
+  ComposerPlusMenu,
+  ComposerShortcutTriggers,
+  createComposerTriggerController,
+} from './composer/ComposerShortcutTriggers';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
 import { resolveBotComposerPrimaryMode } from './page/session-attention-state';
@@ -124,6 +128,7 @@ export function BotComposer(props: {
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [paletteDismissedFor, setPaletteDismissedFor] = createSignal<string>();
+  const [syntheticSlashOpen, setSyntheticSlashOpen] = createSignal(false);
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
   const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
@@ -134,9 +139,10 @@ export function BotComposer(props: {
   const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse | undefined>(undefined);
   const [catalogTruncated, setCatalogTruncated] = createSignal(false);
   const [catalogLoading, setCatalogLoading] = createSignal(false);
+  let composerAnchorRef: HTMLDivElement | undefined;
   let plusWrapRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
-  let lastDraftSeen = props.draft;
+  let lastDraftSeen = untrack(() => props.draft);
   const editQueueAction = createHostAction();
   const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({
     botId: props.bot.id,
@@ -151,10 +157,13 @@ export function BotComposer(props: {
   createEffect(
     () => props.draft,
     (val) => {
-      if (!val && trackedMentions().length > 0) {
-        setTrackedMentions([]);
-        setCaretPos(0);
-        setSelEndPos(0);
+      if (!val) {
+        if (trackedMentions().length > 0) {
+          setTrackedMentions([]);
+          setCaretPos(0);
+          setSelEndPos(0);
+        }
+        setSyntheticSlashOpen(false);
       }
       if (val !== lastDraftSeen) {
         if (val && trackedMentions().length > 0) {
@@ -176,13 +185,14 @@ export function BotComposer(props: {
       setTrayContextRefs([]);
       setDrillDir(undefined);
       setMentionCategory('all');
+      triggerActions.reset();
       setCaretPos(0);
       setSelEndPos(0);
     },
   );
 
   // Caret-aware trigger detection supporting mid-sentence `@`, full-width `＠`, and doc-start `/` or `、`.
-  const trigger = createMemo(() => {
+  const typedTrigger = createMemo(() => {
     const val = props.draft;
     if (!val || paletteDismissedFor() === val) return undefined;
     const candidateNames = (catalogData()?.items ?? [])
@@ -194,6 +204,13 @@ export function BotComposer(props: {
       trackedSpans: trackedMentions(),
       candidateNames,
     });
+  });
+
+  // Merge synthetic slash mode (used when clicking `/` while draft has text) ahead of keyboard-typed triggers
+  // so switching from an active `@query` to `/` takes over immediately without ghost palettes.
+  const trigger = createMemo<ComposerTrigger | undefined>(() => {
+    if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
+    return typedTrigger();
   });
 
   // Reset category & directory drill-down whenever the trigger closes.
@@ -362,13 +379,22 @@ export function BotComposer(props: {
   );
 
   const onPointerDown = (event: PointerEvent) => {
-    if (!plusMenuOpen()) return;
-    if (plusWrapRef && !plusWrapRef.contains(event.target as Node)) setPlusMenuOpen(false);
+    const target = event.target as Node;
+    if (plusMenuOpen() && plusWrapRef && !plusWrapRef.contains(target)) {
+      setPlusMenuOpen(false);
+    }
+    if (syntheticSlashOpen() && composerAnchorRef && !composerAnchorRef.contains(target)) {
+      setSyntheticSlashOpen(false);
+    }
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (plusMenuOpen() && event.key === 'Escape') {
       event.preventDefault();
       setPlusMenuOpen(false);
+    } else if (syntheticSlashOpen() && event.key === 'Escape') {
+      event.preventDefault();
+      setSyntheticSlashOpen(false);
     }
   };
   document.addEventListener('pointerdown', onPointerDown);
@@ -541,13 +567,32 @@ export function BotComposer(props: {
     applyDraftWithCaret(inserted.text, inserted.tracked, inserted.caret);
   }
 
-  function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
-    lastDraftSeen = '';
-    setTrackedMentions([]);
-    props.setDraft('');
-    setCaretPos(0);
-    setSelEndPos(0);
+  const triggerActions = createComposerTriggerController({
+    disabled,
+    draft: () => props.draft,
+    trackedMentions,
+    typedTrigger,
+    syntheticSlashOpen,
+    setSyntheticSlashOpen,
+    getSelection: () => editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() },
+    applyDraftWithCaret,
+    focusEditor: () => editorHandle?.focus(),
+    dismissCurrentTrigger: () => setPaletteDismissedFor(props.draft),
+    clearDismissed: () => setPaletteDismissedFor(undefined),
+    onBeforeTrigger: () => setPlusMenuOpen(false),
+  });
+
+  function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
+    const keepDraft = Boolean(options?.preserveDraft) && cmdId !== 'new';
+    setSyntheticSlashOpen(false);
     setPaletteDismissedFor(undefined);
+    if (!keepDraft) {
+      lastDraftSeen = '';
+      setTrackedMentions([]);
+      props.setDraft('');
+      setCaretPos(0);
+      setSelEndPos(0);
+    }
     if (cmdId === 'new') props.onNewConversation();
     else if (cmdId === 'compact') props.onCompact?.(arg || undefined);
     else if (cmdId === 'model') setModelPopoverOpen(true);
@@ -556,9 +601,30 @@ export function BotComposer(props: {
     else if (cmdId === 'side') props.onSideQuestion?.(arg || undefined);
     else if (cmdId === 'to-flow') {
       const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
+      const pendingOverride = props.session ? undefined : draftModelOverride();
       if (arg) {
-        const pendingOverride = props.session ? undefined : draftModelOverride();
         void props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, [], undefined, pendingOverride);
+      } else if (
+        keepDraft &&
+        (props.draft.trim() ||
+          pastes().length > 0 ||
+          trayContextRefs().length > 0 ||
+          props.stagedAttachments.length > 0)
+      ) {
+        const payload = buildPayload();
+        const textToSend = payload.combined ? `${base}\n\n${t('desktop.bots.focus')} ${payload.combined}` : base;
+        lastDraftSeen = '';
+        props.setDraft('');
+        setCaretPos(0);
+        setSelEndPos(0);
+        finalizeSubmit(
+          props.onSend(
+            textToSend,
+            payload.attachmentIds,
+            payload.contextRefs.length > 0 ? payload.contextRefs : undefined,
+            pendingOverride,
+          ),
+        );
       } else {
         lastDraftSeen = base;
         props.setDraft(base);
@@ -570,7 +636,9 @@ export function BotComposer(props: {
   }
 
   function selectSlashSkill(skill: SlashSkillItem) {
-    const active = trigger();
+    const wasSynthetic = syntheticSlashOpen();
+    const active = typedTrigger();
+    setSyntheticSlashOpen(false);
     setPaletteDismissedFor(undefined);
     setTrayContextRefs((prev) => {
       if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
@@ -584,7 +652,7 @@ export function BotComposer(props: {
         },
       ];
     });
-    if (active?.mode === 'slash') {
+    if (!wasSynthetic && active?.mode === 'slash') {
       const removed = removeTriggerRange(props.draft, trackedMentions(), { start: active.start, end: active.end });
       applyDraftWithCaret(removed.text, removed.tracked, removed.caret);
     } else {
@@ -593,8 +661,10 @@ export function BotComposer(props: {
   }
 
   function selectMentionCandidate(item: MentionCandidate) {
-    const active = trigger();
+    const active = typedTrigger();
     if (active?.mode !== 'mention') return;
+    setSyntheticSlashOpen(false);
+    triggerActions.markMentionPicked();
     setRecencyMap(recordMentionUsage(item.kind, item.id));
     setPaletteDismissedFor(undefined);
     setDrillDir(undefined);
@@ -632,6 +702,8 @@ export function BotComposer(props: {
       setPastes([]);
       setTrackedMentions([]);
       setTrayContextRefs([]);
+      setSyntheticSlashOpen(false);
+      setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);
     };
     if (result === false) return;
@@ -745,7 +817,7 @@ export function BotComposer(props: {
           const cmds = slashItems();
           if (idx < cmds.length) {
             const chosen = cmds[idx];
-            if (chosen) executeSlashCommand(chosen.id);
+            if (chosen) executeSlashCommand(chosen.id, '', { preserveDraft: syntheticSlashOpen() });
           } else {
             const chosenSkill = slashSkillItems()[idx - cmds.length];
             if (chosenSkill) selectSlashSkill(chosenSkill);
@@ -758,7 +830,9 @@ export function BotComposer(props: {
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (drillDir()) {
+        if (syntheticSlashOpen()) {
+          setSyntheticSlashOpen(false);
+        } else if (drillDir()) {
           stepBackDir();
         } else {
           setPaletteDismissedFor(props.draft);
@@ -796,6 +870,11 @@ export function BotComposer(props: {
       return;
     }
     if (event.key === 'Escape') {
+      if (syntheticSlashOpen()) {
+        event.preventDefault();
+        setSyntheticSlashOpen(false);
+        return;
+      }
       if (active) {
         event.preventDefault();
         setPaletteDismissedFor(props.draft);
@@ -904,7 +983,7 @@ export function BotComposer(props: {
 
   return (
     <div ref={useToastBottomAnchor('bot-composer')} class="composer-wrap">
-      <div class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
+      <div ref={composerAnchorRef} class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <Show when={hasDockedCollar()}>
           <div class="composer-collar-stack">
             <Show when={speechCollarEnabled()}>
@@ -967,124 +1046,32 @@ export function BotComposer(props: {
               loading={active().mode === 'mention' && catalogLoading()}
               onHover={setPaletteIndex}
               onSelectMention={selectMentionCandidate}
-              onSelectSlash={(cmd) => executeSlashCommand(cmd.id)}
+              onSelectSlash={(cmd) => executeSlashCommand(cmd.id, '', { preserveDraft: syntheticSlashOpen() })}
               onSelectSlashSkill={selectSlashSkill}
+              onSwitchMode={triggerActions.switchPaletteMode}
             />
           )}
         </Show>
         <form class="composer live-composer" onSubmit={submit}>
-          <Show when={props.stagedAttachments.length > 0 || pastes().length > 0 || trayContextRefs().length > 0}>
-            <div class="composer-attachments-strip">
-              <For each={trayContextRefs()}>
-                {(refItem) => (
-                  <div
-                    class="staged-chip ctx-tray-chip"
-                    data-context-kind={refItem.kind}
-                    title={refItem.subtitle ?? refItem.id}
-                  >
-                    <span class="staged-chip-main">
-                      <Icon name={refItem.kind === 'dir' ? 'folder' : refItem.kind === 'skill' ? 'sparkles' : 'file'} />
-                      <span>{refItem.label}</span>
-                      <Show when={refItem.subtitle && refItem.subtitle !== refItem.label}>
-                        <small class="ctx-tray-sub">{refItem.subtitle}</small>
-                      </Show>
-                    </span>
-                    <button
-                      type="button"
-                      class="staged-chip-remove"
-                      aria-label={t('common.action.remove')}
-                      onClick={() =>
-                        setTrayContextRefs((list) =>
-                          list.filter((entry) => !(entry.kind === refItem.kind && entry.id === refItem.id)),
-                        )
-                      }
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </div>
-                )}
-              </For>
-              <For each={props.stagedAttachments}>
-                {(att) => {
-                  const markCount = () =>
-                    (props.stagedAnnotations?.[att.id]?.length ?? 0) || (att.annotationSummary?.count ?? 0);
-                  return (
-                    <div class={['staged-chip', { 'is-annotated': markCount() > 0 }]}>
-                      <button type="button" class="staged-chip-main" onClick={() => props.onPreviewAttachment(att)}>
-                        <Icon
-                          name={
-                            att.kind === 'image'
-                              ? 'image'
-                              : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
-                          }
-                          size="sm"
-                        />
-                        <span>{att.name}</span>
-                        <Show when={markCount() > 0}>
-                          <span class="staged-chip-annotated">{t('desktop.bots.marks', { p0: markCount() })}</span>
-                        </Show>
-                        <small class="muted">{formatBytes(att.bytes)}</small>
-                      </button>
-                      <button
-                        type="button"
-                        class="staged-chip-ref"
-                        disabled={disabled()}
-                        title={t('common.composer.mention.insertRef')}
-                        aria-label={t('common.composer.mention.insertRef')}
-                        onMouseDown={(e) => {
-                          // Keep focus and caret position inside the rich composer when clicking.
-                          e.preventDefault();
-                        }}
-                        onClick={() => insertAttachmentReference(att)}
-                      >
-                        @
-                      </button>
-                      <Show when={att.kind === 'image' && props.onAnnotateAttachment}>
-                        <button
-                          type="button"
-                          class="staged-chip-annotate"
-                          title={t('desktop.bots.annotateImage')}
-                          aria-label={t('desktop.bots.annotateImage')}
-                          onClick={() => props.onAnnotateAttachment?.(att)}
-                        >
-                          <Icon name="edit" />
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="staged-chip-remove"
-                        aria-label={t('common.action.remove')}
-                        onClick={() => {
-                          if (props.onRemoveAttachment) props.onRemoveAttachment(att.id);
-                          else props.setStagedAttachments((list) => list.filter((item) => item.id !== att.id));
-                        }}
-                      >
-                        <Icon name="close" />
-                      </button>
-                    </div>
-                  );
-                }}
-              </For>
-              <For each={pastes()}>
-                {(paste) => (
-                  <div class="staged-chip">
-                    <button type="button" class="staged-chip-main" onClick={() => setEditingPaste(paste)}>
-                      <Icon name="file" />
-                      <span>{t('desktop.bots.pastedTextLines', { lines: paste.lines })}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="staged-chip-remove"
-                      aria-label={t('common.action.remove')}
-                      onClick={() => setPastes((list) => list.filter((item) => item.id !== paste.id))}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
+          <ComposerAttachmentsStrip
+            trayContextRefs={trayContextRefs()}
+            stagedAttachments={props.stagedAttachments}
+            stagedAnnotations={props.stagedAnnotations}
+            pastes={pastes()}
+            disabled={disabled()}
+            onRemoveTrayRef={(kind, id) =>
+              setTrayContextRefs((list) => list.filter((entry) => !(entry.kind === kind && entry.id === id)))
+            }
+            onPreviewAttachment={props.onPreviewAttachment}
+            onInsertAttachmentRef={insertAttachmentReference}
+            onAnnotateAttachment={props.onAnnotateAttachment}
+            onRemoveAttachment={(attId) => {
+              if (props.onRemoveAttachment) props.onRemoveAttachment(attId);
+              else props.setStagedAttachments((list) => list.filter((item) => item.id !== attId));
+            }}
+            onEditPaste={setEditingPaste}
+            onRemovePaste={(pasteId) => setPastes((list) => list.filter((item) => item.id !== pasteId))}
+          />
 
           <div class={['composer-editor-stack', { 'has-inline-chips': trackedMentions().length > 0 }]}>
             <RichComposerInput
@@ -1092,7 +1079,9 @@ export function BotComposer(props: {
               trackedMentions={trackedMentions()}
               attachmentMetaById={attachmentMetaById()}
               ariaLabel={t('desktop.base.message')}
-              placeholder={inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('desktop.base.message')}
+              placeholder={
+                inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('common.composer.placeholder.desktop')
+              }
               disabled={disabled()}
               editorRef={(h) => {
                 editorHandle = h;
@@ -1102,6 +1091,7 @@ export function BotComposer(props: {
               }}
               onChange={(nextText, nextTracked, sel) => {
                 lastDraftSeen = nextText;
+                if (syntheticSlashOpen()) setSyntheticSlashOpen(false);
                 setHistoryIndex(-1);
                 setTrackedMentions(nextTracked);
                 props.setDraft(nextText);
@@ -1176,39 +1166,30 @@ export function BotComposer(props: {
 
           <div class="composer-tools">
             <div class="composer-start">
-              <div ref={plusWrapRef} class="composer-plus-wrap">
-                <button
-                  type="button"
-                  class="icon-button composer-tool-btn"
-                  aria-expanded={plusMenuOpen() ? 'true' : 'false'}
-                  aria-haspopup="menu"
-                  disabled={disabled() || uploading()}
-                  aria-label={t('desktop.base.attachments')}
-                  title={t('desktop.base.attachments')}
-                  onClick={() => setPlusMenuOpen((v) => !v)}
-                >
-                  <Icon name="plus" size="md" />
-                </button>
-                <Show when={plusMenuOpen()}>
-                  <div role="menu" class="action-popover composer-plus-menu">
-                    <button type="button" class="nav-link" onClick={() => void pickFilesFromSystem()}>
-                      <Icon name="attachment" size="sm" />
-                      <span>{t('desktop.bots.attachFilesOrImages')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        props.onNewConversation();
-                      }}
-                    >
-                      <Icon name="plus" size="sm" />
-                      <span>{t('desktop.base.newConversation')}</span>
-                    </button>
-                  </div>
-                </Show>
-              </div>
+              <ComposerPlusMenu
+                open={plusMenuOpen()}
+                disabled={disabled() || uploading()}
+                wrapRef={(el) => {
+                  plusWrapRef = el;
+                }}
+                onToggle={() => setPlusMenuOpen((v) => !v)}
+                onPickFiles={() => void pickFilesFromSystem()}
+                onToggleMention={triggerActions.openMentionTrigger}
+                onToggleSlash={triggerActions.openSlashTrigger}
+                onNewConversation={() => {
+                  setPlusMenuOpen(false);
+                  props.onNewConversation();
+                }}
+              />
+              <ComposerShortcutTriggers
+                activeMode={trigger()?.mode}
+                disabled={disabled()}
+                showDivider
+                mentionTestId="composer-mention-trigger"
+                slashTestId="composer-slash-trigger"
+                onToggleMention={triggerActions.toggleMentionTrigger}
+                onToggleSlash={triggerActions.toggleSlashTrigger}
+              />
 
               <ComposerModelControl
                 bot={props.bot}

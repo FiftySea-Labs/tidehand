@@ -112,8 +112,17 @@ export function useBotChatSlashAndSend(params: {
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
 
-  async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
+  async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
     if (!botId) return;
+    const keepDraft = Boolean(options?.preserveDraft) && cmdId !== 'new';
+    const clearOrDismiss = () => {
+      if (keepDraft) {
+        composerKit.dismissPalette();
+      } else {
+        setDraft('');
+        composerKit.clearComposerState();
+      }
+    };
     if (cmdId === 'new') {
       setDraft('');
       composerKit.clearComposerState();
@@ -122,24 +131,21 @@ export function useBotChatSlashAndSend(params: {
       return;
     }
     if (cmdId === 'model') {
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       Keyboard.dismiss();
       void handleOpenModelPicker();
       return;
     }
     if (cmdId === 'compact') {
       if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       await compactConversation(botId, resolvedSessionId);
       flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
       return;
     }
     if (cmdId === 'plan') {
       if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       const nextEnabled = !activeConversation?.planMode;
       await setConversationPlanMode(botId, resolvedSessionId, nextEnabled);
       flashNotice(tMobile(language, nextEnabled ? 'common.session.planModeOn' : 'common.session.planModeOff'));
@@ -147,8 +153,7 @@ export function useBotChatSlashAndSend(params: {
     }
     if (cmdId === 'export') {
       if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       const exported = await exportConversationMarkdown(botId, resolvedSessionId).catch(() => undefined);
       if (exported?.markdown) {
         await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
@@ -159,8 +164,7 @@ export function useBotChatSlashAndSend(params: {
       return;
     }
     if (cmdId === 'side') {
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       const anchor = messages[messages.length - 1] ?? {
         id: 'side-anchor',
         role: 'assistant' as const,
@@ -173,18 +177,33 @@ export function useBotChatSlashAndSend(params: {
       return;
     }
     if (cmdId === 'to-flow') {
-      setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
+      composerKit.dismissPalette();
+      const basePrompt = tMobile(language, 'common.composer.slash.toFlowPrompt');
+      const rawExisting = keepDraft ? draftRef.current : '';
+      const trimmedExisting = rawExisting.trim();
+      if (trimmedExisting) {
+        const leadingTrimmed = rawExisting.length - rawExisting.trimStart().length;
+        const prefix = `${basePrompt}\n\n`;
+        const shift = prefix.length - leadingTrimmed;
+        const shiftedTracked = composerKit.trackedMentions
+          .map((m) => ({ ...m, start: m.start + shift, end: m.end + shift }))
+          .filter((m) => m.start >= prefix.length && m.end <= prefix.length + trimmedExisting.length);
+        composerKit.restoreComposerState(`${prefix}${trimmedExisting}`, shiftedTracked, composerKit.trayContextRefs);
+      } else {
+        composerKit.restoreComposerState(basePrompt, [], []);
+      }
       return;
     }
     if (cmdId === 'help') {
-      setDraft('');
-      composerKit.clearComposerState();
+      clearOrDismiss();
       flashNotice('/new · /compact · /model · /plan · /export · /side · /to-flow · @');
     }
   }
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec) {
-    void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+    void executeSlashCommand(cmd.id, '', { preserveDraft: composerKit.syntheticSlashOpen }).catch((err) =>
+      flashNotice(formatRemoteErrorMessage(err, language)),
+    );
   }
 
   async function handleSend() {

@@ -68,7 +68,16 @@ export function RichComposerInput(props: {
       return rootEl;
     },
     focus() {
-      rootEl?.focus();
+      if (!rootEl) return;
+      const hadFocus = document.activeElement === rootEl;
+      const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+      const hasRangeInRoot = Boolean(
+        sel && sel.rangeCount > 0 && rootEl.contains(sel.anchorNode) && rootEl.contains(sel.focusNode),
+      );
+      rootEl.focus();
+      if (!hadFocus && !hasRangeInRoot && props.value.length > 0) {
+        setComposerSelection(rootEl, props.value.length, props.value.length);
+      }
     },
     getSelection() {
       if (!rootEl) return { start: props.value.length, end: props.value.length };

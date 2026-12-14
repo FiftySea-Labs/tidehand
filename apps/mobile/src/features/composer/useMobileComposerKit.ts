@@ -5,12 +5,14 @@ import {
   filterSlashCommands,
   filterSlashSkills,
   insertTrackedMention,
+  insertTriggerAtCaret,
   normalizeSlashSkillToken,
   parseSlashInvocation,
   parseSlashSkillInvocation,
   pruneTrackedAttachmentMentions,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
+  removeBareTriggerAtCaret,
   removeTriggerRange,
   serializeDraftToWire,
   splitDraftDisplaySegments,
@@ -74,6 +76,7 @@ export interface UseMobileComposerKitParams {
 
 export interface MobileComposerKitState {
   trigger: ComposerTrigger | undefined;
+  syntheticSlashOpen: boolean;
   category: MentionFilterCategory;
   setCategory: (cat: MentionFilterCategory) => void;
   drillDir: string | undefined;
@@ -90,7 +93,13 @@ export interface MobileComposerKitState {
   selection: { start: number; end: number };
   onSelectionChange: (start: number, end: number) => void;
   onChangeText: (nextText: string) => void;
+  /** Idempotent `@` insertion/toggle (replaces legacy duplicate-inserting behavior). */
   insertAtTrigger: () => void;
+  toggleMentionTrigger: () => { opened: boolean };
+  toggleSlashTrigger: () => { opened: boolean; synthetic: boolean };
+  openMentionTrigger: () => { opened: boolean };
+  openSlashTrigger: () => { opened: boolean; synthetic: boolean };
+  switchPaletteMode: (mode: 'mention' | 'slash') => { opened: boolean; synthetic: boolean };
   insertAttachmentRef: (att: MobileStagedAttachmentRef) => void;
   selectMention: (item: MentionCandidate) => void;
   selectSlashSkill: (skill: SlashSkillItem) => void;
@@ -124,6 +133,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   const [category, setCategory] = useState<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = useState<string | undefined>(undefined);
   const [dismissedKey, setDismissedKey] = useState<string | undefined>(undefined);
+  const [syntheticSlashOpen, setSyntheticSlashOpen] = useState(false);
   const [catalogData, setCatalogData] = useState<MentionCatalogPayload | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [recency, setRecency] = useState<Record<string, number>>(() => ({ ...mobileRecencyMap }));
@@ -131,11 +141,14 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   const prevDraftRef = useRef(draft);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+  const lastAutoAtRef = useRef<{ text: string; start: number } | undefined>(undefined);
 
   // Reset tracked mentions and tray when draft is cleared externally (e.g., after sending or switching chats).
   useEffect(() => {
     if (!draft) {
       if (trackedMentions.length > 0) setTrackedMentions([]);
+      setSyntheticSlashOpen(false);
+      lastAutoAtRef.current = undefined;
       setSelection({ start: 0, end: 0 });
     }
     prevDraftRef.current = draft;
@@ -148,6 +161,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     setCategory('all');
     setDrillDir(undefined);
     setDismissedKey(undefined);
+    setSyntheticSlashOpen(false);
+    lastAutoAtRef.current = undefined;
     setCatalogData(undefined);
   }, [hostId, botId, groupChatId]);
 
@@ -162,12 +177,17 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     });
   }, [draft, selection.start, selection.end, trackedMentions, catalogData, fallbackItems]);
 
-  const trigger = useMemo(() => {
+  const typedTrigger = useMemo(() => {
     if (!rawTrigger) return undefined;
     const key = `${rawTrigger.mode}:${rawTrigger.start}:${rawTrigger.query}`;
     if (dismissedKey === key) return undefined;
     return rawTrigger;
   }, [rawTrigger, dismissedKey]);
+
+  const trigger = useMemo<ComposerTrigger | undefined>(() => {
+    if (syntheticSlashOpen) return { mode: 'slash', query: '', start: 0, end: 0 };
+    return typedTrigger;
+  }, [typedTrigger, syntheticSlashOpen]);
 
   useEffect(() => {
     if (!rawTrigger) {
@@ -313,6 +333,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   const onChangeText = useCallback(
     (nextText: string) => {
+      if (syntheticSlashOpen) setSyntheticSlashOpen(false);
       const prevText = prevDraftRef.current;
       const prevSel = selectionRef.current;
       const result = applyMobileTextChangeWithAtomicMentions(prevText, nextText, trackedMentions, prevSel);
@@ -326,23 +347,164 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       const nextSel = result.selection ?? { start: inferredPos, end: inferredPos };
       setSelection(nextSel);
     },
-    [trackedMentions, setDraft],
+    [syntheticSlashOpen, trackedMentions, setDraft],
   );
 
+  const toggleMentionTrigger = useCallback(
+    (options?: { forceOpen?: boolean }): { opened: boolean } => {
+      setSyntheticSlashOpen(false);
+      if (typedTrigger?.mode === 'mention') {
+        if (options?.forceOpen) {
+          setDismissedKey(undefined);
+          return { opened: true };
+        }
+        if (typedTrigger.query === '') {
+          const rec = lastAutoAtRef.current;
+          const hadLeadSpace = Boolean(rec && rec.text === draft && rec.start === typedTrigger.start);
+          const cleaned = removeBareTriggerAtCaret(draft, trackedMentions, typedTrigger, { hadLeadSpace });
+          lastAutoAtRef.current = undefined;
+          prevDraftRef.current = cleaned.text;
+          setDismissedKey(undefined);
+          setTrackedMentions(cleaned.tracked);
+          setDraft(cleaned.text);
+          setSelection({ start: cleaned.caret, end: cleaned.caret });
+        } else {
+          setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+        }
+        return { opened: false };
+      }
+
+      let baseText = draft;
+      let baseTracked = trackedMentions;
+      let sel = selectionRef.current;
+      if (typedTrigger?.mode === 'slash' && typedTrigger.query === '') {
+        const cleaned = removeBareTriggerAtCaret(baseText, baseTracked, typedTrigger);
+        baseText = cleaned.text;
+        baseTracked = cleaned.tracked;
+        sel = { start: cleaned.caret, end: cleaned.caret };
+      }
+
+      const inserted = insertTriggerAtCaret(baseText, baseTracked, sel, '@');
+      if (inserted.inserted) {
+        lastAutoAtRef.current = inserted.addedLeadSpace
+          ? { text: inserted.text, start: inserted.caret - 1 }
+          : undefined;
+      }
+      prevDraftRef.current = inserted.text;
+      setDismissedKey(undefined);
+      setTrackedMentions(inserted.tracked);
+      setDraft(inserted.text);
+      setSelection({ start: inserted.caret, end: inserted.caret });
+      return { opened: true };
+    },
+    [draft, trackedMentions, typedTrigger, setDraft],
+  );
+
+  const openMentionTrigger = useCallback(() => toggleMentionTrigger({ forceOpen: true }), [toggleMentionTrigger]);
+
   const insertAtTrigger = useCallback(() => {
-    const pos = Math.max(0, Math.min(selectionRef.current.start, draft.length));
-    const end = Math.max(pos, Math.min(selectionRef.current.end, draft.length));
-    const before = draft.slice(0, pos);
-    const after = draft.slice(end);
-    const needSpace = before.length > 0 && !/[\s\n([{"'（【「]$/.test(before);
-    const inserted = needSpace ? ' @' : '@';
-    const nextText = `${before}${inserted}${after}`;
-    const nextCaret = before.length + inserted.length;
-    prevDraftRef.current = nextText;
-    setDismissedKey(undefined);
-    setDraft(nextText);
-    setSelection({ start: nextCaret, end: nextCaret });
-  }, [draft, setDraft]);
+    toggleMentionTrigger();
+  }, [toggleMentionTrigger]);
+
+  const toggleSlashTrigger = useCallback(
+    (options?: { forceOpen?: boolean }): { opened: boolean; synthetic: boolean } => {
+      if (syntheticSlashOpen) {
+        if (options?.forceOpen) return { opened: true, synthetic: true };
+        setSyntheticSlashOpen(false);
+        return { opened: false, synthetic: false };
+      }
+      if (typedTrigger?.mode === 'slash') {
+        if (options?.forceOpen) {
+          setDismissedKey(undefined);
+          return { opened: true, synthetic: false };
+        }
+        if (typedTrigger.query === '') {
+          const cleaned = removeBareTriggerAtCaret(draft, trackedMentions, typedTrigger);
+          prevDraftRef.current = cleaned.text;
+          setDismissedKey(undefined);
+          setTrackedMentions(cleaned.tracked);
+          setDraft(cleaned.text);
+          setSelection({ start: cleaned.caret, end: cleaned.caret });
+        } else {
+          setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+        }
+        return { opened: false, synthetic: false };
+      }
+
+      let baseText = draft;
+      let baseTracked = trackedMentions;
+      let nextCaret = selectionRef.current.end;
+      let dismissedActiveMention = false;
+      if (typedTrigger?.mode === 'mention') {
+        if (typedTrigger.query === '') {
+          const rec = lastAutoAtRef.current;
+          const hadLeadSpace = Boolean(rec && rec.text === baseText && rec.start === typedTrigger.start);
+          const cleaned = removeBareTriggerAtCaret(baseText, baseTracked, typedTrigger, { hadLeadSpace });
+          lastAutoAtRef.current = undefined;
+          baseText = cleaned.text;
+          baseTracked = cleaned.tracked;
+          nextCaret = cleaned.caret;
+        } else {
+          setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+          dismissedActiveMention = true;
+        }
+      }
+
+      if (!baseText.trim()) {
+        setDismissedKey(undefined);
+        const inserted = insertTriggerAtCaret('', [], { start: 0, end: 0 }, '/');
+        prevDraftRef.current = inserted.text;
+        setTrackedMentions(inserted.tracked);
+        setDraft(inserted.text);
+        setSelection({ start: inserted.caret, end: inserted.caret });
+        return { opened: true, synthetic: false };
+      }
+
+      // If the draft already matches a native slash trigger (e.g. `/` or `/co` dismissed via ×),
+      // re-open that native slash palette instead of stacking synthetic slash on top.
+      if (!dismissedActiveMention) {
+        const nativeSlash = detectComposerTrigger(baseText, nextCaret, nextCaret, {
+          allowSlash: true,
+          allowDunhaoSlash: true,
+          trackedSpans: baseTracked,
+        });
+        if (nativeSlash?.mode === 'slash') {
+          setDismissedKey(undefined);
+          if (baseText !== draft) {
+            prevDraftRef.current = baseText;
+            setTrackedMentions(baseTracked);
+            setDraft(baseText);
+            setSelection({ start: nextCaret, end: nextCaret });
+          }
+          return { opened: true, synthetic: false };
+        }
+        setDismissedKey(undefined);
+      }
+
+      if (baseText !== draft) {
+        prevDraftRef.current = baseText;
+        setTrackedMentions(baseTracked);
+        setDraft(baseText);
+        setSelection({ start: nextCaret, end: nextCaret });
+      }
+      setSyntheticSlashOpen(true);
+      return { opened: true, synthetic: true };
+    },
+    [draft, trackedMentions, typedTrigger, syntheticSlashOpen, setDraft],
+  );
+
+  const openSlashTrigger = useCallback(() => toggleSlashTrigger({ forceOpen: true }), [toggleSlashTrigger]);
+
+  const switchPaletteMode = useCallback(
+    (mode: 'mention' | 'slash'): { opened: boolean; synthetic: boolean } => {
+      if (mode === 'mention') {
+        const res = openMentionTrigger();
+        return { opened: res.opened, synthetic: false };
+      }
+      return openSlashTrigger();
+    },
+    [openMentionTrigger, openSlashTrigger],
+  );
 
   const stepBackDir = useCallback(() => {
     setDrillDir((cur) => {
@@ -379,7 +541,9 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   const selectMention = useCallback(
     (item: MentionCandidate) => {
-      if (trigger?.mode !== 'mention') return;
+      if (typedTrigger?.mode !== 'mention') return;
+      setSyntheticSlashOpen(false);
+      lastAutoAtRef.current = undefined;
       setRecency(recordMobileMentionUsage(item.kind, item.id));
       setDismissedKey(undefined);
       setDrillDir(undefined);
@@ -389,7 +553,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       const inserted = insertTrackedMention(
         draft,
         trackedMentions,
-        { start: trigger.start, end: trigger.end },
+        { start: typedTrigger.start, end: typedTrigger.end },
         { kind: item.kind, id: item.id, label: item.label },
       );
       prevDraftRef.current = inserted.text;
@@ -397,15 +561,16 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       setDraft(inserted.text);
       setSelection({ start: inserted.caret, end: inserted.caret });
     },
-    [trigger, draft, trackedMentions, setDraft],
+    [typedTrigger, draft, trackedMentions, setDraft],
   );
 
   const selectSlashSkill = useCallback(
     (skill: SlashSkillItem) => {
-      if (trigger?.mode !== 'slash') return;
+      const wasSynthetic = syntheticSlashOpen;
+      if (!wasSynthetic && typedTrigger?.mode !== 'slash') return;
+      setSyntheticSlashOpen(false);
       setRecency(recordMobileMentionUsage('skill', skill.id));
       setDismissedKey(undefined);
-      const removed = removeTriggerRange(draft, trackedMentions, { start: trigger.start, end: trigger.end });
       setTrayContextRefs((prev) => {
         if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
         return [
@@ -418,12 +583,18 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
           },
         ];
       });
-      prevDraftRef.current = removed.text;
-      setTrackedMentions(removed.tracked);
-      setDraft(removed.text);
-      setSelection({ start: removed.caret, end: removed.caret });
+      if (!wasSynthetic && typedTrigger?.mode === 'slash') {
+        const removed = removeTriggerRange(draft, trackedMentions, {
+          start: typedTrigger.start,
+          end: typedTrigger.end,
+        });
+        prevDraftRef.current = removed.text;
+        setTrackedMentions(removed.tracked);
+        setDraft(removed.text);
+        setSelection({ start: removed.caret, end: removed.caret });
+      }
     },
-    [trigger, draft, trackedMentions, setDraft],
+    [syntheticSlashOpen, typedTrigger, draft, trackedMentions, setDraft],
   );
 
   const removeTrayRef = useCallback((kind: 'file' | 'dir' | 'skill', id: string) => {
@@ -431,22 +602,30 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, []);
 
   const dismissPalette = useCallback(() => {
-    if (!trigger) return;
-    setDismissedKey(`${trigger.mode}:${trigger.start}:${trigger.query}`);
-  }, [trigger]);
+    if (syntheticSlashOpen) {
+      setSyntheticSlashOpen(false);
+      return;
+    }
+    if (!typedTrigger) return;
+    setDismissedKey(`${typedTrigger.mode}:${typedTrigger.start}:${typedTrigger.query}`);
+  }, [syntheticSlashOpen, typedTrigger]);
 
   const clearComposerState = useCallback(() => {
     prevDraftRef.current = '';
+    lastAutoAtRef.current = undefined;
     setTrackedMentions([]);
     setTrayContextRefs([]);
     setDrillDir(undefined);
     setDismissedKey(undefined);
+    setSyntheticSlashOpen(false);
     setSelection({ start: 0, end: 0 });
   }, []);
 
   const restoreComposerState = useCallback(
     (nextDraft: string, mentions: TrackedDraftMention[], trayRefs: TrayContextRef[]) => {
       prevDraftRef.current = nextDraft;
+      lastAutoAtRef.current = undefined;
+      setSyntheticSlashOpen(false);
       setTrackedMentions(mentions);
       setTrayContextRefs(trayRefs);
       setDrillDir(undefined);
@@ -494,6 +673,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   return {
     trigger,
+    syntheticSlashOpen,
     category,
     setCategory,
     drillDir,
@@ -511,6 +691,11 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     onSelectionChange,
     onChangeText,
     insertAtTrigger,
+    toggleMentionTrigger,
+    toggleSlashTrigger,
+    openMentionTrigger,
+    openSlashTrigger,
+    switchPaletteMode,
     insertAttachmentRef,
     selectMention,
     selectSlashSkill,

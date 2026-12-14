@@ -7,11 +7,13 @@ import {
   detectComposerTrigger,
   filterSlashCommands,
   insertTrackedMention,
+  insertTriggerAtCaret,
   isAssistantMessageCollapsible,
   LONG_CODE_LINES,
   matchesSessionFilter,
   mergeLocalDraftIntoRuntimeState,
   rankMentionCandidates,
+  removeBareTriggerAtCaret,
   resolveConversationRuntimeState,
   serializeDraftToWire,
   shouldAutoCollapseUserMessage,
@@ -126,6 +128,33 @@ test('Mobile slash commands, long-message collapse thresholds, and 6-state sessi
   assert.equal(matchesSessionFilter({ archived: false, state: 'unread_done' }, 'attention'), true);
   assert.equal(matchesSessionFilter({ archived: true, state: 'idle' }, 'archived'), true);
   assert.equal(matchesSessionFilter({ archived: true, state: 'idle' }, 'all'), false);
+});
+
+test('Mobile @ and / quick triggers are idempotent and cleanly revert bare sigils on toggle', () => {
+  const first = insertTriggerAtCaret('总结一下', [], { start: 4, end: 4 }, '@');
+  assert.equal(first.text, '总结一下 @');
+  assert.equal(first.addedLeadSpace, true);
+  assert.equal(first.inserted, true);
+
+  // Tapping `@` again while bare `@` is active never appends a second `@`
+  const dup = insertTriggerAtCaret(first.text, first.tracked, { start: first.caret, end: first.caret }, '@');
+  assert.equal(dup.inserted, false);
+  assert.equal(dup.text, '总结一下 @');
+
+  // Toggle off cleans both `@` and its automatic leading space
+  const active = detectComposerTrigger(first.text, first.caret, first.caret);
+  assert.ok(active && active.mode === 'mention');
+  const reverted = removeBareTriggerAtCaret(first.text, first.tracked, active, { hadLeadSpace: first.addedLeadSpace });
+  assert.equal(reverted.removed, true);
+  assert.equal(reverted.text, '总结一下');
+
+  // Empty-draft `/` inserts `/` and cleanly removes on toggle off
+  const slash = insertTriggerAtCaret('', [], { start: 0, end: 0 }, '/');
+  assert.equal(slash.text, '/');
+  const slashActive = detectComposerTrigger(slash.text, slash.caret, slash.caret);
+  assert.ok(slashActive && slashActive.mode === 'slash');
+  const slashReverted = removeBareTriggerAtCaret(slash.text, slash.tracked, slashActive);
+  assert.equal(slashReverted.text, '');
 });
 
 test('Mobile mid-sentence caret inference preserves trigger detection in middle of draft', () => {

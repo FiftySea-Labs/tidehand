@@ -1448,6 +1448,9 @@ export default function BotChatScreen() {
         onAttachLocation={(precision) => void handleAttachLocation(precision)}
         shareController={msgActions.share}
         onResolveImageUri={handleResolveAttachmentImageUri}
+        onOpenComposerShortcut={(mode) =>
+          mode === 'slash' ? composerKit.openSlashTrigger() : composerKit.openMentionTrigger()
+        }
       />
 
       <ChatNavigationSheet

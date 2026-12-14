@@ -92,6 +92,7 @@ export function UnifiedMentionPalette(props: {
   onSelectMention: (item: MentionCandidate) => void;
   onSelectSlash: (cmd: SlashCommandSpec) => void;
   onSelectSlashSkill?: (skill: SlashSkillItem) => void;
+  onSwitchMode?: (mode: 'mention' | 'slash') => void;
 }) {
   const { t } = usePreferences();
   let listRef: HTMLDivElement | undefined;
@@ -151,7 +152,31 @@ export function UnifiedMentionPalette(props: {
         fallback={
           <div class="composer-palette-head">
             <span>{t('common.composer.slash.title')}</span>
-            <kbd>↑↓ · ↵</kbd>
+            <div class="palette-head-end">
+              <Show when={props.onSwitchMode}>
+                <div class="palette-mode-switch" role="group" aria-label={t('common.composer.slash.title')}>
+                  <button
+                    type="button"
+                    class="palette-mode-btn"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      props.onSwitchMode?.('mention');
+                    }}
+                  >
+                    {t('common.composer.trigger.switchMention')}
+                  </button>
+                  <button
+                    type="button"
+                    class="palette-mode-btn is-active"
+                    aria-pressed="true"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    {t('common.composer.trigger.switchSlash')}
+                  </button>
+                </div>
+              </Show>
+              <kbd>↑↓ · ↵</kbd>
+            </div>
           </div>
         }
       >
@@ -196,7 +221,31 @@ export function UnifiedMentionPalette(props: {
               </div>
             )}
           </Show>
-          <kbd class="palette-kbd-hint">{t('common.composer.mention.kbdHint')}</kbd>
+          <div class="palette-head-end">
+            <Show when={props.onSwitchMode}>
+              <div class="palette-mode-switch" role="group" aria-label={t('common.composer.mention.title')}>
+                <button
+                  type="button"
+                  class="palette-mode-btn is-active"
+                  aria-pressed="true"
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  {t('common.composer.trigger.switchMention')}
+                </button>
+                <button
+                  type="button"
+                  class="palette-mode-btn"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    props.onSwitchMode?.('slash');
+                  }}
+                >
+                  {t('common.composer.trigger.switchSlash')}
+                </button>
+              </div>
+            </Show>
+            <kbd class="palette-kbd-hint">{t('common.composer.mention.kbdHint')}</kbd>
+          </div>
         </div>
       </Show>
 

@@ -191,6 +191,7 @@ export interface BotChatScreenModalsProps {
   onAttachLocation: (precision: MobileLocationPrecision) => void;
   shareController?: MobileConversationShareController;
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onOpenComposerShortcut?: (mode: 'slash' | 'mention') => { opened: boolean; synthetic?: boolean };
 }
 
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
@@ -310,6 +311,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     locationEnabled,
     onPickAttachment,
     onAttachLocation,
+    onOpenComposerShortcut,
   } = props;
 
   const {
@@ -1039,8 +1041,27 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         language={language}
         locationEnabled={locationEnabled}
         onClose={() => setShowAttachSheet(false)}
+        onDismiss={handleModalDismissed}
         onPickAttachment={onPickAttachment}
         onAttachLocation={onAttachLocation}
+        onTriggerSlash={
+          onOpenComposerShortcut
+            ? () =>
+                queueModalAfterDismiss(() => {
+                  const res = onOpenComposerShortcut('slash');
+                  if (res.opened && !res.synthetic) inputRef.current?.focus();
+                })
+            : undefined
+        }
+        onTriggerMention={
+          onOpenComposerShortcut
+            ? () =>
+                queueModalAfterDismiss(() => {
+                  const res = onOpenComposerShortcut('mention');
+                  if (res.opened) inputRef.current?.focus();
+                })
+            : undefined
+        }
       />
 
       {props.shareController ? (

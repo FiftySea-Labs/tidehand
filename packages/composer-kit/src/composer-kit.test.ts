@@ -11,6 +11,7 @@ import {
   formatMentionToken,
   handleAtomicMentionBackspace,
   insertTrackedMention,
+  insertTriggerAtCaret,
   isAssistantMessageCollapsible,
   matchesSessionFilter,
   mergeLocalDraftIntoRuntimeState,
@@ -19,6 +20,7 @@ import {
   parseSlashSkillInvocation,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
+  removeBareTriggerAtCaret,
   removeTriggerRange,
   renderMentionDisplayText,
   resolveConversationRuntimeState,
@@ -289,4 +291,78 @@ test('filterSlashSkills and parseSlashSkillInvocation prioritize workspace skill
   assert.equal(serialized.wireText, 'ask @[Architect](bot:bot-arch) to check');
   assert.ok(serialized.contextRefs.some((r) => r.kind === 'bot' && r.id === 'bot-arch'));
   assert.ok(serialized.contextRefs.some((r) => r.kind === 'skill' && r.id === 'ws:abc123'));
+});
+
+test('insertTriggerAtCaret and removeBareTriggerAtCaret handle smart spacing, idempotency, toggle cleanup, and mention offsets', () => {
+  // 1. Empty draft `@` insertion -> no leading space
+  const emptyAt = insertTriggerAtCaret('', [], { start: 0, end: 0 }, '@');
+  assert.equal(emptyAt.text, '@');
+  assert.equal(emptyAt.caret, 1);
+  assert.equal(emptyAt.inserted, true);
+  assert.equal(emptyAt.addedLeadSpace, false);
+
+  // 2. Repeated tap/click while bare `@` is active -> idempotent (never produces `@ @`)
+  const repeatAt = insertTriggerAtCaret(emptyAt.text, emptyAt.tracked, { start: 1, end: 1 }, '@');
+  assert.equal(repeatAt.text, '@');
+  assert.equal(repeatAt.inserted, false);
+
+  // 3. Mid-sentence insertion adds leading space and shifts downstream tracked mention chips
+  const existing = insertTrackedMention(
+    'check  please',
+    [],
+    { start: 6, end: 6 },
+    { kind: 'file', id: 'src/a.ts', label: 'a.ts' },
+  );
+  // existing.text === 'check @a.ts please'
+  const midInsert = insertTriggerAtCaret(existing.text, existing.tracked, { start: 5, end: 5 }, '@');
+  assert.equal(midInsert.text, 'check @ @a.ts please');
+  assert.equal(midInsert.addedLeadSpace, true);
+  assert.equal(midInsert.caret, 7);
+  assert.equal(midInsert.tracked.length, 1);
+  assert.equal(midInsert.text.slice(midInsert.tracked[0]!.start, midInsert.tracked[0]!.end), '@a.ts');
+
+  // 4. Toggle off bare `@` removes both `@` and its automatic leading space, restoring downstream chip offset
+  const activeMid = detectComposerTrigger(midInsert.text, midInsert.caret, midInsert.caret, {
+    trackedSpans: midInsert.tracked,
+  });
+  assert.ok(activeMid && activeMid.mode === 'mention' && activeMid.query === '');
+  const removed = removeBareTriggerAtCaret(midInsert.text, midInsert.tracked, activeMid, {
+    hadLeadSpace: midInsert.addedLeadSpace,
+  });
+  assert.equal(removed.removed, true);
+  assert.equal(removed.text, existing.text);
+  assert.equal(removed.caret, 5);
+  assert.equal(removed.text.slice(removed.tracked[0]!.start, removed.tracked[0]!.end), '@a.ts');
+
+  // 5. Never deletes user-typed filter text (`query !== ''`)
+  const filteredTrigger = detectComposerTrigger('check @arc', 10, 10);
+  assert.ok(filteredTrigger);
+  const keepTyped = removeBareTriggerAtCaret('check @arc', [], filteredTrigger, { hadLeadSpace: true });
+  assert.equal(keepTyped.removed, false);
+  assert.equal(keepTyped.text, 'check @arc');
+
+  // 6. Bracket boundary does not add extra leading space
+  const afterParen = insertTriggerAtCaret('（', [], { start: 1, end: 1 }, '@');
+  assert.equal(afterParen.text, '（@');
+  assert.equal(afterParen.addedLeadSpace, false);
+
+  // 7. Empty-draft `/` insertion is idempotent and cleanly removable
+  const slashIns = insertTriggerAtCaret('', [], { start: 0, end: 0 }, '/');
+  assert.equal(slashIns.text, '/');
+  assert.equal(slashIns.caret, 1);
+  assert.equal(slashIns.inserted, true);
+  const slashRepeat = insertTriggerAtCaret('/', [], { start: 1, end: 1 }, '/');
+  assert.equal(slashRepeat.inserted, false);
+  const slashTrigger = detectComposerTrigger('/', 1, 1);
+  assert.ok(slashTrigger && slashTrigger.mode === 'slash');
+  const slashRemoved = removeBareTriggerAtCaret('/', [], slashTrigger);
+  assert.equal(slashRemoved.removed, true);
+  assert.equal(slashRemoved.text, '');
+  assert.equal(slashRemoved.caret, 0);
+
+  // 8. Defensive guard: `/` insertion over non-empty text never clobbers the existing draft
+  const slashOverText = insertTriggerAtCaret('keep this draft', [], { start: 15, end: 15 }, '/');
+  assert.equal(slashOverText.inserted, false);
+  assert.equal(slashOverText.text, 'keep this draft');
+  assert.equal(slashOverText.caret, 15);
 });

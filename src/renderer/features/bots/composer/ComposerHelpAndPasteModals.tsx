@@ -59,9 +59,15 @@ export function ComposerHelpModal(props: { open: boolean; voiceInputEnabled: boo
           </div>
           <div>
             <dt>
-              <code>@file</code>
+              <code>/skill</code>
             </dt>
-            <dd>{t('desktop.bots.attachAFileFromBound')}</dd>
+            <dd>{t('common.composer.help.slashSkill')}</dd>
+          </div>
+          <div>
+            <dt>
+              <code>@</code>
+            </dt>
+            <dd>{t('common.composer.help.mentionAll')}</dd>
           </div>
           <Show when={props.voiceInputEnabled}>
             <div>

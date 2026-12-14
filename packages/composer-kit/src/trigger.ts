@@ -13,6 +13,8 @@
  *   at the end of an already-picked chip does not re-open the palette.
  */
 
+import { reconcileTrackedDraftEdit, removeTriggerRange, type TrackedDraftMention } from './draft-state';
+
 export type ComposerTrigger =
   | {
       mode: 'slash';
@@ -118,4 +120,90 @@ export function detectComposerTrigger(
     end: caret,
     ...(atIdx === atWide ? { fullWidth: true } : {}),
   };
+}
+
+const NO_LEAD_SPACE_BEFORE_AT_RE = /[\s\n([{"'（【「]$/;
+
+export interface TriggerInsertResult {
+  text: string;
+  tracked: TrackedDraftMention[];
+  caret: number;
+  /** False when an identical bare trigger was already active at the caret (idempotent guard). */
+  inserted: boolean;
+  /** True when an automatic leading space was prepended before `@`. */
+  addedLeadSpace: boolean;
+}
+
+/**
+ * Idempotently inserts `@` (at caret with smart leading space) or `/` (at empty document start)
+ * while keeping existing tracked inline mention offsets intact.
+ *
+ * Prevents duplicate `@ @` insertion when the user taps/clicks a trigger button while an empty
+ * `@` trigger is already active at the caret.
+ */
+export function insertTriggerAtCaret(
+  text: string,
+  tracked: readonly TrackedDraftMention[],
+  selection: { start: number; end: number },
+  sigil: '@' | '/',
+): TriggerInsertResult {
+  const safeStart = Math.max(0, Math.min(selection.start, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(selection.end, text.length));
+
+  if (sigil === '/') {
+    if (text === '/') {
+      return { text, tracked: [...tracked], caret: 1, inserted: false, addedLeadSpace: false };
+    }
+    if (text.trim().length > 0) {
+      return { text, tracked: [...tracked], caret: safeEnd, inserted: false, addedLeadSpace: false };
+    }
+    return { text: '/', tracked: [], caret: 1, inserted: true, addedLeadSpace: false };
+  }
+
+  if (safeStart === safeEnd) {
+    const existing = detectComposerTrigger(text, safeStart, safeEnd, {
+      allowSlash: false,
+      trackedSpans: tracked,
+    });
+    if (existing?.mode === 'mention' && existing.query === '' && existing.end === safeStart) {
+      return { text, tracked: [...tracked], caret: safeStart, inserted: false, addedLeadSpace: false };
+    }
+  }
+
+  const before = text.slice(0, safeStart);
+  const after = text.slice(safeEnd);
+  const needLeadSpace = before.length > 0 && !NO_LEAD_SPACE_BEFORE_AT_RE.test(before);
+  const snippet = needLeadSpace ? ' @' : '@';
+  const nextText = `${before}${snippet}${after}`;
+  const nextTracked = reconcileTrackedDraftEdit(text, nextText, tracked, { start: safeStart, end: safeEnd });
+  const caret = before.length + snippet.length;
+  return {
+    text: nextText,
+    tracked: nextTracked,
+    caret,
+    inserted: true,
+    addedLeadSpace: needLeadSpace,
+  };
+}
+
+/**
+ * Removes a bare (empty-query) `@` or `/` trigger when toggling the button off or switching
+ * palette modes, optionally cleaning up the automatic leading space added by `insertTriggerAtCaret`.
+ * Never deletes user-typed filter text (`trigger.query !== ''`).
+ */
+export function removeBareTriggerAtCaret(
+  text: string,
+  tracked: readonly TrackedDraftMention[],
+  trigger: ComposerTrigger,
+  options?: { hadLeadSpace?: boolean },
+): { text: string; tracked: TrackedDraftMention[]; caret: number; removed: boolean } {
+  if (trigger.query !== '') {
+    return { text, tracked: [...tracked], caret: trigger.end, removed: false };
+  }
+  const removeStart =
+    trigger.mode === 'mention' && options?.hadLeadSpace && trigger.start > 0 && text[trigger.start - 1] === ' '
+      ? trigger.start - 1
+      : trigger.start;
+  const result = removeTriggerRange(text, tracked, { start: removeStart, end: trigger.end });
+  return { ...result, removed: true };
 }
