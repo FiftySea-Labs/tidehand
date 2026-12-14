@@ -663,24 +663,37 @@ describe('Provider catalog auto-refresh, honest verification status, and default
   });
 
   it('bounds batch import catalog refresh concurrency and total wall-clock budget', async () => {
+    // 1. Verify worker concurrency never exceeds configured limit when tasks complete within budget.
     let active = 0;
     let maxActive = 0;
+    let completed = 0;
+    await runBoundedCatalogRefreshBatch(
+      async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 25));
+        active -= 1;
+        completed += 1;
+      },
+      ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'],
+      { concurrency: 3, perItemTimeoutMs: 2_000, totalBudgetMs: 5_000 },
+    );
+    assert.equal(completed, 6);
+    assert.ok(maxActive <= 3, `expected max concurrency <= 3, got ${maxActive}`);
+
+    // 2. Verify shared total wall-clock budget stops scheduling remaining slow items.
     let started = 0;
     const t0 = Date.now();
     await runBoundedCatalogRefreshBatch(
       async () => {
         started += 1;
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        await new Promise((r) => setTimeout(r, 80));
-        active -= 1;
+        await new Promise((r) => setTimeout(r, 120));
       },
-      ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10'],
-      { concurrency: 3, perItemTimeoutMs: 120, totalBudgetMs: 150 },
+      ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10'],
+      { concurrency: 2, perItemTimeoutMs: 200, totalBudgetMs: 100 },
     );
     const elapsed = Date.now() - t0;
-    assert.ok(maxActive <= 3, `expected max concurrency <= 3, got ${maxActive}`);
-    assert.ok(started < 10, `expected total budget to stop scheduling remaining items, started=${started}`);
-    assert.ok(elapsed < 400, `expected batch to respect budget, elapsed=${elapsed}ms`);
+    assert.ok(started <= 4, `expected total budget to stop scheduling remaining items, started=${started}`);
+    assert.ok(elapsed < 500, `expected batch to respect budget, elapsed=${elapsed}ms`);
   });
 });
