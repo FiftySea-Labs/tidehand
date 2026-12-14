@@ -11,6 +11,7 @@ export type WarmAcpSession = {
   sessionId: string;
   sessionCwd: string;
   resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
+  protectedRuntimeDirs?: string[];
   accountFingerprint?: string;
   client: ProtocolClient;
   bridge?: AcpToolBridge;
@@ -19,6 +20,9 @@ export type WarmAcpSession = {
   currentModel?: string;
   effortConfigId?: string;
   currentEffort?: string;
+  modeConfigId?: string;
+  currentMode?: string;
+  modes?: string[];
   lastUsedAt: number;
   shortestActiveScheduleIntervalMs?: number;
   cleanup?: () => Promise<void> | void;

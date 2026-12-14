@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import { AcpSessionPool, executeAcpTurn, parseAcpSessionOptions } from './acp';
+import {
+  AcpSessionPool,
+  acpNativeModePoolSuffix,
+  executeAcpTurn,
+  parseAcpSessionOptions,
+  resolveAcpDesiredSessionMode,
+  resolveAcpNativeWorkspaceMode,
+  resolveAcpSessionCwd,
+} from './acp';
 import type { SpilloverReadOnlyRoot } from './acp/spillover-guard';
 import { getHarnessDescriptor } from './harness-descriptors';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
@@ -28,7 +36,19 @@ import {
 const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = getHarnessDescriptor('antigravity').defaultMaxEagerBytes ?? 12_000;
 // Hand off long approval/input waits at 150s before Antigravity's upstream ~180s MCP tool-call cutoff.
 const ANTIGRAVITY_TOOL_CALL_DEADLINE_MS = 150_000;
-const ANTIGRAVITY_DISABLED_TOOLS = ['schedule', 'run_workflow'] as const;
+const ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS = [
+  'schedule',
+  'run_workflow',
+  'swarm',
+  'invoke_subagent',
+  'define_subagent',
+  'manage_subagents',
+  'send_message',
+  'ask_question',
+  'update_steps',
+  'manage_task',
+] as const;
+const ANTIGRAVITY_DISABLED_TOOLS = ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
 const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/gu;
 
@@ -207,6 +227,10 @@ export function buildAntigravitySpilloverRoots(
     {
       baseDir: geminiDir,
       relativeDir: join(appDataDir, 'brain', trimmed, '.system_generated', 'steps'),
+    },
+    {
+      baseDir: geminiDir,
+      relativeDir: join(appDataDir, 'mcp', 'tidehand'),
     },
   ];
 }
@@ -746,10 +770,32 @@ export function createAntigravity(
       if (isApiKey && !input.credentials.apiKey) throw new HostError('MODEL_AUTH_REQUIRED');
 
       let preparedState: Awaited<ReturnType<typeof profiles.prepare>> | undefined;
-      const disabledTools =
-        input.allowWebSearch === false
-          ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
-          : [...ANTIGRAVITY_DISABLED_TOOLS];
+      const supportsNative = getHarnessDescriptor('antigravity').supportsNativeCliTools;
+      const nativeMode = resolveAcpNativeWorkspaceMode(input.executionProfile);
+      const allowWebSearch = input.executionProfile
+        ? input.executionProfile.allowNativeWeb && input.allowWebSearch !== false
+        : input.allowWebSearch === true;
+      const conflictingTools = [...ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS, ...(!allowWebSearch ? ['search_web'] : [])];
+      const disabledTools = [
+        ...conflictingTools,
+        ...(!supportsNative || !nativeMode.enabled || !nativeMode.allowShell ? ['run_command'] : []),
+        ...(!supportsNative || !nativeMode.enabled || !nativeMode.allowWrites ? ['write_file', 'edit_file'] : []),
+      ];
+      const allowedNativeTools: RegExp[] = [];
+      if (supportsNative && nativeMode.enabled) {
+        allowedNativeTools.push(/^read_file$/u);
+        if (nativeMode.allowWrites) {
+          allowedNativeTools.push(/^write_file$/u, /^edit_file$/u);
+        }
+        if (nativeMode.allowShell) {
+          allowedNativeTools.push(/^run_command$/u);
+        }
+      }
+      if (allowWebSearch) {
+        allowedNativeTools.push(/^search[_-]?web$/iu);
+      }
+      const desiredSessionMode = resolveAcpDesiredSessionMode(input.executionProfile);
+      const nativePoolSuffix = acpNativeModePoolSuffix(input.executionProfile, supportsNative);
       const localExternalMcps = input.connection.authMode === 'local' ? await profiles.discoverLocalExternalMcps() : [];
       let hadSideEffect = false;
       const trackedInput: typeof input = {
@@ -778,8 +824,11 @@ export function createAntigravity(
             toolCallDeadlineMs: ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,
           },
           ...(localExternalMcps.length > 0 ? { extraSuppressedExternalMcps: localExternalMcps } : {}),
+          ...(allowedNativeTools.length > 0 ? { allowedNativeTools } : {}),
+          extraDisallowedNativeTools: conflictingTools,
+          desiredSessionMode,
           poolable: true,
-          poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${input.allowWebSearch === false ? 'noweb' : 'web'}`,
+          poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${allowWebSearch ? 'web' : 'noweb'}:${nativePoolSuffix}`,
           ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
           prepareSpawn: async (dir) => {
             const binary = await resolveBinary(input.connection, input.signal);
@@ -803,16 +852,18 @@ export function createAntigravity(
             }
             const geminiDir = preparedState.geminiDir;
             const appDataDir = preparedState.appDataDir;
+            const cwd = resolveAcpSessionCwd(dir, input.executionProfile, supportsNative);
             return {
               command: binary,
               args: buildAcpArgs(geminiDir, appDataDir),
-              cwd: join(dir, 'work'),
+              cwd,
               env,
               newSessionParams: {
                 _meta: { antigravity: { disabledTools } },
               },
               resolveSpilloverReadOnlyDirs: (activeSessionId: string) =>
                 buildAntigravitySpilloverRoots(geminiDir, appDataDir, activeSessionId),
+              protectedRuntimeDirs: [geminiDir],
             };
           },
           onDispose: async () => {
@@ -907,6 +958,7 @@ export function createAntigravity(
 
 export {
   ANTIGRAVITY_APP_DATA,
+  ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS,
   ANTIGRAVITY_DISABLED_TOOLS,
   ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
   ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,

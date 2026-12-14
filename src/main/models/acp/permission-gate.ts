@@ -1,10 +1,16 @@
+import { isAbsolute, relative } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
-import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
-import { evaluateNativeToolDecision, type NativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
+import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
+import {
+  evaluateNativeToolDecision,
+  isTrustedOwnerExecutionProfile,
+  type NativeToolDecision,
+  type ToolExecutionProfile,
+} from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import {
@@ -72,7 +78,7 @@ const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
   'code',
   'eval',
 ]);
-const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch']);
+const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch', 'replacement']);
 
 export type RejectedAcpPermission = {
   toolName?: string;
@@ -113,6 +119,8 @@ export type AcpPermissionGateOptions = {
   writableDirs?: string[];
   /** Optional session-scoped read-only directories where the ACP runtime spills oversized tool outputs. */
   spilloverReadOnlyDirs?: readonly SpilloverReadOnlyRoot[];
+  /** Optional host-managed private runtime directories (e.g. staged `geminiDir`) blocked for native file tools even in `trusted` mode. */
+  protectedRuntimeDirs?: readonly string[];
   /** Optional callback invoked whenever a permission request is rejected by the gate. */
   onRejected?(entry: RejectedAcpPermission): void;
   holdIdle(): () => void;
@@ -564,6 +572,19 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
   const observedToolCalls = new Map<string, ObservedAcpToolCall>();
   const rejectedPermissions: RejectedAcpPermission[] = [];
   const disallowedNativeSet = new Set((options.disallowedNativeTools ?? []).map((name) => name.trim().toLowerCase()));
+  const protectedRuntimeRoots = (options.protectedRuntimeDirs ?? [])
+    .map((dir) => resolveTargetPathFailClosed(dir, options.cwd))
+    .filter((dir): dir is string => Boolean(dir));
+
+  function isInsideProtectedRuntimeDir(resolvedTarget: string): boolean {
+    if (protectedRuntimeRoots.length === 0) return false;
+    const compareTarget = process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
+    return protectedRuntimeRoots.some((root) => {
+      const compareRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+      const rel = relative(compareRoot, compareTarget);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    });
+  }
 
   function selectAllowOption(params: Data): Data {
     const allowOption = Array.isArray(params.options)
@@ -616,16 +637,47 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const paths = extractAcpToolPaths(params);
     if (paths.length === 0) return true;
     const toolCall = record(params.toolCall);
+    const rawInput = record(toolCall.rawInput);
     const kind = str(toolCall.kind)?.toLowerCase();
-    const isWrite = kind === 'edit' || kind === 'delete' || kind === 'move' || kind === 'write';
+    const isExplicitReadOnlyKind = kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+    const hasMutating = Object.entries(rawInput).some(
+      ([k, v]) => v !== undefined && MUTATING_INPUT_KEYS.has(k.toLowerCase()),
+    );
+    // Align strictly with the downstream executionProfile check: missing/non-readonly kinds fail closed as writes.
+    const isWrite =
+      kind === 'edit' ||
+      kind === 'delete' ||
+      kind === 'move' ||
+      kind === 'write' ||
+      hasMutating ||
+      !isExplicitReadOnlyKind;
+    const trustedOwner = isTrustedOwnerExecutionProfile(options.executionProfile);
+    const allowedReadFiles = !isWrite ? options.executionProfile?.allowedReadFiles : undefined;
     for (const target of paths) {
-      if (isSensitiveCredentialPath(target)) return false;
+      const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
+      if (!resolvedTarget) return false;
+      if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) return false;
+      if (isInsideProtectedRuntimeDir(resolvedTarget)) return false;
+      if (trustedOwner) {
+        // Genuine Owner `trusted` runs defer non-sensitive outside-workspace path checks
+        // to `evaluateNativeToolDecision` (which still hard-denies sensitive paths and `dataRoot`).
+        continue;
+      }
       if (isWrite) {
         const decision = guard.verifyWritePath(target, options.cwd);
         if (!decision.allowed) return false;
       } else {
         const decision = guard.verifyReadPath(target, options.cwd);
-        if (!decision.allowed) return false;
+        if (!decision.allowed) {
+          const matchesAllowedFile =
+            decision.reason === 'OUTSIDE_ALLOWED_DIRS' &&
+            Boolean(decision.resolvedPath) &&
+            Boolean(allowedReadFiles?.length) &&
+            allowedReadFiles!.some(
+              (allowed) => resolveTargetPathFailClosed(allowed, options.cwd) === decision.resolvedPath,
+            );
+          if (!matchesAllowedFile) return false;
+        }
       }
     }
     return true;
@@ -704,44 +756,41 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
           if (isAllowedNative && pathsAllowed(resolvedParams)) {
-            if (options.executionProfile) {
-              const toolCall = record(resolvedParams.toolCall);
-              const rawInput = record(toolCall.rawInput);
-              const kind = str(toolCall.kind)?.toLowerCase();
-              const extractedPaths = extractAcpToolPaths(resolvedParams);
-              const isExplicitReadOnlyKind =
-                kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
-              const allCommandInputs = findAllCommandInputs(rawInput);
-              const rawCommandInput = allCommandInputs[0];
-              const isShell =
-                kind === 'execute' || kind === 'shell' || kind === 'command' || allCommandInputs.length > 0;
-              const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
-              const nameCandidates = [
-                requestedTool,
-                str(toolCall.name),
-                str(toolCall.title),
-                str(resolvedParams.toolName),
-                str(resolvedParams.name),
-              ].filter((v): v is string => Boolean(v?.trim()));
-              const allNamesWebSearch =
-                nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
-              const hasRawKey = (keys: ReadonlySet<string>) =>
-                Object.entries(rawInput).some(([k, v]) => v !== undefined && keys.has(k.toLowerCase()));
-              const hasMutatingFields = hasRawKey(MUTATING_INPUT_KEYS);
-              const hasWriteOrLocalFields =
-                extractedPaths.length > 0 || hasRawKey(ACP_PATH_COLLECTION_KEYS) || hasMutatingFields;
-              const isPureAllowedWebSearch =
-                options.executionProfile.allowNativeWeb === true &&
-                !isShell &&
-                allNamesWebSearch &&
-                (kind === 'search' || kind === 'fetch') &&
-                !hasWriteOrLocalFields;
+            const toolCall = record(resolvedParams.toolCall);
+            const rawInput = record(toolCall.rawInput);
+            const kind = str(toolCall.kind)?.toLowerCase();
+            const extractedPaths = extractAcpToolPaths(resolvedParams);
+            const isExplicitReadOnlyKind = kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+            const allCommandInputs = findAllCommandInputs(rawInput);
+            const rawCommandInput = allCommandInputs[0];
+            const isShell = kind === 'execute' || kind === 'shell' || kind === 'command' || allCommandInputs.length > 0;
+            const WEB_SEARCH_NAME_RE = /^(?:web[_-]?search|search[_-]?web)$/iu;
+            const nameCandidates = [
+              requestedTool,
+              str(toolCall.name),
+              str(toolCall.title),
+              str(resolvedParams.toolName),
+              str(resolvedParams.name),
+            ].filter((v): v is string => Boolean(v?.trim()));
+            const allNamesWebSearch =
+              nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
+            const hasRawKey = (keys: ReadonlySet<string>) =>
+              Object.entries(rawInput).some(([k, v]) => v !== undefined && keys.has(k.toLowerCase()));
+            const hasMutatingFields = hasRawKey(MUTATING_INPUT_KEYS);
+            const hasWriteOrLocalFields =
+              extractedPaths.length > 0 || hasRawKey(ACP_PATH_COLLECTION_KEYS) || hasMutatingFields;
+            if (allNamesWebSearch) {
+              const allowNativeWeb = options.executionProfile ? options.executionProfile.allowNativeWeb === true : true;
+              const kindAllowedForWeb = options.executionProfile
+                ? kind === 'search' || kind === 'fetch'
+                : !kind || kind === 'search' || kind === 'fetch';
+              const isPureAllowedWebSearch = allowNativeWeb && !isShell && kindAllowedForWeb && !hasWriteOrLocalFields;
               if (isPureAllowedWebSearch) {
                 return selectAllowOption(resolvedParams);
               }
-              if (allNamesWebSearch) {
-                return selectRejectOption(resolvedParams, 'native_web_denied', requestedTool);
-              }
+              return selectRejectOption(resolvedParams, 'native_web_denied', requestedTool);
+            }
+            if (options.executionProfile) {
               // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
               const isWrite =
                 !isShell &&

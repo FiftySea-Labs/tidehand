@@ -12,7 +12,7 @@ import { createUsageService } from '../usage';
 import { classifyBillingKind } from '../usage/pricing';
 import { refreshAccountQuota, refreshRoutingQuota } from './account-quota';
 import { createControlledToolBridge, isControlledBridgeTitle, isControlledBridgeTool } from './acp-bridge';
-import { createAntigravity } from './antigravity';
+import { ANTIGRAVITY_DISABLED_TOOLS, createAntigravity } from './antigravity';
 import { antigravityProfiles, ANTIGRAVITY_TOKEN_FILE } from './antigravity-profile';
 import { createModels } from './index';
 import { ChildProcesses, ProtocolClient } from './process';
@@ -465,7 +465,13 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
     const parsedBasic = JSON.parse(deltas);
     assert.equal(parsedBasic.model, 'gemini-3-flash');
     assert.equal(parsedBasic.effort, 'high');
-    assert.deepEqual(parsedBasic.disabled, ['schedule', 'run_workflow']);
+    assert.deepEqual(parsedBasic.disabled, [
+      ...ANTIGRAVITY_DISABLED_TOOLS,
+      'search_web',
+      'run_command',
+      'write_file',
+      'edit_file',
+    ]);
     assert.equal(parsedBasic.hasApiKey, true);
     assert.equal(parsedBasic.envelopePrefix, true);
     assert.equal(basicResult.handle, '11111111-1111-4111-8111-111111111111');

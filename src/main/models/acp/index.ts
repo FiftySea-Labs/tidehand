@@ -31,6 +31,13 @@ export {
   type ActiveToolTurn,
   type McpBackfillEntry,
 } from './http-mcp-bridge';
+export {
+  acpNativeModePoolSuffix,
+  resolveAcpDesiredSessionMode,
+  resolveAcpNativeWorkspaceMode,
+  resolveAcpSessionCwd,
+  type AcpNativeWorkspaceMode,
+} from './native-tools';
 export { createAcpPermissionGate, type AcpPermissionGate, type AcpPermissionGateOptions } from './permission-gate';
 export {
   ACP_CLIENT_CAPABILITIES,

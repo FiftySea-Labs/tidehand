@@ -60,7 +60,7 @@ export const SENSITIVE_CREDENTIAL_DIR_SEGMENTS: ReadonlySet<string> = new Set([
 ]);
 
 export const SENSITIVE_FILE_PATTERN =
-  /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.vault-token|\.pgpass|\.my\.cnf|id_rsa(?:\.[^\\/]+)?|id_ed25519(?:\.[^\\/]+)?|id_ecdsa(?:\.[^\\/]+)?|id_dsa(?:\.[^\\/]+)?|credentials\.json|application_default_credentials\.json|service-account[^\\/]*\.json|kubeconfig|secrets\.ya?ml|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
+  /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.vault-token|\.pgpass|\.my\.cnf|antigravity-oauth-token|acp_token\.json|id_rsa(?:\.[^\\/]+)?|id_ed25519(?:\.[^\\/]+)?|id_ecdsa(?:\.[^\\/]+)?|id_dsa(?:\.[^\\/]+)?|credentials\.json|application_default_credentials\.json|service-account[^\\/]*\.json|kubeconfig|secrets\.ya?ml|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
 
 const SSH_PRIVATE_KEY_BASENAME_RE =
   /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|id_ecdsa_sk|id_ed25519_sk|authorized_keys|environment|rc)(?:\..+)?$/i;
@@ -76,12 +76,13 @@ const SENSITIVE_CREDENTIAL_DIR_AND_DB_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.config[\\/](?:gh|gcloud)([\\/]|$)/i,
   /(^|[\\/])\.docker[\\/]config\.json$/i,
   /(^|[\\/])\.claude[\\/]settings(?:\.local)?\.json$/i,
+  /(^|[\\/])\.gemini([\\/]|$)/i,
   /(^|[\\/])tidehand\.db(-wal|-shm)?$/i,
   /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
 ];
 
 export const SENSITIVE_SHELL_RE =
-  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.terraform\.d|\.config\/gh|\.config\/gcloud|\.netrc|\.npmrc|\.pypirc|\.vault-token|\.pgpass|\.my\.cnf|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|\.claude\/settings(?:\.local)?\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
+  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.terraform\.d|\.config\/gh|\.config\/gcloud|\.gemini|\.netrc|\.npmrc|\.pypirc|\.vault-token|\.pgpass|\.my\.cnf|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|\.claude\/settings(?:\.local)?\.json|Library\/Keychains|antigravity-oauth-token|acp_token\.json|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
 
 /**
  * Returns true if a workspace-relative path enters sensitive config/credential directories

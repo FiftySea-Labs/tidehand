@@ -15,7 +15,7 @@ import { canAutoAllowSandboxedWorkspaceShell } from '../policy/shell-policy';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin, resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { extractRawPathsFromInput } from './acp/protocol';
-import { listNativeCliAlignedKinds } from './harness-descriptors';
+import { getHarnessDescriptor, listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Connection, Kind } from './types';
 
 export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace, shellReferencesDataRoot };
@@ -141,6 +141,8 @@ export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   }
   return [...new Set(found)];
 }
+
+const RUNTIME_TOKEN_SHELL_RE = /\b(?:antigravity-oauth-token|acp_token\.json)\b/iu;
 
 function shellTouchesSensitiveTarget(
   command: string,
@@ -417,6 +419,9 @@ export function evaluateNativeToolDecision(params: {
       }
     }
     if (profile.denySensitivePaths) {
+      if (RUNTIME_TOKEN_SHELL_RE.test(cmd)) {
+        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references protected runtime OAuth token.' };
+      }
       if (trustedOwnerProfile) {
         if (shellReferencesDataRoot(cmd, effectiveDataRoot, cwd, cwd)) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
@@ -602,8 +607,12 @@ export function filterRedundantHostTools(
   if (!profile || !NATIVE_CLI_ALIGNED_KINDS.has(runtimeKind) || !profile.allowNativeFileTools) {
     return tools;
   }
+  const descriptor = getHarnessDescriptor(runtimeKind);
+  const supersededFileTools = descriptor.nativeSupersededFileTools
+    ? new Set(descriptor.nativeSupersededFileTools)
+    : NATIVE_REDUNDANT_FILE_TOOLS;
   return tools.filter((tool) => {
-    if (NATIVE_REDUNDANT_FILE_TOOLS.has(tool.name)) return false;
+    if (supersededFileTools.has(tool.name)) return false;
     if (profile.allowNativeShell && NATIVE_REDUNDANT_SHELL_TOOLS.has(tool.name)) return false;
     return true;
   });

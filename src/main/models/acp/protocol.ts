@@ -95,6 +95,9 @@ export type ParsedAcpSessionOptions = {
   effortConfigId?: string;
   currentEffort?: string;
   efforts: string[];
+  modeConfigId?: string;
+  currentMode?: string;
+  modes: string[];
 };
 
 const EFFORT_OPTION_IDS = new Set(['thought_level', 'reasoning_effort', 'thinking_level', 'effort']);
@@ -138,6 +141,13 @@ export function parseAcpSessionOptions(
   const effortConfigId = str(effortOption?.id);
   const currentEffort = str(effortOption?.currentValue);
   const sessionEfforts = flattenAcpConfigValues(effortOption?.options)
+    .map((item) => str(item.value) ?? str(item.id))
+    .filter((value): value is string => Boolean(value));
+
+  const modeOption = configOptions.find((item) => item.category === 'mode' || item.id === 'mode');
+  const modeConfigId = str(modeOption?.id);
+  const currentMode = str(modeOption?.currentValue);
+  const modes = flattenAcpConfigValues(modeOption?.options)
     .map((item) => str(item.value) ?? str(item.id))
     .filter((value): value is string => Boolean(value));
 
@@ -189,6 +199,9 @@ export function parseAcpSessionOptions(
     effortConfigId,
     currentEffort,
     efforts: sessionEfforts,
+    modeConfigId,
+    currentMode,
+    modes,
   };
 }
 
@@ -350,8 +363,28 @@ export function extractRawPathsFromInput(input: Data, maxDepth = MAX_PATH_EXTRAC
     }
 
     const obj = node as Data;
+    const hasStringReplacement = Object.entries(obj).some(
+      ([k, v]) => k.toLowerCase() === 'replacement' && typeof v === 'string',
+    );
+    const hasExplicitSiblingFilePath = Object.entries(obj).some(
+      ([k, v]) =>
+        k.toLowerCase() !== 'target' &&
+        ACP_PATH_INPUT_KEYS.has(k.toLowerCase()) &&
+        typeof v === 'string' &&
+        v.trim().length > 0,
+    );
     for (const [key, value] of Object.entries(obj)) {
       const lower = key.toLowerCase();
+      // In edit-snippet payloads such as `{ Path, Target, Replacement }` or `Edits: [{ Target, Replacement }]`,
+      // `Target` holds the literal text snippet to replace rather than a filesystem path.
+      const isEditSnippetTarget =
+        lower === 'target' &&
+        typeof value === 'string' &&
+        hasStringReplacement &&
+        (keyLower === 'edits' || hasExplicitSiblingFilePath);
+      if (isEditSnippetTarget) {
+        continue;
+      }
       if (ACP_PATH_INPUT_KEYS.has(lower)) {
         if (typeof value === 'string') {
           addScalar(value, lower);
