@@ -104,7 +104,7 @@ export function PermissionPolicySection(props: {
                 >
                   <span>{item.label}</span>
                   <Show when={active()}>
-                    <Icon name="check" />
+                    <Icon name="check" size="xs" />
                   </Show>
                 </button>
               );

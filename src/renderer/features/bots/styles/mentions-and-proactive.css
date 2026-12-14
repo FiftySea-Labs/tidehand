@@ -880,23 +880,6 @@
   border-radius: 8px;
   font-size: 13px;
 }
-.anchored-menu-portal .nav-link.danger-link,
-.anchored-menu-portal .nav-link.danger {
-  color: var(--status-danger);
-}
-.anchored-menu-portal .nav-link.danger-link > .icon,
-.anchored-menu-portal .nav-link.danger > .icon {
-  color: var(--status-danger);
-}
-.anchored-menu-portal .nav-link.danger-link:hover,
-.anchored-menu-portal .nav-link.danger:hover {
-  background: var(--danger-soft);
-}
-.popover-divider {
-  height: 1px;
-  background: var(--line);
-  margin: 4px 6px;
-}
 
 /* Proactive BOT triggers: inspector summary link & check-in subpage */
 .inspector-summary-link-row {

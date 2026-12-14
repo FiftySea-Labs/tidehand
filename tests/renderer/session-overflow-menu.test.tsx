@@ -122,8 +122,49 @@ describe('Desktop session overflow menu icon alignment', () => {
 
     const menu = document.querySelector<HTMLElement>('.session-row-more-menu');
     expect(menu).not.toBeNull();
-    // Pin, Rename, Compact, Export Markdown, Save as Flow, Archive, Delete = 7 items
+    // Selected session hides Split: Pin, Rename, Compact, Export Markdown, Save as Flow, Archive, Delete = 7 items
     assertUniformSmMenuIcons(menu!, 7);
+  });
+
+  it('renders archived SessionPopover row overflow menu with uniform sm icons for restore and delete', async () => {
+    const archivedSession = makeConversation({ id: 'sess-archived', title: 'archived-chat', archived: true });
+    view = renderWithProviders(
+      () => (
+        <SessionPopover
+          bot={makeBot()}
+          sessions={[archivedSession]}
+          selected={undefined}
+          triggerVariant="titlePill"
+          titleLabel="Assistant"
+          sessionTitle="archived-chat"
+          onSelect={() => {}}
+          onExport={() => {}}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    const trigger = view.container.querySelector<HTMLButtonElement>('.session-title-pill');
+    trigger?.click();
+    await flushUi();
+
+    // Switch to the Archived filter tab (4th tab).
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.session-filter-tab'));
+    tabs[3]?.click();
+    await flushUi();
+
+    const moreBtn = document.querySelector<HTMLButtonElement>(
+      '.session-row-actions .mini-icon-btn[aria-haspopup="menu"]',
+    );
+    expect(moreBtn).not.toBeNull();
+    moreBtn?.click();
+    await flushUi();
+
+    const menu = document.querySelector<HTMLElement>('.session-row-more-menu');
+    expect(menu).not.toBeNull();
+    // Export Markdown, Restore, Delete = 3 items
+    assertUniformSmMenuIcons(menu!, 3);
   });
 
   it('renders every GroupSessionPopover row overflow menu item with a uniform 16px sm icon slot and 14px SVG', async () => {

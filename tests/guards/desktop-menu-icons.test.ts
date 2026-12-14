@@ -4,72 +4,143 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 /**
- * Static contract guard ensuring desktop popover/overflow menus consistently use
- * the `sm` (14px SVG in 16px x 16px slot) icon scale so leading icons and menu
- * item labels never misalign horizontally across rows.
+ * Extracts a balanced `<tagName ...>...</tagName>` block starting at the first
+ * match of `startPattern`, preventing premature truncation when nested elements
+ * of the same tag appear inside a menu container.
  */
-test('desktop popover menus use uniform sm icon slots and matching sigil box dimensions', () => {
-  const sessionPopover = readFileSync(join(process.cwd(), 'src/renderer/features/bots/SessionPopover.tsx'), 'utf8');
-  const sessionMenuBlock = sessionPopover.match(
-    /<AnchoredMenuPortal[\s\S]*?class="session-row-more-menu"[\s\S]*?<\/AnchoredMenuPortal>/,
-  )?.[0];
-  assert.ok(sessionMenuBlock, 'Expected SessionPopover AnchoredMenuPortal block');
-  for (const tag of sessionMenuBlock.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `SessionPopover menu icon must pass size="sm": ${tag}`);
-  }
+function extractBalancedBlock(source: string, startPattern: RegExp, tagName: string): string {
+  const match = startPattern.exec(source);
+  assert.ok(match, `Could not find start marker ${startPattern}`);
+  const startIdx = match.index;
+  const openTagRe = new RegExp(`<${tagName}\\b[^>]*>`, 'g');
+  const closeTagRe = new RegExp(`</${tagName}>`, 'g');
+  const tokenRe = new RegExp(`<${tagName}\\b[^>]*>|</${tagName}>`, 'g');
+  tokenRe.lastIndex = startIdx;
 
-  const groupPopover = readFileSync(
-    join(process.cwd(), 'src/renderer/features/groups/GroupSessionPopover.tsx'),
-    'utf8',
+  let depth = 0;
+  for (let tok = tokenRe.exec(source); tok; tok = tokenRe.exec(source)) {
+    const text = tok[0];
+    if (text.startsWith(`</${tagName}`)) {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(startIdx, tok.index + text.length);
+      }
+    } else if (!text.endsWith('/>')) {
+      if (openTagRe.test(text)) {
+        openTagRe.lastIndex = 0;
+        depth += 1;
+      }
+    }
+    closeTagRe.lastIndex = 0;
+  }
+  assert.fail(`Unbalanced <${tagName}> block starting at ${startPattern}`);
+}
+
+function assertMenuIcons(block: string, label: string, minCount: number, allowedSizes: string[] = ['sm']) {
+  const tags = block.match(/<Icon\b[^>]*\/>/g) ?? [];
+  assert.ok(tags.length >= minCount, `${label}: expected at least ${minCount} <Icon /> tag(s), found ${tags.length}`);
+  const sizePattern = new RegExp(`\\bsize="(?:${allowedSizes.join('|')})"`);
+  for (const tag of tags) {
+    assert.match(tag, sizePattern, `${label}: menu icon must pass size="${allowedSizes.join('|')}": ${tag}`);
+  }
+}
+
+/**
+ * Static contract guard ensuring desktop popover/overflow menus consistently use
+ * the `sm` (14px SVG in 16px x 16px slot) leading icon scale and `xs` trailing
+ * checkmarks so menu icons and labels never misalign horizontally across rows.
+ */
+test('desktop popover menus use uniform sm/xs icon slots, matching sigil box dimensions, and shared danger hover guards', () => {
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
+
+  const sessionMenu = extractBalancedBlock(
+    read('src/renderer/features/bots/SessionPopover.tsx'),
+    /<AnchoredMenuPortal[\s\S]*?class="session-row-more-menu"[^>]*>/,
+    'AnchoredMenuPortal',
   );
-  const groupMenuBlock = groupPopover.match(
-    /<AnchoredMenuPortal[\s\S]*?class="session-row-more-menu"[\s\S]*?<\/AnchoredMenuPortal>/,
-  )?.[0];
-  assert.ok(groupMenuBlock, 'Expected GroupSessionPopover AnchoredMenuPortal block');
-  for (const tag of groupMenuBlock.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `GroupSessionPopover menu icon must pass size="sm": ${tag}`);
-  }
+  assertMenuIcons(sessionMenu, 'SessionPopover (.session-row-more-menu)', 9, ['sm']);
 
-  const runMenu = readFileSync(
-    join(process.cwd(), 'src/renderer/shared/execution/run-detail/RunDetailActionBar.tsx'),
-    'utf8',
-  ).match(/<div class="run-more-menu"[\s\S]*?<\/div>\s*<\/Show>/)?.[0];
-  assert.ok(runMenu, 'Expected run-more-menu block');
-  for (const tag of runMenu.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `RunDetailActionBar menu icon must pass size="sm": ${tag}`);
-  }
+  const groupMenu = extractBalancedBlock(
+    read('src/renderer/features/groups/GroupSessionPopover.tsx'),
+    /<AnchoredMenuPortal[\s\S]*?class="session-row-more-menu"[^>]*>/,
+    'AnchoredMenuPortal',
+  );
+  assertMenuIcons(groupMenu, 'GroupSessionPopover (.session-row-more-menu)', 4, ['sm']);
 
-  const providerMenu = readFileSync(
-    join(process.cwd(), 'src/renderer/features/settings/ProviderDetail.tsx'),
-    'utf8',
-  ).match(/class="action-popover provider-more-menu"[\s\S]*?<\/div>/)?.[0];
-  assert.ok(providerMenu, 'Expected provider-more-menu block');
-  for (const tag of providerMenu.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `ProviderDetail menu icon must pass size="sm": ${tag}`);
-  }
+  const runMenu = extractBalancedBlock(
+    read('src/renderer/shared/execution/run-detail/RunDetailActionBar.tsx'),
+    /<div class="run-more-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(runMenu, 'RunDetailActionBar (.run-more-menu)', 6, ['sm']);
 
-  const automationMenu = readFileSync(
-    join(process.cwd(), 'src/renderer/features/operations/EntityAutomationSection.tsx'),
-    'utf8',
-  ).match(/class="action-popover inspector-more-menu"[\s\S]*?<\/div>/)?.[0];
-  assert.ok(automationMenu, 'Expected inspector-more-menu block');
-  for (const tag of automationMenu.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `EntityAutomationSection menu icon must pass size="sm": ${tag}`);
-  }
+  const providerMenu = extractBalancedBlock(
+    read('src/renderer/features/settings/ProviderDetail.tsx'),
+    /<div[^>]*class="action-popover provider-more-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(providerMenu, 'ProviderDetail (.provider-more-menu)', 6, ['sm']);
 
-  const runtimeMenu = readFileSync(
-    join(process.cwd(), 'src/renderer/features/settings/ModelRuntimes.tsx'),
-    'utf8',
-  ).match(/<div class="runtime-overflow-menu"[\s\S]*?<\/div>/)?.[0];
-  assert.ok(runtimeMenu, 'Expected runtime-overflow-menu block');
-  for (const tag of runtimeMenu.match(/<Icon\b[^>]*\/>/g) ?? []) {
-    assert.match(tag, /\bsize="sm"/, `ModelRuntimes menu icon must pass size="sm": ${tag}`);
-  }
+  const automationMenu = extractBalancedBlock(
+    read('src/renderer/features/operations/EntityAutomationSection.tsx'),
+    /<div[^>]*class="action-popover inspector-more-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(automationMenu, 'EntityAutomationSection (.inspector-more-menu)', 4, ['sm']);
 
-  const composerCss = readFileSync(join(process.cwd(), 'src/renderer/features/bots/styles/composer.css'), 'utf8');
+  const runtimeMenu = extractBalancedBlock(
+    read('src/renderer/features/settings/ModelRuntimes.tsx'),
+    /<div class="runtime-overflow-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(runtimeMenu, 'ModelRuntimes (.runtime-overflow-menu)', 7, ['sm']);
+
+  const policyPillMenu = extractBalancedBlock(
+    read('src/renderer/features/bots/PermissionPolicyPill.tsx'),
+    /<div[^>]*class="action-popover composer-policy-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(policyPillMenu, 'PermissionPolicyPill (.composer-policy-menu)', 1, ['sm']);
+
+  const policyInspectorMenu = extractBalancedBlock(
+    read('src/renderer/shared/inspector/PermissionPolicySection.tsx'),
+    /<div class="inspector-policy-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(policyInspectorMenu, 'PermissionPolicySection (.inspector-policy-menu)', 1, ['xs']);
+
+  const sidebarFooter = read('src/renderer/app/SidebarFooter.tsx');
+  const hostSwitcherMenu = extractBalancedBlock(
+    sidebarFooter,
+    /<div[^>]*class="action-popover host-switcher-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(hostSwitcherMenu, 'SidebarFooter (.host-switcher-menu)', 3, ['sm', 'xs']);
+
+  const workspaceMenu = extractBalancedBlock(
+    sidebarFooter,
+    /<div[^>]*class="action-popover workspace-menu"[^>]*>/,
+    'div',
+  );
+  assertMenuIcons(workspaceMenu, 'SidebarFooter (.workspace-menu)', 3, ['sm']);
+
+  const composerCss = read('src/renderer/features/bots/styles/composer.css');
   assert.match(
     composerCss,
     /\.composer-plus-sigil\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s,
     '.composer-plus-sigil must match the 16px x 16px .icon--sm slot',
   );
+
+  const shellCss = read('src/renderer/app/styles/shell-and-sidebar.css');
+  assert.match(
+    shellCss,
+    /\.action-popover \.nav-link\.danger-link > \.icon/,
+    'shell-and-sidebar.css must tint danger icons inside all .action-popover menus',
+  );
+  assert.match(
+    shellCss,
+    /\.action-popover \.nav-link\.danger-link:hover:not\(:disabled\)/,
+    'shell-and-sidebar.css must guard danger hover background with :not(:disabled)',
+  );
+  assert.match(shellCss, /\.popover-divider\s*\{/, 'shell-and-sidebar.css must define shared .popover-divider');
 });
