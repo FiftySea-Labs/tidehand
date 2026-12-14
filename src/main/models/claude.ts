@@ -15,7 +15,11 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
-import { collectPresentationToolContext, isPresentationUiToolName } from '../policy/rich-output-prompt';
+import {
+  collectNonArchivingToolContext,
+  isToolCallWrapperName,
+  shouldPreserveProseBeforeTool,
+} from '../policy/step-narration-policy';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import {
@@ -616,8 +620,8 @@ export function createClaude(
             ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
           ];
           const allowedToolsSet = new Set(allowedTools);
-          const { exposedPresentationNames: presentationExposedNames, exposedToolCallNames: toolCallExposedNames } =
-            collectPresentationToolContext(bridge);
+          const { exposedNonArchivingNames: nonArchivingExposedNames, exposedToolCallNames: toolCallExposedNames } =
+            collectNonArchivingToolContext(bridge);
           let text = '';
           let lastArchivedText = '';
           let needsParagraphBreakAfterUiTool = false;
@@ -754,11 +758,27 @@ export function createClaude(
                     ? [{ name: event.toolName }]
                     : [];
               if (
+                event.partial === true &&
                 boundaryUses.length > 0 &&
-                boundaryUses.every((entry) =>
-                  isPresentationUiToolName(entry.name, entry.input, presentationExposedNames, toolCallExposedNames),
-                )
+                boundaryUses.every((entry) => isToolCallWrapperName(entry.name, toolCallExposedNames) && !entry.input)
               ) {
+                // Defer archiving until the complete assistant tool_boundary arrives with `input.name`
+                // so deferred calls to non-archiving tools are not prematurely folded.
+                return;
+              }
+              const preserveProse =
+                boundaryUses.length > 0
+                  ? boundaryUses.every((entry) =>
+                      shouldPreserveProseBeforeTool({
+                        toolName: entry.name,
+                        input: entry.input,
+                        text,
+                        exposedNonArchivingNames: nonArchivingExposedNames,
+                        exposedToolCallNames: toolCallExposedNames,
+                      }),
+                    )
+                  : shouldPreserveProseBeforeTool({ toolName: undefined, text });
+              if (preserveProse) {
                 if (text.trim().length > 0) {
                   needsParagraphBreakAfterUiTool = true;
                 }

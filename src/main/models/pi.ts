@@ -6,7 +6,7 @@ import { HostError, type Data, type NativeCompactionResult, type RunUsage } from
 import { parseOutputLimitDetails, type OutputLimitDetails } from '../../shared/models/output-limit';
 import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-import { isPresentationUiToolName } from '../policy/rich-output-prompt';
+import { shouldPreserveProseBeforeTool } from '../policy/step-narration-policy';
 import { createLeakedToolMarkupStreamFilter } from './leaked-tool-markup';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
@@ -847,7 +847,13 @@ export function createPi(
               finalTurnHasToolCall = true;
               const startedToolName = str(event.toolName);
               const startedToolArgs = record(event.args);
-              if (isPresentationUiToolName(startedToolName, startedToolArgs)) {
+              if (
+                shouldPreserveProseBeforeTool({
+                  toolName: startedToolName,
+                  input: startedToolArgs,
+                  text,
+                })
+              ) {
                 if (text.trim().length > 0) {
                   needsParagraphBreak = true;
                 }

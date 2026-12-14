@@ -1,5 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import type { Run, RunStepNote } from '../../shared/host';
+import { shouldPreserveProseBeforeTool } from '../policy/step-narration-policy';
+
+export type StepToolContext = { toolName: string; input?: Record<string, unknown> };
+
+export function shouldSkipToolArchive(
+  currentText: string | undefined,
+  pendingBuffer: string,
+  toolContext?: StepToolContext,
+): boolean {
+  if (!toolContext) return false;
+  return shouldPreserveProseBeforeTool({
+    toolName: toolContext.toolName,
+    input: toolContext.input,
+    text: (currentText ?? '') + pendingBuffer,
+  });
+}
 
 const MAX_STEP_NOTE_CHARS = 4_000;
 const MAX_STEP_NOTES_PER_RUN = 80;

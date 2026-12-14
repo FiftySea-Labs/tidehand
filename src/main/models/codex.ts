@@ -20,7 +20,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
-import { isPresentationUiToolName } from '../policy/rich-output-prompt';
+import { shouldPreserveProseBeforeTool } from '../policy/step-narration-policy';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
 import {
   buildCodexDeveloperInstructions,
@@ -515,9 +515,9 @@ export function createCodex(
             }
             return [...committedSegments, ...(joinedCurrent ? [joinedCurrent] : [])].join('');
           };
-          const archiveCodexInterim = () => {
+          const archiveCodexInterim = (toolName?: string, toolArgs?: Data) => {
             const current = finalizeText();
-            if (!current.trim()) return;
+            if (!current.trim() || shouldPreserveProseBeforeTool({ toolName, input: toolArgs, text: current })) return;
             lastArchivedText = current;
             committedSegments.length = 0;
             for (const bucketId of currentSegmentOrder) {
@@ -608,9 +608,7 @@ export function createCodex(
               const requestedName = str(params.tool);
               const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
               const toolArgs = record(params.arguments);
-              if (!isPresentationUiToolName(target?.name ?? requestedName, toolArgs)) {
-                archiveCodexInterim();
-              }
+              archiveCodexInterim(target?.name ?? requestedName, toolArgs);
               if (!target) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
@@ -734,9 +732,7 @@ export function createCodex(
                 const rawToolName = str(rawItem.tool) ?? str(rawItem.name);
                 const mappedTool = rawToolName ? toolByExposedName.get(rawToolName) : undefined;
                 const rawToolArgs = record(rawItem.arguments ?? rawItem.input);
-                if (!isPresentationUiToolName(mappedTool?.name ?? rawToolName, rawToolArgs)) {
-                  archiveCodexInterim();
-                }
+                archiveCodexInterim(mappedTool?.name ?? rawToolName, rawToolArgs);
               }
               if (itemType === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);

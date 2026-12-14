@@ -482,7 +482,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
               lastToolStreamAt = now;
               client.notify?.({ type: 'activity', source: 'claude_tool_stream' });
             }
-            client.notify?.({ type: 'tool_boundary', ...(blockName ? { toolName: blockName } : {}) });
+            client.notify?.({ type: 'tool_boundary', partial: true, ...(blockName ? { toolName: blockName } : {}) });
             return;
           }
         }
