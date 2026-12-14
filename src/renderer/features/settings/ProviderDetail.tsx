@@ -227,6 +227,11 @@ export function ProviderDetail(props: {
 
   const statusTone = () => (props.connection.disconnected ? 'warn' : props.connection.enabled ? 'passed' : 'muted');
 
+  const effectiveCatalogStatus = () =>
+    props.connection.catalogStatus === 'passed' && models().length === 0
+      ? 'unverified'
+      : props.connection.catalogStatus;
+
   const checkMeta = (value?: string) =>
     value === 'passed'
       ? { label: t('desktop.settingsModels.verified'), tone: 'passed' }
@@ -405,17 +410,25 @@ export function ProviderDetail(props: {
         </RemoteLockBox>
       </header>
 
-      <Show when={testResult()}>
+      <Show
+        when={
+          testResult() && !(testResult()!.ok && testResult()!.modelCount === 0 && models().length > 0)
+            ? testResult()
+            : undefined
+        }
+      >
         {(res) => (
           <div class={['connection-test-status', res().ok ? 'is-ok' : 'is-fail']} role="status">
             <Icon name={res().ok ? 'check' : 'close'} />
             <span>
               {res().ok
                 ? res().modelCount !== undefined
-                  ? t('desktop.settingsModels.connectionOkModels', {
-                      ms: res().latencyMs,
-                      count: res().modelCount!,
-                    })
+                  ? res().modelCount === 0
+                    ? t('desktop.settingsModels.connectionOkNoModels', { ms: res().latencyMs })
+                    : t('desktop.settingsModels.connectionOkModels', {
+                        ms: res().latencyMs,
+                        count: res().modelCount!,
+                      })
                   : t('desktop.settingsModels.connectionOkLatency', { ms: res().latencyMs })
                 : t('desktop.settingsModels.connectionTestFailed', {
                     code: formatError(res().error ?? 'MODEL_TEST_FAILED').message,
@@ -469,8 +482,8 @@ export function ProviderDetail(props: {
             </div>
             <div class="verification-cell">
               <span class="muted">{t('desktop.settingsModels.modelCatalogue')}</span>
-              <span class={`status-chip ${checkMeta(props.connection.catalogStatus).tone}`}>
-                {checkMeta(props.connection.catalogStatus).label}
+              <span class={`status-chip ${checkMeta(effectiveCatalogStatus()).tone}`}>
+                {checkMeta(effectiveCatalogStatus()).label}
               </span>
             </div>
             <div class="verification-cell">

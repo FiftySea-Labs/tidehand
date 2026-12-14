@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { refreshCatalogBounded } from '../settings/catalog-refresh';
 import { ProviderImport } from '../settings/ProviderImport';
 import { ProviderWizard } from '../settings/ProviderWizard';
 import { ChatGptConnect } from './ChatGptConnect';
@@ -118,7 +119,7 @@ export function QuickModelConnectBar(props: {
           : [];
         const maxInitialModels = candidate.serverId === 'magpie' ? 50 : 20;
         await invoke('models.prepareRuntime', { kind: 'pi', requestId: crypto.randomUUID() }).catch(() => undefined);
-        await invoke('models.saveConnection', {
+        const saved = await invoke<{ id?: string }>('models.saveConnection', {
           name: candidate.label,
           kind: 'pi',
           presetId: candidate.serverId,
@@ -131,6 +132,9 @@ export function QuickModelConnectBar(props: {
             name: m.name || m.modelId,
           })),
         });
+        if (saved?.id && models.length === 0) {
+          await refreshCatalogBounded(saved.id);
+        }
       }
       refreshHostViews();
       props.onConnected();

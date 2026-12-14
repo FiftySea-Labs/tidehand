@@ -373,8 +373,8 @@ export function createCodex(
         }
       });
     },
-    async catalog(connection) {
-      return (await inspectAccount(connection)).models;
+    async catalog(connection, credentials) {
+      return (await inspectAccount(connection, credentials)).models;
     },
     async run(input) {
       return workspace(async (dir) => {
