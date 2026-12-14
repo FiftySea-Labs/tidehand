@@ -781,8 +781,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               extractedPaths.length > 0 || hasRawKey(ACP_PATH_COLLECTION_KEYS) || hasMutatingFields;
             if (allNamesWebSearch) {
               const allowNativeWeb = options.executionProfile ? options.executionProfile.allowNativeWeb === true : true;
-              const isPureAllowedWebSearch =
-                allowNativeWeb && !isShell && (kind === 'search' || kind === 'fetch') && !hasWriteOrLocalFields;
+              const kindAllowedForWeb = options.executionProfile
+                ? kind === 'search' || kind === 'fetch'
+                : !kind || kind === 'search' || kind === 'fetch';
+              const isPureAllowedWebSearch = allowNativeWeb && !isShell && kindAllowedForWeb && !hasWriteOrLocalFields;
               if (isPureAllowedWebSearch) {
                 return selectAllowOption(resolvedParams);
               }
