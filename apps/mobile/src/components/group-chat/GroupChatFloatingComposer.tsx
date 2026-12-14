@@ -351,12 +351,19 @@ export function GroupComposerShortcutSheet(props: {
   visible: boolean;
   language: MobileLanguage;
   onClose: () => void;
+  onDismiss?: () => void;
   onTriggerMention: () => void;
   onTriggerSlash: () => void;
 }) {
   const { theme } = useMobileTheme();
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxWidth={460} maxHeightRatio={0.5}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      maxWidth={460}
+      maxHeightRatio={0.5}
+    >
       <Pressable
         testID="group.shortcutSheet.mention"
         onPress={() => {

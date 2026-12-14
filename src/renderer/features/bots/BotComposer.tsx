@@ -23,7 +23,7 @@ import {
   type TrackedDraftMention,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import type { DictationStateSnapshot } from '../../../shared/dictation';
 import type { ModelSelection, Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -142,7 +142,7 @@ export function BotComposer(props: {
   let composerAnchorRef: HTMLDivElement | undefined;
   let plusWrapRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
-  let lastDraftSeen = props.draft;
+  let lastDraftSeen = untrack(() => props.draft);
   const editQueueAction = createHostAction();
   const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({
     botId: props.bot.id,
@@ -157,10 +157,13 @@ export function BotComposer(props: {
   createEffect(
     () => props.draft,
     (val) => {
-      if (!val && trackedMentions().length > 0) {
-        setTrackedMentions([]);
-        setCaretPos(0);
-        setSelEndPos(0);
+      if (!val) {
+        if (trackedMentions().length > 0) {
+          setTrackedMentions([]);
+          setCaretPos(0);
+          setSelEndPos(0);
+        }
+        setSyntheticSlashOpen(false);
       }
       if (val !== lastDraftSeen) {
         if (val && trackedMentions().length > 0) {
@@ -203,12 +206,11 @@ export function BotComposer(props: {
     });
   });
 
-  // Merge keyboard-typed trigger with synthetic slash mode (used when clicking `/` while draft has text).
+  // Merge synthetic slash mode (used when clicking `/` while draft has text) ahead of keyboard-typed triggers
+  // so switching from an active `@query` to `/` takes over immediately without ghost palettes.
   const trigger = createMemo<ComposerTrigger | undefined>(() => {
-    const typed = typedTrigger();
-    if (typed) return typed;
     if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
-    return undefined;
+    return typedTrigger();
   });
 
   // Reset category & directory drill-down whenever the trigger closes.
@@ -386,6 +388,7 @@ export function BotComposer(props: {
     }
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (plusMenuOpen() && event.key === 'Escape') {
       event.preventDefault();
       setPlusMenuOpen(false);
@@ -603,7 +606,10 @@ export function BotComposer(props: {
         void props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, [], undefined, pendingOverride);
       } else if (
         keepDraft &&
-        (props.draft.trim() || pastes().length > 0 || trayContextRefs().length > 0 || props.stagedAttachments.length > 0)
+        (props.draft.trim() ||
+          pastes().length > 0 ||
+          trayContextRefs().length > 0 ||
+          props.stagedAttachments.length > 0)
       ) {
         const payload = buildPayload();
         const textToSend = payload.combined ? `${base}\n\n${t('desktop.bots.focus')} ${payload.combined}` : base;
@@ -657,6 +663,7 @@ export function BotComposer(props: {
   function selectMentionCandidate(item: MentionCandidate) {
     const active = typedTrigger();
     if (active?.mode !== 'mention') return;
+    setSyntheticSlashOpen(false);
     triggerActions.markMentionPicked();
     setRecencyMap(recordMentionUsage(item.kind, item.id));
     setPaletteDismissedFor(undefined);
@@ -695,6 +702,8 @@ export function BotComposer(props: {
       setPastes([]);
       setTrackedMentions([]);
       setTrayContextRefs([]);
+      setSyntheticSlashOpen(false);
+      setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);
     };
     if (result === false) return;
@@ -1165,8 +1174,8 @@ export function BotComposer(props: {
                 }}
                 onToggle={() => setPlusMenuOpen((v) => !v)}
                 onPickFiles={() => void pickFilesFromSystem()}
-                onToggleMention={triggerActions.toggleMentionTrigger}
-                onToggleSlash={triggerActions.toggleSlashTrigger}
+                onToggleMention={triggerActions.openMentionTrigger}
+                onToggleSlash={triggerActions.openSlashTrigger}
                 onNewConversation={() => {
                   setPlusMenuOpen(false);
                   props.onNewConversation();

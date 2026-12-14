@@ -154,6 +154,9 @@ export function insertTriggerAtCaret(
     if (text === '/') {
       return { text, tracked: [...tracked], caret: 1, inserted: false, addedLeadSpace: false };
     }
+    if (text.trim().length > 0) {
+      return { text, tracked: [...tracked], caret: safeEnd, inserted: false, addedLeadSpace: false };
+    }
     return { text: '/', tracked: [], caret: 1, inserted: true, addedLeadSpace: false };
   }
 

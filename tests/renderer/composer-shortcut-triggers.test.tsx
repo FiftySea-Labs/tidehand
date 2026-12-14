@@ -205,5 +205,72 @@ describe('Composer clickable @ and / triggers on Desktop (1:1 BOT & Group Chat)'
     await flushUi(3);
     expect(slashBtn!.getAttribute('aria-pressed')).toBe('true');
     expect(view.container.textContent).toContain('/new');
+
+    // Document-level Escape ignores IME composition and closes synthetic slash cleanly when not composing
+    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, 'isComposing', { value: true });
+    document.dispatchEvent(imeEsc);
+    await flushUi(2);
+    expect(view.container.querySelector('.unified-palette')).toBeTruthy();
+  });
+
+  it('preserves inline @ mention chips on synthetic /to-flow and closes synthetic slash on send', async () => {
+    const sentPayloads: Array<{ text: string; refs?: unknown[] }> = [];
+    const [draft, setDraft] = createSignal('Review');
+
+    view = renderWithProviders(
+      () => (
+        <BotComposer
+          bot={makeBot()}
+          queuedRuns={[]}
+          userHistory={[]}
+          draft={draft()}
+          setDraft={setDraft}
+          stagedAttachments={[]}
+          setStagedAttachments={() => {}}
+          onClearReply={() => {}}
+          onSend={(text, _atts, refs) => {
+            sentPayloads.push({ text, refs });
+          }}
+          onStop={() => {}}
+          onNewConversation={() => {}}
+          onPreviewAttachment={() => {}}
+          inputRef={() => {}}
+          pending={false}
+        />
+      ),
+      { handlers: baseHandlers },
+    );
+
+    await flushUi(4);
+
+    // Insert inline `@app.ts` mention via clickable `@` button
+    const mentionBtn = view.container.querySelector<HTMLButtonElement>('[data-testid="composer-mention-trigger"]');
+    const slashBtn = view.container.querySelector<HTMLButtonElement>('[data-testid="composer-slash-trigger"]');
+    mentionBtn!.click();
+    await flushUi(4);
+
+    const fileRow = [...view.container.querySelectorAll<HTMLButtonElement>('.composer-palette-row')].find((el) =>
+      el.textContent?.includes('app.ts'),
+    );
+    expect(fileRow).toBeTruthy();
+    fileRow!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await flushUi(3);
+
+    // Open synthetic slash and pick `/to-flow` — inline wire token & contextRefs must be preserved
+    slashBtn!.click();
+    await flushUi(3);
+    const toFlowRow = [...view.container.querySelectorAll<HTMLButtonElement>('.composer-palette-row')].find((el) =>
+      el.textContent?.includes('/to-flow'),
+    );
+    expect(toFlowRow).toBeTruthy();
+    toFlowRow!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await flushUi(3);
+
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0]!.text).toContain('@[app.ts](file:src/app.ts)');
+    expect(sentPayloads[0]!.refs?.length).toBeGreaterThan(0);
+    expect(draft()).toBe('');
+    expect(view.container.querySelector('.unified-palette')).toBeNull();
   });
 });

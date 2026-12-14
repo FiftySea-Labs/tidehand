@@ -179,8 +179,19 @@ export function useBotChatSlashAndSend(params: {
     if (cmdId === 'to-flow') {
       composerKit.dismissPalette();
       const basePrompt = tMobile(language, 'common.composer.slash.toFlowPrompt');
-      const existingFocus = keepDraft ? draftRef.current.trim() : '';
-      setDraft(existingFocus ? `${basePrompt}\n\n${existingFocus}` : basePrompt);
+      const rawExisting = keepDraft ? draftRef.current : '';
+      const trimmedExisting = rawExisting.trim();
+      if (trimmedExisting) {
+        const leadingTrimmed = rawExisting.length - rawExisting.trimStart().length;
+        const prefix = `${basePrompt}\n\n`;
+        const shift = prefix.length - leadingTrimmed;
+        const shiftedTracked = composerKit.trackedMentions
+          .map((m) => ({ ...m, start: m.start + shift, end: m.end + shift }))
+          .filter((m) => m.start >= prefix.length && m.end <= prefix.length + trimmedExisting.length);
+        composerKit.restoreComposerState(`${prefix}${trimmedExisting}`, shiftedTracked, composerKit.trayContextRefs);
+      } else {
+        composerKit.restoreComposerState(basePrompt, [], []);
+      }
       return;
     }
     if (cmdId === 'help') {

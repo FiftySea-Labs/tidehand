@@ -98,10 +98,8 @@ export function GroupComposer(props: {
   });
 
   const trigger = createMemo<ComposerTrigger | undefined>(() => {
-    const typed = typedTrigger();
-    if (typed) return typed;
     if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
-    return undefined;
+    return typedTrigger();
   });
 
   createEffect(
@@ -143,8 +141,19 @@ export function GroupComposer(props: {
       setSyntheticSlashOpen(false);
     }
   };
+  const onGroupKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
+    if (syntheticSlashOpen() && event.key === 'Escape') {
+      event.preventDefault();
+      setSyntheticSlashOpen(false);
+    }
+  };
   document.addEventListener('pointerdown', onGroupPointerDown);
-  onCleanup(() => document.removeEventListener('pointerdown', onGroupPointerDown));
+  document.addEventListener('keydown', onGroupKeyDown);
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', onGroupPointerDown);
+    document.removeEventListener('keydown', onGroupKeyDown);
+  });
 
   // Build an instant local fallback catalog of @all + group members while the host catalog loads.
   const localMemberCandidates = createMemo<MentionCandidate[]>(() => {
@@ -300,6 +309,7 @@ export function GroupComposer(props: {
   function insertMentionCandidate(candidate: MentionCandidate) {
     const active = typedTrigger();
     if (active?.mode !== 'mention') return;
+    setSyntheticSlashOpen(false);
     triggerActions.markMentionPicked();
     setRecencyMap(recordMentionUsage(candidate.kind, candidate.id));
     setDrillDir(undefined);
@@ -368,6 +378,8 @@ export function GroupComposer(props: {
     setDraft('');
     setTrackedMentions([]);
     setTrayContextRefs([]);
+    setSyntheticSlashOpen(false);
+    setDismissedTriggerKey(undefined);
     setCaretPos(0);
     setSelEndPos(0);
     props.onSend(wire, refs.length ? refs : undefined);

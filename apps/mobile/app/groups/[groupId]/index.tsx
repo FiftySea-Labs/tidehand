@@ -67,6 +67,7 @@ import { sendGroupMessageWithRollback } from '../../../src/features/groups/group
 import { useAutoMarkSessionRead } from '../../../src/features/inbox/useAutoMarkSessionRead';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
+import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { tMobile, translateMobile } from '../../../src/i18n';
 import {
@@ -429,6 +430,11 @@ export default function GroupChatScreen() {
   });
 
   const [showShortcutSheet, setShowShortcutSheet] = useState(false);
+  const modalTransitionRef = useRef(createModalTransitionController());
+  useEffect(() => {
+    const controller = modalTransitionRef.current;
+    return () => controller.cancel();
+  }, []);
   const anyModalOpen = showInspector || groupShare.choiceVisible || showShortcutSheet;
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
   const showGroupShortcutStrip = writable && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
@@ -983,17 +989,18 @@ export default function GroupChatScreen() {
         visible={showShortcutSheet}
         language={language}
         onClose={() => setShowShortcutSheet(false)}
+        onDismiss={() => modalTransitionRef.current.notifyDismissed()}
         onTriggerMention={() => {
-          setTimeout(() => {
-            const res = composerKit.toggleMentionTrigger();
+          modalTransitionRef.current.scheduleAfterDismiss(() => {
+            const res = composerKit.openMentionTrigger();
             if (res.opened) inputRef.current?.focus();
-          }, 120);
+          });
         }}
         onTriggerSlash={() => {
-          setTimeout(() => {
-            const res = composerKit.toggleSlashTrigger();
+          modalTransitionRef.current.scheduleAfterDismiss(() => {
+            const res = composerKit.openSlashTrigger();
             if (res.opened && !res.synthetic) inputRef.current?.focus();
-          }, 120);
+          });
         }}
       />
 

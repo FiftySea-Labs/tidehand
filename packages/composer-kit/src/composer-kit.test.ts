@@ -359,4 +359,10 @@ test('insertTriggerAtCaret and removeBareTriggerAtCaret handle smart spacing, id
   assert.equal(slashRemoved.removed, true);
   assert.equal(slashRemoved.text, '');
   assert.equal(slashRemoved.caret, 0);
+
+  // 8. Defensive guard: `/` insertion over non-empty text never clobbers the existing draft
+  const slashOverText = insertTriggerAtCaret('keep this draft', [], { start: 15, end: 15 }, '/');
+  assert.equal(slashOverText.inserted, false);
+  assert.equal(slashOverText.text, 'keep this draft');
+  assert.equal(slashOverText.caret, 15);
 });

@@ -1448,18 +1448,9 @@ export default function BotChatScreen() {
         onAttachLocation={(precision) => void handleAttachLocation(precision)}
         shareController={msgActions.share}
         onResolveImageUri={handleResolveAttachmentImageUri}
-        onTriggerSlash={() => {
-          queueModalAfterDismiss(() => {
-            const res = composerKit.openSlashTrigger();
-            if (res.opened && !res.synthetic) inputRef.current?.focus();
-          });
-        }}
-        onTriggerMention={() => {
-          queueModalAfterDismiss(() => {
-            const res = composerKit.openMentionTrigger();
-            if (res.opened) inputRef.current?.focus();
-          });
-        }}
+        onOpenComposerShortcut={(mode) =>
+          mode === 'slash' ? composerKit.openSlashTrigger() : composerKit.openMentionTrigger()
+        }
       />
 
       <ChatNavigationSheet

@@ -13,6 +13,7 @@ export interface BotAttachSheetProps {
   language: MobileLanguage;
   locationEnabled: boolean;
   onClose: () => void;
+  onDismiss?: () => void;
   onPickAttachment: (kind: MobileAttachSourceKind) => void;
   onAttachLocation: (precision: MobileLocationPrecision) => void;
   onTriggerSlash?: () => void;
@@ -33,7 +34,13 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
   const hasShortcutRows = Boolean(props.onTriggerSlash || props.onTriggerMention);
 
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxWidth={460} maxHeightRatio={0.7}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      maxWidth={460}
+      maxHeightRatio={0.7}
+    >
       <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
         {props.onTriggerSlash ? (
           <Pressable

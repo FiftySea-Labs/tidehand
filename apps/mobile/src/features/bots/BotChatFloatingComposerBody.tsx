@@ -1,5 +1,5 @@
 import type React from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
@@ -68,6 +68,8 @@ export interface BotChatFloatingComposerBodyProps {
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
   const { theme } = useMobileTheme();
+  const { width: windowWidth } = useWindowDimensions();
+  const isCompactPhone = windowWidth < 410;
   const {
     maxWidth,
     language,
@@ -351,7 +353,9 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                 }}
                 numberOfLines={1}
               >
-                {composerCtxPct}% · {formatCompactTokens(sessionContextSnap.usedTokens)}
+                {isCompactPhone
+                  ? `${composerCtxPct}%`
+                  : `${composerCtxPct}% · ${formatCompactTokens(sessionContextSnap.usedTokens)}`}
               </Text>
             </Pressable>
           ) : null}
