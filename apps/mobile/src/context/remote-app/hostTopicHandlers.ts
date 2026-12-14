@@ -16,6 +16,7 @@ import type {
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurnRecovery';
+import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import {
   extractSettledRunActivity,
   isMobileDeliverableSettledStream,
@@ -111,7 +112,7 @@ export function handleHostStatusTopicEvent(
       ctx.rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null),
     ]).then(([nextBots, nextOverview, nextAtt, nextSummary]) => {
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
-      if (nextBots !== null) ctx.setBots(nextBots);
+      if (nextBots !== null) ctx.setBots(sharedModelSwitchWriteFence.reconcileBotList(nextBots, ctx.hostId));
       if (nextOverview !== null) {
         ctx.setFlows(nextOverview.flows);
         ctx.setSchedules(nextOverview.schedules);
@@ -139,7 +140,7 @@ export function handleHostStatusTopicEvent(
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
       if (Array.isArray(nextGroups)) ctx.setBotGroups(nextGroups);
       if (nextPrefs) ctx.setSidebarPrefs(nextPrefs);
-      if (nextBots !== null) ctx.setBots(nextBots);
+      if (nextBots !== null) ctx.setBots(sharedModelSwitchWriteFence.reconcileBotList(nextBots, ctx.hostId));
       if (Array.isArray(nextGroupChats)) ctx.setGroupChats(nextGroupChats);
       if (Array.isArray(nextFlowGroups)) ctx.setFlowGroups(nextFlowGroups);
       if (nextOverview) {

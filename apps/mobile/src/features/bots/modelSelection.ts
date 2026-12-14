@@ -238,3 +238,140 @@ export function resolveEffectiveModelSelection(params: {
     unavailable: false,
   };
 }
+
+export interface ModelSwitchFenceToken {
+  readonly hostId: string;
+  readonly targetKey: string;
+  readonly epoch: number;
+}
+
+export interface ModelSwitchWriteFence {
+  beginWrite(
+    targetKey: string,
+    nextSelection: Record<string, unknown> | undefined,
+    hostId?: string,
+  ): ModelSwitchFenceToken;
+  finishWrite(token: ModelSwitchFenceToken, committed: boolean): boolean;
+  getFencedSelection(
+    targetKey: string,
+    hostId?: string,
+  ): { fenced: boolean; selection: Record<string, unknown> | undefined };
+  reconcileBotList<T extends { id: string; selection?: Record<string, unknown> }>(
+    bots: readonly T[],
+    hostId?: string,
+  ): T[];
+  reconcileConversations<T extends { id: string; modelOverride?: Record<string, unknown> }>(
+    botId: string,
+    conversations: readonly T[],
+    hostId?: string,
+  ): T[];
+  clearHost(hostId: string): void;
+  clearAll(): void;
+}
+
+/**
+ * Host-scoped monotonic write fence for mobile BOT and session model switching.
+ * Prevents stale background snapshots or out-of-order RPC responses arriving
+ * while a newer model switch is in-flight from bouncing the UI back to an
+ * earlier model selection, while isolating entries strictly per `hostId`.
+ */
+export function createModelSwitchWriteFence(): ModelSwitchWriteFence {
+  const entries = new Map<
+    string,
+    {
+      hostId: string;
+      epoch: number;
+      inFlight: number;
+      selection: Record<string, unknown> | undefined;
+    }
+  >();
+
+  const makeEntryKey = (hostId: string, targetKey: string) => `${hostId}\u0000${targetKey}`;
+
+  return {
+    beginWrite(
+      targetKey: string,
+      nextSelection: Record<string, unknown> | undefined,
+      hostId = '',
+    ): ModelSwitchFenceToken {
+      const key = makeEntryKey(hostId, targetKey);
+      const prev = entries.get(key);
+      const epoch = (prev?.epoch ?? 0) + 1;
+      entries.set(key, {
+        hostId,
+        epoch,
+        inFlight: (prev?.inFlight ?? 0) + 1,
+        selection: nextSelection,
+      });
+      return { hostId, targetKey, epoch };
+    },
+
+    finishWrite(token: ModelSwitchFenceToken, _committed: boolean): boolean {
+      const key = makeEntryKey(token.hostId, token.targetKey);
+      const current = entries.get(key);
+      if (!current) return false;
+      current.inFlight = Math.max(0, current.inFlight - 1);
+      const isLatest = current.epoch === token.epoch;
+      if (current.inFlight === 0) {
+        entries.delete(key);
+      }
+      return isLatest;
+    },
+
+    getFencedSelection(
+      targetKey: string,
+      hostId = '',
+    ): { fenced: boolean; selection: Record<string, unknown> | undefined } {
+      const current = entries.get(makeEntryKey(hostId, targetKey));
+      if (!current || current.inFlight <= 0) {
+        return { fenced: false, selection: undefined };
+      }
+      return { fenced: true, selection: current.selection };
+    },
+
+    reconcileBotList<T extends { id: string; selection?: Record<string, unknown> }>(
+      bots: readonly T[],
+      hostId = '',
+    ): T[] {
+      if (entries.size === 0) return bots as T[];
+      let changed = false;
+      const next = bots.map((bot) => {
+        const fenced = entries.get(makeEntryKey(hostId, `bot:${bot.id}`));
+        if (!fenced || fenced.inFlight <= 0) return bot;
+        changed = true;
+        return { ...bot, selection: fenced.selection };
+      });
+      return changed ? next : (bots as T[]);
+    },
+
+    reconcileConversations<T extends { id: string; modelOverride?: Record<string, unknown> }>(
+      botId: string,
+      conversations: readonly T[],
+      hostId = '',
+    ): T[] {
+      if (entries.size === 0) return conversations as T[];
+      let changed = false;
+      const next = conversations.map((conv) => {
+        const fenced = entries.get(makeEntryKey(hostId, `session:${botId}:${conv.id}`));
+        if (!fenced || fenced.inFlight <= 0) return conv;
+        changed = true;
+        return { ...conv, modelOverride: fenced.selection };
+      });
+      return changed ? next : (conversations as T[]);
+    },
+
+    clearHost(hostId: string): void {
+      for (const [key, entry] of entries.entries()) {
+        if (entry.hostId === hostId) {
+          entries.delete(key);
+        }
+      }
+    },
+
+    clearAll(): void {
+      entries.clear();
+    },
+  };
+}
+
+export const sharedModelSwitchWriteFence = createModelSwitchWriteFence();

@@ -320,6 +320,13 @@ export default function GroupChatScreen() {
           voiceSessionRef.current = null;
           setVoiceListening(false);
         },
+        onError: (err) => {
+          voiceSessionRef.current = null;
+          setVoiceListening(false);
+          if (err.error !== 'aborted' && err.error !== 'no-speech') {
+            mobileToast.error(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          }
+        },
       });
       if (session.mode === 'keyboard_fallback') {
         inputRef.current?.focus();

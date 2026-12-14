@@ -1,4 +1,5 @@
 import type React from 'react';
+import { useEffect, useRef } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
@@ -21,6 +22,7 @@ import type { MobileAsyncBotTask } from './botChatStore';
 import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
 import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
 import { formatCompactTokens } from './modelSelection';
+import { applySendCommitToClearGuard, createPostSendClearGuard } from './postSendClearGuard';
 
 export interface BotChatFloatingComposerBodyProps {
   maxWidth: number | undefined;
@@ -31,6 +33,10 @@ export interface BotChatFloatingComposerBodyProps {
   canSwitchModel: boolean;
   isStreaming: boolean;
   draft: string;
+  /** Monotonic sequence bumped only when `onSend` commits and clears a real send (or disarms on rollback). */
+  sendCommitSeq?: number;
+  /** Draft text cleared by the latest committed send; empty string disarms the guard on rollback. */
+  lastSentText?: string;
   inputRef: React.RefObject<TextInput | null>;
   composerInputMetrics: ComposerInputMetrics;
   composerKit: ReturnType<typeof useMobileComposerKit>;
@@ -79,6 +85,8 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canSwitchModel,
     isStreaming,
     draft,
+    sendCommitSeq = 0,
+    lastSentText = '',
     inputRef,
     composerInputMetrics,
     composerKit,
@@ -97,6 +105,26 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     sessionContextSnap,
     composerCtxPct,
   } = props;
+
+  const postSendGuardRef = useRef<ReturnType<typeof createPostSendClearGuard> | null>(null);
+  if (!postSendGuardRef.current) {
+    postSendGuardRef.current = createPostSendClearGuard({ windowMs: 400 });
+  }
+  const lastHandledSendSeqRef = useRef(0);
+
+  useEffect(() => {
+    lastHandledSendSeqRef.current = applySendCommitToClearGuard({
+      platformOs: Platform.OS,
+      sendCommitSeq,
+      lastHandledSeq: lastHandledSendSeqRef.current,
+      sentText: lastSentText,
+      guard: postSendGuardRef.current!,
+      clearNativeInput: () => {
+        inputRef.current?.clear?.();
+        inputRef.current?.setNativeProps?.({ text: '' });
+      },
+    });
+  }, [inputRef, lastSentText, sendCommitSeq]);
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
@@ -401,12 +429,22 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             testID="bot.composerInput"
             ref={inputRef}
             value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-            onChangeText={composerKit.onChangeText}
+            onChangeText={(nextText) => {
+              if (Platform.OS === 'ios' && postSendGuardRef.current!.shouldSuppressChange(nextText)) {
+                inputRef.current?.clear?.();
+                inputRef.current?.setNativeProps?.({ text: '' });
+                return;
+              }
+              composerKit.onChangeText(nextText);
+            }}
             onSelectionChange={(e) => {
               const { start, end } = e.nativeEvent.selection;
               composerKit.onSelectionChange(start, end);
             }}
-            onFocus={() => props.onComposerFocusChange(true)}
+            onFocus={() => {
+              postSendGuardRef.current!.disarm();
+              props.onComposerFocusChange(true);
+            }}
             onBlur={() => props.onComposerFocusChange(false)}
             multiline
             placeholder={

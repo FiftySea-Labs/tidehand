@@ -206,6 +206,9 @@ export interface WorkspaceMetaSnapshot {
   hostId: string;
   savedAt: number;
   writeId?: string;
+  syncRevision?: number;
+  syncAclVersion?: number;
+  syncEpoch?: string;
   bots: CachedBotSkeleton[];
   botGroups: CachedBotGroup[];
   flowGroups: CachedFlowGroup[];
@@ -234,6 +237,9 @@ export interface WorkspaceFrameDocument extends WorkspaceMetaSnapshot {
 }
 
 export interface WorkspaceMetaPatch {
+  syncRevision?: number;
+  syncAclVersion?: number;
+  syncEpoch?: string;
   bots?: CachedBotSkeleton[];
   botGroups?: CachedBotGroup[];
   flowGroups?: CachedFlowGroup[];
@@ -251,6 +257,9 @@ interface WorkspaceMetaDocument {
   hostId: string;
   savedAt: number;
   writeId: string;
+  syncRevision?: number;
+  syncAclVersion?: number;
+  syncEpoch?: string;
   bots: CachedBotSkeleton[];
   botGroups?: CachedBotGroup[];
   flowGroups?: CachedFlowGroup[];
@@ -481,6 +490,18 @@ function sanitizeConversationsByBot(
   return out;
 }
 
+function sanitizeNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
+function sanitizeSyncEpoch(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > 128 ? trimmed.slice(0, 128) : trimmed;
+}
+
 function parseMetaDocument(
   raw: string | null,
   hostId: string,
@@ -496,11 +517,17 @@ function parseMetaDocument(
       if (nowMs - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
         return { expired: true, snapshot: null };
       }
+      const syncRevision = sanitizeNonNegativeInt(parsed.syncRevision);
+      const syncAclVersion = sanitizeNonNegativeInt(parsed.syncAclVersion);
+      const syncEpoch = sanitizeSyncEpoch(parsed.syncEpoch);
       return {
         snapshot: {
           hostId: parsed.hostId,
           savedAt: parsed.savedAt,
           ...(parsed.writeId ? { writeId: parsed.writeId } : {}),
+          ...(syncRevision !== undefined ? { syncRevision } : {}),
+          ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
+          ...(syncEpoch ? { syncEpoch } : {}),
           bots: Array.isArray(parsed.bots) ? sanitizeBots(parsed.bots) : [],
           botGroups: Array.isArray(parsed.botGroups) ? sanitizeBotGroups(parsed.botGroups) : [],
           flowGroups: Array.isArray(parsed.flowGroups) ? sanitizeFlowGroups(parsed.flowGroups) : [],
@@ -842,6 +869,16 @@ export class WorkspaceFrameCache {
 
       const savedAt = this.now();
       const writeId = this.nextWriteId();
+      const syncRevision =
+        patch.syncRevision !== undefined ? sanitizeNonNegativeInt(patch.syncRevision) : existing?.syncRevision;
+      const syncAclVersion =
+        patch.syncAclVersion !== undefined ? sanitizeNonNegativeInt(patch.syncAclVersion) : existing?.syncAclVersion;
+      const syncEpoch =
+        patch.syncEpoch !== undefined
+          ? sanitizeSyncEpoch(patch.syncEpoch)
+          : patch.syncRevision !== undefined
+            ? undefined
+            : existing?.syncEpoch;
       const bots = sanitizeBots(patch.bots ?? existing?.bots ?? []);
       const botGroups = sanitizeBotGroups(patch.botGroups ?? existing?.botGroups ?? []);
       const flowGroups = sanitizeFlowGroups(patch.flowGroups ?? existing?.flowGroups ?? []);
@@ -862,6 +899,9 @@ export class WorkspaceFrameCache {
         hostId,
         savedAt,
         writeId,
+        ...(syncRevision !== undefined ? { syncRevision } : {}),
+        ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
+        ...(syncEpoch ? { syncEpoch } : {}),
         bots,
         botGroups,
         flowGroups,
@@ -884,6 +924,9 @@ export class WorkspaceFrameCache {
         hostId,
         savedAt,
         writeId,
+        ...(syncRevision !== undefined ? { syncRevision } : {}),
+        ...(syncAclVersion !== undefined ? { syncAclVersion } : {}),
+        ...(syncEpoch ? { syncEpoch } : {}),
         bots,
         botGroups,
         flowGroups,

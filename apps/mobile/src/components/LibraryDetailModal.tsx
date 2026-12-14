@@ -4,8 +4,8 @@ import { Image as ExpoImage } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import * as Sharing from 'expo-sharing';
-import { WebView } from 'react-native-webview';
+import { isFileSharingAvailable, shareFileSafely } from '../features/media/safeSharing';
+import { SandboxedWebView } from './rich-content/SandboxedWebView';
 import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
 import {
   canTransferDownloadLibraryItem,
@@ -223,7 +223,7 @@ export function LibraryDetailModal(props: {
     setSharing(true);
     setNotice(null);
     try {
-      const available = await Sharing.isAvailableAsync().catch(() => false);
+      const available = await isFileSharingAvailable();
       if (!available) {
         setNotice(tMobile(props.language, 'mobile.library.shareUnavailable'));
         return;
@@ -253,10 +253,17 @@ export function LibraryDetailModal(props: {
         setNotice(tMobile(props.language, 'mobile.library.shareDownloadUnsupported'));
         return;
       }
-      await Sharing.shareAsync(uri, {
+      const shareRes = await shareFileSafely(uri, {
         mimeType: item.mimeType || undefined,
         dialogTitle: item.name,
       });
+      if (!shareRes.ok && shareRes.reason !== 'busy') {
+        if (shareRes.reason === 'unavailable') {
+          setNotice(tMobile(props.language, 'mobile.library.shareUnavailable'));
+        } else {
+          setNotice(formatRemoteErrorMessage(shareRes.error ?? new Error(shareRes.reason), props.language));
+        }
+      }
     } catch (err) {
       setNotice(formatRemoteErrorMessage(err, props.language));
     } finally {
@@ -635,7 +642,9 @@ export function LibraryDetailModal(props: {
                 </View>
               ) : preview.previewKind === 'html' && typeof preview.text === 'string' ? (
                 <View style={{ height: 340, borderRadius: 12, overflow: 'hidden' }}>
-                  <WebView
+                  <SandboxedWebView
+                    slotPriority="modal"
+                    language={props.language}
                     originWhitelist={['about:blank', 'data:*']}
                     source={{ html: buildSandboxedArtifactHtml(preview.text) }}
                     javaScriptEnabled

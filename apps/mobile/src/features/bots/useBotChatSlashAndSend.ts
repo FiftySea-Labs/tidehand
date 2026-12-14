@@ -111,6 +111,7 @@ export function useBotChatSlashAndSend(params: {
 
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
+  const [sendCommitState, setSendCommitState] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
 
   async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
     if (!botId) return;
@@ -268,6 +269,10 @@ export function useBotChatSlashAndSend(params: {
       setQuotedMessage(null);
       setEditingMessageId(null);
       nearBottomRef.current = true;
+      const committedDraftText = rollbackSnapshot.draft.trim();
+      if (committedDraftText) {
+        setSendCommitState((prev) => ({ seq: prev.seq + 1, text: committedDraftText }));
+      }
 
       try {
         if (editTargetId && rawText.trim()) {
@@ -296,6 +301,9 @@ export function useBotChatSlashAndSend(params: {
           contextRefs.length ? contextRefs : undefined,
         );
       } catch (sendErr) {
+        if (committedDraftText) {
+          setSendCommitState((prev) => ({ seq: prev.seq + 1, text: '' }));
+        }
         if (!draftRef.current.trim()) {
           composerKit.restoreComposerState(
             rollbackSnapshot.draft,
@@ -371,6 +379,8 @@ export function useBotChatSlashAndSend(params: {
     executeSlashCommand,
     handleSelectSlashCommand,
     handleSend,
+    sendCommitSeq: sendCommitState.seq,
+    lastSentText: sendCommitState.text,
     retryingFailedRunId,
     handleRetryFailedRun,
     handleEditFailedUserMessage,

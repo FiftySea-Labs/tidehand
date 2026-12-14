@@ -512,6 +512,15 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           voiceSessionRef.current = null;
           if (mountedRef.current) setVoiceListening(false);
         },
+        onError: (err) => {
+          voiceSessionRef.current = null;
+          if (mountedRef.current) {
+            setVoiceListening(false);
+            if (err.error !== 'aborted' && err.error !== 'no-speech') {
+              flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+            }
+          }
+        },
       });
       if (!mountedRef.current || activeBotIdRef.current !== targetBotId) {
         session.stop();

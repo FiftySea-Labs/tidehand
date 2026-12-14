@@ -27,6 +27,7 @@ export interface GatewayNativeActionContext {
   readPrincipalUsage?: PrincipalUsageReader;
   now: () => number;
   getSyncRevision: () => number;
+  getSyncEpoch?: () => string;
   invokeHostAction: (action: string, input?: Data) => Promise<HostResponse>;
   buildEnrichedHostSummary: (policy: PrincipalAclPolicy) => Record<string, unknown>;
   buildAuthoritativeOrigin: (device: RemoteDeviceContext, policy: PrincipalAclPolicy) => Data;

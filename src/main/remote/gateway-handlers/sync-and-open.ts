@@ -243,17 +243,66 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
 
   'remote.syncSnapshot': async (ctx, input, device, policy) => {
     const syncRevision = ctx.getSyncRevision();
+    const syncEpoch = ctx.getSyncEpoch?.() ?? '';
     const sinceRevision =
       typeof input.sinceRevision === 'number' && Number.isInteger(input.sinceRevision) ? input.sinceRevision : 0;
     const sinceAclVersion =
       typeof input.sinceAclVersion === 'number' && Number.isInteger(input.sinceAclVersion) ? input.sinceAclVersion : -1;
-    if (sinceRevision > 0 && sinceRevision === syncRevision && sinceAclVersion === policy.version) {
+    const sinceEpoch = typeof input.sinceEpoch === 'string' ? input.sinceEpoch.trim() : '';
+
+    const safeInvoke = (act: string, payload: Record<string, unknown> = {}): Promise<HostResponse> =>
+      ctx.invokeHostAction(act, payload).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }));
+
+    const scopeAndProject = (act: string, res: HostResponse) => {
+      if (!res.ok) return [];
+      const scoped = ctx.aclEnforcer.filterRpcResult(policy, act, {}, res.value);
+      const projected = projectRemoteResult(act, scoped);
+      if (Array.isArray(projected)) return projected;
+      if (
+        act === 'schedules.list' &&
+        projected &&
+        typeof projected === 'object' &&
+        Array.isArray((projected as { rules?: unknown }).rules)
+      ) {
+        return enrichScheduleRulesWithLatestOccurrence(projected as { rules: unknown[]; occurrences?: unknown[] });
+      }
+      return [];
+    };
+
+    const collectActiveEntityRuns = (flowStepsById: ReadonlyMap<string, number>) => {
+      const rawActiveRuns = ctx.store
+        .list<Run>(STORE_TABLES.runs)
+        .filter((run) => isActiveRunStatus(run.status) && !isInternalProactiveReflection(run));
+      const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
+      return collectActiveEntityRunsFromList(
+        Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],
+        flowStepsById,
+      );
+    };
+
+    if (
+      syncEpoch.length > 0 &&
+      sinceEpoch === syncEpoch &&
+      sinceRevision > 0 &&
+      sinceRevision === syncRevision &&
+      sinceAclVersion === policy.version
+    ) {
+      const attRes = await safeInvoke('attention.list');
+      const storedFlowSteps = new Map<string, number>();
+      for (const rawFlow of ctx.store.list<{ id: string; steps?: unknown }>(STORE_TABLES.flows)) {
+        if (rawFlow && typeof rawFlow.id === 'string' && Array.isArray(rawFlow.steps)) {
+          storedFlowSteps.set(rawFlow.id, rawFlow.steps.length);
+        }
+      }
       return {
         ok: true,
         value: {
           unchanged: true,
           revision: syncRevision,
           aclVersion: policy.version,
+          syncEpoch,
+          attentions: scopeAndProject('attention.list', attRes),
+          activeEntityRuns: collectActiveEntityRuns(storedFlowSteps),
         },
       };
     }
@@ -263,8 +312,6 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const includeGroupChats = caps.has('group-chat-v1');
     const includeUnifiedInbox = caps.has('unified-inbox-v1');
     const skipped = (): Promise<HostResponse> => Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } });
-    const safeInvoke = (act: string, payload: Record<string, unknown> = {}): Promise<HostResponse> =>
-      ctx.invokeHostAction(act, payload).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }));
 
     const authoritativeOrigin = ctx.buildAuthoritativeOrigin(device, policy);
     const [
@@ -295,22 +342,6 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         : skipped(),
     ]);
 
-    const scopeAndProject = (act: string, res: HostResponse) => {
-      if (!res.ok) return [];
-      const scoped = ctx.aclEnforcer.filterRpcResult(policy, act, {}, res.value);
-      const projected = projectRemoteResult(act, scoped);
-      if (Array.isArray(projected)) return projected;
-      if (
-        act === 'schedules.list' &&
-        projected &&
-        typeof projected === 'object' &&
-        Array.isArray((projected as { rules?: unknown }).rules)
-      ) {
-        return enrichScheduleRulesWithLatestOccurrence(projected as { rules: unknown[]; occurrences?: unknown[] });
-      }
-      return [];
-    };
-
     const projectedFlows = scopeAndProject('flows.list', flowsRes);
     const flowStepsById = new Map<string, number>();
     for (const rawFlow of projectedFlows) {
@@ -322,14 +353,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       }
     }
 
-    const rawActiveRuns = ctx.store
-      .list<Run>(STORE_TABLES.runs)
-      .filter((run) => isActiveRunStatus(run.status) && !isInternalProactiveReflection(run));
-    const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
-    const activeEntityRuns = collectActiveEntityRunsFromList(
-      Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],
-      flowStepsById,
-    );
+    const activeEntityRuns = collectActiveEntityRuns(flowStepsById);
 
     return {
       ok: true,
@@ -337,6 +361,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         unchanged: false,
         revision: syncRevision,
         aclVersion: policy.version,
+        ...(syncEpoch ? { syncEpoch } : {}),
         hostSummary: ctx.buildEnrichedHostSummary(policy),
         bots: scopeAndProject('bots.list', botsRes),
         flows: projectedFlows,

@@ -1,13 +1,19 @@
 import { tMobile } from '../../i18n';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
+export interface VoiceDictationErrorEvent {
+  error?: string;
+  message?: string;
+}
+
 interface SpeechRecognitionNativeModule {
+  isRecognitionAvailable?: () => boolean;
   requestPermissionsAsync?: () => Promise<{ granted?: boolean }>;
   start?: (options: { lang?: string; interimResults?: boolean; continuous?: boolean }) => void;
   stop?: () => void;
   addListener?: (
     event: string,
-    listener: (payload: { results?: Array<{ transcript?: string }> }) => void,
+    listener: (payload: { results?: Array<{ transcript?: string }>; error?: string; message?: string }) => void,
   ) => { remove(): void };
 }
 
@@ -18,14 +24,15 @@ export interface VoiceDictationSession {
 
 /**
  * Runtime-safe system speech dictation adapter (M13 P0).
- * Uses the native `ExpoSpeechRecognition` module when linked into the binary;
- * gracefully falls back to the OS keyboard dictation prompt otherwise so builds
- * never crash or require extra native Pods to boot.
+ * Uses the native `ExpoSpeechRecognition` module when linked and available on the device;
+ * gracefully falls back to the OS keyboard dictation prompt otherwise, cleans up all
+ * native listeners on `'end'` or `'error'`, and keeps `stop()` strictly idempotent.
  */
 export async function startSystemVoiceDictation(options: {
   language: 'en' | 'zh-CN';
   onTranscript: (text: string) => void;
   onEnd?: () => void;
+  onError?: (err: VoiceDictationErrorEvent) => void;
 }): Promise<VoiceDictationSession> {
   const nativeMod = requireOptionalNativeModule<SpeechRecognitionNativeModule>('ExpoSpeechRecognition');
   if (!nativeMod || typeof nativeMod.start !== 'function') {
@@ -35,6 +42,21 @@ export async function startSystemVoiceDictation(options: {
     };
   }
 
+  if (typeof nativeMod.isRecognitionAvailable === 'function') {
+    let available = false;
+    try {
+      available = nativeMod.isRecognitionAvailable() === true;
+    } catch {
+      available = false;
+    }
+    if (!available) {
+      return {
+        mode: 'keyboard_fallback',
+        stop() {},
+      };
+    }
+  }
+
   if (typeof nativeMod.requestPermissionsAsync === 'function') {
     const perm = await nativeMod.requestPermissionsAsync();
     if (!perm?.granted) {
@@ -42,30 +64,70 @@ export async function startSystemVoiceDictation(options: {
     }
   }
 
-  const subResult = nativeMod.addListener?.('result', (ev) => {
+  let finished = false;
+  let subResult: { remove(): void } | undefined;
+  let subEnd: { remove(): void } | undefined;
+  let subError: { remove(): void } | undefined;
+
+  const removeListeners = () => {
+    subResult?.remove();
+    subEnd?.remove();
+    subError?.remove();
+    subResult = undefined;
+    subEnd = undefined;
+    subError = undefined;
+  };
+
+  const settleOnce = (notifyEnd: boolean) => {
+    if (finished) return false;
+    finished = true;
+    removeListeners();
+    if (notifyEnd) {
+      options.onEnd?.();
+    }
+    return true;
+  };
+
+  subResult = nativeMod.addListener?.('result', (ev) => {
+    if (finished) return;
     const transcript = ev?.results?.[0]?.transcript;
     if (typeof transcript === 'string' && transcript.trim()) {
       options.onTranscript(transcript);
     }
   });
-  const subEnd = nativeMod.addListener?.('end', () => {
-    subResult?.remove();
-    subEnd?.remove();
-    options.onEnd?.();
+  subEnd = nativeMod.addListener?.('end', () => {
+    settleOnce(true);
+  });
+  subError = nativeMod.addListener?.('error', (ev) => {
+    if (finished) return;
+    const errorPayload: VoiceDictationErrorEvent = {
+      error: typeof ev?.error === 'string' ? ev.error : undefined,
+      message: typeof ev?.message === 'string' ? ev.message : undefined,
+    };
+    settleOnce(true);
+    options.onError?.(errorPayload);
   });
 
-  nativeMod.start({
-    lang: tMobile(options.language, 'mobile.flows.enUs'),
-    interimResults: true,
-    continuous: false,
-  });
+  try {
+    nativeMod.start({
+      lang: tMobile(options.language, 'mobile.flows.enUs'),
+      interimResults: true,
+      continuous: false,
+    });
+  } catch (err) {
+    settleOnce(false);
+    throw err;
+  }
 
   return {
     mode: 'native',
     stop() {
-      subResult?.remove();
-      subEnd?.remove();
-      nativeMod.stop?.();
+      if (!settleOnce(false)) return;
+      try {
+        nativeMod.stop?.();
+      } catch {
+        // Ignore native recognizer teardown errors after listeners are detached.
+      }
     },
   };
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
-import { WebView } from 'react-native-webview';
+import { SandboxedWebView } from './SandboxedWebView';
 import { isStaticSvgMarkup } from '@tidehand/composer-kit';
 import {
   buildMobileArtifactThemeCss,
@@ -121,7 +121,8 @@ export const MobileSvgArtifactCard = React.memo(function MobileSvgArtifactCard(p
           </Pressable>
         ) : (
           <View style={{ height: webViewHeight, backgroundColor: theme.colors.surface }}>
-            <WebView
+            <SandboxedWebView
+              language={props.language}
               originWhitelist={['about:blank', 'data:*']}
               source={{ html: sandboxedHtml }}
               javaScriptEnabled={!isStatic}

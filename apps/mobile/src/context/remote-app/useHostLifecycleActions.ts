@@ -14,9 +14,10 @@ import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGa
 import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { createBotChatController, MobileBotSummary, MobileModelCatalog } from '../../features/bots/botChatStore';
+import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
-import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
+import type { createDebouncedMetaPersister, PersistedSyncCursor } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import {
   normalizeMobileFlowList,
@@ -83,7 +84,7 @@ export interface HostLifecycleActionDeps {
   relayEnvHydratedRef: React.MutableRefObject<boolean>;
   pairingAbortRef: React.MutableRefObject<AbortController | null>;
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
-  syncCursorByHostRef: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
+  syncCursorByHostRef: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
   getActiveRpc: () => RemoteRpcClient | null;
   onBeforeRealHostActivated?: () => void;
@@ -205,6 +206,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         stopMobileSpeechTts();
         hostAccessRevisions.bumpHost(prevHostId);
         modelCatalogCache.invalidateHost(prevHostId);
+        sharedModelSwitchWriteFence.clearHost(prevHostId);
         void metaPersister.flushHost(prevHostId).catch(() => {
           // Best-effort flush before host switch.
         });
@@ -214,6 +216,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       }
       hostAccessRevisions.bumpHost(hostId);
       modelCatalogCache.invalidateHost(hostId);
+      sharedModelSwitchWriteFence.clearHost(hostId);
       hostSwitchEpochRef.current += 1;
       const switchEpoch = hostSwitchEpochRef.current;
       await hostManager.switchActiveHost(hostId).catch(() => {});
@@ -414,6 +417,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     async (hostId: string): Promise<boolean> => {
       hostAccessRevisions.markRevoked(hostId);
       modelCatalogCache.invalidateHost(hostId);
+      sharedModelSwitchWriteFence.clearHost(hostId);
       metaPersister.cancelHost(hostId);
       workspaceCache.invalidateHost(hostId);
       deferredPageWritesRef.current.delete(hostId);
@@ -512,11 +516,18 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     if (hostId && rpc && chatCtrl && attCtrl && flowCtrl) {
       // Fast-path incremental revision sync (`sync-v1`, P2-2): 1 RTT or 304-like no-op.
       const prevCursor = syncCursorByHostRef.current.get(hostId);
+      const canUseCursor = Boolean(
+        prevCursor &&
+          prevCursor.revision > 0 &&
+          typeof prevCursor.syncEpoch === 'string' &&
+          prevCursor.syncEpoch.trim(),
+      );
       try {
         const delta = await rpc.invoke<{
           unchanged?: boolean;
           revision?: number;
           aclVersion?: number;
+          syncEpoch?: string;
           hostSummary?: HostSummarySnapshot;
           bots?: MobileBotSummary[];
           botGroups?: MobileBotGroup[];
@@ -529,18 +540,39 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           inboxSnapshot?: UnifiedInboxSnapshot;
           activeEntityRuns?: ActiveEntityRunSummary[];
         }>('remote.syncSnapshot', {
-          sinceRevision: prevCursor?.revision ?? 0,
-          sinceAclVersion: prevCursor?.aclVersion ?? -1,
+          sinceRevision: canUseCursor ? prevCursor!.revision : 0,
+          sinceAclVersion: canUseCursor ? prevCursor!.aclVersion : -1,
+          ...(canUseCursor ? { sinceEpoch: prevCursor!.syncEpoch!.trim() } : {}),
         });
         if (delta && typeof delta.revision === 'number') {
           if (activeHostRef.current?.hostId !== hostId) return;
-          syncCursorByHostRef.current.set(hostId, {
-            revision: delta.revision,
-            aclVersion: typeof delta.aclVersion === 'number' ? delta.aclVersion : (prevCursor?.aclVersion ?? 0),
-          });
-          if (delta.unchanged) return;
+          const nextSyncEpoch =
+            typeof delta.syncEpoch === 'string' && delta.syncEpoch.trim()
+              ? delta.syncEpoch.trim()
+              : prevCursor?.syncEpoch;
+          if (nextSyncEpoch) {
+            syncCursorByHostRef.current.set(hostId, {
+              revision: delta.revision,
+              aclVersion: typeof delta.aclVersion === 'number' ? delta.aclVersion : (prevCursor?.aclVersion ?? 0),
+              syncEpoch: nextSyncEpoch,
+            });
+          } else {
+            syncCursorByHostRef.current.delete(hostId);
+          }
+          if (delta.unchanged) {
+            if (Array.isArray(delta.attentions)) {
+              attCtrl.hydrate(delta.attentions);
+              reconcileAttentionNotifications(hostId, delta.attentions);
+              setAttentions(delta.attentions);
+              poolRef.current?.updateHostAttentions(hostId, delta.attentions);
+            }
+            if (Array.isArray(delta.activeEntityRuns)) {
+              useRunStreamStore.getState().setActiveEntityRuns(delta.activeEntityRuns);
+            }
+            return;
+          }
           if (delta.hostSummary) setHostSummary(delta.hostSummary);
-          if (Array.isArray(delta.bots)) setBots(delta.bots);
+          if (Array.isArray(delta.bots)) setBots(sharedModelSwitchWriteFence.reconcileBotList(delta.bots, hostId));
           if (Array.isArray(delta.botGroups)) setBotGroups(delta.botGroups);
           if (Array.isArray(delta.flowGroups)) setFlowGroups(delta.flowGroups);
           if (delta.sidebarPrefs) setSidebarPrefs(delta.sidebarPrefs);
@@ -582,7 +614,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       ]);
       if (activeHostRef.current?.hostId !== hostId) return;
       setHostSummary(summary);
-      setBots(botList);
+      setBots(sharedModelSwitchWriteFence.reconcileBotList(botList, hostId));
       reconcileAttentionNotifications(hostId, attList);
       setAttentions(attList);
       poolRef.current?.updateHostAttentions(hostId, attList);
@@ -702,11 +734,14 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
   const clearLocalOfflineCache = useCallback(async () => {
     const knownHostIds = new Set<string>(credsByHostRef.current.keys());
     if (activeHostRef.current?.hostId) knownHostIds.add(activeHostRef.current.hostId);
+    for (const hid of syncCursorByHostRef.current.keys()) knownHostIds.add(hid);
     for (const hid of knownHostIds) {
       hostAccessRevisions.bumpHost(hid);
       metaPersister.cancelHost(hid);
       deferredPageWritesRef.current.delete(hid);
+      syncCursorByHostRef.current.delete(hid);
     }
+    syncCursorByHostRef.current.clear();
     modelCatalogCache.clear();
     metaPersister.resetSignatures();
     await Promise.all([
@@ -723,7 +758,6 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;
     if (activeId && connectionsByHostRef.current.has(activeId)) {
-      syncCursorByHostRef.current.delete(activeId);
       await refreshWorkspace().catch(() => {});
     } else {
       useAttentionStore.getState().syncAttentions([], []);

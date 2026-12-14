@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { SandboxedWebView } from '../rich-content/SandboxedWebView';
 import { normalizeMobileActionCard, normalizeProactiveFeedbackBlock } from '@tidehand/remote-protocol';
 import {
   buildMobileA2uiSubmission,
@@ -231,7 +231,8 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
             </View>
           ) : (
             <View style={{ height: artifactHeight, backgroundColor: theme.colors.surface }}>
-              <WebView
+              <SandboxedWebView
+                language={language}
                 originWhitelist={['about:blank', 'data:*']}
                 source={{ html: sandboxed }}
                 javaScriptEnabled

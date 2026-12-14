@@ -128,6 +128,7 @@ export interface MobileChatMessage {
   role: 'user' | 'assistant' | 'system';
   text: string;
   createdAt: number;
+  status?: string;
   pending?: boolean;
   requestId?: string;
   runId?: string;
@@ -184,6 +185,44 @@ export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMe
 
 export function normalizeMobileChatMessages(items: readonly MobileChatMessage[]): MobileChatMessage[] {
   return items.map(normalizeMobileChatMessage);
+}
+
+/**
+ * Settles stale non-terminal streaming rows (including those on older loaded pages
+ * above the newest fetched page) whose `runId` is no longer present in the host's
+ * authoritative active run set after reconnect. Preserves exact references for
+ * already-settled rows and untouched sessions.
+ */
+export function settleStaleStreamingRows(
+  messagesBySession: Record<string, MobileChatMessage[]>,
+  activeRunIds: ReadonlySet<string>,
+): Record<string, MobileChatMessage[]> {
+  let anySessionChanged = false;
+  const nextBySession: Record<string, MobileChatMessage[]> = {};
+
+  for (const [sessionId, rows] of Object.entries(messagesBySession)) {
+    let sessionChanged = false;
+    const nextRows = rows.map((row) => {
+      const isNonTerminalStreaming = row.streaming === true || row.status === 'streaming' || row.status === 'running';
+      if (!isNonTerminalStreaming) return row;
+      if (row.runId && activeRunIds.has(row.runId)) return row;
+      sessionChanged = true;
+      return {
+        ...row,
+        streaming: false,
+        ...(row.pending ? { pending: false } : {}),
+        ...(row.status === 'streaming' || row.status === 'running' ? { status: 'settled' } : {}),
+      };
+    });
+    if (sessionChanged) {
+      anySessionChanged = true;
+      nextBySession[sessionId] = nextRows;
+    } else {
+      nextBySession[sessionId] = rows;
+    }
+  }
+
+  return anySessionChanged ? nextBySession : messagesBySession;
 }
 
 export interface MobileModelPluginCapabilities {

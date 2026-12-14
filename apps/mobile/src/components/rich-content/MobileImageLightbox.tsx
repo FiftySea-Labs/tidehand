@@ -10,12 +10,10 @@ import {
   type ViewToken,
 } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
-import * as Sharing from 'expo-sharing';
 import { Image as ExpoImage } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WebView } from 'react-native-webview';
 import {
   buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
@@ -32,6 +30,7 @@ import {
   rubberBandLightboxScale,
   shouldDismissLightbox,
 } from '../../features/media/imageLightboxModel';
+import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_MOTION, MOBILE_SPRING_SNAPPY, useMotionConfig } from '../../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
@@ -39,6 +38,7 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 import { SafeModal } from '../SafeModal';
 import { mobileToast } from '../toast';
+import { SandboxedWebView } from './SandboxedWebView';
 
 export interface MobileGalleryImageItem {
   id: string;
@@ -94,7 +94,6 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
   const [decodeFailed, setDecodeFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [svgWebViewKey, setSvgWebViewKey] = useState(0);
-  const [svgCrashCount, setSvgCrashCount] = useState(0);
   const [svgWebViewFailed, setSvgWebViewFailed] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(
     item.width && item.height ? { w: item.width, h: item.height } : null,
@@ -119,18 +118,8 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     setDecodeFailed(false);
     setRetryNonce(0);
     setSvgWebViewKey(0);
-    setSvgCrashCount(0);
     setSvgWebViewFailed(false);
   }, [resolvedUri, item.id]);
-
-  const handleSvgWebViewTerminated = useCallback(() => {
-    if (svgCrashCount < MAX_SVG_WEBVIEW_CRASH_RECOVERIES) {
-      setSvgCrashCount((c) => c + 1);
-      setSvgWebViewKey((k) => k + 1);
-      return;
-    }
-    setSvgWebViewFailed(true);
-  }, [svgCrashCount]);
 
   // Reset zoom whenever the user swipes away from this page.
   useEffect(() => {
@@ -377,8 +366,11 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
   if (shouldRenderSvgFallback && item.svgText) {
     return (
       <View style={[styles.page, { width: viewportW, height: viewportH }]}>
-        <WebView
+        <SandboxedWebView
           key={`svg-${item.id}-${svgWebViewKey}`}
+          slotPriority="modal"
+          language={language}
+          maxAutoRemounts={MAX_SVG_WEBVIEW_CRASH_RECOVERIES}
           originWhitelist={['about:blank', 'data:*']}
           source={{ html: buildSandboxedArtifactHtml(item.svgText, { themeCss }) }}
           javaScriptEnabled={false}
@@ -386,8 +378,7 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
           mixedContentMode="never"
           allowFileAccess={false}
           onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-          onRenderProcessGone={handleSvgWebViewTerminated}
-          onContentProcessDidTerminate={handleSvgWebViewTerminated}
+          onCrashFallback={() => setSvgWebViewFailed(true)}
           style={{ width: viewportW, height: viewportH, backgroundColor: theme.colors.surface }}
         />
       </View>
@@ -406,7 +397,6 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
           onPress={() => {
             setDecodeFailed(false);
             setSvgWebViewFailed(false);
-            setSvgCrashCount(0);
             setSvgWebViewKey((k) => k + 1);
             setRetryNonce((n) => n + 1);
             onRetryResolve();
@@ -548,17 +538,17 @@ export function MobileImageLightbox(props: {
     if (!activeItem || !activeUri || sharing) return;
     setSharing(true);
     try {
-      const available = await Sharing.isAvailableAsync().catch(() => false);
-      if (!available) {
-        mobileToast.warning(tMobile(language, 'mobile.workspace.systemSharingIsUnavailableOn'));
-        return;
-      }
-      await Sharing.shareAsync(activeUri, {
+      const shareRes = await shareFileSafely(activeUri, {
         mimeType: activeItem.mimeType || undefined,
         dialogTitle: activeItem.name,
       });
-    } catch {
-      mobileToast.error(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
+      if (!shareRes.ok) {
+        if (shareRes.reason === 'unavailable') {
+          mobileToast.warning(tMobile(language, 'mobile.workspace.systemSharingIsUnavailableOn'));
+        } else if (shareRes.reason !== 'busy') {
+          mobileToast.error(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
+        }
+      }
     } finally {
       setSharing(false);
     }
@@ -584,17 +574,12 @@ export function MobileImageLightbox(props: {
       throw new Error('MEDIA_LIBRARY_UNAVAILABLE');
     } catch {
       // Defensive fallback for older binaries or photo-library save errors: fall back to system Share sheet.
-      try {
-        const shareAvailable = await Sharing.isAvailableAsync().catch(() => false);
-        if (shareAvailable) {
-          await Sharing.shareAsync(activeUri, {
-            mimeType: activeItem?.mimeType || undefined,
-            dialogTitle: activeItem?.name,
-          });
-          return;
-        }
-      } catch {
-        // Fall through to error toast below.
+      const shareRes = await shareFileSafely(activeUri, {
+        mimeType: activeItem?.mimeType || undefined,
+        dialogTitle: activeItem?.name,
+      });
+      if (shareRes.ok || shareRes.reason === 'busy') {
+        return;
       }
       mobileToast.error(tMobile(language, 'mobile.media.savePhotoFailed'));
     } finally {

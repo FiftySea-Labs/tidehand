@@ -64,31 +64,65 @@ test('P2-2 & P2-3: gateway supports sync-v1 revision short-circuiting, write-tri
 
   fakeNow += 125_000;
 
-  // Initial sync (sinceRevision: 0) returns full projected snapshot & health metrics without leaking host path.
+  // Initial sync (sinceRevision: 0) returns full projected snapshot, syncEpoch, & health metrics without leaking host path.
   const first = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', { sinceRevision: 0 });
   assert.equal(first.ok, true);
   const firstVal = (first as { ok: true; value: Record<string, unknown> }).value;
   assert.equal(firstVal.unchanged, false);
   const rev1 = firstVal.revision as number;
   const aclVer = firstVal.aclVersion as number;
+  const epoch1 = firstVal.syncEpoch as string;
   assert.ok(rev1 >= 1);
+  assert.equal(typeof epoch1, 'string');
+  assert.ok(epoch1.length > 0);
   const summary = firstVal.hostSummary as Record<string, unknown>;
   assert.equal(summary.hostVersion, '0.1.0');
   assert.equal(summary.uptimeSec, 125);
   assert.equal(summary.onlineDeviceCount, 1);
   assert.equal(JSON.stringify(firstVal).includes('/Users/secret/private-repo'), false);
 
-  // Second sync with same revision & aclVersion short-circuits cleanly.
-  const second = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', {
+  // Omitting or mismatching sinceEpoch (e.g. after host restart) must NOT return a false 304.
+  const missingEpoch = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', {
     sinceRevision: rev1,
     sinceAclVersion: aclVer,
   });
-  assert.equal(second.ok, true);
-  assert.deepEqual((second as { ok: true; value: unknown }).value, {
-    unchanged: true,
-    revision: rev1,
-    aclVersion: aclVer,
+  assert.equal(missingEpoch.ok, true);
+  assert.equal((missingEpoch as { ok: true; value: Record<string, unknown> }).value.unchanged, false);
+
+  const staleEpoch = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', {
+    sinceRevision: rev1,
+    sinceAclVersion: aclVer,
+    sinceEpoch: 'stale-previous-host-epoch',
   });
+  assert.equal(staleEpoch.ok, true);
+  assert.equal((staleEpoch as { ok: true; value: Record<string, unknown> }).value.unchanged, false);
+
+  // Seed an active run in store so we verify the 304 fast path still carries live activeEntityRuns and attentions.
+  store.put('runs', {
+    id: 'run-live-1',
+    status: 'running',
+    createdAt: fakeNow,
+    request: {
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { kind: 'bot', botId: 'bot-1', sessionId: 'sess-live' },
+    },
+  });
+
+  // Second sync with matching epoch, revision & aclVersion short-circuits cleanly while carrying attentions & activeEntityRuns.
+  const second = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', {
+    sinceRevision: rev1,
+    sinceAclVersion: aclVer,
+    sinceEpoch: epoch1,
+  });
+  assert.equal(second.ok, true);
+  const secondVal = (second as { ok: true; value: Record<string, unknown> }).value;
+  assert.equal(secondVal.unchanged, true);
+  assert.equal(secondVal.revision, rev1);
+  assert.equal(secondVal.aclVersion, aclVer);
+  assert.equal(secondVal.syncEpoch, epoch1);
+  assert.deepEqual(secondVal.attentions, []);
+  assert.ok(Array.isArray(secondVal.activeEntityRuns));
+  assert.equal((secondVal.activeEntityRuns as Array<{ runId: string }>)[0]?.runId, 'run-live-1');
 
   // Any successful write action bumps syncRevision so next sync fetches updated data.
   const createRes = await gateway.dispatchInvoke(device, 'conversations.create', { botId: 'bot-1' });
@@ -97,11 +131,13 @@ test('P2-2 & P2-3: gateway supports sync-v1 revision short-circuiting, write-tri
   const third = await gateway.dispatchInvoke(device, 'remote.syncSnapshot', {
     sinceRevision: rev1,
     sinceAclVersion: aclVer,
+    sinceEpoch: epoch1,
   });
   assert.equal(third.ok, true);
   const thirdVal = (third as { ok: true; value: Record<string, unknown> }).value;
   assert.equal(thirdVal.unchanged, false);
   assert.equal(thirdVal.revision, rev1 + 1);
+  assert.equal(thirdVal.syncEpoch, epoch1);
 
   gateway.close();
 });

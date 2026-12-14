@@ -41,6 +41,7 @@ import type { PairedHostCredential } from '../../transport/secureStore';
 import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 import type { QueuedSessionRun, RunTarget } from './types';
+import { useBotModelActions } from './useBotModelActions';
 
 export interface BotConversationActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
@@ -374,31 +375,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             : c,
         ),
       }));
-    },
-    [chatCtrlRef, setConversationsByBot],
-  );
-
-  const setConversationModelOverride = useCallback(
-    async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return undefined;
-      const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
-      setConversationsByBot((prev) => ({
-        ...prev,
-        [botId]: (prev[botId] ?? []).map((c) =>
-          c.id === sessionId
-            ? {
-                ...c,
-                ...(updated
-                  ? { version: updated.version ?? c.version, updatedAt: updated.updatedAt ?? c.updatedAt }
-                  : {}),
-                modelOverride: updated ? updated.modelOverride : (selection ?? undefined),
-                modelOverrideUpdatedAt: updated?.modelOverrideUpdatedAt ?? Date.now(),
-              }
-            : c,
-        ),
-      }));
-      return updated;
     },
     [chatCtrlRef, setConversationsByBot],
   );
@@ -1078,38 +1054,16 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, setQueuedBySession],
   );
 
-  const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
-    const empty: MobileModelCatalog = { connections: [], models: [], routes: [] };
-    const hostId = activeHostRef.current?.hostId;
-    if (!hostId || !chatCtrlRef.current || hostAccessRevisions.isRevoked(hostId)) return empty;
-    const cached = modelCatalogCache.get(hostId);
-    if (cached) return cached;
-    const capturedRevision = hostAccessRevisions.getRevision(hostId);
-    const catalog = await chatCtrlRef.current.listModels();
-    // Discard stale in-flight responses if host switched, disconnected, or was revoked mid-fetch.
-    if (activeHostRef.current?.hostId !== hostId || !hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
-      modelCatalogCache.invalidateHost(hostId);
-      return empty;
-    }
-    modelCatalogCache.set(hostId, catalog, capturedRevision);
-    return catalog;
-  }, [activeHostRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache]);
-
-  const selectBotModel = useCallback(
-    async (botId: string, selection: Record<string, unknown>) => {
-      if (!chatCtrlRef.current) return;
-      const bot = botsRef.current.find((b) => b.id === botId);
-      await chatCtrlRef.current.selectModel(botId, selection, bot?.version);
-      const hostId = activeHostRef.current?.hostId;
-      if (hostId) {
-        hostAccessRevisions.bumpHost(hostId);
-        modelCatalogCache.invalidateHost(hostId);
-      }
-      const updated = await chatCtrlRef.current.listBots().catch(() => null);
-      if (updated) setBots(updated);
-    },
-    [activeHostRef, botsRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache, setBots],
-  );
+  const { setConversationModelOverride, listModels, selectBotModel } = useBotModelActions({
+    chatCtrlRef,
+    activeHostRef,
+    hostAccessRevisions,
+    modelCatalogCache,
+    botsRef,
+    conversationsByBotRef,
+    setBots,
+    setConversationsByBot,
+  });
 
   return useMemo(
     () => ({

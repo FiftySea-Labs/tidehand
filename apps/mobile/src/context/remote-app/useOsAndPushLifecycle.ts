@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import {
+  createHostPushRegistrationDeduplicator,
   createNativePushSealBridge,
   subscribeNativePushTokenChanges,
 } from '../../features/notifications/nativePushToken';
@@ -23,6 +23,7 @@ import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSessio
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { subscribeEffectiveAppState } from './appForegroundState';
 import { mapAppState, mapNetworkState } from './helpers';
 
 export function useOsAndPushLifecycle(params: {
@@ -91,7 +92,7 @@ export function useOsAndPushLifecycle(params: {
       }
     });
 
-    const appSub = AppState.addEventListener('change', (next) => {
+    const offAppState = subscribeEffectiveAppState((next) => {
       const mapped = mapAppState(next);
       if (mapped === 'active') {
         clearFormatCaches();
@@ -111,7 +112,7 @@ export function useOsAndPushLifecycle(params: {
     return () => {
       mounted = false;
       netSub.remove();
-      appSub.remove();
+      offAppState();
     };
   }, []);
 
@@ -122,8 +123,14 @@ export function useOsAndPushLifecycle(params: {
 
   useEffect(() => {
     const { platform } = resolveMobileDeviceIdentity();
+    const pushDedupe = createHostPushRegistrationDeduplicator();
     const offToken = subscribeNativePushTokenChanges((token, apnsEnvironment) => {
+      // Prune entries for hosts that are no longer connected so reconnecting hosts re-register cleanly.
+      const connectedIds = new Set(connectionsByHostRef.current.keys());
+      pushDedupe.retainHosts(connectedIds);
       for (const [hostId, conn] of connectionsByHostRef.current.entries()) {
+        if (!pushDedupe.shouldRegister(hostId, token, apnsEnvironment)) continue;
+        pushDedupe.markRegistered(hostId, token, apnsEnvironment);
         void registerHostSealedPush({
           hostId,
           platform,
@@ -134,9 +141,14 @@ export function useOsAndPushLifecycle(params: {
           nativeSealSync: nativePushSealBridge,
         })
           .then((res) => {
+            if (!res.registered) {
+              pushDedupe.clearHost(hostId);
+            }
             if (activeHostRef.current?.hostId === hostId) setPushStatus(res);
           })
-          .catch(() => {});
+          .catch(() => {
+            pushDedupe.clearHost(hostId);
+          });
       }
     });
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Platform, Share } from 'react-native';
 import * as FileSystem from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
+import { isFileSharingAvailable, shareFileSafely } from '../media/safeSharing';
 import { buildConversationShareHtml, type ShareCardAttachment, type ShareCardMessage } from '@tidehand/composer-kit';
 import { isImageAttachment } from '../../components/ChatAttachmentGallery';
 import type { ConversationShareSvgHandle } from '../../components/bot-chat/ConversationShareSvg';
@@ -237,7 +237,7 @@ export function useMobileConversationShare(
       setBusy(true);
       void (async () => {
         try {
-          const available = await Sharing.isAvailableAsync().catch(() => false);
+          const available = await isFileSharingAvailable();
           if (!isCurrent()) return;
           if (!available) {
             onNotice(tMobile(language, 'mobile.workspace.systemSharingIsUnavailableOn'));
@@ -302,11 +302,15 @@ export function useMobileConversationShare(
           if (!isCurrent()) return;
           const fileUri = await writeConversationSharePngTemp(exported.base64, 'tidehand-chat');
           if (!isCurrent()) return;
-          await Sharing.shareAsync(fileUri, {
+          const shareRes = await shareFileSafely(fileUri, {
             mimeType: 'image/png',
             UTI: 'public.png',
             dialogTitle: conversationTitle ?? tMobile(language, 'common.share.longImage'),
           });
+          if (!shareRes.ok) {
+            if (shareRes.reason === 'busy') return;
+            throw shareRes.error ?? new Error(shareRes.reason);
+          }
           if (!isCurrent()) return;
           setSelectMode(false);
           setSelectedIds([]);

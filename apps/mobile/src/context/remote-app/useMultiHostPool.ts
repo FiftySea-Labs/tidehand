@@ -19,9 +19,10 @@ import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGa
 import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileModelCatalog } from '../../features/bots/botChatStore';
+import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
-import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
+import type { createDebouncedMetaPersister, PersistedSyncCursor } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import {
@@ -76,7 +77,7 @@ export interface MultiHostPoolDeps {
   lanUpgradeInFlightRef: React.MutableRefObject<Set<string>>;
   overlayUpgradeInFlightRef: React.MutableRefObject<Set<string>>;
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
-  syncCursorByHostRef: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
+  syncCursorByHostRef: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
   tryUpgradeLanRef: React.MutableRefObject<((hostId: string) => void) | null>;
   setRelayEnvState: React.Dispatch<React.SetStateAction<RelayEnvironment>>;
@@ -715,6 +716,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         onHostRevoked: async (revokedHostId) => {
           hostAccessRevisions.markRevoked(revokedHostId);
           modelCatalogCache.invalidateHost(revokedHostId);
+          sharedModelSwitchWriteFence.clearHost(revokedHostId);
           metaPersister.cancelHost(revokedHostId);
           workspaceCache.invalidateHost(revokedHostId);
           deferredPageWritesRef.current.delete(revokedHostId);

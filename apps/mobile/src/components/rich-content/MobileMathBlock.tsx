@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { SandboxedWebView } from './SandboxedWebView';
 import { latexToMathMl, shouldUseRichMathView } from '@tidehand/composer-kit';
 import {
   buildMobileArtifactThemeCss,
@@ -79,7 +79,7 @@ export const MobileMathBlock = React.memo(function MobileMathBlock(props: {
         },
       ]}
     >
-      <WebView
+      <SandboxedWebView
         originWhitelist={['about:blank', 'data:*']}
         source={{ html: mathHtml }}
         javaScriptEnabled
@@ -88,6 +88,7 @@ export const MobileMathBlock = React.memo(function MobileMathBlock(props: {
         allowFileAccess={false}
         scrollEnabled
         onError={() => setFailed(true)}
+        onCrashFallback={() => setFailed(true)}
         onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
         onMessage={(ev) => {
           try {

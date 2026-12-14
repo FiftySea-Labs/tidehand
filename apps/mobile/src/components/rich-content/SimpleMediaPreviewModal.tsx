@@ -1,8 +1,8 @@
 import type React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import * as Sharing from 'expo-sharing';
-import { WebView } from 'react-native-webview';
+import { shareFileSafely } from '../../features/media/safeSharing';
+import { SandboxedWebView } from './SandboxedWebView';
 import {
   buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
@@ -143,17 +143,17 @@ export function SimpleMediaPreviewModal(props: {
     setSharing(true);
     setShareNote(null);
     try {
-      const available = await Sharing.isAvailableAsync().catch(() => false);
-      if (!available) {
-        setShareNote(tMobile(props.language, 'mobile.workspace.systemSharingIsUnavailableOn'));
-        return;
-      }
-      await Sharing.shareAsync(payload.localUri, {
+      const result = await shareFileSafely(payload.localUri, {
         mimeType: payload.mimeType || undefined,
         dialogTitle: payload.name,
       });
-    } catch {
-      setShareNote(tMobile(props.language, 'mobile.workspace.couldNotOpenShareSheet'));
+      if (!result.ok) {
+        if (result.reason === 'unavailable') {
+          setShareNote(tMobile(props.language, 'mobile.workspace.systemSharingIsUnavailableOn'));
+        } else if (result.reason !== 'busy') {
+          setShareNote(tMobile(props.language, 'mobile.workspace.couldNotOpenShareSheet'));
+        }
+      }
     } finally {
       setSharing(false);
     }
@@ -240,7 +240,9 @@ export function SimpleMediaPreviewModal(props: {
                 {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
               </Text>
             </View>
-            <WebView
+            <SandboxedWebView
+              slotPriority="modal"
+              language={props.language}
               originWhitelist={['about:blank', 'data:*']}
               source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
               javaScriptEnabled

@@ -14,6 +14,12 @@ import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatSt
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileGroupMessage, MobileSidebarPrefs } from '../groups/groupChatStore';
 
+export interface PersistedSyncCursor {
+  revision: number;
+  aclVersion: number;
+  syncEpoch?: string;
+}
+
 export interface LiveWorkspaceMetaSource {
   bots: readonly MobileBotSummary[];
   botGroups: readonly MobileBotGroup[];
@@ -33,6 +39,7 @@ export interface LiveWorkspaceMetaSource {
   } | null;
   inboxSnapshot: UnifiedInboxSnapshot | null;
   language: MobileLanguage;
+  syncCursor?: PersistedSyncCursor | null;
 }
 
 export interface HydratedMobileMetaState {
@@ -56,6 +63,7 @@ export interface HydratedMobileMetaState {
     platform?: string;
   } | null;
   inboxSnapshot: UnifiedInboxSnapshot | null;
+  syncCursor: PersistedSyncCursor | null;
 }
 
 /**
@@ -71,7 +79,27 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
     }
   }
 
+  const normalizedSyncEpoch =
+    typeof source.syncCursor?.syncEpoch === 'string' && source.syncCursor.syncEpoch.trim()
+      ? source.syncCursor.syncEpoch.trim()
+      : undefined;
+
   return {
+    ...(source.syncCursor &&
+    typeof source.syncCursor.revision === 'number' &&
+    Number.isFinite(source.syncCursor.revision) &&
+    source.syncCursor.revision >= 0
+      ? {
+          syncRevision: Math.floor(source.syncCursor.revision),
+          syncAclVersion:
+            typeof source.syncCursor.aclVersion === 'number' &&
+            Number.isFinite(source.syncCursor.aclVersion) &&
+            source.syncCursor.aclVersion >= 0
+              ? Math.floor(source.syncCursor.aclVersion)
+              : 0,
+          ...(normalizedSyncEpoch ? { syncEpoch: normalizedSyncEpoch } : {}),
+        }
+      : {}),
     bots: source.bots.map((b) => ({
       id: b.id,
       name: b.name,
@@ -310,6 +338,19 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
       }
     : null;
 
+  const syncEpoch = typeof meta.syncEpoch === 'string' && meta.syncEpoch.trim() ? meta.syncEpoch.trim() : undefined;
+  const syncCursor =
+    typeof meta.syncRevision === 'number' && Number.isFinite(meta.syncRevision) && meta.syncRevision >= 0 && syncEpoch
+      ? {
+          revision: Math.floor(meta.syncRevision),
+          aclVersion:
+            typeof meta.syncAclVersion === 'number' && Number.isFinite(meta.syncAclVersion) && meta.syncAclVersion >= 0
+              ? Math.floor(meta.syncAclVersion)
+              : 0,
+          syncEpoch,
+        }
+      : null;
+
   return {
     bots,
     botGroups,
@@ -322,6 +363,7 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     hostCapabilities,
     hostSummary,
     inboxSnapshot: meta.inboxSnapshot,
+    syncCursor,
   };
 }
 

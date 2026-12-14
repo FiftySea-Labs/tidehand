@@ -895,6 +895,8 @@ export default function BotChatScreen() {
   const {
     handleSelectSlashCommand,
     handleSend,
+    sendCommitSeq,
+    lastSentText,
     retryingFailedRunId,
     handleRetryFailedRun,
     handleEditFailedUserMessage,
@@ -1265,6 +1267,8 @@ export default function BotChatScreen() {
                 canSwitchModel={canSwitchModel}
                 isStreaming={isStreaming}
                 draft={draft}
+                sendCommitSeq={sendCommitSeq}
+                lastSentText={lastSentText}
                 inputRef={inputRef}
                 composerInputMetrics={composerInputMetrics}
                 composerKit={composerKit}
@@ -1296,9 +1300,7 @@ export default function BotChatScreen() {
                 onToggleDelegationsExpanded={() => setDelegationsExpanded((v) => !v)}
                 onCancelDelegationTask={(taskId) => {
                   void cancelBotTask(taskId)
-                    .then(() => {
-                      setActiveDelegations((prev) => prev.filter((t) => t.id !== taskId));
-                    })
+                    .then(() => setActiveDelegations((prev) => prev.filter((t) => t.id !== taskId)))
                     .catch(() => {});
                 }}
                 onSelectSlashCommand={handleSelectSlashCommand}

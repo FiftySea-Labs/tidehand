@@ -11,7 +11,7 @@ import {
   type DurableOutboxEntry,
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
-import { projectMetaSnapshotToMobileState } from '../../features/cache/workspaceCacheBridge';
+import { projectMetaSnapshotToMobileState, type PersistedSyncCursor } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type {
@@ -40,6 +40,7 @@ export interface OfflineCacheHydrationDeps {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
+  syncCursorByHostRef?: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pageRestoreLockRef: React.MutableRefObject<Map<string, number>>;
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
@@ -69,6 +70,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
+    syncCursorByHostRef,
     pageRestoreLockRef,
     deferredPageWritesRef,
     setBots,
@@ -139,6 +141,20 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       if (overlaidInbox) {
         useAttentionStore.getState().syncUnifiedInbox(hostId, overlaidInbox, hostId);
       }
+      const hasNonEmptyWorkspaceMeta =
+        hydrated.bots.length > 0 ||
+        hydrated.flows.length > 0 ||
+        hydrated.groupChats.length > 0 ||
+        hydrated.schedules.length > 0 ||
+        hydrated.hostSummary !== null ||
+        hydrated.effectiveAcl !== null;
+      if (syncCursorByHostRef) {
+        if (hasNonEmptyWorkspaceMeta && hydrated.syncCursor?.syncEpoch && hydrated.syncCursor.revision > 0) {
+          syncCursorByHostRef.current.set(hostId, hydrated.syncCursor);
+        } else {
+          syncCursorByHostRef.current.delete(hostId);
+        }
+      }
       setHydrationState('cached');
       hydrationStateRef.current = 'cached';
       setQuietStartUntil(Date.now() + QUIET_START_GRACE_MS);
@@ -160,6 +176,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       setQuietStartUntil,
       setSchedules,
       setSidebarPrefs,
+      syncCursorByHostRef,
     ],
   );
 
