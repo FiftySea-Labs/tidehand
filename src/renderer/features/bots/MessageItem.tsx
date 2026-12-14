@@ -105,6 +105,17 @@ export function MessageItem(props: {
     },
   );
 
+  // Close and reset the overflow menu whenever message action chrome hides or switches mode.
+  createEffect(
+    () => Boolean(props.shareSelectMode || editing()),
+    (hideActions) => {
+      if (hideActions) {
+        setMoreOpen(false);
+        setMoreAnchorEl(undefined);
+      }
+    },
+  );
+
   async function copyMessage() {
     try {
       await navigator.clipboard.writeText(renderMentionDisplayText(props.message.text));

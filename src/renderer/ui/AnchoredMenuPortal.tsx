@@ -93,6 +93,10 @@ export function AnchoredMenuPortal(
       ] as const,
     ([isOpen, anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight]) => {
       if (!isOpen) return;
+      if (!anchorPoint && !anchorEl?.isConnected) {
+        props.onClose();
+        return;
+      }
       reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
       const raf = requestAnimationFrame(() =>
         reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight),
@@ -113,8 +117,8 @@ export function AnchoredMenuPortal(
         anchorEl?.focus({ preventScroll: true });
       };
       const onScroll = (event: Event) => {
-        const target = event.target as Node | null;
-        if (target && menuRef?.contains(target)) return;
+        const target = event.target;
+        if (target instanceof Node && menuRef?.contains(target)) return;
         props.onClose();
       };
       const onResize = () => props.onClose();

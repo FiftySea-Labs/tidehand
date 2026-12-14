@@ -46,3 +46,20 @@ test('computeAnchoredMenuPosition flips downward from preferPlacement="up" when 
   // Clamped to VIEWPORT_MARGIN (8) since 148 - 210 < 8
   assert.equal(pos.left, 8);
 });
+
+test('computeAnchoredMenuPosition respects maxHeight cap when deciding upward placement', () => {
+  const pos = computeAnchoredMenuPosition({
+    anchorRect: { top: 380, bottom: 408, left: 120, right: 148 },
+    menuWidth: 210,
+    menuHeight: 420,
+    maxHeight: 360,
+    viewportWidth: 1200,
+    viewportHeight: 800,
+    align: 'start',
+    preferPlacement: 'up',
+  });
+  // spaceAbove = 368 >= desiredHeight (min(420, 360) = 360), so it opens upward cleanly.
+  assert.equal(pos.openUpward, true);
+  assert.equal(pos.maxHeight, 360);
+  assert.equal(pos.top, 380 - 4 - 360);
+});

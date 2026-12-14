@@ -4,7 +4,7 @@
 
 Production forensics on TideHand Desktop `v0.1.15` (Electron `45.5.0`, macOS arm64) traced a reproducible white-screen crash when a user clicks **Share** on an assistant reply to open the two-choice share popover and then clicks anywhere on the reply body:
 
-1. **Crash signature**: Main process logged `Renderer process gone` (`reason: "crashed"`, `exitCode: 5`, Crashpad dump `d0dc3fc9-96b8-4ae6-bd86-7236ab1ac481.dmp`). On macOS arm64, `exitCode: 5` (`SIGTRAP` / `EXC_BREAKPOINT`) corresponds to a Chromium/Blink `CHECK()` trap (`brk #0` inside `Electron Framework`), NOT an unhandled JavaScript exception (which would have been caught by `AppErrorBoundary`).
+1. **Crash signature**: Main process logged `Renderer process gone` (`reason: "crashed"`, `exitCode: 5`, Crashpad minidump). On macOS arm64, `exitCode: 5` (`SIGTRAP` / `EXC_BREAKPOINT`) corresponds to a Chromium/Blink `CHECK()` trap (`brk #0` inside `Electron Framework`), NOT an unhandled JavaScript exception (which would have been caught by `AppErrorBoundary`).
 2. **Exact root cause**:
    - Settled transcript rows (`.message-bot:not(.is-streaming)` and `.message-user-row` in `src/renderer/features/bots/styles/transcript.css`) use `content-visibility: auto` for offscreen layout/paint virtualization.
    - Both `MessageSharePopoverButton` (`src/renderer/shared/execution/ConversationShareOverlay.tsx`) and the `More ⋯` overflow menus (`src/renderer/features/bots/MessageItem.tsx`) previously rendered inline `position: absolute` popovers inside the message row. Because `content-visibility: auto` implies `contain: layout style paint` (which clips overflow), `transcript.css` toggled `.message-user-row.is-menu-open, .message-bot.is-menu-open { content-visibility: visible; position: relative; z-index: 30; }`.
@@ -24,8 +24,9 @@ Production forensics on TideHand Desktop `v0.1.15` (Electron `45.5.0`, macOS arm
 
 ### 1. Upward Placement Support in `AnchoredMenuPortal`
 
-- Extend `computeAnchoredMenuPosition()` (`src/renderer/ui/anchored-menu-position.ts`) and `AnchoredMenuPortal` (`src/renderer/ui/AnchoredMenuPortal.tsx`) with an optional `preferPlacement?: 'up' | 'down'` (default `'down'` to preserve exact behavior for all existing callers).
-- When `preferPlacement === 'up'`, open upward when `spaceAbove >= menuHeight || spaceAbove > spaceBelow`, otherwise flip downward cleanly while clamping to viewport margins.
+- Extend `computeAnchoredMenuPosition()` (`src/renderer/ui/anchored-menu-position.ts`) and `AnchoredMenuPortal` (`src/renderer/ui/AnchoredMenuPortal.tsx`) with an optional `preferPlacement?: 'up' | 'down'` (default `'down'` to preserve exact behavior for all existing callers), comparing against `desiredHeight = Math.min(menuHeight, maxAllowed)` so scrollable menus with tall content still place accurately.
+- When `preferPlacement === 'up'`, open upward when `spaceAbove >= desiredHeight || spaceAbove > spaceBelow`, otherwise flip downward cleanly while clamping to viewport margins.
+- Close immediately inside `AnchoredMenuPortal` if `!anchorPoint && !anchorEl?.isConnected` so a detached trigger can never render at the default `(8px, 8px)` fallback coordinates.
 
 ### 2. Portalize Message Share & Overflow Menus and Remove `content-visibility` Toggling
 
@@ -46,10 +47,10 @@ Production forensics on TideHand Desktop `v0.1.15` (Electron `45.5.0`, macOS arm
   - Ignore `reason === 'clean-exit'`, app shutdown (`quitting`), or destroyed windows -> action `'ignore'`.
   - For crash #1 and #2 within the sliding window -> action `'auto_reload'`.
   - For crash #3+ within the sliding window -> action `'prompt'` (loop guard triggered).
-- Wire into `src/main/index.ts` inside `window.webContents.on('render-process-gone')`:
-  - Preserve the last known renderer route hash across reloads when available, falling back to `window.webContents.reload()` / reloading the desktop entry file so the user returns directly to their workspace instead of a blank screen.
-  - On `'auto_reload'`, schedule recovery after a brief `150ms` settle delay (guarded by `!quitting && !window.isDestroyed()`), and clear pending timers on window `closed`.
-  - On `'prompt'`, show a localized (`en` / `zh-CN`) `dialog.showMessageBox` allowing the user to **Reload window** (resetting the tracker) or **Close** without entering an infinite reload loop.
+- Wire into `src/main/index.ts` via `attachRendererCrashRecovery()`:
+  - Track the active renderer route on `did-navigate-in-page` (clearing `lastRoute` when returning to `#/`, stripping query strings before sanitizing, and accepting entity/library route characters `.` / `:`), and guard `window.loadURL` / `window.loadFile` with `.catch(...)` so mid-reload window closes never trigger unhandled rejections.
+  - Clear any pending reload timer on `did-start-loading`, when entering `'prompt'`, and on window `closed`.
+  - On `'prompt'`, show a localized (`en` / `zh-CN`) `dialog.showMessageBox` (attaching to `window` only when `window.isVisible()`) allowing the user to **Reload window** (resetting the tracker) or **Close** without entering an infinite reload loop.
 
 ## Failure Handling & Impact
 

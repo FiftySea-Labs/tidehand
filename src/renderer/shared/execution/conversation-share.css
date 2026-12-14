@@ -1,7 +1,6 @@
 /* Dual-mode conversation sharing: share popover, multi-select mode, floating bar, and preview modal */
 
 .msg-share-wrap {
-  position: relative;
   display: inline-flex;
   align-items: center;
 }

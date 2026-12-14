@@ -1,6 +1,8 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageItem } from '../../src/renderer/features/bots/MessageItem';
 import type { Bot, ConversationMessage } from '../../src/renderer/features/bots/live-types';
+import { MessageSharePopoverButton } from '../../src/renderer/shared/execution/ConversationShareOverlay';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 const sampleBot: Bot = {
@@ -204,5 +206,105 @@ describe('Desktop message Share & More popovers (portalized outside content-visi
     await flushUi();
     expect(document.body.querySelector('.anchored-menu-portal.msg-more-menu')).toBeNull();
     expect(userRow.classList.contains('is-menu-open')).toBe(false);
+  });
+
+  it('supports Share self-toggle, Share <-> More switching, outer scroll dismiss, and shareSelectMode reset', async () => {
+    const [selectMode, setSelectMode] = createSignal(false);
+
+    view = renderWithProviders(() => (
+      <MessageItem
+        bot={sampleBot}
+        message={makeMessage()}
+        shareSelectMode={selectMode()}
+        onReply={() => {}}
+        onFork={() => {}}
+        onRetry={() => {}}
+        onEditResend={() => {}}
+        onDelete={() => {}}
+        onPreviewAttachment={() => {}}
+        onShareText={() => {}}
+        onStartShareImage={() => {}}
+      />
+    ));
+    await flushUi();
+
+    const article = view.container.querySelector('article.message-bot') as HTMLElement;
+    const shareBtn = article.querySelector('.msg-share-wrap > button.msg-action-btn') as HTMLButtonElement;
+    const moreBtn = article.querySelector('.msg-action-more-btn') as HTMLButtonElement;
+
+    // Clicking Share twice toggles closed cleanly
+    shareBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.msg-share-menu')).not.toBeNull();
+    shareBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.msg-share-menu')).toBeNull();
+
+    // Opening Share then clicking More switches menus cleanly (Share closes on pointerdown, More opens)
+    shareBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.msg-share-menu')).not.toBeNull();
+    dispatchPointerDown(moreBtn);
+    moreBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.msg-share-menu')).toBeNull();
+    expect(document.body.querySelector('.msg-more-menu')).not.toBeNull();
+
+    // Outer scroll dismisses the open portal menu
+    window.dispatchEvent(new Event('scroll', { bubbles: true }));
+    await flushUi();
+    expect(document.body.querySelector('.msg-more-menu')).toBeNull();
+
+    // Entering and exiting shareSelectMode resets moreOpen so it never reopens on a detached anchor
+    moreBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.msg-more-menu')).not.toBeNull();
+    setSelectMode(true);
+    await flushUi();
+    expect(document.body.querySelector('.msg-more-menu')).toBeNull();
+    expect(article.classList.contains('is-menu-open')).toBe(false);
+    setSelectMode(false);
+    await flushUi();
+    expect(document.body.querySelector('.msg-more-menu')).toBeNull();
+  });
+
+  it('preserves active message share state across multiple MessageSharePopoverButton instances', async () => {
+    const [activeMsgId, setActiveMsgId] = createSignal<string | undefined>(undefined);
+    const bindOpenChange = (id: string) => (open: boolean) =>
+      setActiveMsgId((prev) => (open ? id : prev === id ? undefined : prev));
+
+    view = renderWithProviders(() => (
+      <div>
+        <div data-row="m1">
+          <MessageSharePopoverButton
+            onOpenChange={bindOpenChange('m1')}
+            onShareText={() => {}}
+            onShareLongImage={() => {}}
+          />
+        </div>
+        <div data-row="m2">
+          <MessageSharePopoverButton
+            onOpenChange={bindOpenChange('m2')}
+            onShareText={() => {}}
+            onShareLongImage={() => {}}
+          />
+        </div>
+      </div>
+    ));
+    await flushUi();
+
+    const btn1 = view.container.querySelector('[data-row="m1"] button') as HTMLButtonElement;
+    const btn2 = view.container.querySelector('[data-row="m2"] button') as HTMLButtonElement;
+
+    btn1.click();
+    await flushUi();
+    expect(activeMsgId()).toBe('m1');
+
+    // Clicking btn2 fires pointerdown outside btn1 (closing m1) then click on btn2 (opening m2)
+    dispatchPointerDown(btn2);
+    btn2.click();
+    await flushUi();
+    expect(activeMsgId()).toBe('m2');
+    expect(document.body.querySelectorAll('.msg-share-menu').length).toBe(1);
   });
 });

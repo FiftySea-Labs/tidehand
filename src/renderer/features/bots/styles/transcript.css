@@ -327,7 +327,6 @@ a.message-trigger-meta.is-link:focus-visible .icon {
   background: var(--accent-wash);
 }
 .msg-more-wrap {
-  position: relative;
   display: inline-flex;
 }
 .action-popover.msg-more-menu {

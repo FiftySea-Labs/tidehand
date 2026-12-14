@@ -1,5 +1,5 @@
 import { translateForMain } from '@tidehand/i18n/main';
-import { type BrowserWindow, dialog } from 'electron';
+import { type BrowserWindow, dialog, type MessageBoxOptions, type MessageBoxReturnValue } from 'electron';
 
 /**
  * Sliding-window renderer crash recovery policy and BrowserWindow attachment
@@ -68,8 +68,12 @@ export function createRendererCrashRecoveryTracker(options?: {
   };
 }
 
+export type CrashRecoveryWindowLike = Pick<BrowserWindow, 'isDestroyed' | 'isVisible' | 'close' | 'on'> & {
+  webContents: Pick<BrowserWindow['webContents'], 'on'>;
+};
+
 export function attachRendererCrashRecovery(options: {
-  window: BrowserWindow;
+  window: CrashRecoveryWindowLike;
   initialRoute?: string;
   sanitizeRoute: (raw: unknown) => string | undefined;
   loadRoute: (route?: string) => void;
@@ -77,17 +81,48 @@ export function attachRendererCrashRecovery(options: {
   getLanguage: () => 'en' | 'zh-CN';
   onFatal: (details: { reason: string; exitCode: number; errRef: string }) => void;
   onAutoReload: (info: { reason: string; attempt: number; maxAttempts: number }) => void;
+  windowMs?: number;
+  maxAutoReloads?: number;
+  reloadDelayMs?: number;
+  showMessageBox?: (
+    parent: CrashRecoveryWindowLike | undefined,
+    boxOptions: MessageBoxOptions,
+  ) => Promise<MessageBoxReturnValue>;
 }): void {
   const { window } = options;
   let lastRoute = options.sanitizeRoute(options.initialRoute);
-  const tracker = createRendererCrashRecoveryTracker();
+  const tracker = createRendererCrashRecoveryTracker({
+    windowMs: options.windowMs,
+    maxAutoReloads: options.maxAutoReloads,
+  });
+  const reloadDelayMs = options.reloadDelayMs ?? RENDERER_RELOAD_DELAY_MS;
+  const showMessageBox =
+    options.showMessageBox ??
+    ((parent, boxOptions) =>
+      parent ? dialog.showMessageBox(parent as BrowserWindow, boxOptions) : dialog.showMessageBox(boxOptions));
+
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   let promptOpen = false;
 
+  const clearReloadTimer = () => {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = undefined;
+    }
+  };
+
   window.webContents.on('did-navigate-in-page', (_event, url) => {
-    const nextRoute = options.sanitizeRoute(extractRouteFromRendererUrl(url));
+    const rawRoute = extractRouteFromRendererUrl(url);
+    if (rawRoute === undefined) {
+      lastRoute = undefined;
+      return;
+    }
+    const routePathOnly = rawRoute.split('?')[0];
+    const nextRoute = options.sanitizeRoute(routePathOnly);
     if (nextRoute !== undefined) lastRoute = nextRoute;
   });
+
+  window.webContents.on('did-start-loading', clearReloadTimer);
 
   window.webContents.on('render-process-gone', (_event, details) => {
     const errRef = `renderer/${details.reason.toUpperCase().replace(/[^A-Z0-9_.-]+/g, '_')}`;
@@ -104,28 +139,30 @@ export function attachRendererCrashRecovery(options: {
         attempt: decision.recentCount,
         maxAttempts: decision.maxAutoReloads,
       });
-      if (reloadTimer) clearTimeout(reloadTimer);
+      clearReloadTimer();
       reloadTimer = setTimeout(() => {
         reloadTimer = undefined;
         if (options.isQuitting() || window.isDestroyed()) return;
         options.loadRoute(lastRoute);
-      }, RENDERER_RELOAD_DELAY_MS);
+      }, reloadDelayMs);
       return;
     }
 
-    if (decision.action === 'prompt' && !promptOpen) {
+    if (decision.action === 'prompt') {
+      clearReloadTimer();
+      if (promptOpen) return;
       promptOpen = true;
       const t = translateForMain(options.getLanguage());
-      void dialog
-        .showMessageBox(window, {
-          type: 'error',
-          title: t('main.dialog.rendererCrashTitle'),
-          message: t('main.dialog.rendererCrashTitle'),
-          detail: t('main.dialog.rendererCrashDetail'),
-          buttons: [t('main.dialog.reloadWindow'), t('main.dialog.closeWindow')],
-          defaultId: 0,
-          cancelId: 1,
-        })
+      const boxOptions: MessageBoxOptions = {
+        type: 'error',
+        title: t('main.dialog.rendererCrashTitle'),
+        message: t('main.dialog.rendererCrashTitle'),
+        detail: t('main.dialog.rendererCrashDetail'),
+        buttons: [t('main.dialog.reloadWindow'), t('main.dialog.closeWindow')],
+        defaultId: 0,
+        cancelId: 1,
+      };
+      void showMessageBox(window.isVisible() ? window : undefined, boxOptions)
         .then(({ response }) => {
           promptOpen = false;
           if (options.isQuitting() || window.isDestroyed()) return;
@@ -142,10 +179,5 @@ export function attachRendererCrashRecovery(options: {
     }
   });
 
-  window.on('closed', () => {
-    if (reloadTimer) {
-      clearTimeout(reloadTimer);
-      reloadTimer = undefined;
-    }
-  });
+  window.on('closed', clearReloadTimer);
 }

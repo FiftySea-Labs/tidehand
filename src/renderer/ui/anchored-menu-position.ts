@@ -38,10 +38,11 @@ export function computeAnchoredMenuPosition(params: {
 
   const spaceBelow = Math.max(0, viewportHeight - anchorRect.bottom - ANCHOR_GAP - VIEWPORT_MARGIN);
   const spaceAbove = Math.max(0, anchorRect.top - ANCHOR_GAP - VIEWPORT_MARGIN);
+  const desiredHeight = Math.min(menuHeight, maxAllowed);
   const openUpward =
     preferPlacement === 'up'
-      ? spaceAbove >= menuHeight || spaceAbove > spaceBelow
-      : spaceBelow < menuHeight && spaceAbove > spaceBelow;
+      ? spaceAbove >= desiredHeight || spaceAbove > spaceBelow
+      : spaceBelow < desiredHeight && spaceAbove > spaceBelow;
 
   if (openUpward) {
     const maxHeight = Math.max(120, Math.min(maxAllowed, spaceAbove));
