@@ -1,3 +1,4 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { formatLocalizedSystemNotice, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import {
   buildAssistantFoldSummary,
@@ -6,8 +7,8 @@ import {
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
 import { deriveMessageTriggerMeta, normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import type { ControlActionRecord, Run } from '../../../shared/host';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
+import type { ControlActionRecord, Run, UiBlock } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
@@ -15,6 +16,7 @@ import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { Status, timestamp } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { MessageAttachmentGallery } from '../../shared/execution/MessageAttachmentGallery';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -57,6 +59,10 @@ export function MessageItem(props: {
   controlActions?: ControlActionRecord[];
   isLastUser?: boolean;
   isLatestAssistant?: boolean;
+  streaming?: boolean;
+  settledFromStream?: boolean;
+  botLiveState?: AvatarLiveState;
+  isStepCommittedConnection?: boolean;
   busy?: boolean;
   archived?: boolean;
   searchHit?: boolean;
@@ -139,8 +145,11 @@ export function MessageItem(props: {
     props.onEditResend(props.message, next);
   }
 
-  if (props.message.kind === 'delegation_result' && props.message.delegation) {
-    const d = props.message.delegation;
+  const initialKind = untrack(() => props.message.kind);
+  const initialRole = untrack(() => props.message.role);
+  const initialDelegation = untrack(() => props.message.delegation);
+  if (initialKind === 'delegation_result' && initialDelegation) {
+    const d = initialDelegation;
     const rawError = d.error?.trim() ?? '';
     const summaryText = () => {
       const excerpt = d.resultExcerpt?.trim();
@@ -188,8 +197,8 @@ export function MessageItem(props: {
     );
   }
 
-  if (props.message.kind === 'compaction' || props.message.role === 'system') {
-    const comp = props.message.compaction;
+  if (initialKind === 'compaction' || initialRole === 'system') {
+    const comp = untrack(() => props.message.compaction);
     return (
       <div class="compaction-marker">
         <button
@@ -216,7 +225,7 @@ export function MessageItem(props: {
     );
   }
 
-  if (props.message.role === 'user') {
+  if (initialRole === 'user') {
     const canShareUser = () => Boolean(props.message.text.trim() || props.message.attachments?.length);
     const hasUserOverflow = () =>
       Boolean(
@@ -228,7 +237,7 @@ export function MessageItem(props: {
     const userFoldInfo = createMemo(() =>
       shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
     );
-    const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
+    const mountedFresh = untrack(() => Date.now() - (props.message.createdAt ?? 0) < 6_000);
     const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
     const isUserShareSelecting = () => Boolean(props.shareSelectMode && canShareUser());
     return (
@@ -489,7 +498,7 @@ export function MessageItem(props: {
   }
 
   const uiBlocks = () => props.message.uiBlocks ?? props.run?.uiBlocks ?? [];
-  const assistantCollapsible = createMemo(() => isAssistantMessageCollapsible(props.message.text));
+  const assistantCollapsible = createMemo(() => !props.streaming && isAssistantMessageCollapsible(props.message.text));
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
   );
@@ -500,15 +509,29 @@ export function MessageItem(props: {
   const speechState = useSpeechTtsState();
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';
   const isPausedThis = () => isSpeakingThis() && speechState().status === 'paused';
-  const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
+  // Suppress entrance replay when a message starts streaming or settles in place from a stream.
+  const mountedFresh = untrack(
+    () => !props.streaming && !props.settledFromStream && Date.now() - (props.message.createdAt ?? 0) < 6_000,
+  );
   const triggerMeta = createMemo(
     () => normalizeMessageTriggerMeta(props.message.trigger) ?? deriveMessageTriggerMeta(props.run?.request),
   );
 
   const assistantDisplayText = () =>
-    formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language());
+    props.streaming
+      ? props.message.text
+      : formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language());
+  const hasVisibleBodyText = () => Boolean(props.streaming ? props.message.text : props.message.text.trim());
+  const showStreamingWait = () =>
+    Boolean(
+      props.streaming &&
+        !props.message.text &&
+        !uiBlocks().some((block) => block.kind === 'image_generation') &&
+        !props.run?.reasoning?.trim() &&
+        !(props.run?.steps?.length ?? 0),
+    );
   const canShareAssistant = () => Boolean(assistantDisplayText().trim() || props.message.attachments?.length);
-  const isAssistantShareSelecting = () => Boolean(props.shareSelectMode && canShareAssistant());
+  const isAssistantShareSelecting = () => Boolean(props.shareSelectMode && !props.streaming && canShareAssistant());
 
   return (
     <article
@@ -517,6 +540,8 @@ export function MessageItem(props: {
         'message-bot',
         {
           'is-fresh': mountedFresh,
+          'is-streaming': Boolean(props.streaming),
+          'is-latest-assistant': Boolean(props.isLatestAssistant || props.streaming),
           'is-search-hit': props.searchHit,
           'is-search-active': props.searchActive,
           'is-menu-open': moreOpen() || shareMenuOpen(),
@@ -552,11 +577,13 @@ export function MessageItem(props: {
           fallback={
             <>
               <div class="message-author">
-                <Avatar bot={props.bot} size="small" />
+                <Avatar bot={props.bot} size="small" state={props.streaming ? props.botLiveState : undefined} />
                 <strong>{props.bot.name}</strong>
                 <MessageTriggerAttribution trigger={triggerMeta()} runId={props.message.runId} />
-                <time>{timestamp(props.message.createdAt, language())}</time>
-                <Show when={isSpeakingThis()}>
+                <Show when={props.streaming} fallback={<time>{timestamp(props.message.createdAt, language())}</time>}>
+                  <Show when={props.run}>{(value) => <Status value={value().status} />}</Show>
+                </Show>
+                <Show when={!props.streaming && isSpeakingThis()}>
                   <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">
                     <span class="msg-speaking-dot" aria-hidden="true" />
                     <span>
@@ -571,14 +598,32 @@ export function MessageItem(props: {
                   </button>
                 </Show>
               </div>
-              <MessageSteps run={props.run} />
-              <Show when={props.message.text.trim()}>
+              <MessageSteps
+                run={props.run}
+                active={Boolean(props.streaming)}
+                hasFinalText={props.streaming ? Boolean(props.message.text.trim()) : undefined}
+              />
+              <Show
+                when={hasVisibleBodyText()}
+                fallback={
+                  <Show when={showStreamingWait()}>
+                    <div class="message-streaming-wait">
+                      <StreamingIndicator
+                        label={
+                          props.isStepCommittedConnection ? t('desktop.settingsModels.stepCommittedWaiting') : undefined
+                        }
+                      />
+                    </div>
+                  </Show>
+                }
+              >
                 <div class="message-bubble">
                   <MarkdownContent
-                    text={formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language())}
+                    text={assistantDisplayText()}
+                    streaming={Boolean(props.streaming)}
                     scopeKey={props.message.id}
                     workspaceOwner={{ kind: 'bot', id: props.bot.id }}
-                    disabled={props.archived || props.busy}
+                    disabled={props.archived || props.busy || props.streaming}
                     onA2uiAction={(act, summary, blockId) =>
                       props.onA2uiAction?.(props.message.id, act, summary, blockId)
                     }
@@ -652,61 +697,73 @@ export function MessageItem(props: {
         </Show>
         <Show when={uiBlocks().length > 0}>
           <div class="message-ui-blocks">
-            <For each={uiBlocks()}>
-              {(block) =>
-                block.kind === 'mcp_app' ? (
-                  <McpAppFrame
-                    botId={props.bot.id}
-                    sessionId={props.sessionId}
-                    block={block}
-                    onUserMessage={props.onMcpAppMessage}
-                  />
-                ) : block.kind === 'html_artifact' ? (
-                  <HtmlArtifactFrame
-                    title={block.title}
-                    html={block.html}
-                    initialHeight={block.height}
-                    defaultView="preview"
-                    onSendMessage={props.onMcpAppMessage}
-                    onInsertDraft={props.onInsertDraft}
-                    onNotice={props.onNotice}
-                  />
-                ) : block.kind === 'image_generation' ? (
-                  <ImageGenerationBlock
-                    block={block}
-                    botId={props.bot.id}
-                    onPreviewAttachment={props.onPreviewAttachment}
-                  />
-                ) : block.kind === 'mobile_actions' ? (
-                  <MobileActionsCard block={block} onNotice={props.onNotice} />
-                ) : block.kind === 'proactive_feedback' ? (
-                  <ProactiveFeedbackCard
-                    block={block}
-                    botId={props.bot.id}
-                    sessionId={props.sessionId}
-                    messageId={props.message.id}
-                    disabled={props.archived || props.busy}
-                    onNotice={props.onNotice}
-                  />
-                ) : (
-                  <A2uiCard
-                    block={block}
-                    scopeKey={props.message.id}
-                    persistenceTarget={{
-                      runId: props.message.runId,
-                      messageId: props.message.id,
-                      botId: props.bot.id,
-                      sessionId: props.sessionId,
-                    }}
-                    disabled={props.archived || props.busy}
-                    onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
-                  />
-                )
-              }
+            <For each={uiBlocks()} keyed={(block) => block.id || block.kind}>
+              {(blockAccessor) => (
+                <Switch>
+                  <Match when={blockAccessor().kind === 'mcp_app'}>
+                    <McpAppFrame
+                      botId={props.bot.id}
+                      sessionId={props.sessionId}
+                      block={blockAccessor() as Extract<UiBlock, { kind: 'mcp_app' }>}
+                      onUserMessage={props.onMcpAppMessage}
+                    />
+                  </Match>
+                  <Match when={blockAccessor().kind === 'html_artifact'}>
+                    <HtmlArtifactFrame
+                      title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
+                      html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
+                      initialHeight={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height}
+                      defaultView="preview"
+                      onSendMessage={props.onMcpAppMessage}
+                      onInsertDraft={props.onInsertDraft}
+                      onNotice={props.onNotice}
+                    />
+                  </Match>
+                  <Match when={blockAccessor().kind === 'image_generation'}>
+                    <ImageGenerationBlock
+                      block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
+                      botId={props.bot.id}
+                      onPreviewAttachment={props.onPreviewAttachment}
+                    />
+                  </Match>
+                  <Match when={blockAccessor().kind === 'mobile_actions'}>
+                    <MobileActionsCard
+                      block={blockAccessor() as Extract<UiBlock, { kind: 'mobile_actions' }>}
+                      onNotice={props.onNotice}
+                    />
+                  </Match>
+                  <Match when={blockAccessor().kind === 'proactive_feedback'}>
+                    <ProactiveFeedbackCard
+                      block={blockAccessor() as Extract<UiBlock, { kind: 'proactive_feedback' }>}
+                      botId={props.bot.id}
+                      sessionId={props.sessionId}
+                      messageId={props.message.id}
+                      disabled={props.archived || props.busy || props.streaming}
+                      onNotice={props.onNotice}
+                    />
+                  </Match>
+                  <Match when={blockAccessor().kind === 'a2ui'}>
+                    <A2uiCard
+                      block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
+                      scopeKey={props.message.id}
+                      persistenceTarget={{
+                        runId: props.message.runId,
+                        messageId: props.message.id,
+                        botId: props.bot.id,
+                        sessionId: props.sessionId,
+                      }}
+                      disabled={props.archived || props.busy || props.streaming}
+                      onAction={(act, summary, blockId) =>
+                        props.onA2uiAction?.(props.message.id, act, summary, blockId)
+                      }
+                    />
+                  </Match>
+                </Switch>
+              )}
             </For>
           </div>
         </Show>
-        <Show when={props.turnChangeSet && props.sessionId && props.onInspectDiff}>
+        <Show when={!props.streaming && props.turnChangeSet && props.sessionId && props.onInspectDiff}>
           <TurnChangesCard
             botId={props.bot.id}
             sessionId={props.sessionId!}
@@ -715,7 +772,7 @@ export function MessageItem(props: {
             onInspectDiff={(cs, initialFile) => props.onInspectDiff?.(cs, initialFile)}
           />
         </Show>
-        <Show when={(props.controlActions?.length ?? 0) > 0}>
+        <Show when={!props.streaming && (props.controlActions?.length ?? 0) > 0}>
           <AppliedActionList
             actions={props.controlActions ?? []}
             disabled={props.busy || props.archived}
@@ -724,7 +781,7 @@ export function MessageItem(props: {
             onReadyContinue={props.onReadyContinue}
           />
         </Show>
-        <Show when={!props.shareSelectMode}>
+        <Show when={!props.shareSelectMode && !props.streaming}>
           <div class="message-actions message-actions-bot">
             <button
               type="button"

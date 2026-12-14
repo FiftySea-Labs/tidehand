@@ -133,7 +133,7 @@
 .message-bot.is-streaming {
   animation: messageEnter var(--motion-enter) var(--ease-out) both;
 }
-.message-bot:not(.is-streaming) {
+.message-bot:not(.is-streaming):not(.is-latest-assistant) {
   content-visibility: auto;
   contain-intrinsic-size: auto 128px;
 }

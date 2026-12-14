@@ -76,6 +76,7 @@ export interface MobileGroupMessage {
   };
   text: string;
   attachments?: MobileChatAttachment[];
+  uiBlocks?: Array<Record<string, unknown>>;
   replyToMessageId?: string;
   replyPreview?: string;
   runId?: string;
@@ -83,6 +84,7 @@ export interface MobileGroupMessage {
     reason: 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
   };
   createdAt: number;
+  streaming?: boolean;
 }
 
 export function formatMobileBotMentionToken(bot: { id: string; name: string }): string {

@@ -18,6 +18,7 @@ import type {
   MobileFailedRunSummary,
 } from '../features/bots/botChatStore';
 import { projectStreamMessages } from '../features/bots/streamProjection';
+import type { MobileSettledRunActivity } from '../features/bots/streamSettleProjection';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import type {
   MobileBotGroup,
@@ -490,6 +491,8 @@ export function makeSessionUsageKey(hostId: string, sessionId: string): string {
   return `${hostId}:${sessionId}`;
 }
 
+const SETTLED_ACTIVITY_CAP = 30;
+
 export interface RunStreamStoreState extends DerivedRunIndexes {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
@@ -497,6 +500,7 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   failedRunBySession: Record<string, MobileFailedRunSummary>;
   dismissedFailedRunIds: ReadonlySet<string>;
   usageTickBySession: Record<string, number>;
+  settledRunActivityByRunId: Record<string, MobileSettledRunActivity>;
   syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
   setActiveEntityRuns: (runs: readonly ActiveEntityRunSummary[]) => void;
   removeActiveEntityRunByRunId: (runId: string) => void;
@@ -507,6 +511,7 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   ) => void;
   updateRunTargets: (updater: (prev: Record<string, RemoteRunTarget>) => Record<string, RemoteRunTarget>) => void;
   bumpSessionUsageTick: (sessionKey: string) => void;
+  recordSettledRunActivity: (activity: MobileSettledRunActivity) => void;
   clearActiveRuns: () => void;
   setSessionFailedRun: (sessionId: string, failed: MobileFailedRunSummary | null) => void;
   dismissSessionFailedRun: (sessionId: string, runId: string) => void;
@@ -524,6 +529,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
   failedRunBySession: {},
   dismissedFailedRunIds: new Set<string>(),
   usageTickBySession: {},
+  settledRunActivityByRunId: {},
   setActiveEntityRuns: (runs) => set({ activeEntityRuns: runs.length > 0 ? runs : EMPTY_ACTIVE_ENTITY_RUNS }),
   removeActiveEntityRunByRunId: (runId) =>
     set((state) => {
@@ -601,13 +607,26 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         },
       };
     }),
+  recordSettledRunActivity: (activity) =>
+    set((state) => {
+      const next = { ...state.settledRunActivityByRunId };
+      delete next[activity.runId];
+      next[activity.runId] = activity;
+      const keys = Object.keys(next);
+      while (keys.length > SETTLED_ACTIVITY_CAP) {
+        const oldest = keys.shift();
+        if (oldest) delete next[oldest];
+      }
+      return { settledRunActivityByRunId: next };
+    }),
   clearActiveRuns: () =>
     set((state) => {
       if (
         Object.keys(state.activeRuns).length === 0 &&
         Object.keys(state.runTargets).length === 0 &&
         state.activeEntityRuns.length === 0 &&
-        Object.keys(state.usageTickBySession).length === 0
+        Object.keys(state.usageTickBySession).length === 0 &&
+        Object.keys(state.settledRunActivityByRunId).length === 0
       ) {
         return state;
       }
@@ -620,6 +639,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         activeBotIds: new Set<string>(),
         activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
         usageTickBySession: {},
+        settledRunActivityByRunId: {},
       };
     }),
   setSessionFailedRun: (sessionId, failed) =>
@@ -842,6 +862,8 @@ export const useBotConversations = (botId: string | undefined): readonly MobileC
   useChatStore((s) => (botId ? (s.conversationsByBot[botId] ?? EMPTY_CONVERSATIONS) : EMPTY_CONVERSATIONS));
 export const useSessionStream = (sessionId: string | undefined): MobileActiveRunStream | undefined =>
   useRunStreamStore((s) => (sessionId ? s.activeRunsBySession[sessionId] : undefined));
+export const useSettledRunActivity = (runId: string | undefined): MobileSettledRunActivity | undefined =>
+  useRunStreamStore((s) => (runId ? s.settledRunActivityByRunId[runId] : undefined));
 export const useSessionUsageTick = (hostId: string | undefined, sessionId: string | undefined): number =>
   useRunStreamStore((s) =>
     hostId && sessionId ? (s.usageTickBySession[makeSessionUsageKey(hostId, sessionId)] ?? 0) : 0,
@@ -907,6 +929,7 @@ export function resetAllRemoteStores(): void {
     failedRunBySession: {},
     dismissedFailedRunIds: new Set<string>(),
     usageTickBySession: {},
+    settledRunActivityByRunId: {},
   });
   useFlowStore.setState({
     flows: [],

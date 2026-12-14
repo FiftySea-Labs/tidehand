@@ -1,5 +1,4 @@
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -15,32 +14,22 @@ import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
-import { ErrorNotice, Loading, Status } from '../../ui/live';
-import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { ErrorNotice, Loading } from '../../ui/live';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
-import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../shared/execution/failedTurnRecovery';
 import { persistFailedTurnDismiss } from './page/dismissFailedBotTurn';
-import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
-import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
-import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
-import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { AttentionItem } from '../operations/live-types';
 import { hasScopedPendingAskUser, resolveSessionDisplayActiveRun } from './page/session-attention-state';
-import { MarkdownContent } from '../../shared/execution/MarkdownContent';
-import { McpAppFrame } from '../../shared/execution/McpAppFrame';
-import { MessageSteps } from '../../shared/execution/MessageSteps';
+import { createDesktopBotRunStreamHold, projectBotTranscriptWithStream } from './page/transcript-stream-projection';
 import type { ModelDirectory } from '../settings/model-types';
-import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
-import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import { MessageItem } from './MessageItem';
 import { isInternalProactiveReflectionRun, isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
@@ -161,7 +150,6 @@ export function SecondarySessionPane(props: {
   });
   const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const activeRun = () => selectActiveSessionRun(sessionRuns(), activeRunStatuses);
-  const activeRunTrigger = createMemo(() => deriveMessageTriggerMeta(activeRun()?.request));
   const displayActiveRun = createMemo(() =>
     resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
       botId: props.bot.id,
@@ -187,6 +175,29 @@ export function SecondarySessionPane(props: {
     const current = activeRun();
     return current && !transcript().some((m) => m.runId === current.id && m.role === 'assistant') ? current.text : '';
   };
+  const streamHold = createDesktopBotRunStreamHold({
+    sessionKey: () => `${props.bot.id}:${props.sessionId}`,
+    activeRun: () => (inProgress() ? (displayActiveRun() ?? activeRun()) : undefined),
+    runsById: () => runsById(),
+    transcript: () => transcript(),
+  });
+  const unifiedItems = createMemo(() =>
+    projectBotTranscriptWithStream({
+      transcript: transcript(),
+      runsById: runsById(),
+      activeRun: inProgress() ? (displayActiveRun() ?? activeRun()) : undefined,
+      interim: interim(),
+      heldRun: streamHold.heldRun(),
+      streamedRunIds: streamHold.streamedRunIds,
+    }),
+  );
+  const effectiveLastAssistantId = createMemo(() => {
+    const items = unifiedItems();
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.message.role === 'assistant') return items[i]!.id;
+    }
+    return undefined;
+  });
   const lastUserMessageId = () => [...transcript()].reverse().find((m) => m.role === 'user')?.id;
   const userHistory = createMemo(() =>
     [...transcript()]
@@ -467,31 +478,36 @@ export function SecondarySessionPane(props: {
             <Loading active={messages.loading()} />
             <ErrorNotice error={messages.error()} onRetry={messages.refresh} />
             <Show
-              when={transcript().length || interim() || inProgress()}
+              when={unifiedItems().length > 0 || interim() || inProgress()}
               fallback={
                 <Show when={!messages.loading()}>
                   <Empty icon="chat" compact label={t('desktop.base.noConversation')} />
                 </Show>
               }
             >
-              <For each={transcript()}>
-                {(message) => (
+              <For each={unifiedItems()} keyed={(item) => item.id}>
+                {(item) => (
                   <MessageItem
                     bot={props.bot}
                     botsById={props.botsById}
                     sessionId={props.sessionId}
                     onSelectSession={props.onSelectSession}
-                    message={message}
-                    run={message.runId ? runsById().get(message.runId) : undefined}
+                    message={item().message}
+                    run={item().run}
+                    streaming={item().streaming}
+                    settledFromStream={item().settledFromStream}
+                    isLatestAssistant={item().id === effectiveLastAssistantId()}
                     turnChangeSet={
-                      message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined
-                    }
-                    controlActions={
-                      message.role === 'assistant' && message.runId
-                        ? controlActionsByRunId().get(message.runId)
+                      !item().streaming && item().message.role === 'assistant' && item().message.runId
+                        ? changeSetsByRunId().get(item().message.runId!)
                         : undefined
                     }
-                    isLastUser={message.id === lastUserMessageId()}
+                    controlActions={
+                      !item().streaming && item().message.role === 'assistant' && item().message.runId
+                        ? controlActionsByRunId().get(item().message.runId!)
+                        : undefined
+                    }
+                    isLastUser={item().id === lastUserMessageId()}
                     busy={inProgress()}
                     archived={props.bot.archived || session()?.archived}
                     onReply={(msg) => {
@@ -568,76 +584,6 @@ export function SecondarySessionPane(props: {
                   />
                 )}
               </For>
-
-              <Show when={interim() || inProgress()}>
-                <article class={['message-bot is-streaming', { 'has-trigger-boundary': Boolean(activeRunTrigger()) }]}>
-                  <div class="message-copy">
-                    <div class="message-author">
-                      <Avatar bot={props.bot} size="small" />
-                      <strong>{props.bot.name}</strong>
-                      <MessageTriggerAttribution trigger={activeRunTrigger()} runId={activeRun()?.id} />
-                      <Show when={displayActiveRun()}>{(v) => <Status value={v().status} />}</Show>
-                    </div>
-                    <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
-                    <Show
-                      when={interim()}
-                      fallback={
-                        <Show
-                          when={
-                            !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
-                            !activeRun()?.reasoning?.trim() &&
-                            !(activeRun()?.steps?.length ?? 0)
-                          }
-                        >
-                          <div class="message-streaming-wait">
-                            <StreamingIndicator />
-                          </div>
-                        </Show>
-                      }
-                    >
-                      <div class="message-bubble">
-                        <MarkdownContent text={interim()} streaming />
-                      </div>
-                    </Show>
-                    <Show when={(activeRun()?.uiBlocks?.length ?? 0) > 0}>
-                      <div class="message-ui-blocks">
-                        <For each={activeRun()?.uiBlocks}>
-                          {(block) =>
-                            block.kind === 'mcp_app' ? (
-                              <McpAppFrame
-                                botId={props.bot.id}
-                                sessionId={props.sessionId}
-                                block={block}
-                                onUserMessage={(text) => send(text, [])}
-                              />
-                            ) : block.kind === 'html_artifact' ? (
-                              <HtmlArtifactFrame
-                                title={block.title}
-                                html={block.html}
-                                initialHeight={block.height}
-                                defaultView="preview"
-                                onSendMessage={(text) => send(text, [])}
-                              />
-                            ) : block.kind === 'image_generation' ? (
-                              <ImageGenerationBlock
-                                block={block}
-                                botId={props.bot.id}
-                                onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
-                              />
-                            ) : block.kind === 'mobile_actions' ? (
-                              <MobileActionsCard block={block} onNotice={props.onNotice} />
-                            ) : block.kind === 'proactive_feedback' ? (
-                              <ProactiveFeedbackCard block={block} disabled onNotice={props.onNotice} />
-                            ) : (
-                              <A2uiCard block={block} disabled />
-                            )
-                          }
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-                </article>
-              </Show>
             </Show>
 
             <Show

@@ -9,6 +9,8 @@ export interface StreamProjectedMessage {
   kind?: string;
   compaction?: { beforeTokens?: number; afterTokens?: number; auto?: boolean };
   trigger?: MessageTriggerMeta;
+  attachments?: readonly unknown[];
+  uiBlocks?: readonly unknown[];
   createdAt?: number;
   streaming?: boolean;
   pending?: boolean;
@@ -28,6 +30,8 @@ function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next:
       prev.compaction?.beforeTokens === next.compaction?.beforeTokens &&
       prev.compaction?.afterTokens === next.compaction?.afterTokens &&
       prev.compaction?.auto === next.compaction?.auto &&
+      (prev.attachments?.length ?? 0) === (next.attachments?.length ?? 0) &&
+      (prev.uiBlocks?.length ?? 0) === (next.uiBlocks?.length ?? 0) &&
       prev.streaming === next.streaming &&
       prev.pending === next.pending &&
       prev.outboxStatus === next.outboxStatus &&
@@ -85,7 +89,9 @@ export interface GroupProjectedMessage {
     displayName: string;
   };
   runId?: string;
+  attachments?: readonly unknown[];
   uiBlocks?: readonly unknown[];
+  streaming?: boolean;
 }
 
 /**
@@ -106,6 +112,8 @@ export function projectGroupMessages<T extends GroupProjectedMessage>(
       prev.sender.displayName === next.sender.displayName &&
       prev.sender.botId === next.sender.botId &&
       prev.runId === next.runId &&
+      prev.streaming === next.streaming &&
+      (prev.attachments?.length ?? 0) === (next.attachments?.length ?? 0) &&
       (prev.uiBlocks?.length ?? 0) === (next.uiBlocks?.length ?? 0));
 
   if (previous.length === incoming.length) {

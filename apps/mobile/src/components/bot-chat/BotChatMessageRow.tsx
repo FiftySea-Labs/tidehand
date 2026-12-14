@@ -12,8 +12,11 @@ import type { MobileChatAttachment, MobileChatMessage } from '../../features/bot
 import type { MobileControlActionRecord } from '../../features/bots/controlAndInsightsStore';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
+import type { MobileStreamingMode } from '../../features/bots/modelSelection';
+import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from '../AppliedActionList';
 import { InteractiveUiBlockCard } from '../AttentionCard';
@@ -21,6 +24,8 @@ import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { Reicon } from '../Reicon';
 import { RichMessageContent } from '../RichMessageContent';
 import type { MobileResolvedLocalImage } from '../rich-content/MobileMarkdownImage';
+import { RunActivityPanel } from '../RunActivityPanel';
+import { StreamingIndicator } from '../StreamingIndicator';
 import { TurnChangesCard } from '../TurnChangesAndDiff';
 import { BotChatCompactionDivider } from './BotChatCompactionDivider';
 import { BotChatTriggerBoundary } from './BotChatTriggerBoundary';
@@ -41,6 +46,8 @@ export interface BotChatMessageRowProps {
   canCreateSession: boolean;
   allowManageV1: boolean;
   isStreaming: boolean;
+  streamingMode?: MobileStreamingMode;
+  hasInlineAttentions?: boolean;
   allowDownloadAttach: boolean;
   editableScheduleIds?: ReadonlySet<string>;
   artifacts: readonly MobileArtifactRecord[] | undefined;
@@ -94,6 +101,20 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
   const [assistantFolded, setAssistantFolded] = useState(false);
 
+  // Leaf-level Zustand subscription: only the single active streaming row subscribes to live
+  // token deltas, so historical rows receive `undefined` and never re-render while streaming.
+  const liveStream = useRunStreamStore((s) =>
+    msg.streaming && props.sessionId ? s.activeRunsBySession[props.sessionId] : undefined,
+  );
+  const settledActivity = useRunStreamStore((s) =>
+    !msg.streaming && msg.runId ? s.settledRunActivityByRunId[msg.runId] : undefined,
+  );
+  const isLiveRow = Boolean(msg.streaming && liveStream && isMobileActiveStreamingStatus(liveStream.status));
+  const rawAssistantText = isLiveRow && liveStream ? liveStream.text : msg.text;
+  const effectiveUiBlocks = isLiveRow && liveStream ? (liveStream.uiBlocks ?? []) : (msg.uiBlocks ?? []);
+  const effectiveTriggerRaw = isLiveRow && liveStream ? (liveStream.trigger ?? msg.trigger) : msg.trigger;
+  const activitySource = isLiveRow && liveStream ? liveStream : settledActivity;
+
   const handleToggleAssistantFolded = useCallback(
     (next: boolean) => {
       setAssistantFolded(next);
@@ -135,9 +156,15 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const displayText = useMemo(
     () =>
       msg.role === 'assistant'
-        ? formatLocalizedSystemNotice(msg.text, (msg as { systemNotice?: SystemNoticePayload }).systemNotice, language)
+        ? isLiveRow
+          ? rawAssistantText
+          : formatLocalizedSystemNotice(
+              rawAssistantText,
+              (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
+              language,
+            )
         : msg.text,
-    [language, msg],
+    [isLiveRow, language, msg, rawAssistantText],
   );
 
   const hasBotAndSession = Boolean(props.botId && props.sessionId);
@@ -230,9 +257,10 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const msgArtifacts = props.artifacts;
   const msgChanges = props.changes;
   const msgActions = props.actions;
-  const canFoldAssistant = isAssistantMessageCollapsible(msg.text);
-  const assistantSummary = canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(msg.text) : undefined;
-  const normalizedTrigger = normalizeMessageTriggerMeta(msg.trigger);
+  const canFoldAssistant = !isLiveRow && isAssistantMessageCollapsible(rawAssistantText);
+  const assistantSummary =
+    canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(rawAssistantText) : undefined;
+  const normalizedTrigger = normalizeMessageTriggerMeta(effectiveTriggerRaw);
   const turnBoundary = resolveAssistantTurnBoundary({
     prevMessage: props.prevMsg,
     trigger: normalizedTrigger,
@@ -247,8 +275,17 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
   );
 
+  const isWaitingLive =
+    isLiveRow && (liveStream?.status === 'waiting_approval' || liveStream?.status === 'waiting_input');
+  const hasActivity = Boolean(
+    activitySource &&
+      (activitySource.reasoningText || activitySource.steps.length > 0 || (activitySource.stepNotes?.length ?? 0) > 0),
+  );
+  const hasLiveBody = Boolean(rawAssistantText || hasActivity || effectiveUiBlocks.length > 0);
+  const showStreamingWait = Boolean(isLiveRow && !isWaitingLive && !props.hasInlineAttentions && !hasLiveBody);
+
   const isShareSelecting = Boolean(props.shareSelection?.active);
-  const canShareSelect = displayText.trim().length > 0 || Boolean(msg.attachments?.length);
+  const canShareSelect = !isLiveRow && (displayText.trim().length > 0 || Boolean(msg.attachments?.length));
   return (
     <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>
       <View style={[styles.messageRow, styles.assistantFlow]}>
@@ -256,8 +293,31 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           <BotChatTriggerBoundary
             boundary={turnBoundary}
             language={language}
-            timestampMs={msg.createdAt}
+            timestampMs={isLiveRow ? (liveStream?.startedAt ?? msg.createdAt) : msg.createdAt}
+            active={isLiveRow}
             onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
+          />
+        ) : null}
+        {showStreamingWait ? (
+          <View style={styles.streamingWaitRow} testID="chat.streamingWait">
+            <StreamingIndicator
+              label={
+                props.streamingMode === 'step-committed'
+                  ? tMobile(language, 'mobile.bots.stepCommittedWaiting')
+                  : undefined
+              }
+            />
+          </View>
+        ) : null}
+        {hasActivity && activitySource && !assistantSummary ? (
+          <RunActivityPanel
+            language={language}
+            reasoningText={activitySource.reasoningText}
+            steps={activitySource.steps}
+            stepNotes={activitySource.stepNotes}
+            active={isLiveRow}
+            hasFinalText={isLiveRow ? Boolean(rawAssistantText.trim()) : undefined}
+            runId={msg.runId}
           />
         ) : null}
         {assistantSummary ? (
@@ -342,18 +402,20 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                 </Pressable>
               </View>
             ) : null}
-            <RichMessageContent
-              text={displayText}
-              language={language}
-              selectable={!isShareSelecting}
-              onResolveLocalImage={props.onResolveLocalImage}
-              onSubmitA2ui={props.onSubmitA2ui}
-              onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
-              onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
-            />
+            {displayText ? (
+              <RichMessageContent
+                text={displayText}
+                language={language}
+                selectable={!isLiveRow && !isShareSelecting}
+                onResolveLocalImage={props.onResolveLocalImage}
+                onSubmitA2ui={props.onSubmitA2ui}
+                onRootLayout={!isLiveRow && props.trackOutline ? handleContentRootLayout : undefined}
+                onHeadingLayout={!isLiveRow && props.trackOutline ? handleHeadingLayout : undefined}
+              />
+            ) : null}
           </>
         )}
-        {msg.attachments?.length ? (
+        {!isLiveRow && msg.attachments?.length ? (
           <ChatAttachmentGallery
             attachments={msg.attachments}
             variant="assistant"
@@ -362,22 +424,23 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
             onOpenAttachment={props.onOpenAttachment}
           />
         ) : null}
-        {(msg.uiBlocks ?? []).map((block, idx) => (
+        {effectiveUiBlocks.map((block, idx) => (
           <InteractiveUiBlockCard
-            key={`${msg.id}-ui-${idx}`}
+            key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
             block={block}
             language={language}
             runId={msg.runId}
             messageId={msg.id}
             botId={props.botId}
             sessionId={props.sessionId}
+            disabled={isLiveRow}
             canDownloadAttachments={props.allowDownloadAttach}
             onDownloadAttachment={props.onDownloadAttachment}
             onSubmitA2ui={props.onSubmitA2ui}
             onProactiveFeedbackAction={props.onProactiveFeedbackAction}
           />
         ))}
-        {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
+        {!isLiveRow && msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
           <View style={styles.inlineChipRow}>
             {msgArtifacts.map((art) => (
               <Pressable
@@ -394,10 +457,12 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
             ))}
           </View>
         ) : null}
-        {msgChanges?.map((cs) => (
-          <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
-        ))}
-        {msg.runId && msgActions && msgActions.length > 0 ? (
+        {!isLiveRow
+          ? msgChanges?.map((cs) => (
+              <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
+            ))
+          : null}
+        {!isLiveRow && msg.runId && msgActions && msgActions.length > 0 ? (
           <AppliedActionList
             actions={msgActions}
             language={language}
@@ -407,7 +472,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
             onNotice={props.onNotice}
           />
         ) : null}
-        {!assistantSummary && !isShareSelecting ? (
+        {!isLiveRow && !assistantSummary && !isShareSelecting ? (
           <MessageActionBar
             actions={assistantPrimaryActions}
             align="left"
@@ -430,6 +495,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
 
 const styles = StyleSheet.create({
   messageRow: { marginBottom: 18 },
+  streamingWaitRow: { paddingVertical: 8 },
   assistantFlow: {
     gap: 10,
   },

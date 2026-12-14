@@ -118,6 +118,7 @@ import {
   handleInboxChangedTopicEvent,
   handleRunUsageTopicEvent,
   handleSettledRunTargetRefresh,
+  materializeOptimisticSettledTarget,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
 import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
@@ -408,6 +409,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       caught: MobileActiveRunStream,
     ) => {
       const target = runTargetRef.current.get(runId);
+      if (target && (caught.status === 'succeeded' || caught.status === 'partial')) {
+        materializeOptimisticSettledTarget({
+          runId,
+          target,
+          settledStatus: caught.status,
+          snap: caught,
+          setProjectedSessionMessages,
+          setProjectedGroupMessages,
+        });
+      }
       if (target?.kind === 'bot') {
         if (caught.status === 'failed' || caught.status === 'interrupted') {
           const triggerFields = deriveLiveFailedRunTriggerFields(caught.trigger);
@@ -426,8 +437,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           });
           clearRunTarget(runId);
           void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-        } else if (caught.status === 'succeeded') {
-          useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+        } else if (caught.status === 'succeeded' || caught.status === 'partial') {
+          if (caught.status === 'succeeded') useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
           clearRunTarget(runId);
           void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
           const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);

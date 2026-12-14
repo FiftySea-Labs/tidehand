@@ -15,6 +15,12 @@ import type {
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurnRecovery';
+import {
+  extractSettledRunActivity,
+  isMobileDeliverableSettledStream,
+  upsertOptimisticSettledBotMessage,
+  upsertOptimisticSettledGroupMessage,
+} from '../../features/bots/streamSettleProjection';
 import { toCacheableGroupMessages } from '../../features/cache/workspaceCacheBridge';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import type {
@@ -31,7 +37,13 @@ import type {
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
-import { makeSessionUsageKey, useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
+import {
+  makeSessionUsageKey,
+  useAttentionStore,
+  useChatStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
@@ -253,6 +265,53 @@ export function handleRunUsageTopicEvent(params: {
   return true;
 }
 
+/**
+ * Synchronously records settled run activity and materializes deliverable replies into the
+ * local session / group message store under deterministic `run:<runId>` before the active
+ * run target is cleared, preventing a blank-frame gap during the follow-up page fetch.
+ */
+export function materializeOptimisticSettledTarget(params: {
+  runId: string;
+  target: RunTarget;
+  settledStatus: string;
+  snap: MobileActiveRunStream | undefined;
+  setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
+  setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
+}): void {
+  const { runId, target, settledStatus, snap, setProjectedSessionMessages, setProjectedGroupMessages } = params;
+  const settledActivity = extractSettledRunActivity(snap);
+  if (settledActivity) {
+    useRunStreamStore.getState().recordSettledRunActivity(settledActivity);
+  }
+  if (!isMobileDeliverableSettledStream(settledStatus, snap) || !snap) return;
+
+  if (target.kind === 'bot') {
+    const currentMessages = useChatStore.getState().messagesBySession[target.sessionId] ?? [];
+    const nextMessages = upsertOptimisticSettledBotMessage(currentMessages, { runId, snap });
+    if (nextMessages !== currentMessages) {
+      setProjectedSessionMessages(target.sessionId, nextMessages);
+    }
+    return;
+  }
+
+  if (target.kind === 'group') {
+    const currentGroupMessages = useChatStore.getState().groupMessagesBySession[target.groupSessionId] ?? [];
+    const speaker = target.botId
+      ? useRosterStore.getState().bots.find((candidate) => candidate.id === target.botId)
+      : undefined;
+    const nextGroupMessages = upsertOptimisticSettledGroupMessage(currentGroupMessages, {
+      runId,
+      botId: target.botId,
+      botName: speaker?.name,
+      roundId: target.roundId,
+      snap,
+    });
+    if (nextGroupMessages !== currentGroupMessages) {
+      setProjectedGroupMessages(target.groupSessionId, nextGroupMessages);
+    }
+  }
+}
+
 export function handleSettledRunTargetRefresh(params: {
   ctx: HostTopicEventContext;
   runId: string;
@@ -262,8 +321,9 @@ export function handleSettledRunTargetRefresh(params: {
   clearRunTarget: (runId: string) => void;
 }): void {
   const { ctx, runId, target, payload, snap, clearRunTarget } = params;
+  const settledStatus = typeof payload.status === 'string' ? payload.status : (snap?.status ?? 'succeeded');
+
   if (target.kind === 'bot') {
-    const settledStatus = typeof payload.status === 'string' ? payload.status : (snap?.status ?? 'succeeded');
     if (settledStatus === 'failed' || settledStatus === 'interrupted') {
       const errCode =
         typeof payload.error === 'string' && payload.error.trim()
@@ -291,6 +351,16 @@ export function handleSettledRunTargetRefresh(params: {
       useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
     }
   }
+
+  materializeOptimisticSettledTarget({
+    runId,
+    target,
+    settledStatus,
+    snap,
+    setProjectedSessionMessages: ctx.setProjectedSessionMessages,
+    setProjectedGroupMessages: ctx.setProjectedGroupMessages,
+  });
+
   clearRunTarget(runId);
   if (target.kind === 'bot') {
     const prevEtag = ctx.pageEtagBySessionRef.current.get(target.sessionId);

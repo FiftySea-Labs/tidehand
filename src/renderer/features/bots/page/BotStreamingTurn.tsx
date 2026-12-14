@@ -1,21 +1,10 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo } from 'solid-js';
 import type { Run } from '../../../../shared/host';
-import { usePreferences } from '../../../i18n/preferences';
-import { A2uiCard } from '../../../shared/execution/A2uiCard';
-import { HtmlArtifactFrame } from '../../../shared/execution/HtmlArtifactFrame';
-import { ImageGenerationBlock } from '../../../shared/execution/ImageGenerationBlock';
-import { MarkdownContent } from '../../../shared/execution/MarkdownContent';
-import { McpAppFrame } from '../../../shared/execution/McpAppFrame';
-import { MessageSteps } from '../../../shared/execution/MessageSteps';
-import { MobileActionsCard } from '../../../shared/execution/MobileActionsCard';
-import { ProactiveFeedbackCard } from '../../../shared/execution/ProactiveFeedbackCard';
-import { Status } from '../../../ui/live';
-import { StreamingIndicator } from '../../../ui/StreamingIndicator';
-import { Avatar } from '../Avatar';
-import { MessageTriggerAttribution } from '../MessageTriggerAttribution';
-import type { AttachmentMeta, Bot } from '../live-types';
+import { MessageItem } from '../MessageItem';
+import type { AttachmentMeta, Bot, ConversationMessage } from '../live-types';
+import { deterministicRunMessageId } from './transcript-stream-projection';
 
 export interface BotStreamingTurnProps {
   bot: Bot;
@@ -30,81 +19,49 @@ export interface BotStreamingTurnProps {
   onNotice: (text: string) => void;
 }
 
+const NOOP = () => {};
+
+/**
+ * Compatibility wrapper around unified `MessageItem` in streaming mode.
+ * Production transcripts project streaming runs directly into keyed `<For>` lists
+ * so turns transition from streaming to finalized without unmounting.
+ */
 export function BotStreamingTurn(props: BotStreamingTurnProps) {
-  const { t } = usePreferences();
-  const triggerMeta = createMemo(() => deriveMessageTriggerMeta(props.activeRun?.request));
+  const syntheticMessage = createMemo<ConversationMessage>(() => {
+    const run = props.activeRun;
+    const trigger = deriveMessageTriggerMeta(run?.request);
+    return {
+      id: run ? deterministicRunMessageId(run.id) : 'run:streaming',
+      seq: Number.MAX_SAFE_INTEGER,
+      role: 'assistant',
+      text: props.interim,
+      runId: run?.id,
+      createdAt: run?.startedAt ?? run?.createdAt ?? Date.now(),
+      ...(run?.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+      ...(trigger ? { trigger } : {}),
+    };
+  });
 
   return (
-    <article class={['message-bot is-streaming', { 'has-trigger-boundary': Boolean(triggerMeta()) }]}>
-      <div class="message-copy">
-        <div class="message-author">
-          <Avatar bot={props.bot} size="small" state={props.botLiveState} />
-          <strong>{props.bot.name}</strong>
-          <MessageTriggerAttribution trigger={triggerMeta()} runId={props.activeRun?.id} />
-          <Show when={props.activeRun}>{(value) => <Status value={value().status} />}</Show>
-        </div>
-        <MessageSteps run={props.activeRun} active hasFinalText={Boolean(props.interim.trim())} />
-        <Show
-          when={props.interim}
-          fallback={
-            <Show
-              when={
-                !props.activeRun?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
-                !props.activeRun?.reasoning?.trim() &&
-                !(props.activeRun?.steps?.length ?? 0)
-              }
-            >
-              <div class="message-streaming-wait">
-                <StreamingIndicator
-                  label={props.isStepCommittedConnection ? t('desktop.settingsModels.stepCommittedWaiting') : undefined}
-                />
-              </div>
-            </Show>
-          }
-        >
-          <div class="message-bubble">
-            <MarkdownContent text={props.interim} streaming />
-          </div>
-        </Show>
-        <Show when={(props.activeRun?.uiBlocks?.length ?? 0) > 0}>
-          <div class="message-ui-blocks">
-            <For each={props.activeRun?.uiBlocks}>
-              {(block) =>
-                block.kind === 'mcp_app' ? (
-                  <McpAppFrame
-                    botId={props.bot.id}
-                    sessionId={props.sessionId}
-                    block={block}
-                    onUserMessage={props.onSendMessage}
-                  />
-                ) : block.kind === 'html_artifact' ? (
-                  <HtmlArtifactFrame
-                    title={block.title}
-                    html={block.html}
-                    initialHeight={block.height}
-                    defaultView="preview"
-                    onSendMessage={props.onSendMessage}
-                    onInsertDraft={props.onInsertDraft}
-                    onNotice={props.onNotice}
-                  />
-                ) : block.kind === 'image_generation' ? (
-                  <ImageGenerationBlock
-                    block={block}
-                    botId={props.bot.id}
-                    onPreviewAttachment={props.onPreviewAttachment}
-                  />
-                ) : block.kind === 'mobile_actions' ? (
-                  <MobileActionsCard block={block} onNotice={props.onNotice} />
-                ) : block.kind === 'proactive_feedback' ? (
-                  <ProactiveFeedbackCard block={block} disabled onNotice={props.onNotice} />
-                ) : (
-                  <A2uiCard block={block} disabled />
-                )
-              }
-            </For>
-          </div>
-        </Show>
-      </div>
-    </article>
+    <MessageItem
+      bot={props.bot}
+      sessionId={props.sessionId}
+      message={syntheticMessage()}
+      run={props.activeRun}
+      streaming
+      settledFromStream
+      isLatestAssistant
+      botLiveState={props.botLiveState}
+      isStepCommittedConnection={props.isStepCommittedConnection}
+      onReply={NOOP}
+      onFork={NOOP}
+      onRetry={NOOP}
+      onEditResend={NOOP}
+      onDelete={NOOP}
+      onPreviewAttachment={props.onPreviewAttachment}
+      onMcpAppMessage={props.onSendMessage}
+      onInsertDraft={props.onInsertDraft}
+      onNotice={props.onNotice}
+    />
   );
 }

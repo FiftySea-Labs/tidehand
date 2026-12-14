@@ -7,29 +7,30 @@ import {
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { LegendList } from '@legendapp/list';
-import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
+import { useShallow } from 'zustand/react/shallow';
+import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { resolveMobileFailedTurnEditableUserMessage } from '../features/bots/failedTurnRecovery';
-import type { MobileStreamingMode } from '../features/bots/modelSelection';
-import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
+import {
+  buildDisplayBotMessages,
+  isMobileActiveStreamingStatus,
+  type MobileLiveBotRowIdentity,
+} from '../features/bots/streamSettleProjection';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import {
   useFlowStore,
   useRosterStore,
+  useRunStreamStore,
   useSessionFailedRun,
   useSessionQueued,
-  useSessionStream,
 } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
-import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
+import { AttentionCard } from './AttentionCard';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
-import { RichMessageContent } from './RichMessageContent';
-import { RunActivityPanel } from './RunActivityPanel';
-import { StreamingIndicator } from './StreamingIndicator';
 import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
 
@@ -41,13 +42,15 @@ const messageItemType = (item: MobileChatMessage): string => {
   if (item.role === 'user') {
     return item.attachments?.length ? 'user-media' : 'user-text';
   }
-  if (item.trigger) return item.uiBlocks?.length ? 'assistant-triggered-rich' : 'assistant-triggered';
-  return item.uiBlocks?.length ? 'assistant-rich' : 'assistant-text';
+  // Keep a single stable item type across streaming and settled assistant turns
+  // so LegendList never tears down the row when uiBlocks or trigger metadata settles.
+  return 'assistant';
 };
 
 /**
- * Isolated streaming & queue tail component subscribing directly to Zustand so
- * live token deltas never re-render historical message rows or the composer.
+ * Isolated tail chrome component for failed turns, inline approvals/inputs, and queued
+ * messages. Active streaming text now lives in the unified `LegendList` row (`run:<runId>`)
+ * so completion transitions in place with zero unmount/remount.
  */
 const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   botId: string;
@@ -56,15 +59,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   lastMessage?: MobileChatMessage;
   editableScheduleIds?: ReadonlySet<string>;
   language: MobileLanguage;
-  streamingMode?: MobileStreamingMode;
-  allowDownloadAttach: boolean;
+  isStreaming: boolean;
   inlineAttentions: readonly MobileAttentionItem[];
   inlineAttentionOmitThroughRunIds?: ReadonlySet<string> | readonly string[];
-  onDownloadAttachment: (
-    attachmentId: string,
-    owner?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
@@ -94,11 +91,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onDismissFailedRun?: (runId: string) => void;
   onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
   onNotice: (text: string) => void;
-  navController?: MobileChatNavController;
 }) {
   const { theme } = useMobileTheme();
   const rosterBots = useRosterStore((s) => s.bots);
-  const sessionStream = useSessionStream(props.sessionId);
   const failedRun = useSessionFailedRun(props.sessionId);
   const queuedItems = useSessionQueued(props.sessionId);
   const lastNotifiedFailedRunRef = useRef<string | null>(null);
@@ -133,25 +128,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     }
   }, [failedRun]);
 
-  const isWaiting = sessionStream?.status === 'waiting_approval' || sessionStream?.status === 'waiting_input';
-  const isStreaming =
-    sessionStream?.status === 'running' ||
-    sessionStream?.status === 'queued' ||
-    sessionStream?.status === 'preparing' ||
-    isWaiting;
-
-  const hasLiveBody = Boolean(
-    sessionStream &&
-      isStreaming &&
-      (sessionStream.text ||
-        sessionStream.reasoningText ||
-        sessionStream.steps.length > 0 ||
-        (sessionStream.stepNotes?.length ?? 0) > 0 ||
-        sessionStream.uiBlocks?.length),
-  );
-
-  const showStreamingWait = Boolean(isStreaming && !isWaiting && attentionCount === 0 && !hasLiveBody);
-  const showFailedCard = Boolean(failedRun && !isStreaming);
+  const showFailedCard = Boolean(failedRun && !props.isStreaming);
   const editableFailedUserMessage = useMemo(
     () => (showFailedCard && failedRun ? resolveMobileFailedTurnEditableUserMessage(failedRun, props.messages) : null),
     [failedRun, props.messages, showFailedCard],
@@ -172,95 +149,13 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         })
       : null;
   const canOpenFailedTrigger = Boolean(props.onOpenTriggerDetail && failedTrigger && failedRun?.runId);
-  const liveTrigger = sessionStream ? normalizeMessageTriggerMeta(sessionStream.trigger) : undefined;
-  const isDuplicateSettledTail = Boolean(
-    sessionStream && props.lastMessage?.role === 'assistant' && props.lastMessage.runId === sessionStream.runId,
-  );
-  const showLiveTriggerHeaderOnly = Boolean(
-    isStreaming && !showStreamingWait && !hasLiveBody && sessionStream && liveTrigger && !isDuplicateSettledTail,
-  );
-  const liveBoundary =
-    (showStreamingWait || hasLiveBody || showLiveTriggerHeaderOnly) && sessionStream && !isDuplicateSettledTail
-      ? resolveAssistantTurnBoundary({
-          prevMessage: props.lastMessage,
-          trigger: liveTrigger,
-          hasPrecedingMessage: Boolean(props.lastMessage),
-        })
-      : null;
-  const canOpenLiveTrigger = Boolean(props.onOpenTriggerDetail && liveTrigger && sessionStream?.runId);
 
-  if (
-    !hasLiveBody &&
-    !showStreamingWait &&
-    !showLiveTriggerHeaderOnly &&
-    !showFailedCard &&
-    props.inlineAttentions.length === 0 &&
-    queuedItems.length === 0
-  ) {
+  if (!showFailedCard && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
     return null;
   }
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
-      {showStreamingWait || hasLiveBody || showLiveTriggerHeaderOnly ? (
-        <View style={styles.assistantFlow}>
-          {liveBoundary?.showBoundary ? (
-            <BotChatTriggerBoundary
-              boundary={liveBoundary}
-              language={props.language}
-              timestampMs={sessionStream?.startedAt}
-              active={isStreaming}
-              onPressTrigger={
-                canOpenLiveTrigger && sessionStream
-                  ? (trigger) => props.onOpenTriggerDetail?.({ trigger, runId: sessionStream.runId })
-                  : undefined
-              }
-            />
-          ) : null}
-          {showStreamingWait ? (
-            <View style={styles.streamingWaitRow} testID="chat.streamingWait">
-              <StreamingIndicator
-                label={
-                  props.streamingMode === 'step-committed'
-                    ? tMobile(props.language, 'mobile.bots.stepCommittedWaiting')
-                    : undefined
-                }
-              />
-            </View>
-          ) : null}
-          {hasLiveBody && sessionStream ? (
-            <>
-              <RunActivityPanel
-                language={props.language}
-                reasoningText={sessionStream.reasoningText}
-                steps={sessionStream.steps}
-                stepNotes={sessionStream.stepNotes}
-                active={isStreaming}
-                hasFinalText={Boolean(sessionStream.text?.trim())}
-                runId={sessionStream.runId}
-              />
-              {sessionStream.text ? (
-                <RichMessageContent text={sessionStream.text} language={props.language} selectable={false} />
-              ) : null}
-              {(sessionStream.uiBlocks ?? []).map((block, idx) => (
-                <InteractiveUiBlockCard
-                  key={`live-ui-${idx}`}
-                  block={block}
-                  language={props.language}
-                  runId={sessionStream.runId}
-                  botId={props.botId}
-                  sessionId={props.sessionId}
-                  disabled={isStreaming}
-                  canDownloadAttachments={props.allowDownloadAttach}
-                  onDownloadAttachment={props.onDownloadAttachment}
-                  onSubmitA2ui={props.onSubmitA2ui}
-                />
-              ))}
-            </>
-          ) : null}
-        </View>
-      ) : null}
-
       {showFailedCard && failedRun ? (
         <View style={{ gap: 10 }}>
           {failedBoundary?.showBoundary ? (
@@ -514,6 +409,25 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     [props.allowEditSchedule, schedules],
   );
 
+  // Subscribe only to stable active-run identity (never text/reasoning/steps) so per-token
+  // streaming deltas never re-render the list container or historical rows.
+  const liveRowIdentity = useRunStreamStore(
+    useShallow((s): MobileLiveBotRowIdentity | null => {
+      const stream = props.sessionId ? s.activeRunsBySession[props.sessionId] : undefined;
+      if (!stream || !isMobileActiveStreamingStatus(stream.status)) return null;
+      return {
+        runId: stream.runId,
+        startedAt: stream.startedAt,
+        trigger: stream.trigger,
+      };
+    }),
+  );
+  const displayMessages = useMemo(
+    () => buildDisplayBotMessages(props.messages, liveRowIdentity),
+    [liveRowIdentity, props.messages],
+  );
+  const hasInlineAttentions = props.inlineAttentions.length > 0;
+
   const contentContainerStyle = useMemo(
     () => ({
       paddingTop: props.topPadding,
@@ -545,19 +459,26 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
 
   const renderMessage = useCallback(
     ({ item: msg, index }: { item: MobileChatMessage; index: number }) => {
-      const prevMsg = index > 0 ? props.messages[index - 1] : undefined;
+      const prevMsg = index > 0 ? displayMessages[index - 1] : undefined;
       const msgArtifacts = msg.runId ? props.artifactsByRun[msg.runId] : undefined;
       const downloadingForRow =
         props.artifactDownloadProgress && msgArtifacts?.some((a) => a.id === props.artifactDownloadProgress?.artifactId)
           ? props.artifactDownloadProgress
           : null;
       const trackOutline = Boolean(
-        navController && msg.role === 'assistant' && navController.getOutlineForMessage(msg.id).length >= 2,
+        !msg.streaming &&
+          navController &&
+          msg.role === 'assistant' &&
+          navController.getOutlineForMessage(msg.id).length >= 2,
       );
       return (
         <View
           style={centeredColumnStyle}
-          onLayout={navController ? (e) => navController.onRowLayout(msg.id, e.nativeEvent.layout.height) : undefined}
+          onLayout={
+            !msg.streaming && navController
+              ? (e) => navController.onRowLayout(msg.id, e.nativeEvent.layout.height)
+              : undefined
+          }
         >
           <BotChatMessageRow
             msg={msg}
@@ -571,6 +492,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             canCreateSession={props.canCreateSession}
             allowManageV1={props.allowManageV1}
             isStreaming={props.isStreaming}
+            streamingMode={props.streamingMode}
+            hasInlineAttentions={hasInlineAttentions}
             allowDownloadAttach={props.allowDownloadAttach}
             editableScheduleIds={editableScheduleIds}
             artifacts={msgArtifacts}
@@ -610,7 +533,9 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     [
       adaptive.userBubbleMaxWidth,
       centeredColumnStyle,
+      displayMessages,
       editableScheduleIds,
+      hasInlineAttentions,
       navController,
       props.actionsByRunId,
       props.allowDownloadAttach,
@@ -624,7 +549,6 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.changesByMessageId,
       props.isStreaming,
       props.language,
-      props.messages,
       props.onDownloadAttachment,
       props.onEditMessage,
       props.onNotice,
@@ -647,6 +571,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.ownerAccess,
       props.sessionId,
       props.shareSelection,
+      props.streamingMode,
     ],
   );
 
@@ -716,12 +641,9 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           lastMessage={lastMessage}
           editableScheduleIds={editableScheduleIds}
           language={props.language}
-          streamingMode={props.streamingMode}
-          allowDownloadAttach={props.allowDownloadAttach}
+          isStreaming={props.isStreaming}
           inlineAttentions={props.inlineAttentions}
           inlineAttentionOmitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
-          onDownloadAttachment={props.onDownloadAttachment}
-          onSubmitA2ui={props.onSubmitA2ui}
           onRespondAttention={props.onRespondAttention}
           onUpgradeTrusted={props.onUpgradeTrusted}
           onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
@@ -748,15 +670,14 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       centeredColumnStyle,
       editableScheduleIds,
       lastMessage,
-      props.allowDownloadAttach,
       props.botId,
       props.inlineAttentions,
       props.inlineAttentionOmitThroughRunIds,
+      props.isStreaming,
       props.language,
       props.messages,
       props.onCancelRun,
       props.onDismissFailedRun,
-      props.onDownloadAttachment,
       props.onEditFailedUserMessage,
       props.onInspectFailedRun,
       props.onLoadAttentionFullPayload,
@@ -771,19 +692,17 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.hasSessionModelOverride,
       props.onResetModelAndRetryFailedRun,
       props.onRetryFailedRun,
-      props.onSubmitA2ui,
       props.onUpdateQueuedMessage,
       props.onUpgradeTrusted,
       props.retryingFailedRunId,
       props.sessionId,
-      props.streamingMode,
     ],
   );
 
   return (
     <LegendList
       ref={props.listRef}
-      data={props.messages as MobileChatMessage[]}
+      data={displayMessages as MobileChatMessage[]}
       extraData={props.shareSelection}
       keyExtractor={messageKeyExtractor}
       getItemType={messageItemType}
@@ -812,10 +731,6 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
 
 const styles = StyleSheet.create({
   stream: { flex: 1 },
-  streamingWaitRow: { paddingVertical: 8 },
-  assistantFlow: {
-    gap: 10,
-  },
   loadMoreBtn: {
     alignSelf: 'center',
     paddingHorizontal: 16,
