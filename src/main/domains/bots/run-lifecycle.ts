@@ -3,16 +3,7 @@ import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
-import type {
-  Item,
-  PreparedRun,
-  PromptMessage,
-  PromptPart,
-  Run,
-  Store,
-  SystemSegments,
-  ToolDefinition,
-} from '../../../shared/host';
+import type { Item, PreparedRun, PromptPart, Run, Store, SystemSegments, ToolDefinition } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
@@ -75,6 +66,7 @@ import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proacti
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
+import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
   formatRuntimeEnvironmentContext,
@@ -263,32 +255,6 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           ? Math.max(0, Math.min(80, Math.trunc(historyScope)))
           : undefined;
 
-    const byId = new Map(messages.map((message) => [message.id, message]));
-    const answered = new Set(messages.flatMap((message) => (message.userMessageId ? [message.userMessageId] : [])));
-    const answeredRunAnchor = new Map<string, Message | undefined>();
-    for (const message of messages) {
-      if (message.role !== 'assistant' || !message.runId) continue;
-      const originalUser = message.userMessageId ? byId.get(message.userMessageId) : undefined;
-      if (!answeredRunAnchor.has(message.runId) || (!answeredRunAnchor.get(message.runId) && originalUser)) {
-        answeredRunAnchor.set(message.runId, originalUser);
-      }
-    }
-    const prior = messages.filter((message) => {
-      if (message.role === 'system') return false;
-      if (sameRunCompanionIds.has(message.id)) return false;
-      const isAnsweredRunUser =
-        message.role === 'user' && Boolean(message.runId && answeredRunAnchor.has(message.runId));
-      const authorMessage = message.userMessageId
-        ? byId.get(message.userMessageId)
-        : isAnsweredRunUser && message.runId
-          ? answeredRunAnchor.get(message.runId)
-          : undefined;
-      const position = authorMessage ?? message;
-      if (ownMessage && position.seq >= ownMessage.seq) return false;
-      if (!ownMessage && position.createdAt > attemptTime) return false;
-      return message.role === 'assistant' || answered.has(message.id) || isAnsweredRunUser;
-    });
-
     const openItem =
       isSchedule && typeof run.request.origin?.scheduleId === 'string'
         ? store.get<Item & { text: string }>('schedule_open_items', session.id + ':' + run.request.origin.scheduleId)
@@ -319,6 +285,19 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const explicitSelection = subagentSelection ?? activeSelection ?? savedDefaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, explicitSelection, 'bot', dataRoot);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+
+    const { prior, answeredMessageIds, answeredRunIds, retainedUnansweredRuns, lastCompletedInteractiveSeq } =
+      buildPriorBotHistory({
+        store,
+        currentRun: run,
+        messages,
+        ownMessage,
+        attemptTime,
+        sameRunCompanionIds,
+        compactionCoveredUntilSeq: compaction?.coveredUntilSeq,
+        includeUnanswered: historyScope !== 'none',
+        enforcePrincipalMatch: nonOwnerRun || isGroupChannel,
+      });
     const sessionMode =
       nonOwnerRun ||
       isGroupChannel ||
@@ -692,56 +671,21 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ]);
     }
 
-    let historyHasImages = false;
-    const coalescedHistory: PromptMessage[] = [];
-    const coalescedHistoryIdGroups: string[][] = [];
-    const coalescedHistoryMaxSeqs: number[] = [];
-    for (const message of selectedHistory.history) {
-      const role = message.role as 'user' | 'assistant';
-      const content = renderMentionDisplayText(message.text);
-      let imageParts: PromptPart[] | undefined;
-      if (role === 'user' && attachments && message.attachments?.length) {
-        const imgIds = message.attachments
-          .filter((att) => att.kind === 'image' || att.mimeType?.startsWith('image/'))
-          .map((att) => att.id);
-        if (imgIds.length > 0) {
-          const resolvedHist = attachments.resolveForPrompt(bot.id, imgIds);
-          const imgs = resolvedHist.parts.filter((part: PromptPart) => part.type === 'image');
-          if (imgs.length > 0) {
-            imageParts = imgs;
-            historyHasImages = true;
-          }
-        }
-      }
-      const prev = coalescedHistory[coalescedHistory.length - 1];
-      if (prev && prev.role === role) {
-        prev.content = `${prev.content}\n\n${content}`;
-        if (prev.parts?.length) {
-          const updatedParts: PromptPart[] = prev.parts.map((part, idx) =>
-            idx === 0 && part.type === 'text' ? { type: 'text', text: prev.content } : part,
-          );
-          if (updatedParts[0]?.type !== 'text') {
-            updatedParts.unshift({ type: 'text', text: prev.content });
-          }
-          prev.parts = imageParts?.length ? [...updatedParts, ...imageParts] : updatedParts;
-        } else if (imageParts?.length) {
-          prev.parts = [{ type: 'text', text: prev.content }, ...imageParts];
-        }
-        coalescedHistoryIdGroups[coalescedHistoryIdGroups.length - 1]!.push(message.id);
-        coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1] = Math.max(
-          coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1]!,
-          message.seq,
-        );
-      } else {
-        coalescedHistory.push({
-          role,
-          content,
-          ...(imageParts?.length ? { parts: [{ type: 'text', text: content }, ...imageParts] } : {}),
-        });
-        coalescedHistoryIdGroups.push([message.id]);
-        coalescedHistoryMaxSeqs.push(message.seq);
-      }
-    }
+    const {
+      coalescedHistory,
+      coalescedHistoryIdGroups,
+      coalescedHistoryMaxSeqs,
+      historyHasImages,
+      hasTrailingUnansweredTurns,
+    } = buildCoalescedBotHistory({
+      botId: bot.id,
+      selectedMessages: selectedHistory.history,
+      attachments,
+      answeredMessageIds,
+      answeredRunIds,
+      retainedUnansweredRuns,
+      lastCompletedInteractiveSeq,
+    });
     ({ current, currentParts } = normalizeLeadingAssistantHistory({
       coalescedHistory,
       coalescedHistoryIdGroups,
@@ -850,6 +794,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
+        ...(isInteractiveBotMessage(run) &&
+        !nonOwnerRun &&
+        !isGroupChannel &&
+        (explicitSelection?.kind === 'modelRoute' || explicitSelection?.kind === 'providerRoute')
+          ? { explicitRouteSwitchEligible: true }
+          : {}),
+        ...(hasTrailingUnansweredTurns ? { hasTrailingUnansweredTurns: true } : {}),
         ...(hasImages ? { hasImages: true } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },

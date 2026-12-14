@@ -42,6 +42,7 @@ import {
   isConnectionRejectingErrorCode,
   NON_SILENT_REPLAY_TOOLS,
   resolveAttemptEffortAndRouting,
+  resolveExplicitSwitchIntent,
   resolveLogicalToolName,
   resolveMessageSequence,
   resolvePromptCacheKey,
@@ -150,20 +151,18 @@ export async function dispatch(
       ? readSubagentRoleSlot(store)
       : { present: false };
   const subagentFallbackToBase = Boolean(subagentSlot.present && !hostedRole);
-  const allowMetadataExplicitSwitch =
-    prepared.metadata?.explicitModelSwitch === true &&
-    !subagentFallbackToBase &&
-    (hostedRole ? subagentSlot.selection?.kind === 'direct' : selection.kind === 'direct');
-  const explicitSwitch = Boolean(
-    !isolatedPrincipalSession &&
-      !isUnattendedFailClosedRun(run) &&
-      run.request.trigger !== 'memory_review' &&
-      run.request.trigger !== 'memory_curation' &&
-      run.request.trigger !== 'flow_retrospective' &&
-      (run.request.modelOverride !== undefined ||
-        run.request.origin?.switchOnce === true ||
-        allowMetadataExplicitSwitch),
-  );
+  const { explicitSwitch, explicitRouteEntrySwitch, forceRecoveryRebuild } = resolveExplicitSwitchIntent({
+    run,
+    prepared,
+    selection,
+    previous,
+    handoffPolicy,
+    isolatedPrincipalSession,
+    unattendedFailClosed: isUnattendedFailClosedRun(run),
+    hostedRole: Boolean(hostedRole),
+    subagentSlotKind: subagentSlot.selection?.kind,
+    subagentFallbackToBase,
+  });
   const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
   const handoffMessages = (options?: { preserveFullSystem?: boolean }) => buildHandoffMessages(run, prepared, options);
   const boundedHandoffMessages = (targetContextWindow?: number) =>
@@ -208,9 +207,10 @@ export async function dispatch(
   const baseOptions = {
     previous,
     preferPrevious: !!preferred,
-    stickyPrevious: !!previous && !explicitSwitch,
+    stickyPrevious: !!previous && !explicitSwitch && !explicitRouteEntrySwitch,
     handoffPolicy,
     explicitSwitch,
+    explicitRouteEntrySwitch,
     tools: needsTools,
     allowFreshRoute,
     reservations: true,
@@ -319,6 +319,7 @@ export async function dispatch(
     const current = resolve(store, selection, {
       ...baseOptions,
       ...resolveAvailabilityOptions(),
+      explicitRouteEntrySwitch: explicitRouteEntrySwitch && attempted.size <= 1,
       approved,
       initialDestination,
       reservedDestination,
@@ -351,6 +352,7 @@ export async function dispatch(
         ? resolve(store, selection, {
             ...baseOptions,
             ...resolveAvailabilityOptions(),
+            explicitRouteEntrySwitch: false,
             approved,
             initialDestination,
             permitted,
@@ -498,6 +500,7 @@ export async function dispatch(
     pendingMidTurnFallback = undefined;
     const wantOwned =
       !forceFreshSession &&
+      !forceRecoveryRebuild &&
       !!preferred?.handle &&
       preferred.connectionId === connection.id &&
       preferred.identityEpoch === connection.identityEpoch &&
@@ -505,8 +508,10 @@ export async function dispatch(
     const previousIdentity = previous ? `${previous.connectionId}:${previous.identityEpoch}` : undefined;
     const switchedDestination = Boolean(previousIdentity && previousIdentity !== identity);
     const changedDestination = approved.has(identity) || switchedDestination;
+    const isInitialExplicitRouteSwitch = explicitRouteEntrySwitch && attempted.size === 1;
     const preserveBoundedHistory =
-      switchedDestination && (explicitSwitch || sameProviderFallback || routeTrustedFallback);
+      switchedDestination &&
+      (explicitSwitch || isInitialExplicitRouteSwitch || sameProviderFallback || routeTrustedFallback);
     const configuredFirst = snapshot.effective?.candidates.find((item) => item.enabled)?.connectionId;
     const restrictedInitial = allowFreshRoute && !!configuredFirst && candidate.connectionId !== configuredFirst;
     const restrictHistory =
@@ -525,7 +530,7 @@ export async function dispatch(
       restrictHistory,
       wantOwned,
       sameProviderFallback,
-      routeTrustedFallback,
+      routeTrustedFallback: routeTrustedFallback || isInitialExplicitRouteSwitch,
       handoffPolicy,
       historyFloor,
       modelContextWindow: model.contextWindow,

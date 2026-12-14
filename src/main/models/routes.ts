@@ -102,6 +102,8 @@ export type ResolveOptions = {
   stickyPrevious?: boolean;
   handoffPolicy?: CrossProviderHandoffPolicy;
   explicitSwitch?: boolean;
+  /** True only for the initial entry pick when an owner explicitly switched routes (e.g. direct -> modelRoute or route A -> route B). */
+  explicitRouteEntrySwitch?: boolean;
   initialDestination?: string;
   allowFreshRoute?: boolean;
   dataRoot?: string;
@@ -437,6 +439,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       if (!crossing || options.approved?.has(target)) continue;
       if (handoffPolicy !== 'strict_always_ask') {
         if (options.explicitSwitch) continue;
+        if (options.explicitRouteEntrySwitch && candidate.key === picked) continue;
         const sameProviderDomain = Boolean(
           anchorConnection && providerDataDomain(anchorConnection) === providerDataDomain(candidate.connection),
         );

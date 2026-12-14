@@ -35,7 +35,7 @@ import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import { providerDataDomain } from './provider-pools';
 import { destination, resolve, type Candidate } from './routes';
 import { buildStepRelayMessages, type StepRelaySnapshot } from './step-relay';
-import type { CandidateConfig, Connection, Model } from './types';
+import type { CandidateConfig, Connection, Model, OwnedSession } from './types';
 
 export const NON_SILENT_REPLAY_TOOLS = new Set([
   'ask_user',
@@ -825,5 +825,66 @@ export function buildModelHandoffApprovalDetails(params: {
       messages: params.messages.length,
       digest: payloadDigest,
     },
+  };
+}
+
+/**
+ * Computes explicit direct-model and initial cross-route entry switch flags for an owner BOT turn,
+ * strictly respecting fail-closed triggers, `strict_always_ask`, and role-slot fallbacks.
+ */
+export function resolveExplicitSwitchIntent(params: {
+  run: Run;
+  prepared: PreparedRun;
+  selection: ModelSelection;
+  previous: OwnedSession | undefined;
+  handoffPolicy: CrossProviderHandoffPolicy;
+  isolatedPrincipalSession: boolean;
+  unattendedFailClosed: boolean;
+  hostedRole: boolean;
+  subagentSlotKind: ModelSelection['kind'] | undefined;
+  subagentFallbackToBase: boolean;
+}): { explicitSwitch: boolean; explicitRouteEntrySwitch: boolean; forceRecoveryRebuild: boolean } {
+  const {
+    run,
+    prepared,
+    selection,
+    previous,
+    handoffPolicy,
+    isolatedPrincipalSession,
+    unattendedFailClosed,
+    hostedRole,
+    subagentSlotKind,
+    subagentFallbackToBase,
+  } = params;
+  const interactiveOwnerEligible =
+    !isolatedPrincipalSession &&
+    !unattendedFailClosed &&
+    run.request.trigger !== 'memory_review' &&
+    run.request.trigger !== 'memory_curation' &&
+    run.request.trigger !== 'flow_retrospective';
+  const allowMetadataExplicitSwitch =
+    prepared.metadata?.explicitModelSwitch === true &&
+    !subagentFallbackToBase &&
+    (hostedRole ? subagentSlotKind === 'direct' : selection.kind === 'direct');
+  const explicitSwitch = Boolean(
+    interactiveOwnerEligible &&
+      (run.request.modelOverride !== undefined ||
+        run.request.origin?.switchOnce === true ||
+        allowMetadataExplicitSwitch),
+  );
+  const explicitRouteEntrySwitch = Boolean(
+    interactiveOwnerEligible &&
+      !hostedRole &&
+      !subagentFallbackToBase &&
+      handoffPolicy !== 'strict_always_ask' &&
+      prepared.metadata?.explicitRouteSwitchEligible === true &&
+      (selection.kind === 'modelRoute' || selection.kind === 'providerRoute') &&
+      previous !== undefined &&
+      previous.routing?.id !== selection.routeId,
+  );
+  return {
+    explicitSwitch,
+    explicitRouteEntrySwitch,
+    forceRecoveryRebuild: prepared.metadata?.hasTrailingUnansweredTurns === true,
   };
 }
