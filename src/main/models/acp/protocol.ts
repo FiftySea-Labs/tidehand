@@ -363,12 +363,26 @@ export function extractRawPathsFromInput(input: Data, maxDepth = MAX_PATH_EXTRAC
     }
 
     const obj = node as Data;
-    const hasReplacementKey = Object.keys(obj).some((k) => k.toLowerCase() === 'replacement');
+    const hasStringReplacement = Object.entries(obj).some(
+      ([k, v]) => k.toLowerCase() === 'replacement' && typeof v === 'string',
+    );
+    const hasExplicitSiblingFilePath = Object.entries(obj).some(
+      ([k, v]) =>
+        k.toLowerCase() !== 'target' &&
+        ACP_PATH_INPUT_KEYS.has(k.toLowerCase()) &&
+        typeof v === 'string' &&
+        v.trim().length > 0,
+    );
     for (const [key, value] of Object.entries(obj)) {
       const lower = key.toLowerCase();
       // In edit-snippet payloads such as `{ Path, Target, Replacement }` or `Edits: [{ Target, Replacement }]`,
       // `Target` holds the literal text snippet to replace rather than a filesystem path.
-      if (lower === 'target' && hasReplacementKey) {
+      const isEditSnippetTarget =
+        lower === 'target' &&
+        typeof value === 'string' &&
+        hasStringReplacement &&
+        (keyLower === 'edits' || hasExplicitSiblingFilePath);
+      if (isEditSnippetTarget) {
         continue;
       }
       if (ACP_PATH_INPUT_KEYS.has(lower)) {

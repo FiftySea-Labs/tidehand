@@ -49,27 +49,31 @@ Designed so `antigravity` lands first and `opencode` / `deepseek-harness` can op
    - `resolveAcpDesiredSessionMode(executionProfile)`: returns `'plan'` when `planMode === true`, otherwise `'default'`.
    - `acpNativeModePoolSuffix(executionProfile, supportsNativeCliTools)`: encodes `native|strict`, `plan|exec`, `shell|noshell`, `write|nowrite`, and `permissionPolicy` into the warm session pool key so sessions never leak across security modes or `cwd` boundaries.
 2. **`src/main/models/acp/driver.ts` & `protocol.ts` & `session-pool.ts`**:
-   - Propagate `spawnSpec.newSessionParams` across `session/new`, `session/resume`, and `session/load` so session-level `_meta` (such as `disabledTools`) is preserved on session restoration.
-   - Parse `modeConfigId`, `currentMode`, and advertised `modes` in `parseAcpSessionOptions` and store them on `WarmAcpSession`.
+   - Propagate `spawnSpec.newSessionParams` across `session/new`, `session/resume`, and `session/load` (placed **before** host-owned protocol fields `sessionId`, `cwd`, `mcpServers` so metadata can never overwrite host control fields).
+   - Parse `modeConfigId`, `currentMode`, and advertised `modes` in `parseAcpSessionOptions`, refresh them whenever `session/set_config_option` (model or effort) returns updated `configOptions`, and persist them on `WarmAcpSession`.
    - Support optional `desiredSessionMode` on `AcpTurnProfile`: when advertised in `modes` and differing from `currentMode`, apply `session/set_config_option` (best-effort, non-fatal if unsupported).
    - Support optional `extraDisallowedNativeTools` on `AcpTurnProfile`, merged with `routingDecision.disallowedNativeTools` when constructing `AcpPermissionGate`.
-3. **`src/main/models/acp/protocol.ts` & `permission-gate.ts`**:
-   - In `extractRawPathsFromInput`, skip `target` keys when the enclosing object also contains a `replacement` key (case-insensitive), preventing `edit_file` search snippets from being misparsed as filesystem paths while preserving `target` path extraction for move/copy tools.
+   - Support optional `protectedRuntimeDirs` on `AcpSpawnSpec` / `WarmAcpSession` / `AcpPermissionGateOptions` so host-staged private runtime directories (e.g., `geminiDir`) remain blocked for native file tools even under `trusted` Owner policy while still allowing strictly scoped `spilloverReadOnlyDirs` regular-file reads.
+3. **`src/main/models/acp/protocol.ts` & `permission-gate.ts` & `sensitive-paths.ts`**:
+   - In `extractRawPathsFromInput`, skip `target` **only** when `typeof value === 'string'`, the enclosing object has a string `replacement` key (case-insensitive), and either the parent key is `edits` or the enclosing object also carries an explicit non-`target` path key from `ACP_PATH_INPUT_KEYS` — preventing `edit_file` snippets from triggering false positives while blocking `replacement: undefined`, appended empty `replacement`, and nested object spoofing.
    - Add `'replacement'` to `MUTATING_INPUT_KEYS` so edit calls are always classified as writes even when `kind` is omitted.
-   - Expand `WEB_SEARCH_NAME_RE` to `/^(?:web[_-]?search|search[_-]?web)$/iu` so Antigravity's `search_web` follows the exact same pure-web-search gate as `web_search`.
+   - Expand `WEB_SEARCH_NAME_RE` to `/^(?:web[_-]?search|search[_-]?web)$/iu` and enforce pure web-search anti-spoofing (`!isShell && (kind === 'search' || kind === 'fetch') && !hasWriteOrLocalFields`) regardless of whether `executionProfile` is supplied.
+   - Add `antigravity-oauth-token`, `acp_token.json`, and `.gemini` credential patterns to `sensitive-paths.ts` (`SENSITIVE_FILE_PATTERN`, `SENSITIVE_CREDENTIAL_DIR_AND_DB_PATTERNS`, `SENSITIVE_SHELL_RE`) and unconditionally block runtime OAuth tokens in `evaluateNativeToolDecision` shell checks even for `trusted` Owner runs.
    - In `pathsAllowed`:
-     - Keep `isSensitiveCredentialPath` unconditionally fail-closed.
-     - Allow read-only access to files explicitly listed in `executionProfile.allowedReadFiles`.
-     - For genuine Owner `trusted` runs (`isTrustedOwnerExecutionProfile(executionProfile)`), defer non-sensitive outside-workspace path checks to `evaluateNativeToolDecision` (which still hard-denies `isSensitivePath` and `dataRoot`), achieving parity with `claude` and `codex` while keeping strict `AcpDirectoryGuard` enforcement for `workspace_auto`, `ask`, and profile-less runs.
+     - Fail closed on unresolvable/dangling symlinks via `resolveTargetPathFailClosed`, `isSensitiveCredentialPath`, and `protectedRuntimeDirs` unconditionally (including `trusted` Owner runs).
+     - Align `isWrite` fail-closed semantics with downstream `executionProfile` (missing or non-readonly `kind` is treated as write).
+     - Allow `allowedReadFiles` fallback strictly when `!isWrite`, `decision.reason === 'OUTSIDE_ALLOWED_DIRS'`, and `resolveTargetPathFailClosed(allowed, cwd) === decision.resolvedPath`.
+     - For genuine Owner `trusted` runs (`isTrustedOwnerExecutionProfile(executionProfile)`), defer remaining non-sensitive outside-workspace path checks to `evaluateNativeToolDecision` (which still hard-denies `isSensitivePath` and `dataRoot`), achieving parity with `claude` and `codex` while keeping strict `AcpDirectoryGuard` enforcement for `workspace_auto`, `ask`, and profile-less runs.
 
 ### 4.2 Antigravity First-Class Integration
 
-1. **`src/main/models/harness-descriptors.ts`**:
-   - Set `HARNESS_DESCRIPTORS.antigravity.supportsNativeCliTools = true`.
-   - In `dispatch.ts`, `filterRedundantHostTools` automatically hides TideHand's 6 redundant MCP file/shell tools (`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, and `run_shell` when `allowNativeShell` is true) during Owner native runs — freeing substantial room inside Antigravity's 12 KB eager MCP tool budget — while retaining all TideHand MCP tools in `host_controlled_strict` runs.
+1. **`src/main/models/harness-descriptors.ts` & `execution-profile.ts`**:
+   - Set `HARNESS_DESCRIPTORS.antigravity.supportsNativeCliTools = true` and `nativeSupersededFileTools = ['read_file', 'write_file', 'edit_file']`.
+   - Update `filterRedundantHostTools` to honor `descriptor.nativeSupersededFileTools` so `antigravity` deduplicates `read_file`, `write_file`, `edit_file` (plus `run_shell` when `allowNativeShell` is true) during Owner native runs — freeing room inside Antigravity's 12 KB eager MCP tool budget — while **retaining** TideHand's `list_files` and `search_files` (since `agy` has no dedicated Glob/Grep file-search tools and disables `run_command` in Plan Mode / `allowShell: false`), and retaining all TideHand MCP tools in `host_controlled_strict` runs.
 2. **`src/main/models/antigravity.ts`**:
-   - Define `ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS` (`schedule`, `run_workflow`, `swarm`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `ask_question`, `update_steps`, `manage_task`) enforced in both `_meta.antigravity.disabledTools` and `extraDisallowedNativeTools`.
-   - Preserve `ANTIGRAVITY_DISABLED_TOOLS` export (aligned with conflicting tools).
+   - Define and export `ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS` (`schedule`, `run_workflow`, `swarm`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `ask_question`, `update_steps`, `manage_task`) with `ANTIGRAVITY_DISABLED_TOOLS` aliased to it, enforced in both `_meta.antigravity.disabledTools` and `extraDisallowedNativeTools`.
+   - Derive `allowWebSearch` consistently from `executionProfile ? executionProfile.allowNativeWeb && input.allowWebSearch !== false : input.allowWebSearch === true`.
+   - Pass `protectedRuntimeDirs: [geminiDir]` into `AcpSpawnSpec` so staged credentials and `settings.json` / `mcp_config.json` are unreachable by native file tools even under `trusted` Owner policy.
    - Compute `nativeMode = resolveAcpNativeWorkspaceMode(input.executionProfile)`:
      - **Owner native mode (`nativeMode.enabled === true`)**:
        - `cwd = nativeMode.workspacePath`.

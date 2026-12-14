@@ -14,6 +14,8 @@ export interface HarnessDescriptor {
   readonly kind: Kind;
   /** Whether native CLI file/shell tools align with TideHand's host-enforced boundaries. */
   readonly supportsNativeCliTools: boolean;
+  /** Host file tool names superseded when native CLI tools are active for this harness. */
+  readonly nativeSupersededFileTools?: readonly string[];
   /** How TideHand-controlled tools are bridged into this runtime. */
   readonly toolBridgeMode: HarnessToolBridgeMode;
   /** How context compaction is owned for this harness (warm prefix reuse, native CLI, or cold host summary). */
@@ -40,6 +42,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
   codex: {
     kind: 'codex',
     supportsNativeCliTools: true,
+    nativeSupersededFileTools: ['read_file', 'write_file', 'edit_file', 'list_files', 'search_files'],
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     compactionOwnership: 'native_cli',
     supportsStreamableHttpMcp: true,
@@ -48,6 +51,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
   claude: {
     kind: 'claude',
     supportsNativeCliTools: true,
+    nativeSupersededFileTools: ['read_file', 'write_file', 'edit_file', 'list_files', 'search_files'],
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     compactionOwnership: 'native_cli',
     supportsStreamableHttpMcp: true,
@@ -65,6 +69,10 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
   antigravity: {
     kind: 'antigravity',
     supportsNativeCliTools: true,
+    // Antigravity CLI exposes native read_file/write_file/edit_file but has no dedicated
+    // Glob/Grep file-search tools; keep TideHand's list_files and search_files available
+    // (critical in Plan Mode and allowShell=false runs where run_command is disabled).
+    nativeSupersededFileTools: ['read_file', 'write_file', 'edit_file'],
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     compactionOwnership: 'host_cold_summary',
     supportsStreamableHttpMcp: true,

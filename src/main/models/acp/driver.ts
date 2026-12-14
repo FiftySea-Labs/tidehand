@@ -53,12 +53,14 @@ export type AcpSpawnSpec = {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
-  /** Optional extra parameters merged into `session/new` (e.g., `_meta`). */
+  /** Optional extra parameters merged into `session/new`, `session/resume`, and `session/load` (e.g., `_meta`). */
   newSessionParams?: Data;
   /** Optional extra parameters merged into `session/prompt` (e.g., `_meta`). */
   promptExtraParams?: Data;
   /** Optional resolver returning session-scoped read-only spillover directories preserved across warm pool reuses. */
   resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
+  /** Optional host-managed private runtime directories blocked for native file tools across warm pool reuses. */
+  protectedRuntimeDirs?: string[];
 };
 
 export type AcpTurnProfile = {
@@ -286,6 +288,7 @@ export async function executeAcpTurn(
   let resumed = false;
   let sessionCwd = '';
   let resolveSpilloverReadOnlyDirs: ((sessionId: string) => SpilloverReadOnlyRoot[]) | undefined;
+  let protectedRuntimeDirs: string[] | undefined;
   let warmAccountFingerprint: string | undefined;
   let promptExtraParams: Data | undefined = profile.promptExtraParams;
   let handoffToPool = false;
@@ -389,6 +392,7 @@ export async function executeAcpTurn(
       resumed = true;
       sessionCwd = warmEntry.sessionCwd;
       resolveSpilloverReadOnlyDirs = warmEntry.resolveSpilloverReadOnlyDirs;
+      protectedRuntimeDirs = warmEntry.protectedRuntimeDirs;
       warmAccountFingerprint = warmEntry.accountFingerprint;
       if (bridge) {
         bridge.bindTurn(boundTurn);
@@ -399,6 +403,7 @@ export async function executeAcpTurn(
       const spawnSpec = await profile.prepareSpawn(tempDir);
       sessionCwd = spawnSpec.cwd;
       resolveSpilloverReadOnlyDirs = spawnSpec.resolveSpilloverReadOnlyDirs;
+      protectedRuntimeDirs = spawnSpec.protectedRuntimeDirs;
       if (profile.promptExtraParams || spawnSpec.promptExtraParams) {
         promptExtraParams = { ...(profile.promptExtraParams ?? {}), ...(spawnSpec.promptExtraParams ?? {}) };
       }
@@ -446,7 +451,7 @@ export async function executeAcpTurn(
           try {
             sessionResult = await client.call(
               'session/resume',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
+              { ...sessionMetaParams, sessionId: input.handle, cwd: sessionCwd, mcpServers },
               20_000,
             );
             sessionId = input.handle;
@@ -459,7 +464,7 @@ export async function executeAcpTurn(
           try {
             sessionResult = await client.call(
               'session/load',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
+              { ...sessionMetaParams, sessionId: input.handle, cwd: sessionCwd, mcpServers },
               20_000,
             );
             sessionId = input.handle;
@@ -473,7 +478,7 @@ export async function executeAcpTurn(
           try {
             sessionResult = await client.call(
               'session/load',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
+              { ...sessionMetaParams, sessionId: input.handle, cwd: sessionCwd, mcpServers },
               20_000,
             );
             sessionId = input.handle;
@@ -488,9 +493,9 @@ export async function executeAcpTurn(
         sessionResult = await client.call(
           'session/new',
           {
+            ...sessionMetaParams,
             cwd: sessionCwd,
             mcpServers,
-            ...sessionMetaParams,
           },
           25_000,
         );
@@ -525,9 +530,15 @@ export async function executeAcpTurn(
         if (Array.isArray(configured.configOptions)) {
           effortConfigId = parsedAfter.effortConfigId;
           currentEffort = parsedAfter.currentEffort;
+          modeConfigId = parsedAfter.modeConfigId;
+          currentMode = parsedAfter.currentMode;
+          advertisedModes = parsedAfter.modes;
         } else {
           if (parsedAfter.effortConfigId) effortConfigId = parsedAfter.effortConfigId;
           if (parsedAfter.currentEffort) currentEffort = parsedAfter.currentEffort;
+          if (parsedAfter.modeConfigId) modeConfigId = parsedAfter.modeConfigId;
+          if (parsedAfter.currentMode) currentMode = parsedAfter.currentMode;
+          if (parsedAfter.modes.length > 0) advertisedModes = parsedAfter.modes;
         }
         if (
           profile.strictModelCheck !== false &&
@@ -571,7 +582,17 @@ export async function executeAcpTurn(
           10_000,
         )
         .then((res) => {
-          currentEffort = parseAcpSessionOptions(res).currentEffort ?? input.effort;
+          const parsedEffort = parseAcpSessionOptions(res);
+          currentEffort = parsedEffort.currentEffort ?? input.effort;
+          if (Array.isArray(res.configOptions)) {
+            modeConfigId = parsedEffort.modeConfigId;
+            currentMode = parsedEffort.currentMode;
+            advertisedModes = parsedEffort.modes;
+          } else {
+            if (parsedEffort.modeConfigId) modeConfigId = parsedEffort.modeConfigId;
+            if (parsedEffort.currentMode) currentMode = parsedEffort.currentMode;
+            if (parsedEffort.modes.length > 0) advertisedModes = parsedEffort.modes;
+          }
         })
         .catch(() => {});
     }
@@ -642,6 +663,7 @@ export async function executeAcpTurn(
       readOnlyDirs: gateReadOnlyDirs.length > 0 ? gateReadOnlyDirs : undefined,
       writableDirs: gateWritableDirs.length > 0 ? gateWritableDirs : undefined,
       spilloverReadOnlyDirs: spilloverReadOnlyDirs.length > 0 ? spilloverReadOnlyDirs : undefined,
+      protectedRuntimeDirs: protectedRuntimeDirs?.length ? protectedRuntimeDirs : undefined,
       askApproval: input.askApproval ? (details, askOptions) => input.askApproval!(details, askOptions) : undefined,
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
@@ -895,6 +917,7 @@ export async function executeAcpTurn(
           sessionId: result.handle,
           sessionCwd,
           ...(resolveSpilloverReadOnlyDirs ? { resolveSpilloverReadOnlyDirs } : {}),
+          ...(protectedRuntimeDirs?.length ? { protectedRuntimeDirs } : {}),
           ...(result.accountFingerprint ? { accountFingerprint: result.accountFingerprint } : {}),
           client: activeClient,
           bridge,

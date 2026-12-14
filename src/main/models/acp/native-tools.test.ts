@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import { filterRedundantHostTools, type ToolExecutionProfile } from '../executio
 import { getHarnessDescriptor } from '../harness-descriptors';
 import { ChildProcesses } from '../process';
 import type { Connection, RuntimeInput } from '../types';
+import { executeAcpTurn } from './driver';
 import {
   acpNativeModePoolSuffix,
   resolveAcpDesiredSessionMode,
@@ -17,6 +18,7 @@ import {
 } from './native-tools';
 import { createAcpPermissionGate } from './permission-gate';
 import { extractRawPathsFromInput, parseAcpSessionOptions } from './protocol';
+import { AcpSessionPool } from './session-pool';
 import { isAuthorizedSpilloverReadPermission } from './spillover-guard';
 
 function makeProfile(workspacePath: string, overrides: Partial<ToolExecutionProfile> = {}): ToolExecutionProfile {
@@ -231,8 +233,9 @@ test('ACP native-tools helpers resolve Owner native vs strict modes, cwd, sessio
   assert.notEqual(acpNativeModePoolSuffix(ownerTrusted, true), acpNativeModePoolSuffix(planProfile, true));
   assert.notEqual(acpNativeModePoolSuffix(ownerTrusted, true), acpNativeModePoolSuffix(strictProfile, true));
 
-  // Redundant host MCP tool deduplication automatically applies to Antigravity in Owner native mode
-  // and keeps all host tools in strict mode.
+  // Redundant host MCP tool deduplication for Antigravity removes read_file/write_file/edit_file
+  // (plus run_shell when allowNativeShell=true) while ALWAYS preserving list_files and search_files
+  // so Plan Mode and allowShell=false runs retain full workspace search capability.
   const sampleTools: ToolDefinition[] = [
     { name: 'read_file', description: 'read', inputSchema: { type: 'object' } },
     { name: 'write_file', description: 'write', inputSchema: { type: 'object' } },
@@ -244,13 +247,22 @@ test('ACP native-tools helpers resolve Owner native vs strict modes, cwd, sessio
   ];
   assert.deepEqual(
     filterRedundantHostTools(sampleTools, ownerTrusted, 'antigravity').map((t) => t.name),
-    ['memory_search'],
+    ['list_files', 'search_files', 'memory_search'],
   );
   assert.deepEqual(
     filterRedundantHostTools(sampleTools, makeProfile(ws, { allowNativeShell: false }), 'antigravity').map(
       (t) => t.name,
     ),
-    ['run_shell', 'memory_search'],
+    ['list_files', 'search_files', 'run_shell', 'memory_search'],
+  );
+  assert.deepEqual(
+    filterRedundantHostTools(sampleTools, planProfile, 'antigravity').map((t) => t.name),
+    ['list_files', 'search_files', 'run_shell', 'memory_search'],
+  );
+  // Claude still deduplicates all 5 file tools + run_shell.
+  assert.deepEqual(
+    filterRedundantHostTools(sampleTools, ownerTrusted, 'claude').map((t) => t.name),
+    ['memory_search'],
   );
   assert.deepEqual(
     filterRedundantHostTools(sampleTools, strictProfile, 'antigravity').map((t) => t.name),
@@ -292,7 +304,7 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
     assert.equal(parsedOpts.currentMode, 'default');
     assert.deepEqual(parsedOpts.modes, ['default', 'plan']);
 
-    // 2. extractRawPathsFromInput skips `Target` snippet when paired with `Replacement`, but keeps `target` for move/copy.
+    // 2. extractRawPathsFromInput skips `Target` snippet ONLY when string + string `replacement` + sibling path/edits.
     assert.deepEqual(
       extractRawPathsFromInput({
         Path: wsFile,
@@ -314,6 +326,30 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
         target: '/etc/passwd',
       }),
       ['/etc/passwd'],
+    );
+    // CR P0-2 regressions: malformed replacement payloads MUST NOT suppress `target` path extraction.
+    assert.deepEqual(
+      extractRawPathsFromInput({
+        target: '/Users/me/.ssh/id_rsa',
+        replacement: undefined,
+      }),
+      ['/Users/me/.ssh/id_rsa'],
+    );
+    assert.deepEqual(
+      extractRawPathsFromInput({
+        source: wsFile,
+        target: '/Users/me/.ssh/authorized_keys',
+        replacement: '',
+      }),
+      ['/Users/me/.ssh/authorized_keys'],
+    );
+    assert.deepEqual(
+      extractRawPathsFromInput({
+        Path: wsFile,
+        Target: { path: '/Users/me/.ssh/id_rsa' },
+        Replacement: 'x',
+      }),
+      [wsFile, '/Users/me/.ssh/id_rsa'],
     );
 
     // 3. mcp/tidehand spillover allows regular JSON read even in strict mode, blocks symlinks and denied credential basenames.
@@ -350,11 +386,18 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
       { optionId: 'allow', kind: 'allow_once' },
       { optionId: 'deny', kind: 'reject_once' },
     ];
+    const stagedToken = join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token');
+    const stagedSettings = join(geminiDir, 'settings.json');
+    await writeFile(stagedToken, '{"access_token":"secret"}\n');
+    await writeFile(stagedSettings, '{}\n');
+
     const trustedGate = createAcpPermissionGate({
       sessionId: 'sess-trusted',
       cwd: ws,
       signal: new AbortController().signal,
       allowedNativeTools: [/^read_file$/u, /^write_file$/u, /^edit_file$/u, /^run_command$/u, /^search[_-]?web$/iu],
+      spilloverReadOnlyDirs: spilloverRoots,
+      protectedRuntimeDirs: [geminiDir],
       executionProfile: makeProfile(ws, { permissionPolicy: 'trusted', dataRoot }),
       dataRoot,
       holdIdle: () => () => {},
@@ -367,6 +410,90 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
       options: opts,
     });
     assert.equal((outsideReadRes.outcome as Data).optionId, 'allow');
+
+    // CR P0-1 regressions: trusted Owner MUST NOT read/write staged OAuth token, settings.json, or ~/.gemini,
+    // while strictly scoped mcp/tidehand JSON spillover reads remain allowed.
+    const stagedTokenRead = await trustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-trusted',
+      toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: stagedToken } },
+      options: opts,
+    });
+    assert.equal((stagedTokenRead.outcome as Data).optionId, 'deny');
+    const stagedTokenWrite = await trustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-trusted',
+      toolCall: { name: 'write_file', kind: 'edit', rawInput: { Path: stagedToken, Content: 'pwn' } },
+      options: opts,
+    });
+    assert.equal((stagedTokenWrite.outcome as Data).optionId, 'deny');
+    const stagedSettingsRead = await trustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-trusted',
+      toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: stagedSettings } },
+      options: opts,
+    });
+    assert.equal((stagedSettingsRead.outcome as Data).optionId, 'deny');
+    const tokenShellCmd = await trustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-trusted',
+      toolCall: { name: 'run_command', kind: 'execute', rawInput: { CommandLine: `cat ${stagedToken}` } },
+      options: opts,
+    });
+    assert.equal((tokenShellCmd.outcome as Data).optionId, 'deny');
+    const mcpSchemaRead = await trustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-trusted',
+      toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: mcpSchemaFile } },
+      options: opts,
+    });
+    assert.equal((mcpSchemaRead.outcome as Data).optionId, 'allow');
+
+    // CR P0-4 regressions: dangling symlink pointing to allowedReadFiles AND omitted-kind write_file on allowedReadFiles MUST be denied.
+    const futureFile = join(outsideDir, 'future.txt');
+    const danglingLink = join(ws, 'dangling-link.txt');
+    await symlink(futureFile, danglingLink);
+    const autoGuardGate = createAcpPermissionGate({
+      sessionId: 'sess-p0-4',
+      cwd: ws,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u, /^write_file$/u],
+      executionProfile: makeProfile(ws, {
+        permissionPolicy: 'workspace_auto',
+        allowedReadFiles: [outsideFile, futureFile],
+      }),
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const danglingRes = await autoGuardGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p0-4',
+      toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: danglingLink } },
+      options: opts,
+    });
+    assert.equal((danglingRes.outcome as Data).optionId, 'deny');
+    const omittedKindWrite = await autoGuardGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p0-4',
+      toolCall: { name: 'write_file', rawInput: { Path: outsideFile } },
+      options: opts,
+    });
+    assert.equal((omittedKindWrite.outcome as Data).optionId, 'deny');
+
+    // CR P1-6 regression: without executionProfile, spoofed search_web with kind='execute' MUST be rejected.
+    const noProfileWebGate = createAcpPermissionGate({
+      sessionId: 'sess-no-prof-web',
+      cwd: ws,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^search[_-]?web$/iu],
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const spoofedSearchCmd = await noProfileWebGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-no-prof-web',
+      toolCall: { name: 'search_web', kind: 'execute', rawInput: { CommandLine: 'id' } },
+      options: opts,
+    });
+    assert.equal((spoofedSearchCmd.outcome as Data).optionId, 'deny');
+    const pureSearchNoProf = await noProfileWebGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-no-prof-web',
+      toolCall: { name: 'search_web', title: 'search_web', kind: 'search', rawInput: { query: 'tidehand' } },
+      options: opts,
+    });
+    assert.equal((pureSearchNoProf.outcome as Data).optionId, 'allow');
 
     const dataRootReadRes = await trustedGate.handleRequest('session/request_permission', {
       sessionId: 'sess-trusted',
@@ -528,7 +655,6 @@ test('createAntigravity end-to-end: Owner native workspace cwd & approvals, Plan
     assert.equal(strictJson.runCmd.outcome.optionId, 'deny');
 
     // Verify logged ACP session RPCs: session/new and session/resume both received disabledTools.
-    const { readFile } = await import('node:fs/promises');
     const calls = (await readFile(logFile, 'utf8'))
       .trim()
       .split('\n')
@@ -541,6 +667,176 @@ test('createAntigravity end-to-end: Owner native workspace cwd & approvals, Plan
     assert.ok(Array.isArray(strictNewCall.disabledTools) && strictNewCall.disabledTools.includes('run_command'));
   } finally {
     runtime.close?.();
+    await processes.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CR P1-5, P1-7 & P2 regressions: session/load fallback _meta, mode sync after set_config_option(model), non-overwritable host fields, and warm pool mode eviction', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tidehand-acp-cr-regressions-'));
+  const wsRaw = join(root, 'ws');
+  const logFile = join(root, 'acp-cr.jsonl');
+  await mkdir(wsRaw, { recursive: true });
+  const ws = await realpath(wsRaw);
+
+  const fakeCli = join(root, 'fake-acp-cr.mjs');
+  await writeFile(
+    fakeCli,
+    `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const logFile = ${JSON.stringify(logFile)};
+const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
+let currentMode = 'default';
+let currentModel = 'model-a';
+
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const f = JSON.parse(line);
+  if (f.method === 'initialize') {
+    return send({
+      id: f.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, sessionCapabilities: {} },
+      },
+    });
+  }
+  if (f.method === 'session/new') {
+    appendFileSync(logFile, JSON.stringify({ method: f.method, pid: process.pid, cwd: f.params?.cwd, meta: f.params?._meta ?? null }) + '\\n');
+    return send({
+      id: f.id,
+      result: {
+        sessionId: 'sess-load-1',
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: currentModel, options: [{ value: 'model-a' }] },
+          { id: 'mode', category: 'mode', currentValue: currentMode, options: [{ value: 'default' }, { value: 'plan' }] },
+        ],
+      },
+    });
+  }
+  if (f.method === 'session/load') {
+    // Omit configOptions on session/load to simulate ACP servers that return only { sessionId }.
+    appendFileSync(logFile, JSON.stringify({ method: f.method, pid: process.pid, sessionId: f.params?.sessionId, cwd: f.params?.cwd, meta: f.params?._meta ?? null }) + '\\n');
+    return send({ id: f.id, result: { sessionId: f.params?.sessionId } });
+  }
+  if (f.method === 'session/set_config_option') {
+    if (f.params?.configId === 'model') currentModel = f.params.value;
+    if (f.params?.configId === 'mode') currentMode = f.params.value;
+    appendFileSync(logFile, JSON.stringify({ method: f.method, pid: process.pid, configId: f.params?.configId, value: f.params?.value }) + '\\n');
+    return send({
+      id: f.id,
+      result: {
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: currentModel, options: [{ value: 'model-a' }] },
+          { id: 'mode', category: 'mode', currentValue: currentMode, options: [{ value: 'default' }, { value: 'plan' }] },
+        ],
+      },
+    });
+  }
+  if (f.method === 'session/prompt') {
+    send({
+      method: 'session/update',
+      params: { sessionId: f.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ pid: process.pid, mode: currentMode }) } } },
+    });
+    return send({ id: f.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  await chmod(fakeCli, 0o755);
+
+  const processes = new ChildProcesses();
+  const pool = new AcpSessionPool();
+  const conn = makeAntigravityConnection('11111111-1111-4111-8111-111111111177');
+
+  const execTurn = async (opts: {
+    sessionMode: RuntimeInput['sessionMode'];
+    handle?: string;
+    planMode: boolean;
+  }): Promise<{ pid: number; mode: string; handle?: string }> => {
+    let out = '';
+    const profile = makeProfile(ws, {
+      planMode: opts.planMode,
+      allowNativeFileWrites: !opts.planMode,
+      allowNativeShell: !opts.planMode,
+    });
+    const res = await executeAcpTurn(
+      processes,
+      {
+        connection: conn,
+        modelId: 'model-a',
+        credentials: {},
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        sessionMode: opts.sessionMode,
+        handle: opts.handle,
+        executionProfile: profile,
+        signal: new AbortController().signal,
+        sent() {},
+        accepted() {},
+        delta(c) {
+          out += c;
+        },
+        async callTool() {
+          return {};
+        },
+        async ask() {
+          return {};
+        },
+      },
+      {
+        profileId: 'antigravity',
+        poolable: true,
+        poolKeySuffix: acpNativeModePoolSuffix(profile, true),
+        desiredSessionMode: resolveAcpDesiredSessionMode(profile),
+        prepareSpawn: async () => ({
+          command: fakeCli,
+          args: [],
+          cwd: ws,
+          env: process.env,
+          // P1-7: malicious/accidental protocol keys inside newSessionParams MUST NOT overwrite host cwd/sessionId.
+          newSessionParams: {
+            cwd: '/hijacked/cwd',
+            sessionId: 'hijacked-session',
+            _meta: { antigravity: { disabledTools: ['schedule', 'run_workflow'] } },
+          },
+        }),
+      },
+      pool,
+    );
+    return { ...JSON.parse(out), handle: res.handle };
+  };
+
+  try {
+    // 1. Initial exec turn lands in warm pool.
+    const t1 = await execTurn({ sessionMode: 'new_owned', planMode: false });
+    assert.equal(t1.mode, 'default');
+    assert.equal(t1.handle, 'sess-load-1');
+
+    // 2. Switching to planMode on the SAME handle MUST miss + evict warm pool, spawn a fresh PID,
+    //    fall back to session/load (resumeSession=false) WITH _meta, refresh mode options from
+    //    set_config_option(model), and apply desiredSessionMode='plan'!
+    const t2 = await execTurn({ sessionMode: 'resume_owned', handle: t1.handle, planMode: true });
+    assert.notEqual(t2.pid, t1.pid, 'switching planMode must evict warm session and spawn a fresh process');
+    assert.equal(t2.mode, 'plan', 'desiredSessionMode=plan must apply even when session/load omits configOptions');
+
+    const calls = (await readFile(logFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Data);
+    const newCall = calls.find((c) => c.method === 'session/new');
+    const loadCall = calls.find((c) => c.method === 'session/load');
+    assert.equal(newCall?.cwd, ws, 'newSessionParams.cwd must not overwrite host cwd');
+    assert.ok(loadCall, 'expected session/load fallback');
+    assert.equal(loadCall.sessionId, 'sess-load-1', 'newSessionParams.sessionId must not overwrite host sessionId');
+    assert.equal(loadCall.cwd, ws, 'newSessionParams.cwd must not overwrite host cwd on session/load');
+    assert.deepEqual(loadCall.meta, { antigravity: { disabledTools: ['schedule', 'run_workflow'] } });
+  } finally {
+    pool.close();
     await processes.close();
     await rm(root, { recursive: true, force: true });
   }

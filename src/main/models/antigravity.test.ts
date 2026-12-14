@@ -465,7 +465,13 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
     const parsedBasic = JSON.parse(deltas);
     assert.equal(parsedBasic.model, 'gemini-3-flash');
     assert.equal(parsedBasic.effort, 'high');
-    assert.deepEqual(parsedBasic.disabled, [...ANTIGRAVITY_DISABLED_TOOLS, 'run_command', 'write_file', 'edit_file']);
+    assert.deepEqual(parsedBasic.disabled, [
+      ...ANTIGRAVITY_DISABLED_TOOLS,
+      'search_web',
+      'run_command',
+      'write_file',
+      'edit_file',
+    ]);
     assert.equal(parsedBasic.hasApiKey, true);
     assert.equal(parsedBasic.envelopePrefix, true);
     assert.equal(basicResult.handle, '11111111-1111-4111-8111-111111111111');

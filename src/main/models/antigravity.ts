@@ -36,7 +36,7 @@ import {
 const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = getHarnessDescriptor('antigravity').defaultMaxEagerBytes ?? 12_000;
 // Hand off long approval/input waits at 150s before Antigravity's upstream ~180s MCP tool-call cutoff.
 const ANTIGRAVITY_TOOL_CALL_DEADLINE_MS = 150_000;
-const ANTIGRAVITY_DISABLED_TOOLS = [
+const ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS = [
   'schedule',
   'run_workflow',
   'swarm',
@@ -48,6 +48,7 @@ const ANTIGRAVITY_DISABLED_TOOLS = [
   'update_steps',
   'manage_task',
 ] as const;
+const ANTIGRAVITY_DISABLED_TOOLS = ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
 const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/gu;
 
@@ -771,8 +772,10 @@ export function createAntigravity(
       let preparedState: Awaited<ReturnType<typeof profiles.prepare>> | undefined;
       const supportsNative = getHarnessDescriptor('antigravity').supportsNativeCliTools;
       const nativeMode = resolveAcpNativeWorkspaceMode(input.executionProfile);
-      const allowWebSearch = input.allowWebSearch !== false;
-      const conflictingTools = [...ANTIGRAVITY_DISABLED_TOOLS, ...(!allowWebSearch ? ['search_web'] : [])];
+      const allowWebSearch = input.executionProfile
+        ? input.executionProfile.allowNativeWeb && input.allowWebSearch !== false
+        : input.allowWebSearch === true;
+      const conflictingTools = [...ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS, ...(!allowWebSearch ? ['search_web'] : [])];
       const disabledTools = [
         ...conflictingTools,
         ...(!supportsNative || !nativeMode.enabled || !nativeMode.allowShell ? ['run_command'] : []),
@@ -860,6 +863,7 @@ export function createAntigravity(
               },
               resolveSpilloverReadOnlyDirs: (activeSessionId: string) =>
                 buildAntigravitySpilloverRoots(geminiDir, appDataDir, activeSessionId),
+              protectedRuntimeDirs: [geminiDir],
             };
           },
           onDispose: async () => {
@@ -954,6 +958,7 @@ export function createAntigravity(
 
 export {
   ANTIGRAVITY_APP_DATA,
+  ANTIGRAVITY_CONFLICTING_NATIVE_TOOLS,
   ANTIGRAVITY_DISABLED_TOOLS,
   ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
   ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,

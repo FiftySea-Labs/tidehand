@@ -11,6 +11,7 @@ export type WarmAcpSession = {
   sessionId: string;
   sessionCwd: string;
   resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
+  protectedRuntimeDirs?: string[];
   accountFingerprint?: string;
   client: ProtocolClient;
   bridge?: AcpToolBridge;
