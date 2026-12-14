@@ -43,6 +43,10 @@ import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type { MobileBotSummary, MobileChatAttachment } from '../../../src/features/bots/botChatStore';
+import {
+  buildDisplayGroupMessages,
+  type MobileLiveGroupRowIdentity,
+} from '../../../src/features/bots/streamSettleProjection';
 import { useMobileGroupConversationShare } from '../../../src/features/bots/useMobileConversationShare';
 import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
 import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
@@ -573,11 +577,45 @@ export default function GroupChatScreen() {
     [handleOpenGroupAttachment],
   );
 
+  // Subscribe only to active member run identities (never text/reasoning/steps) so per-token
+  // streaming deltas never re-render GroupChatScreen or historical message rows.
+  const liveGroupRunSignature = useRunStreamStore((s) => {
+    const entries = activeSessionId ? s.activeRunsByGroupSession[activeSessionId] : undefined;
+    if (!entries || entries.length === 0) return '';
+    return entries
+      .map(
+        (entry) =>
+          `${entry.stream.runId}\u0001${entry.botId ?? ''}\u0001${entry.roundId ?? ''}\u0001${entry.stream.startedAt ?? ''}`,
+      )
+      .join('\u0000');
+  });
+
+  const displayMessages = useMemo(() => {
+    if (!liveGroupRunSignature) return messages;
+    const liveEntries: MobileLiveGroupRowIdentity[] = liveGroupRunSignature.split('\u0000').map((part) => {
+      const [runId, botId, roundId, startedAtRaw] = part.split('\u0001');
+      const resolvedBotId = botId || undefined;
+      const startedAt = startedAtRaw ? Number(startedAtRaw) : undefined;
+      return {
+        runId: runId!,
+        botId: resolvedBotId,
+        botName: resolvedBotId ? botsById.get(resolvedBotId)?.name : undefined,
+        roundId: roundId || undefined,
+        startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
+      };
+    });
+    return buildDisplayGroupMessages(messages, liveEntries);
+  }, [botsById, liveGroupRunSignature, messages]);
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
-      const trackOutline = msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
+      const trackOutline =
+        !msg.streaming && msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
       return (
-        <View style={centeredColumnStyle} onLayout={(e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height)}>
+        <View
+          style={centeredColumnStyle}
+          onLayout={!msg.streaming ? (e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height) : undefined}
+        >
           <GroupChatMessageRow
             msg={msg}
             groupChatId={decodedId}
@@ -591,6 +629,7 @@ export default function GroupChatScreen() {
             shareSelection={groupShare.shareSelection}
             onQuoteReply={handleQuoteReplyMessage}
             onRetryBotReply={handleRetryBotReply}
+            onCancelMemberRun={cancelGroupMemberRun}
             onDownloadAttachment={downloadAttachment}
             onResolveImageUri={handleResolveGroupImageUri}
             onOpenAttachment={handleOpenGroupAttachmentRow}
@@ -606,6 +645,7 @@ export default function GroupChatScreen() {
     [
       activeSessionId,
       allowDownloadAttach,
+      cancelGroupMemberRun,
       centeredColumnStyle,
       chatNav,
       decodedId,
@@ -642,12 +682,7 @@ export default function GroupChatScreen() {
           groupChatId={decodedId}
           sessionId={activeSessionId}
           messages={messages}
-          botsById={botsById}
           language={language}
-          allowDownloadAttach={allowDownloadAttach}
-          onCancelMemberRun={cancelGroupMemberRun}
-          onDownloadAttachment={downloadAttachment}
-          onSubmitA2ui={submitA2uiAction}
           onRespondAttention={respondAttention}
           onLoadFullPayload={getAttentionFullPayload}
           onRespondSwitchOffer={respondSwitchOffer}
@@ -656,18 +691,13 @@ export default function GroupChatScreen() {
     ),
     [
       activeSessionId,
-      allowDownloadAttach,
-      botsById,
-      cancelGroupMemberRun,
       centeredColumnStyle,
       decodedId,
-      downloadAttachment,
       getAttentionFullPayload,
       language,
       messages,
       respondAttention,
       respondSwitchOffer,
-      submitA2uiAction,
     ],
   );
 
@@ -740,7 +770,7 @@ export default function GroupChatScreen() {
         <View style={{ flex: 1, marginBottom: chatKeyboardHeight }}>
           <LegendList
             ref={listRef}
-            data={messages as MobileGroupMessage[]}
+            data={displayMessages as MobileGroupMessage[]}
             extraData={groupShare.shareSelection}
             keyExtractor={groupMessageKeyExtractor}
             getItemType={groupMessageItemType}

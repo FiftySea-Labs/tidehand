@@ -1,5 +1,5 @@
 import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
 import 'katex/dist/katex.min.css';
 import remend from 'remend';
 import { highlightHTML } from '@speed-highlight/core';
@@ -130,11 +130,27 @@ export function resetMarkdownCacheStats(): void {
   codeHighlightCache.clear();
 }
 
+function lookupCachedHighlight(lang: string, code: string): string | undefined {
+  const mapped = LANG_ALIASES[lang] ?? lang;
+  if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
+    return undefined;
+  }
+  return lruGet(codeHighlightCache, `${mapped}\u0000${code}`);
+}
+
 function CodeBlockView(props: { lang: string; code: string; streaming?: boolean }) {
   const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
-  const [expanded, setExpanded] = createSignal(false);
-  const [highlighted, setHighlighted] = createSignal<string>();
+  // Keep code blocks that finished streaming expanded so they never snap shut at turn end.
+  const [expanded, setExpanded] = createSignal(untrack(() => Boolean(props.streaming)));
+  const [asyncHighlight, setAsyncHighlight] = createSignal<{ key: string; html: string }>();
+
+  createEffect(
+    () => Boolean(props.streaming),
+    (isStreaming) => {
+      if (isStreaming) setExpanded(true);
+    },
+  );
 
   const codeLines = createMemo(() => (props.code ? props.code.split('\n') : []));
   const lineCount = () => codeLines().length;
@@ -143,29 +159,36 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
   const visibleCode = createMemo(() =>
     isCollapsed() ? codeLines().slice(0, COLLAPSED_CODE_LINES).join('\n') : props.code,
   );
+  const highlightKey = createMemo(() => {
+    const mapped = LANG_ALIASES[props.lang] ?? props.lang;
+    return mapped ? `${mapped}\u0000${visibleCode()}` : '';
+  });
+  const highlighted = createMemo(() => {
+    const syncCached = lookupCachedHighlight(props.lang, visibleCode());
+    if (syncCached !== undefined) return syncCached;
+    const latest = asyncHighlight();
+    return latest && latest.key === highlightKey() ? latest.html : undefined;
+  });
 
   createEffect(
     () => ({ code: visibleCode(), lang: props.lang }),
     ({ code, lang }) => {
       const mapped = LANG_ALIASES[lang] ?? lang;
       if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
-        setHighlighted(undefined);
         return;
       }
       const cacheKey = `${mapped}\u0000${code}`;
-      const cached = lruGet(codeHighlightCache, cacheKey);
-      if (cached !== undefined) {
-        setHighlighted(cached);
+      if (lruGet(codeHighlightCache, cacheKey) !== undefined) {
         return;
       }
       let cancelled = false;
       void highlightHTML(code, mapped as ShjLanguage)
         .then((html: string) => {
           lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
-          if (!cancelled) setHighlighted(html);
+          if (!cancelled) setAsyncHighlight({ key: cacheKey, html });
         })
         .catch(() => {
-          if (!cancelled) setHighlighted(undefined);
+          // Plain unhighlighted fallback remains visible if syntax highlighting fails.
         });
       return () => {
         cancelled = true;
@@ -401,7 +424,14 @@ export function MarkdownContent(props: {
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
   const remote = useRemoteContext();
-  const [expandedLong, setExpandedLong] = createSignal(false);
+  // Auto-keep replies that were actively streamed expanded so crossing 20k chars never snaps shut on settle.
+  const [expandedLong, setExpandedLong] = createSignal(untrack(() => Boolean(props.streaming)));
+  createEffect(
+    () => Boolean(props.streaming),
+    (isStreaming) => {
+      if (isStreaming) setExpandedLong(true);
+    },
+  );
   let rootRef: HTMLDivElement | undefined;
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
   const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
@@ -549,21 +579,26 @@ export function MarkdownContent(props: {
         {(segAccessor, segIndex) => (
           <Switch>
             <Match when={segAccessor().kind === 'markdown'}>
-              <div
-                class={['md-prose', { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 }]}
-                onClick={handleProseClick}
-                onKeyDown={handleProseKeyDown}
-                innerHTML={renderProseHtml(
-                  (() => {
-                    const s = segAccessor();
-                    if (s.kind !== 'markdown') return '';
-                    const isTail = Boolean(props.streaming && segIndex() === segments().length - 1);
-                    return isTail ? remend(s.text, STREAMING_REMEND_OPTIONS) : s.text;
-                  })(),
-                  remoteChatContentEnabled(),
-                  t('desktop.execution.loadImage'),
-                )}
-              />
+              {(() => {
+                const proseHtml = createMemo(() => {
+                  const s = segAccessor();
+                  if (s.kind !== 'markdown') return '';
+                  const isTail = Boolean(props.streaming && segIndex() === segments().length - 1);
+                  const source = isTail ? remend(s.text, STREAMING_REMEND_OPTIONS) : s.text;
+                  return renderProseHtml(source, remoteChatContentEnabled(), t('desktop.execution.loadImage'));
+                });
+                return (
+                  <div
+                    class={[
+                      'md-prose',
+                      { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 },
+                    ]}
+                    onClick={handleProseClick}
+                    onKeyDown={handleProseKeyDown}
+                    innerHTML={proseHtml()}
+                  />
+                );
+              })()}
             </Match>
             <Match when={segAccessor().kind === 'table'}>
               <MarkdownTableBlock

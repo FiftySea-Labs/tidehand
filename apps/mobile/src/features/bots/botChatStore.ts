@@ -141,6 +141,7 @@ export interface MobileChatMessage {
   outboxEntryId?: string;
   outboxStatus?: 'queued_offline' | 'sending' | 'failed';
   outboxError?: string;
+  streaming?: boolean;
 }
 
 /**

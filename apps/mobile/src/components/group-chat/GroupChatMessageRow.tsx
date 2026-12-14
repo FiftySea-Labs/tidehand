@@ -12,8 +12,10 @@ import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
+import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from '../AttentionCard';
 import { MessageActionBar } from '../bot-chat/MessageActionBar';
@@ -23,6 +25,8 @@ import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
 import { useAdaptiveLayout } from '../ResponsiveLayout';
 import { RichMessageContent } from '../RichMessageContent';
+import { RunActivityPanel } from '../RunActivityPanel';
+import { StreamingIndicator } from '../StreamingIndicator';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
 type GroupRowActions = Pick<ReturnType<typeof useRemoteActions>, 'downloadAttachment' | 'submitA2uiAction'>;
@@ -40,6 +44,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   shareSelection?: MobileShareSelectionState;
   onQuoteReply: (msg: MobileGroupMessage) => void;
   onRetryBotReply: (runId: string) => void;
+  onCancelMemberRun?: (runId: string) => Promise<void> | void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment?: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -55,6 +60,15 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
   const [botFolded, setBotFolded] = useState(false);
+
+  // Leaf-level subscription so only actively streaming group rows re-render on token deltas.
+  const liveStream = useRunStreamStore((s) => (msg.streaming && msg.runId ? s.activeRuns[msg.runId] : undefined));
+  const settledActivity = useRunStreamStore((s) =>
+    !msg.streaming && msg.runId ? s.settledRunActivityByRunId[msg.runId] : undefined,
+  );
+  const isLiveRow = Boolean(msg.streaming && liveStream && isMobileActiveStreamingStatus(liveStream.status));
+  const effectiveText = isLiveRow && liveStream ? liveStream.text : msg.text;
+  const activitySource = isLiveRow && liveStream ? liveStream : settledActivity;
 
   const handleToggleBotFolded = useCallback(
     (next: boolean) => {
@@ -225,10 +239,15 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     );
   }
 
-  const uiBlocks = (msg as MobileGroupMessage & { uiBlocks?: Array<Record<string, unknown>> }).uiBlocks ?? [];
-  const canFoldBot = isAssistantMessageCollapsible(msg.text);
-  const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(msg.text) : undefined;
-  const canShareBot = msg.text.trim().length > 0 || Boolean(msg.attachments?.length);
+  const uiBlocks = isLiveRow && liveStream ? (liveStream.uiBlocks ?? []) : (msg.uiBlocks ?? []);
+  const canFoldBot = !isLiveRow && isAssistantMessageCollapsible(effectiveText);
+  const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(effectiveText) : undefined;
+  const canShareBot = !isLiveRow && (effectiveText.trim().length > 0 || Boolean(msg.attachments?.length));
+  const hasActivity = Boolean(
+    activitySource &&
+      (activitySource.reasoningText || activitySource.steps.length > 0 || (activitySource.stepNotes?.length ?? 0) > 0),
+  );
+  const showStreamingWait = Boolean(isLiveRow && !effectiveText.trim() && !hasActivity && uiBlocks.length === 0);
 
   return (
     <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareBot}>
@@ -293,14 +312,24 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
               <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
                 {msg.sender.displayName}
               </Text>
-              {msg.routingMeta?.reason === 'lead' ? (
+              {!isLiveRow && msg.routingMeta?.reason === 'lead' ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
                   {tMobile(language, 'mobile.bots.lead')}
                 </Text>
-              ) : msg.routingMeta?.reason === 'mention' ? (
+              ) : !isLiveRow && msg.routingMeta?.reason === 'mention' ? (
                 <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
               ) : null}
-              {canFoldBot ? (
+              {isLiveRow && msg.runId && props.onCancelMemberRun ? (
+                <Pressable
+                  onPress={() => void props.onCancelMemberRun?.(msg.runId!)}
+                  hitSlop={8}
+                  style={[styles.skipBtn, { marginLeft: 'auto', backgroundColor: theme.colors.quiet }]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.bots.skip')}
+                  </Text>
+                </Pressable>
+              ) : canFoldBot ? (
                 <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Pressable
                     onPress={() => handleToggleBotFolded(true)}
@@ -321,25 +350,43 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 </View>
               ) : null}
             </View>
-            <RichMessageContent
-              text={msg.text}
-              language={language}
-              selectable={!isShareSelecting}
-              onSubmitA2ui={(input) =>
-                props.onSubmitA2ui({
-                  ...input,
-                  groupChatId: props.groupChatId,
-                  groupSessionId: props.groupSessionId,
-                  messageId: msg.id,
-                  runId: msg.runId,
-                })
-              }
-              onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
-              onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
-            />
+            {hasActivity && activitySource ? (
+              <RunActivityPanel
+                language={language}
+                reasoningText={activitySource.reasoningText}
+                steps={activitySource.steps}
+                stepNotes={activitySource.stepNotes}
+                active={isLiveRow}
+                hasFinalText={isLiveRow ? Boolean(effectiveText.trim()) : undefined}
+                runId={msg.runId}
+              />
+            ) : null}
+            {showStreamingWait ? (
+              <View style={{ paddingVertical: 6 }}>
+                <StreamingIndicator />
+              </View>
+            ) : null}
+            {effectiveText ? (
+              <RichMessageContent
+                text={effectiveText}
+                language={language}
+                selectable={!isLiveRow && !isShareSelecting}
+                onSubmitA2ui={(input) =>
+                  props.onSubmitA2ui({
+                    ...input,
+                    groupChatId: props.groupChatId,
+                    groupSessionId: props.groupSessionId,
+                    messageId: msg.id,
+                    runId: msg.runId,
+                  })
+                }
+                onRootLayout={!isLiveRow && props.trackOutline ? handleContentRootLayout : undefined}
+                onHeadingLayout={!isLiveRow && props.trackOutline ? handleHeadingLayout : undefined}
+              />
+            ) : null}
           </>
         )}
-        {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
+        {!isLiveRow && msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
           <ChatAttachmentGallery
             attachments={msg.attachments}
             variant="assistant"
@@ -350,23 +397,24 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
         ) : null}
         {uiBlocks.map((block, idx) => (
           <InteractiveUiBlockCard
-            key={`${msg.id}-ui-${idx}`}
+            key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
             block={block}
             language={language}
             runId={msg.runId}
             messageId={msg.id}
             groupChatId={props.groupChatId}
             groupSessionId={props.groupSessionId}
+            disabled={isLiveRow}
             canDownloadAttachments={props.allowDownloadAttach}
             onDownloadAttachment={props.onDownloadAttachment}
             onSubmitA2ui={props.onSubmitA2ui}
           />
         ))}
-        {!botSummary && !isShareSelecting ? (
+        {!isLiveRow && !botSummary && !isShareSelecting ? (
           <MessageActionBar
             actions={primaryActions}
             align="left"
-            rawText={msg.text}
+            rawText={effectiveText}
             shareTitle={msg.sender.displayName}
             language={language}
             testIDPrefix={`groupBotAction.${msg.id}`}

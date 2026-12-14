@@ -9,11 +9,33 @@ export interface StreamProjectedMessage {
   kind?: string;
   compaction?: { beforeTokens?: number; afterTokens?: number; auto?: boolean };
   trigger?: MessageTriggerMeta;
+  attachments?: readonly unknown[];
+  uiBlocks?: readonly unknown[];
   createdAt?: number;
   streaming?: boolean;
   pending?: boolean;
   outboxStatus?: string;
   outboxError?: string;
+}
+
+function areItemsSignatureEqual(prev: readonly unknown[] | undefined, next: readonly unknown[] | undefined): boolean {
+  if (prev === next) return true;
+  const prevLen = prev?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) return false;
+  if (prevLen === 0) return true;
+  for (let i = 0; i < prevLen; i++) {
+    const a = prev![i];
+    const b = next![i];
+    if (a === b) continue;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    try {
+      if (JSON.stringify(a) !== JSON.stringify(b)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next: T): boolean {
@@ -28,6 +50,8 @@ function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next:
       prev.compaction?.beforeTokens === next.compaction?.beforeTokens &&
       prev.compaction?.afterTokens === next.compaction?.afterTokens &&
       prev.compaction?.auto === next.compaction?.auto &&
+      areItemsSignatureEqual(prev.attachments, next.attachments) &&
+      areItemsSignatureEqual(prev.uiBlocks, next.uiBlocks) &&
       prev.streaming === next.streaming &&
       prev.pending === next.pending &&
       prev.outboxStatus === next.outboxStatus &&
@@ -85,7 +109,9 @@ export interface GroupProjectedMessage {
     displayName: string;
   };
   runId?: string;
+  attachments?: readonly unknown[];
   uiBlocks?: readonly unknown[];
+  streaming?: boolean;
 }
 
 /**
@@ -106,7 +132,9 @@ export function projectGroupMessages<T extends GroupProjectedMessage>(
       prev.sender.displayName === next.sender.displayName &&
       prev.sender.botId === next.sender.botId &&
       prev.runId === next.runId &&
-      (prev.uiBlocks?.length ?? 0) === (next.uiBlocks?.length ?? 0));
+      prev.streaming === next.streaming &&
+      areItemsSignatureEqual(prev.attachments, next.attachments) &&
+      areItemsSignatureEqual(prev.uiBlocks, next.uiBlocks));
 
   if (previous.length === incoming.length) {
     let changedIdx = -1;

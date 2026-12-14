@@ -6,8 +6,8 @@ import {
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { AttachmentMeta, Run } from '../../../shared/host';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
+import type { AttachmentMeta, Run, UiBlock } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
@@ -52,6 +52,10 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { MentionInlineText } from '../bots/MentionInlineText';
 import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
+import {
+  createDesktopGroupRunStreamHold,
+  projectGroupTranscriptWithStreams,
+} from '../bots/page/transcript-stream-projection';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupInspector } from './GroupInspector';
@@ -191,6 +195,35 @@ export function GroupChatPage(props: {
         .filter(Boolean),
     );
     return activeRuns().filter((r) => !settledRunIds.has(r.id));
+  });
+
+  const groupStreamHold = createDesktopGroupRunStreamHold({
+    sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : props.groupChat.id),
+    liveRuns: () => liveStreamingRuns(),
+    runsById: () => runsById(),
+    transcript: () => transcript(),
+  });
+
+  const unifiedTranscript = createMemo<ReturnType<typeof projectGroupTranscriptWithStreams>>((prev) =>
+    projectGroupTranscriptWithStreams({
+      transcript: transcript(),
+      runsById: runsById(),
+      liveRuns: liveStreamingRuns(),
+      heldRuns: groupStreamHold.heldRuns(),
+      groupChatId: props.groupChat.id,
+      groupSessionId: selectedSessionId() ?? '',
+      botsById: botsById(),
+      streamedRunIds: groupStreamHold.streamedRunIds,
+      previous: prev,
+    }),
+  );
+
+  const lastBotItemId = createMemo(() => {
+    const items = unifiedTranscript();
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.message.sender.kind === 'bot') return items[i]!.id;
+    }
+    return undefined;
   });
 
   let groupScrollEl: HTMLDivElement | undefined;
@@ -509,7 +542,7 @@ export function GroupChatPage(props: {
         <ErrorNotice error={action.error() ?? messages.error()} onRetry={messages.refresh} />
 
         <Show
-          when={transcript().length > 0 || liveStreamingRuns().length > 0}
+          when={unifiedTranscript().length > 0}
           fallback={
             <div class="chat-empty-state">
               <GroupAvatar members={memberBots()} size="large" />
@@ -522,42 +555,46 @@ export function GroupChatPage(props: {
             </div>
           }
         >
-          <For each={transcript()}>
-            {(msg) => {
-              if (msg.sender.kind === 'system') {
+          <For each={unifiedTranscript()} keyed={(item) => item.id}>
+            {(item) => {
+              const kind = untrack(() => item().message.sender.kind);
+              if (kind === 'system') {
                 return (
-                  <div class="group-system-event" data-message-id={msg.id}>
-                    <div class="group-system-pill">{msg.text}</div>
+                  <div class="group-system-event" data-message-id={item().id}>
+                    <div class="group-system-pill">{item().message.text}</div>
                   </div>
                 );
               }
 
-              if (msg.sender.kind === 'user') {
-                const foldInfo = shouldAutoCollapseUserMessage(renderMentionDisplayText(msg.text), {
-                  platform: 'desktop',
-                });
-                const isExpanded = () => Boolean(expandedUserIds()[msg.id]);
-                const isCollapsed = () => foldInfo.shouldCollapse && !isExpanded();
-                const canShareUser = Boolean(msg.text.trim() || msg.attachments?.length);
-                const isShareSelecting = () => groupShare.selectMode() && canShareUser;
-                const isShareSelected = () => groupShare.selectedSet().has(msg.id);
+              if (kind === 'user') {
+                const msg = () => item().message;
+                const foldInfo = createMemo(() =>
+                  shouldAutoCollapseUserMessage(renderMentionDisplayText(msg().text), {
+                    platform: 'desktop',
+                  }),
+                );
+                const isExpanded = () => Boolean(expandedUserIds()[msg().id]);
+                const isCollapsed = () => foldInfo().shouldCollapse && !isExpanded();
+                const canShareUser = () => Boolean(msg().text.trim() || msg().attachments?.length);
+                const isShareSelecting = () => groupShare.selectMode() && canShareUser();
+                const isShareSelected = () => groupShare.selectedSet().has(msg().id);
                 return (
                   <div
                     class={[
                       'message-user-row',
                       {
-                        'is-menu-open': shareMenuMsgId() === msg.id,
+                        'is-menu-open': shareMenuMsgId() === msg().id,
                         'is-share-selecting': isShareSelecting(),
                         'is-share-selected': isShareSelecting() && isShareSelected(),
-                        'is-share-unselectable': groupShare.selectMode() && !canShareUser,
+                        'is-share-unselectable': groupShare.selectMode() && !canShareUser(),
                       },
                     ]}
-                    data-message-id={msg.id}
+                    data-message-id={msg().id}
                     onClick={(e) => {
                       if (!isShareSelecting()) return;
                       e.preventDefault();
                       e.stopPropagation();
-                      groupShare.toggleMessage(msg.id);
+                      groupShare.toggleMessage(msg().id);
                     }}
                   >
                     <Show when={isShareSelecting()}>
@@ -573,7 +610,7 @@ export function GroupChatPage(props: {
                     </Show>
                     <div class="share-row-content" inert={groupShare.selectMode() ? true : undefined}>
                       <div class="message-user">
-                        <Show when={msg.replyPreview}>
+                        <Show when={msg().replyPreview}>
                           {(quote) => (
                             <div class="message-quote-ref">
                               <Icon name="chat" />
@@ -583,31 +620,31 @@ export function GroupChatPage(props: {
                         </Show>
                         <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
                           <p class="live-wrap">
-                            <MentionInlineText text={msg.text} highlightAllBroadcast botsById={botsById()} />
+                            <MentionInlineText text={msg().text} highlightAllBroadcast botsById={botsById()} />
                           </p>
                           <Show when={isCollapsed()}>
                             <div class="user-msg-fold-mask" aria-hidden="true" />
                           </Show>
                         </div>
-                        <Show when={foldInfo.shouldCollapse}>
+                        <Show when={foldInfo().shouldCollapse}>
                           <div class="user-msg-fold-bar">
                             <button
                               type="button"
                               class="user-msg-fold-btn"
-                              onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                              onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg().id]: !prev[msg().id] }))}
                             >
                               <span>
                                 {isExpanded()
                                   ? t('common.longMsg.collapse')
-                                  : t('common.longMsg.expandAll', { lines: foldInfo.estimatedLines })}
+                                  : t('common.longMsg.expandAll', { lines: foldInfo().estimatedLines })}
                               </span>
                               <Icon name={isExpanded() ? 'up' : 'down'} />
                             </button>
                           </div>
                         </Show>
-                        <Show when={msg.attachments?.length}>
+                        <Show when={msg().attachments?.length}>
                           <MessageAttachmentGallery
-                            attachments={msg.attachments ?? []}
+                            attachments={msg().attachments ?? []}
                             compact
                             onPreviewAttachment={setPreviewAttachment}
                           />
@@ -619,28 +656,28 @@ export function GroupChatPage(props: {
                             type="button"
                             class="msg-action-btn"
                             title={t('common.action.copy')}
-                            onClick={() => void copyMessage(msg)}
+                            onClick={() => void copyMessage(msg())}
                           >
-                            <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
+                            <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
                           </button>
                           <Show when={!readOnly()}>
                             <button
                               type="button"
                               class="msg-action-btn"
                               title={t('desktop.bots.reply')}
-                              onClick={() => setReplyTo(msg)}
+                              onClick={() => setReplyTo(msg())}
                             >
                               <Icon name="chat" />
                             </button>
                           </Show>
-                          <Show when={canShareUser}>
+                          <Show when={canShareUser()}>
                             <MessageSharePopoverButton
                               alignEnd
                               onOpenChange={(open) =>
-                                setShareMenuMsgId((prev) => (open ? msg.id : prev === msg.id ? undefined : prev))
+                                setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
                               }
-                              onShareText={() => groupShare.shareText(msg.text)}
-                              onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                              onShareText={() => groupShare.shareText(msg().text)}
+                              onShareLongImage={() => groupShare.startLongImage(msg().id)}
                             />
                           </Show>
                         </div>
@@ -650,38 +687,71 @@ export function GroupChatPage(props: {
                 );
               }
 
-              const senderBot = (msg.sender.botId ? botsById().get(msg.sender.botId) : undefined) ?? {
-                id: msg.sender.botId ?? 'bot',
-                name: msg.sender.displayName,
-              };
-              const run = msg.runId ? runsById().get(msg.runId) : undefined;
-              const badge = routingReasonLabel(msg.routingMeta?.reason, t);
-              const canFoldBot = isAssistantMessageCollapsible(msg.text);
-              const isFoldedBot = () => canFoldBot && Boolean(foldedBotIds()[msg.id]);
-              const botSummary = canFoldBot ? buildAssistantFoldSummary(msg.text) : undefined;
-
-              const canShareBot = Boolean(msg.text.trim() || msg.attachments?.length);
-              const isShareSelecting = () => groupShare.selectMode() && canShareBot;
-              const isShareSelected = () => groupShare.selectedSet().has(msg.id);
+              const msg = () => item().message;
+              const isStreaming = () => item().streaming;
+              const run = () => item().run;
+              const senderBot = createMemo(() => {
+                const m = msg();
+                return (
+                  (m.sender.botId ? botsById().get(m.sender.botId) : undefined) ?? {
+                    id: m.sender.botId ?? 'bot',
+                    name: m.sender.displayName,
+                  }
+                );
+              });
+              const badge = () => routingReasonLabel(msg().routingMeta?.reason, t);
+              const canFoldBot = createMemo(() => !isStreaming() && isAssistantMessageCollapsible(msg().text));
+              const isFoldedBot = () => canFoldBot() && Boolean(foldedBotIds()[msg().id]);
+              const botSummary = createMemo(() => (canFoldBot() ? buildAssistantFoldSummary(msg().text) : undefined));
+              const canShareBot = () => !isStreaming() && Boolean(msg().text.trim() || msg().attachments?.length);
+              const isShareSelecting = () => groupShare.selectMode() && canShareBot();
+              const isShareSelected = () => groupShare.selectedSet().has(msg().id);
+              const renderableUiBlocks = createMemo(() =>
+                (msg().uiBlocks ?? run()?.uiBlocks ?? []).filter(
+                  (block) =>
+                    block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
+                ),
+              );
+              const keyedUiBlocks = createMemo<Array<{ key: string; block: UiBlock }>>((prev) => {
+                const blocks = renderableUiBlocks();
+                if (blocks.length === 0) return [];
+                const prevByKey = prev?.length ? new Map(prev.map((entry) => [entry.key, entry])) : undefined;
+                return blocks.map((block, idx) => {
+                  const key = block.id || `${block.kind}:${idx}`;
+                  const existing = prevByKey?.get(key);
+                  return existing && existing.block === block ? existing : { key, block };
+                });
+              });
+              const showStreamingWait = () =>
+                Boolean(
+                  isStreaming() &&
+                    !msg().text.trim() &&
+                    !renderableUiBlocks().some((block) => block.kind === 'image_generation') &&
+                    !run()?.reasoning?.trim() &&
+                    !(run()?.steps?.length ?? 0),
+                );
 
               return (
                 <article
                   class={[
                     'message-bot',
                     {
+                      'is-streaming': isStreaming(),
+                      'is-latest-assistant': isStreaming() || item().id === lastBotItemId(),
                       'is-folded': isFoldedBot(),
-                      'is-menu-open': shareMenuMsgId() === msg.id,
+                      'is-menu-open': shareMenuMsgId() === msg().id,
                       'is-share-selecting': isShareSelecting(),
                       'is-share-selected': isShareSelecting() && isShareSelected(),
-                      'is-share-unselectable': groupShare.selectMode() && !canShareBot,
+                      'is-share-unselectable': groupShare.selectMode() && !canShareBot(),
                     },
                   ]}
-                  data-message-id={msg.id}
+                  data-message-id={msg().id}
+                  data-run-id={isStreaming() ? run()?.id : undefined}
                   onClick={(e) => {
                     if (!isShareSelecting()) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    groupShare.toggleMessage(msg.id);
+                    groupShare.toggleMessage(msg().id);
                   }}
                 >
                   <Show when={isShareSelecting()}>
@@ -697,35 +767,60 @@ export function GroupChatPage(props: {
                   </Show>
                   <div class="message-copy" inert={groupShare.selectMode() ? true : undefined}>
                     <Show
-                      when={isFoldedBot() && botSummary}
+                      when={isFoldedBot() && botSummary()}
                       fallback={
                         <>
                           <div class="message-author">
-                            <Avatar bot={senderBot} size="small" />
-                            <strong>{senderBot.name}</strong>
-                            <Show when={badge}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
-                            <time>{timestamp(msg.createdAt, language())}</time>
-                            <Show when={canFoldBot}>
+                            <Avatar bot={senderBot()} size="small" />
+                            <strong>{senderBot().name}</strong>
+                            <Show
+                              when={isStreaming()}
+                              fallback={
+                                <>
+                                  <Show when={badge()}>
+                                    {(label) => <span class="group-routing-badge">{label()}</span>}
+                                  </Show>
+                                  <time>{timestamp(msg().createdAt, language())}</time>
+                                </>
+                              }
+                            >
+                              <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
+                            </Show>
+                            <Show when={canFoldBot()}>
                               <button
                                 type="button"
                                 class="assistant-fold-pill"
-                                onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: true }))}
+                                onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: true }))}
                               >
                                 <Icon name="up" size="xs" />
                                 <span>{t('common.longMsg.collapseReply')}</span>
                               </button>
                             </Show>
                           </div>
-                          <MessageSteps run={run} />
-                          <Show when={msg.text.trim()}>
+                          <MessageSteps
+                            run={run()}
+                            active={isStreaming()}
+                            hasFinalText={isStreaming() ? Boolean(msg().text.trim()) : undefined}
+                          />
+                          <Show
+                            when={Boolean(msg().text.trim())}
+                            fallback={
+                              <Show when={showStreamingWait()}>
+                                <div class="message-streaming-wait">
+                                  <StreamingIndicator />
+                                </div>
+                              </Show>
+                            }
+                          >
                             <div class="message-bubble">
                               <MarkdownContent
-                                text={msg.text}
-                                scopeKey={msg.id}
-                                workspaceOwner={{ kind: 'bot', id: senderBot.id }}
-                                disabled={readOnly()}
+                                text={msg().text}
+                                streaming={isStreaming()}
+                                scopeKey={msg().id}
+                                workspaceOwner={{ kind: 'bot', id: senderBot().id }}
+                                disabled={readOnly() || isStreaming()}
                                 onA2uiAction={(act, summary, blockId) =>
-                                  handleA2uiAction(msg.id, msg.runId, act, summary, blockId)
+                                  handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
                                 }
                               />
                             </div>
@@ -738,15 +833,15 @@ export function GroupChatPage(props: {
                           class="assistant-folded-card"
                           role="button"
                           tabindex={0}
-                          onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                          onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }))}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                              setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
                             }
                           }}
                         >
-                          <Avatar bot={senderBot} size="small" />
+                          <Avatar bot={senderBot()} size="small" />
                           <div class="assistant-folded-copy">
                             <strong>{summary().headline}</strong>
                             <span>
@@ -763,7 +858,7 @@ export function GroupChatPage(props: {
                             class="assistant-expand-pill"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                              setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
                             }}
                           >
                             <span>{t('common.longMsg.expandReply')}</span>
@@ -772,151 +867,100 @@ export function GroupChatPage(props: {
                         </div>
                       )}
                     </Show>
-                    <Show when={msg.attachments?.length}>
+                    <Show when={msg().attachments?.length}>
                       <MessageAttachmentGallery
-                        attachments={msg.attachments ?? []}
-                        botId={senderBot.id}
+                        attachments={msg().attachments ?? []}
+                        botId={senderBot().id}
                         onPreviewAttachment={setPreviewAttachment}
                       />
                     </Show>
-                    <Show
-                      when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some(
-                        (block) =>
-                          block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
-                      )}
-                    >
+                    <Show when={keyedUiBlocks().length > 0}>
                       <div class="message-ui-blocks">
-                        <For
-                          each={(msg.uiBlocks ?? run?.uiBlocks ?? []).filter(
-                            (block) =>
-                              block.kind === 'image_generation' ||
-                              block.kind === 'a2ui' ||
-                              block.kind === 'html_artifact',
-                          )}
-                        >
-                          {(block) =>
-                            block.kind === 'image_generation' ? (
-                              <ImageGenerationBlock
-                                block={block}
-                                botId={senderBot.id}
-                                onPreviewAttachment={setPreviewAttachment}
-                              />
-                            ) : block.kind === 'html_artifact' ? (
-                              <HtmlArtifactFrame
-                                title={block.title}
-                                html={block.html}
-                                initialHeight={block.height}
-                                defaultView="preview"
-                              />
-                            ) : block.kind === 'a2ui' ? (
-                              <A2uiCard
-                                block={block}
-                                scopeKey={msg.id}
-                                persistenceTarget={{
-                                  runId: msg.runId,
-                                  messageId: msg.id,
-                                  groupChatId: props.groupChat.id,
-                                  groupSessionId: selectedSessionId(),
-                                }}
-                                disabled={readOnly()}
-                                onAction={(act, summary, blockId) =>
-                                  handleA2uiAction(msg.id, msg.runId, act, summary, blockId)
-                                }
-                              />
-                            ) : null
-                          }
+                        <For each={keyedUiBlocks()} keyed={(entry) => entry.key}>
+                          {(entryAccessor) => {
+                            const blockAccessor = () => entryAccessor().block;
+                            return (
+                              <Switch>
+                                <Match when={blockAccessor().kind === 'image_generation'}>
+                                  <ImageGenerationBlock
+                                    block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
+                                    botId={senderBot().id}
+                                    onPreviewAttachment={setPreviewAttachment}
+                                  />
+                                </Match>
+                                <Match when={blockAccessor().kind === 'html_artifact'}>
+                                  <HtmlArtifactFrame
+                                    title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
+                                    html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
+                                    initialHeight={
+                                      (blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height
+                                    }
+                                    defaultView="preview"
+                                  />
+                                </Match>
+                                <Match when={blockAccessor().kind === 'a2ui'}>
+                                  <A2uiCard
+                                    block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
+                                    scopeKey={msg().id}
+                                    persistenceTarget={{
+                                      runId: msg().runId,
+                                      messageId: msg().id,
+                                      groupChatId: props.groupChat.id,
+                                      groupSessionId: selectedSessionId(),
+                                    }}
+                                    disabled={readOnly() || isStreaming()}
+                                    onAction={(act, summary, blockId) =>
+                                      handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                                    }
+                                  />
+                                </Match>
+                              </Switch>
+                            );
+                          }}
                         </For>
                       </div>
                     </Show>
-                    <Show when={!groupShare.selectMode()}>
+                    <Show when={!groupShare.selectMode() && !isStreaming()}>
                       <div class="message-actions">
                         <button
                           type="button"
                           class="msg-action-btn"
                           title={t('common.action.copy')}
-                          onClick={() => void copyMessage(msg)}
+                          onClick={() => void copyMessage(msg())}
                         >
-                          <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
+                          <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
                         </button>
                         <Show when={!readOnly()}>
                           <button
                             type="button"
                             class="msg-action-btn"
                             title={t('desktop.nav.replyToThisBot')}
-                            onClick={() => setReplyTo(msg)}
+                            onClick={() => setReplyTo(msg())}
                           >
                             <Icon name="chat" />
                           </button>
                         </Show>
-                        <Show when={!readOnly() && run && (run.status === 'failed' || run.status === 'cancelled')}>
+                        <Show
+                          when={!readOnly() && run() && (run()!.status === 'failed' || run()!.status === 'cancelled')}
+                        >
                           <button
                             type="button"
                             class="msg-action-btn"
                             title={t('common.action.retry')}
-                            onClick={() => retryMemberRun(run!.id)}
+                            onClick={() => retryMemberRun(run()!.id)}
                           >
                             <Icon name="refresh" />
                           </button>
                         </Show>
-                        <Show when={canShareBot}>
+                        <Show when={canShareBot()}>
                           <MessageSharePopoverButton
                             onOpenChange={(open) =>
-                              setShareMenuMsgId((prev) => (open ? msg.id : prev === msg.id ? undefined : prev))
+                              setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
                             }
-                            onShareText={() => groupShare.shareText(msg.text)}
-                            onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                            onShareText={() => groupShare.shareText(msg().text)}
+                            onShareLongImage={() => groupShare.startLongImage(msg().id)}
                           />
                         </Show>
-                      </div>
-                    </Show>
-                  </div>
-                </article>
-              );
-            }}
-          </For>
-
-          {/* Parallel live streaming bubbles for active member runs */}
-          <For each={liveStreamingRuns()} keyed={(r) => r.id}>
-            {(run) => {
-              const senderBot = () =>
-                botsById().get(run().request.executor.id) ?? {
-                  id: run().request.executor.id,
-                  name: run().request.executor.id,
-                };
-              return (
-                <article class="message-bot is-streaming" data-run-id={run().id}>
-                  <div class="message-copy">
-                    <div class="message-author">
-                      <Avatar bot={senderBot()} size="small" />
-                      <strong>{senderBot().name}</strong>
-                      <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
-                    </div>
-                    <MessageSteps run={run()} active hasFinalText={Boolean(run().text.trim())} />
-                    <Show
-                      when={run().text.trim()}
-                      fallback={
-                        <Show
-                          when={
-                            !(run().uiBlocks ?? []).some((block) => block.kind === 'image_generation') &&
-                            !run().reasoning?.trim() &&
-                            !(run().steps?.length ?? 0)
-                          }
-                        >
-                          <div class="message-streaming-wait">
-                            <StreamingIndicator />
-                          </div>
-                        </Show>
-                      }
-                    >
-                      <div class="message-bubble">
-                        <MarkdownContent text={run().text} streaming disabled />
-                      </div>
-                    </Show>
-                    <Show when={(run().uiBlocks ?? []).some((block) => block.kind === 'image_generation')}>
-                      <div class="message-ui-blocks">
-                        <For each={(run().uiBlocks ?? []).filter((block) => block.kind === 'image_generation')}>
-                          {(block) => <ImageGenerationBlock block={block} botId={senderBot().id} />}
-                        </For>
                       </div>
                     </Show>
                   </div>

@@ -1,5 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import { createEffect, For, Show } from 'solid-js';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostViews } from '../../../app/host';
@@ -15,7 +15,7 @@ import { ErrorNotice, Loading } from '../../../ui/live';
 import { Avatar } from '../Avatar';
 import { MessageItem } from '../MessageItem';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, TurnChangeSetSummary } from '../live-types';
-import { BotStreamingTurn } from './BotStreamingTurn';
+import { createDesktopBotRunStreamHold, projectBotTranscriptWithStream } from './transcript-stream-projection';
 
 export interface BotTranscriptBodyProps {
   bot: Bot;
@@ -72,6 +72,33 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const { formatError } = useI18n();
   const resetRetryAction = createHostAction();
 
+  const streamHold = createDesktopBotRunStreamHold({
+    sessionKey: () => (props.sessionId ? `${props.bot.id}:${props.sessionId}` : props.bot.id),
+    activeRun: () => (props.inProgress ? props.activeRun : undefined),
+    runsById: () => props.runsById,
+    transcript: () => props.transcript,
+  });
+
+  const unifiedItems = createMemo<ReturnType<typeof projectBotTranscriptWithStream>>((prev) =>
+    projectBotTranscriptWithStream({
+      transcript: props.transcript,
+      runsById: props.runsById,
+      activeRun: props.inProgress ? props.activeRun : undefined,
+      interim: props.interim,
+      heldRun: streamHold.heldRun(),
+      streamedRunIds: streamHold.streamedRunIds,
+      previous: prev,
+    }),
+  );
+
+  const effectiveLastAssistantId = createMemo(() => {
+    const items = unifiedItems();
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.message.role === 'assistant') return items[i]!.id;
+    }
+    return props.lastAssistantMessageId;
+  });
+
   createEffect(
     () => resetRetryAction.error(),
     (err) => {
@@ -106,7 +133,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         <ErrorNotice error={props.loadOlderError} />
 
         <Show
-          when={props.transcript.length || props.interim || props.inProgress}
+          when={unifiedItems().length > 0 || props.interim || props.inProgress}
           fallback={
             <Show when={!props.loading}>
               <Show
@@ -135,28 +162,34 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
             </Show>
           }
         >
-          <For each={props.transcript}>
-            {(message) => (
+          <For each={unifiedItems()} keyed={(item) => item.id}>
+            {(item) => (
               <MessageItem
                 bot={props.bot}
                 botsById={props.botsById}
                 sessionId={props.sessionId}
-                message={message}
-                run={message.runId ? props.runsById.get(message.runId) : undefined}
+                message={item().message}
+                run={item().run}
+                streaming={item().streaming}
+                settledFromStream={item().settledFromStream}
+                botLiveState={props.botLiveState}
+                isStepCommittedConnection={props.isStepCommittedConnection}
                 turnChangeSet={
-                  message.role === 'assistant' && message.runId ? props.changeSetsByRunId.get(message.runId) : undefined
-                }
-                controlActions={
-                  message.role === 'assistant' && message.runId
-                    ? props.controlActionsByRunId.get(message.runId)
+                  !item().streaming && item().message.role === 'assistant' && item().message.runId
+                    ? props.changeSetsByRunId.get(item().message.runId!)
                     : undefined
                 }
-                isLastUser={message.id === props.lastUserMessageId}
-                isLatestAssistant={message.id === props.lastAssistantMessageId}
+                controlActions={
+                  !item().streaming && item().message.role === 'assistant' && item().message.runId
+                    ? props.controlActionsByRunId.get(item().message.runId!)
+                    : undefined
+                }
+                isLastUser={item().id === props.lastUserMessageId}
+                isLatestAssistant={item().id === effectiveLastAssistantId()}
                 busy={props.inProgress}
                 archived={props.bot.archived || props.session?.archived}
-                searchHit={props.findMatchSet.has(message.id)}
-                searchActive={props.activeMatchId === message.id}
+                searchHit={!item().streaming && props.findMatchSet.has(item().id)}
+                searchActive={!item().streaming && props.activeMatchId === item().id}
                 onReply={props.onReply}
                 onFork={props.onFork}
                 onRewind={props.onRewind}
@@ -173,28 +206,13 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                 onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
                 onNotice={props.onNotice}
                 shareSelectMode={props.share?.selectMode()}
-                shareSelected={props.share?.selectedSet().has(message.id)}
+                shareSelected={props.share?.selectedSet().has(item().id)}
                 onToggleShareSelect={props.share?.toggleMessage}
                 onShareText={props.share?.shareText}
                 onStartShareImage={props.share?.startLongImage}
               />
             )}
           </For>
-
-          <Show when={props.interim || props.inProgress}>
-            <BotStreamingTurn
-              bot={props.bot}
-              sessionId={props.sessionId}
-              activeRun={props.activeRun}
-              interim={props.interim}
-              botLiveState={props.botLiveState}
-              isStepCommittedConnection={props.isStepCommittedConnection}
-              onSendMessage={props.onSendMessage}
-              onInsertDraft={props.onInsertDraft}
-              onPreviewAttachment={props.onPreviewAttachment}
-              onNotice={props.onNotice}
-            />
-          </Show>
         </Show>
 
         <Show
