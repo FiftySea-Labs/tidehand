@@ -40,6 +40,46 @@ export function resolveBrowserPagePreloadPath(dirName: string | undefined): stri
   return undefined;
 }
 
+export function resolveBrowserServiceWorkerPreloadPath(dirName: string | undefined): string | undefined {
+  const candidates: string[] = [];
+  if (typeof dirName === 'string' && dirName) {
+    candidates.push(join(dirName, 'browser-sw-preload.cjs'));
+    candidates.push(join(dirName, '..', '..', 'out', 'main', 'browser-sw-preload.cjs'));
+  }
+  candidates.push(join(process.cwd(), 'out', 'main', 'browser-sw-preload.cjs'));
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export interface ServiceWorkerPreloadSessionLike {
+  getPreloadScripts?: () => ReadonlyArray<{ type?: string; filePath?: string }>;
+  registerPreloadScript?: (script: { type: 'service-worker'; filePath: string }) => string | void;
+}
+
+/**
+ * Registers the zero-IPC Service Worker preload script once per Electron session
+ * partition (deduplicated via `getPreloadScripts()`), silencing background App Badge APIs.
+ */
+export function registerBrowserServiceWorkerPreload(
+  ses: ServiceWorkerPreloadSessionLike | undefined,
+  swPreloadPath: string | undefined,
+): boolean {
+  if (!ses || !swPreloadPath || typeof ses.registerPreloadScript !== 'function') return false;
+  try {
+    const existing = typeof ses.getPreloadScripts === 'function' ? ses.getPreloadScripts() : [];
+    if (existing.some((entry) => entry.type === 'service-worker' && entry.filePath === swPreloadPath)) {
+      return false;
+    }
+    ses.registerPreloadScript({ type: 'service-worker', filePath: swPreloadPath });
+    return true;
+  } catch {
+    // Ignore when Electron runtime version or partition rejects SW preload registration.
+    return false;
+  }
+}
+
 export function buildTabWebPreferences(sessionObj: Electron.Session, preloadPath?: string): Electron.WebPreferences {
   return {
     session: sessionObj,

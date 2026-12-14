@@ -90,6 +90,25 @@ function readJpegDimensions(bytes: Buffer): { width: number; height: number } | 
 }
 
 /**
+ * Detects actual image MIME type from raw magic-byte signatures (PNG, GIF, WebP, JPEG).
+ * Returns `undefined` when bytes do not match a recognized raster image header.
+ */
+export function detectImageMimeFromBytes(raw: Buffer): string | undefined {
+  if (raw.length >= 8 && raw.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
+  if (raw.length >= 6) {
+    const gifHeader = raw.toString('ascii', 0, 6);
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') return 'image/gif';
+  }
+  if (raw.length >= 12 && raw.toString('ascii', 0, 4) === 'RIFF' && raw.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  if (raw.length >= 3 && raw[0] === 0xff && raw[1] === 0xd8 && raw[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  return undefined;
+}
+
+/**
  * Synchronously reads image dimensions from PNG, GIF, WebP (VP8/VP8L/VP8X), or JPEG
  * (SOF0/SOF2) headers with zero native dependencies.
  */
@@ -295,10 +314,11 @@ export function createInlineImagePreprocessor(
     }
     const maxBytes = Math.max(16 * 1024, params.maxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES);
     // Preserve exact original bytes whenever already within budget so KV prompt caches never churn.
+    // Still sniff actual magic bytes so mislabeled files (e.g. PNG saved as .jpg) carry accurate MIME.
     if (params.raw.byteLength <= maxBytes) {
       return {
         base64: params.raw.toString('base64'),
-        mimeType: params.mimeType,
+        mimeType: detectImageMimeFromBytes(params.raw) ?? params.mimeType,
         byteLength: params.raw.byteLength,
         downscaled: false,
       };

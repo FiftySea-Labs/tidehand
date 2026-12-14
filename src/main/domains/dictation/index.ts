@@ -35,6 +35,7 @@ const CONFIG_TABLE = 'dictation_settings';
 const CONFIG_ID = 'default';
 const CUSTOM_API_KEY_SECRET_ID = 'dictation:cloudApiKey';
 const FAILED_AUDIO_TTL_MS = 10 * 60_000;
+const DICTATION_DRIFT_GRACE_BYTES = 160_000; // 5s @ 16kHz 16-bit mono timer drift tolerance
 
 type StoredDictationConfig = Item & Omit<DictationConfig, 'hasCustomApiKey'>;
 
@@ -323,10 +324,11 @@ export function createDictation(
       }
       wavBytes = raw;
     } else if (typeof input.pcm16Base64 === 'string' && input.pcm16Base64.trim()) {
-      const pcm = Buffer.from(input.pcm16Base64.trim(), 'base64');
-      if (pcm.byteLength === 0 || pcm.byteLength > MAX_DICTATION_PCM_BYTES) {
+      const decoded = Buffer.from(input.pcm16Base64.trim(), 'base64');
+      if (decoded.byteLength === 0 || decoded.byteLength > MAX_DICTATION_PCM_BYTES + DICTATION_DRIFT_GRACE_BYTES) {
         throw new HostError('DICTATION_AUDIO_TOO_LARGE');
       }
+      const pcm = decoded.byteLength > MAX_DICTATION_PCM_BYTES ? decoded.subarray(0, MAX_DICTATION_PCM_BYTES) : decoded;
       sampleRate =
         typeof input.sampleRate === 'number' && input.sampleRate >= 8000 && input.sampleRate <= 48000
           ? Math.round(input.sampleRate)

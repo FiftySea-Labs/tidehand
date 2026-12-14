@@ -22,7 +22,9 @@ import {
   isBrowserWindowWatched,
   pickEvictableTabWithDraftProbe,
   probeWebContentsHasUnsentDraft,
+  registerBrowserServiceWorkerPreload,
   resolveBrowserPagePreloadPath,
+  resolveBrowserServiceWorkerPreloadPath,
   shouldActivateNewBrowserTab,
   UNSENT_DRAFT_PROBE_TIMEOUT_MS,
   UNSENT_FORM_DRAFT_PROBE_SCRIPT,
@@ -287,13 +289,12 @@ export function createElectronBrowserController(options?: {
   pagePreloadPath?: string;
 }): BrowserWindowController | null {
   const electron = loadElectronRuntime();
-  if (!electron || !electron.WebContentsView || !electron.BrowserWindow || !electron.session) {
-    return null;
-  }
+  if (!electron || !electron.WebContentsView || !electron.BrowserWindow || !electron.session) return null;
 
   const { app, BrowserWindow, WebContentsView, session: electronSession } = electron;
-  const pagePreloadPath =
-    options?.pagePreloadPath ?? resolveBrowserPagePreloadPath(typeof __dirname === 'string' ? __dirname : undefined);
+  const dirName = typeof __dirname === 'string' ? __dirname : undefined;
+  const pagePreloadPath = options?.pagePreloadPath ?? resolveBrowserPagePreloadPath(dirName);
+  const swPreloadPath = resolveBrowserServiceWorkerPreloadPath(dirName);
 
   const views = new Map<string, LiveViewEntry>();
   const dormant = new Map<string, DormantTabEntry>();
@@ -383,7 +384,7 @@ export function createElectronBrowserController(options?: {
         callback(isAllowedBrowserPermission(permission));
       });
       ses.setPermissionCheckHandler((_wc, permission) => isAllowedBrowserPermission(permission));
-
+      registerBrowserServiceWorkerPreload(ses, swPreloadPath);
       const hintRequests = new BrowserHintRequests();
       ses.webRequest.onBeforeSendHeaders((details, callback) => {
         const contents = details.webContents;
@@ -773,11 +774,9 @@ export function createElectronBrowserController(options?: {
     const orderedIds = profileViews(entry.profileKey).map((v) => v.tabId);
     views.delete(tabId);
 
-    // Close dependent popups whose live opener is this tab.
+    // Detach opener reference from surviving child tabs (`outlivesOpener: true`).
     for (const child of profileViews(entry.profileKey)) {
-      if (child.openerTabId === tabId) {
-        closeTab(child.tabId);
-      }
+      if (child.openerTabId === tabId) child.openerTabId = undefined;
     }
 
     for (const [socket, sessionId] of entry.sessions) {

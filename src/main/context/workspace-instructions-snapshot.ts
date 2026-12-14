@@ -29,6 +29,7 @@ export interface WorkspaceDocSnapshotRecord extends Item {
 }
 
 const CLI_NATIVE_INSTRUCTION_FILES: Record<string, readonly string[]> = {
+  antigravity: ['AGENTS.md'],
   claude: ['CLAUDE.md'],
   codex: ['AGENTS.md'],
 };

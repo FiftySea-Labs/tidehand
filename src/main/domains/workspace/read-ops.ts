@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Stats } from 'node:fs';
+import { constants as fsConstants, type Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
@@ -38,8 +38,14 @@ import {
 async function readMagicHeader(realPath: string, length: number, signal?: AbortSignal): Promise<Buffer> {
   return withFsTimeout(
     async () => {
-      const handle = await open(realPath, 'r');
+      const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+      const nonBlock = typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0;
+      const handle = await open(realPath, fsConstants.O_RDONLY | noFollow | nonBlock);
       try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+          throw new HostError('RESOURCE_UNREADABLE');
+        }
         const buf = Buffer.alloc(length);
         const { bytesRead } = await handle.read(buf, 0, length, 0);
         return buf.subarray(0, bytesRead);
@@ -52,19 +58,19 @@ async function readMagicHeader(realPath: string, length: number, signal?: AbortS
 }
 
 async function isPdfTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
-  if (extname(realPath).toLowerCase() === '.pdf') return true;
   try {
     const sample = await readMagicHeader(realPath, 5, signal);
-    return sample.toString('latin1') === '%PDF-';
-  } catch {
+    return extname(realPath).toLowerCase() === '.pdf' || sample.toString('latin1') === '%PDF-';
+  } catch (err) {
+    if (err instanceof HostError) throw err;
     return false;
   }
 }
 
 async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
-  if (extname(realPath).toLowerCase() === '.zip') return true;
   try {
     const sample = await readMagicHeader(realPath, 4, signal);
+    if (extname(realPath).toLowerCase() === '.zip') return true;
     return (
       sample.length >= 4 &&
       sample[0] === 0x50 &&
@@ -73,7 +79,8 @@ async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promi
         (sample[2] === 0x05 && sample[3] === 0x06) ||
         (sample[2] === 0x07 && sample[3] === 0x08))
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof HostError) throw err;
     return false;
   }
 }

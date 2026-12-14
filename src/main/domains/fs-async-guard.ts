@@ -197,9 +197,10 @@ export async function readBoundedFileAsync(
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
       const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+      const nonBlock = typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0;
       let handle;
       try {
-        handle = await open(resolvedFile, fsConstants.O_RDONLY | noFollow);
+        handle = await open(resolvedFile, fsConstants.O_RDONLY | noFollow | nonBlock);
       } catch {
         throw new HostError('RESOURCE_UNREADABLE');
       }

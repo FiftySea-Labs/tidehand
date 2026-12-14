@@ -1,3 +1,4 @@
+import { existsSync, rmSync, statSync } from 'node:fs';
 import type { UpdateChannel, UpdateSourceMode } from '../../shared/update-policy';
 import { compareSemver, validateCustomUpdateFeedUrl } from '../../shared/update-policy';
 import { HostError } from '../../shared/host';
@@ -39,7 +40,8 @@ export interface UpdateBackend {
     onProgress?: (progress: UpdateDownloadProgress) => void,
   ): Promise<{ release?: UpdateReleaseInfo }>;
   cancelDownload?(): void;
-  quitAndInstall(): void;
+  prepareInstall?(): Promise<void>;
+  quitAndInstall(): void | Promise<void>;
 }
 
 interface ElectronUpdaterCancellationToken {
@@ -81,6 +83,20 @@ function normalizeReleaseNotes(raw: unknown): string | undefined {
     return parts.length > 0 ? parts.join('\n\n').slice(0, 2_000) : undefined;
   }
   return undefined;
+}
+
+/**
+ * Sanitizes inherited Linux AppImage mount environment variables (`APPDIR`, `OWD`, `ARGV0`)
+ * prior to an in-place AppImage restart so the relaunched replacement binary mounts its own
+ * squashfs root instead of inheriting the outgoing process's temporary `/tmp/.mount_*` paths.
+ */
+export function sanitizeLinuxAppImageRestartEnv(env: NodeJS.ProcessEnv = process.env): void {
+  if (!env.APPIMAGE?.trim()) {
+    delete env.APPIMAGE;
+  }
+  delete env.APPDIR;
+  delete env.OWD;
+  delete env.ARGV0;
 }
 
 /**
@@ -266,8 +282,100 @@ export async function createElectronUpdaterBackend(
   adapter.autoInstallOnAppQuit = false;
   adapter.allowDowngrade = false;
 
+  const effectivePlatform = options.platform ?? process.platform;
+  const runtimeEnv = options.env ?? process.env;
   let activeToken: ElectronUpdaterCancellationToken | undefined;
   let lastRelease: UpdateReleaseInfo | undefined;
+  let downloadedFilePath: string | undefined;
+  let downloadedFileSize: number | undefined;
+  let cachedArtifactStatus: 'unknown' | 'valid' | 'corrupted' = 'unknown';
+  let repairedDownloadOnce = false;
+
+  function recordDownloadedArtifact(rawPath: unknown): void {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+    const candidate = rawPath.trim();
+    try {
+      const info = statSync(candidate);
+      if (info.isFile() && info.size > 0) {
+        downloadedFilePath = candidate;
+        downloadedFileSize = info.size;
+        cachedArtifactStatus = 'valid';
+      }
+    } catch {
+      // Ignore unstatable paths; integrity verification will handle missing files.
+    }
+  }
+
+  function isCachedArtifactIntact(): boolean {
+    if (effectivePlatform !== 'darwin') {
+      return true;
+    }
+    if (cachedArtifactStatus === 'corrupted') {
+      return false;
+    }
+    if (cachedArtifactStatus === 'unknown' || !downloadedFilePath || downloadedFileSize === undefined) {
+      return true;
+    }
+    try {
+      if (!existsSync(downloadedFilePath)) {
+        cachedArtifactStatus = 'corrupted';
+        return false;
+      }
+      const info = statSync(downloadedFilePath);
+      const intact = info.isFile() && info.size === downloadedFileSize && info.size > 0;
+      if (!intact) {
+        cachedArtifactStatus = 'corrupted';
+      }
+      return intact;
+    } catch {
+      cachedArtifactStatus = 'corrupted';
+      return false;
+    }
+  }
+
+  async function repairCachedDownloadOnce(): Promise<void> {
+    if (downloadedFilePath) {
+      try {
+        rmSync(downloadedFilePath, { force: true });
+      } catch {
+        // Best-effort removal of stale or truncated cached artifact.
+      }
+    }
+    cachedArtifactStatus = 'corrupted';
+    downloadedFilePath = undefined;
+    downloadedFileSize = undefined;
+    if (repairedDownloadOnce) {
+      throw new HostError('UPDATE_DOWNLOAD_CORRUPTED', {
+        reason: 'CACHED_UPDATE_ARTIFACT_MISSING_OR_TRUNCATED',
+      });
+    }
+    repairedDownloadOnce = true;
+    let files: unknown;
+    try {
+      files = await adapter!.downloadUpdate(activeToken);
+    } catch (error) {
+      cachedArtifactStatus = 'corrupted';
+      const classified = classifyDesktopUpdateError(error);
+      throw new HostError(classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code, {
+        summary: sanitizeUpdateErrorSummary(error),
+      });
+    }
+    if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
+      recordDownloadedArtifact(files[0]);
+    }
+    if (!downloadedFilePath || !isCachedArtifactIntact()) {
+      cachedArtifactStatus = 'corrupted';
+      throw new HostError('UPDATE_DOWNLOAD_CORRUPTED', {
+        reason: 'CACHED_UPDATE_ARTIFACT_MISSING_OR_TRUNCATED',
+      });
+    }
+  }
+
+  adapter.on('update-downloaded', (raw: unknown) => {
+    if (raw && typeof raw === 'object' && 'downloadedFile' in raw) {
+      recordDownloadedArtifact((raw as { downloadedFile?: unknown }).downloadedFile);
+    }
+  });
 
   function configureFeed(config: UpdateBackendConfig): void {
     const targetChannel = config.channel === 'beta' ? 'beta' : 'latest';
@@ -344,6 +452,10 @@ export async function createElectronUpdaterBackend(
         return { available: false };
       }
       activeToken = outcome.cancellationToken;
+      downloadedFilePath = undefined;
+      downloadedFileSize = undefined;
+      cachedArtifactStatus = 'unknown';
+      repairedDownloadOnce = false;
       const { owner, repo } = splitGithubRepo(config.githubRepo);
       const releaseUrl =
         config.sourceMode === 'custom'
@@ -379,7 +491,14 @@ export async function createElectronUpdaterBackend(
       };
       adapter!.on('download-progress', handleProgress);
       try {
-        await adapter!.downloadUpdate(activeToken);
+        downloadedFilePath = undefined;
+        downloadedFileSize = undefined;
+        cachedArtifactStatus = 'unknown';
+        repairedDownloadOnce = false;
+        const files = await adapter!.downloadUpdate(activeToken);
+        if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
+          recordDownloadedArtifact(files[0]);
+        }
         onProgress?.({ percent: 100, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
         return { release: lastRelease };
       } catch (error) {
@@ -402,7 +521,21 @@ export async function createElectronUpdaterBackend(
       activeToken = undefined;
     },
 
+    async prepareInstall() {
+      if (!isCachedArtifactIntact()) {
+        await repairCachedDownloadOnce();
+      }
+    },
+
     quitAndInstall() {
+      if (effectivePlatform === 'linux') {
+        sanitizeLinuxAppImageRestartEnv(runtimeEnv);
+      }
+      if (!isCachedArtifactIntact()) {
+        return repairCachedDownloadOnce().then(() => {
+          adapter!.quitAndInstall(false, true);
+        });
+      }
       adapter!.quitAndInstall(false, true);
     },
   };

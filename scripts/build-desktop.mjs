@@ -127,6 +127,22 @@ export async function buildMainAndPreload(mode = 'production') {
     },
   });
 
+  await build({
+    root,
+    mode,
+    configFile: false,
+    logLevel: 'warn',
+    define,
+    build: {
+      ...commonBuild,
+      outDir: 'out/main',
+      lib: {
+        entry: { 'browser-sw-preload': resolve(root, 'src/main/browser/service-worker-preload.ts') },
+        formats: ['cjs'],
+      },
+    },
+  });
+
   // Ship standalone `.mjs` runtime shims alongside `out/main/index.cjs` so
   // isolated Node workers run identically in dev and packaged Electron builds.
   cpSync(resolve(root, 'src/main/models/shims'), resolve(root, 'out/main/shims'), {
