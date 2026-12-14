@@ -636,7 +636,9 @@ export function GroupChatPage(props: {
                           <Show when={canShareUser}>
                             <MessageSharePopoverButton
                               alignEnd
-                              onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                              onOpenChange={(open) =>
+                                setShareMenuMsgId((prev) => (open ? msg.id : prev === msg.id ? undefined : prev))
+                              }
                               onShareText={() => groupShare.shareText(msg.text)}
                               onShareLongImage={() => groupShare.startLongImage(msg.id)}
                             />
@@ -858,7 +860,9 @@ export function GroupChatPage(props: {
                         </Show>
                         <Show when={canShareBot}>
                           <MessageSharePopoverButton
-                            onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                            onOpenChange={(open) =>
+                              setShareMenuMsgId((prev) => (open ? msg.id : prev === msg.id ? undefined : prev))
+                            }
                             onShareText={() => groupShare.shareText(msg.text)}
                             onShareLongImage={() => groupShare.startLongImage(msg.id)}
                           />

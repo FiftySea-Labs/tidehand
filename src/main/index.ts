@@ -32,6 +32,7 @@ import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdo
 import { createDesktopHost } from './desktop/host';
 import { createHostRouter, type HostRouter } from './desktop/host-router';
 import { registerDesktopRendererEventBridges } from './desktop/network-bridge';
+import { attachRendererCrashRecovery } from './desktop/renderer-crash-recovery';
 import { mapRemoteTopicEventToRendererDispatch } from './desktop/remote-event-router';
 import { resolveSystemProxyForUrl } from './remote/proxy-agent';
 import { resolveMainBuildCommit } from './core/build-info';
@@ -487,8 +488,8 @@ function captureWindowBounds(win: BrowserWindow) {
 function sanitizeWindowRoute(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
-  if (!cleaned || cleaned.length > 160) return undefined;
-  return /^[a-zA-Z0-9/_-]+$/.test(cleaned) ? cleaned : undefined;
+  if (!cleaned || cleaned.length > 160 || cleaned.includes('..')) return undefined;
+  return /^[a-zA-Z0-9/_.:-]+$/.test(cleaned) ? cleaned : undefined;
 }
 
 function createWindow(options: { initialRoute?: string } = {}) {
@@ -582,20 +583,41 @@ function createWindow(options: { initialRoute?: string } = {}) {
     window.show();
     host?.prepareModels();
   });
+  const route = sanitizeWindowRoute(options.initialRoute);
+  const loadWindowContent = (targetRoute?: string) => {
+    const nextRoute = sanitizeWindowRoute(targetRoute);
+    const loadPromise = RENDERER_DEV_SERVER_URL
+      ? window.loadURL(nextRoute ? `${RENDERER_DEV_SERVER_URL}#${nextRoute}` : RENDERER_DEV_SERVER_URL)
+      : window.loadFile(rendererFile, nextRoute ? { hash: nextRoute } : undefined);
+    void loadPromise.catch((err) => {
+      if (!quitting && !window.isDestroyed()) {
+        processLog.warn('Renderer load failed', { error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  };
+
   window.webContents.on('did-finish-load', () => notifyRenderer());
-  window.webContents.on('render-process-gone', (_event, details) => {
-    const errRef = `renderer/${details.reason.toUpperCase().replace(/[^A-Z0-9_.-]+/g, '_')}`;
-    processLog.fatal(
-      'Renderer process gone',
-      { reason: details.reason, exitCode: details.exitCode },
-      { errRef: `renderer/${details.reason}` },
-    );
-    if (details.reason !== 'clean-exit') {
-      void host?.telemetry.captureException(
-        new Error(`Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`),
-        { mechanism: 'electron.render_process_gone', handled: false, level: 'fatal', errRef },
-      );
-    }
+  attachRendererCrashRecovery({
+    window,
+    initialRoute: route,
+    sanitizeRoute: sanitizeWindowRoute,
+    loadRoute: loadWindowContent,
+    isQuitting: () => quitting,
+    getLanguage: () => currentLanguage,
+    onFatal: ({ reason, exitCode, errRef }) => {
+      processLog.fatal('Renderer process gone', { reason, exitCode }, { errRef: `renderer/${reason}` });
+      if (reason !== 'clean-exit') {
+        void host?.telemetry.captureException(new Error(`Renderer process gone: ${reason} (exitCode=${exitCode})`), {
+          mechanism: 'electron.render_process_gone',
+          handled: false,
+          level: 'fatal',
+          errRef,
+        });
+      }
+    },
+    onAutoReload: (info) => {
+      processLog.warn('Attempting automatic renderer reload after crash', info);
+    },
   });
   window.webContents.on('unresponsive', () => {
     processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
@@ -607,13 +629,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
     }
   });
 
-  const route = sanitizeWindowRoute(options.initialRoute);
-  if (RENDERER_DEV_SERVER_URL) {
-    const devTarget = route ? `${RENDERER_DEV_SERVER_URL}#${route}` : RENDERER_DEV_SERVER_URL;
-    void window.loadURL(devTarget);
-  } else {
-    void window.loadFile(rendererFile, route ? { hash: route } : undefined);
-  }
+  loadWindowContent(route);
   return window;
 }
 

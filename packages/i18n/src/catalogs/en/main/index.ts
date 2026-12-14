@@ -22,6 +22,11 @@ export const enMain = defineMessages('main', {
   'main.menu.toggleDevTools': 'Toggle Developer Tools',
   'main.dialog.themeJsonFilter': 'TideHand Theme JSON',
   'main.dialog.zipArchiveFilter': 'ZIP Archive',
+  'main.dialog.rendererCrashTitle': 'Window stopped responding',
+  'main.dialog.rendererCrashDetail':
+    'The interface closed unexpectedly multiple times. Your workspace data is safe. You can reload the window or close it.',
+  'main.dialog.reloadWindow': 'Reload Window',
+  'main.dialog.closeWindow': 'Close Window',
   'main.tray.runningCount': '{count} running',
   'main.tray.schedulesActive': 'Schedules active',
   'main.tray.schedulesPaused': 'Schedules paused',

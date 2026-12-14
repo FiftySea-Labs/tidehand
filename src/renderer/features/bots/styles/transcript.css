@@ -326,33 +326,15 @@ a.message-trigger-meta.is-link:focus-visible .icon {
   color: var(--accent);
   background: var(--accent-wash);
 }
-.message-user-row.is-menu-open,
-.message-bot.is-menu-open {
-  content-visibility: visible;
-  position: relative;
-  z-index: 30;
-}
 .msg-more-wrap {
-  position: relative;
   display: inline-flex;
 }
 .action-popover.msg-more-menu {
-  position: absolute;
-  top: auto;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: auto;
-  z-index: 42;
   margin: 0;
   min-width: 184px;
   padding: 5px;
   display: grid;
   gap: 2px;
-  animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
-}
-.action-popover.msg-more-menu-end {
-  left: auto;
-  right: 0;
 }
 .msg-more-divider {
   height: 1px;

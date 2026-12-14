@@ -19,10 +19,12 @@ export function computeAnchoredMenuPosition(params: {
   viewportWidth: number;
   viewportHeight: number;
   align?: 'start' | 'center' | 'end';
+  preferPlacement?: 'up' | 'down';
   maxHeight?: number;
 }): MenuPosition {
   const { anchorRect, menuWidth, menuHeight, viewportWidth, viewportHeight } = params;
   const align = params.align ?? 'end';
+  const preferPlacement = params.preferPlacement ?? 'down';
   const maxAllowed = params.maxHeight ?? 360;
 
   const preferredLeft =
@@ -36,7 +38,11 @@ export function computeAnchoredMenuPosition(params: {
 
   const spaceBelow = Math.max(0, viewportHeight - anchorRect.bottom - ANCHOR_GAP - VIEWPORT_MARGIN);
   const spaceAbove = Math.max(0, anchorRect.top - ANCHOR_GAP - VIEWPORT_MARGIN);
-  const openUpward = spaceBelow < menuHeight && spaceAbove > spaceBelow;
+  const desiredHeight = Math.min(menuHeight, maxAllowed);
+  const openUpward =
+    preferPlacement === 'up'
+      ? spaceAbove >= desiredHeight || spaceAbove > spaceBelow
+      : spaceBelow < desiredHeight && spaceAbove > spaceBelow;
 
   if (openUpward) {
     const maxHeight = Math.max(120, Math.min(maxAllowed, spaceAbove));

@@ -23,6 +23,11 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.menu.toggleDevTools': '切换开发者工具',
   'main.dialog.themeJsonFilter': '搭把手主题文件 (JSON)',
   'main.dialog.zipArchiveFilter': 'ZIP 压缩包',
+  'main.dialog.rendererCrashTitle': '窗口异常中断',
+  'main.dialog.rendererCrashDetail':
+    '界面短时间内多次意外中断，你的工作区数据是安全的。你可以重新加载窗口，或暂时关闭此窗口。',
+  'main.dialog.reloadWindow': '重新加载窗口',
+  'main.dialog.closeWindow': '关闭窗口',
   'main.tray.runningCount': '{count} 项运行中',
   'main.tray.schedulesActive': '定时运行中',
   'main.tray.schedulesPaused': '定时已暂停',
