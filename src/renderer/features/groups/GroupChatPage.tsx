@@ -24,11 +24,19 @@ import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/Worksp
 import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { toast } from '../../ui/toast';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
+import {
+  ConversationSharePreviewModal,
+  createDesktopConversationShare,
+  DesktopShareSelectionBar,
+  MessageSharePopoverButton,
+} from '../../shared/execution/ConversationShareOverlay';
+import type { DesktopShareableMessage } from '../../shared/execution/conversationShareExport';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
@@ -372,6 +380,35 @@ export function GroupChatPage(props: {
   }
 
   const readOnly = () => props.groupChat.archived || props.groupChat.remoteGrantMode === 'read_only';
+  const [shareMenuMsgId, setShareMenuMsgId] = createSignal<string | undefined>(undefined);
+
+  const shareableMessages = createMemo<DesktopShareableMessage[]>(() => {
+    const userLabel = t('common.turnNav.you');
+    const out: DesktopShareableMessage[] = [];
+    for (const msg of transcript()) {
+      if (msg.sender.kind !== 'user' && msg.sender.kind !== 'bot') continue;
+      if (!msg.text.trim() && !msg.attachments?.length) continue;
+      const isUser = msg.sender.kind === 'user';
+      out.push({
+        id: msg.id,
+        role: isUser ? 'user' : 'assistant',
+        senderName: isUser ? userLabel : msg.sender.displayName,
+        text: msg.text,
+        createdAt: msg.createdAt,
+        attachments: msg.attachments,
+        attachmentOwner: !isUser && msg.sender.botId ? { kind: 'bot', id: msg.sender.botId } : undefined,
+      });
+    }
+    return out;
+  });
+
+  const groupShare = createDesktopConversationShare({
+    messages: shareableMessages,
+    conversationTitle: () =>
+      (sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title ?? props.groupChat.name,
+    resetKey: selectedSessionId,
+    onNotice: (text) => toast.neutral(text),
+  });
 
   return (
     <WorkspaceLayout
@@ -450,19 +487,21 @@ export function GroupChatPage(props: {
         </Show>
       }
       footer={
-        <GroupComposer
-          groupChat={props.groupChat}
-          members={memberBots()}
-          activeRuns={activeRuns()}
-          replyTo={replyTo()}
-          readOnly={readOnly()}
-          sending={action.pending()}
-          onClearReply={() => setReplyTo(undefined)}
-          onSend={sendMessage}
-          onNewConversation={createSession}
-          onCancelMemberRun={cancelMemberRun}
-          onCancelRound={cancelRound}
-        />
+        <Show when={!groupShare.selectMode()} fallback={<DesktopShareSelectionBar controller={groupShare} />}>
+          <GroupComposer
+            groupChat={props.groupChat}
+            members={memberBots()}
+            activeRuns={activeRuns()}
+            replyTo={replyTo()}
+            readOnly={readOnly()}
+            sending={action.pending()}
+            onClearReply={() => setReplyTo(undefined)}
+            onSend={sendMessage}
+            onNewConversation={createSession}
+            onCancelMemberRun={cancelMemberRun}
+            onCancelRound={cancelRound}
+          />
+        </Show>
       }
     >
       <div class="transcript">
@@ -499,67 +538,106 @@ export function GroupChatPage(props: {
                 });
                 const isExpanded = () => Boolean(expandedUserIds()[msg.id]);
                 const isCollapsed = () => foldInfo.shouldCollapse && !isExpanded();
+                const isShareSelecting = () => groupShare.selectMode();
+                const isShareSelected = () => groupShare.selectedSet().has(msg.id);
                 return (
-                  <div class="message-user-row" data-message-id={msg.id}>
-                    <div class="message-user">
-                      <Show when={msg.replyPreview}>
-                        {(quote) => (
-                          <div class="message-quote-ref">
-                            <Icon name="chat" />
-                            <span>{quote()}</span>
+                  <div
+                    class={[
+                      'message-user-row',
+                      {
+                        'is-menu-open': shareMenuMsgId() === msg.id,
+                        'is-share-selecting': isShareSelecting(),
+                        'is-share-selected': isShareSelecting() && isShareSelected(),
+                      },
+                    ]}
+                    data-message-id={msg.id}
+                    onClick={(e) => {
+                      if (!isShareSelecting()) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      groupShare.toggleMessage(msg.id);
+                    }}
+                  >
+                    <Show when={isShareSelecting()}>
+                      <span
+                        class={['share-select-check', { 'is-checked': isShareSelected() }]}
+                        role="checkbox"
+                        aria-checked={isShareSelected() ? 'true' : 'false'}
+                      >
+                        <Show when={isShareSelected()}>
+                          <Icon name="check" size="xs" />
+                        </Show>
+                      </span>
+                    </Show>
+                    <div class={isShareSelecting() ? 'share-row-content' : undefined}>
+                      <div class="message-user">
+                        <Show when={msg.replyPreview}>
+                          {(quote) => (
+                            <div class="message-quote-ref">
+                              <Icon name="chat" />
+                              <span>{quote()}</span>
+                            </div>
+                          )}
+                        </Show>
+                        <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
+                          <p class="live-wrap">
+                            <MentionInlineText text={msg.text} highlightAllBroadcast botsById={botsById()} />
+                          </p>
+                          <Show when={isCollapsed()}>
+                            <div class="user-msg-fold-mask" aria-hidden="true" />
+                          </Show>
+                        </div>
+                        <Show when={foldInfo.shouldCollapse}>
+                          <div class="user-msg-fold-bar">
+                            <button
+                              type="button"
+                              class="user-msg-fold-btn"
+                              onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                            >
+                              <span>
+                                {isExpanded()
+                                  ? t('common.longMsg.collapse')
+                                  : t('common.longMsg.expandAll', { lines: foldInfo.estimatedLines })}
+                              </span>
+                              <Icon name={isExpanded() ? 'up' : 'down'} />
+                            </button>
                           </div>
-                        )}
-                      </Show>
-                      <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
-                        <p class="live-wrap">
-                          <MentionInlineText text={msg.text} highlightAllBroadcast botsById={botsById()} />
-                        </p>
-                        <Show when={isCollapsed()}>
-                          <div class="user-msg-fold-mask" aria-hidden="true" />
+                        </Show>
+                        <Show when={msg.attachments?.length}>
+                          <MessageAttachmentGallery
+                            attachments={msg.attachments ?? []}
+                            compact
+                            onPreviewAttachment={setPreviewAttachment}
+                          />
                         </Show>
                       </div>
-                      <Show when={foldInfo.shouldCollapse}>
-                        <div class="user-msg-fold-bar">
+                      <Show when={!isShareSelecting()}>
+                        <div class="message-actions message-actions-user">
                           <button
                             type="button"
-                            class="user-msg-fold-btn"
-                            onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                            class="msg-action-btn"
+                            title={t('common.action.copy')}
+                            onClick={() => void copyMessage(msg)}
                           >
-                            <span>
-                              {isExpanded()
-                                ? t('common.longMsg.collapse')
-                                : t('common.longMsg.expandAll', { lines: foldInfo.estimatedLines })}
-                            </span>
-                            <Icon name={isExpanded() ? 'up' : 'down'} />
+                            <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
                           </button>
+                          <Show when={!readOnly()}>
+                            <button
+                              type="button"
+                              class="msg-action-btn"
+                              title={t('desktop.bots.reply')}
+                              onClick={() => setReplyTo(msg)}
+                            >
+                              <Icon name="chat" />
+                            </button>
+                          </Show>
+                          <MessageSharePopoverButton
+                            alignEnd
+                            onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                            onShareText={() => groupShare.shareText(msg.text)}
+                            onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                          />
                         </div>
-                      </Show>
-                      <Show when={msg.attachments?.length}>
-                        <MessageAttachmentGallery
-                          attachments={msg.attachments ?? []}
-                          compact
-                          onPreviewAttachment={setPreviewAttachment}
-                        />
-                      </Show>
-                    </div>
-                    <div class="message-actions message-actions-user">
-                      <button
-                        type="button"
-                        class="msg-action-btn"
-                        title={t('common.action.copy')}
-                        onClick={() => void copyMessage(msg)}
-                      >
-                        <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
-                      </button>
-                      <Show when={!readOnly()}>
-                        <button
-                          type="button"
-                          class="msg-action-btn"
-                          title={t('desktop.bots.reply')}
-                          onClick={() => setReplyTo(msg)}
-                        >
-                          <Icon name="chat" />
-                        </button>
                       </Show>
                     </div>
                   </div>
@@ -576,8 +654,39 @@ export function GroupChatPage(props: {
               const isFoldedBot = () => canFoldBot && Boolean(foldedBotIds()[msg.id]);
               const botSummary = canFoldBot ? buildAssistantFoldSummary(msg.text) : undefined;
 
+              const isShareSelecting = () => groupShare.selectMode();
+              const isShareSelected = () => groupShare.selectedSet().has(msg.id);
+
               return (
-                <article class={['message-bot', { 'is-folded': isFoldedBot() }]} data-message-id={msg.id}>
+                <article
+                  class={[
+                    'message-bot',
+                    {
+                      'is-folded': isFoldedBot(),
+                      'is-menu-open': shareMenuMsgId() === msg.id,
+                      'is-share-selecting': isShareSelecting(),
+                      'is-share-selected': isShareSelecting() && isShareSelected(),
+                    },
+                  ]}
+                  data-message-id={msg.id}
+                  onClick={(e) => {
+                    if (!isShareSelecting()) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    groupShare.toggleMessage(msg.id);
+                  }}
+                >
+                  <Show when={isShareSelecting()}>
+                    <span
+                      class={['share-select-check', { 'is-checked': isShareSelected() }]}
+                      role="checkbox"
+                      aria-checked={isShareSelected() ? 'true' : 'false'}
+                    >
+                      <Show when={isShareSelected()}>
+                        <Icon name="check" size="xs" />
+                      </Show>
+                    </span>
+                  </Show>
                   <div class="message-copy">
                     <Show
                       when={isFoldedBot() && botSummary}
@@ -711,36 +820,43 @@ export function GroupChatPage(props: {
                         </For>
                       </div>
                     </Show>
-                    <div class="message-actions">
-                      <button
-                        type="button"
-                        class="msg-action-btn"
-                        title={t('common.action.copy')}
-                        onClick={() => void copyMessage(msg)}
-                      >
-                        <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
-                      </button>
-                      <Show when={!readOnly()}>
+                    <Show when={!isShareSelecting()}>
+                      <div class="message-actions">
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={t('desktop.nav.replyToThisBot')}
-                          onClick={() => setReplyTo(msg)}
+                          title={t('common.action.copy')}
+                          onClick={() => void copyMessage(msg)}
                         >
-                          <Icon name="chat" />
+                          <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
                         </button>
-                      </Show>
-                      <Show when={!readOnly() && run && (run.status === 'failed' || run.status === 'cancelled')}>
-                        <button
-                          type="button"
-                          class="msg-action-btn"
-                          title={t('common.action.retry')}
-                          onClick={() => retryMemberRun(run!.id)}
-                        >
-                          <Icon name="refresh" />
-                        </button>
-                      </Show>
-                    </div>
+                        <Show when={!readOnly()}>
+                          <button
+                            type="button"
+                            class="msg-action-btn"
+                            title={t('desktop.nav.replyToThisBot')}
+                            onClick={() => setReplyTo(msg)}
+                          >
+                            <Icon name="chat" />
+                          </button>
+                        </Show>
+                        <Show when={!readOnly() && run && (run.status === 'failed' || run.status === 'cancelled')}>
+                          <button
+                            type="button"
+                            class="msg-action-btn"
+                            title={t('common.action.retry')}
+                            onClick={() => retryMemberRun(run!.id)}
+                          >
+                            <Icon name="refresh" />
+                          </button>
+                        </Show>
+                        <MessageSharePopoverButton
+                          onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                          onShareText={() => groupShare.shareText(msg.text)}
+                          onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                        />
+                      </div>
+                    </Show>
                   </div>
                 </article>
               );
@@ -815,6 +931,7 @@ export function GroupChatPage(props: {
           />
         )}
       </Show>
+      <ConversationSharePreviewModal controller={groupShare} />
     </WorkspaceLayout>
   );
 }

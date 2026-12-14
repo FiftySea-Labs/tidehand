@@ -1,4 +1,5 @@
 export * from './chat-math';
+export * from './conversation-share';
 export * from './draft-state';
 export * from './file-presentation';
 export * from './inline-chart';

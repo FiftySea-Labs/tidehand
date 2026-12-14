@@ -583,6 +583,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onEditMessage={props.onEditMessage}
             onRegenerateMessage={props.onRegenerateMessage}
             onOpenMessageMore={props.onOpenMessageMore}
+            onShareMessage={props.onShareMessage}
+            shareSelection={props.shareSelection}
             onResolveImageUri={props.onResolveImageUri}
             onResolveLocalImage={props.onResolveLocalImage}
             onOpenAttachment={props.onOpenAttachment}
@@ -629,6 +631,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onOpenAttachment,
       props.onOpenDiff,
       props.onOpenMessageMore,
+      props.onShareMessage,
       props.onOpenTriggerDetail,
       props.onPreviewArtifact,
       props.onProactiveFeedbackAction,
@@ -643,6 +646,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onCancelOutboxMessage,
       props.ownerAccess,
       props.sessionId,
+      props.shareSelection,
     ],
   );
 

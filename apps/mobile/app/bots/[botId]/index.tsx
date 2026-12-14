@@ -80,7 +80,7 @@ import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachme
 import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
 import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
 import { useBotChatSlashAndSend } from '../../../src/features/bots/useBotChatSlashAndSend';
-import { useBotMessageRowActions } from '../../../src/features/bots/useBotMessageRowActions';
+import { buildBotHeaderMenuItems, useBotMessageRowActions } from '../../../src/features/bots/useBotMessageRowActions';
 import { useAutoMarkSessionRead } from '../../../src/features/inbox/useAutoMarkSessionRead';
 import type {
   MobileArtifactRecord,
@@ -454,6 +454,9 @@ export default function BotChatScreen() {
 
   const msgActions = useBotMessageRowActions({
     botId,
+    botName: bot?.name,
+    conversationTitle: activeConversation?.title,
+    messages,
     resolvedSessionId,
     activeHostId,
     language,
@@ -515,6 +518,7 @@ export default function BotChatScreen() {
     showCreateGroupFromBot ||
     showSearchModal ||
     Boolean(msgActions.actionMenuMsg) ||
+    msgActions.share.choiceVisible ||
     showAttachSheet ||
     Boolean(rewindPreview) ||
     showRunDetail ||
@@ -1060,6 +1064,8 @@ export default function BotChatScreen() {
             onEditMessage={msgActions.handleEditMessage}
             onRegenerateMessage={msgActions.handleRegenerateMessage}
             onOpenMessageMore={msgActions.handleOpenMessageMore}
+            onShareMessage={msgActions.handleShareMessage}
+            shareSelection={msgActions.share.shareSelection}
             onResolveImageUri={handleResolveAttachmentImageUri}
             onResolveLocalImage={handleResolveLocalImage}
             onOpenAttachment={handleOpenMessageAttachmentCb}
@@ -1227,6 +1233,7 @@ export default function BotChatScreen() {
           const composerModelLabel = shortEffort
             ? `${resolvedModelSelection.label} · ${shortEffort}`
             : resolvedModelSelection.label;
+          if (msgActions.share.selectMode) return null;
           const composerCtxPct = resolveMobileContextGauge(sessionContextSnap).percent;
 
           return (
@@ -1308,48 +1315,19 @@ export default function BotChatScreen() {
       <AnchoredHeaderMenu
         visible={showHeaderMenu}
         topOffset={insets.top + 56}
-        items={[
-          {
-            key: 'inspector',
-            icon: 'bots',
-            label: tMobile(language, 'mobile.bots.botDetailsMemory'),
-            testID: 'chat.headerMenu.inspector',
-            onPress: () => void handleOpenInspector(),
+        items={buildBotHeaderMenuItems({
+          language,
+          showWorkspaceFiles: Boolean(bot?.hasWorkspace && canReadWorkspace),
+          canSwitchModel,
+          onOpenInspector: () => void handleOpenInspector(),
+          onOpenSearch: () => {
+            setSearchQuery('');
+            setSearchResults([]);
+            setShowSearchModal(true);
           },
-          {
-            key: 'search',
-            icon: 'search',
-            label: tMobile(language, 'mobile.bots.searchMessages'),
-            testID: 'chat.headerMenu.search',
-            onPress: () => {
-              setSearchQuery('');
-              setSearchResults([]);
-              setShowSearchModal(true);
-            },
-          },
-          ...(bot?.hasWorkspace && canReadWorkspace
-            ? [
-                {
-                  key: 'files',
-                  icon: 'fileText' as const,
-                  label: tMobile(language, 'mobile.bots.workspaceFiles'),
-                  testID: 'chat.headerMenu.files',
-                  onPress: () => setShowWorkspaceFiles(true),
-                },
-              ]
-            : []),
-          ...(canSwitchModel
-            ? [
-                {
-                  key: 'model',
-                  icon: 'sliders' as const,
-                  label: tMobile(language, 'mobile.bots.switchModel'),
-                  testID: 'chat.headerMenu.model',
-                  onPress: () => void handleOpenModelPicker(),
-                },
-              ]
-            : []),
-        ]}
+          onOpenFiles: () => setShowWorkspaceFiles(true),
+          onOpenModelPicker: () => void handleOpenModelPicker(),
+        })}
         onClose={() => setShowHeaderMenu(false)}
         testID="chat.headerMoreMenu"
       />
@@ -1468,6 +1446,8 @@ export default function BotChatScreen() {
         locationEnabled={locationEnabled}
         onPickAttachment={(kind) => void handlePickAndUpload(kind)}
         onAttachLocation={(precision) => void handleAttachLocation(precision)}
+        shareController={msgActions.share}
+        onResolveImageUri={handleResolveAttachmentImageUri}
       />
 
       <ChatNavigationSheet

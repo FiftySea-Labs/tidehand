@@ -30,6 +30,7 @@ import DocumentText from 'reicon/icons/DocumentText';
 import Download from 'reicon/icons/Download';
 import Edit from 'reicon/icons/Edit';
 import Expand from 'reicon/icons/Expand';
+import Export3 from 'reicon/icons/Export3';
 import Eye from 'reicon/icons/Eye';
 import EyeOff from 'reicon/icons/EyeOff';
 import Feather from 'reicon/icons/Feather';
@@ -178,6 +179,7 @@ export const icons = {
   restore: RotateLeft,
   search: Search,
   settings: Settings,
+  share: Export3,
   shield: Shield,
   sidebarLeft: SidebarLeft,
   sidebarRight: SidebarRight,
