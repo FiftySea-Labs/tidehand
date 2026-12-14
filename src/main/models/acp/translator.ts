@@ -1,9 +1,10 @@
 import type { Data } from '../../../shared/host';
 import {
-  collectPresentationToolContext,
-  isPresentationUiToolName,
+  collectNonArchivingToolContext,
+  isNonArchivingToolName,
   isToolCallWrapperName,
-} from '../../policy/rich-output-prompt';
+  shouldPreserveProseBeforeTool,
+} from '../../policy/step-narration-policy';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { classifyNativeToolEffect, type RuntimeObservationEvent } from '../runtime-events';
 import { record, RunError, str } from '../types';
@@ -114,7 +115,7 @@ type TrackedToolCall = {
 export class AcpUpdateTranslator {
   private readonly splitter = new LeadingThoughtSplitter();
   private readonly activeTools = new Map<string, TrackedToolCall>();
-  private readonly presentationExposedNames: ReadonlySet<string>;
+  private readonly nonArchivingExposedNames: ReadonlySet<string>;
   private readonly toolCallExposedNames: ReadonlySet<string>;
   private lastFailureSignature?: string;
   private consecutiveFailures = 0;
@@ -131,8 +132,8 @@ export class AcpUpdateTranslator {
       bridge?: AcpToolBridge;
     } = {},
   ) {
-    const ctx = collectPresentationToolContext(options.bridge);
-    this.presentationExposedNames = ctx.exposedPresentationNames;
+    const ctx = collectNonArchivingToolContext(options.bridge);
+    this.nonArchivingExposedNames = ctx.exposedNonArchivingNames;
     this.toolCallExposedNames = ctx.exposedToolCallNames;
   }
 
@@ -215,17 +216,25 @@ export class AcpUpdateTranslator {
         structuredServer === 'tidehand' ||
         isToolCallWrapperName(machineName ?? title, this.toolCallExposedNames) ||
         isToolCallWrapperName(displayTitle, this.toolCallExposedNames);
-      const isPresentationTool =
-        isPresentationUiToolName(
-          machineName ?? title,
-          rawInput,
-          this.presentationExposedNames,
-          this.toolCallExposedNames,
-        ) ||
-        isPresentationUiToolName(displayTitle, rawInput, this.presentationExposedNames, this.toolCallExposedNames) ||
+      const structuredArgs = record(rawInput.Arguments ?? rawInput.arguments);
+      const structuredInput = Object.keys(structuredArgs).length > 0 ? structuredArgs : rawInput;
+      const preserveProse =
+        shouldPreserveProseBeforeTool({
+          toolName: machineName ?? title,
+          input: rawInput,
+          text: this.text,
+          exposedNonArchivingNames: this.nonArchivingExposedNames,
+          exposedToolCallNames: this.toolCallExposedNames,
+        }) ||
+        isNonArchivingToolName(displayTitle, rawInput, this.nonArchivingExposedNames, this.toolCallExposedNames) ||
         (allowStructuredToolLookup &&
-          isPresentationUiToolName(structuredTool, rawInput, this.presentationExposedNames, this.toolCallExposedNames));
-      if (isPresentationTool) {
+          isNonArchivingToolName(
+            structuredTool,
+            structuredInput,
+            this.nonArchivingExposedNames,
+            this.toolCallExposedNames,
+          ));
+      if (preserveProse) {
         if (this.text.trim().length > 0) {
           this.needsParagraphBreak = true;
         }

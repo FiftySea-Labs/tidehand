@@ -57,6 +57,26 @@ export function isCodexOutputLimitError(errDetail: string | undefined, codexErro
  * normalized `RuntimeObservationEvent`, ignoring message/reasoning items and TideHand's
  * own dynamic/MCP bridge tool calls so host-bridged tools are never double-counted.
  */
+const CODEX_NON_ARCHIVING_ITEM_TYPES = new Set([
+  'agentMessage',
+  'reasoning',
+  'userMessage',
+  'dynamicToolCall',
+  'dynamic_tool_call',
+  'contextCompaction',
+  'context_compaction',
+  'compaction',
+]);
+
+/**
+ * Returns `true` for Codex `item/started` types that must NOT trigger interim narration
+ * archiving (non-tool messages, context compaction, and dynamic tool calls whose full
+ * tool name & arguments arrive via `item/tool/call`).
+ */
+export function isCodexNonArchivingItemType(itemType: string | undefined): boolean {
+  return Boolean(itemType && CODEX_NON_ARCHIVING_ITEM_TYPES.has(itemType));
+}
+
 export function extractCodexItemObservationEvent(
   method: 'item/started' | 'item/completed',
   params: Data,

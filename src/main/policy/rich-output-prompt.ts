@@ -1,52 +1,31 @@
 import type { PromptMessage, ToolDefinition } from '../../shared/host';
+import {
+  BUILTIN_UI_TOOL_NAMES,
+  collectExposedNonArchivingToolNames,
+  collectNonArchivingToolContext,
+  isNonArchivingToolName,
+  isToolCallWrapperName,
+} from './step-narration-policy';
 
-/**
- * Built-in presentation tools that render rich inline surfaces inside TideHand conversations.
- */
-export const BUILTIN_UI_TOOL_NAMES = new Set(['render_html_preview', 'render_interactive_card']);
-
-const PRESENTATION_TOOL_NAMESPACE_PREFIXES = [
-  'presentation.',
-  'mcp__tidehand__',
-  'mcp_tidehand_',
-  'mcp_tidehand.',
-  'tidehand:',
-  'tidehand__',
-  'tidehand/',
-  'tidehand.',
-] as const;
-
-function stripPresentationToolNamespace(raw: string): string {
-  const trimmed = raw.trim();
-  for (const prefix of PRESENTATION_TOOL_NAMESPACE_PREFIXES) {
-    if (trimmed.startsWith(prefix)) {
-      return trimmed.slice(prefix.length);
-    }
-  }
-  return trimmed;
-}
+export { BUILTIN_UI_TOOL_NAMES, isToolCallWrapperName };
 
 /**
  * Collects the harness-exposed aliases (e.g. `tidehand_12`) corresponding to TideHand's
- * built-in presentation UI tools from a controlled MCP tool bridge.
+ * non-archiving built-in tools from a controlled MCP tool bridge.
+ *
+ * Retained as a compatibility alias for callers importing from `rich-output-prompt.ts`.
  */
 export function collectExposedPresentationToolNames(
   bridge?: { exposedNameFor?: (originalName: string) => string | undefined } | null,
 ): ReadonlySet<string> {
-  const exposed = new Set<string>();
-  if (!bridge?.exposedNameFor) return exposed;
-  for (const canonical of BUILTIN_UI_TOOL_NAMES) {
-    const alias = bridge.exposedNameFor(canonical);
-    if (typeof alias === 'string' && alias.trim()) {
-      exposed.add(alias.trim());
-    }
-  }
-  return exposed;
+  return collectExposedNonArchivingToolNames(bridge);
 }
 
 /**
- * Collects both presentation UI tool aliases and any bridged `tool_call` wrapper alias
+ * Collects both non-archiving tool aliases and any bridged `tool_call` wrapper alias
  * from a controlled MCP tool bridge so harnesses can unwrap deferred invocations accurately.
+ *
+ * Retained as a compatibility alias for callers importing from `rich-output-prompt.ts`.
  */
 export function collectPresentationToolContext(
   bridge?: { exposedNameFor?: (originalName: string) => string | undefined } | null,
@@ -54,41 +33,17 @@ export function collectPresentationToolContext(
   exposedPresentationNames: ReadonlySet<string>;
   exposedToolCallNames: ReadonlySet<string>;
 } {
-  const exposedPresentationNames = collectExposedPresentationToolNames(bridge);
-  const exposedToolCallNames = new Set<string>();
-  const toolCallAlias = bridge?.exposedNameFor?.('tool_call');
-  if (typeof toolCallAlias === 'string' && toolCallAlias.trim()) {
-    exposedToolCallNames.add(toolCallAlias.trim());
-  }
-  return { exposedPresentationNames, exposedToolCallNames };
-}
-
-/**
- * Returns `true` when `rawName` matches TideHand's deferred `tool_call` wrapper
- * (canonical, namespaced, or bridged alias).
- */
-export function isToolCallWrapperName(
-  rawName: string | undefined,
-  exposedToolCallNames?: ReadonlySet<string>,
-): boolean {
-  if (!rawName || typeof rawName !== 'string') return false;
-  const trimmed = rawName.trim();
-  if (!trimmed) return false;
-  const stripped = stripPresentationToolNamespace(trimmed);
-  if (stripped === 'tool_call') return true;
-  return Boolean(
-    exposedToolCallNames &&
-      exposedToolCallNames.size > 0 &&
-      (exposedToolCallNames.has(trimmed) || exposedToolCallNames.has(stripped)),
-  );
+  const { exposedNonArchivingNames, exposedToolCallNames } = collectNonArchivingToolContext(bridge);
+  return {
+    exposedPresentationNames: exposedNonArchivingNames,
+    exposedToolCallNames,
+  };
 }
 
 /**
  * Returns `true` when `rawName` (and optional tool arguments for `tool_call` wrappers)
- * targets a built-in inline presentation UI tool (`render_interactive_card` or
- * `render_html_preview`). Presentation tools decorate the final response rather than
- * acting as intermediate research/mutation steps, so invoking them must NOT fold
- * preceding final-answer prose into `stepNotes`.
+ * targets a built-in non-archiving tool (presentation UI, attachment, or turn-closing
+ * bookkeeping sidecar) whose invocation must NOT fold preceding prose into `stepNotes`.
  */
 export function isPresentationUiToolName(
   rawName: string | undefined,
@@ -96,29 +51,7 @@ export function isPresentationUiToolName(
   exposedPresentationNames?: ReadonlySet<string>,
   exposedToolCallNames?: ReadonlySet<string>,
 ): boolean {
-  if (!rawName || typeof rawName !== 'string') return false;
-  const trimmed = rawName.trim();
-  if (!trimmed) return false;
-  const stripped = stripPresentationToolNamespace(trimmed);
-  if (BUILTIN_UI_TOOL_NAMES.has(trimmed) || BUILTIN_UI_TOOL_NAMES.has(stripped)) {
-    return true;
-  }
-  if (
-    exposedPresentationNames &&
-    exposedPresentationNames.size > 0 &&
-    (exposedPresentationNames.has(trimmed) || exposedPresentationNames.has(stripped))
-  ) {
-    return true;
-  }
-  if (
-    isToolCallWrapperName(trimmed, exposedToolCallNames) &&
-    input &&
-    typeof input.name === 'string' &&
-    input.name.trim()
-  ) {
-    return isPresentationUiToolName(input.name, undefined, exposedPresentationNames, exposedToolCallNames);
-  }
-  return false;
+  return isNonArchivingToolName(rawName, input, exposedPresentationNames, exposedToolCallNames);
 }
 
 /**

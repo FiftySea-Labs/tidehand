@@ -25,7 +25,6 @@ import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
-import { isPresentationUiToolName } from '../policy/rich-output-prompt';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
 import { listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
@@ -41,7 +40,7 @@ import {
 } from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
 import { buildInDoubtSettlementPatch, recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
-import { buildRunTiming, prepareStepNoteUpdate, resolveSettledTextAndStepNotes } from './step-notes';
+import * as stepNotes from './step-notes';
 
 export { STALE_RESTORE_QUEUE_MS };
 
@@ -485,7 +484,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let sendIntentAt: number | undefined;
     let firstTokenAt: number | undefined;
     const buildTiming = (runNow: Run, endedAt: number, usage?: Run['usage']) =>
-      buildRunTiming({ run: runNow, endedAt, sendIntentAt, firstTokenAt, usage });
+      stepNotes.buildRunTiming({ run: runNow, endedAt, sendIntentAt, firstTokenAt, usage });
     function flush() {
       if (timer) clearTimeout(timer);
       timer = undefined;
@@ -523,8 +522,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       coordinator.notifyChanged();
     }
 
-    function clearStreamText(archive: boolean, explicitText?: string) {
+    function clearStreamText(archive: boolean, explicitText?: string, toolContext?: stepNotes.StepToolContext) {
       if (signal.aborted) return;
+      if (archive && stepNotes.shouldSkipToolArchive(get(run.id)?.text, buffer, toolContext)) return;
       const pendingBuffer = buffer;
       buffer = '';
       const current = get(run.id);
@@ -534,7 +534,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         update(run.id, 'step_note', { text: '' }, { resetText: true });
         return publish();
       }
-      const next = prepareStepNoteUpdate({
+      const next = stepNotes.prepareStepNoteUpdate({
         currentText: current.text,
         buffer: pendingBuffer,
         explicitText,
@@ -818,7 +818,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         archiveInterimText,
         resetStreamText: () => clearStreamText(false),
         recordStep(step) {
-          if (step.status === 'running' && !isPresentationUiToolName(step.name)) archiveInterimText();
+          if (step.status === 'running') clearStreamText(true, undefined, { toolName: step.name });
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
@@ -898,7 +898,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         callTool(attemptId, callId, name, input, options) {
           if (signal.aborted || options?.signal?.aborted || paused || ending)
             throw new HostError('EXECUTION_CANCELLED');
-          if (!isPresentationUiToolName(name, input)) archiveInterimText();
+          clearStreamText(true, undefined, { toolName: name, input });
           validateRule(run.request, run.id);
           try {
             domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
@@ -1025,7 +1025,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
-        const settled = resolveSettledTextAndStepNotes({
+        const settled = stepNotes.resolveSettledTextAndStepNotes({
           resultText: result.text,
           runText: currentRun.text,
           lastArchivedNarration,
