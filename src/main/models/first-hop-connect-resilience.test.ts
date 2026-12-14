@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HostError, type Run } from '../../shared/host';
+import { HostError, type Run, type SwitchOffer } from '../../shared/host';
 import {
   DiagnosticsLogger,
   getGlobalDiagnosticsLogger,
@@ -378,6 +378,84 @@ test('piProxy marks MODEL_STREAM_INTERRUPTED and rejectedBeforeExecution when fi
   assert.equal(refusedCalls, 1);
   assert.equal(refusedProxy.error(), 'EXECUTION_UNKNOWN');
   assert.equal(refusedProxy.rejectedBeforeExecution(), false);
+
+  // 3. Non-transient 300s headers Request timeout -> exactly 1 call (0 retries), EXECUTION_UNKNOWN + rejectedBeforeExecution=false.
+  let timeoutCalls = 0;
+  registerModelNetworkFetch((async () => {
+    timeoutCalls += 1;
+    throw new DOMException('Request timeout', 'TimeoutError');
+  }) as unknown as typeof fetch);
+
+  const timeoutProxy = await piProxy(
+    {
+      connection: { baseUrl: 'https://api.minimaxi.com/anthropic', protocol: 'anthropic-messages' } as Connection,
+      modelId: 'DeepSeek-Flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'sync now' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    },
+    { transientRetryDelayMs: () => 5 },
+  );
+  t.after(() => timeoutProxy.close());
+
+  await fetch(timeoutProxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'DeepSeek-Flash', stream: true, messages: [{ role: 'user', content: 'sync now' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.equal(timeoutCalls, 1);
+  assert.equal(timeoutProxy.error(), 'EXECUTION_UNKNOWN');
+  assert.equal(timeoutProxy.rejectedBeforeExecution(), false);
+
+  // 4. First-hop HTTP 502 -> fails fast with 1 call (0 local proxy retries), MODEL_UPSTREAM_TEMPORARY + rejectedBeforeExecution=true.
+  let http502Calls = 0;
+  registerModelNetworkFetch((async () => {
+    http502Calls += 1;
+    return new Response('bad gateway', { status: 502, headers: { 'Content-Type': 'text/plain' } });
+  }) as unknown as typeof fetch);
+
+  const http502Proxy = await piProxy(
+    {
+      connection: { baseUrl: 'https://api.minimaxi.com/anthropic', protocol: 'anthropic-messages' } as Connection,
+      modelId: 'DeepSeek-Flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'sync now' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    },
+    { transientRetryDelayMs: () => 5 },
+  );
+  t.after(() => http502Proxy.close());
+
+  await fetch(http502Proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'DeepSeek-Flash', stream: true, messages: [{ role: 'user', content: 'sync now' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.equal(http502Calls, 1);
+  assert.equal(http502Proxy.error(), 'MODEL_UPSTREAM_TEMPORARY');
+  assert.equal(http502Proxy.rejectedBeforeExecution(), true);
 });
 
 test('dispatch auto-fails over on first-hop unexecuted MODEL_STREAM_INTERRUPTED and offers switchOffer when autoFallback=false', async () => {
@@ -472,10 +550,11 @@ test('dispatch auto-fails over on first-hop unexecuted MODEL_STREAM_INTERRUPTED 
             ask: async () => ({ decision: 'deny' }),
           },
         ),
-        (err: unknown) =>
-          err instanceof HostError &&
-          err.code === 'MODEL_STREAM_INTERRUPTED' &&
-          Boolean((err.details as { switchOffer?: unknown } | undefined)?.switchOffer),
+        (err: unknown) => {
+          if (!(err instanceof HostError) || err.code !== 'MODEL_STREAM_INTERRUPTED') return false;
+          const offer = (err.details as { switchOffer?: SwitchOffer } | undefined)?.switchOffer;
+          return offer?.candidate.connectionId === 'conn-backup' && offer.candidate.modelId === 'deepseek-flash';
+        },
       );
       assert.deepEqual(triedManual, ['DeepSeek-Flash']);
     } finally {
@@ -534,6 +613,189 @@ test('dispatch auto-fails over on accepted zero-effect MODEL_STREAM_INTERRUPTED 
       assert.deepEqual(triedClean, ['DeepSeek-Flash', 'deepseek-flash']);
     } finally {
       storeClean.close();
+    }
+
+    // 1b. Accepted zero-effect MODEL_STREAM_INTERRUPTED with autoFallback=false -> surfaces switchOffer targeting conn-backup.
+    const storeMidManual = makeStoreWithTwoCandidateRoute(join(dir, 'mid-manual'), { autoFallback: false });
+    try {
+      await assert.rejects(
+        dispatch(
+          storeMidManual,
+          { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+          {
+            pi: {
+              tools: true,
+              run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+                input.sent();
+                input.accepted();
+                throw new RunError('MODEL_STREAM_INTERRUPTED', 'failed', false, {
+                  reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET, after 2 retries)',
+                  retryAttempts: 2,
+                });
+              },
+            },
+          } as unknown as Parameters<typeof dispatch>[2],
+          {
+            run: makeScheduledRun('run-midturn-stream-manual'),
+            prepared: {
+              messages: [{ role: 'user', content: 'Run daily sync' }],
+              selection: { kind: 'modelRoute', routeId: 'route-dd' },
+              sessionMode: 'new_ephemeral',
+              tools: [],
+            },
+            signal: new AbortController().signal,
+            attempt: () => 'att-mid-manual',
+            phase: () => {},
+            delta: () => {},
+            callTool: async () => ({ ok: true }),
+            ask: async () => ({ decision: 'deny' }),
+          },
+        ),
+        (err: unknown) => {
+          if (!(err instanceof HostError) || err.code !== 'MODEL_STREAM_INTERRUPTED') return false;
+          const offer = (err.details as { switchOffer?: SwitchOffer } | undefined)?.switchOffer;
+          return offer?.candidate.connectionId === 'conn-backup' && offer.candidate.modelId === 'deepseek-flash';
+        },
+      );
+    } finally {
+      storeMidManual.close();
+    }
+
+    // 1c. Multi-step read-only MODEL_STREAM_INTERRUPTED with StepRelaySnapshot preserves step_relay instead of restarting from scratch.
+    const storeReadOnlyRelay = makeStoreWithTwoCandidateRoute(join(dir, 'ro-relay'), { autoFallback: true });
+    const roDecisions: Array<string | undefined> = [];
+    let backupSawRelayBoundary = false;
+    try {
+      const res = await dispatch(
+        storeReadOnlyRelay,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        {
+          pi: {
+            tools: true,
+            run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+              input.sent();
+              input.accepted();
+              if (input.modelId === 'DeepSeek-Flash') {
+                await input.callTool('tc-ro-1', 'read_file', { path: 'notes.md' });
+                const err = new RunError('MODEL_STREAM_INTERRUPTED', 'failed', false, {
+                  reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET, after 2 retries)',
+                });
+                attachStepRelaySnapshot(
+                  err,
+                  buildStepRelaySnapshot([
+                    {
+                      stepSeq: 1,
+                      id: 'tc-ro-1',
+                      name: 'read_file',
+                      logicalName: 'read_file',
+                      arguments: { path: 'notes.md' },
+                      resultSummary: 'ok',
+                      isError: false,
+                      mutatingConfirmed: false,
+                    },
+                  ]),
+                );
+                throw err;
+              }
+              backupSawRelayBoundary = input.messages.some(
+                (msg) => typeof msg.content === 'string' && msg.content.includes('notes.md'),
+              );
+              input.delta('Relayed read-only answer');
+              return { text: 'Relayed read-only answer' };
+            },
+          },
+        } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run: makeScheduledRun('run-ro-step-relay'),
+          prepared: {
+            messages: [{ role: 'user', content: 'Run daily sync' }],
+            selection: { kind: 'modelRoute', routeId: 'route-dd' },
+            sessionMode: 'new_ephemeral',
+            tools: [{ name: 'read_file', description: 'Read file', inputSchema: { type: 'object' } }],
+          },
+          signal: new AbortController().signal,
+          attempt: (record) => {
+            roDecisions.push((record as { decision?: string } | undefined)?.decision);
+            return `att-ro-${roDecisions.length}`;
+          },
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => ({ ok: true }),
+          ask: async () => ({ decision: 'deny' }),
+        },
+      );
+      assert.equal(res.text, 'Relayed read-only answer');
+      assert.deepEqual(roDecisions, ['initial', 'step_relay']);
+      assert.equal(backupSawRelayBoundary, true);
+    } finally {
+      storeReadOnlyRelay.close();
+    }
+
+    // 1d. Pre-tool interim narration (archived) + step_relay -> backup fails -> MUST NOT leak stale switchOffer recommending the failed backup.
+    const storeStaleOffer = makeStoreWithTwoCandidateRoute(join(dir, 'stale-offer'), { autoFallback: true });
+    try {
+      await assert.rejects(
+        dispatch(
+          storeStaleOffer,
+          { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+          {
+            pi: {
+              tools: true,
+              run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+                input.sent();
+                if (input.modelId === 'DeepSeek-Flash') {
+                  input.accepted();
+                  input.delta('Checking notes first...');
+                  input.archiveInterimText?.();
+                  await input.callTool('tc-ro-2', 'read_file', { path: 'notes.md' });
+                  const err = new RunError('MODEL_STREAM_INTERRUPTED', 'failed', false, {
+                    reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET, after 2 retries)',
+                  });
+                  attachStepRelaySnapshot(
+                    err,
+                    buildStepRelaySnapshot([
+                      {
+                        stepSeq: 1,
+                        id: 'tc-ro-2',
+                        name: 'read_file',
+                        logicalName: 'read_file',
+                        arguments: { path: 'notes.md' },
+                        resultSummary: 'ok',
+                        isError: false,
+                        mutatingConfirmed: false,
+                      },
+                    ]),
+                  );
+                  throw err;
+                }
+                input.accepted();
+                throw new RunError('MODEL_PROVIDER_FAILED', 'failed', false, { reason: 'HTTP_500' });
+              },
+            },
+          } as unknown as Parameters<typeof dispatch>[2],
+          {
+            run: makeScheduledRun('run-stale-offer-guard'),
+            prepared: {
+              messages: [{ role: 'user', content: 'Run daily sync' }],
+              selection: { kind: 'modelRoute', routeId: 'route-dd' },
+              sessionMode: 'new_ephemeral',
+              tools: [{ name: 'read_file', description: 'Read file', inputSchema: { type: 'object' } }],
+            },
+            signal: new AbortController().signal,
+            attempt: () => 'att-stale',
+            phase: () => {},
+            delta: () => {},
+            callTool: async () => ({ ok: true }),
+            ask: async () => ({ decision: 'deny' }),
+          },
+        ),
+        (err: unknown) =>
+          err instanceof HostError &&
+          err.code === 'MODEL_PROVIDER_FAILED' &&
+          !(err.details as { switchOffer?: unknown } | undefined)?.switchOffer,
+      );
+    } finally {
+      storeStaleOffer.close();
     }
 
     // 2. Step-relay backup failing with unexecuted MODEL_STREAM_INTERRUPTED after prior confirmed mutation -> MUST fail closed as EXECUTION_UNKNOWN.

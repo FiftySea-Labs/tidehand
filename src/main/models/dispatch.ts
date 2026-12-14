@@ -1147,6 +1147,7 @@ export async function dispatch(
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
+        if (tryScheduleStepRelay()) continue;
         if (
           !requiresVerification &&
           (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ||
@@ -1157,7 +1158,6 @@ export async function dispatch(
           if (fallback.continued) continue;
           switchOffer = offerSwitch(fallback.blockedReason);
         }
-        if (tryScheduleStepRelay()) continue;
         const observedLimit =
           effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;
         const mergedDiag =
