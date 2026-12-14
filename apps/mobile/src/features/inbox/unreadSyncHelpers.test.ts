@@ -7,6 +7,7 @@ import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatSt
 import type { MobileGroupChat, MobileGroupSession } from '../groups/groupChatStore';
 import {
   applyOptimisticSessionReadToInbox,
+  computeLocalVisibleReadWatermark,
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
   findPreferredUnreadSessionId,
@@ -93,6 +94,52 @@ test('shouldAutoMarkSessionRead handles unreadDone, running-session hasUnreadMes
   // Legacy host fallback without runtimeSummary.
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 4_000 }), true);
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 5_000 }), false);
+});
+
+test('computeLocalVisibleReadWatermark never uses Date.now() or snapshot.generatedAt and returns 0 when unknown', () => {
+  assert.equal(
+    computeLocalVisibleReadWatermark({
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-1',
+    }),
+    0,
+  );
+  const snap: UnifiedInboxSnapshot = {
+    schemaVersion: 1,
+    revision: 2,
+    generatedAt: 999_999,
+    counts: { decide: 0, fix: 0, suggest: 0, actionable: 0, totalPending: 0, unread: 1 },
+    items: [],
+    unreadConversations: [makeUnread({ lastMessageAt: 4_000 })],
+    resolved: [],
+  };
+  assert.equal(
+    computeLocalVisibleReadWatermark({
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-1',
+      session: { lastAssistantMessageAt: 3_000, lastReadAt: 2_000 },
+      inboxSnapshot: snap,
+      cachedMessages: [
+        { createdAt: 3_500 },
+        { createdAt: 9_000, pending: true },
+        { createdAt: 9_500, outboxEntryId: 'ob-1' },
+        { createdAt: 9_800, streaming: true },
+      ],
+    }),
+    4_000,
+  );
+  assert.equal(
+    computeLocalVisibleReadWatermark({
+      entityKind: 'group',
+      entityId: 'grp-1',
+      sessionId: 'gs-1',
+      session: { lastBotMessageAt: 6_200, lastReadAt: 5_000 },
+      cachedMessages: [{ createdAt: 6_500 }],
+    }),
+    6_500,
+  );
 });
 
 test('extractAuthoritativeReadWatermark absorbs host clock ahead of mobile clock', () => {

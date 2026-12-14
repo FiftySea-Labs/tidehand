@@ -20,8 +20,10 @@ export interface BotMessageActionSheetProps {
   allowManageV1: boolean;
   isStreaming: boolean;
   hasBotAndSession: boolean;
+  speakingMessageId?: string | null;
   onClose: () => void;
   onDismiss: () => void;
+  onReadAloud?: (msg: MobileChatMessage) => void;
   onInspectRun: (runId: string) => void;
   onForkHere: (messageId: string) => void;
   onAskSideQuestion: (msg: MobileChatMessage) => void;
@@ -64,8 +66,15 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
     let icon: ReiconName;
     let label: string;
     let onPress: () => void;
+    const isSpeakingThis =
+      id === 'read_aloud' && Boolean(props.speakingMessageId && props.speakingMessageId === menuMsg.id);
 
     switch (id) {
+      case 'read_aloud':
+        icon = isSpeakingThis ? 'stop' : 'volume';
+        label = tMobile(props.language, isSpeakingThis ? 'mobile.bots.stopReading' : 'mobile.bots.readAloud');
+        onPress = () => props.onReadAloud?.(menuMsg);
+        break;
       case 'inspect_run':
         icon = 'activity';
         label = tMobile(props.language, 'mobile.bots.inspectReasoningToolSteps');
@@ -95,8 +104,12 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
         break;
     }
 
-    const fgColor = destructive ? theme.colors.dangerFg : theme.colors.text;
-    const iconColor = destructive ? theme.colors.dangerFg : theme.colors.textSecondary;
+    const fgColor = destructive ? theme.colors.dangerFg : isSpeakingThis ? theme.colors.accent : theme.colors.text;
+    const iconColor = destructive
+      ? theme.colors.dangerFg
+      : isSpeakingThis
+        ? theme.colors.accent
+        : theme.colors.textSecondary;
 
     return (
       <Pressable

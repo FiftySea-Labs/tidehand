@@ -60,6 +60,7 @@ import {
   selectNextGroupSessionAfterDelete,
 } from '../../../src/features/groups/group-chat-helpers';
 import type { MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
+import { stopMobileSpeechTts } from '../../../src/features/media/mobileSpeechTts';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
 import {
   canChatInGroup,
@@ -310,6 +311,7 @@ export default function GroupChatScreen() {
       setVoiceListening(false);
       return;
     }
+    stopMobileSpeechTts();
     try {
       const session = await startSystemVoiceDictation({
         language,
@@ -571,11 +573,14 @@ export default function GroupChatScreen() {
   });
 
   const handleOpenGroupAttachmentRow = useCallback(
-    (att: MobileChatAttachment, uri?: string) => {
-      void handleOpenGroupAttachment(att, uri);
+    (att: MobileChatAttachment, uri?: string, siblingImages?: readonly MobileChatAttachment[]) => {
+      void handleOpenGroupAttachment(att, uri, siblingImages);
     },
     [handleOpenGroupAttachment],
   );
+  const handleReadAloudUnavailable = useCallback(() => {
+    flashNotice(tMobile(language, 'mobile.bots.readAloudUnavailable'));
+  }, [flashNotice, language]);
 
   // Subscribe only to active member run identities (never text/reasoning/steps) so per-token
   // streaming deltas never re-render GroupChatScreen or historical message rows.
@@ -633,6 +638,7 @@ export default function GroupChatScreen() {
             onDownloadAttachment={downloadAttachment}
             onResolveImageUri={handleResolveGroupImageUri}
             onOpenAttachment={handleOpenGroupAttachmentRow}
+            onReadAloudUnavailable={handleReadAloudUnavailable}
             onSubmitA2ui={submitA2uiAction}
             trackOutline={trackOutline}
             onContentTopLayout={chatNav.onContentTopLayout}
@@ -653,6 +659,7 @@ export default function GroupChatScreen() {
       groupShare.shareSelection,
       handleCopiedMessage,
       handleOpenGroupAttachmentRow,
+      handleReadAloudUnavailable,
       handleQuoteReplyMessage,
       handleResolveGroupImageUri,
       handleRetryBotReply,

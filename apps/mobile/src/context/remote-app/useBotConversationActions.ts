@@ -19,8 +19,10 @@ import {
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
+import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
   applyOptimisticSessionReadToInbox,
+  computeLocalVisibleReadWatermark,
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
@@ -30,6 +32,7 @@ import {
   appendOptimisticSteeredMessage,
   isRunStatusActive,
   useAttentionStore,
+  useChatStore,
   useFlowStore,
   useRosterStore,
   useRunStreamStore,
@@ -45,6 +48,7 @@ export interface BotConversationActionDeps {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   languageRef: React.MutableRefObject<MobileLanguage>;
   durableOutbox: DurableOutboxStore;
+  durableReadQueue: DurableReadQueueStore;
   hostAccessRevisions: HostAccessRevisionTracker;
   modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   botsRef: React.MutableRefObject<MobileBotSummary[]>;
@@ -71,6 +75,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     activeHostRef,
     languageRef,
     durableOutbox,
+    durableReadQueue,
     hostAccessRevisions,
     modelCatalogCache,
     botsRef,
@@ -225,27 +230,18 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   const markConversationRead = useCallback(
     async (botId: string, sessionId: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return;
       const inFlightKey = `${botId}:${sessionId}`;
       if (markReadInFlightRef.current.has(inFlightKey)) return;
       markReadInFlightRef.current.add(inFlightKey);
       const capturedHostId = activeHostRef.current?.hostId;
-      try {
-        const updatedSession = await ctrl.markConversationRead(botId, sessionId);
+
+      const applyLocalReadState = (readWatermark: number) => {
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
         const attentionState = useAttentionStore.getState();
         const activeHostId = activeHostRef.current?.hostId;
         const currentInbox = activeHostId
           ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
-        const currentSession = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
-        const readWatermark = extractAuthoritativeReadWatermark(
-          updatedSession,
-          currentInbox?.generatedAt,
-          currentSession?.lastAssistantMessageAt,
-          currentSession?.lastReadAt,
-        );
         setConversationsByBot((prev) => ({
           ...prev,
           [botId]: (prev[botId] ?? []).map((c) =>
@@ -296,13 +292,69 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           });
           return changed ? next : prev;
         });
-      } catch {
-        // Preserve local unread state on transient RPC failure so reconnect or focus retries cleanly.
+      };
+
+      let localVisibleWatermark = 0;
+      try {
+        const attentionState = useAttentionStore.getState();
+        const currentInbox = capturedHostId
+          ? (attentionState.unifiedInboxByHost[capturedHostId] ?? attentionState.unifiedInbox)
+          : attentionState.unifiedInbox;
+        const currentSession = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
+        const cachedMessages = useChatStore.getState().messagesBySession[sessionId];
+        // Strictly use locally visible message/session timestamps (never Date.now()) before server ack
+        // so offline reads never mask newer host replies on reconnect.
+        localVisibleWatermark = computeLocalVisibleReadWatermark({
+          entityKind: 'bot',
+          entityId: botId,
+          sessionId,
+          session: currentSession,
+          inboxSnapshot: currentInbox,
+          cachedMessages,
+        });
+        if (localVisibleWatermark > 0) {
+          applyLocalReadState(localVisibleWatermark);
+          if (capturedHostId) {
+            await durableReadQueue
+              .enqueue({
+                hostId: capturedHostId,
+                entityKind: 'bot',
+                entityId: botId,
+                sessionId,
+                readWatermarkMs: localVisibleWatermark,
+              })
+              .catch(() => {
+                // Best-effort durable read persistence.
+              });
+          }
+        }
+        const ctrl = chatCtrlRef.current;
+        if (!ctrl) return;
+        const updatedSession = await ctrl.markConversationRead(botId, sessionId);
+        if (capturedHostId && localVisibleWatermark > 0) {
+          await durableReadQueue.remove(capturedHostId, 'bot', botId, sessionId, localVisibleWatermark).catch(() => {
+            // Best-effort queue cleanup after host ack.
+          });
+        }
+        if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
+        const authoritativeWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          localVisibleWatermark > 0 ? localVisibleWatermark : undefined,
+        );
+        if (authoritativeWatermark > localVisibleWatermark) {
+          applyLocalReadState(authoritativeWatermark);
+        }
+      } catch (err) {
+        if (capturedHostId && localVisibleWatermark > 0 && !isTransientOutboxError(err)) {
+          await durableReadQueue.remove(capturedHostId, 'bot', botId, sessionId).catch(() => {
+            // Drop deterministic markRead failure from durable queue.
+          });
+        }
       } finally {
         markReadInFlightRef.current.delete(inFlightKey);
       }
     },
-    [activeHostRef, chatCtrlRef, conversationsByBotRef, setBots, setConversationsByBot],
+    [activeHostRef, chatCtrlRef, conversationsByBotRef, durableReadQueue, setBots, setConversationsByBot],
   );
 
   const setConversationPlanMode = useCallback(

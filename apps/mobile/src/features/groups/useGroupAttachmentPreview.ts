@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
 import { cacheAttachmentThumbnailUri, getCachedAttachmentThumbnailUri } from '../../components/ChatAttachmentGallery';
+import type { MobileGalleryImageItem } from '../../components/rich-content/MobileImageLightbox';
 import type { MobileLanguage } from '../../i18n';
 import { tMobile } from '../../i18n';
 import type { MobileChatAttachment } from '../bots/botChatStore';
@@ -58,7 +59,34 @@ export function useGroupAttachmentPreview(params: {
   );
 
   const openAttachment = useCallback(
-    async (att: MobileChatAttachment, resolvedUri?: string) => {
+    async (att: MobileChatAttachment, resolvedUri?: string, siblingImages?: readonly MobileChatAttachment[]) => {
+      const buildImageGallery = (
+        activeAttachment: MobileChatAttachment,
+        activeUri: string,
+        svgText?: string,
+      ): { gallery?: MobileGalleryImageItem[]; initialIndex?: number } => {
+        if (!siblingImages || siblingImages.length <= 1) return {};
+        const gallery: MobileGalleryImageItem[] = siblingImages.map((item) => {
+          const isCurrent = item.id === activeAttachment.id;
+          const knownUri = isCurrent
+            ? activeUri
+            : (item.localUri ?? getCachedAttachmentThumbnailUri(item.id, activeHostId));
+          return {
+            id: item.id,
+            name: item.name,
+            mimeType: item.mimeType || 'image/jpeg',
+            uri: knownUri,
+            caption: item.caption,
+            width: item.width,
+            height: item.height,
+            ...(isCurrent && svgText ? { svgText } : {}),
+            resolveUri: knownUri ? undefined : () => resolveImageUri(item),
+          };
+        });
+        const idx = siblingImages.findIndex((item) => item.id === activeAttachment.id);
+        return { gallery, initialIndex: idx >= 0 ? idx : 0 };
+      };
+
       const mimeType = att.mimeType || 'application/octet-stream';
       const kind = classifyArtifactPreviewKind(att.name, mimeType);
       const isSvg = mimeType.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(att.name ?? '');
@@ -70,7 +98,18 @@ export function useGroupAttachmentPreview(params: {
           }).catch(() => undefined);
           if (svgText && svgText.length > 512 * 1024) svgText = undefined;
         }
-        setArtifactPreview({ name: att.name, mimeType, kind, text: svgText, localUri: resolvedUri });
+        const galleryMeta = buildImageGallery(att, resolvedUri, svgText);
+        setArtifactPreview({
+          name: att.name,
+          mimeType,
+          kind,
+          text: svgText,
+          localUri: resolvedUri,
+          caption: att.caption,
+          width: att.width,
+          height: att.height,
+          ...galleryMeta,
+        });
         return;
       }
       if (!allowDownloadAttach) {
@@ -84,7 +123,9 @@ export function useGroupAttachmentPreview(params: {
         if (!localUri) {
           const dir = getHostArtifactsDir(activeHostId);
           if (dir) {
-            await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+            await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {
+              // Best-effort cache directory creation.
+            });
             const safeName = (downloaded.name || att.name || 'attachment')
               .replace(/[^a-zA-Z0-9._-]/g, '_')
               .slice(0, 80);
@@ -107,18 +148,26 @@ export function useGroupAttachmentPreview(params: {
           resolvedKind === 'html' ||
           (resolvedIsSvg && downloaded.bytes.byteLength <= 512 * 1024);
         const text = shouldDecodeText ? new TextDecoder('utf-8', { fatal: false }).decode(downloaded.bytes) : undefined;
+        const galleryMeta =
+          resolvedKind === 'image' && localUri
+            ? buildImageGallery(att, localUri, resolvedIsSvg ? text : undefined)
+            : {};
         setArtifactPreview({
           name: downloaded.name || att.name,
           mimeType: resolvedMime,
           kind: resolvedKind,
           text,
           localUri,
+          caption: att.caption,
+          width: att.width,
+          height: att.height,
+          ...galleryMeta,
         });
       } catch (err) {
         flashNotice(formatRemoteErrorMessage(err, language));
       }
     },
-    [activeHostId, allowDownloadAttach, downloadAttachment, flashNotice, language],
+    [activeHostId, allowDownloadAttach, downloadAttachment, flashNotice, language, resolveImageUri],
   );
 
   return {

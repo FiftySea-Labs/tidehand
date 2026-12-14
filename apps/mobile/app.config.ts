@@ -140,11 +140,12 @@ export default {
         'android.permission.USE_FINGERPRINT',
         ...(enableSelfUpdateApk ? ['android.permission.REQUEST_INSTALL_PACKAGES'] : []),
       ],
-      // Strip excess audio/video/write-storage permissions merged by expo-media-library@17.1.x.
+      // Strip excess audio/video/write-storage/media-playback permissions merged by expo-media-library and expo-video.
       blockedPermissions: [
         'android.permission.READ_MEDIA_VIDEO',
         'android.permission.READ_MEDIA_AUDIO',
         'android.permission.WRITE_EXTERNAL_STORAGE',
+        'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
       ],
       intentFilters: [
         {
@@ -210,7 +211,8 @@ export default {
         'expo-media-library',
         {
           photosPermission: 'TideHand accesses the screenshot you choose to attach to a conversation.',
-          savePhotosPermission: false,
+          savePhotosPermission:
+            'TideHand saves images to your photo library only when you tap Save in the image viewer.',
         },
       ],
       [

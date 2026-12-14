@@ -14,6 +14,7 @@ import { DemoModeBanner } from '../src/components/DemoModeBanner';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
+import { MobileSpeechTtsBar } from '../src/components/MobileSpeechTtsBar';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
 import { MobileToastHost } from '../src/components/toast';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
@@ -92,6 +93,7 @@ function RootNavigator() {
                 <AdaptiveTabletShell>
                   <Stack screenOptions={stackScreenOptions} />
                   <MobileTelemetryNoticePill language={language} />
+                  <MobileSpeechTtsBar language={language} />
                   <MobileToastHost language={language} />
                 </AdaptiveTabletShell>
               </SafeAreaInsetsContext.Provider>

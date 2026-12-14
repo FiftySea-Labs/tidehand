@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
+import {
+  buildPdfWebViewHtml,
+  isPdfWebViewNavigationAllowed,
+  MAX_MOBILE_PDF_PREVIEW_BYTES,
+  parsePdfWebViewMessage,
+  splitPdfBase64Chunks,
+} from '../../features/media/pdfWebViewHtml';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { Reicon } from '../Reicon';
+
+const MAX_WEBVIEW_CRASH_RECOVERIES = 2;
+
+/**
+ * Cross-platform (Android + iOS) zero-egress PDF document viewer powered by the bundled
+ * `pdf.cgz` PDF.js runtime inside a strict-CSP WebView.
+ */
+export function MobilePdfPreview(props: {
+  localUri: string;
+  name: string;
+  language: MobileLanguage;
+  compact?: boolean;
+  onExpandFullscreen?: () => void;
+}) {
+  const { localUri, name, language, compact = false, onExpandFullscreen } = props;
+  const { theme } = useMobileTheme();
+  const webViewRef = useRef<WebView | null>(null);
+  const mountedRef = useRef(true);
+  const loadRequestIdRef = useRef(0);
+  const pdfTransferIdRef = useRef(0);
+  const languageRef = useRef(language);
+  languageRef.current = language;
+
+  const [runtime, setRuntime] = useState<PdfWebViewRuntime | null>(null);
+  const [pdfBase64, setPdfBase64] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [oversized, setOversized] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [webViewKey, setWebViewKey] = useState(0);
+  const [crashCount, setCrashCount] = useState(0);
+  // Monotonic readiness counter: increments on every `{ type: 'ready' }` bridge message so reloads
+  // always re-trigger PDF delivery, and resets to 0 only when the WebView instance mounts/remounts.
+  const [readyTick, setReadyTick] = useState(0);
+
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [passwordReason, setPasswordReason] = useState<'needed' | 'incorrect' | null>(null);
+  const [passwordInput, setPasswordInput] = useState('');
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState(0);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
+
+  const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const sendCommand = useCallback((cmd: Record<string, unknown>) => {
+    const serialized = JSON.stringify(cmd);
+    webViewRef.current?.injectJavaScript(`window.__pdfViewerCmd && window.__pdfViewerCmd(${serialized});true;`);
+  }, []);
+
+  const loadSource = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
+    setLoading(true);
+    setOversized(false);
+    setErrorMessage(null);
+    setPasswordReason(null);
+    setPdfBase64(null);
+    setTotalPages(0);
+    setPage(1);
+    try {
+      const info = await FileSystem.getInfoAsync(localUri);
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      if (!info.exists || info.isDirectory) {
+        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
+        return;
+      }
+      if (typeof info.size === 'number' && info.size > MAX_MOBILE_PDF_PREVIEW_BYTES) {
+        setOversized(true);
+        return;
+      }
+      const [loadedRuntime, base64] = await Promise.all([
+        loadPdfWebViewRuntime(),
+        FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 }),
+      ]);
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      setRuntime(loadedRuntime);
+      setPdfBase64(base64);
+    } catch {
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
+    } finally {
+      if (mountedRef.current && requestId === loadRequestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [localUri]);
+
+  useEffect(() => {
+    setCrashCount(0);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchMatches(0);
+    setActiveMatchIndex(-1);
+    void loadSource();
+  }, [loadSource]);
+
+  const themeKey = `${theme.scheme}:${theme.colors.background}:${theme.colors.text}:${theme.colors.muted}:${theme.colors.accent}`;
+  const webViewInstanceKey = `${webViewKey}-${themeKey}`;
+
+  // Keep the HTML shell independent of `name` so switching `localUri` reuses the already-booted
+  // PDF.js runtime in place instead of reloading the WebView.
+  const html = useMemo(() => {
+    if (!runtime) return null;
+    return buildPdfWebViewHtml({
+      runtime,
+      title: 'PDF',
+      themeVars: {
+        background: theme.colors.background,
+        text: theme.colors.text,
+        muted: theme.colors.muted,
+        accent: theme.colors.accent,
+      },
+    });
+  }, [runtime, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
+
+  const showWebView = Boolean(html && !oversized && !errorMessage);
+
+  // Reset readiness whenever the WebView remounts (crash recovery, retry, or theme change) or unmounts.
+  useEffect(() => {
+    setReadyTick(0);
+  }, [webViewInstanceKey, showWebView]);
+
+  useEffect(() => {
+    if (readyTick <= 0 || !pdfBase64) return;
+    const transferId = ++pdfTransferIdRef.current;
+    const chunks = splitPdfBase64Chunks(pdfBase64);
+    sendCommand({ type: 'loadPdfStart', transferId, totalChunks: chunks.length });
+    for (let index = 0; index < chunks.length; index += 1) {
+      sendCommand({ type: 'loadPdfChunk', transferId, index, chunk: chunks[index] });
+    }
+    sendCommand({ type: 'loadPdfCommit', transferId });
+  }, [pdfBase64, readyTick, sendCommand]);
+
+  const handleMessage = useCallback(
+    (event: WebViewMessageEvent) => {
+      const msg = parsePdfWebViewMessage(event.nativeEvent.data);
+      if (!msg) return;
+      if (msg.type === 'ready') {
+        setReadyTick((tick) => tick + 1);
+        return;
+      }
+      if (msg.type === 'status') {
+        setPage(msg.page);
+        setTotalPages(msg.pages);
+        setPasswordReason(null);
+        return;
+      }
+      if (msg.type === 'password') {
+        setPasswordReason(msg.reason);
+        return;
+      }
+      if (msg.type === 'searchResult') {
+        setSearchMatches(msg.matches);
+        setActiveMatchIndex(msg.activeMatchIndex);
+        return;
+      }
+      if (msg.type === 'error') {
+        setErrorMessage(msg.message || tMobile(language, 'mobile.media.pdfLoadFailed'));
+      }
+    },
+    [language],
+  );
+
+  const handleProcessTerminated = useCallback(() => {
+    if (crashCount < MAX_WEBVIEW_CRASH_RECOVERIES) {
+      setCrashCount((c) => c + 1);
+      setReadyTick(0);
+      setWebViewKey((k) => k + 1);
+      return;
+    }
+    setErrorMessage(tMobile(language, 'mobile.media.pdfLoadFailed'));
+  }, [crashCount, language]);
+
+  const handleShareFallback = useCallback(async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const available = await Sharing.isAvailableAsync().catch(() => false);
+      if (!available) return;
+      await Sharing.shareAsync(localUri, {
+        mimeType: 'application/pdf',
+        dialogTitle: name,
+      });
+    } catch {
+      // Best-effort share fallback.
+    } finally {
+      setSharing(false);
+    }
+  }, [localUri, name, sharing]);
+
+  const handleSubmitPassword = useCallback(() => {
+    const trimmed = passwordInput;
+    if (!trimmed) return;
+    sendCommand({ type: 'submitPassword', password: trimmed });
+  }, [passwordInput, sendCommand]);
+
+  const handleSubmitSearch = useCallback(
+    (nextQuery: string) => {
+      setSearchQuery(nextQuery);
+      sendCommand({ type: 'search', query: nextQuery });
+    },
+    [sendCommand],
+  );
+
+  if (loading && !html) {
+    return (
+      <View style={[styles.centerState, { backgroundColor: theme.colors.background }]}>
+        <ActivityIndicator size="small" color={theme.colors.accent} />
+        <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
+          {tMobile(language, 'mobile.media.pdfLoading')}
+        </Text>
+      </View>
+    );
+  }
+
+  if (oversized || errorMessage || !html) {
+    return (
+      <View style={[styles.centerState, { backgroundColor: theme.colors.background }]}>
+        <Reicon
+          name={oversized ? 'filePdf' : 'alertCircle'}
+          color={oversized ? theme.colors.muted : theme.colors.danger}
+          size={30}
+          boxSize={42}
+        />
+        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 10, textAlign: 'center' }}>
+          {name}
+        </Text>
+        <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 6, textAlign: 'center', lineHeight: 19 }}>
+          {oversized
+            ? tMobile(language, 'mobile.media.pdfTooLarge')
+            : (errorMessage ?? tMobile(language, 'mobile.media.pdfLoadFailed'))}
+        </Text>
+        <View style={styles.fallbackActions}>
+          {!oversized ? (
+            <Pressable
+              onPress={() => {
+                setCrashCount(0);
+                setReadyTick(0);
+                setWebViewKey((k) => k + 1);
+                void loadSource();
+              }}
+              style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                {tMobile(language, 'common.action.retry')}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            disabled={sharing}
+            onPress={() => void handleShareFallback()}
+            style={[styles.pillBtn, { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral }]}
+          >
+            <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.workspace.share')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      {passwordReason ? (
+        <View
+          style={[
+            styles.passwordBanner,
+            { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border },
+          ]}
+        >
+          <View style={styles.passwordHeader}>
+            <Reicon name="lock" color={theme.colors.textSecondary} size={15} boxSize={18} />
+            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600', flex: 1 }}>
+              {passwordReason === 'incorrect'
+                ? tMobile(language, 'mobile.media.pdfIncorrectPassword')
+                : tMobile(language, 'mobile.media.pdfPasswordRequired')}
+            </Text>
+          </View>
+          <View style={styles.passwordRow}>
+            <TextInput
+              value={passwordInput}
+              onChangeText={setPasswordInput}
+              secureTextEntry
+              placeholder={tMobile(language, 'mobile.media.pdfPasswordPlaceholder')}
+              placeholderTextColor={theme.colors.muted}
+              returnKeyType="done"
+              onSubmitEditing={handleSubmitPassword}
+              style={[
+                styles.passwordInput,
+                {
+                  color: theme.colors.text,
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.fieldBorder,
+                },
+              ]}
+            />
+            <Pressable
+              onPress={handleSubmitPassword}
+              style={[styles.unlockBtn, { backgroundColor: theme.colors.ctaNeutral }]}
+            >
+              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13, fontWeight: '600' }}>
+                {tMobile(language, 'mobile.media.pdfUnlock')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {!compact && searchOpen ? (
+        <View
+          style={[
+            styles.searchBar,
+            { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border },
+          ]}
+        >
+          <Reicon name="search" color={theme.colors.muted} size={15} boxSize={18} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={handleSubmitSearch}
+            placeholder={tMobile(language, 'mobile.media.pdfSearchPlaceholder')}
+            placeholderTextColor={theme.colors.muted}
+            returnKeyType="search"
+            autoFocus
+            style={[styles.searchInput, { color: theme.colors.text }]}
+          />
+          {searchQuery.trim().length > 0 ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
+              {searchMatches > 0 ? `${activeMatchIndex + 1}/${searchMatches}` : '0/0'}
+            </Text>
+          ) : null}
+          {searchMatches > 1 ? (
+            <>
+              <Pressable
+                onPress={() => sendCommand({ type: 'stepSearch', delta: -1 })}
+                hitSlop={8}
+                style={styles.toolbarIconBtn}
+              >
+                <Reicon name="chevronUp" color={theme.colors.textSecondary} size={15} boxSize={18} />
+              </Pressable>
+              <Pressable
+                onPress={() => sendCommand({ type: 'stepSearch', delta: 1 })}
+                hitSlop={8}
+                style={styles.toolbarIconBtn}
+              >
+                <Reicon name="chevronDown" color={theme.colors.textSecondary} size={15} boxSize={18} />
+              </Pressable>
+            </>
+          ) : null}
+          <Pressable
+            onPress={() => {
+              setSearchOpen(false);
+              handleSubmitSearch('');
+            }}
+            hitSlop={8}
+            style={styles.toolbarIconBtn}
+          >
+            <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      <View style={styles.webViewWrap}>
+        <WebView
+          key={webViewInstanceKey}
+          ref={webViewRef}
+          originWhitelist={['about:blank', 'data:*']}
+          source={{ html }}
+          javaScriptEnabled
+          domStorageEnabled={false}
+          mixedContentMode="never"
+          allowFileAccess={false}
+          onShouldStartLoadWithRequest={(req) => isPdfWebViewNavigationAllowed(req.url)}
+          onMessage={handleMessage}
+          onRenderProcessGone={handleProcessTerminated}
+          onContentProcessDidTerminate={handleProcessTerminated}
+          style={{ flex: 1, backgroundColor: theme.colors.background }}
+        />
+
+        {loading ? (
+          <View style={[StyleSheet.absoluteFill, styles.centerState, { backgroundColor: theme.colors.background }]}>
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+            <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
+              {tMobile(language, 'mobile.media.pdfLoading')}
+            </Text>
+          </View>
+        ) : null}
+
+        {compact && onExpandFullscreen ? (
+          <View style={styles.compactOverlay} pointerEvents="box-none">
+            {totalPages > 0 ? (
+              <View
+                style={[
+                  styles.compactPill,
+                  { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontVariant: ['tabular-nums'] }}>
+                  {page} / {totalPages}
+                </Text>
+              </View>
+            ) : null}
+            <Pressable
+              onPress={onExpandFullscreen}
+              hitSlop={8}
+              accessibilityLabel={tMobile(language, 'mobile.media.expandFullscreen')}
+              style={[
+                styles.compactExpandBtn,
+                { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon name="maximize" color={theme.colors.text} size={14} boxSize={18} />
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+
+      {!compact && totalPages > 0 ? (
+        <View
+          style={[
+            styles.bottomToolbar,
+            { backgroundColor: theme.colors.surfaceL2, borderTopColor: theme.colors.border },
+          ]}
+        >
+          <View style={styles.navGroup}>
+            <Pressable
+              disabled={page <= 1}
+              onPress={() => sendCommand({ type: 'goToPage', page: Math.max(1, page - 1) })}
+              hitSlop={8}
+              style={[styles.toolbarIconBtn, page <= 1 && styles.disabledBtn]}
+            >
+              <Reicon name="chevronUp" color={theme.colors.text} size={16} boxSize={20} />
+            </Pressable>
+            <Text style={[styles.pageCounter, { color: theme.colors.text }]}>
+              {page} / {totalPages}
+            </Text>
+            <Pressable
+              disabled={page >= totalPages}
+              onPress={() => sendCommand({ type: 'goToPage', page: Math.min(totalPages, page + 1) })}
+              hitSlop={8}
+              style={[styles.toolbarIconBtn, page >= totalPages && styles.disabledBtn]}
+            >
+              <Reicon name="chevronDown" color={theme.colors.text} size={16} boxSize={20} />
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={() => {
+              if (searchOpen) {
+                setSearchOpen(false);
+                handleSubmitSearch('');
+              } else {
+                setSearchOpen(true);
+              }
+            }}
+            hitSlop={8}
+            accessibilityLabel={tMobile(language, 'mobile.media.pdfSearchPlaceholder')}
+            style={[
+              styles.searchToggleBtn,
+              {
+                backgroundColor: searchOpen ? theme.colors.selected : 'transparent',
+              },
+            ]}
+          >
+            <Reicon
+              name="search"
+              color={searchOpen ? theme.colors.accent : theme.colors.textSecondary}
+              size={16}
+              boxSize={20}
+            />
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  webViewWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+  centerState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+  },
+  fallbackActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 16,
+  },
+  pillBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  passwordBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  passwordHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  passwordInput: {
+    flex: 1,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    fontSize: 13.5,
+  },
+  unlockBtn: {
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  searchInput: {
+    flex: 1,
+    height: 32,
+    fontSize: 13.5,
+    paddingVertical: 0,
+  },
+  bottomToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  navGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  toolbarIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  disabledBtn: {
+    opacity: 0.35,
+  },
+  pageCounter: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    minWidth: 52,
+    textAlign: 'center',
+  },
+  searchToggleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactOverlay: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compactPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  compactExpandBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

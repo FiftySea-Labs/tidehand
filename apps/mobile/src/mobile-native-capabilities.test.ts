@@ -201,8 +201,11 @@ test('P1 CR regressions: screenshot matcher rejects stale photos, prefers screen
   assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_VIDEO'/);
   assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_AUDIO'/);
   assert.match(cfgSrc, /'android\.permission\.WRITE_EXTERNAL_STORAGE'/);
+  assert.match(cfgSrc, /'android\.permission\.FOREGROUND_SERVICE_MEDIA_PLAYBACK'/);
   assert.doesNotMatch(cfgSrc, /remindersPermission:\s*false/);
   assert.match(cfgSrc, /remindersPermission:\s*\n?\s*'[^']+'/);
+  assert.doesNotMatch(cfgSrc, /savePhotosPermission:\s*false/);
+  assert.match(cfgSrc, /savePhotosPermission:\s*\n?\s*'[^']+'/);
 
   // Guard against Metro `metroImportAll` crash: runtime dynamic `import('react-native')` evaluates
   // removed `PushNotificationIOS` getter and triggers a fatal `NativeEventEmitter` crash on iOS launch.

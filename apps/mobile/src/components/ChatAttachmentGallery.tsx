@@ -3,12 +3,25 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import * as FileSystem from 'expo-file-system';
 import { Image as ExpoImage } from 'expo-image';
 import type { MobileChatAttachment } from '../features/bots/botChatStore';
+import { isVideoMedia } from '../features/media/binaryUtils';
 import { getHostArtifactsDir } from '../features/media/hostMediaCache';
 import { useHostSessionStore } from '../stores/remoteStores';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif|svg)$/i;
+
+export function isVideoAttachment(att: Pick<MobileChatAttachment, 'kind' | 'mimeType' | 'name'>): boolean {
+  return isVideoMedia(att.name, att.mimeType);
+}
+
+function formatAttachmentBytes(bytes?: number): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /** Module-level host-scoped cache mapping `(hostId, attachmentId)` -> verified local file URI. */
 const thumbnailUriCache = new Map<string, string>();
@@ -246,13 +259,24 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
   variant?: 'user' | 'assistant';
   canDownload: boolean;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
-  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
+  onOpenAttachment: (
+    att: MobileChatAttachment,
+    resolvedUri?: string,
+    siblingImages?: readonly MobileChatAttachment[],
+  ) => void;
 }) {
   const { theme } = useMobileTheme();
   const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const effectiveHostId = props.hostId ?? activeHostId;
   const images = useMemo(() => props.attachments.filter((att) => isImageAttachment(att)), [props.attachments]);
-  const files = useMemo(() => props.attachments.filter((att) => !isImageAttachment(att)), [props.attachments]);
+  const videos = useMemo(
+    () => props.attachments.filter((att) => !isImageAttachment(att) && isVideoAttachment(att)),
+    [props.attachments],
+  );
+  const files = useMemo(
+    () => props.attachments.filter((att) => !isImageAttachment(att) && !isVideoAttachment(att)),
+    [props.attachments],
+  );
 
   return (
     <View style={styles.container}>
@@ -267,9 +291,50 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
               variant={props.variant}
               canDownload={props.canDownload}
               onResolveUri={props.onResolveImageUri}
-              onOpen={props.onOpenAttachment}
+              onOpen={(opened, resolvedUri) => props.onOpenAttachment(opened, resolvedUri, images)}
             />
           ))}
+        </View>
+      ) : null}
+
+      {videos.length > 0 ? (
+        <View style={styles.imageRow}>
+          {videos.map((att) => {
+            const sizeText = formatAttachmentBytes(att.bytes);
+            return (
+              <Pressable
+                key={att.id}
+                disabled={!props.canDownload && !att.localUri}
+                onPress={() => props.onOpenAttachment(att, att.localUri)}
+                accessibilityLabel={att.name}
+                style={[
+                  styles.videoCard,
+                  {
+                    backgroundColor: theme.colors.surfaceL2,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.videoPlayBadge}>
+                  <Reicon name="play" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} boxSize={22} />
+                </View>
+                <View style={styles.videoMetaBar}>
+                  <Reicon name="film" color={theme.colors.muted} size={12} boxSize={14} />
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '500', flex: 1 }}
+                    numberOfLines={1}
+                  >
+                    {att.name}
+                  </Text>
+                  {sizeText ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontVariant: ['tabular-nums'] }}>
+                      {sizeText}
+                    </Text>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
 
@@ -339,6 +404,35 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  videoCard: {
+    width: 196,
+    height: 124,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingBottom: 26,
+  },
+  videoPlayBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraOverlayStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoMetaBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
   },
   fileRow: {
     flexDirection: 'row',

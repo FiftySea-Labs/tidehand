@@ -15,6 +15,7 @@ import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { createBotChatController, MobileBotSummary, MobileModelCatalog } from '../../features/bots/botChatStore';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
+import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import {
@@ -32,6 +33,7 @@ import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSync
 import { clearSessionLocationGrantsForHost } from '../../features/location/locationPreferences';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
+import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
 import {
   NON_GMS_KEEPALIVE_STORAGE_KEY,
@@ -64,6 +66,7 @@ export interface HostLifecycleActionDeps {
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
   durableOutbox: DurableOutboxStore;
+  durableReadQueue: DurableReadQueueStore;
   hostAccessRevisions: HostAccessRevisionTracker;
   modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
@@ -114,6 +117,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     workspaceCache,
     draftStore,
     durableOutbox,
+    durableReadQueue,
     hostAccessRevisions,
     modelCatalogCache,
     metaPersister,
@@ -198,6 +202,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       if (!cred) return;
       const prevHostId = activeHostRef.current?.hostId;
       if (prevHostId && prevHostId !== hostId) {
+        stopMobileSpeechTts();
         hostAccessRevisions.bumpHost(prevHostId);
         modelCatalogCache.invalidateHost(prevHostId);
         void metaPersister.flushHost(prevHostId).catch(() => {
@@ -421,6 +426,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         nativeSealSync: nativePushSealBridge,
       });
       const currentConn = connectionsByHostRef.current.get(hostId);
+      stopMobileSpeechTts();
       detachActiveHostConnection({
         hostId,
         connectionsByHost: connectionsByHostRef.current,
@@ -445,6 +451,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         useRosterPrefsStore.getState().wipeHost(hostId),
         draftStore.wipeHost(hostId),
         durableOutbox.clearHost(hostId),
+        durableReadQueue.clearHost(hostId),
       ]);
       const remaining = await hostManager.listHosts().catch(() => []);
       if (remaining.length === 0) {
@@ -474,6 +481,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       deferredPageWritesRef,
       draftStore,
       durableOutbox,
+      durableReadQueue,
       hostAccessRevisions,
       modelCatalogCache,
       hostManager,

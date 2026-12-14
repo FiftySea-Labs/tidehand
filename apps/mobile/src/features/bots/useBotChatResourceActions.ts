@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { EffectiveAclView, MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
+import type { MobileGalleryImageItem } from '../../components/rich-content/MobileImageLightbox';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import {
   cacheAttachmentThumbnailUri,
@@ -207,8 +208,35 @@ export function useBotChatResourceActions(params: {
   );
 
   const handleOpenMessageAttachment = useCallback(
-    async (att: MobileChatAttachment, resolvedUri?: string) => {
+    async (att: MobileChatAttachment, resolvedUri?: string, siblingImages?: readonly MobileChatAttachment[]) => {
       if (!botId) return;
+      const buildImageGallery = (
+        activeAttachment: MobileChatAttachment,
+        activeUri: string,
+        svgText?: string,
+      ): { gallery?: MobileGalleryImageItem[]; initialIndex?: number } => {
+        if (!siblingImages || siblingImages.length <= 1) return {};
+        const gallery: MobileGalleryImageItem[] = siblingImages.map((item) => {
+          const isCurrent = item.id === activeAttachment.id;
+          const knownUri = isCurrent
+            ? activeUri
+            : (item.localUri ?? getCachedAttachmentThumbnailUri(item.id, activeHostId));
+          return {
+            id: item.id,
+            name: item.name,
+            mimeType: item.mimeType ?? 'image/jpeg',
+            uri: knownUri,
+            caption: item.caption,
+            width: item.width,
+            height: item.height,
+            ...(isCurrent && svgText ? { svgText } : {}),
+            resolveUri: knownUri ? undefined : () => handleResolveAttachmentImageUri(item),
+          };
+        });
+        const idx = siblingImages.findIndex((item) => item.id === activeAttachment.id);
+        return { gallery, initialIndex: idx >= 0 ? idx : 0 };
+      };
+
       const isSvg = (att.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(att.name ?? '');
       if (isImageAttachment(att) && (resolvedUri || att.localUri)) {
         const uri = resolvedUri ?? att.localUri!;
@@ -219,12 +247,17 @@ export function useBotChatResourceActions(params: {
           }).catch(() => undefined);
           if (svgText && svgText.length > 512 * 1024) svgText = undefined;
         }
+        const galleryMeta = buildImageGallery(att, uri, svgText);
         setArtifactPreview({
           name: att.name,
           mimeType: att.mimeType ?? (isSvg ? 'image/svg+xml' : 'image/jpeg'),
           kind: 'image',
           text: svgText,
           localUri: uri,
+          caption: att.caption,
+          width: att.width,
+          height: att.height,
+          ...galleryMeta,
         });
         return;
       }
@@ -238,18 +271,33 @@ export function useBotChatResourceActions(params: {
         const resIsSvg = (res.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(res.name ?? '');
         const shouldDecodeText = kind === 'text' || kind === 'html' || (resIsSvg && res.bytes.byteLength <= 512 * 1024);
         const text = shouldDecodeText ? new TextDecoder().decode(res.bytes) : undefined;
+        const galleryMeta =
+          kind === 'image' && res.localUri ? buildImageGallery(att, res.localUri, resIsSvg ? text : undefined) : {};
         setArtifactPreview({
           name: res.name,
           mimeType: res.mimeType,
           kind,
           text,
           localUri: res.localUri,
+          caption: att.caption,
+          width: att.width,
+          height: att.height,
+          ...galleryMeta,
         });
       } catch (err) {
         flashNotice(formatRemoteErrorMessage(err, language));
       }
     },
-    [activeHostId, allowDownloadAttach, botId, downloadAttachment, flashNotice, language, setArtifactPreview],
+    [
+      activeHostId,
+      allowDownloadAttach,
+      botId,
+      downloadAttachment,
+      flashNotice,
+      handleResolveAttachmentImageUri,
+      language,
+      setArtifactPreview,
+    ],
   );
 
   useEffect(() => {

@@ -13,6 +13,7 @@ export * from './reading-navigation';
 export * from './search';
 export * from './session-status';
 export * from './slash-commands';
+export * from './speech-text';
 export * from './svg-markup';
 export * from './trigger';
 export * from './web-brands';

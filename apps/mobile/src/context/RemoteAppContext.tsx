@@ -33,11 +33,14 @@ import {
 } from '../features/bots/botChatStore';
 import { createDurableOutboxStore, projectSessionMessagesWithOutbox } from '../features/bots/durableOutbox';
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
+import { applyPendingReadQueueToSnapshot, createDurableReadQueueStore } from '../features/inbox/durableReadQueue';
+import { applyInboxUnreadToRosterSetters } from '../features/inbox/unreadSyncHelpers';
 import {
   createStreamBatcher,
   isRunStatusActive,
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
+  useAttentionStore,
   useChatStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
@@ -150,9 +153,11 @@ const encryptedPagesStorage = createEncryptedKeyValueStorage({
 const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
 const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });
+const durableReadQueue = createDurableReadQueueStore({ storage: encryptedMetaStorage });
 const hostAccessRevisions = createHostAccessRevisionTracker();
 const resilienceDeps = {
   durableOutbox,
+  durableReadQueue,
   hostAccessRevisions,
   modelCatalogCache: hostAccessRevisions.createCatalogCache<MobileModelCatalog>(),
 };
@@ -502,6 +507,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     workspaceCache,
     draftStore,
     durableOutbox,
+    durableReadQueue,
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
@@ -811,7 +817,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         );
       }
 
-      await durableOutbox.loadHost(hostId).catch(() => []);
+      await Promise.all([
+        durableOutbox.loadHost(hostId).catch(() => []),
+        durableReadQueue.loadHost(hostId).catch(() => []),
+      ]);
       await commitHostSnapshotAndOpenFirstBot({
         hostId,
         rpc,
@@ -847,6 +856,40 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setProjectedSessionMessages,
         runPageCacheWrite,
       });
+      const pendingReads = durableReadQueue.listHost(hostId);
+      const latestInbox =
+        useAttentionStore.getState().unifiedInboxByHost[hostId] ?? useAttentionStore.getState().unifiedInbox;
+      if (pendingReads.length > 0 && activeHostRef.current?.hostId === hostId) {
+        const { snapshot: overlaid, changed } = applyPendingReadQueueToSnapshot(latestInbox, pendingReads);
+        if (changed && overlaid) {
+          useAttentionStore.getState().syncUnifiedInbox(hostId, overlaid, hostId, { force: true });
+          applyInboxUnreadToRosterSetters({
+            targetHostId: hostId,
+            activeHostId: hostId,
+            snapshot: overlaid,
+            setBots,
+            setGroupChats,
+          });
+        }
+        void durableReadQueue
+          .flushHost(
+            hostId,
+            async (receipt) => {
+              if (receipt.entityKind === 'bot') {
+                await chatCtrl.markConversationRead(receipt.entityId, receipt.sessionId);
+              } else {
+                await rpc.invoke('groupChats.sessions.markRead', {
+                  groupChatId: receipt.entityId,
+                  groupSessionId: receipt.sessionId,
+                });
+              }
+            },
+            latestInbox,
+          )
+          .catch(() => {
+            // Transient reconnect flush errors remain queued for the next reconnect.
+          });
+      }
       void flushHostOutboxRef.current?.(hostId);
     },
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
@@ -1336,6 +1379,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setProjectedGroupSessions,
     setProjectedGroupMessages,
     workspaceCache,
+    durableReadQueue,
     activeHostRef,
     chatCtrlRef,
     flowCtrlRef,

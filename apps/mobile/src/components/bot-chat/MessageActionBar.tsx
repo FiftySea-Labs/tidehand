@@ -7,7 +7,15 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon, type ReiconName } from '../Reicon';
 
-export type MessageActionBarActionKind = 'copy' | 'reply' | 'regenerate' | 'retry' | 'edit' | 'share' | 'more';
+export type MessageActionBarActionKind =
+  | 'copy'
+  | 'reply'
+  | 'regenerate'
+  | 'retry'
+  | 'edit'
+  | 'read_aloud'
+  | 'share'
+  | 'more';
 
 export interface MessageActionBarProps {
   /** Ordered list of inline action identifiers to display. */
@@ -19,6 +27,8 @@ export interface MessageActionBarProps {
   /** Optional display title passed to the OS share sheet (e.g. BOT name). */
   shareTitle?: string;
   language: MobileLanguage;
+  /** Whether this message is currently being read aloud by Mobile TTS. */
+  isSpeaking?: boolean;
   /** Optional stable prefix for E2E testIDs (e.g. `msg-action-${msg.id}`). */
   testIDPrefix?: string;
   onCopied?: () => void;
@@ -29,6 +39,7 @@ export interface MessageActionBarProps {
   onRegenerate?: () => void;
   onRetry?: () => void;
   onEdit?: () => void;
+  onReadAloud?: () => void;
   onMore?: () => void;
 }
 
@@ -125,9 +136,19 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       else if (action === 'regenerate') props.onRegenerate?.();
       else if (action === 'retry') props.onRetry?.();
       else if (action === 'edit') props.onEdit?.();
+      else if (action === 'read_aloud') props.onReadAloud?.();
       else if (action === 'more') props.onMore?.();
     },
-    [handleCopy, handleShare, props.onEdit, props.onMore, props.onRegenerate, props.onReply, props.onRetry],
+    [
+      handleCopy,
+      handleShare,
+      props.onEdit,
+      props.onMore,
+      props.onReadAloud,
+      props.onRegenerate,
+      props.onReply,
+      props.onRetry,
+    ],
   );
 
   if (actions.length === 0) return null;
@@ -163,6 +184,11 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
           case 'edit':
             iconName = 'edit';
             label = tMobile(language, 'mobile.bots.editResend');
+            break;
+          case 'read_aloud':
+            iconName = props.isSpeaking ? 'stop' : 'volume';
+            iconColor = props.isSpeaking ? theme.colors.accent : theme.colors.muted;
+            label = tMobile(language, props.isSpeaking ? 'mobile.bots.stopReading' : 'mobile.bots.readAloud');
             break;
           case 'share':
             iconName = 'share';

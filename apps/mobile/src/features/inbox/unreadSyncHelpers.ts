@@ -44,6 +44,69 @@ export function shouldAutoMarkSessionRead(
 }
 
 /**
+ * Computes the strict local visible read watermark for optimistic/offline `markRead`
+ * WITHOUT using `Date.now()` or `inboxSnapshot.generatedAt`.
+ *
+ * Uses only timestamps of content already known/visible on this device:
+ * - session's `lastAssistantMessageAt` / `lastBotMessageAt`
+ * - matching Unified Inbox unread entry's `lastMessageAt`
+ * - latest server-confirmed cached message `createdAt` (excluding local pending/outbox/streaming rows)
+ * - session's existing `lastReadAt`
+ *
+ * Returns `0` when no visible timestamp is known locally so callers never enqueue
+ * a synthetic `Date.now()` watermark that would hide newer replies that arrived while offline.
+ */
+export function computeLocalVisibleReadWatermark(params: {
+  entityKind: UnreadEntityKind;
+  entityId: string;
+  sessionId: string;
+  session?: {
+    lastAssistantMessageAt?: number;
+    lastBotMessageAt?: number;
+    lastReadAt?: number;
+  };
+  inboxSnapshot?: UnifiedInboxSnapshot | null;
+  cachedMessages?: readonly {
+    createdAt?: number;
+    pending?: boolean;
+    outboxEntryId?: string;
+    streaming?: boolean;
+  }[];
+}): number {
+  let maxTs = 0;
+  const take = (ts: number | undefined): void => {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > maxTs) {
+      maxTs = ts;
+    }
+  };
+
+  take(params.session?.lastAssistantMessageAt);
+  take(params.session?.lastBotMessageAt);
+  take(params.session?.lastReadAt);
+
+  if (params.inboxSnapshot?.unreadConversations) {
+    for (const entry of params.inboxSnapshot.unreadConversations) {
+      if (
+        entry.entityKind === params.entityKind &&
+        entry.entityId === params.entityId &&
+        entry.sessionId === params.sessionId
+      ) {
+        take(entry.lastMessageAt);
+      }
+    }
+  }
+
+  if (Array.isArray(params.cachedMessages)) {
+    for (const msg of params.cachedMessages) {
+      if (msg.pending || msg.outboxEntryId || msg.streaming) continue;
+      take(msg.createdAt);
+    }
+  }
+
+  return maxTs;
+}
+
+/**
  * Extracts a clock-skew-safe read watermark from a host `markRead` session response,
  * combining the host's persisted `lastReadAt` / `readByPrincipal` timestamps with
  * fallback watermarks (e.g. `snapshot.generatedAt`, latest message timestamp, and local clock).

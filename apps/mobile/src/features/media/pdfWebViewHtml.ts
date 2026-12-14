@@ -1,0 +1,652 @@
+/**
+ * Zero-egress HTML builder and message protocol for the cross-platform PDF.js WebView viewer.
+ */
+
+import type { PdfWebViewRuntime } from './pdfRuntimeAsset';
+
+export const PDF_WEBVIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:";
+
+export const MAX_MOBILE_PDF_PREVIEW_BYTES = 30 * 1024 * 1024; // 30 MiB
+export const PDF_BASE64_CHUNK_SIZE = 512 * 1024; // 512 KiB per WebView bridge chunk
+
+/**
+ * Splits a Base64-encoded PDF string into bounded chunks for incremental WebView transfer.
+ */
+export function splitPdfBase64Chunks(base64: string, chunkSize: number = PDF_BASE64_CHUNK_SIZE): string[] {
+  const safeSize = Math.max(4, Math.floor(chunkSize));
+  if (!base64) return [];
+  const chunks: string[] = [];
+  for (let offset = 0; offset < base64.length; offset += safeSize) {
+    chunks.push(base64.slice(offset, offset + safeSize));
+  }
+  return chunks;
+}
+
+export interface PdfWebViewThemeVars {
+  background: string;
+  text: string;
+  muted: string;
+  accent: string;
+}
+
+export type PdfWebViewInboundMessage =
+  | { type: 'ready' }
+  | { type: 'status'; page: number; pages: number; zoom: number }
+  | { type: 'password'; reason: 'needed' | 'incorrect' }
+  | { type: 'searchResult'; query: string; matches: number; activeMatchIndex: number }
+  | { type: 'error'; message: string };
+
+export function escapePdfHtmlText(input: string): string {
+  return input
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function sanitizeCssTokenValue(value: string): string {
+  const head = value.split(/[;<>"{}\r\n]/, 1)[0] ?? '';
+  return head.trim();
+}
+
+export function escapeInlineScriptContent(script: string): string {
+  return script.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
+}
+
+/**
+ * Checks whether a WebView navigation request is permitted inside the zero-egress PDF sandbox.
+ */
+export function isPdfWebViewNavigationAllowed(url: string): boolean {
+  const lower = (url || '').trim().toLowerCase();
+  return lower === 'about:blank' || lower.startsWith('data:') || lower.startsWith('blob:');
+}
+
+/**
+ * Parses JSON bridge messages sent from the PDF WebView back to React Native.
+ */
+export function parsePdfWebViewMessage(raw: string): PdfWebViewInboundMessage | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.type === 'ready') return { type: 'ready' };
+    if (
+      parsed.type === 'status' &&
+      typeof parsed.page === 'number' &&
+      typeof parsed.pages === 'number' &&
+      typeof parsed.zoom === 'number'
+    ) {
+      return {
+        type: 'status',
+        page: Math.max(1, Math.floor(parsed.page)),
+        pages: Math.max(0, Math.floor(parsed.pages)),
+        zoom: Math.max(0.5, parsed.zoom),
+      };
+    }
+    if (parsed.type === 'password' && (parsed.reason === 'needed' || parsed.reason === 'incorrect')) {
+      return { type: 'password', reason: parsed.reason };
+    }
+    if (
+      parsed.type === 'searchResult' &&
+      typeof parsed.query === 'string' &&
+      typeof parsed.matches === 'number' &&
+      typeof parsed.activeMatchIndex === 'number'
+    ) {
+      return {
+        type: 'searchResult',
+        query: parsed.query,
+        matches: Math.max(0, Math.floor(parsed.matches)),
+        activeMatchIndex: Math.floor(parsed.activeMatchIndex),
+      };
+    }
+    if (parsed.type === 'error' && typeof parsed.message === 'string') {
+      return { type: 'error', message: parsed.message };
+    }
+    return null;
+  } catch {
+    // Ignore non-JSON or unrecognized WebView messages.
+    return null;
+  }
+}
+
+/**
+ * Builds the complete self-contained zero-egress HTML document hosting the bundled
+ * PDF.js runtime, IntersectionObserver lazy page rendering, pinch/double-tap zoom,
+ * page navigation, search, and encrypted PDF password support.
+ */
+export function buildPdfWebViewHtml(params: {
+  runtime: PdfWebViewRuntime;
+  title: string;
+  themeVars: PdfWebViewThemeVars;
+}): string {
+  const safeTitle = escapePdfHtmlText(params.title || 'PDF');
+  const bg = sanitizeCssTokenValue(params.themeVars.background);
+  const fg = sanitizeCssTokenValue(params.themeVars.text);
+  const muted = sanitizeCssTokenValue(params.themeVars.muted);
+  const accent = sanitizeCssTokenValue(params.themeVars.accent);
+  const safeRuntimeJs = escapeInlineScriptContent(params.runtime.js);
+
+  const viewerAppScript = `
+(function(){
+  "use strict";
+  // Lightweight polyfills for older Android WebView engines.
+  if (typeof Promise !== "undefined" && typeof Promise.withResolvers !== "function") {
+    Promise.withResolvers = function(){
+      var resolve, reject;
+      var promise = new Promise(function(res, rej){ resolve = res; reject = rej; });
+      return { promise: promise, resolve: resolve, reject: reject };
+    };
+  }
+  if (typeof URL !== "undefined" && typeof URL.parse !== "function") {
+    URL.parse = function(u, base){
+      try { return base ? new URL(u, base) : new URL(u); } catch(e) { return null; }
+    };
+  }
+
+  function post(payload){
+    try {
+      if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === "function") {
+        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+      }
+    } catch(e) {}
+  }
+
+  var viewportEl = document.getElementById("viewport");
+  var pagesEl = document.getElementById("pages");
+  var pdfDoc = null;
+  var loadingTask = null;
+  var rawPdfBytes = null;
+  var incomingTransferId = null;
+  var incomingChunks = [];
+  var totalPages = 0;
+  var currentPage = 1;
+  var zoomScale = 1;
+  var basePageWidths = {};
+  var basePageHeights = {};
+  var pageSlots = {};
+  var renderTasks = {};
+  var renderedZoom = {};
+  var textCache = {};
+  var searchHits = [];
+  var activeHitIdx = -1;
+  var currentSearchQuery = "";
+  var observer = null;
+
+  function emitStatus(){
+    post({ type: "status", page: currentPage, pages: totalPages, zoom: Math.round(zoomScale * 100) / 100 });
+  }
+
+  function base64ToUint8(b64){
+    var binary = atob(b64);
+    var len = binary.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function clearPageCanvas(pageNum){
+    var task = renderTasks[pageNum];
+    if (task && typeof task.cancel === "function") {
+      try { task.cancel(); } catch(e) {}
+    }
+    delete renderTasks[pageNum];
+    delete renderedZoom[pageNum];
+    var slot = pageSlots[pageNum];
+    if (!slot) return;
+    var canvases = slot.querySelectorAll("canvas");
+    for (var i = 0; i < canvases.length; i++) {
+      canvases[i].width = 1;
+      canvases[i].height = 1;
+      canvases[i].remove();
+    }
+  }
+
+  function updateSlotDimensions(){
+    var availW = Math.max(240, (viewportEl.clientWidth || window.innerWidth || 360) - 20);
+    for (var p = 1; p <= totalPages; p++) {
+      var slot = pageSlots[p];
+      if (!slot) continue;
+      var bw = basePageWidths[p] || 612;
+      var bh = basePageHeights[p] || 792;
+      var fitScale = availW / bw;
+      var cssW = Math.round(bw * fitScale * zoomScale);
+      var cssH = Math.round(bh * fitScale * zoomScale);
+      slot.style.width = cssW + "px";
+      slot.style.height = cssH + "px";
+    }
+  }
+
+  function renderPage(pageNum){
+    if (!pdfDoc) return;
+    var slot = pageSlots[pageNum];
+    if (!slot) return;
+    var targetScaleKey = Math.round(zoomScale * 100);
+    if (renderedZoom[pageNum] === targetScaleKey && slot.querySelector("canvas")) return;
+
+    clearPageCanvas(pageNum);
+    pdfDoc.getPage(pageNum).then(function(page){
+      if (!pdfDoc || !pageSlots[pageNum]) return;
+      var availW = Math.max(240, (viewportEl.clientWidth || window.innerWidth || 360) - 20);
+      var baseVp = page.getViewport({ scale: 1 });
+      basePageWidths[pageNum] = baseVp.width;
+      basePageHeights[pageNum] = baseVp.height;
+      var fitScale = availW / baseVp.width;
+      var cssW = Math.round(baseVp.width * fitScale * zoomScale);
+      var cssH = Math.round(baseVp.height * fitScale * zoomScale);
+      slot.style.width = cssW + "px";
+      slot.style.height = cssH + "px";
+
+      var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      // Cap canvas pixel area below ~12M px to stay well under Android WebView memory limits.
+      var maxPixels = 12000000;
+      var renderDpr = dpr;
+      if (cssW * renderDpr * cssH * renderDpr > maxPixels) {
+        renderDpr = Math.max(1, Math.sqrt(maxPixels / Math.max(1, cssW * cssH)));
+      }
+      var vp = page.getViewport({ scale: fitScale * zoomScale * renderDpr });
+      var canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.floor(vp.width));
+      canvas.height = Math.max(1, Math.floor(vp.height));
+      canvas.style.width = cssW + "px";
+      canvas.style.height = cssH + "px";
+      var ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) return;
+
+      slot.insertBefore(canvas, slot.firstChild);
+      var task = page.render({ canvasContext: ctx, viewport: vp });
+      renderTasks[pageNum] = task;
+      task.promise.then(function(){
+        if (renderTasks[pageNum] === task) {
+          delete renderTasks[pageNum];
+          renderedZoom[pageNum] = targetScaleKey;
+        }
+      }).catch(function(err){
+        if (err && err.name === "RenderingCancelledException") return;
+      });
+    }).catch(function(){});
+  }
+
+  function rerenderVisiblePages(){
+    updateSlotDimensions();
+    var rectTop = viewportEl.scrollTop - 420;
+    var rectBottom = viewportEl.scrollTop + viewportEl.clientHeight + 420;
+    for (var p = 1; p <= totalPages; p++) {
+      var slot = pageSlots[p];
+      if (!slot) continue;
+      var top = slot.offsetTop;
+      var bottom = top + slot.offsetHeight;
+      if (bottom >= rectTop && top <= rectBottom) {
+        renderPage(p);
+      } else {
+        clearPageCanvas(p);
+      }
+    }
+  }
+
+  function updateCurrentPageFromScroll(){
+    if (totalPages <= 0) return;
+    var mid = viewportEl.scrollTop + viewportEl.clientHeight * 0.35;
+    var best = currentPage;
+    for (var p = 1; p <= totalPages; p++) {
+      var slot = pageSlots[p];
+      if (!slot) continue;
+      if (slot.offsetTop <= mid && slot.offsetTop + slot.offsetHeight >= mid) {
+        best = p;
+        break;
+      }
+    }
+    if (best !== currentPage) {
+      currentPage = best;
+      emitStatus();
+    }
+  }
+
+  var scrollRaf = 0;
+  viewportEl.addEventListener("scroll", function(){
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(function(){
+      scrollRaf = 0;
+      updateCurrentPageFromScroll();
+    });
+  }, { passive: true });
+
+  // Pinch zoom (1x-5x) + double-tap zoom (1x<->2.5x) with drag/distance guards and crisp canvas re-render on release.
+  var pinchStartDist = 0;
+  var pinchStartZoom = 1;
+  var lastTapAt = 0;
+  var lastTapX = 0;
+  var lastTapY = 0;
+  var touchStartX = 0;
+  var touchStartY = 0;
+  var touchMovedBeyondTap = false;
+  viewportEl.addEventListener("touchstart", function(e){
+    if (e.touches.length === 2) {
+      lastTapAt = 0;
+      touchMovedBeyondTap = true;
+      var dx = e.touches[0].clientX - e.touches[1].clientX;
+      var dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDist = Math.hypot(dx, dy) || 1;
+      pinchStartZoom = zoomScale;
+    } else if (e.touches.length === 1) {
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchMovedBeyondTap = false;
+    }
+  }, { passive: true });
+
+  viewportEl.addEventListener("touchmove", function(e){
+    if (e.touches.length === 2 && pinchStartDist > 0) {
+      var dx = e.touches[0].clientX - e.touches[1].clientX;
+      var dy = e.touches[0].clientY - e.touches[1].clientY;
+      var dist = Math.hypot(dx, dy) || 1;
+      var nextZoom = Math.max(1, Math.min(5, pinchStartZoom * (dist / pinchStartDist)));
+      var ratio = nextZoom / zoomScale;
+      pagesEl.style.transform = "scale(" + ratio.toFixed(3) + ")";
+    } else if (e.touches.length === 1 && !touchMovedBeyondTap) {
+      var moveDx = e.touches[0].clientX - touchStartX;
+      var moveDy = e.touches[0].clientY - touchStartY;
+      // Cancel double-tap detection whenever the user drags/scrolls beyond 12px.
+      if (Math.hypot(moveDx, moveDy) > 12) {
+        touchMovedBeyondTap = true;
+        lastTapAt = 0;
+      }
+    }
+  }, { passive: true });
+
+  viewportEl.addEventListener("touchend", function(e){
+    if (pinchStartDist > 0 && e.touches.length < 2) {
+      var match = /scale\\(([^)]+)\\)/.exec(pagesEl.style.transform || "");
+      if (match) {
+        var factor = parseFloat(match[1]);
+        if (isFinite(factor) && factor > 0) {
+          zoomScale = Math.max(1, Math.min(5, zoomScale * factor));
+        }
+      }
+      pagesEl.style.transform = "";
+      pinchStartDist = 0;
+      lastTapAt = 0;
+      touchMovedBeyondTap = true;
+      rerenderVisiblePages();
+      emitStatus();
+      return;
+    }
+    if (e.touches.length === 0 && !touchMovedBeyondTap && e.changedTouches && e.changedTouches.length === 1) {
+      var endTouch = e.changedTouches[0];
+      var now = Date.now();
+      var tapDist = Math.hypot(endTouch.clientX - lastTapX, endTouch.clientY - lastTapY);
+      // Only toggle zoom when the second tap stays within 280ms and 36px of the first tap.
+      if (lastTapAt > 0 && (now - lastTapAt) < 280 && tapDist <= 36) {
+        lastTapAt = 0;
+        zoomScale = zoomScale > 1.1 ? 1 : 2.5;
+        rerenderVisiblePages();
+        emitStatus();
+      } else {
+        lastTapAt = now;
+        lastTapX = endTouch.clientX;
+        lastTapY = endTouch.clientY;
+      }
+    }
+  }, { passive: true });
+
+  viewportEl.addEventListener("touchcancel", function(){
+    touchMovedBeyondTap = true;
+    lastTapAt = 0;
+  }, { passive: true });
+
+  function resetDocument(){
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    for (var p in pageSlots) {
+      clearPageCanvas(Number(p));
+    }
+    if (loadingTask && typeof loadingTask.destroy === "function") {
+      try { loadingTask.destroy(); } catch(e) {}
+    }
+    loadingTask = null;
+    pdfDoc = null;
+    pageSlots = {};
+    basePageWidths = {};
+    basePageHeights = {};
+    renderTasks = {};
+    renderedZoom = {};
+    textCache = {};
+    searchHits = [];
+    activeHitIdx = -1;
+    currentSearchQuery = "";
+    totalPages = 0;
+    currentPage = 1;
+    zoomScale = 1;
+    pagesEl.innerHTML = "";
+  }
+
+  function openPdfWithBytes(bytes, password){
+    resetDocument();
+    if (!window.pdfjsLib || typeof window.pdfjsLib.getDocument !== "function") {
+      post({ type: "error", message: "PDF runtime unavailable" });
+      return;
+    }
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = "about:blank";
+    var opts = {
+      data: bytes.slice(0),
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      useWasm: false,
+      enableXfa: false,
+      canvasMaxAreaInBytes: 16000000
+    };
+    if (typeof password === "string" && password.length > 0) {
+      opts.password = password;
+    }
+    loadingTask = window.pdfjsLib.getDocument(opts);
+    loadingTask.promise.then(function(doc){
+      // Release retained raw bytes once PDF.js has opened the document (only needed while awaiting password).
+      rawPdfBytes = null;
+      pdfDoc = doc;
+      totalPages = doc.numPages || 0;
+      currentPage = 1;
+      if (totalPages === 0) {
+        pagesEl.innerHTML = '<div id="empty-msg">Empty PDF</div>';
+        emitStatus();
+        return;
+      }
+      var availW = Math.max(240, (viewportEl.clientWidth || window.innerWidth || 360) - 20);
+      return doc.getPage(1).then(function(firstPage){
+        var vp1 = firstPage.getViewport({ scale: 1 });
+        var defaultW = vp1.width || 612;
+        var defaultH = vp1.height || 792;
+        var fitScale = availW / defaultW;
+        var estW = Math.round(defaultW * fitScale);
+        var estH = Math.round(defaultH * fitScale);
+
+        observer = new IntersectionObserver(function(entries){
+          for (var i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            var pNum = Number(entry.target.getAttribute("data-page"));
+            if (!pNum) continue;
+            if (entry.isIntersecting) {
+              renderPage(pNum);
+            } else {
+              clearPageCanvas(pNum);
+            }
+          }
+        }, { root: viewportEl, rootMargin: "400px 0px" });
+
+        var frag = document.createDocumentFragment();
+        for (var p = 1; p <= totalPages; p++) {
+          basePageWidths[p] = defaultW;
+          basePageHeights[p] = defaultH;
+          var slot = document.createElement("div");
+          slot.className = "pdf-page";
+          slot.setAttribute("data-page", String(p));
+          slot.style.width = estW + "px";
+          slot.style.height = estH + "px";
+          var badge = document.createElement("div");
+          badge.className = "pdf-page-num";
+          badge.textContent = String(p);
+          slot.appendChild(badge);
+          pageSlots[p] = slot;
+          frag.appendChild(slot);
+        }
+        pagesEl.appendChild(frag);
+        for (var p2 = 1; p2 <= totalPages; p2++) {
+          observer.observe(pageSlots[p2]);
+        }
+        renderPage(1);
+        emitStatus();
+      });
+    }).catch(function(err){
+      var name = err && err.name ? String(err.name) : "";
+      var code = err && typeof err.code === "number" ? err.code : 0;
+      if (name === "PasswordException" || code === 1 || code === 2) {
+        post({ type: "password", reason: code === 2 ? "incorrect" : "needed" });
+        return;
+      }
+      rawPdfBytes = null;
+      post({ type: "error", message: (err && err.message) ? String(err.message) : "Failed to render PDF" });
+    });
+  }
+
+  function highlightHits(){
+    for (var p = 1; p <= totalPages; p++) {
+      var slot = pageSlots[p];
+      if (slot) slot.classList.remove("search-hit");
+    }
+    if (activeHitIdx >= 0 && activeHitIdx < searchHits.length) {
+      var pageNum = searchHits[activeHitIdx];
+      var hitSlot = pageSlots[pageNum];
+      if (hitSlot) {
+        hitSlot.classList.add("search-hit");
+        hitSlot.scrollIntoView({ behavior: "smooth", block: "center" });
+        currentPage = pageNum;
+        emitStatus();
+      }
+    }
+  }
+
+  function runSearch(query){
+    var trimmed = (query || "").trim();
+    currentSearchQuery = trimmed;
+    searchHits = [];
+    activeHitIdx = -1;
+    if (!trimmed || !pdfDoc) {
+      highlightHits();
+      post({ type: "searchResult", query: trimmed, matches: 0, activeMatchIndex: -1 });
+      return;
+    }
+    var needle = trimmed.toLowerCase();
+    var chain = Promise.resolve();
+    for (var p = 1; p <= totalPages; p++) {
+      (function(pageNum){
+        chain = chain.then(function(){
+          if (currentSearchQuery !== trimmed || !pdfDoc) return;
+          if (typeof textCache[pageNum] === "string") {
+            if (textCache[pageNum].indexOf(needle) !== -1) searchHits.push(pageNum);
+            return;
+          }
+          return pdfDoc.getPage(pageNum).then(function(page){
+            return page.getTextContent();
+          }).then(function(tc){
+            var combined = (tc.items || []).map(function(it){ return it.str || ""; }).join(" ").toLowerCase();
+            textCache[pageNum] = combined;
+            if (combined.indexOf(needle) !== -1) searchHits.push(pageNum);
+          }).catch(function(){});
+        });
+      })(p);
+    }
+    chain.then(function(){
+      if (currentSearchQuery !== trimmed) return;
+      activeHitIdx = searchHits.length > 0 ? 0 : -1;
+      highlightHits();
+      post({ type: "searchResult", query: trimmed, matches: searchHits.length, activeMatchIndex: activeHitIdx });
+    });
+  }
+
+  window.__pdfViewerCmd = function(cmd){
+    if (!cmd || typeof cmd !== "object") return;
+    if (cmd.type === "loadPdfStart") {
+      incomingTransferId = cmd.transferId;
+      incomingChunks = [];
+      rawPdfBytes = null;
+      return;
+    }
+    if (cmd.type === "loadPdfChunk" && cmd.transferId === incomingTransferId && typeof cmd.chunk === "string") {
+      var chunkIdx = typeof cmd.index === "number" ? cmd.index : incomingChunks.length;
+      incomingChunks[chunkIdx] = cmd.chunk;
+      return;
+    }
+    if (cmd.type === "loadPdfCommit" && cmd.transferId === incomingTransferId) {
+      var joined = incomingChunks.join("");
+      incomingChunks = [];
+      incomingTransferId = null;
+      try {
+        rawPdfBytes = base64ToUint8(joined);
+        joined = "";
+        openPdfWithBytes(rawPdfBytes, cmd.password);
+      } catch(e) {
+        rawPdfBytes = null;
+        post({ type: "error", message: "Failed to decode PDF bytes" });
+      }
+      return;
+    }
+    if (cmd.type === "loadPdf" && typeof cmd.base64 === "string") {
+      try {
+        rawPdfBytes = base64ToUint8(cmd.base64);
+        openPdfWithBytes(rawPdfBytes, cmd.password);
+      } catch(e) {
+        rawPdfBytes = null;
+        post({ type: "error", message: "Failed to decode PDF bytes" });
+      }
+      return;
+    }
+    if (cmd.type === "submitPassword" && typeof cmd.password === "string" && rawPdfBytes) {
+      openPdfWithBytes(rawPdfBytes, cmd.password);
+      return;
+    }
+    if (cmd.type === "goToPage" && typeof cmd.page === "number") {
+      var target = Math.max(1, Math.min(totalPages, Math.floor(cmd.page)));
+      var slot = pageSlots[target];
+      if (slot) {
+        slot.scrollIntoView({ behavior: "smooth", block: "start" });
+        currentPage = target;
+        emitStatus();
+      }
+      return;
+    }
+    if (cmd.type === "search") {
+      runSearch(cmd.query || "");
+      return;
+    }
+    if (cmd.type === "stepSearch" && searchHits.length > 0) {
+      var delta = cmd.delta >= 0 ? 1 : -1;
+      activeHitIdx = (activeHitIdx + delta + searchHits.length) % searchHits.length;
+      highlightHits();
+      post({ type: "searchResult", query: currentSearchQuery, matches: searchHits.length, activeMatchIndex: activeHitIdx });
+    }
+  };
+
+  post({ type: "ready" });
+})();
+`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta http-equiv="Content-Security-Policy" content="${PDF_WEBVIEW_CSP}" />
+<title>${safeTitle}</title>
+<style>
+:root{--bg:${bg};--fg:${fg};--muted:${muted};--accent:${accent};}
+${params.runtime.css}
+</style>
+</head>
+<body>
+<div id="viewport"><div id="pages"></div></div>
+<script>${safeRuntimeJs}</script>
+<script>${escapeInlineScriptContent(viewerAppScript)}</script>
+</body>
+</html>`;
+}

@@ -87,9 +87,9 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     key: 'rich-media-and-previews',
     title: 'Rich Media, SVG & Unified File Previews',
     oneLiner:
-      'Inline image attachments, pixel-validated image delivery, static SVG/HTML/Mermaid/Chart/Math previews, and unified Office/PDF/code inspection across Desktop and Mobile.',
+      'Inline image & video attachments, pinch-zoom multi-image lightbox, pixel-validated image delivery, static SVG/HTML/Mermaid/Chart/Math previews, on-device Read Aloud, and unified Office/PDF/code inspection across Desktop and Mobile.',
     detail:
-      'Attachments delivered via attach_file render inline for images across Desktop and Mobile (including group chats) with pixel-decode validation on read_image and attach_file to block corrupt raster outputs. Static SVG fences default to direct visual preview while interactive HTML/SVG artifacts run inside zero-egress sandboxes with host theme tokens and dynamic height. Desktop and Mobile share unified in-app previews for PDF, spreadsheets (XLSX/CSV/TSV), DOCX, PPTX, Markdown, HTML, SVG, code, workspace-relative Markdown images, inline charts, Mermaid diagrams, and tiered display math.',
+      'Attachments delivered via attach_file render inline for images and video cards across Desktop and Mobile (including group chats) with pixel-decode validation on read_image and attach_file to block corrupt raster outputs. Static SVG fences default to direct visual preview while interactive HTML/SVG artifacts run inside zero-egress sandboxes with host theme tokens and dynamic height. Desktop and Mobile share unified in-app previews for cross-platform zero-egress PDF (Android and iOS), video playback, focal-point pinch-zoom multi-image lightboxes, spreadsheets (XLSX/CSV/TSV), DOCX, PPTX, Markdown, HTML, SVG, code, workspace-relative Markdown images, inline charts, Mermaid diagrams, tiered display math, and on-device TTS Read Aloud.',
   },
   {
     key: 'smart-routes-and-resilience',

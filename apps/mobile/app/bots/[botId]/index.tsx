@@ -826,7 +826,8 @@ export default function BotChatScreen() {
   }, []);
 
   const handleOpenMessageAttachmentCb = useCallback(
-    (att: MobileChatAttachment, resolvedUri?: string) => void handleOpenMessageAttachment(att, resolvedUri),
+    (att: MobileChatAttachment, resolvedUri?: string, siblingImages?: readonly MobileChatAttachment[]) =>
+      void handleOpenMessageAttachment(att, resolvedUri, siblingImages),
     [handleOpenMessageAttachment],
   );
   const handlePreviewArtifactCb = useCallback(

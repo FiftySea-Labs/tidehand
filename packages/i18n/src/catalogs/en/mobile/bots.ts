@@ -514,4 +514,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.discardChangesAction': 'Discard',
   'mobile.bots.applyAvatar': 'Apply',
   'mobile.bots.characterCount': '{count} chars',
+  'mobile.bots.readAloud': 'Read aloud',
+  'mobile.bots.readingAloud': 'Reading aloud',
+  'mobile.bots.readAloudPaused': 'Read aloud paused',
+  'mobile.bots.pauseReading': 'Pause reading',
+  'mobile.bots.resumeReading': 'Resume reading',
+  'mobile.bots.stopReading': 'Stop reading',
+  'mobile.bots.readAloudUnavailable': 'Speech synthesis is unavailable on this device.',
 });

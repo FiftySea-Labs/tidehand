@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
@@ -16,7 +16,7 @@ import {
   type MobileLibraryItem,
   type MobileLibraryPreviewPayload,
 } from '../features/library/libraryClient';
-import { uint8ArrayToBase64 } from '../features/media/binaryUtils';
+import { isVideoMedia, uint8ArrayToBase64 } from '../features/media/binaryUtils';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { getHostLibraryDir } from '../features/media/hostMediaCache';
@@ -25,6 +25,9 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { MobileImageLightbox } from './rich-content/MobileImageLightbox';
+import { MobilePdfPreview } from './rich-content/MobilePdfPreview';
+import { MobileVideoPlayer } from './rich-content/MobileVideoPlayer';
 import { useRetainedModalValue } from './SafeModal';
 
 function originLabel(item: MobileLibraryItem, language: MobileLanguage): string {
@@ -128,6 +131,9 @@ export function LibraryDetailModal(props: {
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
+  const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
+  const [fullscreenPdfOpen, setFullscreenPdfOpen] = useState(false);
+  const scrollViewRef = useRef<ScrollView | null>(null);
 
   useEffect(() => {
     setImageFailed(false);
@@ -174,10 +180,10 @@ export function LibraryDetailModal(props: {
             if (uri) setLocalFileUri(uri);
           }
         } else if (
-          payload.reason === 'TRANSFER_REQUIRED' &&
+          (payload.reason === 'TRANSFER_REQUIRED' || isVideoMedia(targetItem.name, targetItem.mimeType)) &&
           canTransferDownloadLibraryItem(targetItem, props.canDownload)
         ) {
-          // Automatically pull full encrypted bytes over E2EE chunked transfer for >450 KiB images/PDFs.
+          // Automatically pull full encrypted bytes over E2EE chunked transfer for >450 KiB images/PDFs and videos.
           setDownloadPercent(0);
           try {
             const uri = await downloadBinaryToLocal(targetItem);
@@ -202,6 +208,8 @@ export function LibraryDetailModal(props: {
     setDownloadPercent(null);
     setNotice(null);
     setMdMode('rendered');
+    setImageLightboxOpen(false);
+    setFullscreenPdfOpen(false);
     if (props.item) {
       void loadPreview(props.item);
     }
@@ -274,7 +282,6 @@ export function LibraryDetailModal(props: {
     return item.provenance.sourceName;
   }, [item, props.language]);
 
-  const isIosSheet = Platform.OS === 'ios';
   const canShareCurrent =
     Boolean(item && item.status === 'available') &&
     (Boolean(localFileUri) ||
@@ -282,10 +289,31 @@ export function LibraryDetailModal(props: {
       Boolean(preview?.dataUrl) ||
       typeof preview?.text === 'string');
 
+  const isFullscreenPdfActive = Boolean(
+    fullscreenPdfOpen && item && item.status === 'available' && preview?.previewKind === 'pdf' && localFileUri,
+  );
+
+  const handleSheetClose = useCallback(() => {
+    if (imageLightboxOpen) {
+      setImageLightboxOpen(false);
+      return;
+    }
+    if (fullscreenPdfOpen) {
+      setFullscreenPdfOpen(false);
+      return;
+    }
+    props.onClose();
+  }, [fullscreenPdfOpen, imageLightboxOpen, props.onClose]);
+
+  const handleEnterFullscreenPdf = useCallback(() => {
+    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    setFullscreenPdfOpen(true);
+  }, []);
+
   return (
     <AdaptiveSheetModal
       visible={Boolean(props.item)}
-      onClose={props.onClose}
+      onClose={handleSheetClose}
       onDismiss={() => {
         clearRetainedItem();
         props.onDismiss?.();
@@ -295,11 +323,23 @@ export function LibraryDetailModal(props: {
       testID="library.detailModal"
     >
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} testID="library.detail.close">
-          <Reicon name="x" color={theme.colors.text} size={18} />
-        </Pressable>
+        {isFullscreenPdfActive ? (
+          <Pressable
+            onPress={() => setFullscreenPdfOpen(false)}
+            hitSlop={10}
+            style={styles.iconBtn}
+            accessibilityLabel={tMobile(props.language, 'common.action.close')}
+            testID="library.detail.exitFullscreenPdf"
+          >
+            <Reicon name="back" color={theme.colors.text} size={18} />
+          </Pressable>
+        ) : (
+          <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} testID="library.detail.close">
+            <Reicon name="x" color={theme.colors.text} size={18} />
+          </Pressable>
+        )}
         <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-          {tMobile(props.language, 'mobile.library.previewTitle')}
+          {isFullscreenPdfActive ? (item?.name ?? '') : tMobile(props.language, 'mobile.library.previewTitle')}
         </Text>
         {canShareCurrent ? (
           <Pressable
@@ -319,34 +359,42 @@ export function LibraryDetailModal(props: {
       </View>
 
       {!item ? null : (
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={scrollViewRef}
+          style={styles.scrollView}
+          scrollEnabled={!isFullscreenPdfActive}
+          contentContainerStyle={isFullscreenPdfActive ? styles.fullscreenPdfScrollContent : styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
           {/* File title & subtitle */}
-          <View style={{ gap: 4 }}>
-            <Pressable onLongPress={() => void handleCopyName()}>
-              <Text
-                style={{
-                  color: theme.colors.text,
-                  fontSize: theme.typography.heading,
-                  fontWeight: '700',
-                  letterSpacing: -0.3,
-                }}
-              >
-                {item.name}
+          {!isFullscreenPdfActive ? (
+            <View style={{ gap: 4 }}>
+              <Pressable onLongPress={() => void handleCopyName()}>
+                <Text
+                  style={{
+                    color: theme.colors.text,
+                    fontSize: theme.typography.heading,
+                    fontWeight: '700',
+                    letterSpacing: -0.3,
+                  }}
+                >
+                  {item.name}
+                </Text>
+              </Pressable>
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                {categoryLabel(item.category, props.language)} · {formatLibraryBytes(item.bytes)}
+                {item.sha256 ? ` · ${tMobile(props.language, 'mobile.library.e2eeVerified')}` : ''}
               </Text>
-            </Pressable>
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-              {categoryLabel(item.category, props.language)} · {formatLibraryBytes(item.bytes)}
-              {item.sha256 ? ` · ${tMobile(props.language, 'mobile.library.e2eeVerified')}` : ''}
-            </Text>
-          </View>
+            </View>
+          ) : null}
 
-          {notice ? (
+          {!isFullscreenPdfActive && notice ? (
             <View style={[styles.banner, { backgroundColor: theme.colors.quiet }]}>
               <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>{notice}</Text>
             </View>
           ) : null}
 
-          {item.status === 'missing' ? (
+          {!isFullscreenPdfActive && item.status === 'missing' ? (
             <View style={[styles.banner, { backgroundColor: theme.colors.warningBg }]}>
               <Text style={{ color: theme.colors.warningFg, fontSize: 13, lineHeight: 19 }}>
                 {tMobile(props.language, 'mobile.library.missingFile')}
@@ -354,7 +402,7 @@ export function LibraryDetailModal(props: {
             </View>
           ) : null}
 
-          {item.dangerous ? (
+          {!isFullscreenPdfActive && item.dangerous ? (
             <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
               <Reicon name="shieldAlert" color={theme.colors.dangerFg} size={16} boxSize={20} />
               <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, flex: 1, lineHeight: 18 }}>
@@ -363,10 +411,14 @@ export function LibraryDetailModal(props: {
             </View>
           ) : null}
 
-          {/* Inline preview stage */}
+          {/* Inline preview stage (expands in-place for fullscreen PDF with a single mounted WebView) */}
           {item.status === 'available' ? (
             <View
-              style={[styles.previewStage, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={
+                isFullscreenPdfActive
+                  ? styles.fullscreenPreviewStage
+                  : [styles.previewStage, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]
+              }
               testID="library.detail.previewStage"
             >
               {loadingPreview || downloadPercent !== null ? (
@@ -594,6 +646,14 @@ export function LibraryDetailModal(props: {
                     style={{ flex: 1, backgroundColor: theme.colors.surface }}
                   />
                 </View>
+              ) : isVideoMedia(item.name, item.mimeType) && localFileUri ? (
+                <MobileVideoPlayer
+                  uri={localFileUri}
+                  name={item.name}
+                  mimeType={item.mimeType}
+                  language={props.language}
+                  compact
+                />
               ) : preview.previewKind === 'image' && (localFileUri || preview.dataUrl) ? (
                 imageFailed ? (
                   <View style={styles.centerStage}>
@@ -603,12 +663,7 @@ export function LibraryDetailModal(props: {
                     </Text>
                   </View>
                 ) : (
-                  <ScrollView
-                    horizontal
-                    maximumZoomScale={3}
-                    minimumZoomScale={1}
-                    contentContainerStyle={styles.imageWrap}
-                  >
+                  <Pressable onPress={() => setImageLightboxOpen(true)} style={styles.imageWrap}>
                     <ExpoImage
                       source={{ uri: localFileUri ?? preview.dataUrl! }}
                       style={styles.previewImage}
@@ -616,24 +671,23 @@ export function LibraryDetailModal(props: {
                       cachePolicy="memory-disk"
                       onError={() => setImageFailed(true)}
                     />
-                  </ScrollView>
+                  </Pressable>
                 )
-              ) : preview.previewKind === 'pdf' && localFileUri && Platform.OS === 'ios' ? (
-                <View style={{ height: 380, borderRadius: 12, overflow: 'hidden' }}>
-                  <WebView
-                    originWhitelist={['file://*']}
-                    source={{ uri: localFileUri }}
-                    allowFileAccess
-                    allowFileAccessFromFileURLs={false}
-                    javaScriptEnabled={false}
-                    style={{ flex: 1, backgroundColor: theme.colors.surface }}
+              ) : preview.previewKind === 'pdf' && localFileUri ? (
+                <View style={isFullscreenPdfActive ? styles.fullscreenPdfWrap : styles.compactPdfWrap}>
+                  <MobilePdfPreview
+                    localUri={localFileUri}
+                    name={item.name}
+                    language={props.language}
+                    compact={!isFullscreenPdfActive}
+                    onExpandFullscreen={handleEnterFullscreenPdf}
                   />
                 </View>
               ) : preview.previewKind === 'pdf' ? (
                 <View style={styles.centerStage}>
                   <Reicon name="filePdf" color={theme.colors.muted} size={28} boxSize={40} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
-                    {tMobile(props.language, 'mobile.library.androidPdfHint')}
+                    {tMobile(props.language, 'mobile.library.previewUnavailable')}
                   </Text>
                 </View>
               ) : (
@@ -648,76 +702,78 @@ export function LibraryDetailModal(props: {
           ) : null}
 
           {/* Provenance & attributes list */}
-          <View style={[styles.metaSection, { borderTopColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', marginBottom: 4 }}>
-              {tMobile(props.language, 'mobile.library.sectionMeta')}
-            </Text>
-
-            <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaSource')}
+          {!isFullscreenPdfActive ? (
+            <View style={[styles.metaSection, { borderTopColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', marginBottom: 4 }}>
+                {tMobile(props.language, 'mobile.library.sectionMeta')}
               </Text>
-              <View style={styles.metaValueRow}>
+
+              <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaSource')}
+                </Text>
+                <View style={styles.metaValueRow}>
+                  <Text
+                    style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '500', flexShrink: 1 }}
+                    numberOfLines={1}
+                  >
+                    {item.provenance.sourceName}
+                    {item.provenance.sourceArchived
+                      ? ` (${tMobile(props.language, 'mobile.library.sourceArchived')})`
+                      : ''}
+                  </Text>
+                  <Reicon name="arrowUpRight" color={theme.colors.accent} size={14} boxSize={16} />
+                </View>
+              </Pressable>
+
+              <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaRecord')}
+                </Text>
                 <Text
-                  style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '500', flexShrink: 1 }}
+                  style={{ color: theme.colors.text, fontSize: 13.5, flexShrink: 1, textAlign: 'right' }}
                   numberOfLines={1}
                 >
-                  {item.provenance.sourceName}
-                  {item.provenance.sourceArchived
-                    ? ` (${tMobile(props.language, 'mobile.library.sourceArchived')})`
-                    : ''}
+                  {contextLabel}
                 </Text>
-                <Reicon name="arrowUpRight" color={theme.colors.accent} size={14} boxSize={16} />
-              </View>
-            </Pressable>
+              </Pressable>
 
-            <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaRecord')}
-              </Text>
-              <Text
-                style={{ color: theme.colors.text, fontSize: 13.5, flexShrink: 1, textAlign: 'right' }}
-                numberOfLines={1}
-              >
-                {contextLabel}
-              </Text>
-            </Pressable>
-
-            <View style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaRole')}
-              </Text>
-              <Text style={{ color: theme.colors.text, fontSize: 13.5 }}>{originLabel(item, props.language)}</Text>
-            </View>
-
-            {item.caption ? (
               <View style={styles.metaRow}>
                 <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                  {tMobile(props.language, 'mobile.library.metaCaption')}
+                  {tMobile(props.language, 'mobile.library.metaRole')}
                 </Text>
-                <Text
-                  style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, textAlign: 'right' }}
-                  numberOfLines={3}
-                >
-                  {item.caption}
+                <Text style={{ color: theme.colors.text, fontSize: 13.5 }}>{originLabel(item, props.language)}</Text>
+              </View>
+
+              {item.caption ? (
+                <View style={styles.metaRow}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                    {tMobile(props.language, 'mobile.library.metaCaption')}
+                  </Text>
+                  <Text
+                    style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, textAlign: 'right' }}
+                    numberOfLines={3}
+                  >
+                    {item.caption}
+                  </Text>
+                </View>
+              ) : null}
+
+              <View style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaAccess')}
+                </Text>
+                <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.library.aclProtected')}
                 </Text>
               </View>
-            ) : null}
-
-            <View style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaAccess')}
-              </Text>
-              <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '500' }}>
-                {tMobile(props.language, 'mobile.library.aclProtected')}
-              </Text>
             </View>
-          </View>
+          ) : null}
         </ScrollView>
       )}
 
       {/* Bottom sticky action footer matching approved mockup */}
-      {item ? (
+      {item && !isFullscreenPdfActive ? (
         <View
           style={[styles.footer, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background }]}
         >
@@ -776,12 +832,33 @@ export function LibraryDetailModal(props: {
           </View>
         </View>
       ) : null}
+      {/* Embedded fullscreen image lightbox overlay inside the same AdaptiveSheetModal (zero nested native Modal). */}
+      <MobileImageLightbox
+        embedded
+        visible={Boolean(item && imageLightboxOpen && (localFileUri || preview?.dataUrl))}
+        items={
+          item && (localFileUri || preview?.dataUrl)
+            ? [
+                {
+                  id: item.id,
+                  name: item.name,
+                  mimeType: item.mimeType || 'image/jpeg',
+                  uri: localFileUri ?? preview?.dataUrl,
+                  caption: item.caption,
+                },
+              ]
+            : []
+        }
+        language={props.language}
+        onClose={() => setImageLightboxOpen(false)}
+      />
     </AdaptiveSheetModal>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  scrollView: { flex: 1 },
   grabberWrap: { alignItems: 'center', paddingTop: 8, paddingBottom: 2 },
   grabber: { width: 38, height: 4.5, borderRadius: 999 },
   header: {
@@ -794,6 +871,7 @@ const styles = StyleSheet.create({
   },
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   scrollContent: { padding: 18, gap: 16, paddingBottom: 28 },
+  fullscreenPdfScrollContent: { flex: 1, padding: 0 },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -807,6 +885,20 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     padding: 14,
     minHeight: 140,
+  },
+  fullscreenPreviewStage: {
+    flex: 1,
+    borderWidth: 0,
+    borderRadius: 0,
+    padding: 0,
+  },
+  compactPdfWrap: {
+    height: 380,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  fullscreenPdfWrap: {
+    flex: 1,
   },
   centerStage: {
     alignItems: 'center',

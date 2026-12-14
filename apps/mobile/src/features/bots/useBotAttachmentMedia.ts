@@ -18,6 +18,7 @@ import {
   type PickedMobileAssetMeta,
 } from '../media/pickerClient';
 import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
+import { stopMobileSpeechTts } from '../media/mobileSpeechTts';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../media/voiceInput';
 import { canCreateBotSession, canUploadBotAttachment } from '../security/aclPermissions';
 import {
@@ -497,6 +498,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       return;
     }
     if (voiceStartingRef.current) return;
+    stopMobileSpeechTts();
     voiceStartingRef.current = true;
     const targetBotId = activeBotIdRef.current;
     try {
