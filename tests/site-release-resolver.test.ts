@@ -370,6 +370,38 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
       'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.2.0-rc.1/tidehand-mobile-0.2.0-android-preview.apk',
     );
 
+    const mixedAssetsRelease: GitHubReleaseRecord = {
+      tag_name: 'mobile-v0.1.2',
+      draft: false,
+      prerelease: true,
+      assets: [
+        {
+          name: 'tidehand-mobile-0.1.2-android-preview.apk',
+          browser_download_url:
+            'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+        },
+        {
+          name: 'tidehand-mobile-0.1.2-android-production-apk.apk',
+          browser_download_url:
+            'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+        },
+      ],
+    };
+    assert.equal(
+      selectAndroidApkFromApi([mixedAssetsRelease]),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+    );
+    const mixedExpandedHtml = `
+      <ul>
+        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk">Preview APK</a></li>
+        <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk">Prod APK</a></li>
+      </ul>
+    `;
+    assert.equal(
+      extractApkUrlFromExpandedAssets(mixedExpandedHtml, 'mobile-v0.1.2'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-production-apk.apk',
+    );
+
     const fallback = await resolveLatestAndroidApk((async () => new Response('err', { status: 503 })) as typeof fetch);
     assert.equal(fallback.url, RELEASES_URL);
     assert.equal(fallback.fallback, true);

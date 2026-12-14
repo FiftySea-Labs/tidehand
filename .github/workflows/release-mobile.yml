@@ -8,7 +8,8 @@ name: Mobile Release (Android & iOS)
 #   - Manual `workflow_dispatch` only. Select `platform` (`both`, `android`, or `ios`).
 #
 # Outputs & Artifacts:
-#   - Android (`preview` = signed APK, `production` = AAB): uploads
+#   - Android (`preview` = staging signed APK, `production-apk` = production signed direct-install APK,
+#     `production` = Google Play AAB): uploads
 #     `tidehand-mobile-<version>-android-<profile>.<apk|aab>` + `.sha256` to
 #     GitHub Release `mobile-v<version>` (`make_latest: false`) and optionally
 #     submits production AAB to Google Play internal track.
@@ -36,12 +37,13 @@ on:
           - android
           - ios
       profile:
-        description: Build profile (production = TestFlight / App Store / Google Play AAB; preview = Android APK / iOS unsigned or Ad Hoc)
+        description: Build profile (production = TestFlight / App Store / Google Play AAB; production-apk = Android-only production direct-install APK; preview = staging Android APK / iOS unsigned or Ad Hoc)
         required: true
         default: preview
         type: choice
         options:
           - preview
+          - production-apk
           - production
       ios_build_mode:
         description: iOS build mode (unsigned-ipa = no Apple cert; signed-eas = EAS signed, use profile=production for TestFlight)
@@ -52,7 +54,7 @@ on:
           - unsigned-ipa
           - signed-eas
       verify_apk_signature:
-        description: Run scripts/android-apk-release.ts verification when building Android preview APK
+        description: Run scripts/android-apk-release.ts verification when building Android APK (preview or production-apk)
         required: false
         default: true
         type: boolean
@@ -197,7 +199,7 @@ jobs:
           EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
           EXT="aab"
-          if [[ "${{ inputs.profile }}" == "preview" ]]; then
+          if [[ "${{ inputs.profile }}" == "preview" || "${{ inputs.profile }}" == "production-apk" ]]; then
             EXT="apk"
             export TIDEHAND_ENABLE_SELF_UPDATE_APK=1
           fi
@@ -211,7 +213,7 @@ jobs:
           echo "ANDROID_ARTIFACT_EXT=$EXT" >> "$GITHUB_ENV"
 
       - name: Verify Android APK manifest and signature
-        if: inputs.profile == 'preview' && inputs.verify_apk_signature == true
+        if: (inputs.profile == 'preview' || inputs.profile == 'production-apk') && inputs.verify_apk_signature == true
         env:
           ANDROID_APK_EXPECTED_SHA256: ${{ vars.ANDROID_APK_EXPECTED_SHA256 }}
         run: |
@@ -278,6 +280,10 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           SUBMIT_STORES: ${{ inputs.submit_stores }}
         run: |
+          if [ "$PROFILE" = "production-apk" ]; then
+            echo "::error::profile=production-apk is Android-only. Re-run with platform=android, or select profile=production / profile=preview for iOS."
+            exit 1
+          fi
           if [ "$IOS_BUILD_MODE" = "signed-eas" ] && [ "$SUBMIT_STORES" = "true" ] && [ "$PROFILE" != "production" ]; then
             echo "::error::TestFlight submission requires profile=production (Apple does not accept Ad Hoc 'preview' builds on TestFlight). Re-run with profile=production."
             exit 1
