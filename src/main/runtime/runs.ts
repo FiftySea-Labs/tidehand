@@ -1049,8 +1049,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         attempts(run.id).every((a) => !a.sent || a.stopped || a.rejected || a.phase === 'terminal');
       const unknown = code === 'EXECUTION_UNKNOWN' || (!explicitlyStopped && thisRunInDoubt(run.id));
       const status = unknown ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed';
+      const isQuotaRetry = code === 'MODEL_QUOTA_EXHAUSTED' || code === 'MODEL_QUOTA_BELOW_RESERVE';
       const retryAt =
-        error instanceof HostError && code === 'MODEL_QUOTA_EXHAUSTED' && typeof error.details?.retryAt === 'number'
+        error instanceof HostError && isQuotaRetry && typeof error.details?.retryAt === 'number'
           ? error.details.retryAt
           : undefined;
       // Preserve anti-duplicate boundary: never attach switchOffer when outcome is unknown / needsVerification.

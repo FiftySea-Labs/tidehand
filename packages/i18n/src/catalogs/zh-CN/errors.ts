@@ -41,6 +41,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.candidate.MODEL_CONNECTION_DISABLED':
     '{prefix}或所属供应商连接已停用，请在「模型与供应商」中重新启用，或切换其他可用模型。',
   'errors.candidate.MODEL_QUOTA_EXHAUSTED': '{prefix}可用额度已用完，请等待额度重置或切换其他模型来源。',
+  'errors.candidate.MODEL_QUOTA_BELOW_RESERVE':
+    '{prefix}当前剩余额度已达到或低于路由预留底线，请等待额度重置、调低预留底线或切换其他来源。',
   'errors.candidate.MODEL_CREDITS_DISABLED':
     '{prefix}套餐额度已用完且未开启付费额度，请在「模型与供应商」中开启付费额度或切换其他模型。',
   'errors.candidate.MODEL_ACCOUNT_PAUSED':
@@ -125,6 +127,10 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_UPSTREAM_TEMPORARY': '模型供应商暂时不可用，请稍后重试。',
   'errors.host.MODEL_AUTH_REQUIRED': '请在模型设置中检查凭据。',
   'errors.host.MODEL_QUOTA_EXHAUSTED': '可用来源的额度均已用完，请在额度重置后重试。',
+  'errors.host.MODEL_QUOTA_BELOW_RESERVE':
+    '所有可用来源均已达到或低于路由最低额度预留线，请等待额度重置、调低预留底线或添加备用来源。',
+  'errors.host.MODEL_QUOTA_BELOW_RESERVE_PERCENT':
+    '所有可用来源均已达到或低于路由 {reservePercent}% 的额度预留底线，请等待额度重置、调低预留底线或添加备用来源。',
   'errors.host.MODEL_QUOTA_TIMEOUT': '额度刷新超时，请检查网络或代理设置后重试。',
   'errors.host.MODEL_RATE_LIMITED': '该来源已触发限流，请稍后重试或切换其他来源。',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
@@ -135,6 +141,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_ROUTE_WINDOW_CYCLE': '时段规则形成了循环，或超过八层。',
   'errors.host.MODEL_ROUTE_WINDOW_INVALID': '请检查开始时间、结束时间和目标路由。',
   'errors.host.MODEL_ROUTE_WEIGHT_INVALID': '权重必须为 1 到 1000 的整数。',
+  'errors.host.MODEL_ROUTE_RESERVE_INVALID': '最低额度预留必须为 1 到 99 的整数，或设为 0 表示不预留。',
   'errors.host.MODEL_CONNECTION_DISABLED': '该来源已停用，在设置里启用后可使用。',
   'errors.host.MODEL_ROUTE_UNAVAILABLE': '这条路由已停用或移除，请在设置里重选。',
   'errors.host.MODEL_SOURCE_INCOMPATIBLE': '这个用途没有兼容的模型。',
@@ -220,6 +227,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.WEIXIN_PROTOCOL_ERROR': '微信接口返回了异常协议响应，请检查网络后重试。',
   'errors.host.WEIXIN_BAD_RESPONSE': '微信接口返回内容异常，请刷新二维码后重试。',
   'errors.host.WEIXIN_MEDIA_TOO_LARGE': '微信图片和文件大小不能超过 5 MB。',
+  'errors.host.TELEGRAM_MEDIA_TOO_LARGE': 'Telegram 接收的图片和文件大小不能超过 20 MB。',
   'errors.host.BROWSER_NOT_FOUND': '未在本机找到可用的 Chromium 浏览器引擎。',
   'errors.host.BROWSER_START_FAILED': '内置浏览器启动失败，请重试或查看诊断日志。',
   'errors.host.BROWSER_URL_INVALID': '请输入有效的 http:// 或 https:// 网址。',

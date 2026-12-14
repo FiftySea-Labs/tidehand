@@ -291,6 +291,12 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
     'Prioritizes subscription quota that resets soonest with headroom; falls back to order when quota is unavailable.',
   'desktop.settingsModels.providerDocumentation': 'Provider documentation',
   'desktop.settingsModels.quotaChecked': 'Quota checked',
+  'desktop.settingsModels.quotaReserve': 'Minimum quota reserve',
+  'desktop.settingsModels.quotaReserveDescription':
+    'Stop picking a subscription source when its remaining quota drops to or below this floor. Does not affect pay-as-you-go API keys.',
+  'desktop.settingsModels.quotaReserveOff': 'Off (0%)',
+  'desktop.settingsModels.quotaReserveRecommended': '{percent}% (Recommended)',
+  'desktop.settingsModels.quotaReserveSummary': 'Reserve ≥{percent}%',
   'desktop.settingsModels.quotaUnavailableConfiguredOrder': 'Quota unavailable · configured order',
   'desktop.settingsModels.readOnlyScanOfClaude':
     'Read-only scan of Claude Code, Codex, OpenCode, Alma, and CC Switch. Secrets stay redacted and nothing is saved until you confirm.',

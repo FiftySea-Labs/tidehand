@@ -150,6 +150,11 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
                               <small class="muted">
                                 {[
                                   strategyLabel(route.strategy, t),
+                                  route.reservePercent
+                                    ? t('desktop.settingsModels.quotaReserveSummary', {
+                                        percent: String(route.reservePercent),
+                                      })
+                                    : undefined,
                                   `${enabledCount()}/${route.candidates.length} ${t('desktop.settingsModels.enabledSources')}`,
                                   memberPreview(route),
                                 ]

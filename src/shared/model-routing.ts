@@ -1,6 +1,21 @@
 export const strategies = ['expiring', 'order', 'cheapest', 'rotate', 'weighted', 'headroom', 'drain'] as const;
 export type RouteStrategy = (typeof strategies)[number];
 
+export const ROUTE_RESERVE_PERCENTS = [10, 15, 20, 25, 30] as const;
+export const RECOMMENDED_ROUTE_RESERVE_PERCENT = 10;
+
+/**
+ * Normalizes a route quota reserve floor percentage.
+ * Accepts integers in `1..99`, treating `0`, `null`, or `undefined` as disabled (`undefined`).
+ */
+export function sanitizeRouteReservePercent(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === 0) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 99) {
+    return value;
+  }
+  return undefined;
+}
+
 export function routeStrategy(value: unknown): RouteStrategy | undefined {
   if (value === 'ordered' || value === 'order') return 'order';
   if (value === 'auto' || value === 'expiring' || value === 'least' || value === 'usage') return 'expiring';

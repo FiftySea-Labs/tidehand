@@ -41,6 +41,8 @@ export const enErrors = defineMessages('errors', {
     '{prefix}or its provider connection is currently disabled. Re-enable it in Models & Providers or choose another model.',
   'errors.candidate.MODEL_QUOTA_EXHAUSTED':
     '{prefix}has exhausted its available quota. Wait for the quota window to reset or switch to another source.',
+  'errors.candidate.MODEL_QUOTA_BELOW_RESERVE':
+    '{prefix}is at or below the route’s quota reserve floor. Wait for quota reset, lower the reserve floor, or switch to another source.',
   'errors.candidate.MODEL_CREDITS_DISABLED':
     '{prefix}ran out of included quota and paid credits are turned off. Enable paid credits in Models & Providers or switch models.',
   'errors.candidate.MODEL_ACCOUNT_PAUSED':
@@ -139,6 +141,10 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_UPSTREAM_TEMPORARY': 'The model provider is temporarily unavailable. Retry in a moment.',
   'errors.host.MODEL_AUTH_REQUIRED': 'Check the credentials in model settings.',
   'errors.host.MODEL_QUOTA_EXHAUSTED': 'The selected sources are out of quota. Try again after the next reset.',
+  'errors.host.MODEL_QUOTA_BELOW_RESERVE':
+    'All available sources reached the route’s minimum quota reserve. Wait for quota reset, lower the reserve floor, or add a backup source.',
+  'errors.host.MODEL_QUOTA_BELOW_RESERVE_PERCENT':
+    'All available sources are at or below the route’s {reservePercent}% quota reserve. Wait for quota reset, lower the reserve floor, or add a backup source.',
   'errors.host.MODEL_QUOTA_TIMEOUT': 'Quota refresh timed out. Check your network or proxy settings and try again.',
   'errors.host.MODEL_RATE_LIMITED': 'This source hit a rate limit. Retry later or switch to another source.',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
@@ -150,6 +156,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_ROUTE_WINDOW_CYCLE': 'The time rules form a loop or exceed eight levels.',
   'errors.host.MODEL_ROUTE_WINDOW_INVALID': 'Check the start time, end time, and destination route.',
   'errors.host.MODEL_ROUTE_WEIGHT_INVALID': 'Weights must be integers from 1 to 1000.',
+  'errors.host.MODEL_ROUTE_RESERVE_INVALID': 'Quota reserve must be an integer from 1 to 99, or 0 to disable.',
   'errors.host.MODEL_CONNECTION_DISABLED': 'This source is disabled. Enable it in settings to use it.',
   'errors.host.MODEL_ROUTE_UNAVAILABLE': 'This route is paused or removed. Choose a route in settings.',
   'errors.host.MODEL_SOURCE_INCOMPATIBLE': 'No compatible model is available for this use.',
@@ -255,6 +262,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.WEIXIN_PROTOCOL_ERROR': 'WeChat returned an unexpected protocol response. Check network and retry.',
   'errors.host.WEIXIN_BAD_RESPONSE': 'WeChat returned an unreadable response. Try refreshing the QR code.',
   'errors.host.WEIXIN_MEDIA_TOO_LARGE': 'WeChat images and files must be 5 MB or smaller.',
+  'errors.host.TELEGRAM_MEDIA_TOO_LARGE': 'Telegram photos and files must be 20 MB or smaller to download.',
   'errors.host.BROWSER_NOT_FOUND': 'No supported Chromium browser was found on this device.',
   'errors.host.BROWSER_START_FAILED': 'Could not launch the built-in browser. Retry or check local logs.',
   'errors.host.BROWSER_URL_INVALID': 'Enter a valid http:// or https:// URL.',

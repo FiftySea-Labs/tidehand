@@ -7,6 +7,7 @@ import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   buildDefaultChannelDriver,
   cleanupStagedInboundAttachments,
+  formatInboundMediaFailureNotice,
   formatPlatformMediaLimitLabel,
   formatQuotedChannelPrompt,
   parseChannelGroupOverrides,
@@ -415,28 +416,18 @@ export function createChannels(
       }
 
       if (!message.text.trim() && stagedAttachmentIds.length === 0) {
-        const isTooLarge =
-          failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') || failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE');
-        const failureNotice = isTooLarge
-          ? failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-            ? 'That image or file exceeds the 5 MB limit and could not be received.'
-            : 'That image or file exceeds the size limit and could not be received.'
-          : failedMediaCodes.length > 0
-            ? 'Could not receive that image or file safely (verification failed). Please try sending it again.'
-            : 'This message type is not supported yet. Please send text, voice, image, or file messages.';
-        await sendChannelText(driver, message.chatId, failureNotice, groupReplyId, message.threadId).catch(() => {});
+        const failureNotice = formatInboundMediaFailureNotice(failedMediaCodes, false);
+        await sendChannelText(driver, message.chatId, failureNotice, groupReplyId, message.threadId).catch(() => {
+          // Best-effort failure notice delivery.
+        });
         return;
       }
 
       if (failedMediaCodes.length > 0) {
-        const isTooLarge =
-          failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') || failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE');
-        const partialNotice = isTooLarge
-          ? failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-            ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
-            : 'Note: one or more attached files exceeded the size limit and were skipped.'
-          : 'Note: one or more attached files failed verification and were skipped.';
-        await sendChannelText(driver, message.chatId, partialNotice, groupReplyId, message.threadId).catch(() => {});
+        const partialNotice = formatInboundMediaFailureNotice(failedMediaCodes, true);
+        await sendChannelText(driver, message.chatId, partialNotice, groupReplyId, message.threadId).catch(() => {
+          // Best-effort partial-skip notice delivery.
+        });
       }
 
       const isOwner = message.senderId === latest.ownerUserId;

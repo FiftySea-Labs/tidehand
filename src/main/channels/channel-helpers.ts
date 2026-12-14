@@ -9,7 +9,7 @@ import {
   WeComChannelDriver,
 } from './extended-drivers';
 import { FEISHU_MEDIA_MAX_BYTES, FeishuChannelDriver } from './feishu';
-import { TelegramChannelDriver } from './telegram';
+import { TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES, TelegramChannelDriver } from './telegram';
 import type { ChannelDriver, ChannelPlatform, ChannelRecord, InboundChannelMessage } from './types';
 import {
   type IlinkFetchLike,
@@ -261,6 +261,7 @@ export function resolveOutboundMediaLimitBytes(platform: ChannelPlatform, driver
   }
   if (platform === 'weixin') return WEIXIN_MEDIA_MAX_BYTES;
   if (platform === 'feishu') return FEISHU_MEDIA_MAX_BYTES;
+  if (platform === 'telegram') return TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES;
   return undefined;
 }
 
@@ -272,5 +273,38 @@ export function formatPlatformMediaLimitLabel(platform: ChannelPlatform, limitBy
   if (platform === 'feishu') {
     return mb ? `Feishu's ${mb} MB file limit` : "Feishu's file size limit";
   }
+  if (platform === 'telegram') {
+    return mb ? `Telegram's ${mb} MB file limit` : "Telegram's file size limit";
+  }
   return mb ? `the ${mb} MB file limit` : 'the file size limit';
+}
+
+export function formatInboundMediaFailureNotice(failedMediaCodes: readonly string[], partial: boolean): string {
+  const isTooLarge =
+    failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE');
+  if (partial) {
+    if (!isTooLarge) return 'Note: one or more attached files failed verification and were skipped.';
+    if (failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')) {
+      return 'Note: one or more attached files exceeded the 5 MB limit and were skipped.';
+    }
+    if (failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE')) {
+      return 'Note: one or more attached files exceeded the 20 MB limit and were skipped.';
+    }
+    return 'Note: one or more attached files exceeded the size limit and were skipped.';
+  }
+  if (isTooLarge) {
+    if (failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')) {
+      return 'That image or file exceeds the 5 MB limit and could not be received.';
+    }
+    if (failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE')) {
+      return 'That image or file exceeds the 20 MB limit and could not be received.';
+    }
+    return 'That image or file exceeds the size limit and could not be received.';
+  }
+  if (failedMediaCodes.length > 0) {
+    return 'Could not receive that image or file safely (verification failed). Please try sending it again.';
+  }
+  return 'This message type is not supported yet. Please send text, voice, image, or file messages.';
 }

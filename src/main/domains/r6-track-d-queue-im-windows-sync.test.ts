@@ -1473,7 +1473,7 @@ test('P2 CR: schedules.runNow principal dedupe, network bridge rejection safety,
   ipcListeners.get('tidehand:network-change')?.({}, true);
   await new Promise((r) => setTimeout(r, 20));
 
-  // 3. Telegram media-only inbound populates unsupportedMediaKinds instead of silently dropping
+  // 3. Telegram media-only inbound emits mediaRefs for supported photo/document and unsupportedMediaKinds for voice
   const tgReceived: InboundChannelMessage[] = [];
   let tgPolled = false;
   const tgDriver = new TelegramChannelDriver('ch_tg_media', {
@@ -1541,8 +1541,10 @@ test('P2 CR: schedules.runNow principal dedupe, network bridge rejection safety,
     },
   );
   await waitForCondition(() => tgReceived.length === 3, 1_000);
-  assert.deepEqual(tgReceived[0]!.unsupportedMediaKinds, ['image']);
-  assert.deepEqual(tgReceived[1]!.unsupportedMediaKinds, ['file']);
+  assert.equal(tgReceived[0]!.mediaRefs?.[0]?.kind, 'image');
+  assert.equal(tgReceived[0]!.mediaRefs?.[0]?.fileKey, 'p1');
+  assert.equal(tgReceived[1]!.mediaRefs?.[0]?.kind, 'file');
+  assert.equal(tgReceived[1]!.mediaRefs?.[0]?.fileKey, 'd1');
   assert.deepEqual(tgReceived[2]!.unsupportedMediaKinds, ['voice']);
   await tgDriver.stop();
 

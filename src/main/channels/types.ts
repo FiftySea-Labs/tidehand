@@ -94,6 +94,7 @@ export interface InboundChannelMediaRef {
   fileKey?: string;
   resourceType?: 'image' | 'file';
   fileName?: string;
+  mimeType?: string;
   byteLength?: number;
   encryptedByteLength?: number;
   md5Hex?: string;

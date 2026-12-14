@@ -112,6 +112,7 @@ function automaticRoute(
     automatic: true,
     accountPool,
     strategy: override?.strategy ?? 'expiring',
+    ...(override?.reservePercent !== undefined ? { reservePercent: override.reservePercent } : {}),
     enabled: override?.enabled ?? true,
     autoFallback: override?.autoFallback ?? true,
     candidates: [...saved, ...[...pending].map((connectionId) => ({ connectionId, enabled: true }))],

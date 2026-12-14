@@ -119,7 +119,38 @@ export function reserveRoutePick(store: Store, id: string, strategy: RouteStrate
   };
 }
 
-export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId?: string) {
+/**
+ * Evaluates whether a source's active model-scoped quota windows are at or below a route's
+ * minimum reserve floor. Pay-as-you-go sources without active quota windows are never blocked.
+ */
+export function evaluateQuotaReserve(
+  quota: RouteQuota | undefined,
+  now: number,
+  modelId?: string,
+  reservePercent?: number,
+): { belowReserve: boolean; retryAt?: number } {
+  if (typeof reservePercent !== 'number' || !Number.isFinite(reservePercent) || reservePercent <= 0) {
+    return { belowReserve: false };
+  }
+  const allWindows = quota?.windows ?? [];
+  if (allWindows.length === 0) return { belowReserve: false };
+  const matchedAllWindows = modelId ? selectQuotaWindowsForModel(allWindows, modelId) : allWindows;
+  const windows = matchedAllWindows.filter((window) => !window.resetsAt || window.resetsAt > now);
+  if (windows.length === 0) return { belowReserve: false };
+  const breaching = windows.filter(
+    (window) =>
+      typeof window.remaining === 'number' && Number.isFinite(window.remaining) && window.remaining <= reservePercent,
+  );
+  if (breaching.length === 0) return { belowReserve: false };
+  const resetTimes = breaching.map((window) => window.resetsAt);
+  const retryAt =
+    resetTimes.length > 0 && resetTimes.every((time) => time !== undefined)
+      ? Math.max(...(resetTimes as number[]))
+      : undefined;
+  return { belowReserve: true, retryAt };
+}
+
+export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId?: string, reservePercent?: number) {
   const allWindows = quota?.windows ?? [];
   const hasScopedWindows = allWindows.some(isScopedQuotaWindow);
   const matchedAllWindows = modelId ? selectQuotaWindowsForModel(allWindows, modelId) : allWindows;
@@ -127,6 +158,7 @@ export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId
   const resetTimes = windows.filter((window) => window.remaining <= 0).map((window) => window.resetsAt);
   const exhausted = windows.some((window) => window.remaining <= 0);
   const spent = exhausted && quota?.credits === true;
+  const reserve = evaluateQuotaReserve(quota, now, modelId, reservePercent);
   const allMatchingWindowsReset =
     matchedAllWindows.some(
       (window) => window.remaining <= 0 && window.resetsAt !== undefined && window.resetsAt <= now,
@@ -147,6 +179,8 @@ export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId
   );
   return {
     blocked: effectiveQuotaBlocked || (exhausted && !spent),
+    belowReserve: reserve.belowReserve,
+    reserveRetryAt: reserve.retryAt,
     retryAt:
       resetTimes.length && resetTimes.every((time) => time !== undefined)
         ? Math.max(...(resetTimes as number[]))
