@@ -57,3 +57,55 @@ export function computeAnchoredMenuPosition(params: {
   const top = Math.min(Math.max(VIEWPORT_MARGIN, anchorRect.bottom + ANCHOR_GAP), maxTop);
   return { top, left, maxHeight, openUpward: false };
 }
+
+export type AnchoredPortalScrollAction = 'ignore' | 'reposition' | 'close';
+export type AnchoredPortalResizeAction = 'reposition' | 'close';
+
+export type RectLike = {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+};
+
+/**
+ * Decides how an open `AnchoredMenuPortal` should respond to a capture-phase `scroll` event.
+ * Ignores scrolls inside the portal itself and scrolls from unrelated sibling panes
+ * (such as the chat transcript auto-scrolling during streaming output while an inspector
+ * popover is open).
+ */
+export function resolveAnchoredPortalScrollAction(params: {
+  role?: 'menu' | 'dialog';
+  isInsideMenu: boolean;
+  isRootScroll: boolean;
+  hasAnchorEl: boolean;
+  anchorInsideTarget: boolean;
+  anchorPointInsideTarget?: boolean;
+}): AnchoredPortalScrollAction {
+  if (params.isInsideMenu) return 'ignore';
+  if (params.hasAnchorEl) {
+    if (!params.isRootScroll && !params.anchorInsideTarget) return 'ignore';
+    return params.role === 'dialog' ? 'reposition' : 'close';
+  }
+  if (!params.isRootScroll && params.anchorPointInsideTarget === false) return 'ignore';
+  return 'close';
+}
+
+/**
+ * Decides whether a window `resize` should reposition a dialog-role popover anchored to a
+ * connected trigger element or dismiss a transient menu.
+ */
+export function resolveAnchoredPortalResizeAction(params: {
+  role?: 'menu' | 'dialog';
+  anchorConnected: boolean;
+}): AnchoredPortalResizeAction {
+  return params.role === 'dialog' && params.anchorConnected ? 'reposition' : 'close';
+}
+
+/**
+ * Returns whether an anchor rect still intersects the visible bounds (viewport or its
+ * scrolling container).
+ */
+export function isRectIntersectingBounds(rect: RectLike, bounds: RectLike): boolean {
+  return rect.bottom > bounds.top && rect.top < bounds.bottom && rect.right > bounds.left && rect.left < bounds.right;
+}

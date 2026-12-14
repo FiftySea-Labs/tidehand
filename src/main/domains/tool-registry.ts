@@ -100,6 +100,21 @@ function mergeDiscriminatedObjects(branches: unknown[]): Data | undefined {
   });
   if (!tag) return undefined;
 
+  const requiredOf = (obj: Data) =>
+    Array.isArray(obj.required) ? obj.required.filter((k): k is string => typeof k === 'string') : [];
+  const firstRequired = new Set(requiredOf(first));
+  // Never flatten a discriminated union when branches declare distinct `required` keys:
+  // taking only the intersection silently downgrades branch-specific required properties
+  // (e.g. `emoji`, `id`, `query`, `startAt`) to optional in the advertised JSON Schema.
+  if (
+    objects.some((obj) => {
+      const req = requiredOf(obj);
+      return req.length !== firstRequired.size || req.some((key) => !firstRequired.has(key));
+    })
+  ) {
+    return undefined;
+  }
+
   const properties: Data = {
     [tag]: { type: 'string', enum: objects.flatMap((obj) => tagLiteralOf(obj.properties[tag]) ?? []) },
   };
@@ -111,21 +126,13 @@ function mergeDiscriminatedObjects(branches: unknown[]): Data | undefined {
         properties[key] = prop;
         continue;
       }
-      const existingStr = JSON.stringify(existing);
-      const nextStr = JSON.stringify(prop);
-      if (existingStr !== nextStr) {
-        const list = isPlainRecord(existing) && Array.isArray(existing.anyOf) ? existing.anyOf : [existing];
-        if (!list.some((entry) => JSON.stringify(entry) === nextStr)) {
-          properties[key] = { anyOf: [...list, prop] };
-        }
+      if (JSON.stringify(existing) !== JSON.stringify(prop)) {
+        // Conflicting per-branch property schemas cannot be merged losslessly into one object.
+        return undefined;
       }
     }
   }
-  const requiredOf = (obj: Data) =>
-    Array.isArray(obj.required) ? obj.required.filter((k): k is string => typeof k === 'string') : [];
-  const sharedRequired = requiredOf(first).filter(
-    (key) => key !== tag && objects.every((obj) => requiredOf(obj).includes(key)),
-  );
+  const sharedRequired = [...firstRequired].filter((key) => key !== tag);
   return {
     type: 'object',
     properties,

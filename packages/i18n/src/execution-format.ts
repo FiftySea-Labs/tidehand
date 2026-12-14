@@ -323,6 +323,25 @@ function inferToolNameFromEnglishLabel(rawLabel: string): string | undefined {
  * Formats a raw tool identifier (built-in snake_case or `mcp__server__tool`) into a
  * human-readable, locale-aware phrase suitable for sidebars, step rails, and timelines.
  */
+/**
+ * Looks up a localized display label strictly for known built-in tools (returning
+ * `undefined` for unknown/raw or MCP tool identifiers so callers can distinguish
+ * human-readable tool labels from opaque tool names).
+ */
+export function lookupBuiltinToolLabel(rawName: string | undefined, locale: SupportedLocale): string | undefined {
+  const trimmed = rawName?.trim();
+  if (!trimmed) return undefined;
+  const exact = BUILTIN_TOOL_LABELS[trimmed];
+  if (exact) return isZh(locale) ? exact.zh : exact.en;
+  if (trimmed.startsWith('browser_')) {
+    return isZh(locale) ? '操作内置浏览器' : `Browser · ${titleCaseWords(trimmed.slice('browser_'.length))}`;
+  }
+  if (trimmed.startsWith('cua_')) {
+    return isZh(locale) ? '操作桌面界面' : `Desktop · ${titleCaseWords(trimmed.slice('cua_'.length))}`;
+  }
+  return undefined;
+}
+
 export function formatSemanticToolName(rawName: string | undefined, locale: SupportedLocale): string {
   const trimmed = rawName?.trim();
   if (!trimmed) return '';

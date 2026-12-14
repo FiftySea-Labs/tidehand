@@ -8,8 +8,7 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import {
-  AVATAR_TONE_IDS,
-  avatarPresets,
+  normalizeAvatarTone,
   normalizeEntityAvatarConfig,
   resolveBotAvatar,
   type AvatarToneId,
@@ -21,6 +20,12 @@ import { z } from 'zod';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
+import {
+  avatarToneSchema,
+  botAvatarConfigSchema,
+  normalizeBotAvatarToolInput,
+  prepareBotAvatarToolArgs,
+} from './bots/avatar-tool-input';
 import { resolveBotUpdateApprovalPlan } from './bots/update-approval';
 import {
   HostError,
@@ -78,47 +83,6 @@ const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   trusted: 2,
 };
 
-const avatarColorSchema = z.enum([
-  'coral',
-  'cobalt',
-  'sage',
-  'amber',
-  'violet',
-  'teal',
-  'rose',
-  'ink',
-  'slate',
-  'forest',
-  'graphite',
-]);
-const avatarToneSchema = z.enum(AVATAR_TONE_IDS as unknown as [AvatarToneId, ...AvatarToneId[]]);
-
-const botAvatarConfigSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('preset'),
-    id: z.enum(avatarPresets('bot').map((preset) => preset.id)),
-    tone: avatarToneSchema,
-  }),
-  z.strictObject({
-    kind: z.literal('emoji'),
-    version: z.literal(2),
-    emoji: z.string().trim().min(1).max(16),
-    tone: avatarToneSchema,
-  }),
-  z.strictObject({
-    kind: z.literal('initials'),
-    version: z.literal(2),
-    tone: avatarToneSchema,
-  }),
-  z.strictObject({
-    kind: z.literal('image'),
-    version: z.literal(2),
-    assetId: z.string().regex(/^[0-9a-f]{64}$/),
-    mimeType: z.enum(['image/webp', 'image/png', 'image/jpeg']),
-    tone: avatarToneSchema,
-  }),
-]);
-
 const permissionPolicySchema = z.enum(['ask', 'workspace_auto', 'trusted']);
 
 const browserProfileSchema = z.strictObject({
@@ -150,14 +114,10 @@ export const createBotSchema = z.strictObject({
     .max(240)
     .optional()
     .describe('Concise one-line public responsibility summary shown in workspace rosters.'),
-  avatarColor: avatarColorSchema
-    .optional()
-    .describe('Legacy avatar color tone (coral, cobalt, sage, amber, violet, teal, rose, ink).'),
+  avatarColor: avatarToneSchema.optional().describe('Legacy avatar color tone shorthand.'),
   avatar: botAvatarConfigSchema
     .optional()
-    .describe(
-      'Choose a BOT preset by ID, or use a version 2 emoji, initials, or image. Omit for automatic assignment.',
-    ),
+    .describe('BOT preset, emoji, initials, or image; omit for automatic assignment.'),
   groupId: z.string().trim().min(1).max(200).optional().describe('Optional existing BOT group ID from list_bots.'),
   selection: modelSelectionSchema
     .nullable()
@@ -165,11 +125,8 @@ export const createBotSchema = z.strictObject({
     .describe('Optional model/route selection (validated against configured models; null inherits workspace default).'),
   permissionPolicy: permissionPolicySchema
     .optional()
-    .describe('Permission tier (default "workspace_auto"; "trusted" is flagged high-risk in confirmation).'),
-  allowShell: z
-    .boolean()
-    .optional()
-    .describe('Whether to enable workspace shell commands (default false; true is flagged high-risk in confirmation).'),
+    .describe('Permission tier (default "workspace_auto"; "trusted" is high-risk).'),
+  allowShell: z.boolean().optional().describe('Enable workspace shell commands (default false; true is high-risk).'),
   browserProfile: browserProfileSchema
     .optional()
     .describe('Built-in browser profile binding (default inherits workspace default profile).'),
@@ -222,23 +179,17 @@ export const updateBotSchema = z.strictObject({
     .nullable()
     .optional()
     .describe('Updated one-line public summary, or null to clear.'),
-  avatarColor: avatarColorSchema
-    .optional()
-    .describe('Legacy avatar color tone shorthand (coral, cobalt, sage, amber, violet, teal, rose, ink).'),
+  avatarColor: avatarToneSchema.optional().describe('Legacy avatar color tone shorthand.'),
   avatar: botAvatarConfigSchema
     .optional()
-    .describe(
-      'Choose a BOT preset by ID or a version 2 emoji, initials, or existing image assetId. Mutually exclusive with avatarImagePath.',
-    ),
+    .describe('BOT preset, emoji, initials, or image (mutually exclusive with avatarImagePath).'),
   avatarImagePath: z
     .string()
     .trim()
     .min(1)
     .max(1024)
     .optional()
-    .describe(
-      'Relative path inside this BOT workspace to a PNG/JPEG/WebP image to set as custom avatar (auto center-cropped and compressed to <= 128 KB). Mutually exclusive with avatar.',
-    ),
+    .describe('Workspace-relative PNG/JPEG/WebP path for custom avatar (mutually exclusive with avatar).'),
   groupId: z
     .string()
     .trim()
@@ -261,9 +212,7 @@ export const updateBotSchema = z.strictObject({
     .optional()
     .describe('Context auto-compact threshold (0.60..0.90), or null to reset to default 0.80.'),
   memoryReviewEnabled: z.boolean().optional().describe('Enable or disable periodic memory review for this BOT.'),
-  memoryReviewCadence: memoryReviewCadenceSchema
-    .optional()
-    .describe('Memory review cadence: daily, weekly, biweekly, monthly, or off.'),
+  memoryReviewCadence: memoryReviewCadenceSchema.optional().describe('Periodic memory review cadence.'),
   browserProfile: browserProfileSchema.nullable().optional(),
   starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).nullable().optional(),
   workspaceAgentsMd: z
@@ -758,7 +707,16 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
   // create_bot (Tier 2 F10 confirmation + Undo)
   if (name === CREATE_BOT_SPEC.name) {
-    const parsed = parseToolArguments(name, createBotSchema, input, CREATE_BOT_SPEC.inputSchema);
+    const parsed = parseToolArguments(
+      name,
+      createBotSchema,
+      prepareBotAvatarToolArgs(name, input),
+      CREATE_BOT_SPEC.inputSchema,
+    );
+    const normalizedAvatar =
+      parsed.avatar !== undefined
+        ? normalizeBotAvatarToolInput(name, parsed.avatar, normalizeAvatarTone(parsed.avatarColor) ?? 'coral')
+        : undefined;
     const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());
 
     if (parsed.groupId) {
@@ -830,7 +788,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       permissionPolicy,
       allowShell,
       ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
-      ...(parsed.avatar !== undefined ? { avatar: normalizeEntityAvatarConfig(parsed.avatar, 'bot') } : {}),
+      ...(normalizedAvatar !== undefined ? { avatar: normalizedAvatar } : {}),
       ...(parsed.avatarColor !== undefined ? { avatarColor: parsed.avatarColor } : {}),
       ...(parsed.groupId !== undefined ? { groupId: parsed.groupId } : {}),
       ...(validatedSelection !== undefined ? { selection: validatedSelection ?? undefined } : {}),
@@ -919,7 +877,12 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   // update_bot (Tier 2 F10 confirmation + Undo)
   // -------------------------------------------------------------------------
   if (name === UPDATE_BOT_SPEC.name) {
-    const parsed = parseToolArguments(name, updateBotSchema, input, UPDATE_BOT_SPEC.inputSchema);
+    const parsed = parseToolArguments(
+      name,
+      updateBotSchema,
+      prepareBotAvatarToolArgs(name, input),
+      UPDATE_BOT_SPEC.inputSchema,
+    );
     const targetId = parsed.botId ?? callerBotId;
     const existing = bots().active(targetId);
 
@@ -959,9 +922,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       });
     }
 
+    const resolvedFallbackTone: AvatarToneId =
+      (parsed.avatarColor ? normalizeAvatarTone(parsed.avatarColor) : undefined) ?? resolveBotAvatar(existing).tone;
     const normalizedAvatar =
-      parsed.avatar !== undefined ? normalizeEntityAvatarConfig(parsed.avatar, 'bot') : undefined;
-    const resolvedFallbackTone: AvatarToneId = resolveBotAvatar(existing).tone;
+      parsed.avatar !== undefined ? normalizeBotAvatarToolInput(name, parsed.avatar, resolvedFallbackTone) : undefined;
 
     const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());
     if (typeof parsed.groupId === 'string') {

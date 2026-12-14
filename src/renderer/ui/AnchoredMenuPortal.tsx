@@ -1,6 +1,12 @@
 import { Portal } from '@solidjs/web';
 import { createEffect, createSignal, Show, type ParentProps } from 'solid-js';
-import { computeAnchoredMenuPosition, type MenuPosition } from './anchored-menu-position';
+import {
+  computeAnchoredMenuPosition,
+  isRectIntersectingBounds,
+  resolveAnchoredPortalResizeAction,
+  resolveAnchoredPortalScrollAction,
+  type MenuPosition,
+} from './anchored-menu-position';
 
 const VIEWPORT_MARGIN = 8;
 
@@ -118,10 +124,69 @@ export function AnchoredMenuPortal(
       };
       const onScroll = (event: Event) => {
         const target = event.target;
-        if (target instanceof Node && menuRef?.contains(target)) return;
+        const targetNode = target instanceof Node ? target : null;
+        const isInsideMenu = Boolean(targetNode && menuRef?.contains(targetNode));
+        const isRootScroll =
+          target === window || target === document || target === document.documentElement || target === document.body;
+        const hasAnchorEl = !anchorPoint && Boolean(anchorEl);
+        const anchorInsideTarget = Boolean(hasAnchorEl && anchorEl && targetNode?.contains(anchorEl));
+        let anchorPointInsideTarget: boolean | undefined;
+        if (anchorPoint && !isRootScroll && target instanceof Element) {
+          const rect = target.getBoundingClientRect();
+          anchorPointInsideTarget =
+            anchorPoint.x >= rect.left &&
+            anchorPoint.x <= rect.right &&
+            anchorPoint.y >= rect.top &&
+            anchorPoint.y <= rect.bottom;
+        }
+        const action = resolveAnchoredPortalScrollAction({
+          role: props.role,
+          isInsideMenu,
+          isRootScroll,
+          hasAnchorEl,
+          anchorInsideTarget,
+          anchorPointInsideTarget,
+        });
+        if (action === 'ignore') return;
+        if (action === 'reposition') {
+          if (!anchorEl?.isConnected) {
+            props.onClose();
+            return;
+          }
+          const anchorRect = anchorEl.getBoundingClientRect();
+          const viewportBounds = {
+            top: 0,
+            left: 0,
+            right: window.innerWidth,
+            bottom: window.innerHeight,
+          };
+          if (!isRectIntersectingBounds(anchorRect, viewportBounds)) {
+            props.onClose();
+            return;
+          }
+          if (!isRootScroll && target instanceof Element) {
+            const containerRect = target.getBoundingClientRect();
+            if (!isRectIntersectingBounds(anchorRect, containerRect)) {
+              props.onClose();
+              return;
+            }
+          }
+          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          return;
+        }
         props.onClose();
       };
-      const onResize = () => props.onClose();
+      const onResize = () => {
+        const action = resolveAnchoredPortalResizeAction({
+          role: props.role,
+          anchorConnected: Boolean(!anchorPoint && anchorEl?.isConnected),
+        });
+        if (action === 'reposition') {
+          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          return;
+        }
+        props.onClose();
+      };
 
       document.addEventListener('pointerdown', onPointerDown, true);
       document.addEventListener('keydown', onKeyDown, true);

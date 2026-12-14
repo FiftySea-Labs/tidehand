@@ -7,7 +7,12 @@ import { HostError, type ControlActionRecord, type Data, type Execution } from '
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createAvatars } from './avatars';
-import { executeBotLifecycleTool, restoreBotLifecycleControlAction } from './bot-lifecycle-tools';
+import {
+  CREATE_BOT_SPEC,
+  executeBotLifecycleTool,
+  restoreBotLifecycleControlAction,
+  UPDATE_BOT_SPEC,
+} from './bot-lifecycle-tools';
 import { type Bot, createBots } from './bots';
 
 // Minimal valid 1x1 transparent PNG (67 bytes)
@@ -293,6 +298,161 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
             input: { botId: ghostBot.id, avatarImagePath: 'avatar.png' },
           }),
         (err: unknown) => err instanceof HostError && err.code === 'WORKSPACE_NOT_BOUND',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts version-free avatar inputs in create_bot/update_bot, strips legacy version:2, normalizes tone aliases, and preserves oneOf schemas', async () => {
+    // 1. Advertised schemas omit internal `version` / `const: 2` and preserve lossless `oneOf` branches.
+    for (const spec of [CREATE_BOT_SPEC, UPDATE_BOT_SPEC]) {
+      const avatarSchema = (spec.inputSchema.properties as Data).avatar as Data;
+      assert.ok(Array.isArray(avatarSchema.oneOf), `${spec.name} avatar schema must preserve oneOf branches`);
+      const serialized = JSON.stringify(avatarSchema);
+      assert.ok(!serialized.includes('"version"'), `${spec.name} avatar schema must not advertise internal version`);
+      assert.ok(!serialized.includes('"const":2'), `${spec.name} avatar schema must not advertise const:2`);
+      const emojiBranch = (avatarSchema.oneOf as Data[]).find(
+        (b) => ((b.properties as Data)?.kind as Data)?.const === 'emoji',
+      );
+      assert.deepEqual(emojiBranch?.required, ['kind', 'emoji']);
+      const presetBranch = (avatarSchema.oneOf as Data[]).find(
+        (b) => ((b.properties as Data)?.kind as Data)?.const === 'preset',
+      );
+      assert.deepEqual(presetBranch?.required, ['kind', 'id']);
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'tidehand-bot-avatar-contract-'));
+    try {
+      const store = openWorkspace(dir);
+      const runtime = createRuntime(store);
+      const bots = createBots(
+        store,
+        runtime.runs,
+        () => ({ epoch: 0, items: [] }),
+        () => {},
+      );
+      const caller = bots.handlers['bots.save']({
+        name: 'Lead Bot',
+        role: 'Coordinator',
+        workspacePath: dir,
+        permissionPolicy: 'trusted',
+      }) as Bot;
+      const baseDeps = {
+        store,
+        execution: makeExecution(caller.id, dir),
+        bots: () => bots,
+        approve: async () => undefined,
+        intent: () => undefined,
+        nonOwnerRun: false,
+        trustedAutoApprove: true,
+        directApplyAllowed: true,
+      };
+
+      // 2. create_bot with emoji omitting `version` succeeds and persists canonical version: 2
+      const createdEmoji = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: {
+          name: '程序猿',
+          role: 'Coding specialist',
+          avatar: { kind: 'emoji', emoji: '💻', tone: 'cobalt' },
+        },
+      })) as { botId: string };
+      assert.deepEqual(bots.get(createdEmoji.botId).avatar, {
+        kind: 'emoji',
+        version: 2,
+        emoji: '💻',
+        tone: 'cobalt',
+      });
+
+      // 3. create_bot with preset omitting `tone` (or passing legacy `tone`), and initials omitting both `version` & `tone` with legacy avatarColor alias
+      const createdPreset = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: {
+          name: '运维狮',
+          role: 'Ops specialist',
+          avatar: { kind: 'preset', id: 'fox' },
+        },
+      })) as { botId: string };
+      assert.equal(bots.get(createdPreset.botId).avatar?.kind, 'preset');
+      assert.equal((bots.get(createdPreset.botId).avatar as Data).id, 'fox');
+
+      const createdAliasTone = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: {
+          name: '洛托姆',
+          role: 'Device specialist',
+          avatarColor: 'forest',
+          avatar: { kind: 'initials' },
+        },
+      })) as { botId: string };
+      assert.deepEqual(bots.get(createdAliasTone.botId).avatar, {
+        kind: 'initials',
+        version: 2,
+        tone: 'sage',
+      });
+
+      // 4. Backward compatibility: stringified JSON with version: 2 + legacy tone alias still succeeds, and preset with tone still succeeds
+      const updatedCompat = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'update_bot',
+        input: {
+          botId: createdEmoji.botId,
+          avatar: JSON.stringify({ kind: 'emoji', version: 2, emoji: '🦊', tone: 'slate' }),
+        },
+      })) as { botId: string };
+      assert.deepEqual(bots.get(updatedCompat.botId).avatar, {
+        kind: 'emoji',
+        version: 2,
+        emoji: '🦊',
+        tone: 'cobalt',
+      });
+
+      await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'update_bot',
+        input: {
+          botId: createdEmoji.botId,
+          avatar: { kind: 'preset', id: 'breaker', tone: 'coral' },
+        },
+      });
+      assert.equal((bots.get(createdEmoji.botId).avatar as Data).id, 'breaker');
+
+      // 5. Unsupported explicit version and multi-grapheme emoji throw structured INVALID_TOOL_ARGUMENTS
+      await assert.rejects(
+        () =>
+          executeBotLifecycleTool({
+            ...baseDeps,
+            name: 'create_bot',
+            input: {
+              name: 'Bad Version Bot',
+              role: 'Test',
+              avatar: { kind: 'emoji', version: 1, emoji: '💻', tone: 'cobalt' },
+            },
+          }),
+        (err: unknown) =>
+          err instanceof HostError &&
+          err.code === 'INVALID_TOOL_ARGUMENTS' &&
+          err.details?.field === 'avatar.version' &&
+          String(err.details?.reason).includes('Omit avatar.version'),
+      );
+
+      await assert.rejects(
+        () =>
+          executeBotLifecycleTool({
+            ...baseDeps,
+            name: 'create_bot',
+            input: {
+              name: 'Bad Emoji Bot',
+              role: 'Test',
+              avatar: { kind: 'emoji', emoji: '💻🔥', tone: 'cobalt' },
+            },
+          }),
+        (err: unknown) =>
+          err instanceof HostError && err.code === 'INVALID_TOOL_ARGUMENTS' && err.details?.field === 'avatar.emoji',
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
