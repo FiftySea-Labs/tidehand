@@ -63,6 +63,7 @@ type LocalGuidanceInfo = {
 export function ProviderEndpointForm(props: {
   preset?: ProviderPreset;
   localGuidance?: LocalGuidanceInfo;
+  onConnected?: (connectionId: string) => void;
   onClose: () => void;
 }) {
   const { t, language } = usePreferences();
@@ -588,9 +589,16 @@ export function ProviderEndpointForm(props: {
               models: chosenModels,
             };
             await runtime.prepare();
-            return invoke('models.saveConnection', connection);
+            return invoke<{ id?: string }>('models.saveConnection', connection);
           }}
-          onSuccess={props.onClose}
+          onSuccess={(saved) => {
+            const id =
+              saved && typeof saved === 'object' && 'id' in saved && typeof (saved as { id?: unknown }).id === 'string'
+                ? (saved as { id: string }).id
+                : undefined;
+            if (id) props.onConnected?.(id);
+            props.onClose();
+          }}
         >
           <div class="live-actions">
             <Action

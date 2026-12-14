@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HostError, type Data, type Handler, type Store } from '../../shared/host';
 import { modelProtocol, type ModelProtocol } from '../../shared/provider-presets';
+import { runBoundedCatalogRefresh } from './catalog-sync';
 import { normalizeBase, readCredentials } from './network';
 import { TABLE } from './routes';
 import { asText, failureCode, record, str, validModelId, type Connection } from './types';
@@ -554,6 +555,7 @@ export function createLocalProviderImport(
   store: Store,
   save: Handler,
   getContext: () => LocalScanContext = defaultLocalScanContext,
+  refreshCatalog?: Handler,
 ) {
   let draft: { id: string; rows: ScannedRow[]; expire: number } | undefined;
   let busy = false;
@@ -632,13 +634,14 @@ export function createLocalProviderImport(
         for (const row of rows) {
           try {
             const { apiKey, headers, models, ...rest } = row.config!;
-            await save({
+            const saved = (await save({
               ...rest,
               ...(apiKey ? { apiKey } : {}),
               ...(headers ? { headers } : {}),
               configuredModels: models.length > 0,
               models,
-            });
+            })) as { id?: string } | undefined;
+            await runBoundedCatalogRefresh(refreshCatalog, saved?.id);
             results.push({ id: row.id, ok: true });
             row.config = undefined;
           } catch (error) {

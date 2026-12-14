@@ -16,6 +16,7 @@ import { redactInlineSecrets } from '../policy/redact';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
 import { compactWithExecutionHarnessBridge } from './bridges/harness-router';
+import { runBoundedCatalogRefresh } from './catalog-sync';
 import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
 import { createClaude } from './claude';
 import { createCodex } from './codex';
@@ -286,6 +287,7 @@ export function createModels(
     store,
     settingsHandlers['models.saveConnection'],
     options.localScanContext,
+    settingsHandlers['models.refreshCatalog'],
   );
   const coldStartProbe = createColdStartProbe({
     store,
@@ -372,27 +374,13 @@ export function createModels(
         let latestConnection = saved;
         const savedRecord = saved as { id?: string } | undefined;
         if (savedRecord?.id) {
-          try {
-            await new Promise<void>((resolve, reject) => {
-              const timer = setTimeout(() => reject(new Error('IMPORT_CATALOG_TIMEOUT')), 6_000);
-              timer.unref?.();
-              Promise.resolve(settingsHandlers['models.refreshCatalog']({ connectionId: savedRecord.id }))
-                .then(() => {
-                  clearTimeout(timer);
-                  resolve();
-                })
-                .catch((err) => {
-                  clearTimeout(timer);
-                  reject(err);
-                });
-            });
+          const refreshedOk = await runBoundedCatalogRefresh(settingsHandlers['models.refreshCatalog'], savedRecord.id);
+          if (refreshedOk) {
             const listed = (await settingsHandlers['models.list']({})) as
               | { connections?: Array<{ id?: string }> }
               | undefined;
             const refreshed = listed?.connections?.find((item) => item?.id === savedRecord.id);
             if (refreshed) latestConnection = refreshed;
-          } catch {
-            // Keep seeded preset models when initial live refresh fails or times out.
           }
         }
         coldStartProbe.invalidate();

@@ -450,6 +450,7 @@ export function ProviderWizard(props: {
               <ProviderEndpointForm
                 preset={active() === 'custom' ? undefined : activePreset()}
                 localGuidance={guidance.data()}
+                onConnected={props.onConnected}
                 onClose={props.onClose}
               />
             </Match>

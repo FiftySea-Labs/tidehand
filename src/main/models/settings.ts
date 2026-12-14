@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { HostError, type CrossProviderHandoffPolicy, type Data, type Handlers, type Store } from '../../shared/host';
@@ -7,6 +7,15 @@ import { isModelRuntimeKind, MODEL_RUNTIME_KINDS } from '../../shared/runtime-de
 import { defaultSelection as selected } from './default-selection';
 import { refreshAccountQuota } from './account-quota';
 import { parseConfiguredEntries as configuredEntries, parseModelPrice as priceOf } from './catalog-entries';
+import {
+  canonicalModelKey,
+  migrateConnectionModelsAcrossEpoch,
+  modelRecordKey,
+  publicModel,
+  storedPresetForConnection,
+  syncConnectionCatalog,
+  type SyncCatalogOptions,
+} from './catalog-sync';
 import { executionHarnessField } from './bridges/harness-router';
 import { stableExposedToolName } from './acp';
 import { connectionReportsQuota, createExternalQuotaRuntime, supportsConnectionQuota } from './quota-providers';
@@ -21,21 +30,14 @@ import {
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
-import { isMagpiePreset } from './magpie';
-import { enrichListedModel, enrichStoredModel } from './metadata-catalog';
+import { enrichStoredModel } from './metadata-catalog';
 import type { OAuthService } from './oauth';
 import { readPickerPrefs, recordRecentSelection, toggleFavoriteSelection } from './picker-prefs';
-import {
-  catalogIdentity,
-  isSubscriptionConnection,
-  modelRoutes,
-  providerFamily,
-  providerIdentity,
-} from './provider-pools';
+import { catalogIdentity, isSubscriptionConnection, modelRoutes, providerIdentity } from './provider-pools';
 import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy, savedDefaultSelection } from './handoff-policy';
 import { routeSettings } from './route-settings';
-import { isTrustedCloudPresetHost, normalizeBase, readCredentials } from './network';
-import { modelSupportsTools, parseSelection, readQuotaSnapshot, resolve, writeQuota, TABLE } from './routes';
+import { normalizeBase, readCredentials } from './network';
+import { parseSelection, readQuotaSnapshot, resolve, writeQuota, TABLE } from './routes';
 import { onboardingSettings } from './settings-onboarding';
 import {
   asText,
@@ -55,31 +57,11 @@ import {
   type Secrets,
 } from './types';
 
-function key(connectionId: string, id: string): string {
-  return createHash('sha256')
-    .update(JSON.stringify([connectionId, id]))
-    .digest('hex');
-}
 function publicConnection(connection: Connection, models?: Model[], dataRoot?: string): Data {
   const { secretId, profileId: _profileId, accountFingerprint: _accountFingerprint, ...view } = connection;
   return { ...view, hasCredential: !!secretId, models: models?.map((item) => publicModel(item, connection, dataRoot)) };
 }
-function publicModel(model: Model, connection?: Connection, dataRoot?: string): Data {
-  const m = enrichStoredModel(model, connection, dataRoot);
-  return {
-    ...m,
-    ...m.overrides,
-    tools: connection ? modelSupportsTools(connection, m) : m.tools,
-    id: m.modelId,
-    fast: !!m.fastTier,
-  };
-}
 export { readCrossProviderHandoffPolicy, savedDefaultSelection, selected as defaultSelection };
-
-function canonicalKey(connection: Connection, id: string, supplied?: string): string {
-  if (supplied) return supplied;
-  return (providerFamily(connection)?.key ?? connection.id) + '/' + id;
-}
 
 export async function credentialsFor(
   secrets: Secrets,
@@ -143,7 +125,7 @@ export function modelSettings(
     return connection;
   }
   function modelOf(connection: Connection, id: unknown): Model {
-    const model = store.get<Model>(TABLE.model, key(connection.id, modelId(id)));
+    const model = store.get<Model>(TABLE.model, modelRecordKey(connection.id, modelId(id)));
     if (!model || !model.available || model.identityEpoch !== connection.identityEpoch)
       throw new HostError('MODEL_NOT_FOUND');
     return model;
@@ -153,123 +135,13 @@ export function modelSettings(
     if (!current || current.version !== connection.version) throw new HostError('MODEL_VERSION_CONFLICT');
     store.put(TABLE.connection, { ...current, ...changes });
   }
-  function storedPreset(connection: Connection) {
-    const base = connection.baseUrl ? connection.baseUrl.replace(/\/+$/u, '').toLowerCase() : '';
-    const isLegacyGemini =
-      connection.protocol === 'openai-chat' &&
-      (base === 'https://generativelanguage.googleapis.com/v1beta/openai' ||
-        base === 'https://generativelanguage.googleapis.com/v1beta');
-    const preset = connection.presetId
-      ? providerPreset(connection.presetId)
-      : isLegacyGemini
-        ? providerPreset('google-gemini-api')
-        : undefined;
-    if (!preset) return undefined;
-    if (preset.protocol === connection.protocol) {
-      return preset.baseUrl === connection.baseUrl || isTrustedCloudPresetHost(preset.id, connection.baseUrl)
-        ? preset
-        : undefined;
-    }
-    if (
-      (preset.id === 'minimax-cn' || preset.id === 'minimax-global') &&
-      connection.protocol === 'anthropic-messages' &&
-      isTrustedCloudPresetHost(preset.id, connection.baseUrl)
-    ) {
-      return preset;
-    }
-    return preset.id === 'google-gemini-api' && isLegacyGemini ? preset : undefined;
-  }
-  function modelFacts(connection: Connection, entry: ListedModel): ListedModel {
-    const preset = storedPreset(connection);
-    const declared = preset?.models.find((item) => item.modelId === entry.modelId && item.available);
-    const sameProtocol = preset?.protocol === connection.protocol;
-    const endpoint = sameProtocol ? declared?.endpoint : undefined;
-    const sameOrigin = endpoint && preset?.baseUrl && new URL(endpoint).origin === new URL(preset.baseUrl).origin;
-    const base = {
-      ...declared,
-      ...entry,
-      name: entry.name,
-      contextWindow: entry.contextWindow ?? declared?.contextWindow,
-      maxOutput: entry.maxOutput ?? declared?.maxOutput,
-      images: entry.images ?? declared?.images,
-      efforts: entry.efforts?.length ? entry.efforts : declared?.efforts,
-      endpoint: sameOrigin ? normalizeBase(endpoint) : undefined,
-      protocol: sameProtocol ? declared?.protocol : undefined,
-    };
-    return enrichListedModel(base, connection, extras?.dataRoot);
-  }
-  function storeCatalog(connection: Connection, models: ListedModel[], fingerprint?: string) {
-    writeProbe(connection, {
-      catalogStatus: 'passed',
-      error: undefined,
-      ...(fingerprint
-        ? {
-            authStatus: 'passed',
-            accountFingerprint: fingerprint,
-            pendingLogin: false,
-          }
-        : {}),
-    });
-    const existing = store
-      .list<Model>(TABLE.model)
-      .filter((item) => item.connectionId === connection.id && item.identityEpoch === connection.identityEpoch);
-    const incoming = new Map(models.map((model) => [modelId(model.modelId), model]));
-    const oldById = new Map(existing.map((item) => [item.modelId, item]));
-    const isDynamicGateway = isMagpiePreset(connection.presetId);
-    for (const item of existing) {
-      if (
-        (connection.kind === 'codex' ||
-          connection.kind === 'opencode' ||
-          connection.kind === 'antigravity' ||
-          isDynamicGateway) &&
-        item.source === 'catalog' &&
-        !incoming.has(item.modelId)
-      ) {
-        store.put(TABLE.model, { ...item, available: false });
-      }
-    }
-    for (const [id, listed] of incoming) {
-      const entry = modelFacts(connection, listed);
-      const old = oldById.get(id);
-      const toolsSupported = isDynamicGateway
-        ? entry.tools !== undefined
-          ? entry.tools
-          : Boolean(old?.tools)
-        : Boolean(old?.tools || entry.tools === true);
-      store.put<Model>(TABLE.model, {
-        id: key(connection.id, id),
-        connectionId: connection.id,
-        identityEpoch: connection.identityEpoch,
-        modelId: id,
-        name: asText(entry.name, 256),
-        modelKey: canonicalKey(connection, id, entry.modelKey),
-        source: old?.source ?? 'catalog',
-        available: true,
-        verified: old?.verified ?? false,
-        configured: !!fingerprint || connection.configuredModels || isDynamicGateway || old?.configured,
-        tools: toolsSupported,
-        images: entry.images ?? old?.images,
-        efforts: entry.efforts ?? old?.efforts ?? [],
-        fastTier: entry.fastTier,
-        price: old?.price ?? entry.price,
-        contextWindow: entry.contextWindow ?? old?.contextWindow,
-        maxOutput: entry.maxOutput ?? old?.maxOutput,
-        hidden: old?.hidden,
-        disabled: old?.disabled,
-        overrides: old?.overrides,
-        endpoint: entry.endpoint ?? old?.endpoint,
-        protocol: entry.protocol ?? old?.protocol,
-        supplierLabel: entry.supplierLabel ?? old?.supplierLabel,
-        opaqueRoute: entry.opaqueRoute ?? old?.opaqueRoute,
-      });
-    }
-    return store
-      .list<Model>(TABLE.model)
-      .filter(
-        (item) =>
-          item.connectionId === connection.id && item.identityEpoch === connection.identityEpoch && item.available,
-      )
-      .map((item) => publicModel(item, connection, extras?.dataRoot));
+  function storeCatalog(
+    connection: Connection,
+    models: ListedModel[],
+    fingerprint?: string,
+    options?: Omit<SyncCatalogOptions, 'fingerprint'>,
+  ) {
+    return syncConnectionCatalog(store, writeProbe, connection, models, { ...options, fingerprint }, extras?.dataRoot);
   }
 
   let linking: Promise<Data> | undefined;
@@ -453,18 +325,25 @@ export function modelSettings(
         previous?.executionHarness,
         protocol,
       );
-      const destinationChanged =
+      const endpointDestinationChanged =
         !!previous &&
         (currentKind !== previous.kind ||
           previous.baseUrl !== baseUrl ||
           executable !== previous.executable ||
-          (currentKind === 'pi' &&
-            (protocol !== modelProtocol(previous.protocol) ||
-              (previous.executionHarness ?? 'pi') !== (nextExecutionHarness.executionHarness ?? 'pi'))));
-      if (previous?.secretId && destinationChanged && !replacement) {
+          (currentKind === 'pi' && protocol !== modelProtocol(previous.protocol)));
+      const harnessOnlyChanged =
+        !!previous &&
+        !endpointDestinationChanged &&
+        !replacement &&
+        input.resetAccount !== true &&
+        currentKind === 'pi' &&
+        (previous.executionHarness ?? 'pi') !== (nextExecutionHarness.executionHarness ?? 'pi');
+      const destinationChanged = endpointDestinationChanged || harnessOnlyChanged;
+      if (previous?.secretId && endpointDestinationChanged && !replacement) {
         throw new HostError('MODEL_CONFIRM_CREDENTIALS', { affected: impacts(previous.id, 'connection') });
       }
       const identityChanged = destinationChanged || replacement || input.resetAccount === true;
+      const catalogInvalidated = endpointDestinationChanged || replacement || input.resetAccount === true;
       const credentials = replacement ? readCredentials(input.clearCredentials === true ? {} : input) : undefined;
       const id = previous?.id ?? randomUUID();
       const envPatch = Object.hasOwn(input, 'envVars') ? parseEnvVarPatch(input.envVars) : undefined;
@@ -536,9 +415,9 @@ export function modelSettings(
               : (previous?.enabled ?? true),
         identityEpoch: (previous?.identityEpoch ?? 0) + Number(!previous || identityChanged),
         configStatus: 'passed',
-        catalogStatus: identityChanged ? 'unverified' : (previous?.catalogStatus ?? 'unverified'),
-        authStatus: identityChanged ? 'unverified' : (previous?.authStatus ?? 'unverified'),
-        error: identityChanged ? undefined : previous?.error,
+        catalogStatus: catalogInvalidated ? 'unverified' : (previous?.catalogStatus ?? 'unverified'),
+        authStatus: catalogInvalidated ? 'unverified' : (previous?.authStatus ?? 'unverified'),
+        error: catalogInvalidated ? undefined : previous?.error,
       };
       const configured =
         (currentKind === 'pi' ||
@@ -548,7 +427,7 @@ export function modelSettings(
         input.configuredModels === true
           ? configuredEntries(input.models)
           : [];
-      const matchingPreset = storedPreset(connection);
+      const matchingPreset = storedPresetForConnection(connection);
       if (
         configured.some((item) =>
           matchingPreset?.models.some((known) => known.modelId === item.modelId && !known.available),
@@ -594,9 +473,11 @@ export function modelSettings(
         store.transaction(() => {
           checkVersion(previous ? store.get<Connection>(TABLE.connection, id) : undefined, previous?.version);
           store.put(TABLE.connection, connection);
+          if (harnessOnlyChanged && previous) {
+            migrateConnectionModelsAcrossEpoch(store, connection.id, previous.identityEpoch, connection.identityEpoch);
+          }
           if (configured.length) {
-            storeCatalog(connection, configured);
-            writeProbe(connection, { catalogStatus: 'unverified' });
+            storeCatalog(connection, configured, undefined, { catalogStatusOverride: 'unverified' });
           }
         });
       } catch (error) {
@@ -731,7 +612,7 @@ export function modelSettings(
     },
     'models.editModel': (input) => {
       const connection = connectionOf(input.connectionId);
-      const stored = store.get<Model>(TABLE.model, key(connection.id, modelId(input.modelId)));
+      const stored = store.get<Model>(TABLE.model, modelRecordKey(connection.id, modelId(input.modelId)));
       if (!stored || stored.identityEpoch !== connection.identityEpoch) throw new HostError('MODEL_NOT_FOUND');
       const overrides = input.reset === true ? {} : { ...stored.overrides };
       if (!input.reset && input.name !== undefined) overrides.name = asText(input.name, 256);
@@ -790,16 +671,16 @@ export function modelSettings(
     'models.saveManualModel': (input) => {
       const connection = connectionOf(input.connectionId);
       const id = modelId(input.modelId ?? input.id);
-      const existing = store.get<Model>(TABLE.model, key(connection.id, id));
+      const existing = store.get<Model>(TABLE.model, modelRecordKey(connection.id, id));
       const sameVersion = existing?.identityEpoch === connection.identityEpoch;
       return publicModel(
         store.put<Model>(TABLE.model, {
-          id: key(connection.id, id),
+          id: modelRecordKey(connection.id, id),
           connectionId: connection.id,
           identityEpoch: connection.identityEpoch,
           modelId: id,
           name: asText(input.name ?? id, 256),
-          modelKey: canonicalKey(connection, id),
+          modelKey: canonicalModelKey(connection, id),
           source: 'manual',
           available: true,
           verified: sameVersion && existing.verified,
@@ -1051,22 +932,32 @@ export function modelSettings(
           throw err;
         }
       };
+      const safeSyncCatalog = (models: ListedModel[], fingerprint?: string) => {
+        try {
+          store.transaction(() => {
+            storeCatalog(connection, models, fingerprint, { authPassed: true });
+          });
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'MODEL_VERSION_CONFLICT') return;
+          throw err;
+        }
+      };
       try {
         let modelCount: number | undefined;
         const creds = await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
-        if (rt.catalog) {
-          const models = await rt.catalog(connection, creds);
-          modelCount = models.length;
-          safeWriteProbe({ authStatus: 'passed', catalogStatus: 'passed', error: undefined });
-        } else if (rt.inspectAccount) {
+        const useInspectAccount =
+          Boolean(rt.inspectAccount) &&
+          (connection.authMode === 'local' || connection.authMode === 'subscription' || !rt.catalog);
+        if (useInspectAccount && rt.inspectAccount) {
           const observed = await rt.inspectAccount(connection, creds);
+          if (observed.models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');
           modelCount = observed.models.length;
-          safeWriteProbe({
-            authStatus: 'passed',
-            catalogStatus: 'passed',
-            accountFingerprint: observed.fingerprint,
-            error: undefined,
-          });
+          safeSyncCatalog(observed.models, observed.fingerprint);
+        } else if (rt.catalog) {
+          const models = await rt.catalog(connection, creds);
+          if (models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');
+          modelCount = models.length;
+          safeSyncCatalog(models);
         } else if (rt.inspectLocal) {
           const probed = await rt.inspectLocal();
           if (!probed.available) throw new HostError('MODEL_RUNTIME_MISSING');
@@ -1100,11 +991,14 @@ export function modelSettings(
       if (input.modelId == null) {
         const detect = runtime[connection.kind].catalog;
         if (!detect) throw new HostError('MODEL_EXACT_ID_REQUIRED');
-        await detect(
+        const models = await detect(
           connection,
           await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc }),
         );
-        writeProbe(connection, { authStatus: 'passed', error: undefined });
+        if (models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');
+        store.transaction(() => {
+          storeCatalog(connection, models, undefined, { authPassed: true });
+        });
         return { ok: true };
       }
       const stored = enrichStoredModel(modelOf(connection, input.modelId), connection, extras?.dataRoot);

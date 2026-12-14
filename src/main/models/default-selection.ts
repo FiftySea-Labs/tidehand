@@ -1,9 +1,22 @@
-import type { ModelSelection, Store } from '../../shared/host';
+import type { Data, ModelSelection, Store } from '../../shared/host';
 import { computeDefaultConnectionRank, findRecommendedModelId } from '../../shared/runtime-descriptors';
 import { TABLE } from './routes';
 import type { Connection, Model } from './types';
 
 export type DefaultScope = 'bot' | 'flow';
+
+/**
+ * Checks whether a persisted direct default selection references a permanently
+ * gone connection (missing, removed, or disconnected) rather than an active or
+ * intentionally paused (`enabled === false`) connection. Explicit smart/provider
+ * route selections are always preserved so removed-route diagnostics remain
+ * intact.
+ */
+function isRemovedOrDisconnectedDirectSelection(store: Store, selection: ModelSelection): boolean {
+  if (selection.kind !== 'direct') return false;
+  const connection = store.get<Connection>(TABLE.connection, selection.connectionId);
+  return !connection || connection.removed === true || connection.disconnected === true;
+}
 
 export function automaticDefaultSelection(store: Store): ModelSelection | undefined {
   const connections = store
@@ -38,10 +51,26 @@ export function automaticDefaultSelection(store: Store): ModelSelection | undefi
   return undefined;
 }
 
+function resolveSavedOrAutomatic(store: Store, saved: Data | undefined): ModelSelection | undefined {
+  if (!saved) return automaticDefaultSelection(store);
+  const explicit = saved.selection as ModelSelection | undefined;
+  // Respect an explicit clear (`models.setDefault({ selection: null })`).
+  if (!explicit) return undefined;
+  if (isRemovedOrDisconnectedDirectSelection(store, explicit)) {
+    return automaticDefaultSelection(store) ?? explicit;
+  }
+  return explicit;
+}
+
 export function defaultSelection(store: Store, scope: DefaultScope = 'flow'): ModelSelection | undefined {
-  const saved = store.get(TABLE.settings, 'default');
-  const flow = saved ? (saved.selection as ModelSelection | undefined) : automaticDefaultSelection(store);
+  const flow = resolveSavedOrAutomatic(store, store.get(TABLE.settings, 'default'));
   if (scope === 'flow') return flow;
   const bot = store.get(TABLE.settings, 'bot-default');
-  return bot ? (bot.selection as ModelSelection | undefined) : flow;
+  if (!bot) return flow;
+  const botSelection = bot.selection as ModelSelection | undefined;
+  if (!botSelection) return undefined;
+  if (isRemovedOrDisconnectedDirectSelection(store, botSelection)) {
+    return flow ?? automaticDefaultSelection(store) ?? botSelection;
+  }
+  return botSelection;
 }

@@ -495,6 +495,8 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
   'desktop.settingsModels.testingConnection': 'Testing…',
   'desktop.settingsModels.connectionOkLatency': 'Connected · {ms} ms',
   'desktop.settingsModels.connectionOkModels': 'Connected · {ms} ms · {count} models',
+  'desktop.settingsModels.connectionOkNoModels':
+    'Connected · {ms} ms · No models returned — enable models on this provider or add a model ID manually',
   'desktop.settingsModels.connectionTestFailed': 'Connection failed ({code})',
   'desktop.settingsModels.detectedLocalClis': 'Detected on this device',
   'desktop.settingsModels.quickConnect': 'Connect',

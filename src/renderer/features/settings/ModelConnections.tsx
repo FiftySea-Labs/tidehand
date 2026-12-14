@@ -384,7 +384,16 @@ export function ModelConnections(_props: { page?: string }) {
         </div>
       </Show>
       <Show when={importMode()}>
-        {(mode) => <ProviderImport initialMode={mode()} onClose={() => setImportMode(null)} />}
+        {(mode) => (
+          <ProviderImport
+            initialMode={mode()}
+            onImported={() => {
+              refreshHostViews();
+              void catalog.refresh();
+            }}
+            onClose={() => setImportMode(null)}
+          />
+        )}
       </Show>
       <Show when={localServersOpen()}>
         <LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} />
@@ -406,6 +415,7 @@ export function ModelConnections(_props: { page?: string }) {
         {(item) => (
           <ConnectionEditor
             connection={item}
+            hasModels={modelCount(item.id) > 0}
             focusCredential={editorFocusCredential()}
             onClose={() => {
               setEditor(undefined);
@@ -443,7 +453,29 @@ export function ModelConnections(_props: { page?: string }) {
   );
 }
 
-function ConnectionEditor(props: { connection: ModelConnection; focusCredential?: boolean; onClose: () => void }) {
+async function refreshCatalogBounded(connectionId: string, timeoutMs = 6_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const request = invoke('models.refreshCatalog', { connectionId }).catch(() => {
+      // Best-effort post-save catalog refresh; suppress late rejections after timeout.
+    });
+    await Promise.race([
+      request,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function ConnectionEditor(props: {
+  connection: ModelConnection;
+  hasModels: boolean;
+  focusCredential?: boolean;
+  onClose: () => void;
+}) {
   const { t } = usePreferences();
   const kind = () => props.connection.kind;
   let credentialFieldContainer: HTMLDivElement | undefined;
@@ -554,7 +586,18 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
           setSavedVersion(saved.version);
           if (kind() === 'opencode' && (key() || clear())) {
             await invoke('models.refreshCatalog', { connectionId: saved.id });
+          } else if (
+            saved.enabled &&
+            (productChangesDestination() ||
+              Boolean(key()) ||
+              Boolean(headersValue) ||
+              clear() ||
+              envTouched() ||
+              !props.hasModels)
+          ) {
+            await refreshCatalogBounded(saved.id);
           }
+          refreshHostViews();
           return saved;
         }}
         onSuccess={props.onClose}
@@ -767,7 +810,7 @@ function ManualModelEditor(props: { connection: ModelConnection; onClose: () => 
 }
 
 interface LocalServerEntry {
-  id: 'ollama' | 'lmstudio';
+  id: 'magpie' | 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
   name: string;
   baseUrl: string;
   protocol: 'openai-chat';
@@ -796,7 +839,7 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
     setError(undefined);
     try {
       await runtime.prepare();
-      const initialModels = server.models.slice(0, 20);
+      const initialModels = server.models.slice(0, server.id === 'magpie' ? 50 : 20);
       const saved = await invoke<ModelConnection>('models.saveConnection', {
         kind: 'pi',
         presetId: server.id,
@@ -806,8 +849,9 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
         ...(initialModels.length > 0 ? { configuredModels: true, models: initialModels } : {}),
       });
       if (saved?.id && initialModels.length === 0) {
-        void invoke('models.refreshCatalog', { connectionId: saved.id }).catch(() => {});
+        await refreshCatalogBounded(saved.id);
       }
+      refreshHostViews();
       props.onConnected();
       discovery.refresh();
     } catch (err) {

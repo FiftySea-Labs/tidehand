@@ -474,6 +474,8 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.testingConnection': '测试中…',
   'desktop.settingsModels.connectionOkLatency': '连接正常 · {ms} ms',
   'desktop.settingsModels.connectionOkModels': '连接正常 · {ms} ms · {count} 个模型',
+  'desktop.settingsModels.connectionOkNoModels':
+    '连接正常 · {ms} ms · 未发现可用模型，请在供应商侧启用模型或手动添加模型 ID',
   'desktop.settingsModels.connectionTestFailed': '连接失败（{code}）',
   'desktop.settingsModels.detectedLocalClis': '本机已检测到',
   'desktop.settingsModels.quickConnect': '接入',

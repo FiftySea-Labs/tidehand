@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { HostError, type Data, type Handler } from '../../shared/host';
 import { modelProtocols, providerPreset } from '../../shared/provider-presets';
+import { runBoundedCatalogRefresh } from './catalog-sync';
 import { normalizeBase, readCredentials } from './network';
 import { asText, failureCode, record, validModelId } from './types';
 
@@ -171,25 +172,7 @@ export function createProviderImport(
               ...(apiKey ? { apiKey } : {}),
               ...(headers ? { headers } : {}),
             })) as { id?: string } | undefined;
-            if (refreshCatalog && saved?.id) {
-              try {
-                await new Promise<void>((resolve, reject) => {
-                  const timer = setTimeout(() => reject(new Error('IMPORT_CATALOG_TIMEOUT')), 6_000);
-                  timer.unref?.();
-                  Promise.resolve(refreshCatalog({ connectionId: saved.id }))
-                    .then(() => {
-                      clearTimeout(timer);
-                      resolve();
-                    })
-                    .catch((err) => {
-                      clearTimeout(timer);
-                      reject(err);
-                    });
-                });
-              } catch {
-                // Keep imported preset/configured models when initial live refresh fails or times out.
-              }
-            }
+            await runBoundedCatalogRefresh(refreshCatalog, saved?.id);
             results.push({ id: row.id, ok: true });
             row.config = undefined;
           } catch (error) {

@@ -118,7 +118,7 @@ export function QuickModelConnectBar(props: {
           : [];
         const maxInitialModels = candidate.serverId === 'magpie' ? 50 : 20;
         await invoke('models.prepareRuntime', { kind: 'pi', requestId: crypto.randomUUID() }).catch(() => undefined);
-        await invoke('models.saveConnection', {
+        const saved = await invoke<{ id?: string }>('models.saveConnection', {
           name: candidate.label,
           kind: 'pi',
           presetId: candidate.serverId,
@@ -131,6 +131,22 @@ export function QuickModelConnectBar(props: {
             name: m.name || m.modelId,
           })),
         });
+        if (saved?.id && models.length === 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const request = invoke('models.refreshCatalog', { connectionId: saved.id }).catch(() => {
+              // Best-effort catalog sync when local server probe returned 0 models.
+            });
+            await Promise.race([
+              request,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 6_000);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        }
       }
       refreshHostViews();
       props.onConnected();
