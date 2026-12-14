@@ -106,7 +106,7 @@ export function RunDetailActionBar(props: RunDetailActionBarProps) {
                   props.onRetry();
                 }}
               >
-                <Icon name="refresh" />
+                <Icon name="refresh" size="sm" />
                 <span>{t('desktop.flows.runAgain')}</span>
               </button>
             </Show>
@@ -120,25 +120,25 @@ export function RunDetailActionBar(props: RunDetailActionBarProps) {
                   props.onCopy();
                 }}
               >
-                <Icon name="copy" />
+                <Icon name="copy" size="sm" />
                 <span>{t('desktop.operations.copyErrorDetails')}</span>
               </button>
             </Show>
             <Show when={!props.isActive && (props.run.text || props.run.result)}>
               <button type="button" role="menuitem" class="nav-link" onClick={props.onExportMarkdown}>
-                <Icon name="upload" />
+                <Icon name="upload" size="sm" />
                 <span>{t('common.action.export')} Markdown</span>
               </button>
             </Show>
             <Show when={props.canSaveResultArtifact}>
               <button type="button" role="menuitem" class="nav-link" onClick={props.onSaveResultFile}>
-                <Icon name="file" />
+                <Icon name="file" size="sm" />
                 <span>{t('desktop.operations.saveResultFile')}</span>
               </button>
             </Show>
             <Show when={props.mode === 'embedded'}>
               <a role="menuitem" class="nav-link" href={href(`runs/${props.run.id}`)} onClick={props.onCloseMore}>
-                <Icon name="terminal" />
+                <Icon name="terminal" size="sm" />
                 <span>{t('desktop.operations.openFullRunPage')}</span>
               </a>
             </Show>
@@ -153,7 +153,7 @@ export function RunDetailActionBar(props: RunDetailActionBarProps) {
                   props.onExportDiagnostics();
                 }}
               >
-                <Icon name="shield" />
+                <Icon name="shield" size="sm" />
                 <span>{t('desktop.operations.exportDiagnostics')}</span>
               </button>
             </Show>

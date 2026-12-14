@@ -370,7 +370,7 @@ export function ModelRuntimes() {
                     disabled={checking() || checkingId() === tool.id}
                     onClick={() => void checkUpdates([tool.id])}
                   >
-                    <Icon name="refresh" />
+                    <Icon name="refresh" size="sm" />
                     <span>{t('desktop.settingsModels.runtimesCheckUpdates')}</span>
                   </button>
 
@@ -382,7 +382,7 @@ export function ModelRuntimes() {
                       aria-checked={(tool.sourcePreference ?? 'auto') === 'auto' ? 'true' : 'false'}
                       onClick={() => setSource(tool.id as ManagedRuntime, 'auto')}
                     >
-                      <Icon name={(tool.sourcePreference ?? 'auto') === 'auto' ? 'check' : 'layers'} />
+                      <Icon name={(tool.sourcePreference ?? 'auto') === 'auto' ? 'check' : 'layers'} size="sm" />
                       <span>{t('desktop.settingsModels.runtimesSourceAuto')}</span>
                     </button>
                     <button
@@ -391,7 +391,7 @@ export function ModelRuntimes() {
                       aria-checked={tool.sourcePreference === 'local' ? 'true' : 'false'}
                       onClick={() => setSource(tool.id as ManagedRuntime, 'local')}
                     >
-                      <Icon name={tool.sourcePreference === 'local' ? 'check' : 'terminal'} />
+                      <Icon name={tool.sourcePreference === 'local' ? 'check' : 'terminal'} size="sm" />
                       <span>{t('desktop.settingsModels.runtimesSourcePreferLocal')}</span>
                     </button>
                     <button
@@ -400,7 +400,7 @@ export function ModelRuntimes() {
                       aria-checked={tool.sourcePreference === 'managed' ? 'true' : 'false'}
                       onClick={() => setSource(tool.id as ManagedRuntime, 'managed')}
                     >
-                      <Icon name={tool.sourcePreference === 'managed' ? 'check' : 'download'} />
+                      <Icon name={tool.sourcePreference === 'managed' ? 'check' : 'download'} size="sm" />
                       <span>{t('desktop.settingsModels.runtimesSourcePreferManaged')}</span>
                     </button>
                   </Show>
@@ -415,7 +415,7 @@ export function ModelRuntimes() {
                       disabled={busy()}
                       onClick={() => void updateManaged(tool.id as ManagedRuntime, 'pinned')}
                     >
-                      <Icon name="history" />
+                      <Icon name="history" size="sm" />
                       <span>
                         {t('desktop.settingsModels.runtimesRestorePinned', { version: tool.pinnedVersion ?? '' })}
                       </span>
@@ -424,14 +424,14 @@ export function ModelRuntimes() {
 
                   <Show when={tool.upgradeCommand}>
                     <button type="button" role="menuitem" onClick={() => copyCommand(tool)}>
-                      <Icon name="copy" />
+                      <Icon name="copy" size="sm" />
                       <span>{t('desktop.settingsModels.runtimesCopyCommand')}</span>
                     </button>
                   </Show>
 
                   <Show when={tool.releaseUrl}>
                     <button type="button" role="menuitem" onClick={() => openReleaseNotes(tool)}>
-                      <Icon name="arrowUpRight" />
+                      <Icon name="arrowUpRight" size="sm" />
                       <span>{t('desktop.settingsModels.runtimesReleaseNotes')}</span>
                     </button>
                   </Show>

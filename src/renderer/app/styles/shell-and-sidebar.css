@@ -976,6 +976,23 @@
 .action-popover .nav-link {
   width: 100%;
 }
+.action-popover .nav-link.danger-link,
+.action-popover .nav-link.danger {
+  color: var(--status-danger);
+}
+.action-popover .nav-link.danger-link > .icon,
+.action-popover .nav-link.danger > .icon {
+  color: var(--status-danger);
+}
+.action-popover .nav-link.danger-link:hover:not(:disabled),
+.action-popover .nav-link.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+.popover-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
+}
 .workspace-menu {
   position-area: top span-left;
 }

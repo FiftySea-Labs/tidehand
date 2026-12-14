@@ -169,7 +169,7 @@ export function PermissionPolicyPill(props: {
                   class={['nav-link', { 'is-active': currentPolicy() === opt.value }]}
                   onClick={() => handleSelect(opt.value)}
                 >
-                  <Icon name={currentPolicy() === opt.value ? 'check' : 'shield'} />
+                  <Icon name={currentPolicy() === opt.value ? 'check' : 'shield'} size="sm" />
                   <span>{opt.label()}</span>
                 </button>
               )}
