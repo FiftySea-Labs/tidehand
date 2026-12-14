@@ -179,10 +179,75 @@ test('projectGroupTranscriptWithStreams merges parallel live and held member run
   });
 
   assert.equal(projected.length, 3);
-  assert.equal(projected[1]!.id, 'run:grun-a');
-  assert.equal(projected[1]!.streaming, true);
-  assert.equal(projected[1]!.message.sender.displayName, 'Alpha');
-  assert.equal(projected[2]!.id, 'run:grun-b');
-  assert.equal(projected[2]!.streaming, false);
-  assert.equal(projected[2]!.message.sender.displayName, 'Beta');
+  assert.equal(projected[1]!.id, 'run:grun-b');
+  assert.equal(projected[1]!.streaming, false);
+  assert.equal(projected[1]!.message.sender.displayName, 'Beta');
+  assert.equal(projected[2]!.id, 'run:grun-a');
+  assert.equal(projected[2]!.streaming, true);
+  assert.equal(projected[2]!.message.sender.displayName, 'Alpha');
+});
+
+test('projectBotTranscriptWithStream preserves historical wrapper references across streaming token deltas', () => {
+  const history: ConversationMessage[] = Array.from({ length: 20 }, (_, i) => ({
+    id: i % 2 === 0 ? `u-${i}` : `run:hist-${i}`,
+    seq: i + 1,
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    runId: i % 2 === 0 ? undefined : `hist-${i}`,
+    text: `History turn ${i}`,
+    createdAt: 1_000 + i * 100,
+  }));
+  const liveRun = makeRun({ id: 'run-live-ref', status: 'running', text: 't0' });
+  const runsById = new Map<string, Run>([[liveRun.id, liveRun]]);
+
+  let prev = projectBotTranscriptWithStream({
+    transcript: history,
+    runsById,
+    activeRun: liveRun,
+    interim: 't0',
+  });
+  const baselineHistoryWrappers = prev.slice(0, history.length);
+
+  for (let tok = 1; tok <= 10; tok += 1) {
+    const nextRun = makeRun({ id: 'run-live-ref', status: 'running', text: `t${tok}` });
+    const next = projectBotTranscriptWithStream({
+      transcript: history,
+      runsById: new Map([[nextRun.id, nextRun]]),
+      activeRun: nextRun,
+      interim: `t${tok}`,
+      previous: prev,
+    });
+    assert.equal(next.length, history.length + 1);
+    for (let i = 0; i < history.length; i += 1) {
+      assert.equal(next[i], baselineHistoryWrappers[i], `history row ${i} wrapper must keep === identity`);
+    }
+    assert.equal(next[history.length]!.message.text, `t${tok}`);
+    prev = next;
+  }
+});
+
+test('projectBotTranscriptWithStream keeps held settled run mounted alongside a queued follow-up active run', () => {
+  const userMsg: ConversationMessage = { id: 'u-1', seq: 1, role: 'user', text: 'First', createdAt: 1_000 };
+  const heldRun1 = makeRun({ id: 'run-1', status: 'succeeded', text: 'Answer 1' });
+  const activeRun2 = makeRun({ id: 'run-2', status: 'running', text: 'Streaming answer 2...' });
+  const runsById = new Map<string, Run>([
+    [heldRun1.id, heldRun1],
+    [activeRun2.id, activeRun2],
+  ]);
+
+  const projected = projectBotTranscriptWithStream({
+    transcript: [userMsg],
+    runsById,
+    heldRun: heldRun1,
+    activeRun: activeRun2,
+    interim: activeRun2.text,
+    streamedRunIds: new Set(['run-1', 'run-2']),
+  });
+
+  assert.equal(projected.length, 3);
+  assert.equal(projected[1]!.id, 'run:run-1');
+  assert.equal(projected[1]!.streaming, false);
+  assert.equal(projected[1]!.message.text, 'Answer 1');
+  assert.equal(projected[2]!.id, 'run:run-2');
+  assert.equal(projected[2]!.streaming, true);
+  assert.equal(projected[2]!.message.text, 'Streaming answer 2...');
 });

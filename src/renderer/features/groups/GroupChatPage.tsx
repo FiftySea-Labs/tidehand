@@ -204,7 +204,7 @@ export function GroupChatPage(props: {
     transcript: () => transcript(),
   });
 
-  const unifiedTranscript = createMemo(() =>
+  const unifiedTranscript = createMemo<ReturnType<typeof projectGroupTranscriptWithStreams>>((prev) =>
     projectGroupTranscriptWithStreams({
       transcript: transcript(),
       runsById: runsById(),
@@ -214,6 +214,7 @@ export function GroupChatPage(props: {
       groupSessionId: selectedSessionId() ?? '',
       botsById: botsById(),
       streamedRunIds: groupStreamHold.streamedRunIds,
+      previous: prev,
     }),
   );
 
@@ -711,6 +712,16 @@ export function GroupChatPage(props: {
                     block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
                 ),
               );
+              const keyedUiBlocks = createMemo<Array<{ key: string; block: UiBlock }>>((prev) => {
+                const blocks = renderableUiBlocks();
+                if (blocks.length === 0) return [];
+                const prevByKey = prev?.length ? new Map(prev.map((entry) => [entry.key, entry])) : undefined;
+                return blocks.map((block, idx) => {
+                  const key = block.id || `${block.kind}:${idx}`;
+                  const existing = prevByKey?.get(key);
+                  return existing && existing.block === block ? existing : { key, block };
+                });
+              });
               const showStreamingWait = () =>
                 Boolean(
                   isStreaming() &&
@@ -863,46 +874,49 @@ export function GroupChatPage(props: {
                         onPreviewAttachment={setPreviewAttachment}
                       />
                     </Show>
-                    <Show when={renderableUiBlocks().length > 0}>
+                    <Show when={keyedUiBlocks().length > 0}>
                       <div class="message-ui-blocks">
-                        <For each={renderableUiBlocks()} keyed={(block) => block.id || block.kind}>
-                          {(blockAccessor) => (
-                            <Switch>
-                              <Match when={blockAccessor().kind === 'image_generation'}>
-                                <ImageGenerationBlock
-                                  block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
-                                  botId={senderBot().id}
-                                  onPreviewAttachment={setPreviewAttachment}
-                                />
-                              </Match>
-                              <Match when={blockAccessor().kind === 'html_artifact'}>
-                                <HtmlArtifactFrame
-                                  title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
-                                  html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
-                                  initialHeight={
-                                    (blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height
-                                  }
-                                  defaultView="preview"
-                                />
-                              </Match>
-                              <Match when={blockAccessor().kind === 'a2ui'}>
-                                <A2uiCard
-                                  block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
-                                  scopeKey={msg().id}
-                                  persistenceTarget={{
-                                    runId: msg().runId,
-                                    messageId: msg().id,
-                                    groupChatId: props.groupChat.id,
-                                    groupSessionId: selectedSessionId(),
-                                  }}
-                                  disabled={readOnly() || isStreaming()}
-                                  onAction={(act, summary, blockId) =>
-                                    handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
-                                  }
-                                />
-                              </Match>
-                            </Switch>
-                          )}
+                        <For each={keyedUiBlocks()} keyed={(entry) => entry.key}>
+                          {(entryAccessor) => {
+                            const blockAccessor = () => entryAccessor().block;
+                            return (
+                              <Switch>
+                                <Match when={blockAccessor().kind === 'image_generation'}>
+                                  <ImageGenerationBlock
+                                    block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
+                                    botId={senderBot().id}
+                                    onPreviewAttachment={setPreviewAttachment}
+                                  />
+                                </Match>
+                                <Match when={blockAccessor().kind === 'html_artifact'}>
+                                  <HtmlArtifactFrame
+                                    title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
+                                    html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
+                                    initialHeight={
+                                      (blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height
+                                    }
+                                    defaultView="preview"
+                                  />
+                                </Match>
+                                <Match when={blockAccessor().kind === 'a2ui'}>
+                                  <A2uiCard
+                                    block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
+                                    scopeKey={msg().id}
+                                    persistenceTarget={{
+                                      runId: msg().runId,
+                                      messageId: msg().id,
+                                      groupChatId: props.groupChat.id,
+                                      groupSessionId: selectedSessionId(),
+                                    }}
+                                    disabled={readOnly() || isStreaming()}
+                                    onAction={(act, summary, blockId) =>
+                                      handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                                    }
+                                  />
+                                </Match>
+                              </Switch>
+                            );
+                          }}
                         </For>
                       </div>
                     </Show>

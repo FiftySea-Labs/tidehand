@@ -79,7 +79,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     transcript: () => props.transcript,
   });
 
-  const unifiedItems = createMemo(() =>
+  const unifiedItems = createMemo<ReturnType<typeof projectBotTranscriptWithStream>>((prev) =>
     projectBotTranscriptWithStream({
       transcript: props.transcript,
       runsById: props.runsById,
@@ -87,6 +87,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       interim: props.interim,
       heldRun: streamHold.heldRun(),
       streamedRunIds: streamHold.streamedRunIds,
+      previous: prev,
     }),
   );
 

@@ -181,7 +181,7 @@ export function SecondarySessionPane(props: {
     runsById: () => runsById(),
     transcript: () => transcript(),
   });
-  const unifiedItems = createMemo(() =>
+  const unifiedItems = createMemo<ReturnType<typeof projectBotTranscriptWithStream>>((prev) =>
     projectBotTranscriptWithStream({
       transcript: transcript(),
       runsById: runsById(),
@@ -189,6 +189,7 @@ export function SecondarySessionPane(props: {
       interim: interim(),
       heldRun: streamHold.heldRun(),
       streamedRunIds: streamHold.streamedRunIds,
+      previous: prev,
     }),
   );
   const effectiveLastAssistantId = createMemo(() => {

@@ -125,11 +125,23 @@ export function projectBotTranscriptWithStream(params: {
   interim: string;
   heldRun?: Run;
   streamedRunIds?: ReadonlySet<string>;
+  previous?: readonly UnifiedBotTranscriptItem[];
 }): UnifiedBotTranscriptItem[] {
-  const { transcript, runsById, activeRun, interim, heldRun, streamedRunIds } = params;
+  const { transcript, runsById, activeRun, interim, heldRun, streamedRunIds, previous } = params;
+  const prevById = previous?.length ? new Map(previous.map((item) => [item.id, item])) : undefined;
   const items: UnifiedBotTranscriptItem[] = transcript.map((message) => {
     const run = message.runId ? runsById.get(message.runId) : undefined;
     const fromStream = Boolean(message.role === 'assistant' && message.runId && streamedRunIds?.has(message.runId));
+    const prev = prevById?.get(message.id);
+    if (
+      prev &&
+      prev.message === message &&
+      prev.run === run &&
+      !prev.streaming &&
+      prev.settledFromStream === fromStream
+    ) {
+      return prev;
+    }
     return {
       id: message.id,
       message,
@@ -139,26 +151,48 @@ export function projectBotTranscriptWithStream(params: {
     };
   });
 
-  const lastSeq = transcript.length > 0 ? (transcript[transcript.length - 1]!.seq ?? transcript.length) : 0;
+  let nextSeq = transcript.length > 0 ? (transcript[transcript.length - 1]!.seq ?? transcript.length) : 0;
+
+  // Emit a recently-settled deliverable run first so queued follow-up runs never displace it
+  // during the async window before `conversations.page` returns the persisted row.
+  if (
+    heldRun &&
+    heldRun.id !== activeRun?.id &&
+    isDeliverableSettledRun(heldRun) &&
+    !hasPersistedAssistantForRun(transcript, heldRun.id)
+  ) {
+    nextSeq += 1;
+    const heldId = deterministicRunMessageId(heldRun.id);
+    const heldText = heldRun.text ?? '';
+    const prev = prevById?.get(heldId);
+    if (
+      prev &&
+      !prev.streaming &&
+      prev.run === heldRun &&
+      prev.message.text === heldText &&
+      prev.message.seq === nextSeq &&
+      prev.settledFromStream
+    ) {
+      items.push(prev);
+    } else {
+      items.push({
+        id: heldId,
+        message: buildSyntheticBotMessage(heldRun, heldText, nextSeq),
+        run: heldRun,
+        streaming: false,
+        settledFromStream: true,
+      });
+    }
+  }
 
   if (activeRun && !hasPersistedAssistantForRun(transcript, activeRun.id)) {
+    nextSeq += 1;
     const text = interim || activeRun.text || '';
     items.push({
       id: deterministicRunMessageId(activeRun.id),
-      message: buildSyntheticBotMessage(activeRun, text, lastSeq + 1),
+      message: buildSyntheticBotMessage(activeRun, text, nextSeq),
       run: activeRun,
       streaming: true,
-      settledFromStream: true,
-    });
-    return items;
-  }
-
-  if (heldRun && isDeliverableSettledRun(heldRun) && !hasPersistedAssistantForRun(transcript, heldRun.id)) {
-    items.push({
-      id: deterministicRunMessageId(heldRun.id),
-      message: buildSyntheticBotMessage(heldRun, heldRun.text ?? '', lastSeq + 1),
-      run: heldRun,
-      streaming: false,
       settledFromStream: true,
     });
   }
@@ -179,11 +213,24 @@ export function projectGroupTranscriptWithStreams(params: {
   groupSessionId: string;
   botsById: ReadonlyMap<string, Bot>;
   streamedRunIds?: ReadonlySet<string>;
+  previous?: readonly UnifiedGroupTranscriptItem[];
 }): UnifiedGroupTranscriptItem[] {
-  const { transcript, runsById, liveRuns, heldRuns, groupChatId, groupSessionId, botsById, streamedRunIds } = params;
+  const { transcript, runsById, liveRuns, heldRuns, groupChatId, groupSessionId, botsById, streamedRunIds, previous } =
+    params;
+  const prevById = previous?.length ? new Map(previous.map((item) => [item.id, item])) : undefined;
   const items: UnifiedGroupTranscriptItem[] = transcript.map((message) => {
     const run = message.runId ? runsById.get(message.runId) : undefined;
     const fromStream = Boolean(message.sender.kind === 'bot' && message.runId && streamedRunIds?.has(message.runId));
+    const prev = prevById?.get(message.id);
+    if (
+      prev &&
+      prev.message === message &&
+      prev.run === run &&
+      !prev.streaming &&
+      prev.settledFromStream === fromStream
+    ) {
+      return prev;
+    }
     return {
       id: message.id,
       message,
@@ -199,6 +246,35 @@ export function projectGroupTranscriptWithStreams(params: {
   }
   let nextSeq = transcript.length > 0 ? transcript[transcript.length - 1]!.seq : 0;
 
+  for (const run of heldRuns) {
+    if (seenRunIds.has(run.id) || !isDeliverableSettledRun(run) || hasPersistedGroupMessageForRun(transcript, run.id)) {
+      continue;
+    }
+    seenRunIds.add(run.id);
+    nextSeq += 1;
+    const heldId = deterministicRunMessageId(run.id);
+    const heldText = run.text ?? '';
+    const prev = prevById?.get(heldId);
+    if (
+      prev &&
+      !prev.streaming &&
+      prev.run === run &&
+      prev.message.text === heldText &&
+      prev.message.seq === nextSeq &&
+      prev.settledFromStream
+    ) {
+      items.push(prev);
+    } else {
+      items.push({
+        id: heldId,
+        message: buildSyntheticGroupMessage(run, groupChatId, groupSessionId, botsById, nextSeq),
+        run,
+        streaming: false,
+        settledFromStream: true,
+      });
+    }
+  }
+
   for (const run of liveRuns) {
     if (seenRunIds.has(run.id) || hasPersistedGroupMessageForRun(transcript, run.id)) continue;
     seenRunIds.add(run.id);
@@ -208,21 +284,6 @@ export function projectGroupTranscriptWithStreams(params: {
       message: buildSyntheticGroupMessage(run, groupChatId, groupSessionId, botsById, nextSeq),
       run,
       streaming: true,
-      settledFromStream: true,
-    });
-  }
-
-  for (const run of heldRuns) {
-    if (seenRunIds.has(run.id) || !isDeliverableSettledRun(run) || hasPersistedGroupMessageForRun(transcript, run.id)) {
-      continue;
-    }
-    seenRunIds.add(run.id);
-    nextSeq += 1;
-    items.push({
-      id: deterministicRunMessageId(run.id),
-      message: buildSyntheticGroupMessage(run, groupChatId, groupSessionId, botsById, nextSeq),
-      run,
-      streaming: false,
       settledFromStream: true,
     });
   }
@@ -285,19 +346,10 @@ export function createDesktopBotRunStreamHold(options: {
       currentHeld = undefined;
     }
 
-    if (active) {
-      rememberStreamedRun(active.id);
-      lastActiveRun = active;
-      if (currentHeld?.id === active.id) {
-        currentHeld = undefined;
-      }
-      return undefined;
-    }
-
-    // Active run just exited active status: promote synchronously in the same render pass.
-    if (lastActiveRun) {
+    // If the previous active run exited (either to idle OR directly into a queued follow-up run),
+    // promote it synchronously to `currentHeld` in the same render pass so it never unmounts.
+    if (lastActiveRun && lastActiveRun.id !== active?.id) {
       const ended = lastActiveRun;
-      lastActiveRun = undefined;
       const authoritative = runs.get(ended.id) ?? ended;
       if (
         authoritative.id !== expired &&
@@ -305,12 +357,21 @@ export function createDesktopBotRunStreamHold(options: {
         !hasPersistedAssistantForRun(transcript, authoritative.id)
       ) {
         currentHeld = authoritative;
-        return currentHeld;
       }
     }
 
+    if (active) {
+      rememberStreamedRun(active.id);
+      lastActiveRun = active;
+      if (currentHeld?.id === active.id) {
+        currentHeld = undefined;
+      }
+    } else {
+      lastActiveRun = undefined;
+    }
+
     if (currentHeld) {
-      if (currentHeld.id === expired) {
+      if (currentHeld.id === expired || currentHeld.id === active?.id) {
         currentHeld = undefined;
         return undefined;
       }

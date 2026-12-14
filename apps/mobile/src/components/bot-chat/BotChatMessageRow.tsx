@@ -101,11 +101,9 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
   const [assistantFolded, setAssistantFolded] = useState(false);
 
-  // Leaf-level Zustand subscription: only the single active streaming row subscribes to live
-  // token deltas, so historical rows receive `undefined` and never re-render while streaming.
-  const liveStream = useRunStreamStore((s) =>
-    msg.streaming && props.sessionId ? s.activeRunsBySession[props.sessionId] : undefined,
-  );
+  // Leaf-level Zustand subscription keyed strictly by `msg.runId` so only the matching active
+  // streaming row subscribes to live deltas and handoffs between runs never cross-read.
+  const liveStream = useRunStreamStore((s) => (msg.streaming && msg.runId ? s.activeRuns[msg.runId] : undefined));
   const settledActivity = useRunStreamStore((s) =>
     !msg.streaming && msg.runId ? s.settledRunActivityByRunId[msg.runId] : undefined,
   );

@@ -32,7 +32,6 @@ import {
   type MobileModelCatalog,
 } from '../features/bots/botChatStore';
 import { createDurableOutboxStore, projectSessionMessagesWithOutbox } from '../features/bots/durableOutbox';
-import { deriveLiveFailedRunTriggerFields } from '../features/bots/failedTurnRecovery';
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
 import {
   createStreamBatcher,
@@ -118,7 +117,7 @@ import {
   handleInboxChangedTopicEvent,
   handleRunUsageTopicEvent,
   handleSettledRunTargetRefresh,
-  materializeOptimisticSettledTarget,
+  reconcileCaughtTerminalRunTarget,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
 import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
@@ -409,55 +408,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       caught: MobileActiveRunStream,
     ) => {
       const target = runTargetRef.current.get(runId);
-      if (target && (caught.status === 'succeeded' || caught.status === 'partial')) {
-        materializeOptimisticSettledTarget({
-          runId,
-          target,
-          settledStatus: caught.status,
-          snap: caught,
-          setProjectedSessionMessages,
-          setProjectedGroupMessages,
-        });
-      }
-      if (target?.kind === 'bot') {
-        if (caught.status === 'failed' || caught.status === 'interrupted') {
-          const triggerFields = deriveLiveFailedRunTriggerFields(caught.trigger);
-          useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
-            runId,
-            status: caught.status,
-            error: caught.error || 'EXECUTION_FAILED',
-            ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
-            ...(typeof caught.startedAt === 'number' ? { startedAt: caught.startedAt } : {}),
-            endedAt: caught.endedAt ?? Date.now(),
-            ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
-            ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
-            ...(caught.stepNotes?.length ? { stepNotes: caught.stepNotes } : {}),
-            ...triggerFields,
-            source: 'live',
-          });
-          clearRunTarget(runId);
-          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-        } else if (caught.status === 'succeeded' || caught.status === 'partial') {
-          if (caught.status === 'succeeded') useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
-          clearRunTarget(runId);
-          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-          const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
-          void chatCtrl
-            .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
-            .then((page) => {
-              if (activeHostRef.current?.hostId !== hostId) return;
-              if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
-              if (page.unchanged) return;
-              nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
-              setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
-              setProjectedSessionMessages(target.sessionId, page.messages);
-            })
-            .catch(() => {});
-        } else if (!isRunStatusActive(caught.status)) {
-          clearRunTarget(runId);
-          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-        }
-      } else if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
+      if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
         clearRunTarget(runId);
         void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
         if (flowCtrl) {
@@ -470,23 +421,26 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             })
             .catch(() => {});
         }
-      } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
-        clearRunTarget(runId);
-        void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-        void rpc
-          .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
-            groupChatId: target.groupChatId,
-            groupSessionId: target.groupSessionId,
-            limit: 80,
-          })
-          .then((page) => {
-            if (activeHostRef.current?.hostId !== hostId) return;
-            if (page?.items) {
-              setProjectedGroupMessages(target.groupSessionId, page.items);
-            }
-          })
-          .catch(() => {});
+        return;
       }
+      reconcileCaughtTerminalRunTarget({
+        hostId,
+        rpc,
+        chatCtrl,
+        flowCtrl,
+        runId,
+        caught,
+        target,
+        activeHostRef,
+        pageEtagBySessionRef,
+        nextBeforeSeqRef,
+        setHasMoreBySession,
+        setProjectedSessionMessages,
+        setProjectedGroupMessages,
+        setFlows,
+        setSchedules,
+        clearRunTarget,
+      });
     },
     [clearRunTarget, setProjectedGroupMessages, setProjectedSessionMessages],
   );

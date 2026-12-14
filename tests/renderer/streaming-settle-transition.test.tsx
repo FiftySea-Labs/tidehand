@@ -175,4 +175,138 @@ describe('Desktop seamless streaming-to-settled transition', () => {
     // Hover actions mount once settled.
     expect(articleSettled?.querySelector('.message-actions-bot')).not.toBeNull();
   });
+
+  it('keeps run-1 DOM node mounted without flicker when queued run-2 immediately starts before conversations.page catches up', async () => {
+    const userMsg: ConversationMessage = {
+      id: 'msg-user-q1',
+      seq: 1,
+      role: 'user',
+      text: 'First queued turn',
+      createdAt: Date.now() - 10_000,
+    };
+
+    const run1Live: Run = {
+      id: 'run-q-1',
+      version: 1,
+      status: 'running',
+      lastSeq: 3,
+      text: 'First answer streamed cleanly.',
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      request: {
+        requestId: 'req-q-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-q' },
+      },
+    };
+    const run2Live: Run = {
+      id: 'run-q-2',
+      version: 1,
+      status: 'running',
+      lastSeq: 1,
+      text: 'Second queued answer streaming...',
+      createdAt: Date.now() + 10,
+      startedAt: Date.now() + 10,
+      request: {
+        requestId: 'req-q-2',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-q' },
+      },
+    };
+
+    const [transcript, setTranscript] = createSignal<ConversationMessage[]>([userMsg]);
+    const [activeRun, setActiveRun] = createSignal<Run | undefined>(run1Live);
+    const [runsById, setRunsById] = createSignal<Map<string, Run>>(new Map([[run1Live.id, run1Live]]));
+    const [inProgress] = createSignal(true);
+    const [interim, setInterim] = createSignal(run1Live.text);
+
+    view = renderWithProviders(() => (
+      <BotTranscriptBody
+        bot={sampleBot}
+        botsById={new Map([[sampleBot.id, sampleBot]])}
+        sessionId="sess-q"
+        splitActive={false}
+        queryError={undefined}
+        loading={false}
+        hasOlder={false}
+        loadOlderPending={false}
+        loadOlderError={undefined}
+        onRetryQueries={() => {}}
+        onLoadOlder={() => {}}
+        transcript={transcript()}
+        runsById={runsById()}
+        changeSetsByRunId={new Map()}
+        controlActionsByRunId={new Map()}
+        lastUserMessageId={userMsg.id}
+        lastAssistantMessageId={undefined}
+        inProgress={inProgress()}
+        interim={interim()}
+        activeRun={activeRun()}
+        latestRun={activeRun()}
+        dismissedFailedRunId={null}
+        botLiveState="working"
+        isStepCommittedConnection={false}
+        starterSending={false}
+        actionPending={false}
+        findMatchSet={new Set()}
+        onSendStarterPrompt={() => {}}
+        onReply={() => {}}
+        onFork={() => {}}
+        onRewind={() => {}}
+        onRetryRun={() => {}}
+        onEditResend={() => {}}
+        onEditFailedUserDraft={() => {}}
+        onDelete={() => {}}
+        onPreviewAttachment={() => {}}
+        onInspectDiff={() => {}}
+        onSideQuestion={() => {}}
+        onA2uiAction={async () => {}}
+        onSendMessage={() => {}}
+        onInsertDraft={() => {}}
+        onDismissFailedRun={() => {}}
+        onNotice={() => {}}
+      />
+    ));
+
+    await flushUi();
+    const run1StreamingEl = view.container.querySelector<HTMLElement>('article[data-message-id="run:run-q-1"]');
+    expect(run1StreamingEl).not.toBeNull();
+
+    // run-1 settles and queued run-2 immediately starts BEFORE conversations.page returns run:run-q-1.
+    const run1Settled: Run = { ...run1Live, status: 'succeeded', endedAt: Date.now() };
+    setRunsById(
+      new Map([
+        [run1Settled.id, run1Settled],
+        [run2Live.id, run2Live],
+      ]),
+    );
+    setActiveRun(run2Live);
+    setInterim(run2Live.text);
+    await flushUi();
+
+    const run1HeldEl = view.container.querySelector<HTMLElement>('article[data-message-id="run:run-q-1"]');
+    const run2StreamingEl = view.container.querySelector<HTMLElement>('article[data-message-id="run:run-q-2"]');
+    expect(run1HeldEl).toBe(run1StreamingEl);
+    expect(run1HeldEl?.classList.contains('is-streaming')).toBe(false);
+    expect(run2StreamingEl).not.toBeNull();
+    expect(run2StreamingEl?.classList.contains('is-streaming')).toBe(true);
+
+    // Persisted conversations.page arrives for run-1 while run-2 continues streaming.
+    setTranscript([
+      userMsg,
+      {
+        id: 'run:run-q-1',
+        seq: 2,
+        role: 'assistant',
+        runId: 'run-q-1',
+        text: run1Live.text,
+        createdAt: Date.now(),
+      },
+    ]);
+    await flushUi();
+    expect(view.container.querySelector<HTMLElement>('article[data-message-id="run:run-q-1"]')).toBe(run1StreamingEl);
+    expect(view.container.querySelector<HTMLElement>('article[data-message-id="run:run-q-2"]')).toBe(run2StreamingEl);
+  });
 });

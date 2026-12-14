@@ -11,7 +11,11 @@ import {
 import { projectGroupMessages, projectStreamMessages } from './streamProjection';
 import type { MobileActiveRunStream, MobileChatMessage } from './botChatStore';
 import type { MobileGroupMessage } from '../groups/groupChatStore';
-import { materializeOptimisticSettledTarget } from '../../context/remote-app/hostTopicHandlers';
+import {
+  handleSettledRunTargetRefresh,
+  materializeOptimisticSettledTarget,
+  type HostTopicEventContext,
+} from '../../context/remote-app/hostTopicHandlers';
 import { resetAllRemoteStores, useChatStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 
 function makeStream(overrides: Partial<MobileActiveRunStream> = {}): MobileActiveRunStream {
@@ -194,4 +198,168 @@ test('materializeOptimisticSettledTarget populates stores synchronously for both
   } finally {
     resetAllRemoteStores();
   }
+});
+
+test('handleSettledRunTargetRefresh rolls back unconfirmed optimistic ghost when loadPage returns unchanged: true', async () => {
+  resetAllRemoteStores();
+  try {
+    const persistedUser: MobileChatMessage = {
+      id: 'u-1',
+      seq: 1,
+      role: 'user',
+      text: 'Check in silently',
+      createdAt: 1_000,
+    };
+    useChatStore.getState().setSessionMessages('sess-silent', [persistedUser]);
+
+    const clearedRuns: string[] = [];
+    const ctx = {
+      hostId: 'host-1',
+      activeHostRef: { current: { hostId: 'host-1' } },
+      pageEtagBySessionRef: { current: new Map([['sess-silent', 'etag-1']]) },
+      nextBeforeSeqRef: { current: {} },
+      setHasMoreBySession: () => {},
+      setProjectedSessionMessages: (sid: string, incoming: readonly MobileChatMessage[]) =>
+        useChatStore.getState().setSessionMessages(sid, incoming),
+      setProjectedGroupMessages: () => {},
+      runPageCacheWrite: () => {},
+      workspaceCache: { saveSessionSnapshot: async () => {}, saveGroupSessionSnapshot: async () => {} },
+      chatCtrl: {
+        loadPage: async () => ({ unchanged: true, etag: 'etag-1', messages: [], hasMore: false }),
+      },
+    } as unknown as HostTopicEventContext;
+
+    // Host streamed draft text then silently suppressed persistence (noUpdate/deferredToBriefing).
+    handleSettledRunTargetRefresh({
+      ctx,
+      runId: 'run-silent-ghost',
+      target: { kind: 'bot', botId: 'bot-1', sessionId: 'sess-silent' },
+      payload: { status: 'succeeded' },
+      snap: makeStream({ runId: 'run-silent-ghost', status: 'succeeded', text: 'Draft text suppressed by host' }),
+      clearRunTarget: (id) => clearedRuns.push(id),
+    });
+
+    // Optimistically materialized before loadPage settles, and clearRunTarget fired immediately.
+    assert.equal(clearedRuns.length, 1);
+    assert.equal(useChatStore.getState().messagesBySession['sess-silent']?.length, 2);
+
+    // Once loadPage resolves with unchanged: true, the unconfirmed ghost message (seq === undefined) is rolled back.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const afterRollback = useChatStore.getState().messagesBySession['sess-silent'] ?? [];
+    assert.equal(afterRollback.length, 1);
+    assert.equal(afterRollback[0]?.id, 'u-1');
+  } finally {
+    resetAllRemoteStores();
+  }
+});
+
+test('handleSettledRunTargetRefresh defers clearRunTarget for empty-text attachment-only succeeded runs until loadPage completes', async () => {
+  resetAllRemoteStores();
+  try {
+    let resolveLoadPage!: () => void;
+    const clearedRuns: string[] = [];
+    const ctx = {
+      hostId: 'host-1',
+      activeHostRef: { current: { hostId: 'host-1' } },
+      pageEtagBySessionRef: { current: new Map() },
+      nextBeforeSeqRef: { current: {} },
+      setHasMoreBySession: () => {},
+      setProjectedSessionMessages: (sid: string, incoming: readonly MobileChatMessage[]) =>
+        useChatStore.getState().setSessionMessages(sid, incoming),
+      setProjectedGroupMessages: () => {},
+      runPageCacheWrite: () => {},
+      workspaceCache: { saveSessionSnapshot: async () => {}, saveGroupSessionSnapshot: async () => {} },
+      chatCtrl: {
+        loadPage: () =>
+          new Promise((resolve) => {
+            resolveLoadPage = () =>
+              resolve({
+                unchanged: false,
+                messages: [
+                  {
+                    id: 'run:run-att-only',
+                    seq: 2,
+                    role: 'assistant',
+                    runId: 'run-att-only',
+                    text: '',
+                    attachments: [{ id: 'a-1', name: 'report.pdf', mimeType: 'application/pdf', size: 1024 }],
+                    createdAt: 2_000,
+                  },
+                ],
+                hasMore: false,
+              });
+          }),
+      },
+    } as unknown as HostTopicEventContext;
+
+    handleSettledRunTargetRefresh({
+      ctx,
+      runId: 'run-att-only',
+      target: { kind: 'bot', botId: 'bot-1', sessionId: 'sess-att' },
+      payload: { status: 'succeeded' },
+      snap: makeStream({ runId: 'run-att-only', status: 'succeeded', text: '' }),
+      clearRunTarget: (id) => clearedRuns.push(id),
+    });
+
+    assert.equal(clearedRuns.length, 0, 'clearRunTarget must be deferred until loadPage finishes');
+    resolveLoadPage();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(clearedRuns, ['run-att-only']);
+    assert.equal(useChatStore.getState().messagesBySession['sess-att']?.[0]?.id, 'run:run-att-only');
+  } finally {
+    resetAllRemoteStores();
+  }
+});
+
+test('projectStreamMessages and projectGroupMessages detect same-length uiBlocks content transitions', () => {
+  const prevBot: MobileChatMessage[] = [
+    {
+      id: 'run:run-img',
+      seq: 2,
+      role: 'assistant',
+      runId: 'run-img',
+      text: 'Generating...',
+      uiBlocks: [
+        { kind: 'image_generation', id: 'img-1', status: 'generating', prompt: 'cat' },
+      ] as MobileChatMessage['uiBlocks'],
+      createdAt: 1_000,
+    },
+  ];
+  const nextBot: MobileChatMessage[] = [
+    {
+      ...prevBot[0]!,
+      uiBlocks: [
+        { kind: 'image_generation', id: 'img-1', status: 'completed', prompt: 'cat' },
+      ] as MobileChatMessage['uiBlocks'],
+    },
+  ];
+  const projectedBot = projectStreamMessages(prevBot, nextBot);
+  assert.notEqual(projectedBot[0], prevBot[0], 'same-length uiBlocks status change must not be dropped');
+  assert.equal((projectedBot[0]!.uiBlocks?.[0] as { status?: string })?.status, 'completed');
+
+  const prevGroup: MobileGroupMessage[] = [
+    {
+      id: 'run:grun-a2ui',
+      seq: 3,
+      sender: { kind: 'bot', botId: 'b1', displayName: 'Alpha' },
+      text: 'Pick one',
+      runId: 'grun-a2ui',
+      uiBlocks: [{ kind: 'a2ui', id: 'card-1', surface: {} }] as MobileGroupMessage['uiBlocks'],
+      createdAt: 2_000,
+    },
+  ];
+  const nextGroup: MobileGroupMessage[] = [
+    {
+      ...prevGroup[0]!,
+      uiBlocks: [
+        { kind: 'a2ui', id: 'card-1', surface: {}, recordedAction: { actionId: 'confirm', summary: 'Confirmed' } },
+      ] as MobileGroupMessage['uiBlocks'],
+    },
+  ];
+  const projectedGroup = projectGroupMessages(prevGroup, nextGroup);
+  assert.notEqual(
+    projectedGroup[0],
+    prevGroup[0],
+    'same-length group uiBlocks recordedAction update must not be dropped',
+  );
 });

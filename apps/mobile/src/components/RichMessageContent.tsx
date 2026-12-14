@@ -762,14 +762,15 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               onOpenInternalRoute={props.onOpenInternalRoute}
             />
           );
-          if (onHeadingLayout) {
-            return (
-              <View key={bIdx} collapsable={false} onLayout={(e) => onHeadingLayout(bIdx, e.nativeEvent.layout.y)}>
-                {headingNode}
-              </View>
-            );
-          }
-          return <React.Fragment key={bIdx}>{headingNode}</React.Fragment>;
+          return (
+            <View
+              key={bIdx}
+              collapsable={!onHeadingLayout}
+              onLayout={onHeadingLayout ? (e) => onHeadingLayout(bIdx, e.nativeEvent.layout.y) : undefined}
+            >
+              {headingNode}
+            </View>
+          );
         }
 
         if (block.kind === 'code') {

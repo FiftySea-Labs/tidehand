@@ -18,6 +18,26 @@ export interface StreamProjectedMessage {
   outboxError?: string;
 }
 
+function areItemsSignatureEqual(prev: readonly unknown[] | undefined, next: readonly unknown[] | undefined): boolean {
+  if (prev === next) return true;
+  const prevLen = prev?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) return false;
+  if (prevLen === 0) return true;
+  for (let i = 0; i < prevLen; i++) {
+    const a = prev![i];
+    const b = next![i];
+    if (a === b) continue;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    try {
+      if (JSON.stringify(a) !== JSON.stringify(b)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next: T): boolean {
   return (
     prev === next ||
@@ -30,8 +50,8 @@ function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next:
       prev.compaction?.beforeTokens === next.compaction?.beforeTokens &&
       prev.compaction?.afterTokens === next.compaction?.afterTokens &&
       prev.compaction?.auto === next.compaction?.auto &&
-      (prev.attachments?.length ?? 0) === (next.attachments?.length ?? 0) &&
-      (prev.uiBlocks?.length ?? 0) === (next.uiBlocks?.length ?? 0) &&
+      areItemsSignatureEqual(prev.attachments, next.attachments) &&
+      areItemsSignatureEqual(prev.uiBlocks, next.uiBlocks) &&
       prev.streaming === next.streaming &&
       prev.pending === next.pending &&
       prev.outboxStatus === next.outboxStatus &&
@@ -113,8 +133,8 @@ export function projectGroupMessages<T extends GroupProjectedMessage>(
       prev.sender.botId === next.sender.botId &&
       prev.runId === next.runId &&
       prev.streaming === next.streaming &&
-      (prev.attachments?.length ?? 0) === (next.attachments?.length ?? 0) &&
-      (prev.uiBlocks?.length ?? 0) === (next.uiBlocks?.length ?? 0));
+      areItemsSignatureEqual(prev.attachments, next.attachments) &&
+      areItemsSignatureEqual(prev.uiBlocks, next.uiBlocks));
 
   if (previous.length === incoming.length) {
     let changedIdx = -1;

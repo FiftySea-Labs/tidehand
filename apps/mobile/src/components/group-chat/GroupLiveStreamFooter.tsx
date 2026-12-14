@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
+import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import { filterInlineGroupAttentions } from '../../features/groups/group-chat-helpers';
 import type { MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { useAttentionStore, useGroupSessionStreams } from '../../stores/remoteStores';
+import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AttentionCard } from '../AttentionCard';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
@@ -26,7 +27,19 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
   onRespondSwitchOffer: GroupFooterActions['respondSwitchOffer'];
 }) {
   const { theme } = useMobileTheme();
-  const liveMemberRuns = useGroupSessionStreams(props.sessionId);
+  // Subscribe only to active member run IDs (primitive string) so 36ms token flushes never re-render the footer.
+  const liveRunIdsKey = useRunStreamStore((s) => {
+    if (!props.sessionId) return '';
+    const ids: string[] = [];
+    for (const [runId, target] of Object.entries(s.runTargets)) {
+      if (target.kind !== 'group' || target.groupSessionId !== props.sessionId) continue;
+      const stream = s.activeRuns[runId];
+      if (stream && isMobileActiveStreamingStatus(stream.status)) ids.push(runId);
+    }
+    ids.sort();
+    return ids.join(',');
+  });
+  const liveRunIds = useMemo(() => (liveRunIdsKey ? liveRunIdsKey.split(',') : []), [liveRunIdsKey]);
   const attentions = useAttentionStore((s) => s.attentions);
   const [attentionsCollapsed, setAttentionsCollapsed] = useState(false);
   const [activeAttentionIdx, setActiveAttentionIdx] = useState(0);
@@ -38,10 +51,10 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
         attentions,
         groupChatId: props.groupChatId,
         groupSessionId: props.sessionId,
-        liveRunIds: liveMemberRuns.map((r) => r.stream.runId),
+        liveRunIds,
         messages: props.messages,
       }),
-    [attentions, props.groupChatId, props.sessionId, liveMemberRuns, props.messages],
+    [attentions, props.groupChatId, props.sessionId, liveRunIds, props.messages],
   );
 
   const attentionCount = inlineAttentions.length;

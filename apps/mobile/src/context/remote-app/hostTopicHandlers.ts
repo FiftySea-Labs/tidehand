@@ -2,6 +2,7 @@ import type React from 'react';
 import type {
   EffectiveAclView,
   RemoteRpcClient,
+  RemoteTopic,
   UnifiedInboxSnapshot,
   WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
@@ -18,6 +19,7 @@ import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurn
 import {
   extractSettledRunActivity,
   isMobileDeliverableSettledStream,
+  removeUnconfirmedOptimisticRunMessage,
   upsertOptimisticSettledBotMessage,
   upsertOptimisticSettledGroupMessage,
 } from '../../features/bots/streamSettleProjection';
@@ -38,6 +40,7 @@ import type {
 } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import {
+  isRunStatusActive,
   makeSessionUsageKey,
   useAttentionStore,
   useChatStore,
@@ -269,6 +272,8 @@ export function handleRunUsageTopicEvent(params: {
  * Synchronously records settled run activity and materializes deliverable replies into the
  * local session / group message store under deterministic `run:<runId>` before the active
  * run target is cleared, preventing a blank-frame gap during the follow-up page fetch.
+ * Returns `true` when the target now has a local row for `runId` (so `clearRunTarget` is safe
+ * immediately), or `false` when callers should keep the live row until the page fetch finishes.
  */
 export function materializeOptimisticSettledTarget(params: {
   runId: string;
@@ -277,13 +282,13 @@ export function materializeOptimisticSettledTarget(params: {
   snap: MobileActiveRunStream | undefined;
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
   setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
-}): void {
+}): boolean {
   const { runId, target, settledStatus, snap, setProjectedSessionMessages, setProjectedGroupMessages } = params;
   const settledActivity = extractSettledRunActivity(snap);
   if (settledActivity) {
     useRunStreamStore.getState().recordSettledRunActivity(settledActivity);
   }
-  if (!isMobileDeliverableSettledStream(settledStatus, snap) || !snap) return;
+  if (!isMobileDeliverableSettledStream(settledStatus, snap) || !snap) return false;
 
   if (target.kind === 'bot') {
     const currentMessages = useChatStore.getState().messagesBySession[target.sessionId] ?? [];
@@ -291,7 +296,7 @@ export function materializeOptimisticSettledTarget(params: {
     if (nextMessages !== currentMessages) {
       setProjectedSessionMessages(target.sessionId, nextMessages);
     }
-    return;
+    return true;
   }
 
   if (target.kind === 'group') {
@@ -309,6 +314,25 @@ export function materializeOptimisticSettledTarget(params: {
     if (nextGroupMessages !== currentGroupMessages) {
       setProjectedGroupMessages(target.groupSessionId, nextGroupMessages);
     }
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Purges an unconfirmed optimistic settled 1:1 BOT message when the server confirms via
+ * `unchanged: true` ETag that the run produced no persisted transcript row (e.g. silent settle).
+ */
+export function rollbackUnconfirmedOptimisticBotMessage(
+  sessionId: string,
+  runId: string,
+  setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void,
+): void {
+  const current = useChatStore.getState().messagesBySession[sessionId] ?? [];
+  const next = removeUnconfirmedOptimisticRunMessage(current, runId);
+  if (next !== current) {
+    setProjectedSessionMessages(sessionId, next);
   }
 }
 
@@ -352,7 +376,7 @@ export function handleSettledRunTargetRefresh(params: {
     }
   }
 
-  materializeOptimisticSettledTarget({
+  const materialized = materializeOptimisticSettledTarget({
     runId,
     target,
     settledStatus,
@@ -361,14 +385,25 @@ export function handleSettledRunTargetRefresh(params: {
     setProjectedGroupMessages: ctx.setProjectedGroupMessages,
   });
 
-  clearRunTarget(runId);
+  const deferClear =
+    !materialized &&
+    (target.kind === 'bot' || target.kind === 'group') &&
+    (settledStatus === 'succeeded' || settledStatus === 'partial');
+  if (!deferClear) {
+    clearRunTarget(runId);
+  }
+
   if (target.kind === 'bot') {
     const prevEtag = ctx.pageEtagBySessionRef.current.get(target.sessionId);
     void ctx.chatCtrl
       .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
       .then((page) => {
+        if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
         if (page.etag) ctx.pageEtagBySessionRef.current.set(target.sessionId, page.etag);
-        if (page.unchanged) return;
+        if (page.unchanged) {
+          rollbackUnconfirmedOptimisticBotMessage(target.sessionId, runId, ctx.setProjectedSessionMessages);
+          return;
+        }
         ctx.nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
         ctx.setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
         ctx.setProjectedSessionMessages(target.sessionId, page.messages);
@@ -382,7 +417,10 @@ export function handleSettledRunTargetRefresh(params: {
           }),
         );
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (deferClear) clearRunTarget(runId);
+      });
   } else if (target.kind === 'group') {
     void ctx.rpc
       .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
@@ -404,7 +442,10 @@ export function handleSettledRunTargetRefresh(params: {
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (deferClear) clearRunTarget(runId);
+      });
   } else {
     void ctx.flowCtrl
       .listOverview()
@@ -413,5 +454,133 @@ export function handleSettledRunTargetRefresh(params: {
         ctx.setSchedules(overview.schedules);
       })
       .catch(() => {});
+  }
+}
+
+export function reconcileCaughtTerminalRunTarget(params: {
+  hostId: string;
+  rpc: RemoteRpcClient;
+  chatCtrl: ReturnType<typeof createBotChatController>;
+  flowCtrl: ReturnType<typeof createFlowController> | null;
+  runId: string;
+  caught: MobileActiveRunStream;
+  target: RunTarget | undefined;
+  activeHostRef: React.MutableRefObject<{ hostId: string } | null>;
+  pageEtagBySessionRef: React.MutableRefObject<Map<string, string>>;
+  nextBeforeSeqRef: React.MutableRefObject<Record<string, number | undefined>>;
+  setHasMoreBySession: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
+  setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
+  setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
+  setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
+  clearRunTarget: (runId: string) => void;
+}): void {
+  const {
+    hostId,
+    rpc,
+    chatCtrl,
+    flowCtrl,
+    runId,
+    caught,
+    target,
+    activeHostRef,
+    pageEtagBySessionRef,
+    nextBeforeSeqRef,
+    setHasMoreBySession,
+    setProjectedSessionMessages,
+    setProjectedGroupMessages,
+    setFlows,
+    setSchedules,
+    clearRunTarget,
+  } = params;
+  const isDeliverableStatus = caught.status === 'succeeded' || caught.status === 'partial';
+  const materialized =
+    target && isDeliverableStatus
+      ? materializeOptimisticSettledTarget({
+          runId,
+          target,
+          settledStatus: caught.status,
+          snap: caught,
+          setProjectedSessionMessages,
+          setProjectedGroupMessages,
+        })
+      : false;
+  const deferClear = !materialized && isDeliverableStatus;
+
+  if (target?.kind === 'bot') {
+    if (caught.status === 'failed' || caught.status === 'interrupted') {
+      const triggerFields = deriveLiveFailedRunTriggerFields(caught.trigger);
+      useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
+        runId,
+        status: caught.status,
+        error: caught.error || 'EXECUTION_FAILED',
+        ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+        ...(typeof caught.startedAt === 'number' ? { startedAt: caught.startedAt } : {}),
+        endedAt: caught.endedAt ?? Date.now(),
+        ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
+        ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+        ...(caught.stepNotes?.length ? { stepNotes: caught.stepNotes } : {}),
+        ...triggerFields,
+        source: 'live',
+      });
+      clearRunTarget(runId);
+      void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+    } else if (isDeliverableStatus) {
+      if (caught.status === 'succeeded') useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+      if (!deferClear) clearRunTarget(runId);
+      void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+      const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
+      void chatCtrl
+        .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
+        .then((page) => {
+          if (activeHostRef.current?.hostId !== hostId) return;
+          if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
+          if (page.unchanged) {
+            rollbackUnconfirmedOptimisticBotMessage(target.sessionId, runId, setProjectedSessionMessages);
+            return;
+          }
+          nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
+          setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
+          setProjectedSessionMessages(target.sessionId, page.messages);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (deferClear) clearRunTarget(runId);
+        });
+    } else if (!isRunStatusActive(caught.status)) {
+      clearRunTarget(runId);
+      void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+    }
+  } else if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
+    clearRunTarget(runId);
+    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+    if (flowCtrl) {
+      void flowCtrl
+        .listOverview()
+        .then((nextOverview) => {
+          if (activeHostRef.current?.hostId !== hostId) return;
+          setFlows(nextOverview.flows);
+          setSchedules(nextOverview.schedules);
+        })
+        .catch(() => {});
+    }
+  } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
+    if (!deferClear) clearRunTarget(runId);
+    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+    void rpc
+      .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+        groupChatId: target.groupChatId,
+        groupSessionId: target.groupSessionId,
+        limit: 80,
+      })
+      .then((page) => {
+        if (activeHostRef.current?.hostId === hostId && page?.items) {
+          setProjectedGroupMessages(target.groupSessionId, page.items);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (deferClear) clearRunTarget(runId);
+      });
   }
 }

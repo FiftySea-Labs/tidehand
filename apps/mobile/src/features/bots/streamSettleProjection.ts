@@ -140,6 +140,23 @@ export function upsertOptimisticSettledBotMessage(
 }
 
 /**
+ * Removes an unconfirmed optimistic settled 1:1 BOT message (`seq === undefined`) for `runId`
+ * when the authoritative `conversations.page` fetch returns `unchanged: true`, ensuring runs
+ * silently suppressed by the host (`noUpdate` / `deferredToBriefing`) never linger as ghosts.
+ */
+export function removeUnconfirmedOptimisticRunMessage(
+  existing: readonly MobileChatMessage[],
+  runId: string,
+): MobileChatMessage[] {
+  const id = deterministicMobileRunMessageId(runId);
+  const idx = existing.findIndex(
+    (m) => (m.id === id || (m.role === 'assistant' && m.runId === runId)) && m.seq === undefined,
+  );
+  if (idx < 0) return existing as MobileChatMessage[];
+  return [...existing.slice(0, idx), ...existing.slice(idx + 1)];
+}
+
+/**
  * Synchronously upserts an optimistic settled group BOT message under `id = run:<runId>`
  * upon `run.settled` so the member reply never vanishes while `groupChats.messages.page` is in flight.
  */

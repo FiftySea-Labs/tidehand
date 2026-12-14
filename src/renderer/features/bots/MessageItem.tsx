@@ -498,6 +498,16 @@ export function MessageItem(props: {
   }
 
   const uiBlocks = () => props.message.uiBlocks ?? props.run?.uiBlocks ?? [];
+  const keyedUiBlocks = createMemo<Array<{ key: string; block: UiBlock }>>((prev) => {
+    const blocks = uiBlocks();
+    if (blocks.length === 0) return [];
+    const prevByKey = prev?.length ? new Map(prev.map((entry) => [entry.key, entry])) : undefined;
+    return blocks.map((block, idx) => {
+      const key = block.id || `${block.kind}:${idx}`;
+      const existing = prevByKey?.get(key);
+      return existing && existing.block === block ? existing : { key, block };
+    });
+  });
   const assistantCollapsible = createMemo(() => !props.streaming && isAssistantMessageCollapsible(props.message.text));
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
@@ -695,71 +705,74 @@ export function MessageItem(props: {
             onPreviewAttachment={props.onPreviewAttachment}
           />
         </Show>
-        <Show when={uiBlocks().length > 0}>
+        <Show when={keyedUiBlocks().length > 0}>
           <div class="message-ui-blocks">
-            <For each={uiBlocks()} keyed={(block) => block.id || block.kind}>
-              {(blockAccessor) => (
-                <Switch>
-                  <Match when={blockAccessor().kind === 'mcp_app'}>
-                    <McpAppFrame
-                      botId={props.bot.id}
-                      sessionId={props.sessionId}
-                      block={blockAccessor() as Extract<UiBlock, { kind: 'mcp_app' }>}
-                      onUserMessage={props.onMcpAppMessage}
-                    />
-                  </Match>
-                  <Match when={blockAccessor().kind === 'html_artifact'}>
-                    <HtmlArtifactFrame
-                      title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
-                      html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
-                      initialHeight={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height}
-                      defaultView="preview"
-                      onSendMessage={props.onMcpAppMessage}
-                      onInsertDraft={props.onInsertDraft}
-                      onNotice={props.onNotice}
-                    />
-                  </Match>
-                  <Match when={blockAccessor().kind === 'image_generation'}>
-                    <ImageGenerationBlock
-                      block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
-                      botId={props.bot.id}
-                      onPreviewAttachment={props.onPreviewAttachment}
-                    />
-                  </Match>
-                  <Match when={blockAccessor().kind === 'mobile_actions'}>
-                    <MobileActionsCard
-                      block={blockAccessor() as Extract<UiBlock, { kind: 'mobile_actions' }>}
-                      onNotice={props.onNotice}
-                    />
-                  </Match>
-                  <Match when={blockAccessor().kind === 'proactive_feedback'}>
-                    <ProactiveFeedbackCard
-                      block={blockAccessor() as Extract<UiBlock, { kind: 'proactive_feedback' }>}
-                      botId={props.bot.id}
-                      sessionId={props.sessionId}
-                      messageId={props.message.id}
-                      disabled={props.archived || props.busy || props.streaming}
-                      onNotice={props.onNotice}
-                    />
-                  </Match>
-                  <Match when={blockAccessor().kind === 'a2ui'}>
-                    <A2uiCard
-                      block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
-                      scopeKey={props.message.id}
-                      persistenceTarget={{
-                        runId: props.message.runId,
-                        messageId: props.message.id,
-                        botId: props.bot.id,
-                        sessionId: props.sessionId,
-                      }}
-                      disabled={props.archived || props.busy || props.streaming}
-                      onAction={(act, summary, blockId) =>
-                        props.onA2uiAction?.(props.message.id, act, summary, blockId)
-                      }
-                    />
-                  </Match>
-                </Switch>
-              )}
+            <For each={keyedUiBlocks()} keyed={(entry) => entry.key}>
+              {(entryAccessor) => {
+                const blockAccessor = () => entryAccessor().block;
+                return (
+                  <Switch>
+                    <Match when={blockAccessor().kind === 'mcp_app'}>
+                      <McpAppFrame
+                        botId={props.bot.id}
+                        sessionId={props.sessionId}
+                        block={blockAccessor() as Extract<UiBlock, { kind: 'mcp_app' }>}
+                        onUserMessage={props.onMcpAppMessage}
+                      />
+                    </Match>
+                    <Match when={blockAccessor().kind === 'html_artifact'}>
+                      <HtmlArtifactFrame
+                        title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
+                        html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
+                        initialHeight={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height}
+                        defaultView="preview"
+                        onSendMessage={props.onMcpAppMessage}
+                        onInsertDraft={props.onInsertDraft}
+                        onNotice={props.onNotice}
+                      />
+                    </Match>
+                    <Match when={blockAccessor().kind === 'image_generation'}>
+                      <ImageGenerationBlock
+                        block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
+                        botId={props.bot.id}
+                        onPreviewAttachment={props.onPreviewAttachment}
+                      />
+                    </Match>
+                    <Match when={blockAccessor().kind === 'mobile_actions'}>
+                      <MobileActionsCard
+                        block={blockAccessor() as Extract<UiBlock, { kind: 'mobile_actions' }>}
+                        onNotice={props.onNotice}
+                      />
+                    </Match>
+                    <Match when={blockAccessor().kind === 'proactive_feedback'}>
+                      <ProactiveFeedbackCard
+                        block={blockAccessor() as Extract<UiBlock, { kind: 'proactive_feedback' }>}
+                        botId={props.bot.id}
+                        sessionId={props.sessionId}
+                        messageId={props.message.id}
+                        disabled={props.archived || props.busy || props.streaming}
+                        onNotice={props.onNotice}
+                      />
+                    </Match>
+                    <Match when={blockAccessor().kind === 'a2ui'}>
+                      <A2uiCard
+                        block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
+                        scopeKey={props.message.id}
+                        persistenceTarget={{
+                          runId: props.message.runId,
+                          messageId: props.message.id,
+                          botId: props.bot.id,
+                          sessionId: props.sessionId,
+                        }}
+                        disabled={props.archived || props.busy || props.streaming}
+                        onAction={(act, summary, blockId) =>
+                          props.onA2uiAction?.(props.message.id, act, summary, blockId)
+                        }
+                      />
+                    </Match>
+                  </Switch>
+                );
+              }}
             </For>
           </div>
         </Show>
