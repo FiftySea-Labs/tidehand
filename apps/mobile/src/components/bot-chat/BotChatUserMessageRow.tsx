@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   COLLAPSED_USER_LINES_MOBILE,
@@ -7,20 +7,29 @@ import {
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
+import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
+import { MessageActionBar } from './MessageActionBar';
 import { OutboxMessageStatus } from './OutboxMessageStatus';
 
 export interface BotChatUserMessageRowProps {
   msg: MobileChatMessage;
   language: MobileLanguage;
   allowDownloadAttach: boolean;
-  isWide: boolean;
   userBubbleMaxWidth: number;
-  onLongPress: (msg: MobileChatMessage) => void;
+  canChat: boolean;
+  canCreateSession: boolean;
+  allowManageV1: boolean;
+  isStreaming: boolean;
+  hasBotAndSession: boolean;
+  onCopied: () => void;
+  onQuoteMessage: (msg: MobileChatMessage) => void;
+  onEditMessage: (msg: MobileChatMessage) => void;
+  onOpenMore: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
   onRetryOutboxMessage?: (entryId: string) => void;
@@ -29,7 +38,7 @@ export interface BotChatUserMessageRowProps {
 
 /**
  * Right-aligned user prompt pill with attachment gallery, collapsible long-message disclosure,
- * and calm inline durable-outbox delivery status + Retry / Remove actions.
+ * calm inline durable-outbox status, and a quiet desktop-aligned bottom action bar.
  */
 export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(props: BotChatUserMessageRowProps) {
   const { theme } = useMobileTheme();
@@ -47,20 +56,22 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
     measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
   const isUserCollapsed = canFoldUser && !userExpanded;
 
+  const { primary: primaryActions } = useMemo(
+    () =>
+      buildBotMessageActions({
+        message: msg,
+        canChat: props.canChat,
+        canCreateSession: props.canCreateSession,
+        allowManageV1: props.allowManageV1,
+        isStreaming: props.isStreaming,
+        hasBotAndSession: props.hasBotAndSession,
+      }),
+    [msg, props.allowManageV1, props.canChat, props.canCreateSession, props.hasBotAndSession, props.isStreaming],
+  );
+
   return (
-    <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
+    <View style={styles.messageRow}>
       <View style={styles.rowAlign}>
-        {props.isWide ? (
-          <Pressable
-            onPress={() => props.onLongPress(msg)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-            style={[styles.wideMoreBtn, { backgroundColor: theme.colors.quiet }]}
-          >
-            <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
-          </Pressable>
-        ) : null}
         <View
           style={[
             styles.userBubble,
@@ -95,6 +106,7 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                 ) : null}
                 <MobileMentionText
                   text={msg.text}
+                  selectable={!isUserCollapsed}
                   numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
                   style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
                 />
@@ -133,22 +145,26 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
           onRetry={props.onRetryOutboxMessage}
           onCancel={props.onCancelOutboxMessage}
         />
-      ) : null}
-    </Pressable>
+      ) : (
+        <MessageActionBar
+          actions={primaryActions}
+          align="right"
+          rawText={msg.text}
+          language={language}
+          testIDPrefix={`botUserAction.${msg.id}`}
+          onCopied={props.onCopied}
+          onReply={() => props.onQuoteMessage(msg)}
+          onEdit={() => props.onEditMessage(msg)}
+          onMore={() => props.onOpenMore(msg)}
+        />
+      )}
+    </View>
   );
 });
 
 const styles = StyleSheet.create({
   messageRow: { marginBottom: 18 },
-  rowAlign: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 },
-  wideMoreBtn: {
-    width: 26,
-    height: 24,
-    marginTop: 8,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  rowAlign: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start' },
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '84%',

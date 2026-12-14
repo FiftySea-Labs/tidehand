@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
-import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
@@ -11,12 +9,10 @@ import * as Haptics from 'expo-haptics';
 import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
 import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
-import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
+import type { MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { resolveMobileFailedTurnEditableUserMessage } from '../features/bots/failedTurnRecovery';
-import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
 import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
-import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import {
@@ -28,20 +24,14 @@ import {
 } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
-import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
-import { ChatAttachmentGallery } from './ChatAttachmentGallery';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
-import type { MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
 import { RunActivityPanel } from './RunActivityPanel';
 import { StreamingIndicator } from './StreamingIndicator';
-import { TurnChangesCard } from './TurnChangesAndDiff';
-import { BotChatCompactionDivider } from './bot-chat/BotChatCompactionDivider';
+import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
-import { BotChatUserMessageRow } from './bot-chat/BotChatUserMessageRow';
-import { BotDelegationResultCard } from './bot-chat/BotDelegationResultCard';
 
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
@@ -54,336 +44,6 @@ const messageItemType = (item: MobileChatMessage): string => {
   if (item.trigger) return item.uiBlocks?.length ? 'assistant-triggered-rich' : 'assistant-triggered';
   return item.uiBlocks?.length ? 'assistant-rich' : 'assistant-text';
 };
-
-const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
-  msg: MobileChatMessage;
-  prevMsg?: MobileChatMessage;
-  botId: string;
-  sessionId: string | undefined;
-  language: MobileLanguage;
-  ownerAccess: boolean;
-  allowDownloadAttach: boolean;
-  editableScheduleIds?: ReadonlySet<string>;
-  artifacts: readonly MobileArtifactRecord[] | undefined;
-  changes: readonly MobileTurnChangeSetSummary[] | undefined;
-  actions: readonly MobileControlActionRecord[] | undefined;
-  downloadingArtifactId: string | undefined;
-  downloadingArtifactPercent: number | undefined;
-  isWide: boolean;
-  userBubbleMaxWidth: number;
-  onLongPress: (msg: MobileChatMessage) => void;
-  onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
-  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
-  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
-  onDownloadAttachment: (
-    attachmentId: string,
-    owner?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
-  onProactiveFeedbackAction?: (input: {
-    blockId: string;
-    messageId?: string;
-    action: 'act' | 'dismiss' | 'throttle' | 'pause';
-    actionId?: string;
-    prompt?: string;
-  }) => Promise<void>;
-  onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
-  onOpenDiff: (changeSetId: string) => void;
-  onUndoControlAction: (actionId: string) => Promise<void>;
-  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
-  onRetryOutboxMessage?: (entryId: string) => void;
-  onCancelOutboxMessage?: (entryId: string) => void;
-  onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
-  onNotice: (text: string) => void;
-  trackOutline?: boolean;
-  onContentTopLayout?: (messageId: string, y: number) => void;
-  onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
-  onFoldChange?: (messageId: string, folded: boolean) => void;
-}) {
-  const { theme } = useMobileTheme();
-  const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
-  const [assistantFolded, setAssistantFolded] = useState(false);
-
-  const handleToggleAssistantFolded = useCallback(
-    (next: boolean) => {
-      setAssistantFolded(next);
-      onFoldChange?.(msg.id, next);
-    },
-    [msg.id, onFoldChange],
-  );
-
-  const handleContentRootLayout = useCallback(
-    (y: number) => {
-      onContentTopLayout?.(msg.id, y);
-    },
-    [msg.id, onContentTopLayout],
-  );
-
-  const handleHeadingLayout = useCallback(
-    (blockIndex: number, y: number) => {
-      onHeadingLayout?.(msg.id, blockIndex, y);
-    },
-    [msg.id, onHeadingLayout],
-  );
-
-  const onOpenTriggerDetail = props.onOpenTriggerDetail;
-  const handlePressTrigger = useCallback(
-    (trigger: MessageTriggerMeta) => {
-      onOpenTriggerDetail?.({ trigger, runId: msg.runId });
-    },
-    [msg.runId, onOpenTriggerDetail],
-  );
-
-  if (msg.kind === 'delegation_result' && msg.delegation) {
-    return <BotDelegationResultCard msg={msg} language={language} onLongPress={props.onLongPress} />;
-  }
-
-  if (msg.kind === 'compaction') {
-    return <BotChatCompactionDivider msg={msg} language={language} />;
-  }
-
-  if (msg.role === 'system') {
-    return (
-      <View style={[styles.messageRow, { alignItems: 'center' }]}>
-        <View
-          style={{
-            paddingHorizontal: 12,
-            paddingVertical: 4,
-            borderRadius: 999,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface,
-          }}
-        >
-          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-            {msg.text}
-          </Text>
-        </View>
-      </View>
-    );
-  }
-
-  if (msg.role === 'user') {
-    return (
-      <BotChatUserMessageRow
-        msg={msg}
-        language={language}
-        allowDownloadAttach={props.allowDownloadAttach}
-        isWide={props.isWide}
-        userBubbleMaxWidth={props.userBubbleMaxWidth}
-        onLongPress={props.onLongPress}
-        onResolveImageUri={props.onResolveImageUri}
-        onOpenAttachment={props.onOpenAttachment}
-        onRetryOutboxMessage={props.onRetryOutboxMessage}
-        onCancelOutboxMessage={props.onCancelOutboxMessage}
-      />
-    );
-  }
-
-  const msgArtifacts = props.artifacts;
-  const msgChanges = props.changes;
-  const msgActions = props.actions;
-  const canFoldAssistant = isAssistantMessageCollapsible(msg.text);
-  const assistantSummary = canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(msg.text) : undefined;
-  const normalizedTrigger = normalizeMessageTriggerMeta(msg.trigger);
-  const turnBoundary = resolveAssistantTurnBoundary({
-    prevMessage: props.prevMsg,
-    trigger: normalizedTrigger,
-    hasPrecedingMessage: Boolean(props.prevMsg),
-  });
-  const canOpenTrigger = Boolean(
-    props.onOpenTriggerDetail &&
-      normalizedTrigger &&
-      (msg.runId ||
-        ((normalizedTrigger.kind === 'schedule' || normalizedTrigger.kind === 'schedule_trial') &&
-          normalizedTrigger.sourceId &&
-          props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
-  );
-
-  return (
-    <Pressable onLongPress={() => props.onLongPress(msg)} style={[styles.messageRow, styles.assistantFlow]}>
-      {turnBoundary.showBoundary ? (
-        <BotChatTriggerBoundary
-          boundary={turnBoundary}
-          language={language}
-          timestampMs={msg.createdAt}
-          onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
-        />
-      ) : null}
-      {assistantSummary ? (
-        <Pressable
-          onPress={() => handleToggleAssistantFolded(false)}
-          onLongPress={() => props.onLongPress(msg)}
-          accessibilityRole="button"
-          style={({ pressed }) => ({
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 10,
-            minHeight: 52,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            borderRadius: 14,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
-          })}
-        >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
-              {assistantSummary.headline}
-            </Text>
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-              {assistantSummary.codeBlockCount > 0
-                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
-                    chars: assistantSummary.charCount.toLocaleString(),
-                    blocks: assistantSummary.codeBlockCount,
-                  })
-                : tMobile(language, 'common.longMsg.foldedMeta', {
-                    chars: assistantSummary.charCount.toLocaleString(),
-                  })}
-            </Text>
-          </View>
-          <View
-            style={{
-              flexShrink: 0,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 3,
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 999,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.raised,
-            }}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
-              {tMobile(language, 'common.longMsg.expandReply')}
-            </Text>
-            <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
-          </View>
-        </Pressable>
-      ) : (
-        <>
-          {canFoldAssistant || props.isWide ? (
-            <View
-              style={{
-                flexDirection: 'row',
-                justifyContent: 'flex-end',
-                alignItems: 'center',
-                gap: 6,
-                marginBottom: -4,
-              }}
-            >
-              {canFoldAssistant ? (
-                <Pressable
-                  onPress={() => handleToggleAssistantFolded(true)}
-                  hitSlop={6}
-                  style={{
-                    paddingHorizontal: 9,
-                    paddingVertical: 3,
-                    borderRadius: 999,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.colors.border,
-                    backgroundColor: theme.colors.surface,
-                  }}
-                >
-                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                    {tMobile(language, 'common.longMsg.collapseReply')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {props.isWide ? (
-                <Pressable
-                  onPress={() => props.onLongPress(msg)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-                  style={{
-                    width: 26,
-                    height: 22,
-                    borderRadius: 999,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: theme.colors.quiet,
-                  }}
-                >
-                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-          <RichMessageContent
-            text={formatLocalizedSystemNotice(
-              msg.text,
-              (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
-              language,
-            )}
-            language={language}
-            onResolveLocalImage={props.onResolveLocalImage}
-            onSubmitA2ui={props.onSubmitA2ui}
-            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
-            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
-          />
-        </>
-      )}
-      {msg.attachments?.length ? (
-        <ChatAttachmentGallery
-          attachments={msg.attachments}
-          variant="assistant"
-          canDownload={props.allowDownloadAttach}
-          onResolveImageUri={props.onResolveImageUri}
-          onOpenAttachment={props.onOpenAttachment}
-        />
-      ) : null}
-      {(msg.uiBlocks ?? []).map((block, idx) => (
-        <InteractiveUiBlockCard
-          key={`${msg.id}-ui-${idx}`}
-          block={block}
-          language={language}
-          runId={msg.runId}
-          messageId={msg.id}
-          botId={props.botId}
-          sessionId={props.sessionId}
-          canDownloadAttachments={props.allowDownloadAttach}
-          onDownloadAttachment={props.onDownloadAttachment}
-          onSubmitA2ui={props.onSubmitA2ui}
-          onProactiveFeedbackAction={props.onProactiveFeedbackAction}
-        />
-      ))}
-      {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
-        <View style={styles.inlineChipRow}>
-          {msgArtifacts.map((art) => (
-            <Pressable
-              key={art.id}
-              onPress={() => props.onPreviewArtifact(msg.runId!, art)}
-              style={[styles.miniChip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <Reicon name="fileText" color={theme.colors.accent} size={12} boxSize={14} />
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }} numberOfLines={1}>
-                {art.name}
-                {props.downloadingArtifactId === art.id ? ` (${props.downloadingArtifactPercent ?? 0}%)` : ''}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-      {msgChanges?.map((cs) => (
-        <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
-      ))}
-      {msg.runId && msgActions && msgActions.length > 0 ? (
-        <AppliedActionList
-          actions={msgActions}
-          language={language}
-          canUndo={props.ownerAccess}
-          onUndo={props.onUndoControlAction}
-          onOpenExecutorInspector={props.onOpenExecutorInspector}
-          onNotice={props.onNotice}
-        />
-      ) : null}
-    </Pressable>
-  );
-});
 
 /**
  * Isolated streaming & queue tail component subscribing directly to Zustand so
@@ -577,7 +237,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                 hasFinalText={Boolean(sessionStream.text?.trim())}
                 runId={sessionStream.runId}
               />
-              {sessionStream.text ? <RichMessageContent text={sessionStream.text} language={props.language} /> : null}
+              {sessionStream.text ? (
+                <RichMessageContent text={sessionStream.text} language={props.language} selectable={false} />
+              ) : null}
               {(sessionStream.uiBlocks ?? []).map((block, idx) => (
                 <InteractiveUiBlockCard
                   key={`live-ui-${idx}`}
@@ -895,9 +557,14 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             msg={msg}
             prevMsg={prevMsg}
             botId={props.botId}
+            botName={props.botName}
             sessionId={props.sessionId}
             language={props.language}
             ownerAccess={props.ownerAccess}
+            canChat={props.canChat}
+            canCreateSession={props.canCreateSession}
+            allowManageV1={props.allowManageV1}
+            isStreaming={props.isStreaming}
             allowDownloadAttach={props.allowDownloadAttach}
             editableScheduleIds={editableScheduleIds}
             artifacts={msgArtifacts}
@@ -905,9 +572,11 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             actions={msg.runId ? props.actionsByRunId.get(msg.runId) : undefined}
             downloadingArtifactId={downloadingForRow?.artifactId}
             downloadingArtifactPercent={downloadingForRow?.percent}
-            isWide={adaptive.isWide}
             userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
-            onLongPress={props.onLongPressMessage}
+            onQuoteMessage={props.onQuoteMessage}
+            onEditMessage={props.onEditMessage}
+            onRegenerateMessage={props.onRegenerateMessage}
+            onOpenMessageMore={props.onOpenMessageMore}
             onResolveImageUri={props.onResolveImageUri}
             onResolveLocalImage={props.onResolveLocalImage}
             onOpenAttachment={props.onOpenAttachment}
@@ -931,27 +600,34 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       );
     },
     [
-      adaptive.isWide,
       adaptive.userBubbleMaxWidth,
       centeredColumnStyle,
       editableScheduleIds,
       navController,
       props.actionsByRunId,
       props.allowDownloadAttach,
+      props.allowManageV1,
       props.artifactDownloadProgress,
       props.artifactsByRun,
       props.botId,
+      props.botName,
+      props.canChat,
+      props.canCreateSession,
       props.changesByMessageId,
+      props.isStreaming,
       props.language,
       props.messages,
       props.onDownloadAttachment,
-      props.onLongPressMessage,
+      props.onEditMessage,
       props.onNotice,
       props.onOpenAttachment,
       props.onOpenDiff,
+      props.onOpenMessageMore,
       props.onOpenTriggerDetail,
       props.onPreviewArtifact,
       props.onProactiveFeedbackAction,
+      props.onQuoteMessage,
+      props.onRegenerateMessage,
       props.onResolveImageUri,
       props.onResolveLocalImage,
       props.onSubmitA2ui,
@@ -1122,31 +798,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
 const styles = StyleSheet.create({
   stream: { flex: 1 },
   streamingWaitRow: { paddingVertical: 8 },
-  messageRow: { marginBottom: 18 },
-  userBubble: {
-    alignSelf: 'flex-end',
-    maxWidth: '84%',
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    gap: 8,
-  },
   assistantFlow: {
     gap: 10,
-  },
-  inlineChipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  miniChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 220,
   },
   loadMoreBtn: {
     alignSelf: 'center',

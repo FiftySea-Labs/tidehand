@@ -23,6 +23,7 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.action.remove': '移除',
   'common.action.copy': '复制',
   'common.action.copied': '已复制',
+  'common.action.share': '分享',
   'common.action.open': '打开',
   'common.action.enable': '启用',
   'common.action.disable': '停用',

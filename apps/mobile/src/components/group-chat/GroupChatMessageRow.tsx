@@ -1,5 +1,5 @@
 import { AvatarReference } from '../avatar/AvatarReference';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   buildAssistantFoldSummary,
@@ -10,10 +10,12 @@ import {
 } from '@tidehand/composer-kit';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
+import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from '../AttentionCard';
+import { MessageActionBar } from '../bot-chat/MessageActionBar';
 import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
@@ -28,8 +30,12 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   groupChatId: string;
   groupSessionId: string | undefined;
   language: MobileLanguage;
+  writable: boolean;
   allowDownloadAttach: boolean;
-  onLongPress: (msg: MobileGroupMessage) => void;
+  onCopied: () => void;
+  onShareError: () => void;
+  onQuoteReply: (msg: MobileGroupMessage) => void;
+  onRetryBotReply: (runId: string) => void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment?: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -68,6 +74,11 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     [msg.id, onHeadingLayout],
   );
 
+  const { primary: primaryActions } = useMemo(
+    () => buildGroupMessageActions({ message: msg, writable: props.writable }),
+    [msg, props.writable],
+  );
+
   if (msg.sender.kind === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -88,27 +99,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
       measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
-      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.userRow}>
-        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
-          {adaptive.isWide ? (
-            <Pressable
-              onPress={() => props.onLongPress(msg)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-              style={{
-                width: 26,
-                height: 24,
-                marginTop: 8,
-                borderRadius: 999,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: theme.colors.quiet,
-              }}
-            >
-              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
-            </Pressable>
-          ) : null}
+      <View style={styles.userRow}>
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start' }}>
           <View
             style={[
               styles.userBubble,
@@ -146,6 +138,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
               ) : null}
               <MobileMentionText
                 text={msg.text}
+                selectable={!isUserCollapsed}
                 highlightAllBroadcast
                 numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
                 style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
@@ -198,7 +191,16 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             ) : null}
           </View>
         </View>
-      </Pressable>
+        <MessageActionBar
+          actions={primaryActions}
+          align="right"
+          rawText={msg.text}
+          language={language}
+          testIDPrefix={`groupUserAction.${msg.id}`}
+          onCopied={props.onCopied}
+          onReply={() => props.onQuoteReply(msg)}
+        />
+      </View>
     );
   }
 
@@ -207,11 +209,10 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(msg.text) : undefined;
 
   return (
-    <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.botFlow}>
+    <View style={styles.botFlow}>
       {botSummary ? (
         <Pressable
           onPress={() => handleToggleBotFolded(false)}
-          onLongPress={() => props.onLongPress(msg)}
           accessibilityRole="button"
           style={({ pressed }) => ({
             flexDirection: 'row',
@@ -274,8 +275,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             ) : msg.routingMeta?.reason === 'mention' ? (
               <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
             ) : null}
-            <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              {canFoldBot ? (
+            {canFoldBot ? (
+              <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Pressable
                   onPress={() => handleToggleBotFolded(true)}
                   hitSlop={6}
@@ -292,30 +293,13 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                     {tMobile(language, 'common.longMsg.collapseReply')}
                   </Text>
                 </Pressable>
-              ) : null}
-              {adaptive.isWide ? (
-                <Pressable
-                  onPress={() => props.onLongPress(msg)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-                  style={{
-                    width: 26,
-                    height: 24,
-                    borderRadius: 999,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: theme.colors.quiet,
-                  }}
-                >
-                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
-                </Pressable>
-              ) : null}
-            </View>
+              </View>
+            ) : null}
           </View>
           <RichMessageContent
             text={msg.text}
             language={language}
+            selectable
             onSubmitA2ui={(input) =>
               props.onSubmitA2ui({
                 ...input,
@@ -353,6 +337,22 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
           onSubmitA2ui={props.onSubmitA2ui}
         />
       ))}
-    </Pressable>
+      {!botSummary ? (
+        <MessageActionBar
+          actions={primaryActions}
+          align="left"
+          rawText={msg.text}
+          shareTitle={msg.sender.displayName}
+          language={language}
+          testIDPrefix={`groupBotAction.${msg.id}`}
+          onCopied={props.onCopied}
+          onShareError={props.onShareError}
+          onReply={() => props.onQuoteReply(msg)}
+          onRetry={() => {
+            if (msg.runId) props.onRetryBotReply(msg.runId);
+          }}
+        />
+      ) : null}
+    </View>
   );
 });

@@ -1,0 +1,420 @@
+import React, { useCallback, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
+import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
+import {
+  normalizeMessageTriggerMeta,
+  resolveAssistantTurnBoundary,
+  type MessageTriggerMeta,
+} from '@tidehand/remote-protocol';
+import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
+import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
+import type { MobileControlActionRecord } from '../../features/bots/controlAndInsightsStore';
+import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
+import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { AppliedActionList, type MobileExecutorInspectorTarget } from '../AppliedActionList';
+import { InteractiveUiBlockCard } from '../AttentionCard';
+import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
+import { Reicon } from '../Reicon';
+import { RichMessageContent } from '../RichMessageContent';
+import type { MobileResolvedLocalImage } from '../rich-content/MobileMarkdownImage';
+import { TurnChangesCard } from '../TurnChangesAndDiff';
+import { BotChatCompactionDivider } from './BotChatCompactionDivider';
+import { BotChatTriggerBoundary } from './BotChatTriggerBoundary';
+import { BotChatUserMessageRow } from './BotChatUserMessageRow';
+import { BotDelegationResultCard } from './BotDelegationResultCard';
+import { MessageActionBar } from './MessageActionBar';
+
+export interface BotChatMessageRowProps {
+  msg: MobileChatMessage;
+  prevMsg?: MobileChatMessage;
+  botId: string;
+  botName?: string;
+  sessionId: string | undefined;
+  language: MobileLanguage;
+  ownerAccess: boolean;
+  canChat: boolean;
+  canCreateSession: boolean;
+  allowManageV1: boolean;
+  isStreaming: boolean;
+  allowDownloadAttach: boolean;
+  editableScheduleIds?: ReadonlySet<string>;
+  artifacts: readonly MobileArtifactRecord[] | undefined;
+  changes: readonly MobileTurnChangeSetSummary[] | undefined;
+  actions: readonly MobileControlActionRecord[] | undefined;
+  downloadingArtifactId: string | undefined;
+  downloadingArtifactPercent: number | undefined;
+  userBubbleMaxWidth: number;
+  onQuoteMessage: (msg: MobileChatMessage) => void;
+  onEditMessage: (msg: MobileChatMessage) => void;
+  onRegenerateMessage: (msg: MobileChatMessage) => void;
+  onOpenMessageMore: (msg: MobileChatMessage) => void;
+  onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
+  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
+  onDownloadAttachment: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
+  onProactiveFeedbackAction?: (input: {
+    blockId: string;
+    messageId?: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
+  onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
+  onOpenDiff: (changeSetId: string) => void;
+  onUndoControlAction: (actionId: string) => Promise<void>;
+  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
+  onRetryOutboxMessage?: (entryId: string) => void;
+  onCancelOutboxMessage?: (entryId: string) => void;
+  onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
+  onNotice: (text: string) => void;
+  trackOutline?: boolean;
+  onContentTopLayout?: (messageId: string, y: number) => void;
+  onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
+  onFoldChange?: (messageId: string, folded: boolean) => void;
+}
+
+/**
+ * Renders a single settled 1:1 BOT transcript row (system notice, compaction divider,
+ * delegation result card, user prompt bubble, or assistant reply) with a calm bottom
+ * `MessageActionBar` and native selectable text.
+ */
+export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: BotChatMessageRowProps) {
+  const { theme } = useMobileTheme();
+  const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
+  const [assistantFolded, setAssistantFolded] = useState(false);
+
+  const handleToggleAssistantFolded = useCallback(
+    (next: boolean) => {
+      setAssistantFolded(next);
+      onFoldChange?.(msg.id, next);
+    },
+    [msg.id, onFoldChange],
+  );
+
+  const handleContentRootLayout = useCallback(
+    (y: number) => {
+      onContentTopLayout?.(msg.id, y);
+    },
+    [msg.id, onContentTopLayout],
+  );
+
+  const handleHeadingLayout = useCallback(
+    (blockIndex: number, y: number) => {
+      onHeadingLayout?.(msg.id, blockIndex, y);
+    },
+    [msg.id, onHeadingLayout],
+  );
+
+  const onOpenTriggerDetail = props.onOpenTriggerDetail;
+  const handlePressTrigger = useCallback(
+    (trigger: MessageTriggerMeta) => {
+      onOpenTriggerDetail?.({ trigger, runId: msg.runId });
+    },
+    [msg.runId, onOpenTriggerDetail],
+  );
+
+  const onNotice = props.onNotice;
+  const handleCopiedNotice = useCallback(() => {
+    onNotice(tMobile(language, 'mobile.bots.messageCopied'));
+  }, [language, onNotice]);
+  const handleShareErrorNotice = useCallback(() => {
+    onNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
+  }, [language, onNotice]);
+
+  const hasBotAndSession = Boolean(props.botId && props.sessionId);
+  const { primary: assistantPrimaryActions } = useMemo(
+    () =>
+      buildBotMessageActions({
+        message: msg,
+        canChat: props.canChat,
+        canCreateSession: props.canCreateSession,
+        allowManageV1: props.allowManageV1,
+        isStreaming: props.isStreaming,
+        hasBotAndSession,
+      }),
+    [hasBotAndSession, msg, props.allowManageV1, props.canChat, props.canCreateSession, props.isStreaming],
+  );
+
+  if (msg.kind === 'delegation_result' && msg.delegation) {
+    return <BotDelegationResultCard msg={msg} language={language} />;
+  }
+
+  if (msg.kind === 'compaction') {
+    return <BotChatCompactionDivider msg={msg} language={language} />;
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <View style={[styles.messageRow, { alignItems: 'center' }]}>
+        <View
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface,
+          }}
+        >
+          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+            {msg.text}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (msg.role === 'user') {
+    return (
+      <BotChatUserMessageRow
+        msg={msg}
+        language={language}
+        allowDownloadAttach={props.allowDownloadAttach}
+        userBubbleMaxWidth={props.userBubbleMaxWidth}
+        canChat={props.canChat}
+        canCreateSession={props.canCreateSession}
+        allowManageV1={props.allowManageV1}
+        isStreaming={props.isStreaming}
+        hasBotAndSession={hasBotAndSession}
+        onCopied={handleCopiedNotice}
+        onQuoteMessage={props.onQuoteMessage}
+        onEditMessage={props.onEditMessage}
+        onOpenMore={props.onOpenMessageMore}
+        onResolveImageUri={props.onResolveImageUri}
+        onOpenAttachment={props.onOpenAttachment}
+        onRetryOutboxMessage={props.onRetryOutboxMessage}
+        onCancelOutboxMessage={props.onCancelOutboxMessage}
+      />
+    );
+  }
+
+  const msgArtifacts = props.artifacts;
+  const msgChanges = props.changes;
+  const msgActions = props.actions;
+  const canFoldAssistant = isAssistantMessageCollapsible(msg.text);
+  const assistantSummary = canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(msg.text) : undefined;
+  const normalizedTrigger = normalizeMessageTriggerMeta(msg.trigger);
+  const turnBoundary = resolveAssistantTurnBoundary({
+    prevMessage: props.prevMsg,
+    trigger: normalizedTrigger,
+    hasPrecedingMessage: Boolean(props.prevMsg),
+  });
+  const canOpenTrigger = Boolean(
+    props.onOpenTriggerDetail &&
+      normalizedTrigger &&
+      (msg.runId ||
+        ((normalizedTrigger.kind === 'schedule' || normalizedTrigger.kind === 'schedule_trial') &&
+          normalizedTrigger.sourceId &&
+          props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
+  );
+
+  const displayText = formatLocalizedSystemNotice(
+    msg.text,
+    (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
+    language,
+  );
+
+  return (
+    <View style={[styles.messageRow, styles.assistantFlow]}>
+      {turnBoundary.showBoundary ? (
+        <BotChatTriggerBoundary
+          boundary={turnBoundary}
+          language={language}
+          timestampMs={msg.createdAt}
+          onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
+        />
+      ) : null}
+      {assistantSummary ? (
+        <Pressable
+          onPress={() => handleToggleAssistantFolded(false)}
+          accessibilityRole="button"
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            minHeight: 52,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+          })}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+              {assistantSummary.headline}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+              {assistantSummary.codeBlockCount > 0
+                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                    chars: assistantSummary.charCount.toLocaleString(),
+                    blocks: assistantSummary.codeBlockCount,
+                  })
+                : tMobile(language, 'common.longMsg.foldedMeta', {
+                    chars: assistantSummary.charCount.toLocaleString(),
+                  })}
+            </Text>
+          </View>
+          <View
+            style={{
+              flexShrink: 0,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 3,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.raised,
+            }}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+              {tMobile(language, 'common.longMsg.expandReply')}
+            </Text>
+            <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
+          </View>
+        </Pressable>
+      ) : (
+        <>
+          {canFoldAssistant ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: -4,
+              }}
+            >
+              <Pressable
+                onPress={() => handleToggleAssistantFolded(true)}
+                hitSlop={6}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface,
+                }}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                  {tMobile(language, 'common.longMsg.collapseReply')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <RichMessageContent
+            text={displayText}
+            language={language}
+            selectable
+            onResolveLocalImage={props.onResolveLocalImage}
+            onSubmitA2ui={props.onSubmitA2ui}
+            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
+            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+          />
+        </>
+      )}
+      {msg.attachments?.length ? (
+        <ChatAttachmentGallery
+          attachments={msg.attachments}
+          variant="assistant"
+          canDownload={props.allowDownloadAttach}
+          onResolveImageUri={props.onResolveImageUri}
+          onOpenAttachment={props.onOpenAttachment}
+        />
+      ) : null}
+      {(msg.uiBlocks ?? []).map((block, idx) => (
+        <InteractiveUiBlockCard
+          key={`${msg.id}-ui-${idx}`}
+          block={block}
+          language={language}
+          runId={msg.runId}
+          messageId={msg.id}
+          botId={props.botId}
+          sessionId={props.sessionId}
+          canDownloadAttachments={props.allowDownloadAttach}
+          onDownloadAttachment={props.onDownloadAttachment}
+          onSubmitA2ui={props.onSubmitA2ui}
+          onProactiveFeedbackAction={props.onProactiveFeedbackAction}
+        />
+      ))}
+      {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
+        <View style={styles.inlineChipRow}>
+          {msgArtifacts.map((art) => (
+            <Pressable
+              key={art.id}
+              onPress={() => props.onPreviewArtifact(msg.runId!, art)}
+              style={[styles.miniChip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              <Reicon name="fileText" color={theme.colors.accent} size={12} boxSize={14} />
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }} numberOfLines={1}>
+                {art.name}
+                {props.downloadingArtifactId === art.id ? ` (${props.downloadingArtifactPercent ?? 0}%)` : ''}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {msgChanges?.map((cs) => (
+        <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
+      ))}
+      {msg.runId && msgActions && msgActions.length > 0 ? (
+        <AppliedActionList
+          actions={msgActions}
+          language={language}
+          canUndo={props.ownerAccess}
+          onUndo={props.onUndoControlAction}
+          onOpenExecutorInspector={props.onOpenExecutorInspector}
+          onNotice={props.onNotice}
+        />
+      ) : null}
+      {!assistantSummary ? (
+        <MessageActionBar
+          actions={assistantPrimaryActions}
+          align="left"
+          rawText={displayText}
+          shareTitle={props.botName}
+          language={language}
+          testIDPrefix={`botMsgAction.${msg.id}`}
+          onCopied={handleCopiedNotice}
+          onShareError={handleShareErrorNotice}
+          onReply={() => props.onQuoteMessage(msg)}
+          onRegenerate={() => props.onRegenerateMessage(msg)}
+          onMore={() => props.onOpenMessageMore(msg)}
+        />
+      ) : null}
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  messageRow: { marginBottom: 18 },
+  assistantFlow: {
+    gap: 10,
+  },
+  inlineChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  miniChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 220,
+  },
+});

@@ -111,6 +111,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   color: string;
   fontWeight?: '400' | '500' | '600' | '700';
   tabularNums?: boolean;
+  selectable?: boolean;
   blockKey?: string;
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
@@ -121,6 +122,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
 
   return (
     <Text
+      selectable={props.selectable}
       style={{
         color: props.color,
         fontSize: props.fontSize,
@@ -323,6 +325,7 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
   code: string;
   language: string;
   uiLanguage: MobileLanguage;
+  selectable: boolean;
   isCopied: boolean;
   onCopy: (key: string, text: string) => void;
 }) {
@@ -373,8 +376,8 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
       >
-        <View onStartShouldSetResponder={() => true} style={{ minWidth: '100%' }}>
-          <HighlightedCodeText code={visibleCode} language={props.language} />
+        <View style={{ minWidth: '100%' }}>
+          <HighlightedCodeText code={visibleCode} language={props.language} selectable={props.selectable} />
         </View>
       </ScrollView>
       {isLong ? (
@@ -408,6 +411,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
   headers: readonly string[];
   rows: readonly (readonly string[])[];
   language: MobileLanguage;
+  selectable: boolean;
   isCopied: boolean;
   onCopy: (key: string, text: string) => void;
 }) {
@@ -471,10 +475,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
         showsHorizontalScrollIndicator={layout.overflows}
         contentContainerStyle={styles.tableScrollContent}
       >
-        <View
-          onStartShouldSetResponder={() => layout.overflows}
-          style={[styles.tableInner, layout.totalWidth > 0 ? { width: layout.totalWidth } : undefined]}
-        >
+        <View style={[styles.tableInner, layout.totalWidth > 0 ? { width: layout.totalWidth } : undefined]}>
           <View
             style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
           >
@@ -492,6 +493,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   lineHeight={18}
                   color={theme.colors.text}
                   fontWeight="600"
+                  selectable={props.selectable}
                 />
               </View>
             ))}
@@ -521,6 +523,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     lineHeight={18}
                     color={theme.colors.textSecondary}
                     tabularNums
+                    selectable={props.selectable}
                   />
                 </View>
               ))}
@@ -541,6 +544,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
 export const RichMessageContent = React.memo(function RichMessageContent(props: {
   text: string;
   language: MobileLanguage;
+  selectable?: boolean;
   remoteImagesEnabled?: boolean;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onSubmitA2ui?: (input: A2uiSurfaceActionInput) => Promise<void>;
@@ -549,6 +553,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
+  const selectable = props.selectable ?? true;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const blocks = useMemo(() => parseRichBlocksCached(props.text), [props.text]);
   const { onRootLayout, onHeadingLayout } = props;
@@ -577,7 +582,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         if (block.kind === 'math') {
-          return <MobileMathBlock key={bIdx} expression={block.expression} />;
+          return <MobileMathBlock key={bIdx} expression={block.expression} selectable={selectable} />;
         }
 
         if (block.kind === 'image') {
@@ -610,6 +615,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                   code={code}
                   language="mermaid"
                   uiLanguage={props.language}
+                  selectable={selectable}
                   isCopied={copiedKey === key}
                   onCopy={handleCopyText}
                 />
@@ -634,6 +640,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                   code={code}
                   language="json"
                   uiLanguage={props.language}
+                  selectable={selectable}
                   isCopied={copiedKey === key}
                   onCopy={handleCopyText}
                 />
@@ -659,6 +666,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                   code={code}
                   language="xml"
                   uiLanguage={props.language}
+                  selectable={selectable}
                   isCopied={copiedKey === key}
                   onCopy={handleCopyText}
                 />
@@ -684,6 +692,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                   code={code}
                   language="html"
                   uiLanguage={props.language}
+                  selectable={selectable}
                   isCopied={copiedKey === key}
                   onCopy={handleCopyText}
                 />
@@ -717,6 +726,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               code={block.code}
               language="json"
               uiLanguage={props.language}
+              selectable={selectable}
               isCopied={copiedKey === key}
               onCopy={handleCopyText}
             />
@@ -745,6 +755,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               lineHeight={size + 8}
               color={headingColor}
               fontWeight={weight}
+              selectable={selectable}
               blockKey={`heading-${bIdx}`}
               copiedKey={copiedKey}
               onCopyPath={(k, p) => void handleCopyText(k, p)}
@@ -771,6 +782,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               code={block.code}
               language={block.language}
               uiLanguage={props.language}
+              selectable={selectable}
               isCopied={isCopied}
               onCopy={handleCopyText}
             />
@@ -787,6 +799,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               headers={block.headers}
               rows={block.rows}
               language={props.language}
+              selectable={selectable}
               isCopied={isCopied}
               onCopy={(copyKey, csvText) => void handleCopyText(copyKey, csvText)}
             />
@@ -812,6 +825,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 fontSize={theme.typography.base}
                 lineHeight={22}
                 color={theme.colors.textSecondary}
+                selectable={selectable}
                 blockKey={`quote-${bIdx}`}
                 copiedKey={copiedKey}
                 onCopyPath={(k, p) => void handleCopyText(k, p)}
@@ -867,6 +881,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                       fontSize={theme.typography.base + 0.5}
                       lineHeight={23}
                       color={item.checked ? theme.colors.muted : theme.colors.text}
+                      selectable={selectable}
                       blockKey={`list-${bIdx}-${idx}`}
                       copiedKey={copiedKey}
                       onCopyPath={(k, p) => void handleCopyText(k, p)}
@@ -924,6 +939,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                     fontSize={theme.typography.base + 1}
                     lineHeight={24}
                     color={theme.colors.text}
+                    selectable={selectable}
                     blockKey={`para-${bIdx}-${cIdx}`}
                     copiedKey={copiedKey}
                     onCopyPath={(k, p) => void handleCopyText(k, p)}
@@ -943,6 +959,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
             fontSize={theme.typography.base + 1}
             lineHeight={24}
             color={theme.colors.text}
+            selectable={selectable}
             blockKey={`para-${bIdx}`}
             copiedKey={copiedKey}
             onCopyPath={(k, p) => void handleCopyText(k, p)}

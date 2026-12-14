@@ -22,6 +22,7 @@ export const enCommon = defineMessages('common', {
   'common.action.remove': 'Remove',
   'common.action.copy': 'Copy',
   'common.action.copied': 'Copied',
+  'common.action.share': 'Share',
   'common.action.open': 'Open',
   'common.action.enable': 'Enable',
   'common.action.disable': 'Disable',

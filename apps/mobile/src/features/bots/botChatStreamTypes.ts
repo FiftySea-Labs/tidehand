@@ -15,6 +15,7 @@ import type { MobileChatNavController } from './useMobileChatNavigation';
 export interface BotChatMessageListProps {
   listRef: React.RefObject<LegendListRef | null>;
   botId: string;
+  botName?: string;
   sessionId: string | undefined;
   messages: readonly MobileChatMessage[];
   initialScrollIndex?: number;
@@ -24,6 +25,10 @@ export interface BotChatMessageListProps {
   language: MobileLanguage;
   streamingMode?: MobileStreamingMode;
   ownerAccess: boolean;
+  canChat: boolean;
+  canCreateSession: boolean;
+  allowManageV1: boolean;
+  isStreaming: boolean;
   allowDownloadAttach: boolean;
   allowEditSchedule?: boolean;
   topPadding: number;
@@ -39,7 +44,10 @@ export interface BotChatMessageListProps {
   onContentSizeChange?: (width: number, height: number) => void;
   onLoadOlder: () => void;
   onPickStarterPrompt: (prompt: string) => void;
-  onLongPressMessage: (msg: MobileChatMessage) => void;
+  onQuoteMessage: (msg: MobileChatMessage) => void;
+  onEditMessage: (msg: MobileChatMessage) => void;
+  onRegenerateMessage: (msg: MobileChatMessage) => void;
+  onOpenMessageMore: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;

@@ -1,19 +1,19 @@
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
-import { getCachedAttachmentThumbnailUri, isImageAttachment } from '../../components/ChatAttachmentGallery';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
+import { Reicon, type ReiconName } from '../../components/Reicon';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
-import { renderMobileMentionText } from '../groups/groupChatStore';
 import type { MobileChatMessage } from './botChatStore';
-import { canRegenerateMobileAssistantMessage } from './failedTurnRecovery';
-import { botChatScreenStyles as styles } from './botChatScreenStyles';
+import {
+  buildBotMessageActions,
+  isBotOverflowActionDestructive,
+  type BotMessageOverflowActionId,
+} from './messageActionBarModel';
 
 export interface BotMessageActionSheetProps {
   visible: boolean;
   message: MobileChatMessage | null;
   language: MobileLanguage;
-  activeHostId?: string;
   canChat: boolean;
   canCreateSession: boolean;
   allowManageV1: boolean;
@@ -21,10 +21,6 @@ export interface BotMessageActionSheetProps {
   hasBotAndSession: boolean;
   onClose: () => void;
   onDismiss: () => void;
-  onCopied: () => void;
-  onQuoteReply: (payload: { id: string; text: string; imageUri?: string; imageName?: string }) => void;
-  onEditResend: (msg: MobileChatMessage) => void;
-  onRegenerate: (messageId: string, runId: string) => void;
   onInspectRun: (runId: string) => void;
   onForkHere: (messageId: string) => void;
   onAskSideQuestion: (msg: MobileChatMessage) => void;
@@ -32,132 +28,121 @@ export interface BotMessageActionSheetProps {
   onDeleteMessage: (messageId: string) => void;
 }
 
+/**
+ * Secondary `More ⋯` action sheet for 1:1 BOT messages.
+ * Primary actions (Copy, Quote reply, Regenerate/Edit, Share) live directly in
+ * `MessageActionBar` at the bottom of each message; this sheet renders only the
+ * remaining secondary & destructive actions derived from `buildBotMessageActions`.
+ */
 export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
   const { theme } = useMobileTheme();
   const menuMsg = props.message;
-  const isOutboxMessage = Boolean(menuMsg?.outboxEntryId);
-  const rowBorderStyle = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border };
+  const { overflow } = buildBotMessageActions({
+    message: menuMsg,
+    canChat: props.canChat,
+    canCreateSession: props.canCreateSession,
+    allowManageV1: props.allowManageV1,
+    isStreaming: props.isStreaming,
+    hasBotAndSession: props.hasBotAndSession,
+  });
+
+  const regularItems = overflow.filter((id) => !isBotOverflowActionDestructive(id));
+  const destructiveItems = overflow.filter((id) => isBotOverflowActionDestructive(id));
+
+  const renderItem = (id: BotMessageOverflowActionId, index: number, destructive: boolean) => {
+    if (!menuMsg) return null;
+
+    let icon: ReiconName;
+    let label: string;
+    let onPress: () => void;
+
+    switch (id) {
+      case 'inspect_run':
+        icon = 'activity';
+        label = tMobile(props.language, 'mobile.bots.inspectReasoningToolSteps');
+        onPress = () => {
+          if (menuMsg.runId) props.onInspectRun(menuMsg.runId);
+        };
+        break;
+      case 'fork':
+        icon = 'fork';
+        label = tMobile(props.language, 'mobile.bots.forkConversationHere');
+        onPress = () => props.onForkHere(menuMsg.id);
+        break;
+      case 'side_question':
+        icon = 'messageSquare';
+        label = tMobile(props.language, 'mobile.bots.askSideQuestion');
+        onPress = () => props.onAskSideQuestion(menuMsg);
+        break;
+      case 'rewind':
+        icon = 'undo';
+        label = tMobile(props.language, 'mobile.bots.rewindToThisMessage');
+        onPress = () => props.onRewind(menuMsg.id);
+        break;
+      case 'delete':
+        icon = 'trash';
+        label = tMobile(props.language, 'mobile.bots.deleteMessage');
+        onPress = () => props.onDeleteMessage(menuMsg.id);
+        break;
+    }
+
+    const fgColor = destructive ? theme.colors.dangerFg : theme.colors.text;
+    const iconColor = destructive ? theme.colors.dangerFg : theme.colors.textSecondary;
+
+    return (
+      <Pressable
+        key={id}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        testID={`botMessageMore.${id}`}
+        style={({ pressed }) => [
+          localStyles.row,
+          index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border } : undefined,
+          pressed ? { backgroundColor: theme.colors.quiet } : undefined,
+        ]}
+      >
+        <Reicon name={icon} color={iconColor} size={16} boxSize={20} />
+        <Text style={[localStyles.rowText, { color: fgColor }]}>{label}</Text>
+      </Pressable>
+    );
+  };
 
   return (
     <KeyboardAwareBottomSheet
-      visible={props.visible}
+      visible={props.visible && overflow.length > 0}
       onClose={props.onClose}
       onDismiss={props.onDismiss}
       maxWidth={460}
-      maxHeightRatio={0.78}
+      maxHeightRatio={0.72}
     >
       <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
-        <Pressable
-          onPress={async () => {
-            if (menuMsg?.text) {
-              await Clipboard.setStringAsync(renderMobileMentionText(menuMsg.text)).catch(() => {
-                // Best-effort clipboard copy
-              });
-              props.onCopied();
-            }
-            props.onClose();
-          }}
-          style={styles.sheetRow}
-        >
-          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-            {tMobile(props.language, 'mobile.bots.copyText')}
-          </Text>
-        </Pressable>
-
-        {!isOutboxMessage && props.canChat && (menuMsg?.text || menuMsg?.attachments?.length) ? (
-          <Pressable
-            onPress={() => {
-              const firstImg = menuMsg.attachments?.find((a) => isImageAttachment(a));
-              const cachedImgUri = firstImg
-                ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id, props.activeHostId))
-                : undefined;
-              props.onQuoteReply({
-                id: menuMsg.id,
-                text: menuMsg.text,
-                ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
-                ...(firstImg ? { imageName: firstImg.name } : {}),
-              });
-            }}
-            style={[styles.sheetRow, rowBorderStyle]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.quoteReply')}
-            </Text>
-          </Pressable>
+        {regularItems.map((id, idx) => renderItem(id, idx, false))}
+        {regularItems.length > 0 && destructiveItems.length > 0 ? (
+          <View style={[localStyles.sectionDivider, { backgroundColor: theme.colors.border }]} />
         ) : null}
-
-        {!isOutboxMessage && props.canChat && menuMsg?.role === 'user' && props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onEditResend(menuMsg)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.editResend')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage &&
-        props.canChat &&
-        !props.isStreaming &&
-        canRegenerateMobileAssistantMessage(menuMsg) &&
-        props.hasBotAndSession ? (
-          <Pressable
-            onPress={() => props.onRegenerate(menuMsg!.id, menuMsg!.runId!)}
-            style={[styles.sheetRow, rowBorderStyle]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.regenerate')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage && menuMsg?.role === 'assistant' && menuMsg.runId ? (
-          <Pressable onPress={() => props.onInspectRun(menuMsg.runId!)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.inspectReasoningToolSteps')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage && props.canCreateSession && menuMsg && props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onForkHere(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.forkConversationHere')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage && props.canChat && props.allowManageV1 && menuMsg && props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onAskSideQuestion(menuMsg)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.askSideQuestion')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage &&
-        props.canChat &&
-        !props.isStreaming &&
-        menuMsg?.role === 'user' &&
-        props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onRewind(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.rewindToThisMessage')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {!isOutboxMessage &&
-        props.canChat &&
-        props.allowManageV1 &&
-        !props.isStreaming &&
-        menuMsg &&
-        props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onDeleteMessage(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-              {tMobile(props.language, 'mobile.bots.deleteMessage')}
-            </Text>
-          </Pressable>
-        ) : null}
+        {destructiveItems.map((id, idx) => renderItem(id, idx, true))}
       </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }
+
+const localStyles = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 14,
+    borderRadius: 10,
+  },
+  rowText: {
+    fontSize: 15,
+    fontWeight: '500',
+    flex: 1,
+  },
+  sectionDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 6,
+  },
+});
