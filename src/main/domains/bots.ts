@@ -436,14 +436,21 @@ export function createBots(
           ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         });
       } else {
-        // Re-bind persisted steered user messages (and any companion user messages) from the failed
-        // attempt to the retried run so mid-run steer corrections are preserved on retry and future turns.
-        const companionUsers = sessionMessages(botId, session.id).filter(
-          (msg) => msg.role === 'user' && msg.runId === retry.id && msg.id !== messageId,
+        // Re-bind the retried user message and any companion/steered user messages from the failed
+        // attempt to the retried run so they stay grouped on the latest run across retries and future turns.
+        const currentSessionMsgs = sessionMessages(botId, session.id);
+        const retriedTarget = currentSessionMsgs.find((msg) => msg.id === messageId && msg.role === 'user');
+        const previousTargetRunId = retriedTarget?.runId;
+        const retriedUsers = currentSessionMsgs.filter(
+          (msg) =>
+            msg.role === 'user' &&
+            (msg.id === messageId ||
+              msg.runId === retry.id ||
+              (previousTargetRunId !== undefined && msg.runId === previousTargetRunId)),
         );
-        for (const companion of companionUsers) {
+        for (const msg of retriedUsers) {
           store.put<Message>('messages', {
-            ...companion,
+            ...msg,
             runId: run.id,
           });
         }
