@@ -11,6 +11,7 @@ import type { A2uiSurfaceActionInput } from '../../features/attention/attentionS
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../../features/bots/controlAndInsightsStore';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
+import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -26,6 +27,7 @@ import { BotChatTriggerBoundary } from './BotChatTriggerBoundary';
 import { BotChatUserMessageRow } from './BotChatUserMessageRow';
 import { BotDelegationResultCard } from './BotDelegationResultCard';
 import { MessageActionBar } from './MessageActionBar';
+import { ShareSelectableRow } from './ShareSelectableRow';
 
 export interface BotChatMessageRowProps {
   msg: MobileChatMessage;
@@ -51,6 +53,8 @@ export interface BotChatMessageRowProps {
   onEditMessage: (msg: MobileChatMessage) => void;
   onRegenerateMessage: (msg: MobileChatMessage) => void;
   onOpenMessageMore: (msg: MobileChatMessage) => void;
+  onShareMessage?: (msg: MobileChatMessage) => void;
+  shareSelection?: MobileShareSelectionState;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -128,21 +132,11 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
     onNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
   }, [language, onNotice]);
 
-  const onQuoteMessage = props.onQuoteMessage;
-  const onRegenerateMessage = props.onRegenerateMessage;
-  const onOpenMessageMore = props.onOpenMessageMore;
-  const handleReplyAction = useCallback(() => {
-    onQuoteMessage(msg);
-  }, [msg, onQuoteMessage]);
-  const handleRegenerateAction = useCallback(() => {
-    onRegenerateMessage(msg);
-  }, [msg, onRegenerateMessage]);
-  const handleMoreAction = useCallback(() => {
-    onOpenMessageMore(msg);
-  }, [msg, onOpenMessageMore]);
-
   const displayText = useMemo(
-    () => formatLocalizedSystemNotice(msg.text, (msg as { systemNotice?: SystemNoticePayload }).systemNotice, language),
+    () =>
+      msg.role === 'assistant'
+        ? formatLocalizedSystemNotice(msg.text, (msg as { systemNotice?: SystemNoticePayload }).systemNotice, language)
+        : msg.text,
     [language, msg],
   );
 
@@ -160,32 +154,51 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
     [displayText, hasBotAndSession, msg, props.allowManageV1, props.canChat, props.canCreateSession, props.isStreaming],
   );
 
+  const onQuoteMessage = props.onQuoteMessage;
+  const onRegenerateMessage = props.onRegenerateMessage;
+  const onOpenMessageMore = props.onOpenMessageMore;
+  const onShareMessage = props.onShareMessage;
+  const handleReplyPress = useCallback(() => onQuoteMessage(msg), [msg, onQuoteMessage]);
+  const handleRegeneratePress = useCallback(() => onRegenerateMessage(msg), [msg, onRegenerateMessage]);
+  const handleMorePress = useCallback(() => onOpenMessageMore(msg), [msg, onOpenMessageMore]);
+  const handleSharePress = useCallback(() => onShareMessage?.(msg), [msg, onShareMessage]);
+
   if (msg.kind === 'delegation_result' && msg.delegation) {
-    return <BotDelegationResultCard msg={msg} language={language} />;
+    return (
+      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
+        <BotDelegationResultCard msg={msg} language={language} />
+      </ShareSelectableRow>
+    );
   }
 
   if (msg.kind === 'compaction') {
-    return <BotChatCompactionDivider msg={msg} language={language} />;
+    return (
+      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
+        <BotChatCompactionDivider msg={msg} language={language} />
+      </ShareSelectableRow>
+    );
   }
 
   if (msg.role === 'system') {
     return (
-      <View style={[styles.messageRow, { alignItems: 'center' }]}>
-        <View
-          style={{
-            paddingHorizontal: 12,
-            paddingVertical: 4,
-            borderRadius: 999,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface,
-          }}
-        >
-          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-            {msg.text}
-          </Text>
+      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
+        <View style={[styles.messageRow, { alignItems: 'center' }]}>
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface,
+            }}
+          >
+            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+              {msg.text}
+            </Text>
+          </View>
         </View>
-      </View>
+      </ShareSelectableRow>
     );
   }
 
@@ -209,6 +222,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         onOpenAttachment={props.onOpenAttachment}
         onRetryOutboxMessage={props.onRetryOutboxMessage}
         onCancelOutboxMessage={props.onCancelOutboxMessage}
+        shareSelection={props.shareSelection}
       />
     );
   }
@@ -233,179 +247,184 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
   );
 
+  const isShareSelecting = Boolean(props.shareSelection?.active);
+  const canShareSelect = displayText.trim().length > 0 || Boolean(msg.attachments?.length);
   return (
-    <View style={[styles.messageRow, styles.assistantFlow]}>
-      {turnBoundary.showBoundary ? (
-        <BotChatTriggerBoundary
-          boundary={turnBoundary}
-          language={language}
-          timestampMs={msg.createdAt}
-          onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
-        />
-      ) : null}
-      {assistantSummary ? (
-        <Pressable
-          onPress={() => handleToggleAssistantFolded(false)}
-          accessibilityRole="button"
-          style={({ pressed }) => ({
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 10,
-            minHeight: 52,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            borderRadius: 14,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
-          })}
-        >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
-              {assistantSummary.headline}
-            </Text>
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-              {assistantSummary.codeBlockCount > 0
-                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
-                    chars: assistantSummary.charCount.toLocaleString(),
-                    blocks: assistantSummary.codeBlockCount,
-                  })
-                : tMobile(language, 'common.longMsg.foldedMeta', {
-                    chars: assistantSummary.charCount.toLocaleString(),
-                  })}
-            </Text>
-          </View>
-          <View
-            style={{
-              flexShrink: 0,
+    <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>
+      <View style={[styles.messageRow, styles.assistantFlow]}>
+        {turnBoundary.showBoundary ? (
+          <BotChatTriggerBoundary
+            boundary={turnBoundary}
+            language={language}
+            timestampMs={msg.createdAt}
+            onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
+          />
+        ) : null}
+        {assistantSummary ? (
+          <Pressable
+            onPress={() => handleToggleAssistantFolded(false)}
+            accessibilityRole="button"
+            style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 3,
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 999,
+              gap: 10,
+              minHeight: 52,
+              paddingHorizontal: 14,
+              paddingVertical: 10,
+              borderRadius: 14,
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: theme.colors.border,
-              backgroundColor: theme.colors.raised,
-            }}
+              backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+            })}
           >
-            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
-              {tMobile(language, 'common.longMsg.expandReply')}
-            </Text>
-            <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
-          </View>
-        </Pressable>
-      ) : (
-        <>
-          {canFoldAssistant ? (
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                {assistantSummary.headline}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                {assistantSummary.codeBlockCount > 0
+                  ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                      chars: assistantSummary.charCount.toLocaleString(),
+                      blocks: assistantSummary.codeBlockCount,
+                    })
+                  : tMobile(language, 'common.longMsg.foldedMeta', {
+                      chars: assistantSummary.charCount.toLocaleString(),
+                    })}
+              </Text>
+            </View>
             <View
               style={{
+                flexShrink: 0,
                 flexDirection: 'row',
-                justifyContent: 'flex-end',
                 alignItems: 'center',
-                gap: 6,
-                marginBottom: -4,
+                gap: 3,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 999,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.raised,
               }}
             >
-              <Pressable
-                onPress={() => handleToggleAssistantFolded(true)}
-                hitSlop={6}
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+                {tMobile(language, 'common.longMsg.expandReply')}
+              </Text>
+              <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
+            </View>
+          </Pressable>
+        ) : (
+          <>
+            {canFoldAssistant ? (
+              <View
                 style={{
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface,
+                  flexDirection: 'row',
+                  justifyContent: 'flex-end',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginBottom: -4,
                 }}
               >
-                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                  {tMobile(language, 'common.longMsg.collapseReply')}
+                <Pressable
+                  onPress={() => handleToggleAssistantFolded(true)}
+                  hitSlop={6}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                    {tMobile(language, 'common.longMsg.collapseReply')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+            <RichMessageContent
+              text={displayText}
+              language={language}
+              selectable={!isShareSelecting}
+              onResolveLocalImage={props.onResolveLocalImage}
+              onSubmitA2ui={props.onSubmitA2ui}
+              onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
+              onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+            />
+          </>
+        )}
+        {msg.attachments?.length ? (
+          <ChatAttachmentGallery
+            attachments={msg.attachments}
+            variant="assistant"
+            canDownload={props.allowDownloadAttach}
+            onResolveImageUri={props.onResolveImageUri}
+            onOpenAttachment={props.onOpenAttachment}
+          />
+        ) : null}
+        {(msg.uiBlocks ?? []).map((block, idx) => (
+          <InteractiveUiBlockCard
+            key={`${msg.id}-ui-${idx}`}
+            block={block}
+            language={language}
+            runId={msg.runId}
+            messageId={msg.id}
+            botId={props.botId}
+            sessionId={props.sessionId}
+            canDownloadAttachments={props.allowDownloadAttach}
+            onDownloadAttachment={props.onDownloadAttachment}
+            onSubmitA2ui={props.onSubmitA2ui}
+            onProactiveFeedbackAction={props.onProactiveFeedbackAction}
+          />
+        ))}
+        {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
+          <View style={styles.inlineChipRow}>
+            {msgArtifacts.map((art) => (
+              <Pressable
+                key={art.id}
+                onPress={() => props.onPreviewArtifact(msg.runId!, art)}
+                style={[styles.miniChip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              >
+                <Reicon name="fileText" color={theme.colors.accent} size={12} boxSize={14} />
+                <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }} numberOfLines={1}>
+                  {art.name}
+                  {props.downloadingArtifactId === art.id ? ` (${props.downloadingArtifactPercent ?? 0}%)` : ''}
                 </Text>
               </Pressable>
-            </View>
-          ) : null}
-          <RichMessageContent
-            text={displayText}
+            ))}
+          </View>
+        ) : null}
+        {msgChanges?.map((cs) => (
+          <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
+        ))}
+        {msg.runId && msgActions && msgActions.length > 0 ? (
+          <AppliedActionList
+            actions={msgActions}
             language={language}
-            selectable
-            onResolveLocalImage={props.onResolveLocalImage}
-            onSubmitA2ui={props.onSubmitA2ui}
-            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
-            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+            canUndo={props.ownerAccess}
+            onUndo={props.onUndoControlAction}
+            onOpenExecutorInspector={props.onOpenExecutorInspector}
+            onNotice={props.onNotice}
           />
-        </>
-      )}
-      {msg.attachments?.length ? (
-        <ChatAttachmentGallery
-          attachments={msg.attachments}
-          variant="assistant"
-          canDownload={props.allowDownloadAttach}
-          onResolveImageUri={props.onResolveImageUri}
-          onOpenAttachment={props.onOpenAttachment}
-        />
-      ) : null}
-      {(msg.uiBlocks ?? []).map((block, idx) => (
-        <InteractiveUiBlockCard
-          key={`${msg.id}-ui-${idx}`}
-          block={block}
-          language={language}
-          runId={msg.runId}
-          messageId={msg.id}
-          botId={props.botId}
-          sessionId={props.sessionId}
-          canDownloadAttachments={props.allowDownloadAttach}
-          onDownloadAttachment={props.onDownloadAttachment}
-          onSubmitA2ui={props.onSubmitA2ui}
-          onProactiveFeedbackAction={props.onProactiveFeedbackAction}
-        />
-      ))}
-      {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
-        <View style={styles.inlineChipRow}>
-          {msgArtifacts.map((art) => (
-            <Pressable
-              key={art.id}
-              onPress={() => props.onPreviewArtifact(msg.runId!, art)}
-              style={[styles.miniChip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <Reicon name="fileText" color={theme.colors.accent} size={12} boxSize={14} />
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }} numberOfLines={1}>
-                {art.name}
-                {props.downloadingArtifactId === art.id ? ` (${props.downloadingArtifactPercent ?? 0}%)` : ''}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-      {msgChanges?.map((cs) => (
-        <TurnChangesCard key={cs.id} summary={cs} language={language} onOpenDiff={props.onOpenDiff} />
-      ))}
-      {msg.runId && msgActions && msgActions.length > 0 ? (
-        <AppliedActionList
-          actions={msgActions}
-          language={language}
-          canUndo={props.ownerAccess}
-          onUndo={props.onUndoControlAction}
-          onOpenExecutorInspector={props.onOpenExecutorInspector}
-          onNotice={props.onNotice}
-        />
-      ) : null}
-      {!assistantSummary ? (
-        <MessageActionBar
-          actions={assistantPrimaryActions}
-          align="left"
-          rawText={displayText}
-          shareTitle={props.botName}
-          language={language}
-          testIDPrefix={`botMsgAction.${msg.id}`}
-          onCopied={handleCopiedNotice}
-          onShareError={handleShareErrorNotice}
-          onReply={handleReplyAction}
-          onRegenerate={handleRegenerateAction}
-          onMore={handleMoreAction}
-        />
-      ) : null}
-    </View>
+        ) : null}
+        {!assistantSummary && !isShareSelecting ? (
+          <MessageActionBar
+            actions={assistantPrimaryActions}
+            align="left"
+            rawText={displayText}
+            shareTitle={props.botName}
+            language={language}
+            testIDPrefix={`botMsgAction.${msg.id}`}
+            onCopied={handleCopiedNotice}
+            onShare={onShareMessage ? handleSharePress : undefined}
+            onShareError={handleShareErrorNotice}
+            onReply={handleReplyPress}
+            onRegenerate={handleRegeneratePress}
+            onMore={handleMorePress}
+          />
+        ) : null}
+      </View>
+    </ShareSelectableRow>
   );
 });
 

@@ -4,6 +4,10 @@ import { go } from '../../../app/navigation';
 import { refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { AttachmentPreviewModal } from '../../../shared/execution/AttachmentPreviewModal';
+import {
+  ConversationSharePreviewModal,
+  type DesktopConversationShareController,
+} from '../../../shared/execution/ConversationShareOverlay';
 import { TurnDiffModal } from '../../../shared/execution/TurnDiffModal';
 import { Action, Modal } from '../../../ui/components';
 import { CommandButton, ErrorNotice } from '../../../ui/live';
@@ -44,6 +48,7 @@ export interface BotPageModalsProps {
   onCloseArchiveConfirm: () => void;
   deleteConfirm: boolean;
   onCloseDeleteConfirm: () => void;
+  share?: DesktopConversationShareController;
 }
 
 export function BotPageModals(props: BotPageModalsProps) {
@@ -167,6 +172,8 @@ export function BotPageModals(props: BotPageModalsProps) {
           }}
         />
       </Show>
+
+      <Show when={props.share}>{(controller) => <ConversationSharePreviewModal controller={controller()} />}</Show>
     </>
   );
 }

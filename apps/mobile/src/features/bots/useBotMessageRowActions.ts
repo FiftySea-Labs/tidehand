@@ -1,16 +1,22 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type React from 'react';
 import type { TextInput } from 'react-native';
+import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
 import { getCachedAttachmentThumbnailUri, isImageAttachment } from '../../components/ChatAttachmentGallery';
 import { useRetainedModalValue } from '../../components/SafeModal';
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import type { MobileChatMessage } from './botChatStore';
+import { projectMobileBotShareMessages } from './mobileConversationShareModel';
+import { useMobileConversationShare } from './useMobileConversationShare';
 
 export interface UseBotMessageRowActionsOptions {
   botId: string | undefined;
+  botName?: string;
+  conversationTitle?: string;
+  messages: readonly MobileChatMessage[];
   resolvedSessionId: string | undefined;
   activeHostId: string | undefined;
   language: MobileLanguage;
@@ -29,6 +35,9 @@ export interface UseBotMessageRowActionsOptions {
 export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions) {
   const {
     botId,
+    botName,
+    conversationTitle,
+    messages,
     resolvedSessionId,
     activeHostId,
     language,
@@ -42,6 +51,43 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
 
   const [actionMenuMsg, setActionMenuMsg] = useState<MobileChatMessage | null>(null);
   const [retainedActionMenuMsg, clearRetainedActionMenuMsg] = useRetainedModalValue(actionMenuMsg);
+
+  const shareableMessages = useMemo(
+    () =>
+      projectMobileBotShareMessages(messages, {
+        botName: botName ?? 'BOT',
+        userLabel: tMobile(language, 'common.turnNav.you'),
+        language,
+      }),
+    [botName, language, messages],
+  );
+
+  const share = useMobileConversationShare({
+    messages: shareableMessages,
+    conversationTitle: conversationTitle ?? botName,
+    language,
+    resetKey: `${botId ?? ''}:${resolvedSessionId ?? ''}`,
+    onNotice: flashNotice,
+  });
+
+  const handleShareMessage = useCallback(
+    (msg: MobileChatMessage) => {
+      const displayText =
+        msg.role === 'assistant'
+          ? formatLocalizedSystemNotice(
+              msg.text,
+              (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
+              language,
+            )
+          : msg.text;
+      share.openShareChoice({
+        id: msg.id,
+        text: displayText,
+        shareTitle: botName,
+      });
+    },
+    [botName, language, share],
+  );
 
   const handleQuoteMessage = useCallback(
     (msg: MobileChatMessage) => {
@@ -94,5 +140,65 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     handleEditMessage,
     handleRegenerateMessage,
     handleOpenMessageMore,
+    handleShareMessage,
+    share,
   };
+}
+
+export function buildBotHeaderMenuItems(options: {
+  language: MobileLanguage;
+  showWorkspaceFiles: boolean;
+  canSwitchModel: boolean;
+  onOpenInspector: () => void;
+  onOpenSearch: () => void;
+  onOpenFiles: () => void;
+  onOpenModelPicker: () => void;
+}) {
+  const {
+    language,
+    showWorkspaceFiles,
+    canSwitchModel,
+    onOpenInspector,
+    onOpenSearch,
+    onOpenFiles,
+    onOpenModelPicker,
+  } = options;
+  return [
+    {
+      key: 'inspector',
+      icon: 'bots' as const,
+      label: tMobile(language, 'mobile.bots.botDetailsMemory'),
+      testID: 'chat.headerMenu.inspector',
+      onPress: onOpenInspector,
+    },
+    {
+      key: 'search',
+      icon: 'search' as const,
+      label: tMobile(language, 'mobile.bots.searchMessages'),
+      testID: 'chat.headerMenu.search',
+      onPress: onOpenSearch,
+    },
+    ...(showWorkspaceFiles
+      ? [
+          {
+            key: 'files',
+            icon: 'fileText' as const,
+            label: tMobile(language, 'mobile.bots.workspaceFiles'),
+            testID: 'chat.headerMenu.files',
+            onPress: onOpenFiles,
+          },
+        ]
+      : []),
+    ...(canSwitchModel
+      ? [
+          {
+            key: 'model',
+            icon: 'sliders' as const,
+            label: tMobile(language, 'mobile.bots.switchModel'),
+            testID: 'chat.headerMenu.model',
+            onPress: onOpenModelPicker,
+          },
+        ]
+      : []),
+  ];
 }

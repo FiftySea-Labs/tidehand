@@ -1,14 +1,16 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { createEffect, For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
-import { go } from '../../../app/navigation';
+import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostViews } from '../../../app/host';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
 import type { A2uiUserAction } from '../../../shared/execution/a2ui';
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import type { DesktopConversationShareController } from '../../../shared/execution/ConversationShareOverlay';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
 import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
+import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
 import { Avatar } from '../Avatar';
 import { MessageItem } from '../MessageItem';
@@ -61,6 +63,8 @@ export interface BotTranscriptBodyProps {
   onInsertDraft: (text: string) => void;
   onDismissFailedRun: (runId: string) => void;
   onNotice: (text: string) => void;
+  needsModelSetup?: boolean;
+  share?: DesktopConversationShareController;
 }
 
 export function BotTranscriptBody(props: BotTranscriptBodyProps) {
@@ -78,159 +82,178 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   );
 
   return (
-    <div class={['transcript', { 'split-transcript': props.splitActive }]}>
-      <ErrorNotice error={props.queryError} onRetry={props.onRetryQueries} />
-      <Loading active={props.loading} />
-      <Show when={props.hasOlder}>
-        <Action disabled={props.loadOlderPending} onClick={props.onLoadOlder}>
-          {t('desktop.bots.loadOlderMessages')}
-        </Action>
+    <>
+      <Show when={props.needsModelSetup}>
+        <div class="cold-start-banner" role="status">
+          <span class="cold-start-copy">
+            <Icon name="cpu" />
+            <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
+          </span>
+          <a class="cold-start-link" href={href('settings/models')}>
+            <span>{t('desktop.bots.configureModel')}</span>
+            <Icon name="next" />
+          </a>
+        </div>
       </Show>
-      <ErrorNotice error={props.loadOlderError} />
+      <div class={['transcript', { 'split-transcript': props.splitActive }]}>
+        <ErrorNotice error={props.queryError} onRetry={props.onRetryQueries} />
+        <Loading active={props.loading} />
+        <Show when={props.hasOlder}>
+          <Action disabled={props.loadOlderPending} onClick={props.onLoadOlder}>
+            {t('desktop.bots.loadOlderMessages')}
+          </Action>
+        </Show>
+        <ErrorNotice error={props.loadOlderError} />
 
-      <Show
-        when={props.transcript.length || props.interim || props.inProgress}
-        fallback={
-          <Show when={!props.loading}>
-            <Show
-              when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
-              fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
-            >
-              <div class="starter-empty">
-                <Avatar bot={props.bot} size="large" state={props.botLiveState} alive hoverWake pokeable />
-                <h2>{props.bot.name}</h2>
-                <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
-                  <For each={props.bot.starterPrompts}>
-                    {(prompt) => (
-                      <button
-                        type="button"
-                        class="starter-pill"
-                        disabled={props.starterSending || props.actionPending}
-                        onClick={() => props.onSendStarterPrompt(prompt)}
-                      >
-                        {prompt}
-                      </button>
-                    )}
-                  </For>
+        <Show
+          when={props.transcript.length || props.interim || props.inProgress}
+          fallback={
+            <Show when={!props.loading}>
+              <Show
+                when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
+                fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
+              >
+                <div class="starter-empty">
+                  <Avatar bot={props.bot} size="large" state={props.botLiveState} alive hoverWake pokeable />
+                  <h2>{props.bot.name}</h2>
+                  <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
+                    <For each={props.bot.starterPrompts}>
+                      {(prompt) => (
+                        <button
+                          type="button"
+                          class="starter-pill"
+                          disabled={props.starterSending || props.actionPending}
+                          onClick={() => props.onSendStarterPrompt(prompt)}
+                        >
+                          {prompt}
+                        </button>
+                      )}
+                    </For>
+                  </div>
                 </div>
-              </div>
+              </Show>
             </Show>
-          </Show>
-        }
-      >
-        <For each={props.transcript}>
-          {(message) => (
-            <MessageItem
+          }
+        >
+          <For each={props.transcript}>
+            {(message) => (
+              <MessageItem
+                bot={props.bot}
+                botsById={props.botsById}
+                sessionId={props.sessionId}
+                message={message}
+                run={message.runId ? props.runsById.get(message.runId) : undefined}
+                turnChangeSet={
+                  message.role === 'assistant' && message.runId ? props.changeSetsByRunId.get(message.runId) : undefined
+                }
+                controlActions={
+                  message.role === 'assistant' && message.runId
+                    ? props.controlActionsByRunId.get(message.runId)
+                    : undefined
+                }
+                isLastUser={message.id === props.lastUserMessageId}
+                isLatestAssistant={message.id === props.lastAssistantMessageId}
+                busy={props.inProgress}
+                archived={props.bot.archived || props.session?.archived}
+                searchHit={props.findMatchSet.has(message.id)}
+                searchActive={props.activeMatchId === message.id}
+                onReply={props.onReply}
+                onFork={props.onFork}
+                onRewind={props.onRewind}
+                onRetry={props.onRetryRun}
+                onEditResend={props.onEditResend}
+                onDelete={props.onDelete}
+                onPreviewAttachment={props.onPreviewAttachment}
+                onInspectDiff={props.onInspectDiff}
+                onSideQuestion={props.onSideQuestion}
+                onA2uiAction={props.onA2uiAction}
+                onMcpAppMessage={props.onSendMessage}
+                onReadyContinue={props.onSendMessage}
+                onInsertDraft={props.onInsertDraft}
+                onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+                onNotice={props.onNotice}
+                shareSelectMode={props.share?.selectMode()}
+                shareSelected={props.share?.selectedSet().has(message.id)}
+                onToggleShareSelect={props.share?.toggleMessage}
+                onShareText={props.share?.shareText}
+                onStartShareImage={props.share?.startLongImage}
+              />
+            )}
+          </For>
+
+          <Show when={props.interim || props.inProgress}>
+            <BotStreamingTurn
               bot={props.bot}
-              botsById={props.botsById}
               sessionId={props.sessionId}
-              message={message}
-              run={message.runId ? props.runsById.get(message.runId) : undefined}
-              turnChangeSet={
-                message.role === 'assistant' && message.runId ? props.changeSetsByRunId.get(message.runId) : undefined
-              }
-              controlActions={
-                message.role === 'assistant' && message.runId
-                  ? props.controlActionsByRunId.get(message.runId)
-                  : undefined
-              }
-              isLastUser={message.id === props.lastUserMessageId}
-              isLatestAssistant={message.id === props.lastAssistantMessageId}
-              busy={props.inProgress}
-              archived={props.bot.archived || props.session?.archived}
-              searchHit={props.findMatchSet.has(message.id)}
-              searchActive={props.activeMatchId === message.id}
-              onReply={props.onReply}
-              onFork={props.onFork}
-              onRewind={props.onRewind}
-              onRetry={props.onRetryRun}
-              onEditResend={props.onEditResend}
-              onDelete={props.onDelete}
-              onPreviewAttachment={props.onPreviewAttachment}
-              onInspectDiff={props.onInspectDiff}
-              onSideQuestion={props.onSideQuestion}
-              onA2uiAction={props.onA2uiAction}
-              onMcpAppMessage={props.onSendMessage}
-              onReadyContinue={props.onSendMessage}
+              activeRun={props.activeRun}
+              interim={props.interim}
+              botLiveState={props.botLiveState}
+              isStepCommittedConnection={props.isStepCommittedConnection}
+              onSendMessage={props.onSendMessage}
               onInsertDraft={props.onInsertDraft}
-              onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+              onPreviewAttachment={props.onPreviewAttachment}
               onNotice={props.onNotice}
             />
-          )}
-        </For>
-
-        <Show when={props.interim || props.inProgress}>
-          <BotStreamingTurn
-            bot={props.bot}
-            sessionId={props.sessionId}
-            activeRun={props.activeRun}
-            interim={props.interim}
-            botLiveState={props.botLiveState}
-            isStepCommittedConnection={props.isStepCommittedConnection}
-            onSendMessage={props.onSendMessage}
-            onInsertDraft={props.onInsertDraft}
-            onPreviewAttachment={props.onPreviewAttachment}
-            onNotice={props.onNotice}
-          />
+          </Show>
         </Show>
-      </Show>
 
-      <Show
-        when={
-          props.latestRun?.error &&
-          !props.latestRun?.errorDismissed &&
-          !props.inProgress &&
-          props.dismissedFailedRunId !== props.latestRun?.id
-        }
-      >
-        <Show when={props.latestRun}>
-          {(failed) => {
-            const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), props.transcript);
-            return (
-              <ChatTurnErrorCard
-                run={failed()}
-                retrying={props.actionPending || resetRetryAction.pending()}
-                hasSessionModelOverride={Boolean(props.session?.modelOverride)}
-                onResetModelAndRetry={
-                  props.bot.archived || props.session?.archived || !props.session?.id
-                    ? undefined
-                    : () => {
-                        const sid = props.session!.id;
-                        void resetRetryAction.execute(
-                          () =>
-                            invoke('conversations.setModelOverride', {
-                              botId: props.bot.id,
-                              sessionId: sid,
-                              selection: null,
-                            }),
-                          () => {
-                            refreshHostViews();
-                            props.onRetryRun(failed().id);
-                          },
-                        );
-                      }
-                }
-                onRetry={
-                  props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
-                }
-                onEditAndResend={
-                  props.bot.archived || props.session?.archived || !editableUser()
-                    ? undefined
-                    : () => {
-                        const target = editableUser();
-                        if (target) props.onEditFailedUserDraft(target.text);
-                      }
-                }
-                onDismiss={() => {
-                  props.onDismissFailedRun(failed().id);
-                  persistFailedTurnDismiss(props.session?.id, failed().id);
-                }}
-                onSwitched={refreshHostViews}
-              />
-            );
-          }}
+        <Show
+          when={
+            props.latestRun?.error &&
+            !props.latestRun?.errorDismissed &&
+            !props.inProgress &&
+            props.dismissedFailedRunId !== props.latestRun?.id
+          }
+        >
+          <Show when={props.latestRun}>
+            {(failed) => {
+              const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), props.transcript);
+              return (
+                <ChatTurnErrorCard
+                  run={failed()}
+                  retrying={props.actionPending || resetRetryAction.pending()}
+                  hasSessionModelOverride={Boolean(props.session?.modelOverride)}
+                  onResetModelAndRetry={
+                    props.bot.archived || props.session?.archived || !props.session?.id
+                      ? undefined
+                      : () => {
+                          const sid = props.session!.id;
+                          void resetRetryAction.execute(
+                            () =>
+                              invoke('conversations.setModelOverride', {
+                                botId: props.bot.id,
+                                sessionId: sid,
+                                selection: null,
+                              }),
+                            () => {
+                              refreshHostViews();
+                              props.onRetryRun(failed().id);
+                            },
+                          );
+                        }
+                  }
+                  onRetry={
+                    props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
+                  }
+                  onEditAndResend={
+                    props.bot.archived || props.session?.archived || !editableUser()
+                      ? undefined
+                      : () => {
+                          const target = editableUser();
+                          if (target) props.onEditFailedUserDraft(target.text);
+                        }
+                  }
+                  onDismiss={() => {
+                    props.onDismissFailedRun(failed().id);
+                    persistFailedTurnDismiss(props.session?.id, failed().id);
+                  }}
+                  onSwitched={refreshHostViews}
+                />
+              );
+            }}
+          </Show>
         </Show>
-      </Show>
-    </div>
+      </div>
+    </>
   );
 }

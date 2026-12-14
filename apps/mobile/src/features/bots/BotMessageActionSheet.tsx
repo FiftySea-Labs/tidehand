@@ -47,16 +47,16 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
     hasBotAndSession: props.hasBotAndSession,
   });
 
-  const regularItems = overflow.filter((id) => !isBotOverflowActionDestructive(id));
-  const destructiveItems = overflow.filter((id) => isBotOverflowActionDestructive(id));
-
-  // If streaming state or ACL changes drain all overflow actions while the sheet is open,
-  // explicitly notify the parent so `actionMenuMsg` / `anyModalOpen` cannot stay stuck open.
+  // Sync parent state when overflow actions drop to 0 while open so `anyModalOpen` never locks up.
+  const onClose = props.onClose;
   useEffect(() => {
     if (props.visible && overflow.length === 0) {
-      props.onClose();
+      onClose();
     }
-  }, [overflow.length, props.onClose, props.visible]);
+  }, [onClose, overflow.length, props.visible]);
+
+  const regularItems = overflow.filter((id) => !isBotOverflowActionDestructive(id));
+  const destructiveItems = overflow.filter((id) => isBotOverflowActionDestructive(id));
 
   const renderItem = (id: BotMessageOverflowActionId, index: number, destructive: boolean) => {
     if (!menuMsg) return null;

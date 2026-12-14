@@ -12,7 +12,7 @@ import {
   refreshHostViews,
   requestId,
 } from '../../app/host';
-import { go, href } from '../../app/navigation';
+import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
@@ -25,6 +25,7 @@ import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
+import { DesktopShareSelectionBar } from '../../shared/execution/ConversationShareOverlay';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
@@ -57,6 +58,7 @@ import { BotFindBar } from './page/BotFindBar';
 import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
 import { BotPageModals } from './page/BotPageModals';
 import { BotTranscriptBody } from './page/BotTranscriptBody';
+import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import {
   dispatchBotA2uiAction,
   exportBotSessionMarkdown,
@@ -983,7 +985,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   }
 
   const renderPrimaryFooter = () => (
-    <>
+    <Show when={!share.selectMode()} fallback={<DesktopShareSelectionBar controller={share} />}>
       <InlineAttentionCard
         sessionRuns={sessionRuns()}
         bot={props.bot}
@@ -1044,23 +1046,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         pending={action.pending() || burningAnnotations()}
         error={action.error() ?? compactAction.error()}
       />
-    </>
+    </Show>
   );
+
+  const share = createBotConversationShare({
+    bot: () => props.bot,
+    session,
+    sessionId: selected,
+    transcript,
+    onNotice: showNotice,
+  });
 
   const renderPrimaryTranscript = () => (
     <>
-      <Show when={needsModelSetup()}>
-        <div class="cold-start-banner" role="status">
-          <span class="cold-start-copy">
-            <Icon name="cpu" />
-            <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
-          </span>
-          <a class="cold-start-link" href={href('settings/models')}>
-            <span>{t('desktop.bots.configureModel')}</span>
-            <Icon name="next" />
-          </a>
-        </div>
-      </Show>
       <BotFindBar
         open={findOpen()}
         query={findQuery()}
@@ -1137,6 +1135,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }}
         onDismissFailedRun={(runId) => setDismissedFailedRunId(runId)}
         onNotice={showNotice}
+        needsModelSetup={needsModelSetup()}
+        share={share}
       />
     </>
   );
@@ -1225,14 +1225,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               onSelect={selectSession}
               onOpenSplit={openSplitSession}
               onStopSession={(sid) => {
-                const sessionActiveRuns = (runs.data() ?? []).filter(
-                  (r) =>
-                    r.request.executor.kind === 'bot' &&
-                    r.request.executor.id === props.bot.id &&
-                    r.request.target.sessionId === sid &&
-                    activeRunStatuses.has(r.status),
-                );
-                const targetRun = sessionActiveRuns.find((r) => r.status !== 'queued') ?? sessionActiveRuns[0];
+                const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);
                 if (targetRun) {
                   void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
                 }
@@ -1456,6 +1449,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onCloseArchiveConfirm={() => setArchiveConfirm(false)}
         deleteConfirm={deleteConfirm()}
         onCloseDeleteConfirm={() => setDeleteConfirm(false)}
+        share={share}
       />
     </>
   );

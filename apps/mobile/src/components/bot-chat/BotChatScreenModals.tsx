@@ -11,10 +11,12 @@ import { BotSearchModal } from '../../features/bots/BotSearchModal';
 import { BotSideQuestionSheet } from '../../features/bots/BotSideQuestionSheet';
 import type {
   MobileBotSummary,
+  MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
+import type { MobileConversationShareController } from '../../features/bots/useMobileConversationShare';
 import type {
   MobileRewindPreview,
   MobileRunInspectDetail,
@@ -47,6 +49,7 @@ import { GroupCreateModal } from '../GroupChatModals';
 import { EntityPermissionSheet } from '../PermissionPolicyPicker';
 import { ScheduleEditorModal } from '../ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../TurnChangesAndDiff';
+import { MobileConversationShareHost } from './MobileConversationShareHost';
 
 export interface BotChatScreenModalsProps {
   botId: string | undefined;
@@ -186,6 +189,8 @@ export interface BotChatScreenModalsProps {
   locationEnabled: boolean;
   onPickAttachment: (kind: 'camera' | 'library' | 'file' | 'clipboard') => void;
   onAttachLocation: (precision: MobileLocationPrecision) => void;
+  shareController?: MobileConversationShareController;
+  onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
 }
 
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
@@ -1037,6 +1042,14 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onPickAttachment={onPickAttachment}
         onAttachLocation={onAttachLocation}
       />
+
+      {props.shareController ? (
+        <MobileConversationShareHost
+          controller={props.shareController}
+          language={language}
+          onResolveImageUri={props.onResolveImageUri}
+        />
+      ) : null}
     </>
   );
 }

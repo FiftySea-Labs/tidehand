@@ -22,6 +22,8 @@ export interface MessageActionBarProps {
   /** Optional stable prefix for E2E testIDs (e.g. `msg-action-${msg.id}`). */
   testIDPrefix?: string;
   onCopied?: () => void;
+  /** Optional custom share handler (e.g. two-choice text / long-image sheet); falls back to OS Share.share. */
+  onShare?: () => void;
   onShareError?: () => void;
   onReply?: () => void;
   onRegenerate?: () => void;
@@ -63,7 +65,9 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       await Clipboard.setStringAsync(clean);
       if (!mountedRef.current) return;
       if (Platform.OS === 'ios') {
-        void Haptics.selectionAsync().catch(() => {});
+        void Haptics.selectionAsync().catch(() => {
+          // Best-effort haptic feedback.
+        });
       }
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -80,13 +84,19 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
   }, [props.onCopied, rawText]);
 
   const handleShare = useCallback(async () => {
+    if (Platform.OS === 'ios') {
+      void Haptics.selectionAsync().catch(() => {
+        // Best-effort haptic feedback.
+      });
+    }
+    if (props.onShare) {
+      props.onShare();
+      return;
+    }
     if (sharingRef.current) return;
     const clean = formatMobileMessageShareText(rawText);
     if (!clean) return;
     sharingRef.current = true;
-    if (Platform.OS === 'ios') {
-      void Haptics.selectionAsync().catch(() => {});
-    }
     try {
       await Share.share(shareTitle ? { message: clean, title: shareTitle } : { message: clean });
     } catch {
@@ -96,7 +106,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
     } finally {
       sharingRef.current = false;
     }
-  }, [props.onShareError, rawText, shareTitle]);
+  }, [props.onShare, props.onShareError, rawText, shareTitle]);
 
   const handleActionPress = useCallback(
     (action: MessageActionBarActionKind) => {

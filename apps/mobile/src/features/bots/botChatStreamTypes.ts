@@ -9,6 +9,7 @@ import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../attention/a
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../files/diffAndFilesStore';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from './botChatStore';
 import type { MobileControlActionRecord } from './controlAndInsightsStore';
+import type { MobileShareSelectionState } from './mobileConversationShareModel';
 import type { MobileStreamingMode } from './modelSelection';
 import type { MobileChatNavController } from './useMobileChatNavigation';
 
@@ -48,6 +49,8 @@ export interface BotChatMessageListProps {
   onEditMessage: (msg: MobileChatMessage) => void;
   onRegenerateMessage: (msg: MobileChatMessage) => void;
   onOpenMessageMore: (msg: MobileChatMessage) => void;
+  onShareMessage?: (msg: MobileChatMessage) => void;
+  shareSelection?: MobileShareSelectionState;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
