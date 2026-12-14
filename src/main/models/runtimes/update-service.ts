@@ -79,6 +79,8 @@ export type RuntimeUpdateServiceOptions = {
   fetchImpl?: typeof fetch;
   isBusy?: () => boolean;
   onChanged?: () => void;
+  /** Invoked non-blockingly after a managed runtime is hot-installed or upgraded. */
+  onRuntimeUpgraded?: (id: ManagedRuntime) => void | Promise<void>;
   startScheduler?: boolean;
   ghTokenProvider?: () => Promise<string | undefined>;
   probeLocalTool?: (id: ToolRuntimeId) => Promise<LocalProbeResult>;
@@ -993,6 +995,13 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     return buildDynamicRuntimeAsset(pinned, dynamic);
   }
 
+  function notifyRuntimeUpgraded(id: ManagedRuntime) {
+    if (!options.onRuntimeUpgraded) return;
+    void Promise.resolve(options.onRuntimeUpgraded(id)).catch(() => {
+      // Best-effort post-upgrade model catalog refresh; never blocks runtime upgrade completion.
+    });
+  }
+
   async function updateRuntime(id: ManagedRuntime, mode: 'latest' | 'pinned' = 'latest'): Promise<ToolRuntimeSnapshot> {
     if (!isManagedRuntime(id)) throw new HostError('INVALID_MODEL_RUNTIME');
     const pinned = pinnedAssets?.[id];
@@ -1009,6 +1018,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       await options.managed.restorePinned(id);
       await inspectSingleLocal(id, true);
       options.onChanged?.();
+      notifyRuntimeUpgraded(id);
       return buildSnapshot(id);
     }
 
@@ -1025,6 +1035,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         await options.managed.installSpecificAsset(id, dynamicRuntimeAsset);
         await inspectSingleLocal(id, true);
         options.onChanged?.();
+        notifyRuntimeUpgraded(id);
         return buildSnapshot(id);
       } catch (error) {
         // Mirror manager.ts latest-first initial install semantics: when no managed
@@ -1046,6 +1057,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         await options.managed.restorePinned(id);
         await inspectSingleLocal(id, true);
         options.onChanged?.();
+        notifyRuntimeUpgraded(id);
         return buildSnapshot(id);
       }
     }
@@ -1055,6 +1067,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       await options.managed.restorePinned(id);
       await inspectSingleLocal(id, true);
       options.onChanged?.();
+      notifyRuntimeUpgraded(id);
       return buildSnapshot(id);
     }
 

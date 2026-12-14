@@ -111,6 +111,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
 
   const [rawQuery, setRawQuery] = createSignal('');
   const [selectedScope, setSelectedScope] = createSignal<SearchScope>('all');
+  const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>('active');
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [ftsHits, setFtsHits] = createSignal<FtsSearchHit[]>([]);
   const [searchingFts, setSearchingFts] = createSignal(false);
@@ -179,8 +180,8 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   // Asynchronous FTS5 full-text search with debounce and stale-request cancellation
   let ftsSeq = 0;
   createEffect(
-    () => ({ term: parsed().query, scope: parsed().scope }),
-    ({ term, scope }) => {
+    () => ({ term: parsed().query, scope: parsed().scope, archive: archiveFilter() }),
+    ({ term, scope, archive }) => {
       const seq = ++ftsSeq;
       if (!isDesktop() || !term || (scope !== 'all' && scope !== 'entities')) {
         setFtsHits([]);
@@ -188,8 +189,9 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
         return;
       }
       setSearchingFts(true);
+      const includeArchived = archive === 'all' ? true : archive === 'archived' ? 'only' : false;
       const timer = setTimeout(() => {
-        void invoke<{ items: FtsSearchHit[] }>('search.global', { query: term, limit: 10 })
+        void invoke<{ items: FtsSearchHit[] }>('search.global', { query: term, limit: 10, includeArchived })
           .then((res) => {
             if (seq === ftsSeq) setFtsHits(res.items ?? []);
           })
@@ -539,6 +541,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
       id: 'entities',
       scopes: ['all', 'entities'],
       searchSync: (input) => {
+        if (archiveFilter() === 'archived') return [];
         const hits: SearchHitItem[] = [];
 
         if (!input.query) {
@@ -705,6 +708,11 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
     { value: 'commands', labelKey: 'desktop.search.scopeCommands' },
     { value: 'entities', labelKey: 'desktop.search.scopeEntities' },
   ];
+  const archiveOptions: { value: 'active' | 'archived' | 'all'; labelKey: DesktopStaticKey }[] = [
+    { value: 'active', labelKey: 'desktop.search.archiveActive' },
+    { value: 'archived', labelKey: 'desktop.search.archiveArchived' },
+    { value: 'all', labelKey: 'desktop.search.archiveAll' },
+  ];
 
   return (
     <>
@@ -761,6 +769,25 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
                       onClick={() => {
                         if (parsed().explicitPrefix) setRawQuery(parsed().query);
                         setSelectedScope(opt.value);
+                        setActiveIndex(0);
+                        inputEl?.focus();
+                      }}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  )}
+                </For>
+                <span class="unified-scope-sep" aria-hidden="true" />
+                <For each={archiveOptions}>
+                  {(opt) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      data-archive-filter={opt.value}
+                      class="unified-scope-pill"
+                      aria-selected={archiveFilter() === opt.value ? 'true' : 'false'}
+                      onClick={() => {
+                        setArchiveFilter(opt.value);
                         setActiveIndex(0);
                         inputEl?.focus();
                       }}

@@ -244,6 +244,7 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['manage_group_chat', () => 'Manage group chat'],
   ['channel_list_targets', () => 'List external IM targets'],
   ['channel_send_message', () => 'Send external IM message'],
+  ['channel_send_file', () => 'Send external IM file'],
   ['proactive_emit_feedback', () => 'Share proactive update'],
   ['proactive_queue_briefing', () => 'Queue for next briefing'],
   ['proactive_stay_silent', () => 'Stay silent (no update)'],

@@ -98,20 +98,29 @@ function driverOverrideValue(key: string): string {
 
 const INERT_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
+export interface StaticSafeGitArgsOptions {
+  /**
+   * When true, enables Git's built-in fsmonitor daemon (`core.fsmonitor=true`) for hot
+   * interactive checks while still overriding any untrusted repository `core.fsmonitor`
+   * hook script. Cold read-only scans keep fsmonitor disabled by default.
+   */
+  allowBuiltinFsmonitor?: boolean;
+}
+
 /**
  * Builds lightweight static Git `-c` isolation arguments requiring no temporary
- * files, disabling repository hooks, filesystem monitors, external diff/pager,
- * SSH/ext protocols, credential helpers, and LFS filters.
+ * files, disabling repository hooks, external diff/pager, SSH/ext protocols,
+ * credential helpers, LFS filters, and (by default) filesystem monitors.
  */
-export function buildStaticSafeGitArgs(): string[] {
+export function buildStaticSafeGitArgs(options?: StaticSafeGitArgsOptions): string[] {
+  const fsmonitorArgs = options?.allowBuiltinFsmonitor
+    ? ['-c', 'core.fsmonitor=true']
+    : ['-c', 'core.fsmonitor=false', '-c', 'core.useBuiltinFSMonitor=false'];
   return [
     '--no-pager',
     '-c',
     `core.hooksPath=${INERT_HOOKS_PATH}`,
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'core.useBuiltinFSMonitor=false',
+    ...fsmonitorArgs,
     '-c',
     'core.pager=cat',
     '-c',

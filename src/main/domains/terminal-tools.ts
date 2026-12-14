@@ -3,10 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
-import {
-  buildDesktopInputShellBlockedDetails,
-  detectDesktopInputShellBypass,
-} from '../capabilities/desktop-input-guard';
+import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -1035,14 +1032,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     const effectiveDataRoot = dataRoot ?? session.dataRoot;
     const payloads = session.stdinLineBuffer ? [parsed.data, session.stdinLineBuffer + parsed.data] : [parsed.data];
 
-    // Enforce desktop-input guard before writing to terminal stdin when computer use is disabled.
-    if (!session.computerUseEnabled) {
-      for (const payload of payloads) {
-        const bypassMatch = detectDesktopInputShellBypass(payload);
-        if (bypassMatch)
-          throw new HostError('DESKTOP_INPUT_SHELL_BLOCKED', buildDesktopInputShellBlockedDetails(bypassMatch));
-      }
-    }
+    assertTerminalPayloadShellGuards(payloads, session.computerUseEnabled);
 
     // Hard self-protection invariant: unsandboxed terminal stdin may never reference TideHand dataRoot.
     const refsDataRoot = payloads.some((p) =>

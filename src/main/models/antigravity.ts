@@ -116,6 +116,15 @@ function extractFirstGoogleOAuthUrl(raw: string): string | undefined {
 
 const DEFAULT_ANTIGRAVITY_MODELS: ListedModel[] = [
   {
+    modelId: 'gemini-4-neon',
+    name: 'Gemini 4 Neon',
+    modelKey: 'antigravity/gemini-4-neon',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+    images: true,
+  },
+  {
     modelId: 'gemini-3-pro-high',
     name: 'Gemini 3 Pro (High)',
     modelKey: 'antigravity/gemini-3-pro-high',

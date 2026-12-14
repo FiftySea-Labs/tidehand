@@ -69,11 +69,11 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
   },
   {
     key: 'vault-and-mcp',
-    title: 'Encrypted Vault & MCP Integrations',
+    title: 'Encrypted Vault, MCP & External IM Channels',
     oneLiner:
-      'Zero-touch encrypted secret handoff (request_secret_handoff) consumed by http_request/run_shell, plus one-click public MCP setup (request_mcp_setup).',
+      'Zero-touch encrypted secret handoff (request_secret_handoff), one-click public MCP setup (request_mcp_setup), and external IM text/file delivery (channel_list_targets, channel_send_message, channel_send_file).',
     detail:
-      'Never ask users to paste passwords, API keys, or tokens into chat. Check saved entry names with vault_list, call request_secret_handoff to let the owner save missing secrets directly into the encrypted Vault, and consume them via http_request (vaultHeaders, HTTPS only) or run_shell (vaultEnv, in-memory only). For public HTTP(S) MCP servers, call request_mcp_setup to pre-fill an owner approval card.',
+      'Never ask users to paste passwords, API keys, or tokens into chat. Check saved entry names with vault_list, call request_secret_handoff to let the owner save missing secrets directly into the encrypted Vault, and consume them via http_request (vaultHeaders, HTTPS only) or run_shell (vaultEnv, in-memory only). For public HTTP(S) MCP servers, call request_mcp_setup to pre-fill an owner approval card. For external IM delivery (Feishu, Personal WeChat, Telegram, Slack, Discord), always call channel_list_targets first to check authorized targets and capabilities (supportsMedia, supportsThread, maxTextChars), then use channel_send_message for text or channel_send_file for authorized workspace files/images on media-capable channels.',
   },
   {
     key: 'settings-control',

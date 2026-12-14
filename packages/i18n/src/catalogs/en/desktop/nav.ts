@@ -73,6 +73,8 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.permanentlyDeleteThisRemovesAll':
     'Permanently delete "{name}"? This removes all group conversations and cannot be undone. Member BOTs themselves remain intact.',
   'desktop.nav.pinToTop': 'Pin to top',
+  'desktop.nav.markAsUnread': 'Mark as unread',
+  'desktop.nav.markedAsUnread': 'Marked as unread',
   'desktop.nav.pinned': 'Pinned',
   'desktop.nav.productReview': 'Product Review',
   'desktop.nav.readOnlyAccess': 'Read-only access',

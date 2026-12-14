@@ -16,7 +16,11 @@ import {
   MANAGE_BOT_GROUP_SPEC,
   UPDATE_BOT_SPEC,
 } from '../bot-lifecycle-tools';
-import { CHANNEL_LIST_TARGETS_SPEC, CHANNEL_SEND_MESSAGE_SPEC } from '../channel-outbound-tools';
+import {
+  CHANNEL_LIST_TARGETS_SPEC,
+  CHANNEL_SEND_FILE_SPEC,
+  CHANNEL_SEND_MESSAGE_SPEC,
+} from '../channel-outbound-tools';
 import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
@@ -169,6 +173,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     // External Channels
     CHANNEL_LIST_TARGETS_SPEC,
     CHANNEL_SEND_MESSAGE_SPEC,
+    CHANNEL_SEND_FILE_SPEC,
     // Office Deliverables
     DOCS_INSPECT_PDF_SPEC,
     DOCS_READ_SHEET_SPEC,

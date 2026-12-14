@@ -45,6 +45,7 @@ export interface EntityActionsContextValue {
   openDeleteFlow: (flowId: string) => void;
   openArchiveGroupChat: (groupChatId: string) => void;
   openDeleteGroupChat: (groupChatId: string) => void;
+  markUnread: (kind: 'bot' | 'group', id: string, sessionId?: string) => void;
 }
 
 const EntityActionsContext = createContext<EntityActionsContextValue | null>(null);
@@ -68,6 +69,7 @@ export function EntityActionsProvider(
     onAssignBotGroup: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => void;
     onAssignFlowGroup: (flowId: string, groupId: string | null) => void;
     onCreateGroup: (kind: 'bot' | 'flow') => void;
+    onMarkUnread?: (kind: 'bot' | 'group', id: string, sessionId?: string) => void;
   }>,
 ) {
   const { t } = usePreferences();
@@ -229,6 +231,24 @@ export function EntityActionsProvider(
     openDeleteFlow,
     openArchiveGroupChat: (groupChatId) => setArchivingGroupId(groupChatId),
     openDeleteGroupChat,
+    markUnread: (kind, id, sessionId) => {
+      if (props.onMarkUnread) {
+        props.onMarkUnread(kind, id, sessionId);
+        return;
+      }
+      const rpc = kind === 'bot' ? 'conversations.markUnread' : 'groupChats.sessions.markUnread';
+      const payload =
+        kind === 'bot'
+          ? { botId: id, ...(sessionId ? { sessionId } : {}) }
+          : { groupChatId: id, ...(sessionId ? { groupSessionId: sessionId } : {}) };
+      void quickAction.execute(
+        () => invoke(rpc, payload),
+        () => {
+          refreshHostViews();
+          toast.neutral(t('desktop.nav.markedAsUnread'));
+        },
+      );
+    },
   };
 
   return (

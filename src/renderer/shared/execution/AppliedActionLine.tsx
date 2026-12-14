@@ -17,12 +17,14 @@ import {
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
-import type { Bot } from '../../features/bots/live-types';
+import type { Bot, Memory } from '../../features/bots/live-types';
+import { MemoryEditorModal } from '../../features/bots/memory/MemoryEditorModal';
 import type { BrowserSettingsState, ComputerUseSettingsState } from '../../features/settings/capability-types';
 import { useI18n } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { toast } from '../../ui/toast';
 
 const ENTITY_ROUTE_RE = /^(?:bots|flows)\/[A-Za-z0-9._-]+$/;
 const LONG_LIST_COLLAPSE_THRESHOLD = 6;
@@ -107,6 +109,7 @@ export function AppliedActionList(props: {
   bot?: Bot;
   isLatestAssistant?: boolean;
   onReadyContinue?: (promptText: string) => void;
+  onInspectMemory?: (item: ControlActionRecord) => void;
 }) {
   const { t, language } = useI18n();
   const remote = useRemoteContext();
@@ -114,6 +117,10 @@ export function AppliedActionList(props: {
   const [expanded, setExpanded] = createSignal(false);
   const [pendingActionId, setPendingActionId] = createSignal<string | null>(null);
   const [continuedIds, setContinuedIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [editingMemory, setEditingMemory] = createSignal<{ botId: string; memory: Memory } | undefined>();
+  const [inspectingMemoryId, setInspectingMemoryId] = createSignal<string | null>(null);
+  const lifecycleSupported = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('memory-lifecycle-v1'));
 
   const partitioned = createMemo(() => partitionControlActions(props.actions));
   const changeActions = () => partitioned().changeActions;
@@ -225,6 +232,36 @@ export function AppliedActionList(props: {
     go(path);
   }
 
+  async function handleInspectMemory(item: ControlActionRecord) {
+    if (props.disabled || item.undone || item.kind !== 'save_memory' || !remote.canManage()) return;
+    if (props.onInspectMemory) {
+      props.onInspectMemory(item);
+      return;
+    }
+    if (inspectingMemoryId()) return;
+    setInspectingMemoryId(item.id);
+    try {
+      const rows = await invoke<Memory[]>('memory.list', { botId: item.botId });
+      const matched = Array.isArray(rows)
+        ? rows.find((row) => row.id === item.targetId && row.status !== 'retired')
+        : undefined;
+      if (!matched) {
+        toast.info(t('desktop.execution.action.memoryUnavailable'), {
+          id: `memory-missing-${item.targetId}`,
+        });
+        return;
+      }
+      setEditingMemory({ botId: item.botId, memory: matched });
+    } catch {
+      // Handle deleted/merged or unreachable memory gracefully without breaking the transcript.
+      toast.info(t('desktop.execution.action.memoryUnavailable'), {
+        id: `memory-missing-${item.targetId}`,
+      });
+    } finally {
+      setInspectingMemoryId((cur) => (cur === item.id ? null : cur));
+    }
+  }
+
   function renderChangeRow(getItem: () => ControlActionRecord, single: boolean) {
     const navTarget = () => (!getItem().undone ? resolveActionNavigation(getItem()) : undefined);
     const domain = () => resolveControlActionDomain(getItem().kind);
@@ -258,6 +295,16 @@ export function AppliedActionList(props: {
                 {t(target().labelKey)}
               </button>
             )}
+          </Show>
+          <Show when={getItem().kind === 'save_memory' && !getItem().undone && !props.disabled && remote.canManage()}>
+            <button
+              type="button"
+              class="applied-action-link-btn"
+              disabled={inspectingMemoryId() === getItem().id}
+              onClick={() => void handleInspectMemory(getItem())}
+            >
+              {t('desktop.execution.action.viewEdit')}
+            </button>
           </Show>
           <Show
             when={!getItem().undone}
@@ -381,6 +428,20 @@ export function AppliedActionList(props: {
         <For each={linkActions()}>{(item) => renderLinkRow(item)}</For>
 
         <ErrorNotice error={undoAction.error()} />
+
+        <Show when={editingMemory()}>
+          {(target) => (
+            <MemoryEditorModal
+              botId={target().botId}
+              memory={target().memory}
+              lifecycleSupported={lifecycleSupported()}
+              onClose={() => {
+                setEditingMemory(undefined);
+                refreshHostViews();
+              }}
+            />
+          )}
+        </Show>
       </div>
     </Show>
   );

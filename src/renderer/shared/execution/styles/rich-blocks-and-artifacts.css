@@ -80,6 +80,16 @@
   overflow: auto;
   background: var(--surface);
 }
+.artifact-static-svg-stage.is-light-canvas {
+  padding: 14px;
+  background: var(--surface);
+}
+.artifact-static-svg-stage.is-light-canvas .artifact-static-svg-img {
+  background: var(--svg-light-canvas);
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+}
 .artifact-static-svg-stage.is-modal {
   max-height: 76vh;
   padding: 24px;

@@ -1,22 +1,44 @@
 import { createHash } from 'node:crypto';
 import type { Data, ToolDefinition } from '../../../shared/host';
 import { encodeToolWireName } from '../tool-wire-names';
-import { record } from '../types';
 
 export const DESCRIBE_TOOL_NAME = 'tidehand_describe_tool';
 export const RUN_TOOL_NAME = 'tidehand_run_tool';
 
-export function parseArgumentsRecord(value: unknown): Data {
+export type ParsedArgumentsRecordResult = { ok: true; value: Data } | { ok: false; error: string };
+
+/**
+ * Strictly parses `tool_call.arguments` into a plain JSON object record, rejecting malformed JSON
+ * strings or non-plain-object payloads (arrays, primitives, null) instead of silently substituting `{}`.
+ */
+export function parseArgumentsRecordStrict(value: unknown): ParsedArgumentsRecordResult {
+  if (value === undefined) return { ok: true, value: {} };
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    if (!trimmed) return {};
+    if (!trimmed) return { ok: true, value: {} };
     try {
-      return record(JSON.parse(trimmed));
-    } catch {
-      return {};
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'INVALID_TOOL_ARGUMENTS: tool_call.arguments must be a JSON object.' };
+      }
+      return { ok: true, value: parsed as Data };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: `INVALID_TOOL_ARGUMENTS: tool_call.arguments is not valid JSON (${detail}).`,
+      };
     }
   }
-  return record(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, error: 'INVALID_TOOL_ARGUMENTS: tool_call.arguments must be a plain JSON object.' };
+  }
+  return { ok: true, value: value as Data };
+}
+
+export function parseArgumentsRecord(value: unknown): Data {
+  const parsed = parseArgumentsRecordStrict(value);
+  return parsed.ok ? parsed.value : {};
 }
 
 export function formatBridgeErrorText(payload: Data): string {

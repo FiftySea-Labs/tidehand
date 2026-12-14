@@ -31,6 +31,7 @@ import type { ChatGptSiwcService } from './chatgpt-siwc';
 import { buildEmergencyOverflowMessages, estimatePromptPayloadTokens } from './dispatch-overflow';
 import {
   assembleDispatchAttemptMessages,
+  assertVisionCapabilityBeforeSend,
   attachDispatchedWarmSnapshot,
   authorizeModelHandoffSwitch,
   buildBoundedHandoffMessages,
@@ -546,6 +547,7 @@ export async function dispatch(
       handoffMessages,
       historySince,
     });
+    assertVisionCapabilityBeforeSend(prepared, messages, connection, model);
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);

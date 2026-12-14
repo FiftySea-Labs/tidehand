@@ -1,3 +1,4 @@
+import { isThemeAwareSvgMarkup } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -31,7 +32,7 @@ export function HtmlArtifactFrame(props: {
   onNotice?: (text: string) => void;
 }) {
   const { t } = usePreferences();
-  const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
+  const { resolved: appearanceResolved, scheme, themeSignature } = useResolvedTheme();
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
   const [userToggledView, setUserToggledView] = createSignal(false);
   const [height, setHeight] = createSignal(
@@ -51,6 +52,9 @@ export function HtmlArtifactFrame(props: {
   let lastMessagePromptAt = 0;
 
   const useStaticSvgImg = createMemo(() => props.lang === 'svg' && !staticSvgError() && isStaticSvgMarkup(props.html));
+  const useLightSvgCanvas = createMemo(
+    () => useStaticSvgImg() && scheme() === 'dark' && !isThemeAwareSvgMarkup(props.html),
+  );
   const staticSvgDataUrl = createMemo(() => {
     if (!useStaticSvgImg()) return undefined;
     let svg = props.html.trim();
@@ -328,7 +332,7 @@ export function HtmlArtifactFrame(props: {
             fallback={
               <Show when={!expanded() && staticSvgDataUrl()}>
                 {(src) => (
-                  <div class="artifact-static-svg-stage">
+                  <div class={['artifact-static-svg-stage', { 'is-light-canvas': useLightSvgCanvas() }]}>
                     <img
                       src={src()}
                       alt={props.title}
@@ -363,7 +367,7 @@ export function HtmlArtifactFrame(props: {
           <Show
             when={!useStaticSvgImg()}
             fallback={
-              <div class="artifact-static-svg-stage is-modal">
+              <div class={['artifact-static-svg-stage is-modal', { 'is-light-canvas': useLightSvgCanvas() }]}>
                 <img
                   src={staticSvgDataUrl()}
                   alt={props.title}

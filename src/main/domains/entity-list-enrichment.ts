@@ -142,6 +142,105 @@ export function withSessionReadCursor<T extends { lastReadAt?: number; readByPri
 }
 
 /**
+ * Rewinds the caller principal's read cursor immediately before `latestReplyAt`
+ * so a settled read conversation becomes unread again for that principal only.
+ */
+export function withSessionMarkedUnread<T extends { lastReadAt?: number; readByPrincipal?: Record<string, number> }>(
+  sess: T,
+  principalId: string,
+  latestReplyAt: number | undefined,
+): T {
+  if (!latestReplyAt || latestReplyAt <= 0) return sess;
+  const rewound = Math.max(0, latestReplyAt - 1);
+  return {
+    ...sess,
+    ...(principalId === OWNER_PRINCIPAL_ID ? { lastReadAt: rewound } : {}),
+    readByPrincipal: { ...(sess.readByPrincipal ?? {}), [principalId]: rewound },
+  };
+}
+
+/**
+ * Updates a group session's caller-scoped read cursor (either marking read or rewinding unread).
+ */
+export function applyGroupSessionReadState<T extends GroupSessionLike>(
+  store: Store,
+  table: string,
+  groupChatId: string,
+  explicitSessionId: string | undefined,
+  getGroupSession: (groupChatId: string, groupSessionId: string) => T,
+  principalId: string,
+  mode: 'read' | 'unread',
+): T | undefined {
+  const session = explicitSessionId
+    ? getGroupSession(groupChatId, explicitSessionId)
+    : store
+        .list<T>(table)
+        .filter((s) => s.groupChatId === groupChatId && !s.archived && Boolean(s.lastBotMessageAt))
+        .sort((a, b) => (b.lastBotMessageAt ?? 0) - (a.lastBotMessageAt ?? 0))[0];
+  if (!session) return undefined;
+  const next =
+    mode === 'read'
+      ? withSessionReadCursor(session, principalId, session.lastBotMessageAt)
+      : withSessionMarkedUnread(session, principalId, session.lastBotMessageAt);
+  return store.put<T>(table, next);
+}
+
+/**
+ * Executes a `groupChats.sessions.markRead` or `groupChats.sessions.markUnread` RPC
+ * with caller-principal isolation and optional session-id fallback for unread marking.
+ */
+export function handleGroupSessionReadRpc<T extends GroupSessionLike, R>(
+  deps: {
+    store: Store;
+    table: string;
+    parseId: (value: unknown, field: string, max: number) => string;
+    getGroupSession: (groupChatId: string, groupSessionId: string) => T;
+    onChanged?: (groupChatId: string, groupSessionId: string) => void;
+    sanitize: (session: T) => R;
+  },
+  input: Data,
+  mode: 'read' | 'unread',
+): R | undefined {
+  const groupChatId = deps.parseId(input.groupChatId ?? input.id, 'groupChatId', 200);
+  const rawSessionId = input.groupSessionId ?? input.sessionId;
+  const groupSessionId =
+    mode === 'read'
+      ? deps.parseId(rawSessionId, 'groupSessionId', 200)
+      : typeof rawSessionId === 'string' && rawSessionId.trim()
+        ? rawSessionId.trim()
+        : undefined;
+  const callerPrincipalId = resolveCallerPrincipalId(input);
+  const updated = deps.store.transaction(() =>
+    applyGroupSessionReadState(
+      deps.store,
+      deps.table,
+      groupChatId,
+      groupSessionId,
+      deps.getGroupSession,
+      callerPrincipalId,
+      mode,
+    ),
+  );
+  if (updated) deps.onChanged?.(groupChatId, updated.id);
+  return updated ? deps.sanitize(updated) : undefined;
+}
+
+export function createGroupSessionReadHandlers<T extends GroupSessionLike, R>(
+  store: Store,
+  table: string,
+  parseId: (value: unknown, field: string, max: number) => string,
+  getGroupSession: (groupChatId: string, groupSessionId: string) => T,
+  sanitize: (session: T) => R,
+  onChanged?: (groupChatId: string, groupSessionId: string) => void,
+): Record<'groupChats.sessions.markRead' | 'groupChats.sessions.markUnread', (input: Data) => R | undefined> {
+  const deps = { store, table, parseId, getGroupSession, sanitize, onChanged };
+  return {
+    'groupChats.sessions.markRead': (input) => handleGroupSessionReadRpc(deps, input, 'read'),
+    'groupChats.sessions.markUnread': (input) => handleGroupSessionReadRpc(deps, input, 'unread'),
+  };
+}
+
+/**
  * Counts unread chat sessions for a single BOT under strict M18 principal/session ACL rules.
  */
 export function countUnreadForBotPrincipal(

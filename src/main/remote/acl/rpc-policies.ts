@@ -664,6 +664,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.exportMarkdown': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
     'conversations.deletePreview': { kind: 'session', requireWrite: true, requireNonEmptyIds: true },
     'conversations.markRead': { kind: 'session', requireWrite: false },
+    'conversations.markUnread': { kind: 'session', requireWrite: false },
     'conversations.delete': { kind: 'custom', evaluate: evalConversationDeletePolicy },
     'conversations.deleteMessage': { kind: 'custom', evaluate: evalConversationDeleteMessagePolicy },
     'conversations.setPinned': {
@@ -700,6 +701,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'groupChats.sessions.list': { kind: 'group_read' },
     'groupChats.messages.page': { kind: 'group_session', requireWrite: false },
     'groupChats.sessions.markRead': { kind: 'group_session', requireWrite: false },
+    'groupChats.sessions.markUnread': { kind: 'group_session', requireWrite: false },
     'groupChats.sessions.rename': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
     'groupChats.sessions.setPinned': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
     'groupChats.sessions.archive': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },

@@ -574,6 +574,8 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       principalPolicy: runPolicy,
       trustedAutoApprove: ctx.trustedAutoApprove,
       channelBridge: extras?.getChannelBridge?.(),
+      activeGrants: effectiveReadGrants,
+      dataRoot: extras?.dataRoot,
       approve: async (toolName, previewPayload, options) => {
         await approve(execution, toolName, previewPayload, undefined, options);
       },

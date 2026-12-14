@@ -984,7 +984,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const displayName =
         (rawCustomName ? sanitizeSkillMetadataText(rawCustomName).slice(0, 120) : '') || inspected.name;
       const targetDir = resolveManagedSkillTargetDir(options.dataRoot, slug);
-      verifyManagedTargetDir(targetDir, slug);
+      const existingManaged = verifyManagedTargetDir(targetDir, slug);
+      if (existingManaged && input.overwrite !== true) {
+        throw new HostError('SKILL_OVERWRITE_REQUIRED', { slug, targetPath: targetDir });
+      }
       const stagingDir = join(dirname(targetDir), `.staging-zip-${slug}-${randomUUID()}`);
       let realTargetDir: string;
       try {

@@ -10,17 +10,29 @@
  *   deliver autonomously ONLY to an owner DM whose channel explicitly enabled `pushSchedules`.
  */
 
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { normalizeScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
-import { isChannelScheduleBroadcastEnabled, type ChannelRecord } from '../channels/types';
+import {
+  isChannelScheduleBroadcastEnabled,
+  resolveChannelTargetCapabilities,
+  type ChannelRecord,
+  type ChannelTargetCapabilities,
+} from '../channels/types';
 import { parseChannelDmPurposeRef } from '../channels/schedule-delivery-helpers';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import { resolveAuthorizedFileForExport } from './attach-file-tool';
+import { classifyAttachment } from './attachments';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
+import type { ReadGrantRow } from './workspace-tools';
+
+const DEFAULT_MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024;
 
 export interface ChannelOutboundTarget {
   channelId: string;
@@ -31,6 +43,7 @@ export interface ChannelOutboundTarget {
   chatType: 'owner_dm' | 'group';
   label: string;
   pushSchedules: boolean;
+  capabilities?: ChannelTargetCapabilities;
 }
 
 export interface ChannelBridge {
@@ -41,6 +54,16 @@ export interface ChannelBridge {
     text: string;
     runId?: string;
     threadId?: string;
+  }): Promise<{ delivered: boolean; messageId?: string; channelId: string; chatId: string }>;
+  sendFile?(params: {
+    channelId: string;
+    chatId: string;
+    bytes: Buffer;
+    fileName: string;
+    mimeType?: string;
+    kind?: 'image' | 'file';
+    caption?: string;
+    runId?: string;
   }): Promise<{ delivered: boolean; messageId?: string; channelId: string; chatId: string }>;
 }
 
@@ -62,13 +85,31 @@ export const channelSendMessageSchema = z.strictObject({
     .describe('Message text to send (automatically redacted for secrets before transmission).'),
 });
 
+export const channelSendFileSchema = z.strictObject({
+  channelId: z.string().trim().min(1).max(200).describe('Connected channel ID from channel_list_targets.'),
+  chatId: z.string().trim().min(1).max(200).describe('Authorized destination chatId from channel_list_targets.'),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .describe('Workspace-relative or authorized absolute path of the file to send.'),
+  name: z.string().trim().min(1).max(180).optional().describe('Optional friendly display filename.'),
+  caption: z
+    .string()
+    .trim()
+    .max(1000)
+    .optional()
+    .describe('Optional accompanying caption (automatically redacted for secrets).'),
+});
+
 export const CHANNEL_LIST_TARGETS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'channel_list_targets',
   domain: 'channel',
   description:
-    'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom, Personal WeChat) and their authorized destination chatIds (owner DM and bound groups; read-only).',
+    'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom, Personal WeChat), their authorized destination chatIds, and per-target delivery capabilities (supportsMedia, supportsThread, maxTextChars; read-only).',
   guidance:
-    'Always call channel_list_targets before channel_send_message to discover valid channelId and authorized chatId pairs.',
+    'Always call channel_list_targets before channel_send_message or channel_send_file to discover valid channelId, authorized chatId, and media capability.',
   searchAlias:
     'channel_list_targets list im channels feishu telegram slack discord dingtalk wecom weixin wechat 外部通道 飞书 微信 列表',
   schema: channelListTargetsSchema,
@@ -92,9 +133,25 @@ export const CHANNEL_SEND_MESSAGE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
+export const CHANNEL_SEND_FILE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'channel_send_file',
+  domain: 'channel',
+  description:
+    'Send an authorized workspace file or image to an external IM channel target that supports media (e.g. Feishu, Personal WeChat) with sensitive-path blocking, O_NOFOLLOW verification, size bounds, and L2 confirmation.',
+  guidance:
+    'Call channel_list_targets first and check capabilities.supportsMedia before calling channel_send_file. Never send credentials, .env files, or secrets.',
+  searchAlias:
+    'channel_send_file send file media attachment image pdf im feishu weixin wechat 发送文件 发附件 发图片 飞书 微信',
+  schema: channelSendFileSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
 export const CHANNEL_OUTBOUND_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   CHANNEL_LIST_TARGETS_SPEC,
   CHANNEL_SEND_MESSAGE_SPEC,
+  CHANNEL_SEND_FILE_SPEC,
 ];
 
 export const CHANNEL_OUTBOUND_TOOL_NAMES = new Set(CHANNEL_OUTBOUND_TOOL_SPECS.map((spec) => spec.name));
@@ -163,6 +220,8 @@ export interface ExecuteChannelOutboundDeps {
   principalPolicy?: PrincipalAclPolicy;
   trustedAutoApprove?: boolean;
   channelBridge?: ChannelBridge;
+  activeGrants?: readonly ReadGrantRow[];
+  dataRoot?: string;
   approve: (
     toolName: string,
     previewPayload: Data,
@@ -173,6 +232,149 @@ export interface ExecuteChannelOutboundDeps {
       approvalType?: string;
     },
   ) => Promise<void>;
+}
+
+function enrichTargetCapabilities(target: ChannelOutboundTarget): ChannelOutboundTarget & {
+  capabilities: ChannelTargetCapabilities;
+} {
+  return {
+    ...target,
+    capabilities: target.capabilities ?? resolveChannelTargetCapabilities(target.platform),
+  };
+}
+
+function readOutboundFileNoFollow(realPath: string, maxBytes: number): Buffer {
+  const noFollowFlag = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+  let fd: number | undefined;
+  try {
+    fd = openSync(realPath, fsConstants.O_RDONLY | noFollowFlag);
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new HostError('RESOURCE_UNREADABLE', { reason: 'Target path is not a regular file.' });
+    }
+    if (st.size > maxBytes) {
+      throw new HostError('RESOURCE_TOO_LARGE', { size: st.size, maxBytes });
+    }
+    return readFileSync(fd);
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE', { reason: 'Symlink target rejected by O_NOFOLLOW.' });
+    }
+    throw new HostError('RESOURCE_UNREADABLE', {
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best-effort descriptor cleanup.
+      }
+    }
+  }
+}
+
+async function executeChannelSendFile(deps: ExecuteChannelOutboundDeps): Promise<Data> {
+  const { execution, name, input, intent, principalPolicy, trustedAutoApprove, channelBridge, approve } = deps;
+  const parsed = parseToolArguments(name, channelSendFileSchema, input, CHANNEL_SEND_FILE_SPEC.inputSchema);
+  const targets = channelBridge!.listTargets().map(enrichTargetCapabilities);
+  const matched = targets.find((t) => t.channelId === parsed.channelId && t.chatId === parsed.chatId);
+  if (!matched) {
+    throw new HostError('CHANNEL_TARGET_UNAUTHORIZED', {
+      channelId: parsed.channelId,
+      chatId: parsed.chatId,
+      reason: 'Destination is not an authorized target of an enabled channel. Call channel_list_targets first.',
+    });
+  }
+  if (!matched.capabilities.supportsMedia || typeof channelBridge!.sendFile !== 'function') {
+    throw new HostError('CHANNEL_MEDIA_UNSUPPORTED', {
+      channelId: matched.channelId,
+      platform: matched.platform,
+      reason: `Channel platform "${matched.platform}" does not support outbound file delivery.`,
+    });
+  }
+
+  const resolved = await resolveAuthorizedFileForExport(
+    deps.store,
+    execution,
+    deps.activeGrants ?? [],
+    parsed.path,
+    principalPolicy,
+    deps.dataRoot,
+  );
+  const maxBytes = matched.capabilities.maxMediaBytes ?? DEFAULT_MAX_OUTBOUND_FILE_BYTES;
+  if (resolved.bytes > maxBytes) {
+    throw new HostError('RESOURCE_TOO_LARGE', { size: resolved.bytes, maxBytes });
+  }
+
+  const displayName = (parsed.name ? basename(parsed.name) : basename(resolved.realPath)).slice(0, 180) || 'file';
+  const safeCaption = parsed.caption ? redactOutboundText(parsed.caption) : undefined;
+  const classified = classifyAttachment(displayName);
+  const mediaKind: 'image' | 'file' = classified.kind === 'image' ? 'image' : 'file';
+
+  const run = execution.run;
+  const isUnattendedScheduleOrFlow =
+    run.request.executor.kind === 'flow' ||
+    run.request.trigger === 'schedule' ||
+    run.request.trigger === 'schedule_trial';
+
+  if (isUnattendedScheduleOrFlow) {
+    if (!isUnattendedChannelSendAuthorized(deps.store, run, matched)) {
+      throw new HostError('CHANNEL_PUSH_NOT_PERMITTED', {
+        channelId: matched.channelId,
+        chatType: matched.chatType,
+        reason:
+          'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM explicitly authorized on the schedule or channel.',
+      });
+    }
+  } else if (shouldRequireToolApproval({ approvalTier: CHANNEL_SEND_FILE_SPEC.approvalTier, trustedAutoApprove })) {
+    await approve(
+      name,
+      {
+        platform: matched.platform,
+        channelName: matched.channelName,
+        destination: matched.label,
+        chatType: matched.chatType,
+        fileName: displayName,
+        path: resolved.relPath,
+        bytes: resolved.bytes,
+        ...(safeCaption ? { captionPreview: safeCaption.slice(0, 240) } : {}),
+      },
+      {
+        destinationOverride: `${matched.platform} · ${matched.label}`,
+        sensitiveReason: 'EXTERNAL_CHANNEL_FILE_SEND_CONFIRMATION',
+        riskLevel: matched.chatType === 'group' ? 'high' : 'medium',
+        approvalType: 'external_channel',
+      },
+    );
+  }
+
+  const bytes = readOutboundFileNoFollow(resolved.realPath, maxBytes);
+  intent();
+  const sent = await channelBridge!.sendFile({
+    channelId: matched.channelId,
+    chatId: matched.chatId,
+    bytes,
+    fileName: displayName,
+    mimeType: classified.mimeType,
+    kind: mediaKind,
+    ...(safeCaption ? { caption: safeCaption } : {}),
+    runId: run.id,
+  });
+
+  return {
+    delivered: sent.delivered,
+    channelId: sent.channelId,
+    channelName: matched.channelName,
+    platform: matched.platform,
+    chatId: sent.chatId,
+    chatType: matched.chatType,
+    fileName: displayName,
+    bytes: bytes.length,
+    ...(sent.messageId ? { messageId: sent.messageId } : {}),
+  };
 }
 
 export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDeps): Promise<Data> {
@@ -193,13 +395,17 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
 
   if (name === CHANNEL_LIST_TARGETS_SPEC.name) {
     const parsed = parseToolArguments(name, channelListTargetsSchema, input, CHANNEL_LIST_TARGETS_SPEC.inputSchema);
-    const all = channelBridge.listTargets();
+    const all = channelBridge.listTargets().map(enrichTargetCapabilities);
     const filtered = parsed.platform ? all.filter((t) => t.platform === parsed.platform) : all;
     intent();
     return {
       targets: filtered,
       count: filtered.length,
     };
+  }
+
+  if (name === CHANNEL_SEND_FILE_SPEC.name) {
+    return executeChannelSendFile(deps);
   }
 
   // channel_send_message

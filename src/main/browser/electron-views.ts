@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { BrowserTabSummary, BrowserTakeoverState, BrowserWindowController, ResolvedBrowserProfile } from './types';
+import { throttleIdleWebContents } from './background-input';
 import type { NormalizedImportCookie } from './cookie-import';
 import {
   BrowserHintRequests,
@@ -886,9 +887,8 @@ export function createElectronBrowserController(options?: {
           !entry.view.webContents.isDestroyed()
         ) {
           entry.hasUnsentDraft = await probeWebContentsHasUnsentDraft(entry.view.webContents);
-          if (!disposed && views.has(entry.tabId) && !entry.view.webContents.isDestroyed()) {
+          if (await throttleIdleWebContents(entry.view.webContents, () => !disposed && views.has(entry.tabId))) {
             entry.throttled = true;
-            entry.view.webContents.setBackgroundThrottling(true);
           }
         }
       }

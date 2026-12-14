@@ -65,6 +65,7 @@ import {
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
+import { createBotOlderPagesReclaim, isUncertainSteerError, observeHostWidth } from './page/older-pages-reclaim';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
@@ -83,13 +84,6 @@ import type {
 } from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
-
-const UNCERTAIN_STEER_ERROR_RE =
-  /^(?:TRANSPORT_(?:CLOSED|ABORTED|DISCONNECTED)|SESSION_CLOSED|RPC_TIMEOUT|TIMEOUT|REMOTE_RESULT_UNKNOWN|HOST_OFFLINE|REMOTE_(?:HOST_)?OFFLINE|RELAY_UNAVAILABLE|NETWORK_ERROR|SOCKET_CLOSED|CONNECTION_(?:CLOSED|LOST)|DISCONNECTED|RECONNECTING|NOT_CONNECTED|SERVICE_UNAVAILABLE|UNAVAILABLE|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)$/;
-const isUncertainSteerError = (err: unknown): boolean => {
-  const code = err instanceof HostFailure ? err.code : (err as { code?: unknown } | null)?.code;
-  return typeof code !== 'string' || !code.trim() || UNCERTAIN_STEER_ERROR_RE.test(code.trim().toUpperCase());
-};
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t } = usePreferences();
@@ -186,8 +180,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   let innerScroll: HTMLDivElement | undefined;
   let outerStage: HTMLDivElement | undefined;
   let innerStage: HTMLDivElement | undefined;
-  const scrollController = createChatScrollController();
-  onCleanup(() => scrollController.dispose());
+  const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
+  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  const olderReclaim = createBotOlderPagesReclaim(
+    () => scroll,
+    () => {
+      setOlder([]);
+      setOlderCursor(undefined);
+    },
+  );
+  onCleanup(() => {
+    olderReclaim.dispose();
+    scrollController.dispose();
+  });
   let input: HTMLElement | undefined;
   let findInput: HTMLInputElement | undefined;
   let _mainHostEl: HTMLElement | undefined;
@@ -210,25 +215,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
-  // Measure available workspace width so split view strictly enforces the >= 1040px gate.
-  let mainHostObserver: ResizeObserver | undefined;
-  onCleanup(() => {
-    mainHostObserver?.disconnect();
-    mainHostObserver = undefined;
-  });
-
+  let stopHostWidthObserver: (() => void) | undefined;
+  onCleanup(() => stopHostWidthObserver?.());
   function bindMainHost(el: HTMLElement) {
     _mainHostEl = el;
-    mainHostObserver?.disconnect();
-    mainHostObserver = undefined;
-    const target = el.parentElement ?? el;
-    setWorkspaceWidth(target.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return;
-    mainHostObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? target.clientWidth;
-      setWorkspaceWidth(Math.round(width));
-    });
-    mainHostObserver.observe(target);
+    stopHostWidthObserver?.();
+    stopHostWidthObserver = observeHostWidth(el, setWorkspaceWidth);
   }
 
   // Consume any diagnosis draft staged from Run Detail when opening or switching to this BOT.
@@ -587,9 +579,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const interimLen = interim().length;
       const run = activeRun();
       const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
+      olderReclaim.sync({
+        olderCount: older().length,
+        totalMessageCount: items.length,
+        isPinnedAtBottom: pinnedAtBottom(),
+        hasActiveRun: Boolean(run),
+        loadingOlder: loadOlder.pending(),
+        hasJumpOrSearchHighlight: Boolean(findOpen() || activeMatchId()),
+      });
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
+        streaming: Boolean(run || interimLen > 0),
+        turnId: lastUserMessageId(),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,

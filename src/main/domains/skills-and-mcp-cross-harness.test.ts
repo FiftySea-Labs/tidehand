@@ -911,7 +911,11 @@ test('overwriting a ZIP skill without a description clears the previous stale de
         description?: string;
       };
       assert.equal(v1.description, 'Old description');
-      const v2 = (await skills.handlers['skills.installFromZip']({ path: zipV2, confirmScripts: true })) as {
+      const v2 = (await skills.handlers['skills.installFromZip']({
+        path: zipV2,
+        confirmScripts: true,
+        overwrite: true,
+      })) as {
         description?: string;
       };
       assert.equal(v2.description, undefined);

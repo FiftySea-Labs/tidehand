@@ -383,6 +383,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleLastMissed': 'Last run missed',
   'desktop.operations.scheduleLastBlocked': 'Last run blocked',
   'desktop.operations.scheduleLastSkipped': 'Last run skipped',
+  'desktop.operations.scheduleRunNowOutcomeUnknown':
+    'Connection timed out before confirmation. Refreshing run status — check recent runs before retrying.',
   'desktop.operations.noMatchingSchedules': 'No matching schedules.',
   'desktop.operations.enableTrustedAndRerun': 'Trust & rerun',
   'desktop.operations.enableTrustedAndRerunConfirm':

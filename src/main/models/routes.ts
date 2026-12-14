@@ -143,6 +143,15 @@ export function modelSupportsTools(connection: Connection | undefined, model: Mo
   return false;
 }
 
+/**
+ * Returns true only when a model explicitly declares `images === false` (via user override
+ * or catalog metadata), preserving `undefined` for custom gateways whose vision support is unknown.
+ */
+export function modelExplicitlyRejectsImages(model: Model | undefined): boolean {
+  if (!model) return false;
+  return (model.overrides?.images ?? model.images) === false;
+}
+
 export function destination(connection: Connection): string {
   return connection.id + ':' + connection.identityEpoch;
 }
@@ -322,6 +331,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     )
       candidate.reason = 'MODEL_CONCURRENCY_LIMIT';
     else if (options.tools && !modelSupportsTools(connection, model)) candidate.reason = 'MODEL_TOOLS_UNVERIFIED';
+    else if (options.images && modelExplicitlyRejectsImages(model)) candidate.reason = 'MODEL_IMAGES_UNSUPPORTED';
     else {
       const effectiveReserve =
         selection.kind === 'direct' ? 0 : Math.max(effective?.reservePercent ?? 0, accountPool?.reservePercent ?? 0);

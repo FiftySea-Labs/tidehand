@@ -47,12 +47,24 @@ export function normalizeBrowserKey(rawKey: string): string {
 
 export interface CdpFocusSessionLike {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  detach?: () => Promise<void> | void;
+}
+
+export interface IdleFocusTeardownWebContentsLike {
+  isDestroyed: () => boolean;
+  debugger?: {
+    isAttached: () => boolean;
+    attach: (protocolVersion?: string) => void;
+    detach: () => void;
+    sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  };
 }
 
 /**
  * Enables Chromium CDP focus emulation on demand for input actions targeting
  * hidden/background tabs (`Emulation.setFocusEmulationEnabled`) without stealing
- * OS window focus. Read-only inspection tools must never call this.
+ * OS window focus. Detaches the temporary CDP session immediately after sending
+ * the command to prevent session leaks. Read-only inspection tools must never call this.
  */
 export async function ensureBackgroundFocusEmulation(
   page: Page,
@@ -60,6 +72,7 @@ export async function ensureBackgroundFocusEmulation(
   createCdp?: (page: Page) => Promise<CdpFocusSessionLike>,
 ): Promise<boolean> {
   if (emulatedPages.has(page)) return true;
+  let cdp: CdpFocusSessionLike | undefined;
   try {
     const factory =
       createCdp ??
@@ -72,13 +85,53 @@ export async function ensureBackgroundFocusEmulation(
         }
         return ctx.newCDPSession(target);
       });
-    const cdp = await factory(page);
+    cdp = await factory(page);
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     emulatedPages.add(page);
     return true;
   } catch {
     // Non-Chromium or detached targets fall back gracefully without crashing the action.
     return false;
+  } finally {
+    if (cdp && typeof cdp.detach === 'function') {
+      try {
+        await cdp.detach();
+      } catch {
+        // Best-effort cleanup of temporary CDP session.
+      }
+    }
+  }
+}
+
+/**
+ * Disables CDP focus emulation on an idle Electron `WebContents` before enabling
+ * background throttling so hidden tabs release artificial focus state cleanly.
+ */
+export async function teardownIdleFocusEmulation(
+  webContents: IdleFocusTeardownWebContentsLike | undefined,
+): Promise<boolean> {
+  if (!webContents || webContents.isDestroyed() || !webContents.debugger) return false;
+  const dbg = webContents.debugger;
+  const wasAttached = dbg.isAttached();
+  let attachedTemporarily = false;
+  try {
+    if (!wasAttached) {
+      dbg.attach('1.3');
+      attachedTemporarily = true;
+    }
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
+    return true;
+  } catch {
+    // Best-effort teardown; debugger may be unavailable on closed or restricted targets.
+    return false;
+  } finally {
+    if (attachedTemporarily && !webContents.isDestroyed() && dbg.isAttached()) {
+      try {
+        dbg.detach();
+      } catch {
+        // Best-effort debugger detach after idle focus teardown.
+      }
+    }
   }
 }
 
@@ -133,4 +186,18 @@ export function describeBrowserActionError(action: string, error: unknown): stri
     return `Browser ${action} timed out waiting for the tab to respond. Verify the active tab with browser_tabs (list) or browser_snapshot and retry once. (${singleLine.slice(0, 220)})`;
   }
   return singleLine.slice(0, 320) || `Browser ${action} failed`;
+}
+
+/**
+ * Tears down idle CDP focus emulation and enables background throttling
+ * when the Electron WebContents is still live and `isStillActive()` holds.
+ */
+export async function throttleIdleWebContents(
+  webContents: IdleFocusTeardownWebContentsLike & { setBackgroundThrottling(allowed: boolean): void },
+  isStillActive: () => boolean,
+): Promise<boolean> {
+  await teardownIdleFocusEmulation(webContents);
+  if (!isStillActive() || webContents.isDestroyed()) return false;
+  webContents.setBackgroundThrottling(true);
+  return true;
 }

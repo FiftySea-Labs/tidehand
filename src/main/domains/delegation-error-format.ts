@@ -8,6 +8,28 @@ export type LastFailedStepSummary = {
   errorDetail?: string;
 };
 
+const MAX_COMPLETED_STEPS_FOR_WAKEUP = 8;
+
+/**
+ * Extracts up to `maxItems` sanitized labels of completed steps before failure
+ * so parent BOTs know what work already succeeded prior to child run interruption.
+ */
+export function extractCompletedStepLabels(run?: Run, maxItems = MAX_COMPLETED_STEPS_FOR_WAKEUP): string[] {
+  const steps = run?.steps;
+  if (!steps?.length || maxItems <= 0) return [];
+  const labels: string[] = [];
+  for (const step of steps) {
+    if (!step) continue;
+    if (step.status !== 'confirmed' || step.error) continue;
+    const rawLabel = (typeof step.label === 'string' && step.label.trim()) || step.name;
+    const sanitized = redactText(rawLabel, { maxLength: 120 }).trim();
+    if (!sanitized) continue;
+    labels.push(sanitized);
+    if (labels.length >= maxItems) break;
+  }
+  return labels;
+}
+
 /**
  * Extracts the latest failed step from a child run's bounded step list,
  * redacting any sensitive strings so it can safely cross BOT delegation boundaries.
@@ -92,6 +114,11 @@ export function formatChildRunFailureForWakeup(run: Run, fallbackError?: string)
   }
   if (detail?.protocolMessage?.trim()) {
     lines.push(`Protocol detail: ${redactText(detail.protocolMessage.trim(), { maxLength: 320 })}`);
+  }
+
+  const completedSteps = extractCompletedStepLabels(run);
+  if (completedSteps.length > 0) {
+    lines.push(`Completed steps before failure: ${completedSteps.join('; ')}`);
   }
 
   const lastFailedStep = extractLastFailedStepSummary(run);

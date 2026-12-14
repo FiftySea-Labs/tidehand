@@ -16,9 +16,11 @@ import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, Status, SwitchControl, timestamp } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
+import { isRunNowOutcomeUnknownError } from './schedule-run-now';
 import { ScheduleEditor } from './ScheduleEditor';
 import { ScheduleDeliveryReceipts } from './ScheduleDeliveryReceipts';
 import { ScheduleReadinessBanner } from './ScheduleReadinessBanner';
@@ -139,15 +141,24 @@ export function EntityAutomationSection(props: {
   }
 
   function runScheduleNow(rule: Schedule) {
-    void action.execute(
-      () =>
-        invoke('schedules.runNow', {
+    void action.execute(async () => {
+      try {
+        return await invoke('schedules.runNow', {
           id: rule.id,
           expectedVersion: rule.version,
           requestId: requestId(),
-        }),
-      refreshHostViews,
-    );
+        });
+      } catch (err) {
+        if (isRunNowOutcomeUnknownError(err)) {
+          refreshHostViews();
+          toast.info(t('desktop.operations.scheduleRunNowOutcomeUnknown'), {
+            id: `schedule-run-now-unknown-${rule.id}`,
+          });
+          return undefined;
+        }
+        throw err;
+      }
+    }, refreshHostViews);
   }
 
   function handleWebhookCreated(res: CreatedWebhookResult) {

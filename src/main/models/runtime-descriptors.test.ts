@@ -51,7 +51,8 @@ test('computeDefaultConnectionRank and findRecommendedModelId preserve priority 
   assert.equal(computeDefaultConnectionRank({ kind: 'opencode', authMode: 'free' }), 99);
   assert.equal(computeDefaultConnectionRank({ kind: 'opencode', authMode: 'api-key' }), 3);
 
-  assert.equal(findRecommendedModelId('codex'), 'gpt-6.2-sol');
+  assert.equal(findRecommendedModelId('codex'), 'gpt-6.3-astra');
+  assert.equal(findRecommendedModelId('antigravity'), 'gemini-4-neon');
   assert.equal(findRecommendedModelId('claude'), undefined);
   assert.equal(findRecommendedModelId('pi'), undefined);
 });

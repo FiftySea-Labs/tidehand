@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizeLocale } from '@tidehand/i18n';
 import { CHATGPT_SIWC_BASE_URL, CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
-import { HostError, type Models, type PromptMessage, type SteerMode, type Store } from '../../shared/host';
+import { HostError, type Data, type Models, type PromptMessage, type SteerMode, type Store } from '../../shared/host';
 import {
   isManagedRuntime,
   isToolRuntimeId,
@@ -116,6 +116,7 @@ export function createModels(
     registerStoreDataRoot(store, dataRoot);
   }
   let runtimeUpdates: RuntimeUpdateService | undefined;
+  let refreshCatalogRef: ((input: Data) => unknown) | undefined;
   let activeExecutions = 0;
   const managed = createRuntimeManager({
     root: join(root, 'installed'),
@@ -133,6 +134,18 @@ export function createModels(
     managed,
     isBusy: () => activeExecutions > 0 || managed.activeDownloadCount() > 0,
     startScheduler: options.startRuntimeUpdateScheduler ?? Boolean(process.versions.electron),
+    onRuntimeUpgraded: (upgradedKind) => {
+      const refresh = refreshCatalogRef;
+      if (!refresh) return;
+      const targets = store
+        .list<Connection>(TABLE.connection)
+        .filter((conn) => conn.kind === upgradedKind && conn.enabled && !conn.removed && !conn.disconnected);
+      for (const conn of targets) {
+        void Promise.resolve(refresh({ id: conn.id })).catch(() => {
+          // Best-effort non-blocking catalog refresh after runtime hot-upgrade.
+        });
+      }
+    },
   });
   const oauth = createOAuthService(secrets, {
     ...options.oauthOptions,
@@ -283,6 +296,7 @@ export function createModels(
     onConnectionsChanged: () => coldStartProbeRef?.invalidate(),
     getLocalServers: (refresh) => coldStartProbeRef?.getLocalServers(refresh) ?? Promise.resolve([]),
   });
+  refreshCatalogRef = settingsHandlers['models.refreshCatalog'];
   const localImport = createLocalProviderImport(
     store,
     settingsHandlers['models.saveConnection'],

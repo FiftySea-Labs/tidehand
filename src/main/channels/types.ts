@@ -176,6 +176,49 @@ export interface ChannelDriverCallbacks {
   onAction(action: InboundChannelAction): void | Promise<void>;
 }
 
+export interface ChannelTargetCapabilities {
+  supportsMedia: boolean;
+  supportsThread: boolean;
+  maxTextChars: number;
+  maxMediaBytes?: number;
+}
+
+const PLATFORM_DEFAULT_CAPABILITIES: Readonly<Record<ChannelPlatform, ChannelTargetCapabilities>> = {
+  feishu: { supportsMedia: true, supportsThread: true, maxTextChars: 30_000, maxMediaBytes: 20 * 1024 * 1024 },
+  weixin: { supportsMedia: true, supportsThread: false, maxTextChars: 4_000, maxMediaBytes: 20 * 1024 * 1024 },
+  telegram: { supportsMedia: true, supportsThread: true, maxTextChars: 4_096, maxMediaBytes: 50 * 1024 * 1024 },
+  slack: { supportsMedia: false, supportsThread: true, maxTextChars: 4_000 },
+  discord: { supportsMedia: false, supportsThread: true, maxTextChars: 2_000 },
+  dingtalk: { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 },
+  wecom: { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 },
+};
+
+/**
+ * Resolves outbound delivery capabilities for a channel platform, reflecting live
+ * driver `sendMedia` and `maxOutboundMediaBytes` when a driver instance is available.
+ */
+export function resolveChannelTargetCapabilities(
+  platform: string,
+  driver?: Pick<ChannelDriver, 'sendMedia' | 'maxOutboundMediaBytes'>,
+): ChannelTargetCapabilities {
+  const base = Object.hasOwn(PLATFORM_DEFAULT_CAPABILITIES, platform)
+    ? PLATFORM_DEFAULT_CAPABILITIES[platform as ChannelPlatform]
+    : { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 };
+  const supportsMedia = driver ? typeof driver.sendMedia === 'function' : base.supportsMedia;
+  const maxMediaBytes =
+    typeof driver?.maxOutboundMediaBytes === 'number' && driver.maxOutboundMediaBytes > 0
+      ? driver.maxOutboundMediaBytes
+      : supportsMedia
+        ? (base.maxMediaBytes ?? 20 * 1024 * 1024)
+        : undefined;
+  return {
+    supportsMedia,
+    supportsThread: base.supportsThread,
+    maxTextChars: base.maxTextChars,
+    ...(maxMediaBytes !== undefined ? { maxMediaBytes } : {}),
+  };
+}
+
 export interface ChannelDriver {
   readonly supportsInteractiveCards?: boolean;
   readonly maxOutboundMediaBytes?: number;

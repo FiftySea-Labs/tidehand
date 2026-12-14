@@ -8,6 +8,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl, timestamp } from '../../ui/live';
+import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { FlowAvatar } from '../flows/FlowAvatar';
@@ -17,6 +18,7 @@ import { ScheduleDeliveryReceipts } from './ScheduleDeliveryReceipts';
 import { ScheduleEditor } from './ScheduleEditor';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
 import { resolveScheduleIssue } from './schedule-calendar-utils';
+import { isRunNowOutcomeUnknownError } from './schedule-run-now';
 
 type ScheduleModeFilter = 'all' | 'bot' | 'flow';
 
@@ -102,7 +104,14 @@ export function DesktopSchedules(props: {
       await invoke('schedules.setEnabled', { id: item.id, expectedVersion: item.version, enabled });
       refreshHostViews();
     } catch (err) {
-      setRowError(err);
+      if (isRunNowOutcomeUnknownError(err)) {
+        refreshHostViews();
+        toast.info(t('desktop.operations.scheduleRunNowOutcomeUnknown'), {
+          id: `schedule-run-now-unknown-${item.id}`,
+        });
+      } else {
+        setRowError(err);
+      }
     } finally {
       setBusyIds((prev) => {
         const next = new Set(prev);
@@ -126,7 +135,14 @@ export function DesktopSchedules(props: {
       const runId = result?.runId ?? result?.id;
       if (runId) go(`runs/${runId}`);
     } catch (err) {
-      setRowError(err);
+      if (isRunNowOutcomeUnknownError(err)) {
+        refreshHostViews();
+        toast.info(t('desktop.operations.scheduleRunNowOutcomeUnknown'), {
+          id: `schedule-run-now-unknown-${item.id}`,
+        });
+      } else {
+        setRowError(err);
+      }
     } finally {
       setBusyIds((prev) => {
         const next = new Set(prev);

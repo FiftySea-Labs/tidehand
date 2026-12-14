@@ -51,6 +51,8 @@ export type RuntimeDescriptor = {
   freeTierFallbackRank?: number;
   /** Optional preferred model ID when picking an automatic default on a fresh connection. */
   recommendedModelId?: string;
+  /** Optional lightweight model ID preferred for background auxiliary tasks. */
+  recommendedAuxiliaryModelId?: string;
   /** IPC action used to poll/complete interactive browser sign-in renewal. */
   completeLoginAction?: string;
   renewSignIn?: RuntimeRenewSignInSpec;
@@ -70,7 +72,8 @@ export const RUNTIME_DESCRIPTORS: Readonly<Record<ModelRuntimeKind, RuntimeDescr
     supportsAccountFingerprintDedupe: true,
     quotaPolicy: 'always',
     authenticatedDefaultRank: 0,
-    recommendedModelId: 'gpt-6.2-sol',
+    recommendedModelId: 'gpt-6.3-astra',
+    recommendedAuxiliaryModelId: 'gpt-6.2-sol',
     completeLoginAction: 'models.completeCodexLogin',
     renewSignIn: { excludeAuthModes: ['local'] },
     localReconnect: {
@@ -104,6 +107,8 @@ export const RUNTIME_DESCRIPTORS: Readonly<Record<ModelRuntimeKind, RuntimeDescr
     subscriptionAuthModes: ['local', 'subscription'],
     supportsAccountFingerprintDedupe: true,
     quotaPolicy: 'non_api_key',
+    recommendedModelId: 'gemini-4-neon',
+    recommendedAuxiliaryModelId: 'gemini-3-flash',
     completeLoginAction: 'models.completeAntigravityLogin',
     renewSignIn: { authModes: ['subscription'] },
     localReconnect: {
@@ -337,6 +342,10 @@ export function computeDefaultConnectionRank(connection: {
 
 export function findRecommendedModelId(kind: ModelRuntimeKind): string | undefined {
   return lookupRuntimeDescriptor(kind)?.recommendedModelId;
+}
+
+export function findRecommendedAuxiliaryModelId(kind: ModelRuntimeKind): string | undefined {
+  return lookupRuntimeDescriptor(kind)?.recommendedAuxiliaryModelId;
 }
 
 export function resolveConnectionProviderKey(connection: { kind: ModelRuntimeKind; presetId?: string }): string {

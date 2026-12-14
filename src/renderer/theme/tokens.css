@@ -41,6 +41,7 @@
   --quiet: #f2f0ec;
   --surface-l2: #f8f7f5;
   --surface-l3: #ffffff;
+  --svg-light-canvas: #ffffff;
   --hover: #eae7e2;
   --selected: #ebe8e3;
   --overlay: rgba(24, 20, 18, 0.24);
@@ -184,6 +185,7 @@
   --shadow-dock: 0 2px 10px rgba(0, 0, 0, 0.28), 0 12px 28px rgba(0, 0, 0, 0.34);
   --shadow-dock-focus: 0 0 0 3px var(--accent-wash), 0 12px 30px rgba(0, 0, 0, 0.44);
   --text: #f4f2ef;
+  --svg-light-canvas: #f7f6f4;
   --text-secondary: #d8d3cd;
   --muted: #a69f99;
   --text-disabled: #7c7670;

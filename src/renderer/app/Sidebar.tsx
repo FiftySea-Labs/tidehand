@@ -16,6 +16,7 @@ import { SidebarGroupMenu, type SidebarGroupMenuState } from './SidebarGroupMenu
 import { SidebarPinnedDock } from './SidebarPinnedDock';
 import { SidebarFlowRow, SidebarRosterRow } from './SidebarRow';
 import { href, type EntityKind } from './navigation';
+import { createSidebarScrollAnchor } from './sidebar-scroll-anchor';
 import type { SidebarEntityRow, SidebarFilterPillEntry, SidebarMenuTarget, UnifiedRosterItem } from './sidebar-types';
 import { useAttentionGraceSettle } from './useAttentionGraceSettle';
 import { useSidebarDrag } from './useSidebarDrag';
@@ -114,6 +115,8 @@ export function Sidebar(props: {
   const [collapsedIds, setCollapsedIds] = createSignal<Set<string>>(readCollapsedSet(activeHostId()));
   // Active top-level group filter pill (`null` = All).
   const [activeGroupFilter, setActiveGroupFilter] = createSignal<string | null>(null);
+  let navScrollEl: HTMLElement | undefined;
+  const scrollAnchor = createSidebarScrollAnchor();
 
   createEffect(
     () => activeHostId(),
@@ -131,6 +134,7 @@ export function Sidebar(props: {
   );
 
   function toggleCollapsed(groupId: string) {
+    scrollAnchor.capture(navScrollEl, { dragging: false, searching: false });
     setCollapsedIds((prev) => {
       const next = new Set(prev);
       if (next.has(groupId)) next.delete(groupId);
@@ -138,6 +142,7 @@ export function Sidebar(props: {
       saveCollapsedSet(activeHostId(), next);
       return next;
     });
+    scrollAnchor.restore(navScrollEl);
   }
 
   // Context menu state for BOT / Group Chat / Flow rows (handled by unified EntityActionMenu).
@@ -624,7 +629,7 @@ export function Sidebar(props: {
         onSetSortMode={(mode) => props.onSetSortMode?.(mode)}
       />
 
-      <nav class="sidebar-scroll" aria-label={t(`desktop.base.${props.kind}`)}>
+      <nav ref={navScrollEl} class="sidebar-scroll" aria-label={t(`desktop.base.${props.kind}`)}>
         <Show
           when={props.kind === 'bots'}
           fallback={
@@ -1155,6 +1160,7 @@ export function Sidebar(props: {
           <EntityActionMenu
             target={ctx().item}
             anchor={{ x: ctx().x, y: ctx().y }}
+            hasPendingDecision={isWaiting(ctx().item.kind, ctx().item.id)}
             onClose={() => setContextMenu(undefined)}
           />
         )}

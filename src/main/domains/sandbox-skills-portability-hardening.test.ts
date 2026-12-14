@@ -293,6 +293,7 @@ test('skills.installFromZip rolls back existing managed skill on swap failure, p
           path: zipV2,
           slug: 'atomic-zip',
           confirmScripts: true,
+          overwrite: true,
         }),
       /EIO simulated zip swap failure/,
     );
@@ -311,6 +312,7 @@ test('skills.installFromZip rolls back existing managed skill on swap failure, p
       slug: 'atomic-zip',
       name: 'Atomic\nZip\u200B Skill\u202E',
       confirmScripts: true,
+      overwrite: true,
     }) as { root: string; name: string };
     assert.equal(installedV2.name, 'Atomic Zip Skill');
     assert.equal(readFileSync(join(installedV2.root, 'SKILL.md'), 'utf8').includes('# V2'), true);

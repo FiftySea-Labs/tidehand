@@ -88,6 +88,8 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.execution.action.readyContinuePrompt':
     'I have updated the requested setting or permission. Please continue.',
   'desktop.execution.action.view': 'View',
+  'desktop.execution.action.viewEdit': 'View / Edit',
+  'desktop.execution.action.memoryUnavailable': 'This memory was already deleted or merged.',
   'desktop.execution.action.viewBot': 'Open BOT',
   'desktop.execution.action.openFlow': 'Open Flow',
   'desktop.bots.exampleTime': '{time} AM',
