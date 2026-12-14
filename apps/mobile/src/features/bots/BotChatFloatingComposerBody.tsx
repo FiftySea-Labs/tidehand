@@ -22,7 +22,7 @@ import type { MobileAsyncBotTask } from './botChatStore';
 import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
 import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
 import { formatCompactTokens } from './modelSelection';
-import { createPostSendClearGuard } from './postSendClearGuard';
+import { applySendCommitToClearGuard, createPostSendClearGuard } from './postSendClearGuard';
 
 export interface BotChatFloatingComposerBodyProps {
   maxWidth: number | undefined;
@@ -33,6 +33,10 @@ export interface BotChatFloatingComposerBodyProps {
   canSwitchModel: boolean;
   isStreaming: boolean;
   draft: string;
+  /** Monotonic sequence bumped only when `onSend` commits and clears a real send (or disarms on rollback). */
+  sendCommitSeq?: number;
+  /** Draft text cleared by the latest committed send; empty string disarms the guard on rollback. */
+  lastSentText?: string;
   inputRef: React.RefObject<TextInput | null>;
   composerInputMetrics: ComposerInputMetrics;
   composerKit: ReturnType<typeof useMobileComposerKit>;
@@ -81,6 +85,8 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canSwitchModel,
     isStreaming,
     draft,
+    sendCommitSeq = 0,
+    lastSentText = '',
     inputRef,
     composerInputMetrics,
     composerKit,
@@ -100,18 +106,25 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     composerCtxPct,
   } = props;
 
-  const postSendGuardRef = useRef(createPostSendClearGuard({ windowMs: 400 }));
-  const prevDraftRef = useRef(draft);
+  const postSendGuardRef = useRef<ReturnType<typeof createPostSendClearGuard> | null>(null);
+  if (!postSendGuardRef.current) {
+    postSendGuardRef.current = createPostSendClearGuard({ windowMs: 400 });
+  }
+  const lastHandledSendSeqRef = useRef(0);
 
   useEffect(() => {
-    const prevDraft = prevDraftRef.current;
-    prevDraftRef.current = draft;
-    if (Platform.OS === 'ios' && prevDraft.trim().length > 0 && draft === '') {
-      postSendGuardRef.current.arm(prevDraft);
-      inputRef.current?.clear?.();
-      inputRef.current?.setNativeProps?.({ text: '' });
-    }
-  }, [draft, inputRef]);
+    lastHandledSendSeqRef.current = applySendCommitToClearGuard({
+      platformOs: Platform.OS,
+      sendCommitSeq,
+      lastHandledSeq: lastHandledSendSeqRef.current,
+      sentText: lastSentText,
+      guard: postSendGuardRef.current!,
+      clearNativeInput: () => {
+        inputRef.current?.clear?.();
+        inputRef.current?.setNativeProps?.({ text: '' });
+      },
+    });
+  }, [inputRef, lastSentText, sendCommitSeq]);
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
@@ -417,7 +430,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             ref={inputRef}
             value={composerKit.trackedMentions.length === 0 ? draft : undefined}
             onChangeText={(nextText) => {
-              if (Platform.OS === 'ios' && postSendGuardRef.current.shouldSuppressChange(nextText)) {
+              if (Platform.OS === 'ios' && postSendGuardRef.current!.shouldSuppressChange(nextText)) {
                 inputRef.current?.clear?.();
                 inputRef.current?.setNativeProps?.({ text: '' });
                 return;
@@ -429,7 +442,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
               composerKit.onSelectionChange(start, end);
             }}
             onFocus={() => {
-              postSendGuardRef.current.disarm();
+              postSendGuardRef.current!.disarm();
               props.onComposerFocusChange(true);
             }}
             onBlur={() => props.onComposerFocusChange(false)}
@@ -494,14 +507,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                   ? translateMobile(language, 'chatSteer')
                   : translateMobile(language, 'chatSend')
             }
-            onPress={() => {
-              if (Platform.OS === 'ios' && canSend && draft.trim()) {
-                postSendGuardRef.current.arm(draft);
-                inputRef.current?.clear?.();
-                inputRef.current?.setNativeProps?.({ text: '' });
-              }
-              props.onSend();
-            }}
+            onPress={props.onSend}
             style={[
               styles.sendCircle,
               {

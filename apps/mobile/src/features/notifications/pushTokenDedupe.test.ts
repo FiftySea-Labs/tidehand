@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import Module from 'node:module';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 type TokenEvent = { type?: string; data?: string };
 let tokenListeners: Array<(ev: TokenEvent) => void> = [];
@@ -28,57 +28,63 @@ moduleRuntime._load = function patchedLoad(request: string, parent: unknown, isM
   return originalLoad.call(this, request, parent, isMain);
 };
 
-test('subscribeNativePushTokenChanges deduplicates consecutive identical FCM push token emissions', async () => {
-  tokenListeners = [];
-  const mod = await import('./nativePushToken');
-  const received: Array<{ token: string; env?: string }> = [];
+after(() => {
+  moduleRuntime._load = originalLoad;
+});
 
-  const off = mod.subscribeNativePushTokenChanges((token, env) => {
-    received.push({ token, env });
+test('subscribeNativePushTokenChanges + createHostPushRegistrationDeduplicator deduplicates registered hosts while allowing failed-host retries with the same token', async () => {
+  tokenListeners = [];
+  const { createHostPushRegistrationDeduplicator, subscribeNativePushTokenChanges } = await import('./nativePushToken');
+
+  const dedupe = createHostPushRegistrationDeduplicator();
+  const rpcCalls: Array<{ hostId: string; token: string }> = [];
+  let hostAFailOnce = true;
+
+  const off = subscribeNativePushTokenChanges((token, env) => {
+    for (const hostId of ['host-a', 'host-b']) {
+      if (!dedupe.shouldRegister(hostId, token, env)) continue;
+      dedupe.markRegistered(hostId, token, env);
+      rpcCalls.push({ hostId, token });
+      if (hostId === 'host-a' && hostAFailOnce) {
+        hostAFailOnce = false;
+        // Simulated failed registration clears only host-a so the next emission of the same token retries it.
+        dedupe.clearHost(hostId);
+      }
+    }
   });
 
   assert.equal(tokenListeners.length, 1);
   const emit = tokenListeners[0]!;
 
-  // Android FCM frequently emits the same token multiple times on cold start and resume.
-  emit({ type: 'android', data: 'fcm-token-abc' });
-  emit({ type: 'android', data: 'fcm-token-abc' });
+  // First emission: registers host-a (fails -> cleared) and host-b (succeeds -> cached).
   emit({ type: 'android', data: '  fcm-token-abc  ' });
-  assert.equal(received.length, 1, 'Identical FCM token must only be emitted once');
-  assert.equal(received[0]?.token, 'fcm-token-abc');
+  assert.deepEqual(rpcCalls, [
+    { hostId: 'host-a', token: 'fcm-token-abc' },
+    { hostId: 'host-b', token: 'fcm-token-abc' },
+  ]);
 
-  // Genuine token rotation still propagates.
+  // Second emission of the identical token MUST retry host-a without re-registering host-b.
+  emit({ type: 'android', data: 'fcm-token-abc' });
+  assert.deepEqual(rpcCalls, [
+    { hostId: 'host-a', token: 'fcm-token-abc' },
+    { hostId: 'host-b', token: 'fcm-token-abc' },
+    { hostId: 'host-a', token: 'fcm-token-abc' },
+  ]);
+
+  // Third emission of the identical token now skips both registered hosts.
+  emit({ type: 'android', data: 'fcm-token-abc' });
+  assert.equal(rpcCalls.length, 3);
+
+  // Genuine token rotation propagates to both hosts.
   emit({ type: 'android', data: 'fcm-token-xyz' });
-  assert.equal(received.length, 2);
-  assert.equal(received[1]?.token, 'fcm-token-xyz');
+  assert.equal(rpcCalls.length, 5);
+  assert.equal(rpcCalls[3]?.token, 'fcm-token-xyz');
+  assert.equal(rpcCalls[4]?.token, 'fcm-token-xyz');
+
+  // Disconnecting host-a via retainHosts clears only host-a.
+  dedupe.retainHosts(new Set(['host-b']));
+  assert.equal(dedupe.shouldRegister('host-a', 'fcm-token-xyz'), true);
+  assert.equal(dedupe.shouldRegister('host-b', 'fcm-token-xyz'), false);
 
   off();
-});
-
-test('createHostPushRegistrationDeduplicator deduplicates per (hostId, token, apnsEnvironment) and clears on host disconnect', async () => {
-  const mod = (await import('./nativePushToken')) as Record<string, unknown>;
-  assert.equal(
-    typeof mod.createHostPushRegistrationDeduplicator,
-    'function',
-    'Expected createHostPushRegistrationDeduplicator export in nativePushToken.ts',
-  );
-  const createDedupe = mod.createHostPushRegistrationDeduplicator as () => {
-    shouldRegister: (hostId: string, token: string, apnsEnvironment?: string) => boolean;
-    markRegistered: (hostId: string, token: string, apnsEnvironment?: string) => void;
-    clearHost: (hostId: string) => void;
-  };
-
-  const dedupe = createDedupe();
-  assert.equal(dedupe.shouldRegister('host-a', 'tok-1', 'production'), true);
-  dedupe.markRegistered('host-a', 'tok-1', 'production');
-  assert.equal(dedupe.shouldRegister('host-a', 'tok-1', 'production'), false);
-
-  // Different host or different environment or rotated token is allowed.
-  assert.equal(dedupe.shouldRegister('host-b', 'tok-1', 'production'), true);
-  assert.equal(dedupe.shouldRegister('host-a', 'tok-1', 'development'), true);
-  assert.equal(dedupe.shouldRegister('host-a', 'tok-2', 'production'), true);
-
-  // Disconnecting/unpairing host clears its dedupe entry so re-registering after reconnect works.
-  dedupe.clearHost('host-a');
-  assert.equal(dedupe.shouldRegister('host-a', 'tok-1', 'production'), true);
 });

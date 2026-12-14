@@ -30,56 +30,110 @@ test('createPostSendClearGuard suppresses late iOS autocorrect echoes within 400
   assert.equal(guard.shouldSuppressChange('Ping'), false);
 });
 
-test('createModelSwitchWriteFence prevents stale snapshot refreshes and out-of-order responses from bouncing selected model', async () => {
-  const mod = (await import('./modelSelection')) as Record<string, unknown>;
-  assert.equal(
-    typeof mod.createModelSwitchWriteFence,
-    'function',
-    'Expected createModelSwitchWriteFence export in modelSelection.ts',
-  );
-  const createFence = mod.createModelSwitchWriteFence as () => {
-    beginWrite: (
-      targetKey: string,
-      nextSelection: Record<string, unknown> | undefined,
-    ) => {
-      targetKey: string;
-      epoch: number;
-    };
-    finishWrite: (token: { targetKey: string; epoch: number }, committed: boolean) => boolean;
-    getFencedSelection: (targetKey: string) => { fenced: boolean; selection: Record<string, unknown> | undefined };
-    reconcileBotList: <T extends { id: string; selection?: Record<string, unknown> }>(bots: readonly T[]) => T[];
-    reconcileConversations: <T extends { id: string; modelOverride?: Record<string, unknown> }>(
-      botId: string,
-      conversations: readonly T[],
-    ) => T[];
-  };
+test('applySendCommitToClearGuard arms only on explicit sendCommitSeq transitions and disarms on rollback', async () => {
+  const { applySendCommitToClearGuard, createPostSendClearGuard } = await import('./postSendClearGuard');
+  let nowMs = 10_000;
+  const guard = createPostSendClearGuard({ windowMs: 400, now: () => nowMs });
+  let clearCalls = 0;
+  let lastSeq = 0;
 
-  const fence = createFence();
+  // Backspacing a draft to "" without a sendCommitSeq bump must never arm or clear native input.
+  lastSeq = applySendCommitToClearGuard({
+    platformOs: 'ios',
+    sendCommitSeq: 0,
+    lastHandledSeq: lastSeq,
+    sentText: 'a',
+    guard,
+    clearNativeInput: () => {
+      clearCalls += 1;
+    },
+  });
+  assert.equal(lastSeq, 0);
+  assert.equal(clearCalls, 0);
+  assert.equal(guard.shouldSuppressChange('a'), false);
+
+  // Committed send bumps sendCommitSeq -> arms guard and clears native input exactly once.
+  lastSeq = applySendCommitToClearGuard({
+    platformOs: 'ios',
+    sendCommitSeq: 1,
+    lastHandledSeq: lastSeq,
+    sentText: 'Hello wrld',
+    guard,
+    clearNativeInput: () => {
+      clearCalls += 1;
+    },
+  });
+  assert.equal(lastSeq, 1);
+  assert.equal(clearCalls, 1);
+  nowMs += 80;
+  assert.equal(guard.shouldSuppressChange('Hello world'), true);
+
+  // Re-rendering with the same sendCommitSeq is an idempotent no-op.
+  lastSeq = applySendCommitToClearGuard({
+    platformOs: 'ios',
+    sendCommitSeq: 1,
+    lastHandledSeq: lastSeq,
+    sentText: 'Hello wrld',
+    guard,
+    clearNativeInput: () => {
+      clearCalls += 1;
+    },
+  });
+  assert.equal(clearCalls, 1);
+
+  // Failed send rollback bumps seq with empty sentText -> disarms guard without clearing restored draft.
+  lastSeq = applySendCommitToClearGuard({
+    platformOs: 'ios',
+    sendCommitSeq: 2,
+    lastHandledSeq: lastSeq,
+    sentText: '',
+    guard,
+    clearNativeInput: () => {
+      clearCalls += 1;
+    },
+  });
+  assert.equal(lastSeq, 2);
+  assert.equal(clearCalls, 1);
+  assert.equal(guard.shouldSuppressChange('Hello world'), false);
+});
+
+test('createModelSwitchWriteFence isolates hosts, cleans up on clearHost, and prevents stale snapshot bounces', async () => {
+  const { createModelSwitchWriteFence } = await import('./modelSelection');
+  const fence = createModelSwitchWriteFence();
   const modelOld = { kind: 'direct', connectionId: 'c1', modelId: 'old-model' };
   const modelA = { kind: 'direct', connectionId: 'c1', modelId: 'model-a' };
   const modelB = { kind: 'direct', connectionId: 'c1', modelId: 'model-b' };
 
-  // Start switch 1 -> modelA, then rapid switch 2 -> modelB while switch 1 is still in-flight.
-  const tok1 = fence.beginWrite('bot:b1', modelA);
-  const tok2 = fence.beginWrite('bot:b1', modelB);
+  // Start switch 1 -> modelA, then rapid switch 2 -> modelB on host-a while switch 1 is still in-flight.
+  const tok1 = fence.beginWrite('bot:b1', modelA, 'host-a');
+  const tok2 = fence.beginWrite('bot:b1', modelB, 'host-a');
 
-  // Stale snapshot from server still carrying modelOld must NOT bounce UI back from modelB.
-  const reconciledBots = fence.reconcileBotList([{ id: 'b1', selection: modelOld }]);
-  assert.deepEqual(reconciledBots[0]?.selection, modelB);
+  // Stale snapshot on host-a carrying modelOld must NOT bounce UI back from modelB.
+  const reconciledHostA = fence.reconcileBotList([{ id: 'b1', selection: modelOld }], 'host-a');
+  assert.deepEqual(reconciledHostA[0]?.selection, modelB);
+
+  // Same botId on host-b MUST be completely isolated from host-a's in-flight write fence.
+  const reconciledHostB = fence.reconcileBotList([{ id: 'b1', selection: modelOld }], 'host-b');
+  assert.deepEqual(reconciledHostB[0]?.selection, modelOld);
 
   // Switch 1 resolves late -> superseded (returns false) and must NOT release fence for modelB.
   assert.equal(fence.finishWrite(tok1, true), false);
-  assert.equal(fence.getFencedSelection('bot:b1').fenced, true);
-  assert.deepEqual(fence.getFencedSelection('bot:b1').selection, modelB);
+  assert.equal(fence.getFencedSelection('bot:b1', 'host-a').fenced, true);
+  assert.deepEqual(fence.getFencedSelection('bot:b1', 'host-a').selection, modelB);
 
   // Switch 2 resolves -> latest (returns true) and releases in-flight fence.
   assert.equal(fence.finishWrite(tok2, true), true);
-  assert.equal(fence.getFencedSelection('bot:b1').fenced, false);
+  assert.equal(fence.getFencedSelection('bot:b1', 'host-a').fenced, false);
 
-  // Same fencing works for session-scoped overrides.
-  const sessTok = fence.beginWrite('session:b1:s1', modelA);
-  const reconciledConvs = fence.reconcileConversations('b1', [{ id: 's1', modelOverride: modelOld }]);
-  assert.deepEqual(reconciledConvs[0]?.modelOverride, modelA);
-  assert.equal(fence.finishWrite(sessTok, false), true);
-  assert.equal(fence.getFencedSelection('session:b1:s1').fenced, false);
+  // Host switch cleanup via clearHost invalidates host-a without disturbing host-b.
+  const tokA = fence.beginWrite('bot:b1', modelA, 'host-a');
+  const tokB = fence.beginWrite('session:b1:s1', modelB, 'host-b');
+  fence.clearHost('host-a');
+  assert.equal(fence.getFencedSelection('bot:b1', 'host-a').fenced, false);
+  assert.equal(fence.finishWrite(tokA, true), false);
+  assert.equal(fence.getFencedSelection('session:b1:s1', 'host-b').fenced, true);
+  const reconciledConvsB = fence.reconcileConversations('b1', [{ id: 's1', modelOverride: modelOld }], 'host-b');
+  assert.deepEqual(reconciledConvsB[0]?.modelOverride, modelB);
+  assert.equal(fence.finishWrite(tokB, false), true);
+  assert.equal(fence.getFencedSelection('session:b1:s1', 'host-b').fenced, false);
 });

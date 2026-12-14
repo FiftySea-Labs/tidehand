@@ -41,10 +41,15 @@ export function useBotModelActions(deps: BotModelActionDeps) {
     async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return undefined;
+      const hostId = activeHostRef.current?.hostId ?? '';
       const prevConv = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
       const previousOverride = prevConv?.modelOverride;
       const optimisticSelection = selection ?? undefined;
-      const token = sharedModelSwitchWriteFence.beginWrite(`session:${botId}:${sessionId}`, optimisticSelection);
+      const token = sharedModelSwitchWriteFence.beginWrite(
+        `session:${botId}:${sessionId}`,
+        optimisticSelection,
+        hostId,
+      );
       setConversationsByBot((prev) => ({
         ...prev,
         [botId]: (prev[botId] ?? []).map((c) =>
@@ -60,7 +65,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
       try {
         const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, true);
-        if (!isLatest) return updated;
+        if (!isLatest || (activeHostRef.current?.hostId ?? '') !== hostId) return updated;
         setConversationsByBot((prev) => ({
           ...prev,
           [botId]: (prev[botId] ?? []).map((c) =>
@@ -79,7 +84,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
         return updated;
       } catch (err) {
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, false);
-        if (isLatest) {
+        if (isLatest && (activeHostRef.current?.hostId ?? '') === hostId) {
           setConversationsByBot((prev) => ({
             ...prev,
             [botId]: (prev[botId] ?? []).map((c) =>
@@ -95,7 +100,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
         throw err;
       }
     },
-    [chatCtrlRef, conversationsByBotRef, setConversationsByBot],
+    [activeHostRef, chatCtrlRef, conversationsByBotRef, setConversationsByBot],
   );
 
   const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
@@ -118,26 +123,26 @@ export function useBotModelActions(deps: BotModelActionDeps) {
   const selectBotModel = useCallback(
     async (botId: string, selection: Record<string, unknown>) => {
       if (!chatCtrlRef.current) return;
+      const hostId = activeHostRef.current?.hostId ?? '';
       const bot = botsRef.current.find((b) => b.id === botId);
       const previousSelection = bot?.selection;
-      const token = sharedModelSwitchWriteFence.beginWrite(`bot:${botId}`, selection);
+      const token = sharedModelSwitchWriteFence.beginWrite(`bot:${botId}`, selection, hostId);
       setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection } : b)));
       try {
         await chatCtrlRef.current.selectModel(botId, selection, bot?.version);
-        const hostId = activeHostRef.current?.hostId;
         if (hostId) {
           hostAccessRevisions.bumpHost(hostId);
           modelCatalogCache.invalidateHost(hostId);
         }
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, true);
-        if (!isLatest) return;
+        if (!isLatest || (activeHostRef.current?.hostId ?? '') !== hostId) return;
         const updated = await chatCtrlRef.current.listBots().catch(() => null);
-        if (updated) {
-          setBots(sharedModelSwitchWriteFence.reconcileBotList(updated));
+        if (updated && (activeHostRef.current?.hostId ?? '') === hostId) {
+          setBots(sharedModelSwitchWriteFence.reconcileBotList(updated, hostId));
         }
       } catch (err) {
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, false);
-        if (isLatest) {
+        if (isLatest && (activeHostRef.current?.hostId ?? '') === hostId) {
           setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection: previousSelection } : b)));
         }
         throw err;

@@ -19,6 +19,7 @@ import {
   buildWorkspaceMetaPatch,
   toCacheableConversations,
   type createDebouncedMetaPersister,
+  type PersistedSyncCursor,
 } from '../../features/cache/workspaceCacheBridge';
 import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import {
@@ -65,33 +66,43 @@ export interface FetchedHostSnapshot {
   overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null;
 }
 
-const activeBotViewCounts = new Map<string, number>();
-const activeBotViewSession = new Map<string, string | undefined>();
+const activeBotViewStacks = new Map<string, Array<{ token: symbol; sessionId: string | undefined }>>();
 
 /**
- * Tracks actively mounted mobile BOT chat screens so reconnect snapshot refreshes
- * only reload sessions currently viewed by the user.
+ * Tracks actively mounted mobile BOT chat screens with per-bot reference stacks
+ * so nested/stacked screen pushes and pops never clobber the underlying active
+ * session, and reconnect snapshot refreshes reload only viewed sessions.
  */
 export function registerActiveBotViewSession(botId: string, sessionId?: string): () => void {
   if (!botId) return () => {};
-  activeBotViewCounts.set(botId, (activeBotViewCounts.get(botId) ?? 0) + 1);
-  activeBotViewSession.set(botId, sessionId);
+  const token = Symbol(botId);
+  const stack = activeBotViewStacks.get(botId) ?? [];
+  stack.push({ token, sessionId });
+  activeBotViewStacks.set(botId, stack);
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
-    const remaining = (activeBotViewCounts.get(botId) ?? 1) - 1;
-    if (remaining <= 0) {
-      activeBotViewCounts.delete(botId);
-      activeBotViewSession.delete(botId);
-    } else {
-      activeBotViewCounts.set(botId, remaining);
+    const current = activeBotViewStacks.get(botId);
+    if (!current) return;
+    const idx = current.findIndex((entry) => entry.token === token);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    }
+    if (current.length === 0) {
+      activeBotViewStacks.delete(botId);
     }
   };
 }
 
 export function getSubscribedBotSessionsSnapshot(): Map<string, string | undefined> {
-  return new Map(activeBotViewSession);
+  const snapshot = new Map<string, string | undefined>();
+  for (const [botId, stack] of activeBotViewStacks.entries()) {
+    if (stack.length > 0) {
+      snapshot.set(botId, stack[stack.length - 1]!.sessionId);
+    }
+  }
+  return snapshot;
 }
 
 /**
@@ -134,10 +145,26 @@ export async function fetchHostSnapshotOrLegacy(params: {
   initialTopics: readonly string[];
   activeRunCursors: Map<string, number>;
   activeHostId: () => string | undefined;
-  syncCursorByHost: Map<string, { revision: number; aclVersion: number }>;
+  syncCursorByHost: Map<string, PersistedSyncCursor>;
+  /**
+   * True when local workspace metadata is already populated (either hydrated from
+   * non-empty offline cache or already live). When false, forces `sinceRevision: 0`
+   * so a 304 response can never leave the screen blank.
+   */
+  hasLocalWorkspaceState?: boolean;
 }): Promise<FetchedHostSnapshot> {
-  const { hostId, rpc, chatCtrl, flowCtrl, attCtrl, initialTopics, activeRunCursors, activeHostId, syncCursorByHost } =
-    params;
+  const {
+    hostId,
+    rpc,
+    chatCtrl,
+    flowCtrl,
+    attCtrl,
+    initialTopics,
+    activeRunCursors,
+    activeHostId,
+    syncCursorByHost,
+    hasLocalWorkspaceState = true,
+  } = params;
 
   let summary: HostSummarySnapshot | null = null;
   let attList: MobileAttentionItem[] | null = null;
@@ -149,12 +176,20 @@ export async function fetchHostSnapshotOrLegacy(params: {
   let overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null = null;
 
   const cachedCursor = syncCursorByHost.get(hostId);
+  const canUsePersistedCursor = Boolean(
+    hasLocalWorkspaceState &&
+      cachedCursor &&
+      cachedCursor.revision > 0 &&
+      typeof cachedCursor.syncEpoch === 'string' &&
+      cachedCursor.syncEpoch.trim().length > 0,
+  );
   const syncPromise = rpc.hasNegotiatedCapability('sync-v1')
     ? rpc
         .invoke<{
           unchanged?: boolean;
           revision?: number;
           aclVersion?: number;
+          syncEpoch?: string;
           hostSummary?: HostSummarySnapshot;
           bots?: MobileBotSummary[];
           botGroups?: MobileBotGroup[];
@@ -167,8 +202,9 @@ export async function fetchHostSnapshotOrLegacy(params: {
           inboxSnapshot?: UnifiedInboxSnapshot;
           activeEntityRuns?: ActiveEntityRunSummary[];
         }>('remote.syncSnapshot', {
-          sinceRevision: cachedCursor?.revision ?? 0,
-          sinceAclVersion: cachedCursor?.aclVersion ?? -1,
+          sinceRevision: canUsePersistedCursor ? cachedCursor!.revision : 0,
+          sinceAclVersion: canUsePersistedCursor ? cachedCursor!.aclVersion : -1,
+          ...(canUsePersistedCursor ? { sinceEpoch: cachedCursor!.syncEpoch!.trim() } : {}),
         })
         .catch(() => null)
     : Promise.resolve(null);
@@ -178,10 +214,22 @@ export async function fetchHostSnapshotOrLegacy(params: {
   let activeRunIds: ReadonlySet<string> | undefined;
 
   if (snapshot && snapshot.unchanged === true && typeof snapshot.revision === 'number') {
-    syncCursorByHost.set(hostId, {
-      revision: snapshot.revision,
-      aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : (cachedCursor?.aclVersion ?? 0),
-    });
+    const nextSyncEpoch =
+      typeof snapshot.syncEpoch === 'string' && snapshot.syncEpoch.trim()
+        ? snapshot.syncEpoch.trim()
+        : cachedCursor?.syncEpoch;
+    if (nextSyncEpoch) {
+      syncCursorByHost.set(hostId, {
+        revision: snapshot.revision,
+        aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : (cachedCursor?.aclVersion ?? 0),
+        syncEpoch: nextSyncEpoch,
+      });
+    } else {
+      syncCursorByHost.delete(hostId);
+    }
+    if (Array.isArray(snapshot.attentions)) {
+      attList = attCtrl ? attCtrl.hydrate(snapshot.attentions) : snapshot.attentions;
+    }
     if (Array.isArray(snapshot.activeEntityRuns)) {
       useRunStreamStore.getState().setActiveEntityRuns(snapshot.activeEntityRuns);
       activeRunIds = new Set(snapshot.activeEntityRuns.map((r) => r.runId));
@@ -191,7 +239,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
       unchanged: true,
       activeRunIds,
       summary: null,
-      attList: null,
+      attList,
       botList: null,
       groupList: null,
       flowGroupList: null,
@@ -202,10 +250,18 @@ export async function fetchHostSnapshotOrLegacy(params: {
   }
 
   if (snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') {
-    syncCursorByHost.set(hostId, {
-      revision: snapshot.revision,
-      aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : 0,
-    });
+    const nextSyncEpoch =
+      typeof snapshot.syncEpoch === 'string' && snapshot.syncEpoch.trim() ? snapshot.syncEpoch.trim() : undefined;
+    if (nextSyncEpoch) {
+      syncCursorByHost.set(hostId, {
+        revision: snapshot.revision,
+        aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : 0,
+        syncEpoch: nextSyncEpoch,
+      });
+    } else {
+      // Older hosts without `syncEpoch` must never persist a cold-start 304 cursor.
+      syncCursorByHost.delete(hostId);
+    }
     summary = snapshot.hostSummary ?? null;
     botList = Array.isArray(snapshot.bots) ? snapshot.bots : null;
     groupList = Array.isArray(snapshot.botGroups) ? snapshot.botGroups : null;
@@ -292,7 +348,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   activeBotSessionRef: { current: Map<string, string> };
   subscribedBotSessions?: ReadonlyMap<string, string | undefined>;
   isReconnect?: boolean;
-  syncCursorByHost?: ReadonlyMap<string, { revision: number; aclVersion: number }>;
+  syncCursorByHost?: ReadonlyMap<string, PersistedSyncCursor>;
   onSettleStaleStreamingRows?: (activeRunIds: ReadonlySet<string>) => void;
   pageEtagBySessionRef: { current: Map<string, string> };
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
@@ -334,7 +390,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     params.setAttentions(attList);
     params.poolRef.current?.updateHostAttentions(hostId, attList);
   }
-  if (botList !== null) params.setBots(sharedModelSwitchWriteFence.reconcileBotList(botList));
+  if (botList !== null) params.setBots(sharedModelSwitchWriteFence.reconcileBotList(botList, hostId));
   if (Array.isArray(groupList)) params.setBotGroups(groupList);
   if (Array.isArray(flowGroupList)) params.setFlowGroups(flowGroupList);
   if (prefsRes) params.setSidebarPrefs(prefsRes);
@@ -406,7 +462,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   for (const target of snapshotTargets) {
     const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id, target.sessionId), target.botId);
     if (!opened || params.activeHostRef.current?.hostId !== hostId) return;
-    const fencedSessions = sharedModelSwitchWriteFence.reconcileConversations(target.botId, opened.sessions);
+    const fencedSessions = sharedModelSwitchWriteFence.reconcileConversations(target.botId, opened.sessions, hostId);
     params.setConversationsByBot((prev) => ({ ...prev, [target.botId]: fencedSessions }));
     if (opened.sessions.length > 0) {
       params.runPageCacheWrite(hostId, () =>

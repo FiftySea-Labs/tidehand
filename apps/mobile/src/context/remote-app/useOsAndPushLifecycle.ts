@@ -127,11 +127,7 @@ export function useOsAndPushLifecycle(params: {
     const offToken = subscribeNativePushTokenChanges((token, apnsEnvironment) => {
       // Prune entries for hosts that are no longer connected so reconnecting hosts re-register cleanly.
       const connectedIds = new Set(connectionsByHostRef.current.keys());
-      for (const hostId of credsByHostRef.current.keys()) {
-        if (!connectedIds.has(hostId)) {
-          pushDedupe.clearHost(hostId);
-        }
-      }
+      pushDedupe.retainHosts(connectedIds);
       for (const [hostId, conn] of connectionsByHostRef.current.entries()) {
         if (!pushDedupe.shouldRegister(hostId, token, apnsEnvironment)) continue;
         pushDedupe.markRegistered(hostId, token, apnsEnvironment);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import Module from 'node:module';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 type NativeSpeechEventListener = (payload: Record<string, unknown>) => void;
 
@@ -37,6 +37,10 @@ moduleRuntime._load = function patchedLoad(request: string, parent: unknown, isM
   }
   return originalLoad.call(this, request, parent, isMain);
 };
+
+after(() => {
+  moduleRuntime._load = originalLoad;
+});
 
 test('startSystemVoiceDictation cleans up listeners on native error event, keeps stop() idempotent, and checks availability', async () => {
   const listeners = new Map<string, Set<NativeSpeechEventListener>>();

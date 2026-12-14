@@ -33,6 +33,48 @@ test('webViewBudget enforces max 3 concurrent Android slots, releases on backgro
   assert.equal(pool.getActiveCount(), 0);
 });
 
+test('webViewBudget centrally schedules foreground resume with strict modal > inline priority and backfills on release', async () => {
+  const { createWebViewSlotPool } = await import('./webViewBudget');
+  const pool = createWebViewSlotPool({ maxActiveSlots: 3, isEnforced: true });
+
+  // Mount 4 inline cards first, then a foreground modal (PDF/image lightbox).
+  const unreg1 = pool.register('inline-1', { priority: 'inline' });
+  const unreg2 = pool.register('inline-2', { priority: 'inline' });
+  const unreg3 = pool.register('inline-3', { priority: 'inline' });
+  const unreg4 = pool.register('inline-4', { priority: 'inline' });
+  const unregModal = pool.register('modal-pdf', { priority: 'modal' });
+
+  // Modal preempts an inline slot immediately.
+  assert.equal(pool.hasSlot('modal-pdf'), true);
+  assert.equal(pool.getActiveCount(), 3);
+
+  // App enters background -> all slots released.
+  pool.setBackgrounded(true);
+  assert.equal(pool.getActiveCount(), 0);
+  assert.equal(pool.hasSlot('modal-pdf'), false);
+
+  // App returns to foreground -> modal strictly beats earlier-mounted inline cards.
+  pool.setBackgrounded(false);
+  assert.equal(pool.getActiveCount(), 3);
+  assert.equal(pool.hasSlot('modal-pdf'), true, 'Foreground modal must never be starved by inline cards');
+  assert.equal(pool.hasSlot('inline-1'), true);
+  assert.equal(pool.hasSlot('inline-2'), true);
+  assert.equal(pool.hasSlot('inline-3'), false);
+  assert.equal(pool.hasSlot('inline-4'), false);
+
+  // Closing the modal frees its slot and centrally backfills the next waiting inline card.
+  unregModal();
+  assert.equal(pool.hasSlot('modal-pdf'), false);
+  assert.equal(pool.hasSlot('inline-3'), true);
+  assert.equal(pool.getActiveCount(), 3);
+
+  unreg1();
+  unreg2();
+  unreg3();
+  unreg4();
+  assert.equal(pool.getActiveCount(), 0);
+});
+
 test('webViewRecoveryMachine auto-remounts once on render process crash then falls back cleanly', async () => {
   const { createWebViewRecoveryMachine } = await import('./webViewBudget');
   const machine = createWebViewRecoveryMachine({ maxAutoRemounts: 1 });

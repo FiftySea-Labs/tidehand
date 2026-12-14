@@ -57,6 +57,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
       language: languageOverride,
       onCrashFallback,
       maxAutoRemounts = 1,
+      onLoadEnd,
       onRenderProcessGone,
       onContentProcessDidTerminate,
       injectedJavaScriptBeforeContentLoaded,
@@ -72,28 +73,31 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     const instanceId = useId();
     const isAndroid = Platform.OS === 'android';
     const pool = useMemo(() => getSharedAndroidWebViewPool(isAndroid), [isAndroid]);
-    const recoveryRef = useRef(createWebViewRecoveryMachine({ maxAutoRemounts }));
+    const recoveryRef = useRef<ReturnType<typeof createWebViewRecoveryMachine> | null>(null);
+    const recoveryLimitRef = useRef(maxAutoRemounts);
+    if (!recoveryRef.current || recoveryLimitRef.current !== maxAutoRemounts) {
+      recoveryRef.current = createWebViewRecoveryMachine({ maxAutoRemounts });
+      recoveryLimitRef.current = maxAutoRemounts;
+    }
 
     const [remountKey, setRemountKey] = useState(0);
     const [crashed, setCrashed] = useState(false);
-    const [hasSlot, setHasSlot] = useState(() => !isAndroid || pool.acquire(instanceId, { priority: slotPriority }));
+    const [hasSlot, setHasSlot] = useState(() => !isAndroid);
 
     useEffect(() => {
-      if (!isAndroid) return;
+      if (!isAndroid) {
+        setHasSlot(true);
+        return;
+      }
       bindAndroidBackgroundLifecycle();
-      setHasSlot(pool.acquire(instanceId, { priority: slotPriority }));
+      const unregister = pool.register(instanceId, { priority: slotPriority });
+      setHasSlot(pool.hasSlot(instanceId));
       const unsub = pool.subscribe(() => {
-        if (!pool.isBackgrounded() && !pool.hasSlot(instanceId)) {
-          // Attempt passive re-acquisition when foregrounded or another slot freed.
-          if (pool.getActiveCount() < 3) {
-            pool.acquire(instanceId, { priority: slotPriority });
-          }
-        }
         setHasSlot(pool.hasSlot(instanceId));
       });
       return () => {
         unsub();
-        pool.release(instanceId);
+        unregister();
       };
     }, [instanceId, isAndroid, pool, slotPriority]);
 
@@ -105,7 +109,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     }, [domStorageEnabled, injectedJavaScriptBeforeContentLoaded, javaScriptEnabled]);
 
     const handleProcessTerminated = () => {
-      const outcome = recoveryRef.current.onProcessTerminated();
+      const outcome = recoveryRef.current!.onProcessTerminated();
       if (outcome.action === 'remount') {
         setCrashed(false);
         setRemountKey(outcome.remountKey);
@@ -124,7 +128,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
           </Text>
           <Pressable
             onPress={() => {
-              const retried = recoveryRef.current.retry();
+              const retried = recoveryRef.current!.retry();
               setCrashed(false);
               setRemountKey(retried.remountKey);
             }}
@@ -166,6 +170,10 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
         javaScriptEnabled={javaScriptEnabled}
         domStorageEnabled={domStorageEnabled}
         injectedJavaScriptBeforeContentLoaded={effectiveInjectedBeforeLoad}
+        onLoadEnd={(event) => {
+          recoveryRef.current?.reset();
+          onLoadEnd?.(event);
+        }}
         onRenderProcessGone={(event) => {
           onRenderProcessGone?.(event);
           handleProcessTerminated();

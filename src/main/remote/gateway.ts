@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   computeAllowlistHash,
   DEVICE_LOCATION_REQUEST_TYPE,
@@ -101,6 +101,8 @@ export interface RemoteGatewayDeps {
   readPrincipalUsage?: PrincipalUsageReader;
   now?: () => number;
   eventBus?: RemoteEventBus;
+  /** Optional deterministic sync epoch for tests; defaults to a fresh process-level UUID. */
+  syncEpoch?: string;
 }
 
 /**
@@ -175,6 +177,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     | undefined;
   const inflightReads = new Map<string, Promise<HostResponse>>();
   const startedAt = now();
+  const syncEpoch = typeof deps.syncEpoch === 'string' && deps.syncEpoch.trim() ? deps.syncEpoch.trim() : randomUUID();
   let syncRevision = 1;
 
   function bumpSyncRevision(): number {
@@ -188,6 +191,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       hostVersion: deps.hostVersion,
       ...(deps.hostCommit ? { hostCommit: deps.hostCommit } : {}),
       syncRevision,
+      syncEpoch,
       onlineDeviceCount: eventBus.connectedDeviceIds().length,
       uptimeSec: Math.max(0, Math.floor((now() - startedAt) / 1000)),
       platform: process.platform,
@@ -305,6 +309,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     readPrincipalUsage: deps.readPrincipalUsage,
     now,
     getSyncRevision: () => syncRevision,
+    getSyncEpoch: () => syncEpoch,
     invokeHostAction: deps.invokeHostAction,
     buildEnrichedHostSummary,
     buildAuthoritativeOrigin,

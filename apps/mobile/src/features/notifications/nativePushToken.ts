@@ -84,6 +84,7 @@ export interface HostPushRegistrationDeduplicator {
   shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): boolean;
   markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): void;
   clearHost(hostId: string): void;
+  retainHosts(connectedHostIds: ReadonlySet<string>): void;
   clearAll(): void;
 }
 
@@ -113,6 +114,14 @@ export function createHostPushRegistrationDeduplicator(): HostPushRegistrationDe
       registeredKeyByHost.delete(hostId);
     },
 
+    retainHosts(connectedHostIds: ReadonlySet<string>): void {
+      for (const hostId of [...registeredKeyByHost.keys()]) {
+        if (!connectedHostIds.has(hostId)) {
+          registeredKeyByHost.delete(hostId);
+        }
+      }
+    },
+
     clearAll(): void {
       registeredKeyByHost.clear();
     },
@@ -120,30 +129,25 @@ export function createHostPushRegistrationDeduplicator(): HostPushRegistrationDe
 }
 
 /**
- * Subscribes to OS push token rotations (APNs / FCM) so the mobile client can
- * automatically re-register refreshed tokens with connected Mac hosts while
- * suppressing duplicate identical emissions.
+ * Subscribes to OS push token emissions (APNs / FCM) so the mobile client can
+ * automatically register refreshed tokens with connected Mac hosts.
+ * Per-host deduplication is intentionally delegated to
+ * `createHostPushRegistrationDeduplicator()` so a registration failure on one
+ * host (`clearHost`) is never permanently blocked by a global token latch.
  */
 export function subscribeNativePushTokenChanges(
   onToken: (token: string, apnsEnvironment?: ApnsEnvironment) => void,
 ): () => void {
   const notifications = loadExpoNotificationsJs();
   if (!notifications?.addPushTokenListener) return () => {};
-  let lastEmittedKey = '';
-  const emitIfChanged = (token: string, apnsEnvironment?: ApnsEnvironment) => {
-    const key = `${token}|${apnsEnvironment ?? ''}`;
-    if (key === lastEmittedKey) return;
-    lastEmittedKey = key;
-    onToken(token, apnsEnvironment);
-  };
   try {
     const sub = notifications.addPushTokenListener((device) => {
       const token = typeof device?.data === 'string' ? device.data.trim() : '';
       if (!token) return;
       if (device?.type === 'ios') {
-        void resolveIosApnsEnvironment().then((env) => emitIfChanged(token, env));
+        void resolveIosApnsEnvironment().then((env) => onToken(token, env));
       } else {
-        emitIfChanged(token);
+        onToken(token);
       }
     });
     return () => sub?.remove?.();

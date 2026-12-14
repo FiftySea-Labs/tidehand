@@ -2,7 +2,11 @@ import type React from 'react';
 import { useEffect } from 'react';
 import type { EffectiveAclView } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../../features/bots/botChatStore';
-import { buildWorkspaceMetaPatch, type createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
+import {
+  buildWorkspaceMetaPatch,
+  type createDebouncedMetaPersister,
+  type PersistedSyncCursor,
+} from '../../features/cache/workspaceCacheBridge';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
@@ -24,7 +28,7 @@ export interface LiveMetaPersistenceParams {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
   languageRef: React.MutableRefObject<MobileLanguage>;
-  syncCursorByHostRef?: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
+  syncCursorByHostRef?: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   bots: MobileBotSummary[];
   botGroups: MobileBotGroup[];
   flowGroups: MobileFlowGroup[];
@@ -38,11 +42,7 @@ export interface LiveMetaPersistenceParams {
   language: MobileLanguage;
 }
 
-function buildCurrentMetaPatch(
-  hostId: string,
-  language: MobileLanguage,
-  syncCursor?: { revision: number; aclVersion: number } | null,
-) {
+function buildCurrentMetaPatch(hostId: string, language: MobileLanguage, syncCursor?: PersistedSyncCursor | null) {
   return buildWorkspaceMetaPatch({
     bots: useRosterStore.getState().bots,
     botGroups: useRosterStore.getState().botGroups,

@@ -7,7 +7,14 @@ interface SlotEntry {
   priority: WebViewSlotPriority;
 }
 
+interface RegisteredEntry {
+  id: string;
+  priority: WebViewSlotPriority;
+  order: number;
+}
+
 export interface WebViewSlotPool {
+  register(id: string, options?: { priority?: WebViewSlotPriority }): () => void;
   acquire(id: string, options?: { priority?: WebViewSlotPriority }): boolean;
   promote(id: string, options?: { priority?: WebViewSlotPriority }): boolean;
   release(id: string): void;
@@ -22,14 +29,18 @@ export interface WebViewSlotPool {
  * Bounded WebView concurrency pool for Android.
  * Caps simultaneously mounted Chromium renderer surfaces (default 3) to prevent
  * low-memory OOM evictions, releases all slots when the app enters background,
- * and allows explicit tap-to-render promotion by evicting the oldest inline slot.
+ * centrally schedules foreground re-allocation with strict `modal` > `inline`
+ * priority, and allows explicit tap-to-render promotion by evicting the oldest
+ * inline slot.
  */
 export function createWebViewSlotPool(options?: { maxActiveSlots?: number; isEnforced?: boolean }): WebViewSlotPool {
   const maxActiveSlots = Math.max(1, options?.maxActiveSlots ?? DEFAULT_ANDROID_WEBVIEW_SLOTS);
   const isEnforced = options?.isEnforced ?? true;
   const active: SlotEntry[] = [];
+  const registered = new Map<string, RegisteredEntry>();
   const listeners = new Set<() => void>();
   let backgrounded = false;
+  let registrationOrder = 0;
 
   const notify = () => {
     for (const listener of [...listeners]) {
@@ -52,29 +63,102 @@ export function createWebViewSlotPool(options?: { maxActiveSlots?: number; isEnf
     return true;
   };
 
+  const sortRegisteredByPriority = (entries: RegisteredEntry[]): RegisteredEntry[] =>
+    entries.sort((a, b) => {
+      if (a.priority !== b.priority) {
+        return a.priority === 'modal' ? -1 : 1;
+      }
+      // Prefer the most recently mounted modal when >maxActiveSlots modals coexist; preserve mount order for inline cards.
+      if (a.priority === 'modal') {
+        return b.order - a.order;
+      }
+      return a.order - b.order;
+    });
+
+  const allocateSlotWithoutNotify = (id: string, priority: WebViewSlotPriority): boolean => {
+    if (!isEnforced) return true;
+    if (backgrounded) return false;
+    const existingIdx = findIndex(id);
+    if (existingIdx >= 0) {
+      active[existingIdx] = { id, priority };
+      return true;
+    }
+    if (active.length < maxActiveSlots) {
+      active.push({ id, priority });
+      return true;
+    }
+    if (priority === 'modal' && evictOldest(true)) {
+      active.push({ id, priority });
+      return true;
+    }
+    return false;
+  };
+
+  const backfillWaitingRegisteredWithoutNotify = (): void => {
+    if (!isEnforced || backgrounded || active.length >= maxActiveSlots) return;
+    const waiting = sortRegisteredByPriority([...registered.values()].filter((entry) => findIndex(entry.id) < 0));
+    for (const entry of waiting) {
+      if (active.length >= maxActiveSlots) break;
+      active.push({ id: entry.id, priority: entry.priority });
+    }
+  };
+
+  const scheduleForegroundSlotsWithoutNotify = (): void => {
+    if (!isEnforced || backgrounded) return;
+    active.length = 0;
+    const candidates = sortRegisteredByPriority([...registered.values()]);
+    for (const entry of candidates) {
+      if (active.length >= maxActiveSlots) break;
+      active.push({ id: entry.id, priority: entry.priority });
+    }
+  };
+
   return {
+    register(id: string, opts?: { priority?: WebViewSlotPriority }): () => void {
+      const priority = opts?.priority ?? 'inline';
+      const entry: RegisteredEntry = { id, priority, order: ++registrationOrder };
+      registered.set(id, entry);
+      if (isEnforced && !backgrounded) {
+        allocateSlotWithoutNotify(id, priority);
+        notify();
+      }
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        if (registered.get(id) === entry) {
+          registered.delete(id);
+        }
+        const idx = findIndex(id);
+        if (idx >= 0) {
+          active.splice(idx, 1);
+          backfillWaitingRegisteredWithoutNotify();
+          notify();
+        }
+      };
+    },
+
     acquire(id: string, opts?: { priority?: WebViewSlotPriority }): boolean {
       if (!isEnforced) return true;
       if (backgrounded) return false;
       const priority = opts?.priority ?? 'inline';
-      if (findIndex(id) >= 0) return true;
-      if (active.length < maxActiveSlots) {
-        active.push({ id, priority });
+      const hadBefore = findIndex(id) >= 0;
+      const granted = allocateSlotWithoutNotify(id, priority);
+      if (granted && !hadBefore) {
         notify();
-        return true;
       }
-      if (priority === 'modal' && evictOldest(true)) {
-        active.push({ id, priority });
-        notify();
-        return true;
-      }
-      return false;
+      return granted;
     },
 
     promote(id: string, opts?: { priority?: WebViewSlotPriority }): boolean {
       if (!isEnforced) return true;
       if (backgrounded) return false;
       const priority = opts?.priority ?? 'inline';
+      const existingReg = registered.get(id);
+      if (existingReg) {
+        existingReg.priority = priority;
+        existingReg.order = ++registrationOrder;
+      }
       if (findIndex(id) >= 0) return true;
       while (active.length >= maxActiveSlots) {
         if (!evictOldest(true)) break;
@@ -85,9 +169,11 @@ export function createWebViewSlotPool(options?: { maxActiveSlots?: number; isEnf
     },
 
     release(id: string): void {
+      registered.delete(id);
       const idx = findIndex(id);
       if (idx < 0) return;
       active.splice(idx, 1);
+      backfillWaitingRegisteredWithoutNotify();
       notify();
     },
 
@@ -108,8 +194,10 @@ export function createWebViewSlotPool(options?: { maxActiveSlots?: number; isEnf
     setBackgrounded(next: boolean): void {
       if (backgrounded === next) return;
       backgrounded = next;
-      if (next && active.length > 0) {
+      if (next) {
         active.length = 0;
+      } else {
+        scheduleForegroundSlotsWithoutNotify();
       }
       notify();
     },

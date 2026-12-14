@@ -308,6 +308,7 @@ export function useMobileConversationShare(
             dialogTitle: conversationTitle ?? tMobile(language, 'common.share.longImage'),
           });
           if (!shareRes.ok) {
+            if (shareRes.reason === 'busy') return;
             throw shareRes.error ?? new Error(shareRes.reason);
           }
           if (!isCurrent()) return;

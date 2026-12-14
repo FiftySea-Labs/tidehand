@@ -89,3 +89,34 @@ export function createPostSendClearGuard(options?: { windowMs?: number; now?: ()
     },
   };
 }
+
+/**
+ * Applies an explicit post-send commit signal to the iOS clear guard and native TextInput.
+ * Only non-zero monotonic `sendCommitSeq` transitions arm the guard (when `sentText` is
+ * non-empty) or disarm it (when a failed send rolls back with empty `sentText`).
+ * Arbitrary draft edits (such as backspacing to `""`) never invoke this helper.
+ */
+export function applySendCommitToClearGuard(params: {
+  platformOs: string;
+  sendCommitSeq: number;
+  lastHandledSeq: number;
+  sentText: string;
+  guard: PostSendClearGuard;
+  clearNativeInput?: () => void;
+}): number {
+  const { platformOs, sendCommitSeq, lastHandledSeq, sentText, guard, clearNativeInput } = params;
+  if (sendCommitSeq <= 0 || sendCommitSeq === lastHandledSeq) {
+    return lastHandledSeq;
+  }
+  if (platformOs !== 'ios') {
+    return sendCommitSeq;
+  }
+  const trimmed = sentText.trim();
+  if (!trimmed) {
+    guard.disarm();
+    return sendCommitSeq;
+  }
+  guard.arm(trimmed);
+  clearNativeInput?.();
+  return sendCommitSeq;
+}

@@ -17,7 +17,11 @@ import {
 import { setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import { wipeHostMediaDir } from '../features/media/hostMediaCache';
-import { createDebouncedMetaPersister, toCacheableConversations } from '../features/cache/workspaceCacheBridge';
+import {
+  createDebouncedMetaPersister,
+  toCacheableConversations,
+  type PersistedSyncCursor,
+} from '../features/cache/workspaceCacheBridge';
 import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
 import { bindRosterPrefsStorage } from '../features/groups/rosterPrefsStore';
 import type { createAttentionController, MobileAttentionItem } from '../features/attention/attentionStore';
@@ -220,7 +224,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [hasMoreBySession, setHasMoreBySession] = useState<Record<string, boolean>>({});
   const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedSessionRun[]>>({});
   const [flows, setFlows] = useState<MobileFlowSummary[]>([]);
-  const syncCursorByHostRef = useRef<Map<string, { revision: number; aclVersion: number }>>(new Map());
+  const syncCursorByHostRef = useRef<Map<string, PersistedSyncCursor>>(new Map());
   const pendingAttentionIdsByHostRef = useRef<Map<string, Set<string>>>(new Map());
 
   const reconcileAttentionNotifications = useCallback((hostId: string, list: readonly MobileAttentionItem[]) => {
@@ -332,7 +336,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   /** Preserves untouched BOT conversation lists so identical reloads never trigger re-renders. */
   const setProjectedBotConversations = useCallback((botId: string, incoming: MobileConversationItem[]) => {
-    const fenced = sharedModelSwitchWriteFence.reconcileConversations(botId, incoming);
+    const fenced = sharedModelSwitchWriteFence.reconcileConversations(
+      botId,
+      incoming,
+      activeHostRef.current?.hostId ?? '',
+    );
     setConversationsByBot((prev) =>
       areBotConversationsEqual(prev[botId], fenced) ? prev : { ...prev, [botId]: fenced },
     );
@@ -800,6 +808,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         activeRunCursors,
         activeHostId: () => activeHostRef.current?.hostId,
         syncCursorByHost: syncCursorByHostRef.current,
+        hasLocalWorkspaceState: hydrationStateRef.current !== 'empty',
       });
 
       if (activeRunCursors.size > 0 && activeHostRef.current?.hostId === hostId) {
