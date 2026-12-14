@@ -71,9 +71,11 @@ export function UpdatesSectionContent() {
             tone="accent"
             disabled={updateSnapshot.installingApk}
             onPress={() => {
-              void applyMobileUpdate().then((result) => {
-                showApplyUpdateFeedbackToast(language, result);
-              });
+              void applyMobileUpdate()
+                .then((result) => {
+                  showApplyUpdateFeedbackToast(language, result);
+                })
+                .catch(() => {});
             }}
           />
         ) : (
@@ -87,9 +89,11 @@ export function UpdatesSectionContent() {
             tone="accent"
             disabled={updateSnapshot.checking}
             onPress={() => {
-              void checkMobileUpdates().then((next) => {
-                showManualUpdateCheckToast(language, next);
-              });
+              void checkMobileUpdates()
+                .then((next) => {
+                  showManualUpdateCheckToast(language, next);
+                })
+                .catch(() => {});
             }}
           />
         )}

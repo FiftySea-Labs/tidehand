@@ -4,6 +4,7 @@ import {
   clearForcedUpdate,
   enterForcedUpdate,
   getForcedUpdateRevision,
+  getForcedUpdateTarget,
   type ForcedUpdateTarget,
 } from './forcedUpdateStore';
 import { createOtaReloadGuard, type KeyValueStoreLike } from './otaReloadGuard';
@@ -103,6 +104,10 @@ export interface MobileUpdateServiceOptions {
 const DEFAULT_THROTTLE_MS = 15 * 60 * 1_000;
 const DEFAULT_POLICY_THROTTLE_MS = 60 * 60 * 1_000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+// Strict allowlist of transient/environment installer error codes permitted to fall back
+// to an external browser download. Verification, checksum, path-confinement, and unexpected
+// installer failures must NEVER bypass verification by opening an external download.
+const BROWSER_FALLBACK_CODES = new Set(['APK_DOWNLOAD_FAILED', 'CACHE_DIR_UNAVAILABLE', 'INSTALLER_UNSUPPORTED']);
 
 interface PolicySurfaceLike {
   latestVersion?: string;
@@ -309,8 +314,16 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           minimumVersion: surface.minimumVersion,
           latestVersion: normalizedLatest,
           installUrl,
+          ...(apkUrl ? { apkUrl } : {}),
+          ...(apkSha256 ? { apkSha256 } : {}),
+          canInstallInApp: canInstallInApp && Boolean(options.installApk),
           notes: typeof surface.notes === 'string' ? surface.notes : undefined,
         };
+        if (preferences.dismissedUpdateId === `store:${normalizedLatest}`) {
+          const { dismissedUpdateId: _cleared, ...restPrefs } = preferences;
+          preferences = restPrefs;
+          await saveMobileUpdatePreferences(options.storage, preferences).catch(() => {});
+        }
         enterForcedUpdate(target, rev);
       } else {
         clearForcedUpdate(rev);
@@ -421,10 +434,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       const visiblePending = pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate;
       if (visiblePending) {
         lastCheckOutcome = 'update_available';
-      } else if (
-        (policyResult === 'error' && (otaResult === 'error' || otaResult === 'skipped')) ||
-        (otaResult === 'error' && (policyResult === 'skipped' || policyResult === 'not_configured'))
-      ) {
+      } else if (policyResult === 'error' || otaResult === 'error') {
         lastCheckOutcome = 'failed';
         if (!errorMessage) errorMessage = 'Update check failed';
       } else {
@@ -439,54 +449,84 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     return getSnapshot();
   }
 
+  async function openExternalInstallUrl(url: string, fallbackCode?: string): Promise<MobileApplyUpdateResult> {
+    try {
+      await options.openUrl(url);
+      return { applied: true, method: 'external_url', ...(fallbackCode ? { fallbackCode } : {}) };
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : 'OPEN_URL_FAILED';
+      emit();
+      return { applied: false, code: 'OPEN_URL_FAILED' };
+    }
+  }
+
+  async function applyStoreTarget(target: {
+    version: string;
+    installUrl: string;
+    apkUrl?: string;
+    apkSha256?: string;
+    canInstallInApp?: boolean;
+  }): Promise<MobileApplyUpdateResult> {
+    if (target.canInstallInApp && target.apkUrl && target.apkSha256 && options.installApk) {
+      if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
+      installingApk = true;
+      apkDownloadProgress = 0;
+      errorMessage = null;
+      emit();
+      try {
+        const result = await options.installApk({
+          version: target.version,
+          apkUrl: target.apkUrl,
+          sha256: target.apkSha256,
+          onProgress: (percent) => {
+            const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+            if (clamped !== apkDownloadProgress) {
+              apkDownloadProgress = clamped;
+              emit();
+            }
+          },
+        });
+        if (result.ok) {
+          return { applied: true, method: 'in_app_apk' };
+        }
+        // Permission denial keeps the user in-flow so they can retry right after enabling Unknown Sources.
+        if (result.code === 'INSTALL_PERMISSION_DENIED') {
+          return { applied: false, code: result.code };
+        }
+        // Strict allowlist: only transient download/environment codes may degrade to browser download.
+        if (!BROWSER_FALLBACK_CODES.has(result.code)) {
+          errorMessage = result.code;
+          return { applied: false, code: result.code };
+        }
+        return await openExternalInstallUrl(target.installUrl, result.code);
+      } finally {
+        installingApk = false;
+        apkDownloadProgress = null;
+        emit();
+      }
+    }
+
+    return openExternalInstallUrl(target.installUrl);
+  }
+
+  async function applyForcedUpdate(): Promise<MobileApplyUpdateResult> {
+    const target = getForcedUpdateTarget();
+    if (!target) return { applied: false };
+    return applyStoreTarget({
+      version: target.latestVersion,
+      installUrl: target.installUrl,
+      apkUrl: target.apkUrl,
+      apkSha256: target.apkSha256,
+      canInstallInApp: target.canInstallInApp,
+    });
+  }
+
   async function applyPendingUpdate(): Promise<MobileApplyUpdateResult> {
     const current = getSnapshot().pendingUpdate;
     if (!current) return { applied: false };
 
     if (current.kind === 'store_available') {
-      if (current.canInstallInApp && current.apkUrl && current.apkSha256 && options.installApk) {
-        if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
-        installingApk = true;
-        apkDownloadProgress = 0;
-        errorMessage = null;
-        emit();
-        try {
-          const result = await options.installApk({
-            version: current.version,
-            apkUrl: current.apkUrl,
-            sha256: current.apkSha256,
-            onProgress: (percent) => {
-              const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-              if (clamped !== apkDownloadProgress) {
-                apkDownloadProgress = clamped;
-                emit();
-              }
-            },
-          });
-          if (result.ok) {
-            return { applied: true, method: 'in_app_apk' };
-          }
-          // Permission denial keeps the user in-flow so they can retry right after enabling Unknown Sources.
-          if (result.code === 'INSTALL_PERMISSION_DENIED') {
-            return { applied: false, code: result.code };
-          }
-          // Never bypass checksum or package integrity failures by falling back to an unverified browser download.
-          if (result.code === 'APK_CHECKSUM_MISMATCH' || result.code === 'APK_VERIFY_FAILED') {
-            errorMessage = result.code;
-            return { applied: false, code: result.code };
-          }
-          // Transient download or environment issues degrade cleanly to browser download.
-          await options.openUrl(current.installUrl);
-          return { applied: true, method: 'external_url', fallbackCode: result.code };
-        } finally {
-          installingApk = false;
-          apkDownloadProgress = null;
-          emit();
-        }
-      }
-
-      await options.openUrl(current.installUrl);
-      return { applied: true, method: 'external_url' };
+      return applyStoreTarget(current);
     }
 
     const rawId = current.id.startsWith('ota:') ? current.id.slice(4) : current.id;
@@ -499,8 +539,14 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       // Persist attempt count BEFORE reloadAsync so crash-before-boot is tracked reliably.
       await guard.recordAttempt(rawId);
     }
-    await options.updates.reloadAsync();
-    return { applied: true, method: 'ota_reload' };
+    try {
+      await options.updates.reloadAsync();
+      return { applied: true, method: 'ota_reload' };
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : 'OTA_RELOAD_FAILED';
+      emit();
+      return { applied: false, code: 'OTA_RELOAD_FAILED' };
+    }
   }
 
   async function dismissPendingUpdate(): Promise<void> {
@@ -532,6 +578,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     getSnapshot,
     checkForUpdates,
     applyPendingUpdate,
+    applyForcedUpdate,
     dismissPendingUpdate,
     updatePreferences,
     guard,

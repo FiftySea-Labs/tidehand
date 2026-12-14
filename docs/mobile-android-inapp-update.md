@@ -70,6 +70,8 @@ Merge precedence with R2 `policy.json`:
   - If `surfaces.android` is absent or omits `latestVersion`, fill `latestVersion`, `apkUrl`, `apkSha256`, and `releaseUrl` from GitHub dynamic resolution while preserving any R2-specified `minimumVersion`, `storeUrl`, or `notes`.
   - Preserve all other R2 surfaces (`ios`, `desktop`) untouched.
 - If R2 has no `policy.json` and dynamic GitHub resolution fails: return `404 Policy not configured.` (`Cache-Control: no-store`) and negative-cache for `60s` at the edge to avoid hammering upstream while recovering quickly.
+- If R2 contains a partial `policy.json` (e.g. `ios` only) and dynamic GitHub Android resolution fails: return `200 OK` with the R2 document but degrade both response and edge cache TTL to `60s` (`NEGATIVE_POLICY_CACHE_SECONDS`) so Android discovery recovers promptly.
+- Prerelease tags (`mobile-vX.Y.Z-*`) never leapfrog stable tags (`mobile-vX.Y.Z`), `debug`/`unsigned` APKs are excluded (`rank = 0`), Tier 2B API results are sorted strictly by SemVer descending with canonicalized `buildAssetUrl` URLs, and all upstream response bodies are byte-capped before decoding (`4 KiB` for `.sha256`, `512 KiB` for Git/Atom/HTML, `1 MiB` for REST API JSON).
 
 ### 3.2 Mobile Update Service (`apps/mobile/src/features/updates/mobileUpdateService.ts`)
 
@@ -86,9 +88,11 @@ Merge precedence with R2 `policy.json`:
 
 - **Upstream timeouts**: Each GitHub subrequest is bounded by `4500ms` with a `10000ms` total budget per policy resolution.
 - **Asset URL confinement**: Only URLs under `https://github.com/<owner>/<repo>/releases/download/` with safe `.apk` filenames (`^[A-Za-z0-9._-]+\.apk$`, no `..`) are accepted.
-- **Verification failure containment**: If native SHA-256, `packageName`, `versionName`, or `versionCode` verification fails, the downloaded `.apk` is immediately deleted and `applyPendingUpdate()` returns `{ applied: false, code: 'APK_CHECKSUM_MISMATCH' | 'APK_VERIFY_FAILED' }` without falling back to an external browser download.
+- **Verification failure containment**: `applyPendingUpdate()` and `applyForcedUpdate()` enforce a strict **allowlist** (`APK_DOWNLOAD_FAILED`, `CACHE_DIR_UNAVAILABLE`, `INSTALLER_UNSUPPORTED`) for external browser fallback. Any native SHA-256, `packageName`, `versionName`, `versionCode`, path-confinement, or unexpected `APK_INSTALL_FAILED` error immediately deletes the cached `.apk` and returns `{ applied: false, code }` without falling back to an unverified browser download.
 - **Permission denial**: If the user has not yet enabled "Install unknown apps", `requestInstallPermission()` opens Android settings and returns `INSTALL_PERMISSION_DENIED` without launching the browser, allowing a clean retry once granted.
-- **Download/environment fallback**: If in-app APK download fails (`APK_DOWNLOAD_FAILED`, `CACHE_DIR_UNAVAILABLE`, `INSTALLER_UNSUPPORTED`), `applyPendingUpdate()` falls back to `Linking.openURL(installUrl)` and reports `fallbackCode` so the UI informs the user.
+- **Forced-update toast & installer continuity**: `<MobileToastHost />` is mounted outside `<ForcedUpdateGate />` so permission/verification toasts remain visible on the forced-update screen; `ForcedUpdateTarget` carries verified APK metadata and `applyForcedUpdate()` installs directly without depending on the dismissible `pendingUpdate` slot.
+- **Unhandled rejection containment**: Both `openUrl` and `reloadAsync` are guarded with `try/catch`, returning `{ applied: false, code: 'OPEN_URL_FAILED' | 'OTA_RELOAD_FAILED' }`.
+- **Android 7.x compatibility**: `TideHandAndroidInstallerModule.isInstallerSupported()` checks `declaresInstallPermission()` directly (matching `canInstall()`'s API < 26 handling) so Android 7.x (API 24–25) direct APKs are never misclassified as Google Play AABs.
 
 ## 5. Acceptance Criteria
 

@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
@@ -92,6 +93,7 @@ interface MobileUpdateContextValue {
   snapshot: MobileUpdateSnapshot;
   checkNow: () => Promise<MobileUpdateSnapshot>;
   applyUpdate: () => Promise<MobileApplyUpdateResult>;
+  applyForcedUpdate: () => Promise<MobileApplyUpdateResult>;
   dismissUpdate: () => Promise<void>;
   setPreferences: (patch: { autoOtaEnabled?: boolean }) => Promise<void>;
 }
@@ -156,6 +158,10 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
     return serviceRef.current!.applyPendingUpdate();
   }, []);
 
+  const applyForcedUpdate = useCallback(async () => {
+    return serviceRef.current!.applyForcedUpdate();
+  }, []);
+
   const dismissUpdate = useCallback(async () => {
     await serviceRef.current!.dismissPendingUpdate();
   }, []);
@@ -165,8 +171,8 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ snapshot, checkNow, applyUpdate, dismissUpdate, setPreferences }),
-    [snapshot, checkNow, applyUpdate, dismissUpdate, setPreferences],
+    () => ({ snapshot, checkNow, applyUpdate, applyForcedUpdate, dismissUpdate, setPreferences }),
+    [snapshot, checkNow, applyUpdate, applyForcedUpdate, dismissUpdate, setPreferences],
   );
 
   return <MobileUpdateContext.Provider value={value}>{props.children}</MobileUpdateContext.Provider>;

@@ -455,3 +455,124 @@ test('AC-ANDROID-UPD-4: Manual check distinguishes failed vs up-to-date and emit
   equal(getMobileToastSnapshot().items.at(-1)?.tone, 'info');
   mobileToast.reset();
 });
+
+test('AC-ANDROID-UPD-6: Production OTA 204 never masks /policy.json 503 failure, allowlist blocks APK_INSTALL_FAILED browser fallback, forced update preserves verified in-app install after dismiss, and openUrl rejection is contained', async () => {
+  resetForcedUpdateStoreForTest();
+  mobileToast.reset();
+  const validSha = 'd'.repeat(64);
+  const apkUrl =
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-production-apk.apk';
+
+  const enabledNoOtaUpdates: ExpoUpdatesAdapter = {
+    isEnabled: true,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: 'fp-prod',
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  // P0-1: In production binaries with OTA enabled (204 / no update), a 503 policy.json must report `failed`, never `up_to_date`.
+  const failingPolicySvc = createMobileUpdateService({
+    appVersion: '0.1.2',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: enabledNoOtaUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: true,
+    openUrl: async () => {},
+    fetchImpl: async () => new Response('service unavailable', { status: 503 }),
+  });
+
+  // Idle snapshot before checking must not emit a misleading "Up to date" toast.
+  showManualUpdateCheckToast('zh-CN', failingPolicySvc.getSnapshot());
+  equal(getMobileToastSnapshot().items.length, 0);
+
+  const prodFailSnap = await failingPolicySvc.checkForUpdates({ manual: true });
+  equal(prodFailSnap.lastCheckOutcome, 'failed');
+  showManualUpdateCheckToast('zh-CN', prodFailSnap);
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'error');
+
+  // P0-2 + P0-3 + P1-3: strict allowlist blocks APK_INSTALL_FAILED browser fallback,
+  // dismissed update entering forced gate still uses verified in-app installer via applyForcedUpdate(),
+  // and openUrl failure returns OPEN_URL_FAILED cleanly without rejecting.
+  let policyMinimum: string | null = null;
+  let installResult: { ok: true } | { ok: false; code: string } = { ok: false, code: 'APK_INSTALL_FAILED' };
+  let openCalls = 0;
+  let failOpenUrl = false;
+  let inAppCalls = 0;
+
+  const svc = createMobileUpdateService({
+    appVersion: '0.1.2',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: enabledNoOtaUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: true,
+    installApk: async () => {
+      inAppCalls += 1;
+      return installResult;
+    },
+    openUrl: async () => {
+      openCalls += 1;
+      if (failOpenUrl) throw new Error('no browser available');
+    },
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          surfaces: {
+            android: {
+              latestVersion: '0.1.4',
+              minimumVersion: policyMinimum,
+              apkUrl,
+              apkSha256: validSha,
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+
+  await svc.checkForUpdates({ manual: true });
+  const installFailed = await svc.applyPendingUpdate();
+  equal(installFailed.applied, false);
+  if (!installFailed.applied) equal(installFailed.code, 'APK_INSTALL_FAILED');
+  equal(openCalls, 0);
+  showApplyUpdateFeedbackToast('zh-CN', installFailed);
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'error');
+
+  // Dismiss update, then server activates minimumVersion forced gate.
+  await svc.dismissPendingUpdate();
+  equal(svc.getSnapshot().pendingUpdate, null);
+  policyMinimum = '0.1.4';
+  installResult = { ok: true };
+  await svc.checkForUpdates({ manual: true });
+  const forcedTarget = getForcedUpdateTarget();
+  equal(forcedTarget?.minimumVersion, '0.1.4');
+  equal(forcedTarget?.canInstallInApp, true);
+  equal(svc.getSnapshot().pendingUpdate?.kind, 'store_available');
+
+  const forcedInstall = await svc.applyForcedUpdate();
+  equal(forcedInstall.applied, true);
+  if (forcedInstall.applied) equal(forcedInstall.method, 'in_app_apk');
+  equal(inAppCalls, 2);
+  equal(openCalls, 0);
+
+  // When browser fallback fails to open, return OPEN_URL_FAILED cleanly instead of rejecting.
+  installResult = { ok: false, code: 'APK_DOWNLOAD_FAILED' };
+  failOpenUrl = true;
+  const openFailed = await svc.applyForcedUpdate();
+  equal(openFailed.applied, false);
+  if (!openFailed.applied) equal(openFailed.code, 'OPEN_URL_FAILED');
+  equal(openCalls, 1);
+
+  mobileToast.reset();
+});

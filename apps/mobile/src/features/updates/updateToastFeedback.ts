@@ -6,6 +6,7 @@ import type { MobileApplyUpdateResult, MobileUpdateSnapshot } from './mobileUpda
  * Displays unified mobile toast feedback for explicit manual update checks.
  */
 export function showManualUpdateCheckToast(language: MobileLanguage, snapshot: MobileUpdateSnapshot): void {
+  if (snapshot.checking || snapshot.lastCheckOutcome === 'idle') return;
   if (snapshot.pendingUpdate) {
     const message =
       snapshot.pendingUpdate.kind === 'ota_ready'
@@ -18,21 +19,24 @@ export function showManualUpdateCheckToast(language: MobileLanguage, snapshot: M
     mobileToast.error(translateMobile(language, 'updateCheckFailed'), { id: 'mobile-update-check' });
     return;
   }
-  mobileToast.success(translateMobile(language, 'updateUpToDate'), { id: 'mobile-update-check' });
+  if (snapshot.lastCheckOutcome === 'up_to_date') {
+    mobileToast.success(translateMobile(language, 'updateUpToDate'), { id: 'mobile-update-check' });
+  }
 }
 
 /**
- * Displays unified mobile toast feedback when applying a pending update needs user guidance.
+ * Displays unified mobile toast feedback when applying a pending or forced update needs user guidance.
  */
 export function showApplyUpdateFeedbackToast(language: MobileLanguage, result: MobileApplyUpdateResult): void {
   if (!result.applied) {
+    if (result.blockedByGuard || result.code === 'INSTALL_IN_PROGRESS' || !result.code) {
+      return;
+    }
     if (result.code === 'INSTALL_PERMISSION_DENIED') {
       mobileToast.warning(translateMobile(language, 'updateApkPermissionRequired'), { id: 'mobile-update-apply' });
       return;
     }
-    if (result.code === 'APK_CHECKSUM_MISMATCH' || result.code === 'APK_VERIFY_FAILED') {
-      mobileToast.error(translateMobile(language, 'updateApkVerifyFailed'), { id: 'mobile-update-apply' });
-    }
+    mobileToast.error(translateMobile(language, 'updateApkVerifyFailed'), { id: 'mobile-update-apply' });
     return;
   }
   if (result.fallbackCode) {

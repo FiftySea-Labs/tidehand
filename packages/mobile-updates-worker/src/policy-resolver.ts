@@ -5,10 +5,10 @@
  * Resolution cascade for the latest Android APK release:
  *   1. Primary: Git Smart HTTP v2 `ls-refs` (`ref-prefix refs/tags/mobile-v`,
  *      exempt from unauthenticated GitHub REST API 60 req/hr limits) ->
- *      SemVer-descending tag probes via `releases/expanded_assets/<tag>`.
+ *      SemVer-descending stable-first tag probes via `releases/expanded_assets/<tag>`.
  *   2. Secondary A: `github.com/<repo>/releases.atom` -> `releases/expanded_assets/<tag>`.
  *   3. Secondary B: `api.github.com/repos/<repo>/releases?per_page=100`
- *      (with optional `GITHUB_TOKEN`).
+ *      (with optional `GITHUB_TOKEN`), sorted strictly by SemVer descending.
  */
 
 export const DEFAULT_POLICY_GITHUB_REPO = 'FiftySea-Labs/tidehand';
@@ -17,6 +17,9 @@ const UPSTREAM_TIMEOUT_MS = 4_500;
 const MAX_TOTAL_TIMEOUT_MS = 10_000;
 const MAX_MOBILE_TAG_PROBES = 5;
 const PRODUCTION_APK_MIN_RANK = 3;
+const MAX_HTML_OR_FEED_BYTES = 512 * 1024;
+const MAX_RELEASES_API_BYTES = 1024 * 1024;
+const MAX_SHA256_FILE_BYTES = 4 * 1024;
 
 const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ANY_MOBILE_TAG_RE = /^mobile-v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
@@ -123,8 +126,16 @@ function buildReleaseUrl(repo: string, tag: string): string {
 }
 
 function isSafeDownloadUrl(repo: string, url: unknown): url is string {
-  const prefix = `https://github.com/${repo}/releases/download/`;
-  return typeof url === 'string' && url.startsWith(prefix) && !url.includes('..');
+  if (typeof url !== 'string' || !url.trim()) return false;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return false;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+    const expectedPrefix = `/${repo}/releases/download/`;
+    return parsed.pathname.startsWith(expectedPrefix) && !parsed.pathname.includes('..');
+  } catch {
+    return false;
+  }
 }
 
 function parseMobileTag(tag: string): ParsedMobileTag | null {
@@ -138,6 +149,11 @@ function parseMobileTag(tag: string): ParsedMobileTag | null {
     patch: Number(match[3]),
     prerelease: match[4] ?? null,
   };
+}
+
+function isPrereleaseTag(tag: string): boolean {
+  const parsed = parseMobileTag(tag);
+  return parsed ? parsed.prerelease !== null : true;
 }
 
 function comparePrereleaseDescending(a: string, b: string): number {
@@ -164,6 +180,17 @@ function comparePrereleaseDescending(a: string, b: string): number {
   return 0;
 }
 
+function compareParsedMobileTagsDescending(a: ParsedMobileTag, b: ParsedMobileTag): number {
+  const aStable = a.prerelease === null ? 1 : 0;
+  const bStable = b.prerelease === null ? 1 : 0;
+  if (aStable !== bStable) return bStable - aStable;
+  if (a.major !== b.major) return b.major - a.major;
+  if (a.minor !== b.minor) return b.minor - a.minor;
+  if (a.patch !== b.patch) return b.patch - a.patch;
+  if (a.prerelease && b.prerelease) return comparePrereleaseDescending(a.prerelease, b.prerelease);
+  return 0;
+}
+
 /**
  * Deduplicate and sort `mobile-v*` tags in SemVer descending order,
  * preferring stable `mobile-vX.Y.Z` tags ahead of prerelease `mobile-vX.Y.Z-*` tags.
@@ -179,22 +206,13 @@ export function sortMobileTagsDescending(tags: string[]): string[] {
     seen.add(tag);
     parsed.push(item);
   }
-  parsed.sort((a, b) => {
-    const aStable = a.prerelease === null ? 1 : 0;
-    const bStable = b.prerelease === null ? 1 : 0;
-    if (aStable !== bStable) return bStable - aStable;
-    if (a.major !== b.major) return b.major - a.major;
-    if (a.minor !== b.minor) return b.minor - a.minor;
-    if (a.patch !== b.patch) return b.patch - a.patch;
-    if (a.prerelease && b.prerelease) return comparePrereleaseDescending(a.prerelease, b.prerelease);
-    return 0;
-  });
+  parsed.sort(compareParsedMobileTagsDescending);
   return parsed.map((item) => item.tag);
 }
 
 /** Extracts sorted `mobile-v*` tags from a Git Smart HTTP v2 `ls-refs` response. */
 export function extractMobileTagsFromGitLsRefs(payload: string): string[] {
-  if (!payload || payload.length > 512 * 1024) return [];
+  if (!payload || payload.length > MAX_HTML_OR_FEED_BYTES) return [];
   const tags: string[] = [];
   const refRe = /refs\/tags\/(mobile-v[^\s\0^{}]+)(\^\{\})?/g;
   for (const match of payload.matchAll(refRe)) {
@@ -209,7 +227,7 @@ export function extractMobileTagsFromGitLsRefs(payload: string): string[] {
 
 /** Extracts sorted `mobile-v*` tags from a GitHub `releases.atom` feed. */
 export function extractMobileTagsFromAtom(atomXml: string, repo = DEFAULT_POLICY_GITHUB_REPO): string[] {
-  if (!atomXml || atomXml.length > 512 * 1024) return [];
+  if (!atomXml || atomXml.length > MAX_HTML_OR_FEED_BYTES) return [];
   const safeRepo = normalizeRepo(repo);
   const escapedRepo = safeRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const linkRe = new RegExp(`/${escapedRepo}/releases/tag/([^"'<>\\s/?#]+)`, 'gi');
@@ -227,12 +245,13 @@ export function extractMobileTagsFromAtom(atomXml: string, repo = DEFAULT_POLICY
 
 /**
  * Ranks Android APK filenames so production direct-install APKs are always preferred
- * over preview or debug/unsigned APKs.
+ * over preview APKs. Debug and unsigned APKs receive rank 0 and are excluded from
+ * in-app update distribution.
  */
 export function rankAndroidApkAsset(fileName: string): number {
   const lower = fileName.toLowerCase();
+  if (DEBUG_OR_UNSIGNED_APK_RE.test(lower)) return 0;
   if (lower.includes('production-apk') || lower.endsWith('-production.apk')) return 4;
-  if (DEBUG_OR_UNSIGNED_APK_RE.test(lower)) return 1;
   if (PREVIEW_APK_RE.test(lower)) return 2;
   return 3;
 }
@@ -240,7 +259,7 @@ export function rankAndroidApkAsset(fileName: string): number {
 /** Extracts a validated 64-char lowercase SHA-256 hex digest from a `.sha256` file body. */
 export function parseSha256ChecksumText(raw: string): string | undefined {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 4096) return undefined;
+  if (!trimmed || trimmed.length > MAX_SHA256_FILE_BYTES) return undefined;
   const firstToken = trimmed.split(/\s+/, 1)[0] ?? '';
   const cleaned = firstToken.replace(/^sha256:/i, '');
   return SHA256_HEX_RE.test(cleaned) ? cleaned.toLowerCase() : undefined;
@@ -253,15 +272,62 @@ function parseAssetDigest(raw: unknown): string | undefined {
 }
 
 /**
- * Extracts the preferred `.apk` asset and optional companion `.apk.sha256` URL from
- * GitHub's `releases/expanded_assets/<tag>` HTML fragment.
+ * Reads an upstream response body as UTF-8 while strictly capping consumed bytes
+ * before decoding to protect the Worker isolate from oversized payloads.
+ */
+async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    return new TextEncoder().encode(text).byteLength <= maxBytes ? text : null;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+/**
+ * Extracts the preferred `.apk` asset (excluding debug/unsigned builds) and optional
+ * companion `.apk.sha256` URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
  */
 export function extractPreferredApkFromExpandedAssets(
   html: string,
   expectedTag: string,
   repo = DEFAULT_POLICY_GITHUB_REPO,
 ): ExpandedApkCandidate | null {
-  if (!html || html.length > 512 * 1024) return null;
+  if (!html || html.length > MAX_HTML_OR_FEED_BYTES) return null;
   const safeRepo = normalizeRepo(repo);
   const pathPrefix = `/${safeRepo}/releases/download/`;
   const encodedTag = encodeURIComponent(expectedTag);
@@ -290,11 +356,14 @@ export function extractPreferredApkFromExpandedAssets(
     }
 
     if (isSafeApkName(fileName)) {
-      apks.push({
-        name: fileName,
-        apkUrl: buildAssetUrl(safeRepo, expectedTag, fileName),
-        rank: rankAndroidApkAsset(fileName),
-      });
+      const rank = rankAndroidApkAsset(fileName);
+      if (rank > 0) {
+        apks.push({
+          name: fileName,
+          apkUrl: buildAssetUrl(safeRepo, expectedTag, fileName),
+          rank,
+        });
+      }
     }
   }
 
@@ -347,7 +416,8 @@ async function fetchSha256FromUrl(
       budget,
     );
     if (!res.ok) return undefined;
-    return parseSha256ChecksumText(await res.text());
+    const text = await readBoundedText(res, MAX_SHA256_FILE_BYTES);
+    return text ? parseSha256ChecksumText(text) : undefined;
   } catch {
     return undefined;
   }
@@ -359,9 +429,13 @@ async function probeTagsForAndroidPolicy(
   fetchImpl: typeof fetch,
   remainingTimeout: () => number,
 ): Promise<ResolvedAndroidPolicySurface | null> {
+  // Never let a prerelease (e.g. mobile-v0.1.5-rc.1) leapfrog stable releases in production policy.json.
+  const stableTags = tags.filter((tag) => !isPrereleaseTag(tag));
+  if (stableTags.length === 0) return null;
+
   let fallback: { tag: string; candidate: ExpandedApkCandidate } | null = null;
 
-  for (const tag of tags.slice(0, MAX_MOBILE_TAG_PROBES)) {
+  for (const tag of stableTags.slice(0, MAX_MOBILE_TAG_PROBES)) {
     const budget = remainingTimeout();
     if (budget <= 0) break;
     const expandedUrl = `https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`;
@@ -376,7 +450,8 @@ async function probeTagsForAndroidPolicy(
         budget,
       );
       if (!res.ok) continue;
-      const html = await res.text();
+      const html = await readBoundedText(res, MAX_HTML_OR_FEED_BYTES);
+      if (!html) continue;
       const candidate = extractPreferredApkFromExpandedAssets(html, tag, repo);
       if (!candidate) continue;
 
@@ -397,7 +472,7 @@ async function probeTagsForAndroidPolicy(
         fallback = { tag, candidate };
       }
     } catch {
-      // Try next tag candidate.
+      // Try next stable tag candidate.
     }
   }
 
@@ -422,32 +497,42 @@ async function selectAndroidPolicyFromApi(
 ): Promise<ResolvedAndroidPolicySurface | null> {
   if (!Array.isArray(releases)) return null;
 
-  const findRelease = (allowPrerelease: boolean, minRank: number) => {
-    for (const rel of releases) {
-      if (!rel || rel.draft) continue;
-      if (!allowPrerelease && rel.prerelease) continue;
-      const tag = typeof rel.tag_name === 'string' ? rel.tag_name.trim() : '';
-      if (!ANY_MOBILE_TAG_RE.test(tag)) continue;
+  // Sort eligible non-draft stable mobile-v* releases strictly by SemVer descending
+  // so maintenance backports or out-of-order publish dates never regress latestVersion.
+  const rankedReleases: Array<{ rel: GitHubReleaseRecord; parsed: ParsedMobileTag }> = [];
+  for (const rel of releases) {
+    if (!rel || rel.draft) continue;
+    const tag = typeof rel.tag_name === 'string' ? rel.tag_name.trim() : '';
+    const parsed = parseMobileTag(tag);
+    if (!parsed || parsed.prerelease !== null) continue;
+    rankedReleases.push({ rel, parsed });
+  }
+  rankedReleases.sort((a, b) => compareParsedMobileTagsDescending(a.parsed, b.parsed));
 
+  const findRelease = (allowGithubPrereleaseFlag: boolean, minRank: number) => {
+    for (const { rel, parsed } of rankedReleases) {
+      if (!allowGithubPrereleaseFlag && rel.prerelease) continue;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
       let best: { asset: GitHubReleaseAsset; rank: number } | null = null;
       for (const asset of assets) {
         if (!asset || typeof asset.name !== 'string') continue;
         if (!isSafeApkName(asset.name) || !isSafeDownloadUrl(repo, asset.browser_download_url)) continue;
         const rank = rankAndroidApkAsset(asset.name);
+        if (rank <= 0) continue;
         if (!best || rank > best.rank) {
           best = { asset, rank };
         }
       }
       if (best && best.rank >= minRank) {
+        const assetName = best.asset.name!;
         const shaAsset = assets.find(
-          (a) => a?.name === `${best.asset.name}.sha256` && isSafeDownloadUrl(repo, a.browser_download_url),
+          (a) => a?.name === `${assetName}.sha256` && isSafeDownloadUrl(repo, a.browser_download_url),
         );
         return {
-          tag,
-          apkUrl: best.asset.browser_download_url!,
+          tag: parsed.tag,
+          apkUrl: buildAssetUrl(repo, parsed.tag, assetName),
           digest: parseAssetDigest(best.asset.digest),
-          sha256Url: shaAsset?.browser_download_url ?? null,
+          sha256Url: shaAsset ? buildAssetUrl(repo, parsed.tag, `${assetName}.sha256`) : null,
         };
       }
     }
@@ -457,8 +542,8 @@ async function selectAndroidPolicyFromApi(
   const chosen =
     findRelease(false, PRODUCTION_APK_MIN_RANK) ??
     findRelease(true, PRODUCTION_APK_MIN_RANK) ??
-    findRelease(false, 1) ??
-    findRelease(true, 1);
+    findRelease(false, 2) ??
+    findRelease(true, 2);
   if (!chosen) return null;
 
   const apkSha256 =
@@ -475,8 +560,8 @@ async function selectAndroidPolicyFromApi(
 }
 
 /**
- * Resolves the newest published Android APK release from GitHub Releases using a
- * zero-rate-limit Git Smart HTTP v2 cascade with Atom and REST API fallbacks.
+ * Resolves the newest published stable Android APK release from GitHub Releases
+ * using a zero-rate-limit Git Smart HTTP v2 cascade with Atom and REST API fallbacks.
  */
 export async function resolveLatestAndroidPolicySurface(
   fetchImpl: typeof fetch,
@@ -508,9 +593,12 @@ export async function resolveLatestAndroidPolicySurface(
         budget,
       );
       if (res.ok) {
-        const tags = extractMobileTagsFromGitLsRefs(await res.text());
-        const resolved = await probeTagsForAndroidPolicy(tags, repo, fetchImpl, remainingTimeout);
-        if (resolved) return resolved;
+        const text = await readBoundedText(res, MAX_HTML_OR_FEED_BYTES);
+        if (text) {
+          const tags = extractMobileTagsFromGitLsRefs(text);
+          const resolved = await probeTagsForAndroidPolicy(tags, repo, fetchImpl, remainingTimeout);
+          if (resolved) return resolved;
+        }
       }
     }
   } catch {
@@ -534,9 +622,12 @@ export async function resolveLatestAndroidPolicySurface(
         budget,
       );
       if (atomRes.ok) {
-        const tags = extractMobileTagsFromAtom(await atomRes.text(), repo);
-        const resolved = await probeTagsForAndroidPolicy(tags, repo, fetchImpl, remainingTimeout);
-        if (resolved) return resolved;
+        const atomText = await readBoundedText(atomRes, MAX_HTML_OR_FEED_BYTES);
+        if (atomText) {
+          const tags = extractMobileTagsFromAtom(atomText, repo);
+          const resolved = await probeTagsForAndroidPolicy(tags, repo, fetchImpl, remainingTimeout);
+          if (resolved) return resolved;
+        }
       }
     }
   } catch {
@@ -561,9 +652,12 @@ export async function resolveLatestAndroidPolicySurface(
         budget,
       );
       if (apiRes.ok) {
-        const records = (await apiRes.json()) as GitHubReleaseRecord[];
-        const resolved = await selectAndroidPolicyFromApi(records, repo, fetchImpl, remainingTimeout);
-        if (resolved) return resolved;
+        const rawJson = await readBoundedText(apiRes, MAX_RELEASES_API_BYTES);
+        if (rawJson) {
+          const records = JSON.parse(rawJson) as GitHubReleaseRecord[];
+          const resolved = await selectAndroidPolicyFromApi(records, repo, fetchImpl, remainingTimeout);
+          if (resolved) return resolved;
+        }
       }
     }
   } catch {

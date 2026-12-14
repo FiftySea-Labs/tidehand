@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
 import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
@@ -17,7 +17,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
  */
 export function ForcedUpdateGate(props: { language: MobileLanguage; children: React.ReactNode }) {
   const target = useForcedUpdateTarget();
-  const { checkNow, applyUpdate, snapshot } = useMobileUpdates();
+  const { checkNow, applyForcedUpdate, snapshot } = useMobileUpdates();
   const { theme } = useMobileTheme();
 
   useEffect(() => {
@@ -43,17 +43,11 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
         <Pressable
           disabled={snapshot.installingApk}
           onPress={() => {
-            if (
-              snapshot.pendingUpdate?.kind === 'store_available' &&
-              snapshot.pendingUpdate.canInstallInApp &&
-              snapshot.pendingUpdate.version === target.latestVersion
-            ) {
-              void applyUpdate().then((result) => {
+            void applyForcedUpdate()
+              .then((result) => {
                 showApplyUpdateFeedbackToast(props.language, result);
-              });
-              return;
-            }
-            void Linking.openURL(target.installUrl);
+              })
+              .catch(() => {});
           }}
           style={[
             styles.primaryBtn,

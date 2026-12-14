@@ -20,7 +20,7 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
   const isOta = pending.kind === 'ota_ready';
   const label = isOta
     ? translateMobile(props.language, 'updateOtaReadyPill')
-    : translateMobile(props.language, 'updateStoreAvailablePill').replace('{version}', pending.version);
+    : translateMobile(props.language, 'updateStoreAvailablePill', { version: pending.version });
   const cta = snapshot.installingApk
     ? translateMobile(props.language, 'updateDownloadingApk', { progress: snapshot.apkDownloadProgress ?? 0 })
     : isOta
@@ -44,9 +44,11 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
       <Pressable
         disabled={snapshot.installingApk}
         onPress={() =>
-          void applyUpdate().then((result) => {
-            showApplyUpdateFeedbackToast(props.language, result);
-          })
+          void applyUpdate()
+            .then((result) => {
+              showApplyUpdateFeedbackToast(props.language, result);
+            })
+            .catch(() => {})
         }
         hitSlop={8}
       >
@@ -61,9 +63,11 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
           {cta}
         </Text>
       </Pressable>
-      <Pressable onPress={() => void dismissUpdate()} hitSlop={8}>
-        <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>×</Text>
-      </Pressable>
+      {!snapshot.installingApk ? (
+        <Pressable onPress={() => void dismissUpdate().catch(() => {})} hitSlop={8}>
+          <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>×</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

@@ -256,12 +256,12 @@ async function handleAsset(
   return response;
 }
 
-function policyJsonResponse(text: string): Response {
+function policyJsonResponse(text: string, maxAgeSeconds = POLICY_CACHE_SECONDS): Response {
   return new Response(text, {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': `public, max-age=${POLICY_CACHE_SECONDS}`,
+      'Cache-Control': `public, max-age=${maxAgeSeconds}`,
       'X-Content-Type-Options': 'nosniff',
     },
   });
@@ -274,7 +274,10 @@ async function handlePolicy(url: URL, env: MobileUpdatesEnv, runtime?: MobileUpd
       const hit = await runtime.cache.match(cacheReq);
       if (hit?.status === 200) {
         const cachedText = await hit.text();
-        return cachedText === 'null' ? textResponse(404, 'Policy not configured.') : policyJsonResponse(cachedText);
+        if (cachedText === 'null') return textResponse(404, 'Policy not configured.');
+        const cachedMaxAgeMatch = /max-age=(\d+)/i.exec(hit.headers.get('cache-control') ?? '');
+        const cachedMaxAge = cachedMaxAgeMatch ? Number.parseInt(cachedMaxAgeMatch[1]!, 10) : POLICY_CACHE_SECONDS;
+        return policyJsonResponse(cachedText, Number.isFinite(cachedMaxAge) ? cachedMaxAge : POLICY_CACHE_SECONDS);
       }
     } catch {
       // Ignore transient edge cache read errors.
@@ -286,6 +289,7 @@ async function handlePolicy(url: URL, env: MobileUpdatesEnv, runtime?: MobileUpd
   const staticDoc = parseStaticPolicyDocument(staticText);
 
   let resolvedText: string | null = null;
+  let degradedDynamicLookup = false;
   if (staticDoc && hasPinnedAndroidVersion(staticDoc)) {
     resolvedText = staticText;
   } else if (runtime?.fetchImpl) {
@@ -293,14 +297,17 @@ async function handlePolicy(url: URL, env: MobileUpdatesEnv, runtime?: MobileUpd
       repo: env.POLICY_GITHUB_REPO,
       githubToken: env.GITHUB_TOKEN,
     });
+    if (!dynamicAndroid) {
+      degradedDynamicLookup = true;
+    }
     const merged = mergePolicyWithAndroidRelease(staticDoc, dynamicAndroid);
     resolvedText = merged ? JSON.stringify(merged) : null;
   } else if (staticText) {
     resolvedText = staticText;
   }
 
+  const ttl = resolvedText && !degradedDynamicLookup ? POLICY_CACHE_SECONDS : NEGATIVE_POLICY_CACHE_SECONDS;
   if (runtime?.cache && runtime.schedule) {
-    const ttl = resolvedText ? POLICY_CACHE_SECONDS : NEGATIVE_POLICY_CACHE_SECONDS;
     const cacheResp = new Response(resolvedText ?? 'null', {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${ttl}` },
     });
@@ -308,7 +315,7 @@ async function handlePolicy(url: URL, env: MobileUpdatesEnv, runtime?: MobileUpd
   }
 
   if (!resolvedText) return textResponse(404, 'Policy not configured.');
-  return policyJsonResponse(resolvedText);
+  return policyJsonResponse(resolvedText, ttl);
 }
 
 export async function routeRequest(

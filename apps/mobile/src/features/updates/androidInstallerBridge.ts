@@ -60,7 +60,13 @@ function classifyNativeVerifyError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (/sha-?256|digest/i.test(message)) return 'APK_CHECKSUM_MISMATCH';
   if (/permission/i.test(message)) return 'INSTALL_PERMISSION_DENIED';
-  if (/packageName|versionName|not newer|invalid apk|expected valid/i.test(message)) return 'APK_VERIFY_FAILED';
+  if (
+    /packageName|versionName|not newer|invalid apk|expected valid|local file uri|cacheDir|tidehand-updates|apk path/i.test(
+      message,
+    )
+  ) {
+    return 'APK_VERIFY_FAILED';
+  }
   return 'APK_INSTALL_FAILED';
 }
 
