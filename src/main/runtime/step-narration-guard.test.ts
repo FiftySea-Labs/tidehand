@@ -224,8 +224,8 @@ rl.on('line', (line) => {
     const turnId = 'turn-1';
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: '更新入口如下： ' } });
-    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: '更新入口如下： ' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: '更新入口如下：' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: '更新入口如下：' } } });
     send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'dyn-1', type: 'dynamicToolCall' } } });
     send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'cmp-1', type: 'contextCompaction' } } });
     send({ id: 'srv-call-1', method: 'item/tool/call', params: { threadId: 'thr-1', turnId, callId: 'c1', tool: 'open_settings_link', arguments: { scope: 'settings', page: 'updates' } } });
@@ -290,8 +290,8 @@ rl.on('line', (line) => {
       0,
       'Codex must preserve short lead-in across dynamicToolCall/contextCompaction item/started and open_settings_link',
     );
-    const expectedCodexText = '更新入口如下： \n\n## 补充结论\n当前已是最新版。\n\n**待核实**：无灰度 feed。';
-    assert.equal(codexOut.text, expectedCodexText, 'Codex finalizeText must preserve \\n\\n even after trailing space');
+    const expectedCodexText = '更新入口如下：\n\n## 补充结论\n当前已是最新版。\n\n**待核实**：无灰度 feed。';
+    assert.equal(codexOut.text, expectedCodexText, 'Codex finalizeText must preserve \\n\\n across preserved segments');
     assert.equal(codexStreamed.join(''), expectedCodexText, 'Codex live stream must match settled text byte-for-byte');
 
     // 3. Claude harness

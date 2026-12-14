@@ -511,7 +511,7 @@ export function createCodex(
             const currentParts = currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '').filter(Boolean);
             let joinedCurrent = '';
             for (const part of currentParts) {
-              if (joinedCurrent && !joinedCurrent.endsWith('\n') && !part.startsWith('\n')) {
+              if (joinedCurrent && !/\s$/u.test(joinedCurrent) && !/^\s/u.test(part)) {
                 joinedCurrent += `\n\n${part}`;
               } else {
                 joinedCurrent += part;
