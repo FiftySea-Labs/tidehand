@@ -9,6 +9,7 @@ import {
   isPdfWebViewNavigationAllowed,
   MAX_MOBILE_PDF_PREVIEW_BYTES,
   parsePdfWebViewMessage,
+  splitPdfBase64Chunks,
 } from '../../features/media/pdfWebViewHtml';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -30,6 +31,11 @@ export function MobilePdfPreview(props: {
   const { localUri, name, language, compact = false, onExpandFullscreen } = props;
   const { theme } = useMobileTheme();
   const webViewRef = useRef<WebView | null>(null);
+  const mountedRef = useRef(true);
+  const loadRequestIdRef = useRef(0);
+  const pdfTransferIdRef = useRef(0);
+  const languageRef = useRef(language);
+  languageRef.current = language;
 
   const [runtime, setRuntime] = useState<PdfWebViewRuntime | null>(null);
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
@@ -38,7 +44,9 @@ export function MobilePdfPreview(props: {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [webViewKey, setWebViewKey] = useState(0);
   const [crashCount, setCrashCount] = useState(0);
-  const [webViewReady, setWebViewReady] = useState(false);
+  // Monotonic readiness counter: increments on every `{ type: 'ready' }` bridge message so reloads
+  // always re-trigger PDF delivery, and resets to 0 only when the WebView instance mounts/remounts.
+  const [readyTick, setReadyTick] = useState(0);
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
@@ -52,22 +60,32 @@ export function MobilePdfPreview(props: {
 
   const [sharing, setSharing] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const sendCommand = useCallback((cmd: Record<string, unknown>) => {
     const serialized = JSON.stringify(cmd);
     webViewRef.current?.injectJavaScript(`window.__pdfViewerCmd && window.__pdfViewerCmd(${serialized});true;`);
   }, []);
 
   const loadSource = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
     setLoading(true);
     setOversized(false);
     setErrorMessage(null);
     setPasswordReason(null);
+    setPdfBase64(null);
     setTotalPages(0);
     setPage(1);
     try {
       const info = await FileSystem.getInfoAsync(localUri);
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       if (!info.exists || info.isDirectory) {
-        setErrorMessage(tMobile(language, 'mobile.media.pdfLoadFailed'));
+        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
         return;
       }
       if (typeof info.size === 'number' && info.size > MAX_MOBILE_PDF_PREVIEW_BYTES) {
@@ -78,17 +96,20 @@ export function MobilePdfPreview(props: {
         loadPdfWebViewRuntime(),
         FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 }),
       ]);
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       setRuntime(loadedRuntime);
       setPdfBase64(base64);
     } catch {
-      setErrorMessage(tMobile(language, 'mobile.media.pdfLoadFailed'));
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestId === loadRequestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [language, localUri]);
+  }, [localUri]);
 
   useEffect(() => {
-    setWebViewReady(false);
     setCrashCount(0);
     setSearchOpen(false);
     setSearchQuery('');
@@ -97,11 +118,16 @@ export function MobilePdfPreview(props: {
     void loadSource();
   }, [loadSource]);
 
+  const themeKey = `${theme.scheme}:${theme.colors.background}:${theme.colors.text}:${theme.colors.muted}:${theme.colors.accent}`;
+  const webViewInstanceKey = `${webViewKey}-${themeKey}`;
+
+  // Keep the HTML shell independent of `name` so switching `localUri` reuses the already-booted
+  // PDF.js runtime in place instead of reloading the WebView.
   const html = useMemo(() => {
     if (!runtime) return null;
     return buildPdfWebViewHtml({
       runtime,
-      title: name,
+      title: 'PDF',
       themeVars: {
         background: theme.colors.background,
         text: theme.colors.text,
@@ -109,19 +135,32 @@ export function MobilePdfPreview(props: {
         accent: theme.colors.accent,
       },
     });
-  }, [name, runtime, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
+  }, [runtime, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
+
+  const showWebView = Boolean(html && !oversized && !errorMessage);
+
+  // Reset readiness whenever the WebView remounts (crash recovery, retry, or theme change) or unmounts.
+  useEffect(() => {
+    setReadyTick(0);
+  }, [webViewInstanceKey, showWebView]);
 
   useEffect(() => {
-    if (!webViewReady || !pdfBase64) return;
-    sendCommand({ type: 'loadPdf', base64: pdfBase64 });
-  }, [pdfBase64, sendCommand, webViewReady]);
+    if (readyTick <= 0 || !pdfBase64) return;
+    const transferId = ++pdfTransferIdRef.current;
+    const chunks = splitPdfBase64Chunks(pdfBase64);
+    sendCommand({ type: 'loadPdfStart', transferId, totalChunks: chunks.length });
+    for (let index = 0; index < chunks.length; index += 1) {
+      sendCommand({ type: 'loadPdfChunk', transferId, index, chunk: chunks[index] });
+    }
+    sendCommand({ type: 'loadPdfCommit', transferId });
+  }, [pdfBase64, readyTick, sendCommand]);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const msg = parsePdfWebViewMessage(event.nativeEvent.data);
       if (!msg) return;
       if (msg.type === 'ready') {
-        setWebViewReady(true);
+        setReadyTick((tick) => tick + 1);
         return;
       }
       if (msg.type === 'status') {
@@ -149,7 +188,7 @@ export function MobilePdfPreview(props: {
   const handleProcessTerminated = useCallback(() => {
     if (crashCount < MAX_WEBVIEW_CRASH_RECOVERIES) {
       setCrashCount((c) => c + 1);
-      setWebViewReady(false);
+      setReadyTick(0);
       setWebViewKey((k) => k + 1);
       return;
     }
@@ -187,7 +226,7 @@ export function MobilePdfPreview(props: {
     [sendCommand],
   );
 
-  if (loading) {
+  if (loading && !html) {
     return (
       <View style={[styles.centerState, { backgroundColor: theme.colors.background }]}>
         <ActivityIndicator size="small" color={theme.colors.accent} />
@@ -220,6 +259,7 @@ export function MobilePdfPreview(props: {
             <Pressable
               onPress={() => {
                 setCrashCount(0);
+                setReadyTick(0);
                 setWebViewKey((k) => k + 1);
                 void loadSource();
               }}
@@ -346,7 +386,7 @@ export function MobilePdfPreview(props: {
 
       <View style={styles.webViewWrap}>
         <WebView
-          key={webViewKey}
+          key={webViewInstanceKey}
           ref={webViewRef}
           originWhitelist={['about:blank', 'data:*']}
           source={{ html }}
@@ -360,6 +400,15 @@ export function MobilePdfPreview(props: {
           onContentProcessDidTerminate={handleProcessTerminated}
           style={{ flex: 1, backgroundColor: theme.colors.background }}
         />
+
+        {loading ? (
+          <View style={[StyleSheet.absoluteFill, styles.centerState, { backgroundColor: theme.colors.background }]}>
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+            <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
+              {tMobile(language, 'mobile.media.pdfLoading')}
+            </Text>
+          </View>
+        ) : null}
 
         {compact && onExpandFullscreen ? (
           <View style={styles.compactOverlay} pointerEvents="box-none">

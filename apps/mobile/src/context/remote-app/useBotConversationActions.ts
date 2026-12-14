@@ -22,6 +22,7 @@ import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
   applyOptimisticSessionReadToInbox,
+  computeLocalVisibleReadWatermark,
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
@@ -31,6 +32,7 @@ import {
   appendOptimisticSteeredMessage,
   isRunStatusActive,
   useAttentionStore,
+  useChatStore,
   useFlowStore,
   useRosterStore,
   useRunStreamStore,
@@ -292,47 +294,58 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         });
       };
 
+      let localVisibleWatermark = 0;
       try {
         const attentionState = useAttentionStore.getState();
         const currentInbox = capturedHostId
           ? (attentionState.unifiedInboxByHost[capturedHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
         const currentSession = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
-        const optimisticWatermark = extractAuthoritativeReadWatermark(
-          undefined,
-          currentInbox?.generatedAt,
-          currentSession?.lastAssistantMessageAt,
-          currentSession?.lastReadAt,
-        );
-        applyLocalReadState(optimisticWatermark);
-        if (capturedHostId) {
-          await durableReadQueue
-            .enqueue({
-              hostId: capturedHostId,
-              entityKind: 'bot',
-              entityId: botId,
-              sessionId,
-              readWatermarkMs: optimisticWatermark,
-            })
-            .catch(() => {
-              // Best-effort durable read persistence.
-            });
+        const cachedMessages = useChatStore.getState().messagesBySession[sessionId];
+        // Strictly use locally visible message/session timestamps (never Date.now()) before server ack
+        // so offline reads never mask newer host replies on reconnect.
+        localVisibleWatermark = computeLocalVisibleReadWatermark({
+          entityKind: 'bot',
+          entityId: botId,
+          sessionId,
+          session: currentSession,
+          inboxSnapshot: currentInbox,
+          cachedMessages,
+        });
+        if (localVisibleWatermark > 0) {
+          applyLocalReadState(localVisibleWatermark);
+          if (capturedHostId) {
+            await durableReadQueue
+              .enqueue({
+                hostId: capturedHostId,
+                entityKind: 'bot',
+                entityId: botId,
+                sessionId,
+                readWatermarkMs: localVisibleWatermark,
+              })
+              .catch(() => {
+                // Best-effort durable read persistence.
+              });
+          }
         }
         const ctrl = chatCtrlRef.current;
         if (!ctrl) return;
         const updatedSession = await ctrl.markConversationRead(botId, sessionId);
-        if (capturedHostId) {
-          await durableReadQueue.remove(capturedHostId, 'bot', botId, sessionId, optimisticWatermark).catch(() => {
+        if (capturedHostId && localVisibleWatermark > 0) {
+          await durableReadQueue.remove(capturedHostId, 'bot', botId, sessionId, localVisibleWatermark).catch(() => {
             // Best-effort queue cleanup after host ack.
           });
         }
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
-        const authoritativeWatermark = extractAuthoritativeReadWatermark(updatedSession, optimisticWatermark);
-        if (authoritativeWatermark > optimisticWatermark) {
+        const authoritativeWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          localVisibleWatermark > 0 ? localVisibleWatermark : undefined,
+        );
+        if (authoritativeWatermark > localVisibleWatermark) {
           applyLocalReadState(authoritativeWatermark);
         }
       } catch (err) {
-        if (capturedHostId && !isTransientOutboxError(err)) {
+        if (capturedHostId && localVisibleWatermark > 0 && !isTransientOutboxError(err)) {
           await durableReadQueue.remove(capturedHostId, 'bot', botId, sessionId).catch(() => {
             // Drop deterministic markRead failure from durable queue.
           });

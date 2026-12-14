@@ -37,7 +37,7 @@ function toClassicIife(esmSource, label) {
   }
   const stripped = esmSource.slice(0, exportIdx);
   const withoutImportMeta = stripped.replaceAll('import.meta.url', '""');
-  const scriptSafe = withoutImportMeta.replaceAll('</script', '<\\/script');
+  const scriptSafe = withoutImportMeta.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
   return `(function(){"use strict";${scriptSafe}\n})();`;
 }
 

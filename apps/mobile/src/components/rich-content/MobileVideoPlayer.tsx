@@ -50,6 +50,12 @@ function NativeExpoVideoStage(props: {
     instance.play();
   });
 
+  // Reset error/status whenever the source URI changes so prior clip state never leaks.
+  useEffect(() => {
+    setErrorMessage(null);
+    setStatus(player.status || 'loading');
+  }, [player, uri]);
+
   useEffect(() => {
     const sub = player.addListener('statusChange', (payload) => {
       setStatus(payload.status);
@@ -59,6 +65,15 @@ function NativeExpoVideoStage(props: {
         setErrorMessage(null);
       }
     });
+    // Sync initial status immediately in case the player became readyToPlay/error before the listener attached.
+    if (player.status) {
+      setStatus(player.status);
+      if (player.status === 'error') {
+        setErrorMessage(tMobile(language, 'mobile.media.videoLoadFailed'));
+      } else {
+        setErrorMessage(null);
+      }
+    }
     return () => {
       sub.remove();
       try {

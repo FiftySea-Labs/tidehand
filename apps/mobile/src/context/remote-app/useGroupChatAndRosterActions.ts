@@ -30,10 +30,11 @@ import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
   applyOptimisticSessionReadToInbox,
+  computeLocalVisibleReadWatermark,
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
-import { useAttentionStore } from '../../stores/remoteStores';
+import { useAttentionStore, useChatStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
 export interface GroupChatAndRosterActionDeps {
@@ -695,51 +696,62 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         });
       };
 
+      let localVisibleWatermark = 0;
       try {
         const attentionState = useAttentionStore.getState();
         const currentInbox = capturedHostId
           ? (attentionState.unifiedInboxByHost[capturedHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
         const currentSession = (groupSessionsByChatRef.current[groupChatId] ?? []).find((s) => s.id === groupSessionId);
-        const optimisticWatermark = extractAuthoritativeReadWatermark(
-          undefined,
-          currentInbox?.generatedAt,
-          currentSession?.lastBotMessageAt,
-          currentSession?.lastReadAt,
-        );
-        applyLocalGroupReadState(optimisticWatermark);
-        if (capturedHostId) {
-          await durableReadQueue
-            .enqueue({
-              hostId: capturedHostId,
-              entityKind: 'group',
-              entityId: groupChatId,
-              sessionId: groupSessionId,
-              readWatermarkMs: optimisticWatermark,
-            })
-            .catch(() => {
-              // Best-effort durable read persistence.
-            });
+        const cachedMessages = useChatStore.getState().groupMessagesBySession[groupSessionId];
+        // Strictly use locally visible message/session timestamps (never Date.now()) before server ack
+        // so offline reads never mask newer host replies on reconnect.
+        localVisibleWatermark = computeLocalVisibleReadWatermark({
+          entityKind: 'group',
+          entityId: groupChatId,
+          sessionId: groupSessionId,
+          session: currentSession,
+          inboxSnapshot: currentInbox,
+          cachedMessages,
+        });
+        if (localVisibleWatermark > 0) {
+          applyLocalGroupReadState(localVisibleWatermark);
+          if (capturedHostId) {
+            await durableReadQueue
+              .enqueue({
+                hostId: capturedHostId,
+                entityKind: 'group',
+                entityId: groupChatId,
+                sessionId: groupSessionId,
+                readWatermarkMs: localVisibleWatermark,
+              })
+              .catch(() => {
+                // Best-effort durable read persistence.
+              });
+          }
         }
         const rpc = getActiveRpc();
         if (!rpc) return;
         const updatedSession = await rpc.invoke<
           { lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined
         >('groupChats.sessions.markRead', { groupChatId, groupSessionId });
-        if (capturedHostId) {
+        if (capturedHostId && localVisibleWatermark > 0) {
           await durableReadQueue
-            .remove(capturedHostId, 'group', groupChatId, groupSessionId, optimisticWatermark)
+            .remove(capturedHostId, 'group', groupChatId, groupSessionId, localVisibleWatermark)
             .catch(() => {
               // Best-effort queue cleanup after host ack.
             });
         }
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
-        const authoritativeWatermark = extractAuthoritativeReadWatermark(updatedSession, optimisticWatermark);
-        if (authoritativeWatermark > optimisticWatermark) {
+        const authoritativeWatermark = extractAuthoritativeReadWatermark(
+          updatedSession,
+          localVisibleWatermark > 0 ? localVisibleWatermark : undefined,
+        );
+        if (authoritativeWatermark > localVisibleWatermark) {
           applyLocalGroupReadState(authoritativeWatermark);
         }
       } catch (err) {
-        if (capturedHostId && !isTransientOutboxError(err)) {
+        if (capturedHostId && localVisibleWatermark > 0 && !isTransientOutboxError(err)) {
           await durableReadQueue.remove(capturedHostId, 'group', groupChatId, groupSessionId).catch(() => {
             // Drop deterministic markRead failure from durable queue.
           });

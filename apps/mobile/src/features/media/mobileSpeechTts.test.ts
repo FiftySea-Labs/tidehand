@@ -149,4 +149,64 @@ describe('mobileSpeechTts', () => {
     assert.equal(useMobileSpeechTtsStore.getState().status, 'idle');
     stopMobileSpeechTts();
   });
+
+  it('ignores stale async pause() and resume() rejections after playback switches to another message', async () => {
+    let rejectPause: ((err: Error) => void) | null = null;
+    let rejectResume: ((err: Error) => void) | null = null;
+    const spoken: string[] = [];
+    let stopCount = 0;
+
+    setMobileSpeechTtsAdapterForTest({
+      platform: 'ios',
+      isAvailable: () => true,
+      speak: (text) => {
+        spoken.push(text);
+      },
+      stop: () => {
+        stopCount += 1;
+      },
+      pause: () =>
+        new Promise<void>((_res, rej) => {
+          rejectPause = rej;
+        }),
+      resume: () =>
+        new Promise<void>((_res, rej) => {
+          rejectResume = rej;
+        }),
+    });
+
+    // 1. Stale async pause() rejection must not stop a newer message that was subsequently paused.
+    toggleMobileSpeakMessage('m1', 'First message.');
+    pauseMobileSpeechTts();
+    const stalePauseReject = rejectPause as ((err: Error) => void) | null;
+    assert.ok(stalePauseReject);
+
+    toggleMobileSpeakMessage('m2', 'Second message.');
+    pauseMobileSpeechTts();
+    const stopsBeforeStalePauseReject = stopCount;
+    stalePauseReject(new Error('stale pause failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(stopCount, stopsBeforeStalePauseReject);
+    assert.equal(useMobileSpeechTtsStore.getState().messageId, 'm2');
+    assert.equal(useMobileSpeechTtsStore.getState().status, 'paused');
+
+    // 2. Stale async resume() rejection must not interrupt or replay a newly started message.
+    resumeMobileSpeechTts();
+    const staleResumeReject = rejectResume as ((err: Error) => void) | null;
+    assert.ok(staleResumeReject);
+
+    toggleMobileSpeakMessage('m3', 'Third message.');
+    const spokenBeforeStaleResumeReject = spoken.length;
+    const stopsBeforeStaleResumeReject = stopCount;
+    staleResumeReject(new Error('stale resume failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(spoken.length, spokenBeforeStaleResumeReject);
+    assert.equal(stopCount, stopsBeforeStaleResumeReject);
+    assert.equal(useMobileSpeechTtsStore.getState().messageId, 'm3');
+    assert.equal(useMobileSpeechTtsStore.getState().status, 'speaking');
+  });
 });

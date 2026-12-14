@@ -59,6 +59,7 @@ interface ZoomableImagePageProps {
   viewportW: number;
   viewportH: number;
   isActive: boolean;
+  isZoomed: boolean;
   reduceMotion: boolean;
   language: MobileLanguage;
   themeCss: string;
@@ -69,6 +70,8 @@ interface ZoomableImagePageProps {
   onRetryResolve: () => void;
 }
 
+const MAX_SVG_WEBVIEW_CRASH_RECOVERIES = 2;
+
 const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableImagePageProps) {
   const {
     item,
@@ -77,6 +80,7 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     viewportW,
     viewportH,
     isActive,
+    isZoomed,
     reduceMotion,
     language,
     themeCss,
@@ -89,6 +93,9 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
   const { theme } = useMobileTheme();
   const [decodeFailed, setDecodeFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [svgWebViewKey, setSvgWebViewKey] = useState(0);
+  const [svgCrashCount, setSvgCrashCount] = useState(0);
+  const [svgWebViewFailed, setSvgWebViewFailed] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(
     item.width && item.height ? { w: item.width, h: item.height } : null,
   );
@@ -111,7 +118,19 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
   useEffect(() => {
     setDecodeFailed(false);
     setRetryNonce(0);
+    setSvgWebViewKey(0);
+    setSvgCrashCount(0);
+    setSvgWebViewFailed(false);
   }, [resolvedUri, item.id]);
+
+  const handleSvgWebViewTerminated = useCallback(() => {
+    if (svgCrashCount < MAX_SVG_WEBVIEW_CRASH_RECOVERIES) {
+      setSvgCrashCount((c) => c + 1);
+      setSvgWebViewKey((k) => k + 1);
+      return;
+    }
+    setSvgWebViewFailed(true);
+  }, [svgCrashCount]);
 
   // Reset zoom whenever the user swipes away from this page.
   useEffect(() => {
@@ -140,6 +159,7 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     () =>
       Gesture.Pinch()
         .onStart(() => {
+          dismissY.value = 0;
           savedScale.value = scale.value;
           savedX.value = translateX.value;
           savedY.value = translateY.value;
@@ -187,6 +207,7 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
       animateValue,
       contentH,
       contentW,
+      dismissY,
       onZoomStateChange,
       savedScale,
       savedX,
@@ -199,50 +220,67 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     ],
   );
 
-  const panGesture = useMemo(
+  // Single-finger omnidirectional pan when zoomed in (no activeOffsetY so pure horizontal panning works).
+  // maxPointers(1) ensures zoomPan never competes with 2-finger pinchGesture on the same frame.
+  const zoomPan = useMemo(
     () =>
       Gesture.Pan()
+        .enabled(isZoomed)
         .minPointers(1)
-        .maxPointers(2)
-        // Require slight vertical intent at 1x so horizontal FlatList swipes win naturally.
-        .activeOffsetY([-12, 12])
+        .maxPointers(1)
         .onStart(() => {
           savedX.value = translateX.value;
           savedY.value = translateY.value;
         })
         .onUpdate((e) => {
-          if (scale.value > 1.02) {
-            const clamped = clampLightboxTranslation(
-              savedX.value + e.translationX,
-              savedY.value + e.translationY,
-              scale.value,
-              viewportW,
-              viewportH,
-              contentW,
-              contentH,
-            );
-            translateX.value = clamped.x;
-            translateY.value = clamped.y;
-          } else {
-            dismissY.value = e.translationY;
-            runOnJS(onDismissProgress)(e.translationY);
-          }
+          const clamped = clampLightboxTranslation(
+            savedX.value + e.translationX,
+            savedY.value + e.translationY,
+            scale.value,
+            viewportW,
+            viewportH,
+            contentW,
+            contentH,
+          );
+          translateX.value = clamped.x;
+          translateY.value = clamped.y;
+        })
+        .onEnd(() => {
+          const clamped = clampLightboxTranslation(
+            translateX.value,
+            translateY.value,
+            scale.value,
+            viewportW,
+            viewportH,
+            contentW,
+            contentH,
+          );
+          translateX.value = animateValue(clamped.x);
+          translateY.value = animateValue(clamped.y);
+          savedX.value = clamped.x;
+          savedY.value = clamped.y;
+        }),
+    [animateValue, contentH, contentW, isZoomed, savedX, savedY, scale, translateX, translateY, viewportH, viewportW],
+  );
+
+  // Strictly vertical single-finger swipe-to-dismiss at 1x scale; failOffsetX yields horizontal paging
+  // immediately to the FlatList and maxPointers(1) prevents fighting two-finger pinch.
+  const dismissPan = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(!isZoomed)
+        .minPointers(1)
+        .maxPointers(1)
+        .activeOffsetY([-12, 12])
+        .failOffsetX([-15, 15])
+        .onUpdate((e) => {
+          if (scale.value > 1.02) return;
+          dismissY.value = e.translationY;
+          runOnJS(onDismissProgress)(e.translationY);
         })
         .onEnd((e) => {
           if (scale.value > 1.02) {
-            const clamped = clampLightboxTranslation(
-              translateX.value,
-              translateY.value,
-              scale.value,
-              viewportW,
-              viewportH,
-              contentW,
-              contentH,
-            );
-            translateX.value = animateValue(clamped.x);
-            translateY.value = animateValue(clamped.y);
-            savedX.value = clamped.x;
-            savedY.value = clamped.y;
+            dismissY.value = 0;
             return;
           }
           if (shouldDismissLightbox(dismissY.value, e.velocityY, scale.value)) {
@@ -251,22 +289,14 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
             dismissY.value = animateValue(0);
             runOnJS(onDismissProgress)(0);
           }
+        })
+        .onFinalize((_e, success) => {
+          if (!success && dismissY.value !== 0) {
+            dismissY.value = animateValue(0);
+            runOnJS(onDismissProgress)(0);
+          }
         }),
-    [
-      animateValue,
-      contentH,
-      contentW,
-      dismissY,
-      onDismissProgress,
-      onRequestClose,
-      savedX,
-      savedY,
-      scale,
-      translateX,
-      translateY,
-      viewportH,
-      viewportW,
-    ],
+    [animateValue, dismissY, isZoomed, onDismissProgress, onRequestClose, scale],
   );
 
   const doubleTapGesture = useMemo(
@@ -321,8 +351,9 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
   );
 
   const composedGesture = useMemo(
-    () => Gesture.Simultaneous(pinchGesture, panGesture, Gesture.Exclusive(doubleTapGesture, singleTapGesture)),
-    [doubleTapGesture, panGesture, pinchGesture, singleTapGesture],
+    () =>
+      Gesture.Simultaneous(pinchGesture, zoomPan, dismissPan, Gesture.Exclusive(doubleTapGesture, singleTapGesture)),
+    [dismissPan, doubleTapGesture, pinchGesture, singleTapGesture, zoomPan],
   );
 
   const animatedTransform = useAnimatedStyle(() => ({
@@ -333,22 +364,7 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     ],
   }));
 
-  if (decodeFailed && isSvg && item.svgText) {
-    return (
-      <View style={[styles.page, { width: viewportW, height: viewportH }]}>
-        <WebView
-          originWhitelist={['about:blank', 'data:*']}
-          source={{ html: buildSandboxedArtifactHtml(item.svgText, { themeCss }) }}
-          javaScriptEnabled={false}
-          domStorageEnabled={false}
-          mixedContentMode="never"
-          allowFileAccess={false}
-          onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-          style={{ width: viewportW, height: viewportH, backgroundColor: theme.colors.surface }}
-        />
-      </View>
-    );
-  }
+  const shouldRenderSvgFallback = Boolean(isSvg && item.svgText && !svgWebViewFailed && (decodeFailed || !resolvedUri));
 
   if (resolving && !resolvedUri) {
     return (
@@ -358,7 +374,27 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     );
   }
 
-  if (decodeFailed || (!resolvedUri && !(isSvg && item.svgText))) {
+  if (shouldRenderSvgFallback && item.svgText) {
+    return (
+      <View style={[styles.page, { width: viewportW, height: viewportH }]}>
+        <WebView
+          key={`svg-${item.id}-${svgWebViewKey}`}
+          originWhitelist={['about:blank', 'data:*']}
+          source={{ html: buildSandboxedArtifactHtml(item.svgText, { themeCss }) }}
+          javaScriptEnabled={false}
+          domStorageEnabled={false}
+          mixedContentMode="never"
+          allowFileAccess={false}
+          onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+          onRenderProcessGone={handleSvgWebViewTerminated}
+          onContentProcessDidTerminate={handleSvgWebViewTerminated}
+          style={{ width: viewportW, height: viewportH, backgroundColor: theme.colors.surface }}
+        />
+      </View>
+    );
+  }
+
+  if (decodeFailed || svgWebViewFailed || !resolvedUri) {
     return (
       <Pressable onPress={onToggleChrome} style={[styles.page, { width: viewportW, height: viewportH }]}>
         <Reicon name="alertCircle" color={theme.colors.danger} size={32} boxSize={44} />
@@ -369,6 +405,9 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
         <Pressable
           onPress={() => {
             setDecodeFailed(false);
+            setSvgWebViewFailed(false);
+            setSvgCrashCount(0);
+            setSvgWebViewKey((k) => k + 1);
             setRetryNonce((n) => n + 1);
             onRetryResolve();
           }}
@@ -377,23 +416,6 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
           <Text style={styles.retryBtnText}>{tMobile(language, 'common.action.retry')}</Text>
         </Pressable>
       </Pressable>
-    );
-  }
-
-  if (!resolvedUri && isSvg && item.svgText) {
-    return (
-      <View style={[styles.page, { width: viewportW, height: viewportH }]}>
-        <WebView
-          originWhitelist={['about:blank', 'data:*']}
-          source={{ html: buildSandboxedArtifactHtml(item.svgText, { themeCss }) }}
-          javaScriptEnabled={false}
-          domStorageEnabled={false}
-          mixedContentMode="never"
-          allowFileAccess={false}
-          onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-          style={{ width: viewportW, height: viewportH, backgroundColor: theme.colors.surface }}
-        />
-      </View>
     );
   }
 
@@ -432,13 +454,21 @@ export function MobileImageLightbox(props: {
   items: readonly MobileGalleryImageItem[];
   initialIndex?: number;
   language: MobileLanguage;
+  /**
+   * When `true`, renders inside the caller's existing modal/screen as an absolute-fill overlay
+   * instead of opening a second native `<SafeModal>`.
+   */
+  embedded?: boolean;
   onClose: () => void;
 }) {
-  const { visible, items, initialIndex = 0, language, onClose } = props;
+  const { visible, items, initialIndex = 0, language, embedded = false, onClose } = props;
   const { theme } = useMobileTheme();
   const { reduceMotion } = useMotionConfig();
   const insets = useSafeAreaInsets();
-  const { width: viewportW, height: viewportH } = useWindowDimensions();
+  const windowDims = useWindowDimensions();
+  const [embeddedSize, setEmbeddedSize] = useState<{ width: number; height: number } | null>(null);
+  const viewportW = embedded && embeddedSize && embeddedSize.width > 0 ? embeddedSize.width : windowDims.width;
+  const viewportH = embedded && embeddedSize && embeddedSize.height > 0 ? embeddedSize.height : windowDims.height;
 
   const clampedInitial = Math.max(0, Math.min(initialIndex, Math.max(0, items.length - 1)));
   const [activeIndex, setActiveIndex] = useState(clampedInitial);
@@ -538,19 +568,39 @@ export function MobileImageLightbox(props: {
     if (!activeUri || saving) return;
     setSaving(true);
     try {
-      const perm = await MediaLibrary.requestPermissionsAsync(true);
-      if (!perm.granted) {
-        mobileToast.warning(tMobile(language, 'mobile.media.savePhotoPermissionDenied'));
+      const canUseMediaLibrary =
+        typeof MediaLibrary.requestPermissionsAsync === 'function' &&
+        typeof MediaLibrary.saveToLibraryAsync === 'function';
+      if (canUseMediaLibrary) {
+        const perm = await MediaLibrary.requestPermissionsAsync(true);
+        if (!perm.granted) {
+          mobileToast.warning(tMobile(language, 'mobile.media.savePhotoPermissionDenied'));
+          return;
+        }
+        await MediaLibrary.saveToLibraryAsync(activeUri);
+        mobileToast.success(tMobile(language, 'mobile.media.savedToPhotos'));
         return;
       }
-      await MediaLibrary.saveToLibraryAsync(activeUri);
-      mobileToast.success(tMobile(language, 'mobile.media.savedToPhotos'));
+      throw new Error('MEDIA_LIBRARY_UNAVAILABLE');
     } catch {
+      // Defensive fallback for older binaries or photo-library save errors: fall back to system Share sheet.
+      try {
+        const shareAvailable = await Sharing.isAvailableAsync().catch(() => false);
+        if (shareAvailable) {
+          await Sharing.shareAsync(activeUri, {
+            mimeType: activeItem?.mimeType || undefined,
+            dialogTitle: activeItem?.name,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to error toast below.
+      }
       mobileToast.error(tMobile(language, 'mobile.media.savePhotoFailed'));
     } finally {
       setSaving(false);
     }
-  }, [activeUri, language, saving]);
+  }, [activeItem?.mimeType, activeItem?.name, activeUri, language, saving]);
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: backdropOpacity.value,
@@ -567,6 +617,133 @@ export function MobileImageLightbox(props: {
 
   const isOpen = visible && items.length > 0;
 
+  const renderStage = () => (
+    <GestureHandlerRootView style={styles.root}>
+      <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]} />
+
+      <FlatList
+        ref={flatListRef}
+        data={items}
+        keyExtractor={(it) => it.id}
+        horizontal
+        pagingEnabled
+        scrollEnabled={!isZoomed && items.length > 1}
+        showsHorizontalScrollIndicator={false}
+        initialScrollIndex={clampedInitial}
+        getItemLayout={(_data, index) => ({ length: viewportW, offset: viewportW * index, index })}
+        onViewableItemsChanged={onViewableItemsChanged}
+        viewabilityConfig={viewabilityConfig}
+        extraData={{ resolvedUris, resolvingIds, activeIndex, isZoomed, viewportW, viewportH }}
+        renderItem={({ item, index }) => (
+          <ZoomableImagePage
+            item={item}
+            resolvedUri={item.uri ?? resolvedUris[item.id]}
+            resolving={Boolean(resolvingIds[item.id])}
+            viewportW={viewportW}
+            viewportH={viewportH}
+            isActive={index === activeIndex}
+            isZoomed={isZoomed}
+            reduceMotion={reduceMotion}
+            language={language}
+            themeCss={themeCss}
+            onZoomStateChange={setIsZoomed}
+            onDismissProgress={handleDismissProgress}
+            onRequestClose={onClose}
+            onToggleChrome={handleToggleChrome}
+            onRetryResolve={() => resolveItemByIndex(index)}
+          />
+        )}
+      />
+
+      {chromeVisible ? (
+        <View style={[styles.topBar, { paddingTop: embedded ? 12 : insets.top + 8 }]} pointerEvents="box-none">
+          <Pressable
+            onPress={onClose}
+            hitSlop={10}
+            accessibilityLabel={tMobile(language, 'common.action.close')}
+            style={styles.circleBtn}
+          >
+            <Reicon name="x" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} />
+          </Pressable>
+
+          <View style={styles.titleBlock}>
+            {items.length > 1 ? (
+              <Text style={styles.counterText}>
+                {activeIndex + 1} / {items.length}
+              </Text>
+            ) : null}
+            <Text style={styles.fileNameText} numberOfLines={1}>
+              {activeItem?.name ?? ''}
+            </Text>
+          </View>
+
+          <View style={styles.topActions}>
+            {activeUri?.startsWith('file://') ? (
+              <Pressable
+                disabled={saving}
+                onPress={() => void handleSave()}
+                hitSlop={8}
+                accessibilityLabel={tMobile(language, 'mobile.media.saveToPhotosAction')}
+                style={styles.circleBtn}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} />
+                ) : (
+                  <Reicon name="download" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={17} />
+                )}
+              </Pressable>
+            ) : null}
+            {activeUri?.startsWith('file://') ? (
+              <Pressable
+                disabled={sharing}
+                onPress={() => void handleShare()}
+                hitSlop={8}
+                accessibilityLabel={tMobile(language, 'mobile.workspace.share')}
+                style={styles.circleBtn}
+              >
+                {sharing ? (
+                  <ActivityIndicator size="small" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} />
+                ) : (
+                  <Reicon name="share" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={17} />
+                )}
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {chromeVisible && activeItem?.caption ? (
+        <View
+          style={[styles.captionBar, { paddingBottom: embedded ? 16 : Math.max(16, insets.bottom + 10) }]}
+          pointerEvents="none"
+        >
+          <Text style={styles.captionText} numberOfLines={4}>
+            {activeItem.caption}
+          </Text>
+        </View>
+      ) : null}
+    </GestureHandlerRootView>
+  );
+
+  if (embedded) {
+    if (!isOpen) return null;
+    return (
+      <View
+        style={styles.embeddedOverlay}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width > 0 && height > 0) {
+            setEmbeddedSize((prev) =>
+              prev && prev.width === width && prev.height === height ? prev : { width, height },
+            );
+          }
+        }}
+      >
+        {renderStage()}
+      </View>
+    );
+  }
+
   return (
     <SafeModal
       visible={isOpen}
@@ -575,109 +752,7 @@ export function MobileImageLightbox(props: {
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      {() => (
-        <GestureHandlerRootView style={styles.root}>
-          <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]} />
-
-          <FlatList
-            ref={flatListRef}
-            data={items}
-            keyExtractor={(it) => it.id}
-            horizontal
-            pagingEnabled
-            scrollEnabled={!isZoomed && items.length > 1}
-            showsHorizontalScrollIndicator={false}
-            initialScrollIndex={clampedInitial}
-            getItemLayout={(_data, index) => ({ length: viewportW, offset: viewportW * index, index })}
-            onViewableItemsChanged={onViewableItemsChanged}
-            viewabilityConfig={viewabilityConfig}
-            extraData={{ resolvedUris, resolvingIds, activeIndex, viewportW, viewportH }}
-            renderItem={({ item, index }) => (
-              <ZoomableImagePage
-                item={item}
-                resolvedUri={item.uri ?? resolvedUris[item.id]}
-                resolving={Boolean(resolvingIds[item.id])}
-                viewportW={viewportW}
-                viewportH={viewportH}
-                isActive={index === activeIndex}
-                reduceMotion={reduceMotion}
-                language={language}
-                themeCss={themeCss}
-                onZoomStateChange={setIsZoomed}
-                onDismissProgress={handleDismissProgress}
-                onRequestClose={onClose}
-                onToggleChrome={handleToggleChrome}
-                onRetryResolve={() => resolveItemByIndex(index)}
-              />
-            )}
-          />
-
-          {chromeVisible ? (
-            <View style={[styles.topBar, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
-              <Pressable
-                onPress={onClose}
-                hitSlop={10}
-                accessibilityLabel={tMobile(language, 'common.action.close')}
-                style={styles.circleBtn}
-              >
-                <Reicon name="x" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} />
-              </Pressable>
-
-              <View style={styles.titleBlock}>
-                {items.length > 1 ? (
-                  <Text style={styles.counterText}>
-                    {activeIndex + 1} / {items.length}
-                  </Text>
-                ) : null}
-                <Text style={styles.fileNameText} numberOfLines={1}>
-                  {activeItem?.name ?? ''}
-                </Text>
-              </View>
-
-              <View style={styles.topActions}>
-                {activeUri?.startsWith('file://') ? (
-                  <Pressable
-                    disabled={saving}
-                    onPress={() => void handleSave()}
-                    hitSlop={8}
-                    accessibilityLabel={tMobile(language, 'mobile.media.saveToPhotosAction')}
-                    style={styles.circleBtn}
-                  >
-                    {saving ? (
-                      <ActivityIndicator size="small" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} />
-                    ) : (
-                      <Reicon name="download" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={17} />
-                    )}
-                  </Pressable>
-                ) : null}
-                {activeUri?.startsWith('file://') ? (
-                  <Pressable
-                    disabled={sharing}
-                    onPress={() => void handleShare()}
-                    hitSlop={8}
-                    accessibilityLabel={tMobile(language, 'mobile.workspace.share')}
-                    style={styles.circleBtn}
-                  >
-                    {sharing ? (
-                      <ActivityIndicator size="small" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} />
-                    ) : (
-                      <Reicon name="share" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={17} />
-                    )}
-                  </Pressable>
-                ) : null}
-              </View>
-            </View>
-          ) : null}
-
-          {chromeVisible && activeItem?.caption ? (
-            <View style={[styles.captionBar, { paddingBottom: Math.max(16, insets.bottom + 10) }]} pointerEvents="none">
-              <Text style={styles.captionText} numberOfLines={4}>
-                {activeItem.caption}
-              </Text>
-            </View>
-          ) : null}
-        </GestureHandlerRootView>
-      )}
+      {renderStage}
     </SafeModal>
   );
 }
@@ -685,6 +760,11 @@ export function MobileImageLightbox(props: {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  embeddedOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 50,
+    elevation: 20,
   },
   backdrop: {
     backgroundColor: MOBILE_OVERLAY_COLORS.cameraBackdrop,

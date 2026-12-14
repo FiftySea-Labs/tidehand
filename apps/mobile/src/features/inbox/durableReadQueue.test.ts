@@ -11,6 +11,7 @@ import {
   DURABLE_READ_QUEUE_KEY_PREFIX,
   type DurableReadReceipt,
 } from './durableReadQueue';
+import { computeLocalVisibleReadWatermark } from './unreadSyncHelpers';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -224,5 +225,88 @@ describe('durableReadQueue', () => {
     await store.clearHost('host-keep');
     assert.equal(store.listHost('host-keep').length, 0);
     assert.equal(storage.map.has(`${DURABLE_READ_QUEUE_KEY_PREFIX}host-keep`), false);
+  });
+
+  it('preserves a newer unseen reply on reconnect when an old cached chat was opened offline later (no Date.now() watermark)', async () => {
+    const T0 = 1_700_000_000_000;
+    const T_HOST_NEW_REPLY = T0 + 2 * 60_000; // T0 + 2m: new assistant reply arrives on host while offline
+    const T_USER_OPENED_OFFLINE = T0 + 5 * 60_000; // T0 + 5m: user opens old cached chat offline
+
+    const storage = createMemoryStorage();
+    const store = createDurableReadQueueStore({ storage, now: () => T_USER_OPENED_OFFLINE });
+
+    const staleOfflineInbox = makeSnapshot([
+      {
+        id: 'unread:bot:bot-1:sess-1',
+        entityKind: 'bot',
+        entityId: 'bot-1',
+        entityName: 'Helper',
+        sessionId: 'sess-1',
+        sessionTitle: 'Main',
+        unreadCount: 1,
+        lastMessageAt: T0,
+        preview: 'Cached reply from T0',
+      },
+    ]);
+    // Even if the cached inbox snapshot's generatedAt was slightly ahead of T0, it must not inflate the watermark.
+    staleOfflineInbox.generatedAt = T0 + 3 * 60_000;
+
+    // User opens the cached chat offline at T0 + 5m: watermark must be strictly T0, NOT Date.now().
+    const localWatermark = computeLocalVisibleReadWatermark({
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-1',
+      session: { lastAssistantMessageAt: T0, lastReadAt: T0 - 60_000 },
+      inboxSnapshot: staleOfflineInbox,
+      cachedMessages: [
+        { createdAt: T0 },
+        // Local unsent outbox message timestamped at T0 + 5m must also be excluded.
+        { createdAt: T_USER_OPENED_OFFLINE, pending: true, outboxEntryId: 'out-1' },
+      ],
+    });
+    assert.equal(localWatermark, T0);
+
+    await store.enqueue({
+      hostId: 'host-1',
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-1',
+      readWatermarkMs: localWatermark,
+    });
+
+    // On reconnect, host serves a fresh snapshot containing the unseen T0 + 2m reply.
+    const freshReconnectSnapshot = makeSnapshot([
+      {
+        id: 'unread:bot:bot-1:sess-1',
+        entityKind: 'bot',
+        entityId: 'bot-1',
+        entityName: 'Helper',
+        sessionId: 'sess-1',
+        sessionTitle: 'Main',
+        unreadCount: 1,
+        lastMessageAt: T_HOST_NEW_REPLY,
+        preview: 'New reply arrived while offline at T0 + 2m',
+      },
+    ]);
+
+    const pending = store.listHost('host-1');
+    const overlaid = applyPendingReadQueueToSnapshot(freshReconnectSnapshot, pending);
+    assert.equal(overlaid.changed, false);
+    assert.equal(overlaid.snapshot?.unreadConversations.length, 1);
+    assert.equal(overlaid.snapshot?.unreadConversations[0]?.lastMessageAt, T_HOST_NEW_REPLY);
+    assert.equal(overlaid.snapshot?.counts.unread, 1);
+
+    let sendCalls = 0;
+    const flushResult = await store.flushHost(
+      'host-1',
+      async () => {
+        sendCalls += 1;
+      },
+      freshReconnectSnapshot,
+    );
+    assert.equal(sendCalls, 0);
+    assert.equal(flushResult.droppedStale, 1);
+    assert.equal(flushResult.flushed, 0);
+    assert.equal(store.listHost('host-1').length, 0);
   });
 });

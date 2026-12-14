@@ -8,6 +8,20 @@ export const PDF_WEBVIEW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:";
 
 export const MAX_MOBILE_PDF_PREVIEW_BYTES = 30 * 1024 * 1024; // 30 MiB
+export const PDF_BASE64_CHUNK_SIZE = 512 * 1024; // 512 KiB per WebView bridge chunk
+
+/**
+ * Splits a Base64-encoded PDF string into bounded chunks for incremental WebView transfer.
+ */
+export function splitPdfBase64Chunks(base64: string, chunkSize: number = PDF_BASE64_CHUNK_SIZE): string[] {
+  const safeSize = Math.max(4, Math.floor(chunkSize));
+  if (!base64) return [];
+  const chunks: string[] = [];
+  for (let offset = 0; offset < base64.length; offset += safeSize) {
+    chunks.push(base64.slice(offset, offset + safeSize));
+  }
+  return chunks;
+}
 
 export interface PdfWebViewThemeVars {
   background: string;
@@ -38,7 +52,7 @@ export function sanitizeCssTokenValue(value: string): string {
 }
 
 export function escapeInlineScriptContent(script: string): string {
-  return script.replaceAll('</script', '<\\/script');
+  return script.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 }
 
 /**
@@ -143,6 +157,8 @@ export function buildPdfWebViewHtml(params: {
   var pdfDoc = null;
   var loadingTask = null;
   var rawPdfBytes = null;
+  var incomingTransferId = null;
+  var incomingChunks = [];
   var totalPages = 0;
   var currentPage = 1;
   var zoomScale = 1;
@@ -295,26 +311,27 @@ export function buildPdfWebViewHtml(params: {
     });
   }, { passive: true });
 
-  // Pinch zoom (1x-5x) + double-tap zoom (1x<->2.5x) with crisp canvas re-render on release.
+  // Pinch zoom (1x-5x) + double-tap zoom (1x<->2.5x) with drag/distance guards and crisp canvas re-render on release.
   var pinchStartDist = 0;
   var pinchStartZoom = 1;
   var lastTapAt = 0;
+  var lastTapX = 0;
+  var lastTapY = 0;
+  var touchStartX = 0;
+  var touchStartY = 0;
+  var touchMovedBeyondTap = false;
   viewportEl.addEventListener("touchstart", function(e){
     if (e.touches.length === 2) {
+      lastTapAt = 0;
+      touchMovedBeyondTap = true;
       var dx = e.touches[0].clientX - e.touches[1].clientX;
       var dy = e.touches[0].clientY - e.touches[1].clientY;
       pinchStartDist = Math.hypot(dx, dy) || 1;
       pinchStartZoom = zoomScale;
     } else if (e.touches.length === 1) {
-      var now = Date.now();
-      if (now - lastTapAt < 280) {
-        lastTapAt = 0;
-        zoomScale = zoomScale > 1.1 ? 1 : 2.5;
-        rerenderVisiblePages();
-        emitStatus();
-      } else {
-        lastTapAt = now;
-      }
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchMovedBeyondTap = false;
     }
   }, { passive: true });
 
@@ -326,6 +343,14 @@ export function buildPdfWebViewHtml(params: {
       var nextZoom = Math.max(1, Math.min(5, pinchStartZoom * (dist / pinchStartDist)));
       var ratio = nextZoom / zoomScale;
       pagesEl.style.transform = "scale(" + ratio.toFixed(3) + ")";
+    } else if (e.touches.length === 1 && !touchMovedBeyondTap) {
+      var moveDx = e.touches[0].clientX - touchStartX;
+      var moveDy = e.touches[0].clientY - touchStartY;
+      // Cancel double-tap detection whenever the user drags/scrolls beyond 12px.
+      if (Math.hypot(moveDx, moveDy) > 12) {
+        touchMovedBeyondTap = true;
+        lastTapAt = 0;
+      }
     }
   }, { passive: true });
 
@@ -340,9 +365,33 @@ export function buildPdfWebViewHtml(params: {
       }
       pagesEl.style.transform = "";
       pinchStartDist = 0;
+      lastTapAt = 0;
+      touchMovedBeyondTap = true;
       rerenderVisiblePages();
       emitStatus();
+      return;
     }
+    if (e.touches.length === 0 && !touchMovedBeyondTap && e.changedTouches && e.changedTouches.length === 1) {
+      var endTouch = e.changedTouches[0];
+      var now = Date.now();
+      var tapDist = Math.hypot(endTouch.clientX - lastTapX, endTouch.clientY - lastTapY);
+      // Only toggle zoom when the second tap stays within 280ms and 36px of the first tap.
+      if (lastTapAt > 0 && (now - lastTapAt) < 280 && tapDist <= 36) {
+        lastTapAt = 0;
+        zoomScale = zoomScale > 1.1 ? 1 : 2.5;
+        rerenderVisiblePages();
+        emitStatus();
+      } else {
+        lastTapAt = now;
+        lastTapX = endTouch.clientX;
+        lastTapY = endTouch.clientY;
+      }
+    }
+  }, { passive: true });
+
+  viewportEl.addEventListener("touchcancel", function(){
+    touchMovedBeyondTap = true;
+    lastTapAt = 0;
   }, { passive: true });
 
   function resetDocument(){
@@ -393,6 +442,8 @@ export function buildPdfWebViewHtml(params: {
     }
     loadingTask = window.pdfjsLib.getDocument(opts);
     loadingTask.promise.then(function(doc){
+      // Release retained raw bytes once PDF.js has opened the document (only needed while awaiting password).
+      rawPdfBytes = null;
       pdfDoc = doc;
       totalPages = doc.numPages || 0;
       currentPage = 1;
@@ -453,6 +504,7 @@ export function buildPdfWebViewHtml(params: {
         post({ type: "password", reason: code === 2 ? "incorrect" : "needed" });
         return;
       }
+      rawPdfBytes = null;
       post({ type: "error", message: (err && err.message) ? String(err.message) : "Failed to render PDF" });
     });
   }
@@ -514,11 +566,37 @@ export function buildPdfWebViewHtml(params: {
 
   window.__pdfViewerCmd = function(cmd){
     if (!cmd || typeof cmd !== "object") return;
+    if (cmd.type === "loadPdfStart") {
+      incomingTransferId = cmd.transferId;
+      incomingChunks = [];
+      rawPdfBytes = null;
+      return;
+    }
+    if (cmd.type === "loadPdfChunk" && cmd.transferId === incomingTransferId && typeof cmd.chunk === "string") {
+      var chunkIdx = typeof cmd.index === "number" ? cmd.index : incomingChunks.length;
+      incomingChunks[chunkIdx] = cmd.chunk;
+      return;
+    }
+    if (cmd.type === "loadPdfCommit" && cmd.transferId === incomingTransferId) {
+      var joined = incomingChunks.join("");
+      incomingChunks = [];
+      incomingTransferId = null;
+      try {
+        rawPdfBytes = base64ToUint8(joined);
+        joined = "";
+        openPdfWithBytes(rawPdfBytes, cmd.password);
+      } catch(e) {
+        rawPdfBytes = null;
+        post({ type: "error", message: "Failed to decode PDF bytes" });
+      }
+      return;
+    }
     if (cmd.type === "loadPdf" && typeof cmd.base64 === "string") {
       try {
         rawPdfBytes = base64ToUint8(cmd.base64);
         openPdfWithBytes(rawPdfBytes, cmd.password);
       } catch(e) {
+        rawPdfBytes = null;
         post({ type: "error", message: "Failed to decode PDF bytes" });
       }
       return;

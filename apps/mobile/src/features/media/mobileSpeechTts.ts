@@ -239,10 +239,13 @@ export function pauseMobileSpeechTts(): void {
   if (current.status !== 'speaking') return;
 
   if (adapter.platform === 'ios' && typeof adapter.pause === 'function' && typeof adapter.resume === 'function') {
+    const opSeq = playbackSeq;
     try {
       pausedViaNative = true;
       useMobileSpeechTtsStore.setState({ status: 'paused' });
       void Promise.resolve(adapter.pause()).catch(() => {
+        // Ignore stale rejections if playback was stopped, restarted, or switched before the promise settled.
+        if (playbackSeq !== opSeq) return;
         // If native iOS pause fails asynchronously, fall back cleanly to chunk-replay pause.
         if (useMobileSpeechTtsStore.getState().status === 'paused') {
           pausedViaNative = false;
@@ -268,10 +271,13 @@ export function resumeMobileSpeechTts(): void {
   if (current.status !== 'paused') return;
 
   if (pausedViaNative && adapter.platform === 'ios' && typeof adapter.resume === 'function') {
+    const opSeq = playbackSeq;
     try {
       pausedViaNative = false;
       useMobileSpeechTtsStore.setState({ status: 'speaking' });
       void Promise.resolve(adapter.resume()).catch(() => {
+        // Ignore stale rejections if playback was stopped, restarted, or switched before the promise settled.
+        if (playbackSeq !== opSeq) return;
         if (useMobileSpeechTtsStore.getState().status === 'speaking') {
           const replaySeq = ++playbackSeq;
           safeStopAdapter();
