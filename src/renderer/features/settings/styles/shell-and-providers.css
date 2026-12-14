@@ -602,6 +602,12 @@
   position-anchor: --provider-more;
   position-area: bottom span-left;
 }
+.provider-more-menu .nav-link {
+  min-height: 32px;
+  padding: 6px 10px;
+  gap: 8px;
+  font-size: 13px;
+}
 
 /* Neutral underline sub-tabs inside provider detail */
 .provider-subtabs {

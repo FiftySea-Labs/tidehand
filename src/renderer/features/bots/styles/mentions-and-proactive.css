@@ -861,7 +861,7 @@
   position: fixed;
   z-index: 220;
   min-width: 196px;
-  padding: 6px;
+  padding: 5px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -874,6 +874,28 @@
   width: 100%;
   box-sizing: border-box;
   flex: none;
+  min-height: 32px;
+  padding: 6px 10px;
+  gap: 8px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.anchored-menu-portal .nav-link.danger-link,
+.anchored-menu-portal .nav-link.danger {
+  color: var(--status-danger);
+}
+.anchored-menu-portal .nav-link.danger-link > .icon,
+.anchored-menu-portal .nav-link.danger > .icon {
+  color: var(--status-danger);
+}
+.anchored-menu-portal .nav-link.danger-link:hover,
+.anchored-menu-portal .nav-link.danger:hover {
+  background: var(--danger-soft);
+}
+.popover-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
 }
 
 /* Proactive BOT triggers: inspector summary link & check-in subpage */

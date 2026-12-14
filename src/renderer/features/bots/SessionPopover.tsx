@@ -876,7 +876,7 @@ function SessionRow(props: {
               props.onStop?.();
             }}
           >
-            <Icon name="close" />
+            <Icon name="close" size="sm" />
             <span>{t('common.session.actionStop')}</span>
           </button>
         </Show>
@@ -891,7 +891,7 @@ function SessionRow(props: {
             <span>{props.session.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
           </button>
           <button type="button" role="menuitem" class="nav-link" onClick={props.onRename}>
-            <Icon name="edit" />
+            <Icon name="edit" size="sm" />
             <span>{t('common.session.actionRename')}</span>
           </button>
         </Show>
@@ -905,7 +905,7 @@ function SessionRow(props: {
               props.onOpenSplit?.();
             }}
           >
-            <Icon name="split" />
+            <Icon name="split" size="sm" />
             <span>{t('common.session.actionSplit')}</span>
           </button>
         </Show>
@@ -919,7 +919,7 @@ function SessionRow(props: {
               props.onCompact?.();
             }}
           >
-            <Icon name="layers" />
+            <Icon name="layers" size="sm" />
             <span>
               {t('common.session.actionCompact')}
               {typeof contextPercent() === 'number' ? ` (${contextPercent()}%)` : ''}
@@ -936,7 +936,7 @@ function SessionRow(props: {
               props.onExport?.();
             }}
           >
-            <Icon name="upload" />
+            <Icon name="upload" size="sm" />
             <span>{t('common.session.actionExport')}</span>
           </button>
         </Show>
@@ -950,21 +950,21 @@ function SessionRow(props: {
               props.onPromoteToFlow?.();
             }}
           >
-            <Icon name="checklist" />
+            <Icon name="checklist" size="sm" />
             <span>{t('common.session.actionSaveFlow')}</span>
           </button>
         </Show>
         <div class="msg-more-divider" />
         <Show when={!isSystem() || props.session.archived}>
           <button type="button" role="menuitem" class="nav-link" disabled={rowAction.pending()} onClick={toggleArchive}>
-            <Icon name="history" />
+            <Icon name={props.session.archived ? 'restore' : 'archive'} size="sm" />
             <span>
               {props.session.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
             </span>
           </button>
         </Show>
         <button type="button" role="menuitem" class="nav-link danger-link" onClick={props.onDelete}>
-          <Icon name="trash" />
+          <Icon name="trash" size="sm" />
           <span>{t('common.session.actionDelete')}</span>
         </button>
       </AnchoredMenuPortal>

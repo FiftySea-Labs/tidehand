@@ -449,8 +449,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: none;
   font-family: var(--font-mono);
   font-size: 13px;

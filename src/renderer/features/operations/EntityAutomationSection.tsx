@@ -371,7 +371,7 @@ export function EntityAutomationSection(props: {
                       setCreatingSchedule(true);
                     }}
                   >
-                    <Icon name="calendar" />
+                    <Icon name="calendar" size="sm" />
                     <span>{t('desktop.base.newSchedule')}</span>
                   </button>
                   <button
@@ -382,7 +382,7 @@ export function EntityAutomationSection(props: {
                       setCreatingWebhook(true);
                     }}
                   >
-                    <Icon name="link" />
+                    <Icon name="link" size="sm" />
                     <span>{t('desktop.operations.newWebhook')}</span>
                   </button>
                   <Show when={isBot()}>
@@ -394,7 +394,7 @@ export function EntityAutomationSection(props: {
                         setCreatingWatcher(true);
                       }}
                     >
-                      <Icon name="folder" />
+                      <Icon name="folder" size="sm" />
                       <span>{t('desktop.operations.newWatcher')}</span>
                     </button>
                   </Show>
@@ -407,7 +407,7 @@ export function EntityAutomationSection(props: {
                         props.onOpenProactive?.();
                       }}
                     >
-                      <Icon name="sparkles" />
+                      <Icon name="sparkles" size="sm" />
                       <span>{t('desktop.operations.proactiveCheckin')}</span>
                     </button>
                   </Show>

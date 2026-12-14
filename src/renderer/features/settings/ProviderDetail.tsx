@@ -330,7 +330,7 @@ export function ProviderDetail(props: {
                     run('models.moveConnection', { expectedVersion: props.connection.version, direction: -1 });
                   }}
                 >
-                  <Icon name="up" />
+                  <Icon name="up" size="sm" />
                   <span>{t('desktop.settingsModels.moveConnectionUp')}</span>
                 </button>
                 <button
@@ -342,7 +342,7 @@ export function ProviderDetail(props: {
                     run('models.moveConnection', { expectedVersion: props.connection.version, direction: 1 });
                   }}
                 >
-                  <Icon name="down" />
+                  <Icon name="down" size="sm" />
                   <span>{t('desktop.settingsModels.moveConnectionDown')}</span>
                 </button>
               </Show>
@@ -363,7 +363,7 @@ export function ProviderDetail(props: {
                         });
                       }}
                     >
-                      <Icon name="play" />
+                      <Icon name="play" size="sm" />
                       <span>{t('common.action.enable')}</span>
                     </button>
                   }
@@ -376,7 +376,7 @@ export function ProviderDetail(props: {
                       setLifecycle('pause');
                     }}
                   >
-                    <Icon name="eyeOff" />
+                    <Icon name="eyeOff" size="sm" />
                     <span>{t('desktop.bots.pause')}</span>
                   </button>
                 </Show>
@@ -389,7 +389,7 @@ export function ProviderDetail(props: {
                       setLifecycle('disconnect');
                     }}
                   >
-                    <Icon name="plug" />
+                    <Icon name="plug" size="sm" />
                     <span>{t('desktop.settingsModels.signOutDisconnect')}</span>
                   </button>
                 </Show>
@@ -402,7 +402,7 @@ export function ProviderDetail(props: {
                   setLifecycle('remove');
                 }}
               >
-                <Icon name="trash" />
+                <Icon name="trash" size="sm" />
                 <span>{t('desktop.settingsModels.removeConnection')}</span>
               </button>
             </div>

@@ -95,7 +95,7 @@ export function SidebarFooter(props: {
                 <span>{t('desktop.nav.localWorkspace')}</span>
               </span>
               <Show when={props.activeHostId === 'local'}>
-                <Icon name="check" />
+                <Icon name="check" size="xs" />
               </Show>
             </button>
             <For each={props.remoteHosts}>
@@ -117,7 +117,7 @@ export function SidebarFooter(props: {
                     <span class="nav-count">{host.pendingAttentionCount}</span>
                   </Show>
                   <Show when={props.activeHostId === host.hostId}>
-                    <Icon name="check" />
+                    <Icon name="check" size="xs" />
                   </Show>
                 </button>
               )}
@@ -131,7 +131,7 @@ export function SidebarFooter(props: {
                 props.onConnectRemoteHost?.();
               }}
             >
-              <Icon name="plus" />
+              <Icon name="plus" size="sm" />
               <span>{t('desktop.nav.connectRemoteComputer')}</span>
             </button>
           </div>
@@ -177,7 +177,7 @@ export function SidebarFooter(props: {
                 aria-current={props.page === item.key ? 'page' : undefined}
                 onClick={navigate}
               >
-                <Icon name={item.icon} />
+                <Icon name={item.icon} size="sm" />
                 <span>{t(`desktop.base.${item.key}`)}</span>
                 <Show
                   when={item.key === 'inbox' && inboxBadge().count}
@@ -193,7 +193,7 @@ export function SidebarFooter(props: {
             )}
           </For>
           <a class="nav-link" href={href(props.kind)} onClick={navigate}>
-            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} />
+            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} size="sm" />
             <span>{t(props.kind === 'bots' ? 'desktop.base.allBots' : 'desktop.base.allFlows')}</span>
           </a>
           <Show when={props.desktop && props.onNewWindow}>
@@ -205,7 +205,7 @@ export function SidebarFooter(props: {
                 props.onNewWindow?.();
               }}
             >
-              <Icon name="split" />
+              <Icon name="split" size="sm" />
               <span>{t('desktop.nav.newWindow')}</span>
             </button>
           </Show>
@@ -218,7 +218,7 @@ export function SidebarFooter(props: {
                 props.onToggleExamples();
               }}
             >
-              <span class="icon">
+              <span class="icon icon--sm">
                 <span class={['indicator', { 'indicator-on': props.examples }]} />
               </span>
               <span>{t(props.examples ? 'desktop.base.hideExamples' : 'desktop.base.showExamples')}</span>

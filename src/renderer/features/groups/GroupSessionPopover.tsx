@@ -479,12 +479,12 @@ export function GroupSessionPopover(props: {
                                 setTitleDraft(sess.title);
                               }}
                             >
-                              <Icon name="edit" />
+                              <Icon name="edit" size="sm" />
                               <span>{t('common.session.actionRename')}</span>
                             </button>
                           </Show>
                           <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>
-                            <Icon name="history" />
+                            <Icon name={sess.archived ? 'restore' : 'archive'} size="sm" />
                             <span>
                               {sess.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
                             </span>
@@ -500,7 +500,7 @@ export function GroupSessionPopover(props: {
                               setDeleting(sess);
                             }}
                           >
-                            <Icon name="trash" />
+                            <Icon name="trash" size="sm" />
                             <span>{t('common.session.actionDelete')}</span>
                           </button>
                         </AnchoredMenuPortal>
