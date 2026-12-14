@@ -26,6 +26,35 @@ export function parseAapt2Badging(stdout: string): ApkIdentity {
   return { packageName, versionCode, versionName };
 }
 
+export interface ApkSigningSchemes {
+  v1: boolean;
+  v2: boolean;
+  v3: boolean;
+}
+
+/** Parses v1/v2/v3 verification flags from `apksigner verify --verbose`. */
+export function parseApksignerSchemes(stdout: string): ApkSigningSchemes {
+  const flag = (label: string) => {
+    const match = new RegExp(`Verified using ${label} scheme \\([^)]+\\):\\s*(true|false)`, 'i').exec(stdout);
+    return match?.[1]?.toLowerCase() === 'true';
+  };
+  return {
+    v1: flag('v1'),
+    v2: flag('v2'),
+    v3: flag('v3'),
+  };
+}
+
+/** Validates that a release APK carries all required signature schemes (v1 + v2 + v3). */
+export function assertRequiredApksignerSchemes(schemes: ApkSigningSchemes): void {
+  const missing = (['v1', 'v2', 'v3'] as const).filter((k) => !schemes[k]);
+  if (missing.length > 0) {
+    throw new Error(
+      `APK is missing required signing scheme(s): ${missing.join(', ')} (expected v1 + v2 + v3 for OEM installer compatibility).`,
+    );
+  }
+}
+
 /** Extracts unique SHA-256 signing certificate fingerprints from `apksigner verify --print-certs`. */
 export function parseApksignerCertDigests(stdout: string): string[] {
   const digests = stdout
@@ -84,14 +113,21 @@ export async function verifyAndroidReleaseApk(options: {
     throw new Error(`APK versionCode mismatch: expected ${options.expectedVersionCode}, got ${identity.versionCode}.`);
   }
 
-  const { stdout: certsOut } = await run(locateAndroidBuildTool('apksigner'), ['verify', '--print-certs', apkPath]);
+  const { stdout: certsOut } = await run(locateAndroidBuildTool('apksigner'), [
+    'verify',
+    '--verbose',
+    '--print-certs',
+    apkPath,
+  ]);
+  const signingSchemes = parseApksignerSchemes(certsOut);
+  assertRequiredApksignerSchemes(signingSchemes);
   const certDigests = parseApksignerCertDigests(certsOut);
   if (options.expectedCertSha256 && !certDigests.includes(options.expectedCertSha256.toLowerCase())) {
     throw new Error(`APK signing certificate SHA-256 mismatch. Found: ${certDigests.join(', ')}`);
   }
 
   const apkSha256 = await fileSha256Hex(apkPath);
-  return { identity, certDigests, apkSha256 };
+  return { identity, signingSchemes, certDigests, apkSha256 };
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('android-apk-release.ts')) {
