@@ -39,6 +39,9 @@ test('AC-UPD-4: fingerprint.config.cjs tracks native modules/tidehand-glass sour
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-glass/expo-module.config.json'));
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-push-seal/ios'));
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-push-seal/android'));
+  ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-share-snapshot/ios'));
+  ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-share-snapshot/android'));
+  ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-share-snapshot/expo-module.config.json'));
   ok(fp.extraSources.some((s) => s.filePath === 'plugins/notification-service'));
 });
 

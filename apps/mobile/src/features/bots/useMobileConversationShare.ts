@@ -4,10 +4,8 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { buildConversationShareHtml, type ShareCardAttachment, type ShareCardMessage } from '@tidehand/composer-kit';
 import { isImageAttachment } from '../../components/ChatAttachmentGallery';
-import {
-  writeConversationSharePngTemp,
-  type ConversationShareWebViewHandle,
-} from '../../components/bot-chat/ConversationShareWebView';
+import type { ConversationShareSvgHandle } from '../../components/bot-chat/ConversationShareSvg';
+import { writeConversationSharePngTemp } from '../../components/bot-chat/ConversationShareWebView';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import type { MobileGroupMessage } from '../groups/groupChatStore';
@@ -22,6 +20,7 @@ import {
   type MobileShareChoiceTarget,
   type MobileShareSelectionState,
 } from './mobileConversationShareModel';
+import { exportConversationSharePngWithFallback, normalizeShareExportErrorCode } from './nativeShareSnapshot';
 
 const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -44,7 +43,7 @@ export interface MobileConversationShareController {
   allSelected: boolean;
   busy: boolean;
   shareSelection: MobileShareSelectionState;
-  webViewRef: React.RefObject<ConversationShareWebViewHandle | null>;
+  svgExporterRef: React.RefObject<ConversationShareSvgHandle | null>;
   openShareChoice: (target: MobileShareChoiceTarget) => void;
   closeChoice: () => void;
   handleChoiceDismiss: () => void;
@@ -118,7 +117,7 @@ export function useMobileConversationShare(
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const webViewRef = useRef<ConversationShareWebViewHandle | null>(null);
+  const svgExporterRef = useRef<ConversationShareSvgHandle | null>(null);
   const mountedRef = useRef(true);
   const exportSeqRef = useRef(0);
   const pendingShareTextRef = useRef<{ message: string; title?: string } | null>(null);
@@ -129,14 +128,14 @@ export function useMobileConversationShare(
       mountedRef.current = false;
       exportSeqRef.current += 1;
       pendingShareTextRef.current = null;
-      webViewRef.current?.cancel();
+      svgExporterRef.current?.cancel();
     };
   }, []);
 
   useEffect(() => {
     exportSeqRef.current += 1;
     pendingShareTextRef.current = null;
-    webViewRef.current?.cancel();
+    svgExporterRef.current?.cancel();
     setChoiceTarget(null);
     setSelectMode(false);
     setSelectedIds([]);
@@ -211,7 +210,7 @@ export function useMobileConversationShare(
 
   const cancelSelection = useCallback(() => {
     exportSeqRef.current += 1;
-    webViewRef.current?.cancel();
+    svgExporterRef.current?.cancel();
     setBusy(false);
     setSelectMode(false);
     setSelectedIds([]);
@@ -259,20 +258,40 @@ export function useMobileConversationShare(
           }
 
           if (!isCurrent()) return;
+          const colors = mapMobileThemeToShareColors(theme);
+          const brandName = tMobile(language, 'common.appName');
           const html = buildConversationShareHtml({
             selectedMessages: cardMessages,
             allShareableIds,
-            colors: mapMobileThemeToShareColors(theme),
+            colors,
             width: SHARE_CARD_MOBILE_WIDTH,
-            brandName: tMobile(language, 'common.appName'),
+            brandName,
             conversationTitle,
           });
 
-          const exporter = webViewRef.current;
-          if (!exporter) {
-            throw new Error('SHARE_EXPORTER_UNAVAILABLE');
-          }
-          const exported = await exporter.exportPng(html, 2);
+          const { result: exported } = await exportConversationSharePngWithFallback({
+            html,
+            width: SHARE_CARD_MOBILE_WIDTH,
+            scale: 2,
+            onFallback: (reasonCode, fallbackErr) => {
+              console.warn('[conversation-share] native snapshot fallback to svg:', reasonCode, fallbackErr);
+            },
+            svgFallback: () => {
+              const exporter = svgExporterRef.current;
+              if (!exporter) {
+                return Promise.reject(new Error('SHARE_EXPORTER_UNAVAILABLE'));
+              }
+              return exporter.exportPng({
+                selectedMessages: cardMessages,
+                allShareableIds,
+                colors,
+                width: SHARE_CARD_MOBILE_WIDTH,
+                brandName,
+                conversationTitle,
+                scale: 2,
+              });
+            },
+          });
           if (!isCurrent()) return;
           const fileUri = await writeConversationSharePngTemp(exported.base64, 'tidehand-chat');
           if (!isCurrent()) return;
@@ -286,10 +305,11 @@ export function useMobileConversationShare(
           setSelectedIds([]);
         } catch (err) {
           if (!isCurrent()) return;
-          const code = err instanceof Error ? err.message : '';
+          const code = normalizeShareExportErrorCode(err);
           if (code === 'SHARE_EXPORT_CANCELLED' || code === 'SHARE_EXPORT_UNMOUNTED') {
             return;
           }
+          console.warn('[conversation-share] mobile export failed:', code || 'UNKNOWN', err);
           if (code === 'SHARE_CONTENT_TOO_LARGE') {
             onNotice(tMobile(language, 'common.share.tooLarge'));
           } else {
@@ -321,7 +341,7 @@ export function useMobileConversationShare(
     allSelected,
     busy,
     shareSelection,
-    webViewRef,
+    svgExporterRef,
     openShareChoice,
     closeChoice,
     handleChoiceDismiss,

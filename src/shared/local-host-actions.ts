@@ -19,6 +19,7 @@ export const LOCAL_ALWAYS_PREFIXES = [
   'systemPermissions.',
   'loginItem.',
   'artifactSandbox.',
+  'shareImage.',
 ] as const;
 
 /**

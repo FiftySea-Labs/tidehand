@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  renderShareHtmlToPngBlob,
   resolveDesktopShareThemeColors,
   toggleDesktopShareId,
   toggleDesktopShareSelectAll,
@@ -28,4 +29,70 @@ test('resolveDesktopShareThemeColors derives distinct light and dark token palet
   assert.notEqual(light.text, dark.text);
   assert.ok(light.surfaceL2.length > 0);
   assert.ok(dark.codeBg.length > 0);
+});
+
+test('renderShareHtmlToPngBlob invokes local shareImage.renderPng IPC and decodes PNG Blob cleanly', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const calls: Array<{ action: string; input: unknown }> = [];
+  const samplePngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  (globalThis as { window?: unknown }).window = {
+    tidehand: {
+      invoke: async (action: string, input?: unknown) => {
+        calls.push({ action, input });
+        return {
+          ok: true,
+          value: { base64: samplePngBase64, width: 1120, height: 2400 },
+        };
+      },
+      subscribe: () => () => {},
+    },
+  };
+
+  try {
+    const res = await renderShareHtmlToPngBlob('<html></html>', 560, 2, undefined, 'dark');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.action, 'shareImage.renderPng');
+    assert.deepEqual(calls[0]?.input, {
+      html: '<html></html>',
+      width: 560,
+      scale: 2,
+      appearance: 'dark',
+    });
+    assert.equal(res.width, 1120);
+    assert.equal(res.height, 2400);
+    assert.equal(res.blob.type, 'image/png');
+    assert.ok(res.blob.size > 0);
+    assert.equal(res.dataUrl, `data:image/png;base64,${samplePngBase64}`);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+
+test('renderShareHtmlToPngBlob propagates SHARE_CONTENT_TOO_LARGE and honors AbortSignal', async () => {
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => renderShareHtmlToPngBlob('<html></html>', 560, 2, ac.signal), /SHARE_EXPORT_ABORTED/);
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    tidehand: {
+      invoke: async () => ({ ok: false, error: { code: 'SHARE_CONTENT_TOO_LARGE' } }),
+      subscribe: () => () => {},
+    },
+  };
+  try {
+    await assert.rejects(() => renderShareHtmlToPngBlob('<html></html>', 560, 2), /SHARE_CONTENT_TOO_LARGE/);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });

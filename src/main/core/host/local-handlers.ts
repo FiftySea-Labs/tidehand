@@ -12,6 +12,7 @@ import { registerMcpAppView } from '../../desktop/mcp-sandbox';
 import { registerPreviewBuffer, registerPreviewFile, registerPreviewFromDataUrl } from '../../desktop/preview-protocol';
 import { classifyAttachment } from '../../domains/attachments';
 import { buildUnifiedFilePreview } from '../../domains/file-preview';
+import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
 import { validateImageBuffer } from '../../domains/image-validation';
 import { within } from '../../domains/skills';
 import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
@@ -149,6 +150,29 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
       const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
       return registerArtifactView(input.html, themeCss);
+    },
+
+    'shareImage.renderPng': async (input) => {
+      if (typeof input.html !== 'string' || !input.html.trim()) {
+        throw new HostError('INVALID_INPUT', { field: 'html' });
+      }
+      if (Buffer.byteLength(input.html, 'utf8') > 16 * 1024 * 1024) {
+        throw new HostError('SHARE_CONTENT_TOO_LARGE');
+      }
+      const width = typeof input.width === 'number' && Number.isFinite(input.width) ? input.width : 560;
+      const scale = typeof input.scale === 'number' && Number.isFinite(input.scale) ? input.scale : 2;
+      const appearance: 'light' | 'dark' = input.appearance === 'dark' ? 'dark' : 'light';
+      const rendered = await createElectronOffscreenRenderer().renderShareHtmlToPng({
+        html: input.html,
+        width,
+        scale,
+        appearance,
+      });
+      return {
+        base64: rendered.pngBuffer.toString('base64'),
+        width: rendered.width,
+        height: rendered.height,
+      };
     },
 
     'artifactSandbox.openLink': openSafeHttpLink,

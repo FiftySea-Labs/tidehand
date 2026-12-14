@@ -1,5 +1,6 @@
 export * from './chat-math';
 export * from './conversation-share';
+export * from './conversation-share-svg-layout';
 export * from './draft-state';
 export * from './file-presentation';
 export * from './inline-chart';

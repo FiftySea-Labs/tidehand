@@ -149,13 +149,14 @@ export function createDesktopConversationShare(options: {
         brandName: t('common.appName'),
         conversationTitle: options.conversationTitle(),
       });
-      const result = await renderShareHtmlToPngBlob(html, DESKTOP_SHARE_CARD_WIDTH, 2, abortController.signal);
+      const result = await renderShareHtmlToPngBlob(html, DESKTOP_SHARE_CARD_WIDTH, 2, abortController.signal, mode);
       if (seq !== renderSeq || abortController.signal.aborted) return;
       setPreviewResult(result);
     } catch (err) {
       if (seq !== renderSeq || abortController.signal.aborted) return;
       const code = err instanceof Error ? err.message : '';
       if (code === 'SHARE_EXPORT_ABORTED') return;
+      console.warn('[conversation-share] desktop export failed:', code || 'UNKNOWN', err);
       setPreviewResult(undefined);
       setPreviewError(code === 'SHARE_CONTENT_TOO_LARGE' ? t('common.share.tooLarge') : t('common.share.failed'));
     } finally {
