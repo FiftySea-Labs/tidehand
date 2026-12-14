@@ -1,6 +1,7 @@
 import { equal, ok } from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { getMobileToastSnapshot, mobileToast } from './components/toast/toastStore';
 import {
   clearForcedUpdate,
   enterForcedUpdate,
@@ -14,6 +15,7 @@ import {
   MAX_OTA_RELOAD_ATTEMPTS,
   type KeyValueStoreLike,
 } from './features/updates/otaReloadGuard';
+import { showApplyUpdateFeedbackToast, showManualUpdateCheckToast } from './features/updates/updateToastFeedback';
 
 const require = createRequire(import.meta.url);
 
@@ -240,4 +242,216 @@ test('AC-CF-GOV-4: MobileUpdateService throttles automatic policy.json checks to
   await svc.checkForUpdates({ manual: true });
   equal(otaChecks, 4);
   equal(policyFetches, 3);
+});
+
+test('AC-ANDROID-UPD-3: Android direct-APK uses verified in-app installer with safe fallbacks and Google Play AAB ignores external APKs', async () => {
+  resetForcedUpdateStoreForTest();
+  const validSha = 'c'.repeat(64);
+  const apkUrl =
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/tidehand-mobile-0.1.4-android-production-apk.apk';
+  const disabledUpdates: ExpoUpdatesAdapter = {
+    isEnabled: false,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: null,
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  // 1) Google Play AAB build (inAppApkInstallerSupported = false) must ignore apkUrl/releaseUrl.
+  const playSvc = createMobileUpdateService({
+    appVersion: '0.1.2',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: disabledUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: false,
+    openUrl: async () => {},
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          surfaces: {
+            android: {
+              latestVersion: '0.1.4',
+              minimumVersion: null,
+              apkUrl,
+              apkSha256: validSha,
+              releaseUrl: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/mobile-v0.1.4',
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  const playSnap = await playSvc.checkForUpdates({ manual: true });
+  equal(playSnap.pendingUpdate, null);
+  equal(playSnap.lastCheckOutcome, 'up_to_date');
+
+  // 2) Direct APK build (inAppApkInstallerSupported = true) detects 0.1.4 and installs in-app.
+  const openedUrls: string[] = [];
+  const observedProgress: Array<number | null> = [];
+  let installOutcome: { ok: true } | { ok: false; code: string } = { ok: true };
+
+  const directSvc = createMobileUpdateService({
+    appVersion: '0.1.2',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: disabledUpdates,
+    officialPolicyBaseUrl: 'https://ota-staging.tidehand.app',
+    inAppApkInstallerSupported: true,
+    installApk: async ({ version, apkUrl: url, sha256, onProgress }) => {
+      equal(version, '0.1.4');
+      equal(url, apkUrl);
+      equal(sha256, validSha);
+      onProgress(40);
+      onProgress(100);
+      return installOutcome;
+    },
+    openUrl: async (url) => {
+      openedUrls.push(url);
+    },
+    onChange: (snap) => {
+      if (snap.installingApk) observedProgress.push(snap.apkDownloadProgress);
+    },
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          surfaces: {
+            android: {
+              latestVersion: '0.1.4',
+              minimumVersion: null,
+              apkUrl,
+              apkSha256: validSha,
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+
+  const snap = await directSvc.checkForUpdates({ manual: true });
+  equal(snap.lastCheckOutcome, 'update_available');
+  equal(snap.pendingUpdate?.kind, 'store_available');
+  if (snap.pendingUpdate?.kind === 'store_available') {
+    equal(snap.pendingUpdate.version, '0.1.4');
+    equal(snap.pendingUpdate.canInstallInApp, true);
+  }
+
+  // Successful in-app install reports progress and does not open browser.
+  const okResult = await directSvc.applyPendingUpdate();
+  equal(okResult.applied, true);
+  if (okResult.applied) equal(okResult.method, 'in_app_apk');
+  ok(observedProgress.includes(40));
+  ok(observedProgress.includes(100));
+  equal(openedUrls.length, 0);
+
+  // Permission denial keeps user in-flow without opening browser.
+  installOutcome = { ok: false, code: 'INSTALL_PERMISSION_DENIED' };
+  const permResult = await directSvc.applyPendingUpdate();
+  equal(permResult.applied, false);
+  if (!permResult.applied) equal(permResult.code, 'INSTALL_PERMISSION_DENIED');
+  equal(openedUrls.length, 0);
+
+  // Checksum mismatch MUST NOT fall back to unverified browser download.
+  installOutcome = { ok: false, code: 'APK_CHECKSUM_MISMATCH' };
+  const mismatchResult = await directSvc.applyPendingUpdate();
+  equal(mismatchResult.applied, false);
+  if (!mismatchResult.applied) equal(mismatchResult.code, 'APK_CHECKSUM_MISMATCH');
+  equal(openedUrls.length, 0);
+
+  // Transient download error falls back cleanly to browser download.
+  installOutcome = { ok: false, code: 'APK_DOWNLOAD_FAILED' };
+  const fallbackResult = await directSvc.applyPendingUpdate();
+  equal(fallbackResult.applied, true);
+  if (fallbackResult.applied) {
+    equal(fallbackResult.method, 'external_url');
+    equal(fallbackResult.fallbackCode, 'APK_DOWNLOAD_FAILED');
+  }
+  equal(openedUrls.length, 1);
+  equal(openedUrls[0], apkUrl);
+
+  // Dismissing update hides it until an explicit manual check resurfaces it.
+  await directSvc.dismissPendingUpdate();
+  equal(directSvc.getSnapshot().pendingUpdate, null);
+  const rechecked = await directSvc.checkForUpdates({ manual: true });
+  equal(rechecked.pendingUpdate?.kind, 'store_available');
+});
+
+test('AC-ANDROID-UPD-4: Manual check distinguishes failed vs up-to-date and emits unified mobile Toast feedback', async () => {
+  resetForcedUpdateStoreForTest();
+  mobileToast.reset();
+  const disabledUpdates: ExpoUpdatesAdapter = {
+    isEnabled: false,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: null,
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  let failPolicy = true;
+  const svc = createMobileUpdateService({
+    appVersion: '0.1.4',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: disabledUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: true,
+    openUrl: async () => {},
+    fetchImpl: async () => {
+      if (failPolicy) return new Response('upstream error', { status: 503 });
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          surfaces: {
+            android: {
+              latestVersion: '0.1.4',
+              minimumVersion: null,
+              apkUrl: 'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.4/app.apk',
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const failedSnap = await svc.checkForUpdates({ manual: true });
+  equal(failedSnap.lastCheckOutcome, 'failed');
+  showManualUpdateCheckToast('zh-CN', failedSnap);
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'error');
+
+  failPolicy = false;
+  const upToDateSnap = await svc.checkForUpdates({ manual: true });
+  equal(upToDateSnap.lastCheckOutcome, 'up_to_date');
+  showManualUpdateCheckToast('zh-CN', upToDateSnap);
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'success');
+
+  showApplyUpdateFeedbackToast('zh-CN', { applied: false, code: 'INSTALL_PERMISSION_DENIED' });
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'warning');
+  showApplyUpdateFeedbackToast('zh-CN', { applied: false, code: 'APK_CHECKSUM_MISMATCH' });
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'error');
+  showApplyUpdateFeedbackToast('zh-CN', {
+    applied: true,
+    method: 'external_url',
+    fallbackCode: 'APK_DOWNLOAD_FAILED',
+  });
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'info');
+  mobileToast.reset();
 });

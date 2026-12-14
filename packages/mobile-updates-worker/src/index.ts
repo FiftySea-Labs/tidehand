@@ -1,4 +1,10 @@
 import {
+  hasPinnedAndroidVersion,
+  mergePolicyWithAndroidRelease,
+  parseStaticPolicyDocument,
+  resolveLatestAndroidPolicySurface,
+} from './policy-resolver';
+import {
   ASSET_HASH_PATTERN,
   assetKey,
   CHANNEL_PATTERN,
@@ -29,6 +35,8 @@ export interface UpdateBucket {
 
 export interface MobileUpdatesEnv {
   UPDATES: UpdateBucket;
+  GITHUB_TOKEN?: string;
+  POLICY_GITHUB_REPO?: string;
 }
 
 export interface CacheLike {
@@ -37,8 +45,9 @@ export interface CacheLike {
 }
 
 export interface MobileUpdatesRuntime {
-  cache: CacheLike;
-  schedule(work: Promise<void>): void;
+  cache?: CacheLike;
+  schedule?: (work: Promise<void>) => void;
+  fetchImpl?: typeof fetch;
 }
 
 const POINTER_CACHE_SECONDS = 30;
@@ -46,6 +55,8 @@ const UPDATE_CACHE_SECONDS = 24 * 60 * 60;
 // Cold-update policy changes infrequently; 5-min per-POP caching cuts R2 Class B reads by 10x
 // while keeping emergency OTA rollback propagation at 30s via POINTER_CACHE_SECONDS.
 const POLICY_CACHE_SECONDS = 300;
+const NEGATIVE_POLICY_CACHE_SECONDS = 60;
+const POLICY_RESOLVED_CACHE_PATH = '/_cache/policy.resolved.v1.json';
 const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 function protocolHeaders(): Headers {
@@ -119,7 +130,7 @@ async function readCachedText(
   runtime?: MobileUpdatesRuntime,
 ): Promise<string | null> {
   const cacheReq = new Request(new URL(`/_cache/${key}`, url.origin), { method: 'GET' });
-  if (runtime) {
+  if (runtime?.cache) {
     try {
       const hit = await runtime.cache.match(cacheReq);
       if (hit?.status === 200) {
@@ -132,7 +143,7 @@ async function readCachedText(
   }
   const obj = await bucket.get(key);
   const text = obj ? await obj.text() : 'null';
-  if (runtime) {
+  if (runtime?.cache && runtime.schedule) {
     const cacheResp = new Response(text, {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${cacheSeconds}` },
     });
@@ -220,7 +231,7 @@ async function handleAsset(
 ): Promise<Response> {
   if (!ASSET_HASH_PATTERN.test(hash)) return textResponse(404, 'Not found.');
   const cacheReq = new Request(new URL(`/assets/${hash}`, url.origin), { method: 'GET' });
-  if (runtime) {
+  if (runtime?.cache) {
     try {
       const hit = await runtime.cache.match(cacheReq);
       if (hit?.status === 200) return hit;
@@ -239,15 +250,13 @@ async function handleAsset(
       'X-Content-Type-Options': 'nosniff',
     },
   });
-  if (runtime) {
+  if (runtime?.cache && runtime.schedule) {
     runtime.schedule(runtime.cache.put(cacheReq, response.clone()).catch(() => {}));
   }
   return response;
 }
 
-async function handlePolicy(url: URL, bucket: UpdateBucket, runtime?: MobileUpdatesRuntime): Promise<Response> {
-  const text = await readCachedText(bucket, url, POLICY_OBJECT_KEY, POLICY_CACHE_SECONDS, runtime);
-  if (!text) return textResponse(404, 'Policy not configured.');
+function policyJsonResponse(text: string): Response {
   return new Response(text, {
     status: 200,
     headers: {
@@ -256,6 +265,50 @@ async function handlePolicy(url: URL, bucket: UpdateBucket, runtime?: MobileUpda
       'X-Content-Type-Options': 'nosniff',
     },
   });
+}
+
+async function handlePolicy(url: URL, env: MobileUpdatesEnv, runtime?: MobileUpdatesRuntime): Promise<Response> {
+  const cacheReq = new Request(new URL(POLICY_RESOLVED_CACHE_PATH, url.origin), { method: 'GET' });
+  if (runtime?.cache) {
+    try {
+      const hit = await runtime.cache.match(cacheReq);
+      if (hit?.status === 200) {
+        const cachedText = await hit.text();
+        return cachedText === 'null' ? textResponse(404, 'Policy not configured.') : policyJsonResponse(cachedText);
+      }
+    } catch {
+      // Ignore transient edge cache read errors.
+    }
+  }
+
+  const staticObj = await env.UPDATES.get(POLICY_OBJECT_KEY);
+  const staticText = staticObj ? await staticObj.text() : null;
+  const staticDoc = parseStaticPolicyDocument(staticText);
+
+  let resolvedText: string | null = null;
+  if (staticDoc && hasPinnedAndroidVersion(staticDoc)) {
+    resolvedText = staticText;
+  } else if (runtime?.fetchImpl) {
+    const dynamicAndroid = await resolveLatestAndroidPolicySurface(runtime.fetchImpl, {
+      repo: env.POLICY_GITHUB_REPO,
+      githubToken: env.GITHUB_TOKEN,
+    });
+    const merged = mergePolicyWithAndroidRelease(staticDoc, dynamicAndroid);
+    resolvedText = merged ? JSON.stringify(merged) : null;
+  } else if (staticText) {
+    resolvedText = staticText;
+  }
+
+  if (runtime?.cache && runtime.schedule) {
+    const ttl = resolvedText ? POLICY_CACHE_SECONDS : NEGATIVE_POLICY_CACHE_SECONDS;
+    const cacheResp = new Response(resolvedText ?? 'null', {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${ttl}` },
+    });
+    runtime.schedule(runtime.cache.put(cacheReq, cacheResp).catch(() => {}));
+  }
+
+  if (!resolvedText) return textResponse(404, 'Policy not configured.');
+  return policyJsonResponse(resolvedText);
 }
 
 export async function routeRequest(
@@ -275,7 +328,7 @@ export async function routeRequest(
   } else if (url.pathname.startsWith('/assets/')) {
     res = await handleAsset(url, url.pathname.slice('/assets/'.length), env.UPDATES, runtime);
   } else if (url.pathname === '/policy.json') {
-    res = await handlePolicy(url, env.UPDATES, runtime);
+    res = await handlePolicy(url, env, runtime);
   } else if (url.pathname === '/') {
     res = textResponse(200, 'TideHand mobile updates.');
   } else {
@@ -291,13 +344,13 @@ export default {
     ctx: { waitUntil(promise: Promise<unknown>): void },
   ): Promise<Response> {
     try {
-      let runtime: MobileUpdatesRuntime | undefined;
+      const runtime: MobileUpdatesRuntime = {
+        fetchImpl: globalThis.fetch.bind(globalThis),
+      };
       if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
         const cache = await caches.open('tidehand-mobile-updates-v1');
-        runtime = {
-          cache,
-          schedule: (work) => ctx.waitUntil(work),
-        };
+        runtime.cache = cache;
+        runtime.schedule = (work) => ctx.waitUntil(work);
       }
       return await routeRequest(request, env, runtime);
     } catch {

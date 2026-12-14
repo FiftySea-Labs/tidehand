@@ -3,6 +3,7 @@ import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../diagnostics/buildInfo';
+import { showApplyUpdateFeedbackToast, showManualUpdateCheckToast } from '../../updates/updateToastFeedback';
 import {
   SettingsActionRow,
   SettingsInfoRow,
@@ -59,13 +60,20 @@ export function UpdatesSectionContent() {
           <SettingsActionRow
             icon="download"
             title={
-              updateSnapshot.pendingUpdate.kind === 'ota_ready'
-                ? translateMobile(language, 'updateRestartNow')
-                : translateMobile(language, 'updateNowAction')
+              updateSnapshot.installingApk
+                ? translateMobile(language, 'updateDownloadingApk', {
+                    progress: updateSnapshot.apkDownloadProgress ?? 0,
+                  })
+                : updateSnapshot.pendingUpdate.kind === 'ota_ready'
+                  ? translateMobile(language, 'updateRestartNow')
+                  : `${translateMobile(language, 'updateNowAction')} (v${updateSnapshot.pendingUpdate.version})`
             }
             tone="accent"
+            disabled={updateSnapshot.installingApk}
             onPress={() => {
-              void applyMobileUpdate();
+              void applyMobileUpdate().then((result) => {
+                showApplyUpdateFeedbackToast(language, result);
+              });
             }}
           />
         ) : (
@@ -79,7 +87,9 @@ export function UpdatesSectionContent() {
             tone="accent"
             disabled={updateSnapshot.checking}
             onPress={() => {
-              void checkMobileUpdates();
+              void checkMobileUpdates().then((next) => {
+                showManualUpdateCheckToast(language, next);
+              });
             }}
           />
         )}

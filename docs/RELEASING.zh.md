@@ -45,6 +45,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
   - `preview`：已签名 `tidehand-mobile-<version>-android-preview.apk` + `.sha256`（启用 v1 + v2 + v3 全签名并经 `scripts/android-apk-release.ts` 校验，连接 staging OTA/Telemetry，含应用内 APK 自更新权限）
   - `production-apk`：已签名 `tidehand-mobile-<version>-android-production-apk.apk` + `.sha256`（仅限 Android 端对外直装的线上正式 APK，启用 v1 + v2 + v3 全签名并经校验，连接线上 production OTA/Telemetry 并保留应用内自更新权限；不可用于 iOS 或 Google Play 提交）
   - `production`：`tidehand-mobile-<version>-android-production.aab` + `.sha256`（Google Play 正式 App Bundle，不含 `REQUEST_INSTALL_PACKAGES` 权限；勾选 `submit_stores: true` 可同步提交 Google Play 内测轨道）
+  - **应用内更新发现（`/policy.json`）**：在 GitHub Releases 发布非草稿 `mobile-vX.Y.Z` 并附带 `.apk`（及可选 `.apk.sha256`）后，`mobile-updates-worker`（`ota.tidehand.app/policy.json` 与 `ota-staging.tidehand.app/policy.json`）会在 5 分钟边缘缓存窗口内自动同步最新 Android 版本号与校验摘要；如需设置 `minimumVersion` 强更、锁版本或补充 `storeUrl` / `notes`，可在 R2 中上传静态 `policy.json` 进行覆写。
 - **iOS 上传至 `mobile-vX.Y.Z` 的产物**：
   - 始终上传纯净**未签名 IPA**（`tidehand-mobile-<version>-ios-<profile>-unsigned.ipa` + `.sha256`），不含任何 Apple 证书或描述文件：
     - `ios_build_mode: unsigned-ipa`（默认）：直接通过 Xcode `CODE_SIGNING_ALLOWED=NO` 构建并打包，无需 Apple 签名证书（`preview` 与 `production` 均可用）。

@@ -38,7 +38,22 @@ export interface ExpoUpdatesAdapter {
 
 export type MobilePendingUpdate =
   | { kind: 'ota_ready'; id: string; isRollback?: boolean }
-  | { kind: 'store_available'; id: string; version: string; installUrl: string; notes?: string };
+  | {
+      kind: 'store_available';
+      id: string;
+      version: string;
+      installUrl: string;
+      apkUrl?: string;
+      apkSha256?: string;
+      canInstallInApp?: boolean;
+      notes?: string;
+    };
+
+export type MobileUpdateCheckOutcome = 'idle' | 'update_available' | 'up_to_date' | 'failed';
+
+export type MobileApplyUpdateResult =
+  | { applied: true; method: 'ota_reload' | 'in_app_apk' | 'external_url'; fallbackCode?: string }
+  | { applied: false; blockedByGuard?: boolean; code?: string };
 
 export interface MobileUpdateSnapshot {
   appVersion: string;
@@ -54,7 +69,10 @@ export interface MobileUpdateSnapshot {
   preferences: MobileUpdatePreferences;
   checking: boolean;
   lastCheckedAt: number | null;
+  lastCheckOutcome: MobileUpdateCheckOutcome;
   pendingUpdate: MobilePendingUpdate | null;
+  installingApk: boolean;
+  apkDownloadProgress: number | null;
   errorMessage: string | null;
 }
 
@@ -66,6 +84,13 @@ export interface MobileUpdateServiceOptions {
   storage: KeyValueStoreLike;
   updates: ExpoUpdatesAdapter;
   officialPolicyBaseUrl?: string;
+  inAppApkInstallerSupported?: boolean;
+  installApk?: (params: {
+    version: string;
+    apkUrl: string;
+    sha256: string;
+    onProgress: (percent: number) => void;
+  }) => Promise<{ ok: true } | { ok: false; code: string }>;
   openUrl: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -77,6 +102,7 @@ export interface MobileUpdateServiceOptions {
 
 const DEFAULT_THROTTLE_MS = 15 * 60 * 1_000;
 const DEFAULT_POLICY_THROTTLE_MS = 60 * 60 * 1_000;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 interface PolicySurfaceLike {
   latestVersion?: string;
@@ -84,8 +110,12 @@ interface PolicySurfaceLike {
   storeUrl?: string;
   releaseUrl?: string;
   apkUrl?: string;
+  apkSha256?: string;
   notes?: string;
 }
+
+type PolicyCheckResult = 'updated' | 'up_to_date' | 'not_configured' | 'skipped' | 'error';
+type OtaCheckResult = 'updated' | 'up_to_date' | 'skipped' | 'error';
 
 function isSafeOpenableUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string' || !raw.trim()) return false;
@@ -97,11 +127,59 @@ function isSafeOpenableUrl(raw: unknown): raw is string {
   }
 }
 
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeSha256(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return SHA256_HEX_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function resolveInstallTarget(
+  surface: PolicySurfaceLike,
+  platform: 'ios' | 'android',
+  inAppApkInstallerSupported: boolean,
+): { installUrl: string | null; apkUrl?: string; apkSha256?: string; canInstallInApp: boolean } {
+  const safeStoreUrl = isSafeOpenableUrl(surface.storeUrl) ? surface.storeUrl.trim() : null;
+  const safeReleaseUrl = isSafeOpenableUrl(surface.releaseUrl) ? surface.releaseUrl.trim() : null;
+  const safeApkUrl = isSafeHttpsUrl(surface.apkUrl) ? surface.apkUrl.trim() : undefined;
+  const apkSha256 = normalizeSha256(surface.apkSha256);
+
+  if (platform === 'android') {
+    // Google Play AAB binaries (lacking REQUEST_INSTALL_PACKAGES) must never offer
+    // external APK sideloading and only honor Play storeUrl links.
+    if (!inAppApkInstallerSupported) {
+      return { installUrl: safeStoreUrl, canInstallInApp: false };
+    }
+    const installUrl = safeApkUrl ?? safeStoreUrl ?? safeReleaseUrl ?? null;
+    return {
+      installUrl,
+      ...(safeApkUrl ? { apkUrl: safeApkUrl } : {}),
+      ...(apkSha256 ? { apkSha256 } : {}),
+      canInstallInApp: Boolean(safeApkUrl && apkSha256),
+    };
+  }
+
+  return {
+    installUrl: safeStoreUrl ?? safeReleaseUrl ?? null,
+    canInstallInApp: false,
+  };
+}
+
 /**
  * Mobile update coordinator uniting:
  * - Zero cold-start-blocking background OTA checks (`expo-updates` RSA-verified);
  * - Persisted anti-loop `otaReloadGuard` + `isEmergencyLaunch` safe background recovery;
- * - Optional fail-open static `policy.json` check for cold store updates and memory-only forced gating;
+ * - Optional fail-open `policy.json` check for cold updates, verified direct-APK installation,
+ *   Google Play distribution isolation, and memory-only forced gating;
  * - Strict `disabled` / `custom` source isolation (zero official outbound calls when disabled/custom).
  */
 export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
@@ -109,13 +187,17 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   const now = options.now ?? Date.now;
   const throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
   const policyThrottleMs = options.policyThrottleMs ?? DEFAULT_POLICY_THROTTLE_MS;
+  const inAppApkInstallerSupported = Boolean(options.inAppApkInstallerSupported);
   const guard = createOtaReloadGuard(options.storage);
 
   let preferences: MobileUpdatePreferences = { ...DEFAULT_MOBILE_UPDATE_PREFS };
   let checking = false;
   let lastCheckedAt: number | null = null;
   let lastPolicyCheckedAt: number | null = null;
+  let lastCheckOutcome: MobileUpdateCheckOutcome = 'idle';
   let pendingUpdate: MobilePendingUpdate | null = null;
+  let installingApk = false;
+  let apkDownloadProgress: number | null = null;
   let errorMessage: string | null = null;
   let initialized = false;
 
@@ -147,7 +229,10 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       preferences: { ...preferences },
       checking,
       lastCheckedAt,
+      lastCheckOutcome,
       pendingUpdate: pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate,
+      installingApk,
+      apkDownloadProgress,
       errorMessage,
     };
   }
@@ -176,14 +261,14 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     return checked.ok ? checked.url : null;
   }
 
-  async function checkStaticPolicy(force = false): Promise<void> {
+  async function checkStaticPolicy(force = false): Promise<PolicyCheckResult> {
     const base = resolvePolicyBaseUrl();
     if (!base) {
       if (preferences.sourceMode === 'disabled') clearForcedUpdate();
-      return;
+      return 'skipped';
     }
     if (!force && lastPolicyCheckedAt !== null && now() - lastPolicyCheckedAt < policyThrottleMs) {
-      return;
+      return 'skipped';
     }
     const rev = getForcedUpdateRevision();
     try {
@@ -193,33 +278,36 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       });
       if (res.status === 404) {
         lastPolicyCheckedAt = now();
-        return;
+        return 'not_configured';
       }
-      if (!res.ok) return;
+      if (!res.ok) return 'error';
       lastPolicyCheckedAt = now();
       const body = (await res.json()) as { schemaVersion?: number; surfaces?: Record<string, PolicySurfaceLike> };
-      if (body?.schemaVersion !== 1 || !body.surfaces) return;
+      if (body?.schemaVersion !== 1 || !body.surfaces) return 'error';
       const surface = body.surfaces[options.platform];
-      if (!surface?.latestVersion) return;
+      if (!surface?.latestVersion) {
+        clearForcedUpdate(rev);
+        if (pendingUpdate?.kind === 'store_available') pendingUpdate = null;
+        return 'up_to_date';
+      }
 
-      const installUrl = isSafeOpenableUrl(surface.storeUrl)
-        ? surface.storeUrl
-        : isSafeOpenableUrl(surface.apkUrl)
-          ? surface.apkUrl
-          : isSafeOpenableUrl(surface.releaseUrl)
-            ? surface.releaseUrl
-            : null;
+      const normalizedLatest = surface.latestVersion.trim().replace(/^v/i, '');
+      const { installUrl, apkUrl, apkSha256, canInstallInApp } = resolveInstallTarget(
+        surface,
+        options.platform,
+        inAppApkInstallerSupported,
+      );
 
       // Four anti-lockout invariants before activating memory-only forced gate.
       if (
         surface.minimumVersion &&
         installUrl &&
-        compareRemoteVersion(surface.minimumVersion, surface.latestVersion) <= 0 &&
+        compareRemoteVersion(surface.minimumVersion, normalizedLatest) <= 0 &&
         compareRemoteVersion(options.appVersion, surface.minimumVersion) < 0
       ) {
         const target: ForcedUpdateTarget = {
           minimumVersion: surface.minimumVersion,
-          latestVersion: surface.latestVersion,
+          latestVersion: normalizedLatest,
           installUrl,
           notes: typeof surface.notes === 'string' ? surface.notes : undefined,
         };
@@ -228,45 +316,57 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         clearForcedUpdate(rev);
       }
 
-      if (!pendingUpdate && installUrl && compareRemoteVersion(surface.latestVersion, options.appVersion) > 0) {
-        pendingUpdate = {
-          kind: 'store_available',
-          id: `store:${surface.latestVersion}`,
-          version: surface.latestVersion,
-          installUrl,
-          notes: typeof surface.notes === 'string' ? surface.notes : undefined,
-        };
+      if (installUrl && compareRemoteVersion(normalizedLatest, options.appVersion) > 0) {
+        if (!pendingUpdate || pendingUpdate.kind === 'store_available') {
+          pendingUpdate = {
+            kind: 'store_available',
+            id: `store:${normalizedLatest}`,
+            version: normalizedLatest,
+            installUrl,
+            ...(apkUrl ? { apkUrl } : {}),
+            ...(apkSha256 ? { apkSha256 } : {}),
+            canInstallInApp: canInstallInApp && Boolean(options.installApk),
+            notes: typeof surface.notes === 'string' ? surface.notes : undefined,
+          };
+        }
+        return 'updated';
       }
+
+      if (pendingUpdate?.kind === 'store_available') {
+        pendingUpdate = null;
+      }
+      return 'up_to_date';
     } catch {
       // Fail-open on network/timeout/malformed policy.
+      return 'error';
     }
   }
 
-  async function checkOta(): Promise<void> {
-    if (!options.updates.isEnabled) return;
-    if (preferences.sourceMode === 'disabled' || !preferences.autoOtaEnabled) return;
+  async function checkOta(): Promise<OtaCheckResult> {
+    if (!options.updates.isEnabled) return 'skipped';
+    if (preferences.sourceMode === 'disabled' || !preferences.autoOtaEnabled) return 'skipped';
 
     const check = await options.updates.checkForUpdateAsync();
     if (check.isRollBackToEmbedded) {
-      if (options.updates.isEmbeddedLaunch) return;
+      if (options.updates.isEmbeddedLaunch) return 'up_to_date';
       await options.updates.fetchUpdateAsync();
       pendingUpdate = { kind: 'ota_ready', id: `ota:rollback:${now()}`, isRollback: true };
-      return;
+      return 'updated';
     }
 
-    if (!check.isAvailable) return;
+    if (!check.isAvailable) return 'up_to_date';
     const candidateId = check.manifest?.id;
     if (candidateId) {
-      if (candidateId === options.updates.updateId) return;
-      if (await guard.isBlocked(candidateId)) return;
+      if (candidateId === options.updates.updateId) return 'up_to_date';
+      if (await guard.isBlocked(candidateId)) return 'up_to_date';
     }
 
     const fetched = await options.updates.fetchUpdateAsync();
-    if (!fetched.isNew) return;
+    if (!fetched.isNew) return 'up_to_date';
     const targetId = fetched.manifest?.id ?? candidateId;
     if (targetId) {
-      if (targetId === options.updates.updateId) return;
-      if (await guard.isBlocked(targetId)) return;
+      if (targetId === options.updates.updateId) return 'up_to_date';
+      if (await guard.isBlocked(targetId)) return 'up_to_date';
     }
 
     // Emergency launch recovery: stage the healthy patch silently for next cold boot, never reload immediately.
@@ -274,13 +374,14 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       if (targetId) {
         await guard.recordAttempt(targetId).catch(() => {});
       }
-      return;
+      return 'up_to_date';
     }
 
     pendingUpdate = {
       kind: 'ota_ready',
       id: targetId ? `ota:${targetId}` : `ota:${now()}`,
     };
+    return 'updated';
   }
 
   async function checkForUpdates(opts: { manual?: boolean } = {}): Promise<MobileUpdateSnapshot> {
@@ -289,6 +390,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     if (preferences.sourceMode === 'disabled') {
       errorMessage = null;
       pendingUpdate = null;
+      lastCheckOutcome = 'idle';
       clearForcedUpdate();
       emit();
       return getSnapshot();
@@ -301,12 +403,34 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     errorMessage = null;
     emit();
     try {
-      await Promise.all([
+      const [policyResult, otaResult] = await Promise.all([
         checkStaticPolicy(opts.manual === true),
-        checkOta().catch((err) => {
+        checkOta().catch((err): OtaCheckResult => {
           errorMessage = err instanceof Error ? err.message : 'OTA check failed';
+          return 'error';
         }),
       ]);
+
+      // An explicit manual check always resurfaces a previously dismissed update banner.
+      if (opts.manual && pendingUpdate && preferences.dismissedUpdateId === pendingUpdate.id) {
+        const { dismissedUpdateId: _cleared, ...restPrefs } = preferences;
+        preferences = restPrefs;
+        await saveMobileUpdatePreferences(options.storage, preferences).catch(() => {});
+      }
+
+      const visiblePending = pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate;
+      if (visiblePending) {
+        lastCheckOutcome = 'update_available';
+      } else if (
+        (policyResult === 'error' && (otaResult === 'error' || otaResult === 'skipped')) ||
+        (otaResult === 'error' && (policyResult === 'skipped' || policyResult === 'not_configured'))
+      ) {
+        lastCheckOutcome = 'failed';
+        if (!errorMessage) errorMessage = 'Update check failed';
+      } else {
+        lastCheckOutcome = 'up_to_date';
+      }
+
       lastCheckedAt = now();
     } finally {
       checking = false;
@@ -315,13 +439,54 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     return getSnapshot();
   }
 
-  async function applyPendingUpdate(): Promise<{ applied: boolean; blockedByGuard?: boolean }> {
+  async function applyPendingUpdate(): Promise<MobileApplyUpdateResult> {
     const current = getSnapshot().pendingUpdate;
     if (!current) return { applied: false };
 
     if (current.kind === 'store_available') {
+      if (current.canInstallInApp && current.apkUrl && current.apkSha256 && options.installApk) {
+        if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
+        installingApk = true;
+        apkDownloadProgress = 0;
+        errorMessage = null;
+        emit();
+        try {
+          const result = await options.installApk({
+            version: current.version,
+            apkUrl: current.apkUrl,
+            sha256: current.apkSha256,
+            onProgress: (percent) => {
+              const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+              if (clamped !== apkDownloadProgress) {
+                apkDownloadProgress = clamped;
+                emit();
+              }
+            },
+          });
+          if (result.ok) {
+            return { applied: true, method: 'in_app_apk' };
+          }
+          // Permission denial keeps the user in-flow so they can retry right after enabling Unknown Sources.
+          if (result.code === 'INSTALL_PERMISSION_DENIED') {
+            return { applied: false, code: result.code };
+          }
+          // Never bypass checksum or package integrity failures by falling back to an unverified browser download.
+          if (result.code === 'APK_CHECKSUM_MISMATCH' || result.code === 'APK_VERIFY_FAILED') {
+            errorMessage = result.code;
+            return { applied: false, code: result.code };
+          }
+          // Transient download or environment issues degrade cleanly to browser download.
+          await options.openUrl(current.installUrl);
+          return { applied: true, method: 'external_url', fallbackCode: result.code };
+        } finally {
+          installingApk = false;
+          apkDownloadProgress = null;
+          emit();
+        }
+      }
+
       await options.openUrl(current.installUrl);
-      return { applied: true };
+      return { applied: true, method: 'external_url' };
     }
 
     const rawId = current.id.startsWith('ota:') ? current.id.slice(4) : current.id;
@@ -335,7 +500,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       await guard.recordAttempt(rawId);
     }
     await options.updates.reloadAsync();
-    return { applied: true };
+    return { applied: true, method: 'ota_reload' };
   }
 
   async function dismissPendingUpdate(): Promise<void> {
