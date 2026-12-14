@@ -439,12 +439,23 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       if (!crossing || options.approved?.has(target)) continue;
       if (handoffPolicy !== 'strict_always_ask') {
         if (options.explicitSwitch) continue;
-        if (options.explicitRouteEntrySwitch && candidate.key === picked) continue;
+        const isSyntheticRoleRoute = route?.id === 'subagent-dispatch' || route?.id === 'auxiliary-dispatch';
+        const isOrderFallbackPastPrimary = Boolean(
+          strategy === 'order' && !route?.autoFallback && primaryKey && candidate.key !== primaryKey,
+        );
+        if (
+          options.explicitRouteEntrySwitch &&
+          !isSyntheticRoleRoute &&
+          !route?.automatic &&
+          !isOrderFallbackPastPrimary &&
+          candidate.key === picked
+        ) {
+          continue;
+        }
         const sameProviderDomain = Boolean(
           anchorConnection && providerDataDomain(anchorConnection) === providerDataDomain(candidate.connection),
         );
         if (sameProviderDomain) continue;
-        const isSyntheticRoleRoute = route?.id === 'subagent-dispatch' || route?.id === 'auxiliary-dispatch';
         const routeTrusted = Boolean(
           selection.kind !== 'direct' &&
             route &&

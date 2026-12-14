@@ -160,11 +160,17 @@ export function buildPriorBotHistory(params: {
   let lastCompletedInteractiveSeq = 0;
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
+    const originalUser = message.userMessageId ? byId.get(message.userMessageId) : undefined;
     if (typeof message.completedSeq === 'number') {
-      lastCompletedInteractiveSeq = Math.max(lastCompletedInteractiveSeq, message.seq);
+      // Anchor on the answered user message's seq when present so a user message queued while this
+      // turn was still running (with seq between originalUser.seq and assistant.seq) that later
+      // fails is still recognized as a trailing unanswered turn requiring native-session rebuild.
+      lastCompletedInteractiveSeq = Math.max(
+        lastCompletedInteractiveSeq,
+        originalUser ? originalUser.seq : message.seq,
+      );
     }
     if (!message.runId) continue;
-    const originalUser = message.userMessageId ? byId.get(message.userMessageId) : undefined;
     if (!answeredRunAnchor.has(message.runId) || (!answeredRunAnchor.get(message.runId) && originalUser)) {
       answeredRunAnchor.set(message.runId, originalUser);
     }
@@ -185,9 +191,10 @@ export function buildPriorBotHistory(params: {
       })
     : new Map<string, RetainedUnansweredRun>();
 
-  const prior = messages.filter((message) => {
-    if (message.role === 'system') return false;
-    if (sameRunCompanionIds.has(message.id)) return false;
+  const priorEntries: Array<{ message: Message; anchorSeq: number; roleOrder: number }> = [];
+  for (const message of messages) {
+    if (message.role === 'system') continue;
+    if (sameRunCompanionIds.has(message.id)) continue;
     const isAnsweredRunUser = message.role === 'user' && Boolean(message.runId && answeredRunAnchor.has(message.runId));
     const isRetainedUnansweredUser =
       message.role === 'user' &&
@@ -200,15 +207,28 @@ export function buildPriorBotHistory(params: {
         ? answeredRunAnchor.get(message.runId)
         : undefined;
     const position = authorMessage ?? message;
-    if (ownMessage && position.seq >= ownMessage.seq) return false;
-    if (!ownMessage && position.createdAt > attemptTime) return false;
-    return (
-      message.role === 'assistant' ||
-      answeredMessageIds.has(message.id) ||
-      isAnsweredRunUser ||
-      isRetainedUnansweredUser
-    );
-  });
+    if (ownMessage && position.seq >= ownMessage.seq) continue;
+    if (!ownMessage && position.createdAt > attemptTime) continue;
+    if (
+      !(
+        message.role === 'assistant' ||
+        answeredMessageIds.has(message.id) ||
+        isAnsweredRunUser ||
+        isRetainedUnansweredUser
+      )
+    ) {
+      continue;
+    }
+    priorEntries.push({
+      message,
+      anchorSeq: position.seq,
+      roleOrder: message.role === 'assistant' ? 1 : 0,
+    });
+  }
+  // Keep answered assistant replies logically adjacent to their user turn anchor so a message
+  // queued during an earlier turn (e.g. U1(1), U2_queued(2), A1(3)) orders as [U1, A1, U2].
+  priorEntries.sort((a, b) => a.anchorSeq - b.anchorSeq || a.roleOrder - b.roleOrder || a.message.seq - b.message.seq);
+  const prior = priorEntries.map((entry) => entry.message);
 
   return { prior, answeredMessageIds, answeredRunIds, retainedUnansweredRuns, lastCompletedInteractiveSeq };
 }
@@ -249,6 +269,7 @@ export function buildCoalescedBotHistory(params: {
   const coalescedHistoryIdGroups: string[][] = [];
   const coalescedHistoryMaxSeqs: number[] = [];
   let pendingUnansweredBridge: { run: RetainedUnansweredRun; ids: string[]; maxSeq: number } | undefined;
+  let lastEntryUnansweredRunId: string | undefined;
 
   const flushPendingUnansweredBridge = () => {
     if (!pendingUnansweredBridge) return;
@@ -260,6 +281,7 @@ export function buildCoalescedBotHistory(params: {
     coalescedHistoryIdGroups.push([...pendingUnansweredBridge.ids]);
     coalescedHistoryMaxSeqs.push(pendingUnansweredBridge.maxSeq);
     pendingUnansweredBridge = undefined;
+    lastEntryUnansweredRunId = undefined;
   };
 
   for (const message of selectedMessages) {
@@ -293,7 +315,11 @@ export function buildCoalescedBotHistory(params: {
       }
     }
     const prev = coalescedHistory[coalescedHistory.length - 1];
-    if (prev && prev.role === role) {
+    // Never merge an unanswered user turn into an answered user entry (or vice versa) so
+    // `historyIdGroups` floor filtering (`buildHistorySince`) can never leak pre-floor messages.
+    const sameCategoryUser =
+      role !== 'user' || lastEntryUnansweredRunId === (unansweredRun ? unansweredRun.runId : undefined);
+    if (prev && prev.role === role && sameCategoryUser) {
       prev.content = `${prev.content}\n\n${content}`;
       if (prev.parts?.length) {
         const updatedParts: PromptPart[] = prev.parts.map((part, idx) =>
@@ -310,13 +336,9 @@ export function buildCoalescedBotHistory(params: {
       activeGroup.push(message.id);
       const nextMaxSeq = Math.max(coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1]!, message.seq);
       coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1] = nextMaxSeq;
-      if (unansweredRun) {
-        if (pendingUnansweredBridge) {
-          pendingUnansweredBridge.ids.push(message.id);
-          pendingUnansweredBridge.maxSeq = Math.max(pendingUnansweredBridge.maxSeq, message.seq);
-        } else {
-          pendingUnansweredBridge = { run: unansweredRun, ids: [...activeGroup], maxSeq: nextMaxSeq };
-        }
+      if (unansweredRun && pendingUnansweredBridge) {
+        pendingUnansweredBridge.ids.push(message.id);
+        pendingUnansweredBridge.maxSeq = Math.max(pendingUnansweredBridge.maxSeq, message.seq);
       }
     } else {
       coalescedHistory.push({
@@ -326,6 +348,7 @@ export function buildCoalescedBotHistory(params: {
       });
       coalescedHistoryIdGroups.push([message.id]);
       coalescedHistoryMaxSeqs.push(message.seq);
+      lastEntryUnansweredRunId = role === 'user' ? unansweredRun?.runId : undefined;
       if (unansweredRun) {
         pendingUnansweredBridge = { run: unansweredRun, ids: [message.id], maxSeq: message.seq };
       }

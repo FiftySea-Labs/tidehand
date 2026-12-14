@@ -791,12 +791,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
+        ...(isInteractiveBotMessage(run) && isOwnerInteractive1on1 && explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(isInteractiveBotMessage(run) &&
-        !nonOwnerRun &&
-        !isGroupChannel &&
+        isOwnerInteractive1on1 &&
         (explicitSelection?.kind === 'modelRoute' || explicitSelection?.kind === 'providerRoute')
           ? { explicitRouteSwitchEligible: true }
           : {}),

@@ -48,8 +48,12 @@ Extract a focused, pure domain helper module `src/main/domains/bots/unanswered-h
     - Orphaned user messages without a `runId` or with no corresponding record in `STORE_TABLES.runs` — preserves backward compatibility with unit tests and legacy fixtures that seed synthetic unlinked rows.
     - Messages in `sameRunCompanionIds` — preserves exact `conversations.retry` and `conversations.editAndResend` deduplication (since retried/edited turns reuse `messageId` and bind companion steers to the active `run.id`, `position.seq >= ownMessage.seq` and `sameRunCompanionIds` exclude them from `prior` automatically).
 
+- **Logical ordering & retry re-binding (`unanswered-history.ts`, `bots.ts`)**:
+  - Order `prior` stably by `(anchorSeq, roleOrder, message.seq)` (where answered `assistant` replies anchor to their `userMessageId` user turn) so a user message queued while an earlier turn was still running (`U1(1), U2_queued(2), A1(3)`) is emitted in true logical conversation order `[U1, A1, U2]` instead of mis-merging `U2` into `U1` or leaking `U1` across `buildHistorySince(floor = U2.seq)`.
+  - In `buildCoalescedBotHistory()`, never coalesce an unanswered user message into an answered user entry (or vice versa), preserving strict `historyIdGroups` floor isolation.
+  - In `bots.ts` (`conversations.retry`), re-bind both the retried user message (`messageId`) and any companion/steered user messages from the failed attempt to the new retried `run.id` so a retried turn that fails again stays grouped under its latest `runId` and cannot be mistaken for a failed turn while the retry is actively running.
 - **Grouping & Synthetic Assistant Status Bridge (`unanswered-history.ts` + `run-lifecycle.ts`)**:
-  - Keep `selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages)` operating on the chronologically ordered `prior` array so compaction (`coveredUntilSeq`), token budgeting, and `maxMessages` apply uniformly to both answered and unanswered turns.
+  - Keep `selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages)` operating on the logically ordered `prior` array so compaction (`coveredUntilSeq`), token budgeting, and `maxMessages` apply uniformly to both answered and unanswered turns.
   - When converting `selectedHistory.history` into `coalescedHistory` (`PromptMessage[]`):
     - Consecutive unanswered `user` messages belonging to the **same** failed/cancelled `runId` (e.g., an initial user prompt plus a mid-run steered message on the same failed attempt) coalesce into a single `user` entry (preserving image attachments from all messages in that group).
     - Immediately after each unanswered `user` run group (before the next history entry or before `current`), emit **one** deterministic host-generated `assistant` bridge message:
@@ -79,8 +83,8 @@ Extract a focused, pure domain helper module `src/main/domains/bots/unanswered-h
 
 ### 2. Force Clean Native-Session Rebuild When Trailing Unanswered Turns Exist
 
-- In `run-lifecycle.ts`:
-  - Compute `lastCompletedInteractiveSeq` as the maximum `seq` among `messages` where `role === 'assistant' && typeof completedSeq === 'number'` (i.e., the last interactive `bot_message` turn that could have updated `OwnedSession` in `harness_sessions`; scheduled/proactive runs are `new_ephemeral` and do not set `completedSeq` or update `harness_sessions`).
+- In `run-lifecycle.ts` / `unanswered-history.ts`:
+  - Compute `lastCompletedInteractiveSeq` as the maximum user-anchor `seq` (`originalUser?.seq ?? message.seq`) among `messages` where `role === 'assistant' && typeof completedSeq === 'number'` (so a queued user message whose `seq` falls between `U1.seq` and `A1.seq` and subsequently fails is still strictly greater than `lastCompletedInteractiveSeq`; scheduled/proactive runs are `new_ephemeral` and do not set `completedSeq` or update `harness_sessions`).
   - Set `hasTrailingUnansweredTurns = true` in `prepared.metadata` whenever `selectedHistory.history` includes at least one unanswered failed/cancelled `user` message with `seq > lastCompletedInteractiveSeq`.
 - In `src/main/models/dispatch.ts`:
   - Compute `const forceRecoveryRebuild = prepared.metadata?.hasTrailingUnansweredTurns === true;`.
@@ -100,15 +104,14 @@ Extract a focused, pure domain helper module `src/main/domains/bots/unanswered-h
     2. `run.request.trigger !== 'memory_review' && run.request.trigger !== 'memory_curation' && run.request.trigger !== 'flow_retrospective'`
     3. `prepared.metadata?.explicitRouteSwitchEligible === true && !subagentFallbackToBase`
     4. `selection.kind === 'modelRoute' || selection.kind === 'providerRoute'`
-    5. `previous !== undefined` AND the configured route changed relative to `previous`:
-       - For `selection.kind === 'modelRoute'`: `previous.routing?.id !== selection.routeId` (covers both `direct → modelRoute`, where `previous.routing` is `undefined`, and `route A → route B`).
-       - For `selection.kind === 'providerRoute'`: `previous.routing?.id !== selection.routeId || previous.modelId !== selection.modelKey` (when crossing connection/route).
-    6. Never active under `handoffPolicy === 'strict_always_ask'`.
-  - Pass `explicitRouteEntrySwitch` into `resolve()` (`routes.ts`) for the **initial pick only** (`attempted.size === 0` / initial snapshot):
-    - In `routes.ts`, when `handoffPolicy !== 'strict_always_ask' && options.explicitRouteEntrySwitch && candidate.key === picked`, do not mark that initial picked candidate as `needs_handoff`.
+    5. `previous !== undefined` AND the configured route changed relative to `previous`: `previous.routing?.id !== selection.routeId` (covers `direct → modelRoute`/`providerRoute`, where `previous.routing` is `undefined`, as well as `route A → route B`; within the same `providerRoute` pool, `sameProviderFallback` already handles same-provider history continuity).
+    6. Never active under `handoffPolicy === 'strict_always_ask'`, synthetic role routes, or automatic routes.
+  - Pass `explicitRouteEntrySwitch` explicitly ONLY on initial resolution (`preflight`, `snapshot`, and `latest()` when `attempted.size <= 1`) — never in shared `baseOptions` or `peekNextRouteCandidatePolicy()` (which always forces `explicitRouteEntrySwitch: false`):
+    - In `routes.ts`, when `handoffPolicy !== 'strict_always_ask' && options.explicitRouteEntrySwitch && !isSyntheticRoleRoute && !route?.automatic && !(strategy === 'order' && !route?.autoFallback && primaryKey && candidate.key !== primaryKey) && candidate.key === picked`, do not mark that initial picked candidate as `needs_handoff`.
+    - When an `order` route has `autoFallback: false` and its primary candidate is unavailable (auth failed, offline, quota exhausted, or disabled), the secondary candidate is NOT exempted and still requires `needs_handoff` approval and history restriction.
     - Non-picked fallback candidates in the route remain governed by normal `handoffPolicy` and `route.autoFallback` rules.
   - In `dispatch.ts`:
-    - When `attempted.size === 1 && explicitRouteEntrySwitch` (the initial entry into the newly chosen route, before any mid-turn failure fallback), include it in `preserveBoundedHistory`:
+    - When `attempted.size === 1 && explicitRouteEntrySwitch && !requiredHandoffApproval && !isOrderFallbackPastPrimary && !snapshot.route?.automatic` (clean initial entry into the newly chosen route without fallback or handoff gating), include it in `preserveBoundedHistory`:
 
       ```ts
       const isInitialExplicitRouteSwitch = explicitRouteEntrySwitch && attempted.size === 1;

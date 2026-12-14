@@ -33,7 +33,7 @@ import {
 } from './dispatch-overflow';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import { providerDataDomain } from './provider-pools';
-import { destination, resolve, type Candidate } from './routes';
+import { destination, readQuota, resolve, type Candidate } from './routes';
 import { buildStepRelayMessages, type StepRelaySnapshot } from './step-relay';
 import type { CandidateConfig, Connection, Model, OwnedSession } from './types';
 
@@ -338,6 +338,7 @@ export function peekNextRouteCandidatePolicy(
   const peek = resolve(ctx.store, ctx.selection, {
     ...ctx.baseOptions,
     ...ctx.availabilityOptions,
+    explicitRouteEntrySwitch: false,
     approved: ctx.approved,
     initialDestination: ctx.initialDestination,
     reservedDestination: ctx.reservedDestination,
@@ -887,4 +888,129 @@ export function resolveExplicitSwitchIntent(params: {
     explicitRouteEntrySwitch,
     forceRecoveryRebuild: prepared.metadata?.hasTrailingUnansweredTurns === true,
   };
+}
+
+/**
+ * Computes per-attempt session ownership, bounded-history preservation, and history
+ * floor restrictions right before prompt assembly.
+ */
+export function computeAttemptHistoryPolicy(params: {
+  forceFreshSession: boolean;
+  forceRecoveryRebuild: boolean;
+  preferred: OwnedSession | undefined;
+  previous: OwnedSession | undefined;
+  connection: Connection;
+  model: Model;
+  identity: string;
+  approved: ReadonlySet<string>;
+  explicitSwitch: boolean;
+  explicitRouteEntrySwitch: boolean;
+  attemptedSize: number;
+  requiredHandoffApproval: boolean;
+  sameProviderFallback: boolean;
+  routeTrustedFallback: boolean;
+  snapshot: ReturnType<typeof resolve>;
+  allowFreshRoute: boolean;
+  currentUserMessageSeq: number | undefined;
+}): {
+  wantOwned: boolean;
+  switchedDestination: boolean;
+  changedDestination: boolean;
+  isInitialExplicitRouteSwitch: boolean;
+  preserveBoundedHistory: boolean;
+  restrictedInitial: boolean;
+  restrictHistory: boolean;
+  historyFloor: number | undefined;
+} {
+  const {
+    forceFreshSession,
+    forceRecoveryRebuild,
+    preferred,
+    previous,
+    connection,
+    model,
+    identity,
+    approved,
+    explicitSwitch,
+    explicitRouteEntrySwitch,
+    attemptedSize,
+    requiredHandoffApproval,
+    sameProviderFallback,
+    routeTrustedFallback,
+    snapshot,
+    allowFreshRoute,
+    currentUserMessageSeq,
+  } = params;
+  const wantOwned =
+    !forceFreshSession &&
+    !forceRecoveryRebuild &&
+    !!preferred?.handle &&
+    preferred.connectionId === connection.id &&
+    preferred.identityEpoch === connection.identityEpoch &&
+    preferred.modelId === model.modelId;
+  const previousIdentity = previous ? `${previous.connectionId}:${previous.identityEpoch}` : undefined;
+  const switchedDestination = Boolean(previousIdentity && previousIdentity !== identity);
+  const changedDestination = approved.has(identity) || switchedDestination;
+  const configuredFirst = snapshot.effective?.candidates.find((item) => item.enabled)?.connectionId;
+  const isOrderFallbackPastPrimary = Boolean(
+    (snapshot.effective?.strategy ?? 'order') === 'order' &&
+      !snapshot.autoFallback &&
+      configuredFirst &&
+      connection.id !== configuredFirst,
+  );
+  const isInitialExplicitRouteSwitch =
+    explicitRouteEntrySwitch &&
+    attemptedSize === 1 &&
+    !requiredHandoffApproval &&
+    !isOrderFallbackPastPrimary &&
+    !snapshot.route?.automatic;
+  const preserveBoundedHistory =
+    switchedDestination &&
+    (explicitSwitch || isInitialExplicitRouteSwitch || sameProviderFallback || routeTrustedFallback);
+  const restrictedInitial = allowFreshRoute && !!configuredFirst && connection.id !== configuredFirst;
+  const restrictHistory =
+    (changedDestination && !preserveBoundedHistory) || restrictedInitial || previous?.restrictHistory === true;
+  const historyFloor =
+    (changedDestination && !preserveBoundedHistory) || restrictedInitial
+      ? currentUserMessageSeq
+      : previous?.historyFloor;
+  return {
+    wantOwned,
+    switchedDestination,
+    changedDestination,
+    isInitialExplicitRouteSwitch,
+    preserveBoundedHistory,
+    restrictedInitial,
+    restrictHistory,
+    historyFloor,
+  };
+}
+
+/** Collects verified connections whose cached routing quota snapshot should refresh before dispatch. */
+export function collectStaleQuotaConnections(
+  store: Store,
+  candidates: readonly Candidate[],
+  hasQuotaProbe: (kind: Connection['kind']) => boolean,
+  now: number,
+): Connection[] {
+  const stale = new Map<string, Connection>();
+  for (const { connection, model } of candidates) {
+    // Never spawn `agy -p /usage` on the dispatch hot path; routing uses cached Antigravity snapshots.
+    if (
+      !connection ||
+      connection.kind === 'antigravity' ||
+      !model?.verified ||
+      !connection.enabled ||
+      connection.authStatus !== 'passed' ||
+      !hasQuotaProbe(connection.kind)
+    )
+      continue;
+    const quota = readQuota(store, connection, now);
+    const refresh =
+      !quota ||
+      now - quota.observedAt >= 4 * 60_000 ||
+      quota.windows.some((window) => window.resetsAt && quota.observedAt < window.resetsAt && window.resetsAt <= now);
+    if (refresh) stale.set(connection.id, connection);
+  }
+  return [...stale.values()];
 }

@@ -6,9 +6,10 @@ import test from 'node:test';
 import { HostError, type Data, type Item, type Models, type PromptMessage, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { computeHarnessSessionKey } from '../context/session-keys';
-import { buildHistorySince } from '../models/dispatch-handoff';
+import { buildHistorySince, peekNextRouteCandidatePolicy } from '../models/dispatch-handoff';
 import { createModels } from '../models/index';
-import { TABLE } from '../models/routes';
+import { resolve, TABLE } from '../models/routes';
+import type { Connection, OwnedSession } from '../models/types';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -150,7 +151,7 @@ test('AC-1 & AC-2: failed user turns (including steered companion) are retained 
     assertStrictAlternation(recovery.messages);
 
     const nonSystem = recovery.messages.filter((m) => m.role !== 'system');
-    // Expected: [U(leading prior_assistant + card submit), A(failed bridge 1), U(51WORLD + steer), A(failed bridge 2), U(Continue)]
+    // Expected: [U(leading prior_assistant + card submit), A(failed bridge 1), U(TargetCo + steer), A(failed bridge 2), U(Continue)]
     assert.equal(nonSystem.length, 5);
     assert.match(nonSystem[0]!.content, /<prior_assistant_message>/);
     assert.match(nonSystem[0]!.content, /track_b=keep/);
@@ -780,6 +781,470 @@ test('AC-8: failed turns from owner never leak into a non-owner guest run in a s
     const guestMsgs = captured[captured.length - 1]!;
     const joined = guestMsgs.map((m) => m.content).join('\n');
     assert.ok(!joined.includes('OWNER_PRIVATE_FAILED_SECRET_42'), 'owner failed turn must never leak to guest');
+  } finally {
+    await h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR-1: queued user turn failing after earlier turn settles forces native rebuild, keeps [U1, A1, U2, bridge, Continue] order, and never leaks U1 past buildHistorySince floor', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr1-queued-fail-'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const protectedValues = new Map<string, string>();
+  const runtimeCalls: Array<{ handle: string | undefined; messages: PromptMessage[] }> = [];
+  let releaseT1!: () => void;
+  let t1Started!: () => void;
+  const t1StartedPromise = new Promise<void>((resolvePromise) => {
+    t1Started = resolvePromise;
+  });
+  const t1Gate = new Promise<void>((resolvePromise) => {
+    releaseT1 = resolvePromise;
+  });
+  let handleSeq = 0;
+  let modelsRef: ReturnType<typeof createModels> | undefined;
+
+  const h = makeDomainHarness(dataDir, async (execution) => {
+    assert.ok(modelsRef);
+    return await modelsRef.execute(execution);
+  });
+
+  modelsRef = createModels(
+    h.store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
+          run: async (input) => {
+            if (input.messages[0]?.content === 'Reply with OK.') {
+              input.sent();
+              input.accepted();
+              return { text: 'OK' };
+            }
+            runtimeCalls.push({
+              handle: input.handle,
+              messages: structuredClone(input.messages),
+            });
+            input.sent();
+            input.accepted();
+            const lastUser = [...input.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+            if (lastUser.includes('QUEUED_T1_USER')) {
+              t1Started();
+              await t1Gate;
+              handleSeq += 1;
+              return { text: 'T1_ANSWER_ALPHA', handle: `native-handle-${handleSeq}` };
+            }
+            if (lastUser.includes('QUEUED_T2_WILL_FAIL')) {
+              throw new HostError('MODEL_TOOL_DENIED');
+            }
+            handleSeq += 1;
+            return { text: 'T3_RECOVERED', handle: input.handle ?? `native-handle-${handleSeq}` };
+          },
+        },
+      },
+    },
+  );
+
+  const modelApi = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
+    (await modelsRef!.handlers[`models.${command}`](input)) as T;
+
+  try {
+    const connA = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'ProviderA',
+      baseUrl: 'http://127.0.0.1:6311/v1',
+      apiKey: 'k-a',
+    });
+    await modelApi('saveManualModel', { connectionId: connA.id, modelId: 'text-1', name: 'Text 1' });
+    await modelApi('test', { connectionId: connA.id, modelId: 'text-1' });
+
+    const bot = h.domains.handlers['bots.save']({
+      name: 'Queue Bot',
+      role: 'Assistant.',
+      workspacePath: wsDir,
+      selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' },
+    }) as { id: string };
+    const session = h.domains.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'main',
+    }) as { id: string };
+
+    // Start T1 (U1 seq=1) and queue T2 (U2 seq=2) while T1 is still running.
+    const t1 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr1-t1',
+      text: 'QUEUED_T1_USER',
+    }) as { runId: string; messageId: string };
+    await t1StartedPromise;
+
+    const t2 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr1-t2',
+      text: 'QUEUED_T2_WILL_FAIL',
+    }) as { runId: string; messageId: string };
+
+    // Release T1 so A1 lands at seq=3 (> U2.seq=2) and persists native-handle-1; then T2 dequeues and fails.
+    releaseT1();
+    await h.runtime.runs.wait(t1.runId);
+    const t2Settled = await h.runtime.runs.wait(t2.runId);
+    assert.ok(t2Settled.status === 'failed' || t2Settled.status === 'interrupted');
+
+    // Now send T3 ("Continue"): must rebuild native session (handle === undefined) and order [U1, A1, U2, bridge, Continue].
+    runtimeCalls.length = 0;
+    const t3 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr1-t3',
+      text: 'Continue',
+    }) as { runId: string; messageId: string };
+    await h.runtime.runs.wait(t3.runId);
+
+    assert.equal(runtimeCalls.length, 1);
+    assert.equal(runtimeCalls[0]!.handle, undefined, 'queued failed turn U2 must force native-session rebuild');
+    assertStrictAlternation(runtimeCalls[0]!.messages);
+    const nonSys = runtimeCalls[0]!.messages.filter((m) => m.role !== 'system');
+    assert.equal(nonSys.length, 5);
+    assert.match(nonSys[0]!.content, /QUEUED_T1_USER/);
+    assert.ok(!nonSys[0]!.content.includes('QUEUED_T2_WILL_FAIL'), 'U2 must never merge into answered U1');
+    assert.match(nonSys[1]!.content, /T1_ANSWER_ALPHA/);
+    assert.ok(!nonSys[1]!.content.includes('<tidehand_turn_status'), 'A1 must never be preceded by U2 failure bridge');
+    assert.match(nonSys[2]!.content, /QUEUED_T2_WILL_FAIL/);
+    assert.match(nonSys[3]!.content, /<tidehand_turn_status/);
+    assert.match(nonSys[4]!.content, /Continue/);
+
+    // Verify buildHistorySince(floor = U2.seq) does NOT leak U1 (seq=1 < U2.seq=2).
+    const t3Run = h.store.get<Run>(STORE_TABLES.runs, t3.runId)!;
+    const preparedT3 = await h.domains.prepare(t3Run);
+    const u2Seq = h.store.get<Message>(STORE_TABLES.messages, t2.messageId)!.seq;
+    const sinceU2 = buildHistorySince({
+      store: h.store,
+      run: t3Run,
+      prepared: preparedT3,
+      isOwned: true,
+      floor: u2Seq,
+    });
+    const joinedSinceU2 = sinceU2.map((m) => m.content).join('\n');
+    assert.ok(!joinedSinceU2.includes('QUEUED_T1_USER'), 'buildHistorySince must never leak pre-floor U1');
+    assert.ok(joinedSinceU2.includes('QUEUED_T2_WILL_FAIL'), 'buildHistorySince must keep U2 at floor');
+  } finally {
+    await h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR-2 & CR-4: order route with autoFallback=false whose primary is unavailable still prompts model_handoff and strips history on fallback candidate, and peekNextRouteCandidatePolicy never leaks explicitRouteEntrySwitch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr2-order-fallback-'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const protectedValues = new Map<string, string>();
+  const runtimeCalls: Array<{ connectionId: string; messages: PromptMessage[] }> = [];
+  const seenApprovals: Data[] = [];
+  let modelsRef: ReturnType<typeof createModels> | undefined;
+
+  const h = makeDomainHarness(dataDir, async (execution) => {
+    assert.ok(modelsRef);
+    return await modelsRef.execute(execution);
+  });
+
+  modelsRef = createModels(
+    h.store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
+          run: async (input) => {
+            if (input.messages[0]?.content === 'Reply with OK.') {
+              input.sent();
+              input.accepted();
+              return { text: 'OK' };
+            }
+            runtimeCalls.push({
+              connectionId: input.connection.id,
+              messages: structuredClone(input.messages),
+            });
+            input.sent();
+            input.accepted();
+            return { text: `ok-from-${input.connection.name}`, handle: `h-${input.connection.name}` };
+          },
+        },
+      },
+    },
+  );
+
+  h.runtime.onAttention({
+    onCreated: (record) => {
+      if (record.kind !== 'approval') return;
+      seenApprovals.push(record.details as Data);
+      queueMicrotask(() => {
+        h.runtime.handlers['attention.respond']?.({
+          requestId: `allow-${record.id}`,
+          attentionId: record.id,
+          expectedVersion: record.version,
+          decision: 'allow',
+        });
+      });
+    },
+  });
+
+  const modelApi = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
+    (await modelsRef!.handlers[`models.${command}`](input)) as T;
+
+  try {
+    const connA = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'ProviderA',
+      baseUrl: 'http://127.0.0.1:6321/v1',
+      apiKey: 'k-a',
+    });
+    const connB = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'ProviderB',
+      baseUrl: 'http://127.0.0.1:6322/v1',
+      apiKey: 'k-b',
+    });
+    const connC = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'ProviderC',
+      baseUrl: 'http://127.0.0.1:6323/v1',
+      apiKey: 'k-c',
+    });
+    for (const c of [connA, connB, connC]) {
+      await modelApi('saveManualModel', { connectionId: c.id, modelId: 'text-1', name: 'Text 1' });
+      await modelApi('test', { connectionId: c.id, modelId: 'text-1' });
+    }
+
+    await modelApi('setHandoffPolicy', { policy: 'ask_on_cross_provider' });
+    const routeBC = await modelApi<{ id: string }>('saveRoute', {
+      name: 'RouteBC',
+      kind: 'modelRoute',
+      strategy: 'order',
+      autoFallback: false,
+      enabled: true,
+      candidates: [
+        { connectionId: connB.id, modelId: 'text-1', enabled: true },
+        { connectionId: connC.id, modelId: 'text-1', enabled: true },
+      ],
+    });
+
+    let bot = h.domains.handlers['bots.save']({
+      name: 'Order Fallback Bot',
+      role: 'Assistant.',
+      workspacePath: wsDir,
+      selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' },
+    }) as { id: string; version: number };
+    const session = h.domains.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'main',
+    }) as { id: string };
+
+    // Turn 1 succeeds on direct connA.
+    const t1 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr2-t1',
+      text: 'CONFIDENTIAL_HISTORY_ON_A',
+    }) as { runId: string };
+    await h.runtime.runs.wait(t1.runId);
+
+    // CR-4: Verify peekNextRouteCandidatePolicy never treats 2nd candidate connC as eligible under ask_on_cross_provider.
+    const ownedSession = h.store.get<OwnedSession>(TABLE.session, computeHarnessSessionKey(bot.id, session.id))!;
+    const connBRecord = h.store.get<Connection>(TABLE.connection, connB.id)!;
+    const routeSelection = { kind: 'modelRoute' as const, routeId: routeBC.id };
+    const snap = resolve(h.store, routeSelection, {
+      previous: ownedSession,
+      handoffPolicy: 'ask_on_cross_provider',
+      explicitRouteEntrySwitch: true,
+      reservations: false,
+    });
+    const peeked = peekNextRouteCandidatePolicy({
+      store: h.store,
+      selection: routeSelection,
+      snapshot: snap,
+      baseOptions: {
+        previous: ownedSession,
+        handoffPolicy: 'ask_on_cross_provider',
+        explicitRouteEntrySwitch: true,
+        reservations: false,
+      },
+      availabilityOptions: {},
+      approved: new Set(),
+      initialDestination: `${connB.id}:1`,
+      reservedDestination: undefined,
+      permitted: new Set(snap.candidates.map((c) => c.key)),
+      attempted: new Set([snap.picked!]),
+      rejectedConnections: new Set(),
+      connection: connBRecord,
+      handoffPolicy: 'ask_on_cross_provider',
+    });
+    assert.equal(
+      peeked.nextCandidate,
+      undefined,
+      'peekNextRouteCandidatePolicy must not pick secondary candidate as eligible when explicitRouteEntrySwitch is cleared',
+    );
+    assert.equal(
+      peeked.hasHandoffCandidate,
+      true,
+      'peekNextRouteCandidatePolicy must classify secondary candidate as a needs_handoff candidate',
+    );
+
+    // CR-2: Mark primary connB authStatus='failed' while keeping it enabled in RouteBC (order + autoFallback: false),
+    // then switch BOT from direct connA -> RouteBC.
+    h.store.put<Connection>(TABLE.connection, { ...connBRecord, authStatus: 'failed', error: 'MODEL_AUTH_FAILED' });
+    bot = h.domains.handlers['bots.save']({
+      id: bot.id,
+      expectedVersion: bot.version,
+      name: 'Order Fallback Bot',
+      role: 'Assistant.',
+      workspacePath: wsDir,
+      selection: { kind: 'modelRoute', routeId: routeBC.id },
+    }) as { id: string; version: number };
+
+    runtimeCalls.length = 0;
+    seenApprovals.length = 0;
+    const t2 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr2-t2',
+      text: 'New question after primary failed',
+    }) as { runId: string };
+    await h.runtime.runs.wait(t2.runId);
+
+    assert.equal(
+      seenApprovals.length,
+      1,
+      'order route with autoFallback=false and unavailable primary must prompt model_handoff for secondary connC',
+    );
+    assert.equal(runtimeCalls[0]!.connectionId, connC.id);
+    assert.ok(
+      !runtimeCalls[0]!.messages.some((m) => m.content.includes('CONFIDENTIAL_HISTORY_ON_A')),
+      'secondary fallback connC must NOT receive prior history when primary was unavailable under autoFallback=false',
+    );
+  } finally {
+    await h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR-5: retrying a failed turn with steered companion and failing again keeps U1 and steer grouped on the latest runId', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr5-retry-steer-'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const captured: PromptMessage[][] = [];
+  let failCode: 'MODEL_TOOL_DENIED' | 'MODEL_RATE_LIMITED' | undefined = 'MODEL_TOOL_DENIED';
+
+  const h = makeDomainHarness(dataDir, async (execution) => {
+    captured.push(structuredClone(execution.prepared.messages));
+    const att = execution.attempt({ modelId: 'fake' });
+    execution.phase(att, 'send_intent');
+    execution.phase(att, 'accepted');
+    if (failCode) {
+      const code = failCode;
+      execution.phase(att, 'terminal', { code, output: false });
+      throw new HostError(code);
+    }
+    execution.phase(att, 'terminal', { output: true });
+    return { text: 'OK' };
+  });
+
+  try {
+    const bot = h.domains.handlers['bots.save']({
+      name: 'Retry Steer Bot',
+      role: 'Assistant.',
+      workspacePath: wsDir,
+    }) as { id: string };
+    const session = h.domains.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'main',
+    }) as { id: string };
+
+    // Attempt 1 fails with MODEL_TOOL_DENIED, with a persisted steered companion message.
+    const t1 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr5-1',
+      text: 'ORIGINAL_FAILED_PROMPT',
+    }) as { runId: string; messageId: string };
+    await h.runtime.runs.wait(t1.runId);
+    const sessRow = h.store.get<Session>(STORE_TABLES.bot_sessions, session.id)!;
+    h.store.put<Message>(STORE_TABLES.messages, {
+      id: 'msg-cr5-steer',
+      runId: t1.runId,
+      botId: bot.id,
+      sessionId: session.id,
+      seq: sessRow.nextSeq,
+      role: 'user',
+      text: 'STEERED_ADDON',
+      steered: true,
+      createdAt: Date.now(),
+    });
+    h.store.put<Session>(STORE_TABLES.bot_sessions, { ...sessRow, nextSeq: sessRow.nextSeq + 1 });
+
+    // Retry Attempt 1 -> Attempt 2 fails with MODEL_RATE_LIMITED.
+    failCode = 'MODEL_RATE_LIMITED';
+    const retryRun = h.domains.handlers['conversations.retry']({
+      botId: bot.id,
+      runId: t1.runId,
+      requestId: 'req-cr5-retry',
+    }) as { runId: string };
+    await h.runtime.runs.wait(retryRun.runId);
+
+    // Follow-up "Continue" must see ONE coalesced user turn + ONE bridge with latest code MODEL_RATE_LIMITED.
+    failCode = undefined;
+    const t3 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-cr5-continue',
+      text: 'Continue',
+    }) as { runId: string };
+    await h.runtime.runs.wait(t3.runId);
+
+    const msgs = captured[captured.length - 1]!;
+    assertStrictAlternation(msgs);
+    const nonSys = msgs.filter((m) => m.role !== 'system');
+    assert.equal(
+      nonSys.length,
+      3,
+      'original message and steer must stay grouped into one failed user turn + one bridge',
+    );
+    assert.match(nonSys[0]!.content, /ORIGINAL_FAILED_PROMPT/);
+    assert.match(nonSys[0]!.content, /STEERED_ADDON/);
+    assert.match(nonSys[1]!.content, /<tidehand_turn_status status="failed" code="MODEL_RATE_LIMITED">/);
+    assert.ok(
+      !nonSys[1]!.content.includes('MODEL_TOOL_DENIED'),
+      'stale error code from superseded attempt must not appear',
+    );
+    assert.match(nonSys[2]!.content, /Continue/);
   } finally {
     await h.cleanup();
     rmSync(dir, { recursive: true, force: true });

@@ -35,6 +35,8 @@ import {
   buildDispatchExhaustedError,
   buildHandoffMessages,
   buildHistorySince,
+  collectStaleQuotaConnections,
+  computeAttemptHistoryPolicy,
   createFlowStepToolResolver,
   evaluateMidTurnAutoFallbackDecision,
   evaluateRouteHandoffPolicy,
@@ -58,7 +60,6 @@ import {
   destination,
   modelSupportsTools,
   parseSelection,
-  readQuota,
   resolve,
   writeQuota,
   TABLE,
@@ -210,7 +211,6 @@ export async function dispatch(
     stickyPrevious: !!previous && !explicitSwitch && !explicitRouteEntrySwitch,
     handoffPolicy,
     explicitSwitch,
-    explicitRouteEntrySwitch,
     tools: needsTools,
     allowFreshRoute,
     reservations: true,
@@ -218,32 +218,21 @@ export async function dispatch(
     draft: hostedRole,
     ...(dataRoot ? { dataRoot } : {}),
   };
-  const preflight = resolve(store, selection, { ...baseOptions, ...resolveAvailabilityOptions() });
-  const now = Date.now();
-  const stale = new Map(
-    preflight.candidates.flatMap(({ connection, model }) => {
-      // Never spawn `agy -p /usage` on the dispatch hot path; routing uses cached Antigravity snapshots.
-      if (
-        !connection ||
-        connection.kind === 'antigravity' ||
-        !model?.verified ||
-        !connection.enabled ||
-        connection.authStatus !== 'passed' ||
-        !runtimes[connection.kind].quota
-      )
-        return [];
-      const quota = readQuota(store, connection, now);
-      const refresh =
-        !quota ||
-        now - quota.observedAt >= 4 * 60_000 ||
-        quota.windows.some((window) => window.resetsAt && quota.observedAt < window.resetsAt && window.resetsAt <= now);
-      return refresh ? [[connection.id, connection] as const] : [];
-    }),
+  const preflight = resolve(store, selection, {
+    ...baseOptions,
+    explicitRouteEntrySwitch,
+    ...resolveAvailabilityOptions(),
+  });
+  const staleConnections = collectStaleQuotaConnections(
+    store,
+    preflight.candidates,
+    (kind) => Boolean(runtimes[kind].quota),
+    Date.now(),
   );
-  if (stale.size)
-    await refreshRoutingQuota(store, [...stale.values()], (connection) => runtimes[connection.kind], execution.signal);
-  const snapshot = stale.size
-    ? resolve(store, selection, { ...baseOptions, ...resolveAvailabilityOptions() })
+  if (staleConnections.length)
+    await refreshRoutingQuota(store, staleConnections, (connection) => runtimes[connection.kind], execution.signal);
+  const snapshot = staleConnections.length
+    ? resolve(store, selection, { ...baseOptions, explicitRouteEntrySwitch, ...resolveAvailabilityOptions() })
     : preflight;
   const permitted = new Set(snapshot.candidates.map(candidateIdentity));
   const initial = snapshot.candidates.find((candidate) => candidate.key === snapshot.picked);
@@ -460,6 +449,7 @@ export async function dispatch(
       approved,
       checkConnectionSwitch: attempted.size > 1,
     });
+    const requiredHandoffApproval = requiresHandoff;
     if (requiresHandoff) {
       const driftStepRelay = pendingStepRelay;
       const driftMidTurn = pendingMidTurnFallback;
@@ -498,28 +488,33 @@ export async function dispatch(
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
     pendingMidTurnFallback = undefined;
-    const wantOwned =
-      !forceFreshSession &&
-      !forceRecoveryRebuild &&
-      !!preferred?.handle &&
-      preferred.connectionId === connection.id &&
-      preferred.identityEpoch === connection.identityEpoch &&
-      preferred.modelId === model.modelId;
-    const previousIdentity = previous ? `${previous.connectionId}:${previous.identityEpoch}` : undefined;
-    const switchedDestination = Boolean(previousIdentity && previousIdentity !== identity);
-    const changedDestination = approved.has(identity) || switchedDestination;
-    const isInitialExplicitRouteSwitch = explicitRouteEntrySwitch && attempted.size === 1;
-    const preserveBoundedHistory =
-      switchedDestination &&
-      (explicitSwitch || isInitialExplicitRouteSwitch || sameProviderFallback || routeTrustedFallback);
-    const configuredFirst = snapshot.effective?.candidates.find((item) => item.enabled)?.connectionId;
-    const restrictedInitial = allowFreshRoute && !!configuredFirst && candidate.connectionId !== configuredFirst;
-    const restrictHistory =
-      (changedDestination && !preserveBoundedHistory) || restrictedInitial || previous?.restrictHistory === true;
-    const historyFloor =
-      (changedDestination && !preserveBoundedHistory) || restrictedInitial
-        ? sequenceOf(prepared.metadata?.userMessageId)
-        : previous?.historyFloor;
+    const {
+      wantOwned,
+      changedDestination,
+      isInitialExplicitRouteSwitch,
+      preserveBoundedHistory,
+      restrictedInitial,
+      restrictHistory,
+      historyFloor,
+    } = computeAttemptHistoryPolicy({
+      forceFreshSession,
+      forceRecoveryRebuild,
+      preferred,
+      previous,
+      connection,
+      model,
+      identity,
+      approved,
+      explicitSwitch,
+      explicitRouteEntrySwitch,
+      attemptedSize: attempted.size,
+      requiredHandoffApproval,
+      sameProviderFallback,
+      routeTrustedFallback,
+      snapshot,
+      allowFreshRoute,
+      currentUserMessageSeq: sequenceOf(prepared.metadata?.userMessageId),
+    });
     const activeStepRelay = pendingStepRelay;
     pendingStepRelay = undefined;
     const { messages, systemSegments: runtimeSystemSegments } = assembleDispatchAttemptMessages({
@@ -670,7 +665,7 @@ export async function dispatch(
         messages,
         ...(runtimeSystemSegments ? { systemSegments: runtimeSystemSegments } : {}),
         tools,
-        handle: wantOwned ? preferred.handle : undefined,
+        handle: wantOwned ? preferred?.handle : undefined,
         ...(promptCacheKey ? { promptCacheKey } : {}),
         promptCacheTtl: promptCachePrefs.ttl,
         cacheCompat,
