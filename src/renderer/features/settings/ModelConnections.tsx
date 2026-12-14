@@ -17,6 +17,7 @@ import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, Loading, SelectField } from '../../ui/live';
+import { refreshCatalogBounded } from './catalog-refresh';
 import { ModelPicker, modelLabel } from './ModelPicker';
 import { ModelSettingsHeader } from './ModelSectionTabs';
 import { ProviderDetail } from './ProviderDetail';
@@ -451,23 +452,6 @@ export function ModelConnections(_props: { page?: string }) {
       </Show>
     </div>
   );
-}
-
-async function refreshCatalogBounded(connectionId: string, timeoutMs = 6_000): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const request = invoke('models.refreshCatalog', { connectionId }).catch(() => {
-      // Best-effort post-save catalog refresh; suppress late rejections after timeout.
-    });
-    await Promise.race([
-      request,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 function ConnectionEditor(props: {

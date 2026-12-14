@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { HostError, type Data, type Handler } from '../../shared/host';
 import { modelProtocols, providerPreset } from '../../shared/provider-presets';
-import { runBoundedCatalogRefresh } from './catalog-sync';
+import { runBoundedCatalogRefreshBatch } from './catalog-sync';
 import { normalizeBase, readCredentials } from './network';
 import { asText, failureCode, record, validModelId } from './types';
 
@@ -164,6 +164,7 @@ export function createProviderImport(
       busy = true;
       try {
         const results = [];
+        const savedIds: string[] = [];
         for (const row of rows) {
           try {
             const { apiKey, headers, ...config } = row.config!;
@@ -172,13 +173,14 @@ export function createProviderImport(
               ...(apiKey ? { apiKey } : {}),
               ...(headers ? { headers } : {}),
             })) as { id?: string } | undefined;
-            await runBoundedCatalogRefresh(refreshCatalog, saved?.id);
+            if (saved?.id) savedIds.push(saved.id);
             results.push({ id: row.id, ok: true });
             row.config = undefined;
           } catch (error) {
             results.push({ id: row.id, ok: false, error: failureCode(error, 'MODEL_IMPORT_INVALID') });
           }
         }
+        await runBoundedCatalogRefreshBatch(refreshCatalog, savedIds);
         return results;
       } finally {
         busy = false;

@@ -36,35 +36,42 @@ Tracing every provider lifecycle path revealed five compounding defects:
 Extract cohesive catalog persistence, epoch migration, and bounded refresh helpers from `src/main/models/settings.ts`:
 
 - **`syncConnectionCatalog(...)`**:
-  - Validates the connection version via `writeProbe`, upserts all incoming live-discovered models at `connection.identityEpoch`, marks retired catalog models unavailable for dynamic/account-backed providers (`codex`, `opencode`, `antigravity`, and `magpie`), and preserves manual models plus existing user overrides (`hidden`, `disabled`, `overrides`, `price`, `verified`).
-  - Sets `configured: true` for all persisted catalog models (unless explicitly overridden), ensuring live-discovered models on every provider kind are immediately eligible for routing and `automaticDefaultSelection`.
-  - Computes the resulting available model list for `(connection.id, connection.identityEpoch)` and sets `catalogStatus` honestly: **`'passed'` if and only if at least one available model exists; otherwise `'unverified'`**.
+  - Validates the connection version via `writeProbe`, upserts all incoming live-discovered models at `connection.identityEpoch` (preserving `old?.id ?? modelRecordKey(...)` so connections with legacy key formats never create duplicate rows), marks retired catalog models unavailable for dynamic/account-backed providers (`codex`, `opencode`, `antigravity`, and `magpie`), and preserves manual models plus existing user overrides (`hidden`, `disabled`, `overrides`, `price`, `verified`).
+  - Sets `configured: true` for all persisted catalog models, ensuring live-discovered models on every provider kind are immediately eligible for routing and `automaticDefaultSelection`.
+  - Sets `catalogStatus` honestly: **`'passed'` if and only if at least one model was supplied by the upstream catalog (`models.length > 0`); otherwise `'unverified'`**.
   - Supports an `authPassed` flag so `models.testConnection` and model-less `models.test` atomically update `authStatus: 'passed'`, `catalogStatus`, `accountFingerprint` (when inspected), and the model catalog in a single transaction.
 - **`migrateConnectionModelsAcrossEpoch(store, connectionId, previousEpoch, nextEpoch)`**:
   - Copies all available models from `previousEpoch` to `nextEpoch` inside the `saveConnection` transaction when **only** `executionHarness` changes on a `pi` connection (same `kind`, `baseUrl`, `executable`, `protocol`, credentials, and account identity).
-  - Keeps `identityEpoch` incremented so prior `harness_sessions` remain cleanly isolated across execution harnesses while preserving `catalogStatus`, `authStatus`, and all model metadata/overrides without dropping the catalog to `0`.
-- **`runBoundedCatalogRefresh(refreshCatalog, connectionId, timeoutMs = 6_000)`**:
-  - Best-effort, timeout-bounded catalog refresh helper shared by `models.importEnvApiKey`, `createProviderImport`, and `createLocalProviderImport`. Failures or timeouts never roll back a saved connection.
+  - Keeps `identityEpoch` incremented so prior `harness_sessions` remain cleanly isolated across execution harnesses while preserving `accountFingerprint`, `catalogStatus`, `authStatus`, and all model metadata/overrides without dropping the catalog to `0`.
+- **`runBoundedCatalogRefresh` & `runBoundedCatalogRefreshBatch`**:
+  - Best-effort, timeout-bounded catalog refresh helpers shared by `models.importEnvApiKey`, `createProviderImport`, and `createLocalProviderImport`.
+  - Batch imports (`createProviderImport`, `createLocalProviderImport`) persist all selected connections first, then refresh newly saved connections with bounded concurrency (`4`) and a shared total budget (`12_000 ms`, `6_000 ms` per item) so offline entries in a large batch never block commit indefinitely.
 
 ### 2. Connection Test & Save Behavior (`src/main/models/settings.ts`, `src/main/models/local-import.ts`, `src/main/models/index.ts`)
 
 - **`models.testConnection`**:
+  - Prefers `rt.inspectAccount` for `codex` (including standalone connections where `authMode` is unset), `local`/`subscription` connections, or runtimes without `catalog`; also forwards `credentials` through `codex.catalog` so custom `envVars` and `accountFingerprint` are never dropped.
   - When `rt.catalog` or `rt.inspectAccount` succeeds, enforce the `2_000` model safety cap (`MODEL_CATALOG_TOO_LARGE`) and persist discovered models atomically via `syncConnectionCatalog(..., { authPassed: true })` inside `store.transaction(...)`.
   - Continue tolerating `MODEL_VERSION_CONFLICT` cleanly when a concurrent edit updates the connection mid-probe.
   - Return `{ ok: true, latencyMs, modelCount }`.
 - **`models.test` (without `modelId`)**:
   - Persist discovered models via `syncConnectionCatalog(..., { authPassed: true })` instead of discarding them.
+- **`models.saveManualModel`**:
+  - Marks manually entered model IDs as `configured: true` so users following the empty-catalog guidance ("add a model ID manually") can immediately route and auto-select the model without hitting `MODEL_UNVERIFIED`.
 - **`models.saveConnection`**:
   - Separate `endpointDestinationChanged` (`kind`, `baseUrl`, `executable`, `protocol`) from `harnessOnlyChanged` (only `executionHarness` changed on a `pi` connection).
-  - `MODEL_CONFIRM_CREDENTIALS` continues guarding `endpointDestinationChanged` without credential replacement; `harnessOnlyChanged` increments `identityEpoch`, migrates existing models via `migrateConnectionModelsAcrossEpoch`, and preserves `catalogStatus` / `authStatus`.
-- **`createLocalProviderImport`**:
-  - Wire `models.refreshCatalog` into `createLocalProviderImport` and run `runBoundedCatalogRefresh` after each saved connection so imported entries without static model arrays populate immediately.
+  - `MODEL_CONFIRM_CREDENTIALS` continues guarding `endpointDestinationChanged` without credential replacement; `harnessOnlyChanged` increments `identityEpoch`, migrates existing models via `migrateConnectionModelsAcrossEpoch`, and preserves `accountFingerprint`, `catalogStatus`, and `authStatus`.
+- **`createLocalProviderImport` & `createProviderImport`**:
+  - Wire `models.refreshCatalog` into `createLocalProviderImport` and run `runBoundedCatalogRefreshBatch` across newly saved connections so imported entries populate immediately without serial timeout blowup.
 
 ### 3. Default Model Fallback (`src/main/models/default-selection.ts`)
 
 - Preserve explicit clearing: when `model_settings['default']` exists with `selection === undefined` (written by `models.setDefault({ selection: null })`), `defaultSelection` MUST continue returning `undefined`.
-- Recover from stale removed/disconnected direct defaults: when `saved.selection` is a `direct` selection referencing a connection that is missing, `removed`, or `disconnected`, fall back to `automaticDefaultSelection(store)` if an active usable model exists; otherwise return `saved.selection` unchanged. Explicit smart/provider route references are always preserved so removed-route diagnostics (`MODEL_ROUTE_UNAVAILABLE`) stay intact.
-- Do **not** silently override a saved default whose connection is merely paused (`enabled: false`), preserving explicit `MODEL_CONNECTION_DISABLED` error diagnostics.
+- Recover from permanently removed or intentionally signed-out direct defaults:
+  - When `saved.selection` is a `direct` selection referencing a missing or `removed` connection — or an explicitly disconnected connection (`disconnected === true && authStatus !== 'failed'`) — fall back to `automaticDefaultSelection(store)` if an active usable model exists; otherwise return `saved.selection` unchanged.
+  - When the expired/removed explicit default was a non-free connection, exclude anonymous zero-key free-tier connections (`authMode === 'free' && !secretId`) from automatic fallback so private prompts are never silently routed to an anonymous free tier.
+  - Do **not** silently override a saved default whose connection is paused (`enabled: false`) or passively lost auth (`disconnected: true, authStatus: 'failed'`), preserving explicit `MODEL_CONNECTION_DISABLED` / `MODEL_AUTH_REQUIRED` renewal diagnostics.
+  - Explicit smart/provider route references are always preserved so removed-route diagnostics (`MODEL_ROUTE_UNAVAILABLE`) stay intact.
 
 ### 4. Desktop Settings & Onboarding UI (`src/renderer/features/settings/`, `src/renderer/features/onboarding/`, `packages/i18n/`)
 

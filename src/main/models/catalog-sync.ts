@@ -9,6 +9,8 @@ import { modelSupportsTools, TABLE } from './routes';
 import { asText, type Connection, type ListedModel, type Model, validModelId as modelId } from './types';
 
 export const DEFAULT_CATALOG_REFRESH_TIMEOUT_MS = 6_000;
+export const DEFAULT_BATCH_REFRESH_CONCURRENCY = 4;
+export const DEFAULT_BATCH_REFRESH_BUDGET_MS = 12_000;
 
 export function modelRecordKey(connectionId: string, id: string): string {
   return createHash('sha256')
@@ -147,7 +149,7 @@ export function syncConnectionCatalog(
         : Boolean(old?.tools)
       : Boolean(old?.tools || entry.tools === true);
     store.put<Model>(TABLE.model, {
-      id: modelRecordKey(connection.id, id),
+      id: old?.id ?? modelRecordKey(connection.id, id),
       connectionId: connection.id,
       identityEpoch: connection.identityEpoch,
       modelId: id,
@@ -238,4 +240,38 @@ export async function runBoundedCatalogRefresh(
     // Best-effort post-save/import catalog discovery; caller preserves saved connection state.
     return false;
   }
+}
+
+/**
+ * Refreshes a batch of newly imported connections with bounded concurrency and
+ * a shared total wall-clock budget so offline endpoints never stall bulk
+ * imports indefinitely.
+ */
+export async function runBoundedCatalogRefreshBatch(
+  refreshCatalog: Handler | undefined,
+  connectionIds: readonly string[],
+  options?: {
+    concurrency?: number;
+    perItemTimeoutMs?: number;
+    totalBudgetMs?: number;
+  },
+): Promise<void> {
+  if (!refreshCatalog || connectionIds.length === 0) return;
+  const concurrency = Math.max(1, options?.concurrency ?? DEFAULT_BATCH_REFRESH_CONCURRENCY);
+  const perItemTimeoutMs = options?.perItemTimeoutMs ?? DEFAULT_CATALOG_REFRESH_TIMEOUT_MS;
+  const totalBudgetMs = options?.totalBudgetMs ?? DEFAULT_BATCH_REFRESH_BUDGET_MS;
+  const deadline = Date.now() + totalBudgetMs;
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < connectionIds.length) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      const id = connectionIds[nextIndex++];
+      if (!id) continue;
+      await runBoundedCatalogRefresh(refreshCatalog, id, Math.min(perItemTimeoutMs, remaining));
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, connectionIds.length) }, () => worker()));
 }

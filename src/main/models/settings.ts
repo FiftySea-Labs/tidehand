@@ -406,7 +406,7 @@ export function modelSettings(
                 ? randomUUID()
                 : previous?.profileId
               : undefined,
-        accountFingerprint: !identityChanged ? previous?.accountFingerprint : undefined,
+        accountFingerprint: !catalogInvalidated ? previous?.accountFingerprint : undefined,
         enabled:
           typeof input.enabled === 'boolean'
             ? input.enabled
@@ -684,7 +684,7 @@ export function modelSettings(
           source: 'manual',
           available: true,
           verified: sameVersion && existing.verified,
-          configured: connection.configuredModels || (sameVersion && existing.configured),
+          configured: true,
           tools: sameVersion && existing.tools,
           efforts: sameVersion ? existing.efforts : [],
           fastTier: sameVersion ? existing.fastTier : undefined,
@@ -947,7 +947,10 @@ export function modelSettings(
         const creds = await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
         const useInspectAccount =
           Boolean(rt.inspectAccount) &&
-          (connection.authMode === 'local' || connection.authMode === 'subscription' || !rt.catalog);
+          (connection.kind === 'codex' ||
+            connection.authMode === 'local' ||
+            connection.authMode === 'subscription' ||
+            !rt.catalog);
         if (useInspectAccount && rt.inspectAccount) {
           const observed = await rt.inspectAccount(connection, creds);
           if (observed.models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');

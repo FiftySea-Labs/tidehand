@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HostError, type Data, type Handler, type Store } from '../../shared/host';
 import { modelProtocol, type ModelProtocol } from '../../shared/provider-presets';
-import { runBoundedCatalogRefresh } from './catalog-sync';
+import { runBoundedCatalogRefreshBatch } from './catalog-sync';
 import { normalizeBase, readCredentials } from './network';
 import { TABLE } from './routes';
 import { asText, failureCode, record, str, validModelId, type Connection } from './types';
@@ -631,6 +631,7 @@ export function createLocalProviderImport(
       busy = true;
       try {
         const results = [];
+        const savedIds: string[] = [];
         for (const row of rows) {
           try {
             const { apiKey, headers, models, ...rest } = row.config!;
@@ -641,13 +642,14 @@ export function createLocalProviderImport(
               configuredModels: models.length > 0,
               models,
             })) as { id?: string } | undefined;
-            await runBoundedCatalogRefresh(refreshCatalog, saved?.id);
+            if (saved?.id) savedIds.push(saved.id);
             results.push({ id: row.id, ok: true });
             row.config = undefined;
           } catch (error) {
             results.push({ id: row.id, ok: false, error: failureCode(error, 'MODEL_IMPORT_INVALID') });
           }
         }
+        await runBoundedCatalogRefreshBatch(refreshCatalog, savedIds);
         return results;
       } finally {
         busy = false;

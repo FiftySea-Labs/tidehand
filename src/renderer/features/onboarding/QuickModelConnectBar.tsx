@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { refreshCatalogBounded } from '../settings/catalog-refresh';
 import { ProviderImport } from '../settings/ProviderImport';
 import { ProviderWizard } from '../settings/ProviderWizard';
 import { ChatGptConnect } from './ChatGptConnect';
@@ -132,20 +133,7 @@ export function QuickModelConnectBar(props: {
           })),
         });
         if (saved?.id && models.length === 0) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            const request = invoke('models.refreshCatalog', { connectionId: saved.id }).catch(() => {
-              // Best-effort catalog sync when local server probe returned 0 models.
-            });
-            await Promise.race([
-              request,
-              new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, 6_000);
-              }),
-            ]);
-          } finally {
-            if (timer !== undefined) clearTimeout(timer);
-          }
+          await refreshCatalogBounded(saved.id);
         }
       }
       refreshHostViews();

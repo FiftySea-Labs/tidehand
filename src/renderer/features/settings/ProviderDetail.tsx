@@ -410,7 +410,13 @@ export function ProviderDetail(props: {
         </RemoteLockBox>
       </header>
 
-      <Show when={testResult()}>
+      <Show
+        when={
+          testResult() && !(testResult()!.ok && testResult()!.modelCount === 0 && models().length > 0)
+            ? testResult()
+            : undefined
+        }
+      >
         {(res) => (
           <div class={['connection-test-status', res().ok ? 'is-ok' : 'is-fail']} role="status">
             <Icon name={res().ok ? 'check' : 'close'} />

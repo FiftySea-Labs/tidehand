@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { openWorkspace } from '../storage/sqlite';
+import { runBoundedCatalogRefreshBatch } from './catalog-sync';
 import { createModels } from './index';
 import { MAGPIE_PRESET_ID } from './magpie';
 import { resolve, TABLE } from './routes';
@@ -432,5 +433,254 @@ describe('Provider catalog auto-refresh, honest verification status, and default
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('makes manually added models on 0-model non-Magpie connections immediately routable and auto-selectable', async () => {
+    const dir = makeTempDir('th-catalog-manual-model-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const secrets = makeSecrets();
+      const models = createModels(store, secrets, {
+        runtimeRoot: join(dir, 'runtimes'),
+        dataRoot: dir,
+        startRuntimeUpdateScheduler: false,
+        runtimes: makeStubRuntimes(async () => []),
+      });
+
+      const saved = (await models.handlers['models.saveConnection']({
+        kind: 'pi',
+        name: 'Ollama Empty',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        protocol: 'openai-chat',
+      })) as { id: string };
+
+      const tested = (await models.handlers['models.testConnection']({ connectionId: saved.id })) as {
+        ok: boolean;
+        modelCount?: number;
+      };
+      assert.equal(tested.ok, true);
+      assert.equal(tested.modelCount, 0);
+
+      // User follows empty-catalog guidance and manually adds a model ID.
+      await models.handlers['models.saveManualModel']({
+        connectionId: saved.id,
+        modelId: 'llama3.3:70b',
+        name: 'Llama 3.3 70B',
+      });
+
+      const routeRes = resolve(store, { kind: 'direct', connectionId: saved.id, modelId: 'llama3.3:70b' });
+      assert.equal(routeRes.candidates[0]?.status, 'eligible');
+      assert.deepEqual(defaultSelection(store), {
+        kind: 'direct',
+        connectionId: saved.id,
+        modelId: 'llama3.3:70b',
+      });
+
+      await models.close?.();
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves accountFingerprint on harness-only executionHarness switches for OAuth pi connections', async () => {
+    const dir = makeTempDir('th-catalog-harness-fp-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const secrets = makeSecrets();
+      const models = createModels(store, secrets, {
+        runtimeRoot: join(dir, 'runtimes'),
+        dataRoot: dir,
+        startRuntimeUpdateScheduler: false,
+        runtimes: makeStubRuntimes(async () => [{ modelId: 'gpt-5.4', name: 'GPT-5.4', tools: true }]),
+      });
+
+      const saved = (await models.handlers['models.saveConnection']({
+        kind: 'pi',
+        name: 'OAuth Provider',
+        baseUrl: 'https://api.example.invalid/v1',
+        protocol: 'openai-chat',
+      })) as { id: string; version: number };
+      const seeded = store.get<Connection>(TABLE.connection, saved.id)!;
+      store.put<Connection>(TABLE.connection, {
+        ...seeded,
+        authMode: 'oauth',
+        accountFingerprint: 'fp-oauth-original',
+        authStatus: 'passed',
+        catalogStatus: 'passed',
+      });
+
+      await models.handlers['models.saveConnection']({
+        id: saved.id,
+        expectedVersion: saved.version,
+        kind: 'pi',
+        name: 'OAuth Provider',
+        baseUrl: 'https://api.example.invalid/v1',
+        protocol: 'openai-chat',
+        executionHarness: 'claude',
+      });
+
+      const updated = store.get<Connection>(TABLE.connection, saved.id)!;
+      assert.equal(updated.accountFingerprint, 'fp-oauth-original');
+      assert.equal(updated.authStatus, 'passed');
+
+      await models.close?.();
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses inspectAccount on models.testConnection for standalone codex (authMode undefined) to forward envVars and persist fingerprint', async () => {
+    const dir = makeTempDir('th-catalog-codex-standalone-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const secrets = makeSecrets();
+      let inspectCalls = 0;
+      let catalogCalls = 0;
+      let seenEnv: Record<string, string> | undefined;
+
+      const models = createModels(store, secrets, {
+        runtimeRoot: join(dir, 'runtimes'),
+        dataRoot: dir,
+        startRuntimeUpdateScheduler: false,
+        runtimes: {
+          codex: {
+            tools: true,
+            async inspectAccount(_conn, creds) {
+              inspectCalls += 1;
+              seenEnv = creds?.envVars;
+              return {
+                fingerprint: 'fp-codex-standalone',
+                models: [{ modelId: 'gpt-5.4-codex', name: 'GPT-5.4 Codex', tools: true }],
+              };
+            },
+            async catalog() {
+              catalogCalls += 1;
+              return [{ modelId: 'gpt-5.4-codex', name: 'GPT-5.4 Codex', tools: true }];
+            },
+            async run() {
+              return { text: 'OK' };
+            },
+          },
+        },
+      });
+
+      const saved = (await models.handlers['models.saveConnection']({
+        kind: 'codex',
+        name: 'Codex Standalone',
+        envVars: [{ key: 'CORP_TAG', value: 'v1' }],
+      })) as { id: string };
+
+      const res = (await models.handlers['models.testConnection']({ connectionId: saved.id })) as {
+        ok: boolean;
+        modelCount?: number;
+      };
+      assert.equal(res.ok, true);
+      assert.equal(res.modelCount, 1);
+      assert.equal(inspectCalls, 1);
+      assert.equal(catalogCalls, 0);
+      assert.deepEqual({ ...seenEnv }, { CORP_TAG: 'v1' });
+      assert.equal(store.get<Connection>(TABLE.connection, saved.id)?.accountFingerprint, 'fp-codex-standalone');
+
+      await models.close?.();
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves passive auth-expired defaults and never silently downgrades paid defaults onto anonymous free tier', async () => {
+    const dir = makeTempDir('th-catalog-auth-expired-free-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const secrets = makeSecrets();
+      const models = createModels(store, secrets, {
+        runtimeRoot: join(dir, 'runtimes'),
+        dataRoot: dir,
+        startRuntimeUpdateScheduler: false,
+        runtimes: {
+          ...makeStubRuntimes(async () => [{ modelId: 'gpt-5.4', name: 'GPT-5.4', tools: true }]),
+          opencode: {
+            tools: true,
+            async catalog() {
+              return [{ modelId: 'opencode-free-1', name: 'Free Model', tools: true }];
+            },
+            async run() {
+              return { text: 'OK' };
+            },
+          },
+        },
+      });
+
+      const paid = (await models.handlers['models.saveConnection']({
+        kind: 'pi',
+        name: 'Paid Account',
+        baseUrl: 'https://api.example.invalid/v1',
+        protocol: 'openai-chat',
+        apiKey: 'sk-paid-key',
+      })) as { id: string; version: number };
+      await models.handlers['models.testConnection']({ connectionId: paid.id });
+      await models.handlers['models.setDefault']({
+        selection: { kind: 'direct', connectionId: paid.id, modelId: 'gpt-5.4' },
+      });
+
+      // Connect anonymous zero-key OpenCode Free as a secondary fallback provider.
+      await models.handlers['models.connectFreeOpenCode']({});
+
+      // Passive auth expiry (disconnected=true, authStatus='failed') must NOT silently switch away.
+      const currentPaid = store.get<Connection>(TABLE.connection, paid.id)!;
+      store.put<Connection>(TABLE.connection, {
+        ...currentPaid,
+        disconnected: true,
+        authStatus: 'failed',
+        error: 'MODEL_AUTH_REQUIRED',
+      });
+      assert.deepEqual(defaultSelection(store), {
+        kind: 'direct',
+        connectionId: paid.id,
+        modelId: 'gpt-5.4',
+      });
+
+      // Even if the paid connection is removed, fallback must NOT silently route to anonymous zero-key free tier.
+      store.put<Connection>(TABLE.connection, {
+        ...currentPaid,
+        removed: true,
+        disconnected: true,
+        enabled: false,
+      });
+      assert.deepEqual(defaultSelection(store), {
+        kind: 'direct',
+        connectionId: paid.id,
+        modelId: 'gpt-5.4',
+      });
+
+      await models.close?.();
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds batch import catalog refresh concurrency and total wall-clock budget', async () => {
+    let active = 0;
+    let maxActive = 0;
+    let started = 0;
+    const t0 = Date.now();
+    await runBoundedCatalogRefreshBatch(
+      async () => {
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 80));
+        active -= 1;
+      },
+      ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10'],
+      { concurrency: 3, perItemTimeoutMs: 120, totalBudgetMs: 150 },
+    );
+    const elapsed = Date.now() - t0;
+    assert.ok(maxActive <= 3, `expected max concurrency <= 3, got ${maxActive}`);
+    assert.ok(started < 10, `expected total budget to stop scheduling remaining items, started=${started}`);
+    assert.ok(elapsed < 400, `expected batch to respect budget, elapsed=${elapsed}ms`);
   });
 });

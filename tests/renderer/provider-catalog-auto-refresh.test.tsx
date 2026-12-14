@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ProviderDetail } from '../../src/renderer/features/settings/ProviderDetail';
 import type { ModelConnection, ModelDirectory } from '../../src/renderer/features/settings/model-types';
@@ -141,5 +142,63 @@ describe('ProviderDetail honest catalogue status and testConnection feedback', (
     const status = view.container.querySelector('.connection-test-status');
     expect(status?.textContent).toContain('18 ms');
     expect(status?.textContent).toContain('2 models');
+  });
+
+  it('auto-clears the empty-catalog test banner once models are refreshed into the catalogue', async () => {
+    const connection: ModelConnection = {
+      id: 'conn-magpie-clearing',
+      name: 'Magpie',
+      kind: 'pi',
+      presetId: 'magpie',
+      protocol: 'openai-chat',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      enabled: true,
+      hasCredential: false,
+      version: 1,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'unverified',
+      authStatus: 'passed',
+    };
+    const [models, setModels] = createSignal<ModelDirectory['models']>([]);
+
+    const view = renderWithProviders(
+      () => (
+        <ProviderDetail
+          connection={connection}
+          catalog={makeDirectory(connection, models())}
+          onEdit={() => {}}
+          onAddModel={() => {}}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'models.testConnection': () => ({ ok: true, latencyMs: 14, modelCount: 0 }),
+          'models.runtimesInventory': () => ({ tools: [] }),
+        },
+      },
+    );
+    unmount = view.unmount;
+    await flushUi();
+
+    const testBtn = [...view.container.querySelectorAll('button')].find((btn) => btn.textContent?.trim() === 'Test');
+    testBtn!.click();
+    await flushUi();
+    expect(view.container.querySelector('.connection-test-status')?.textContent).toContain('No models returned');
+
+    // Once models arrive (e.g. after switching to Model catalogue and clicking Refresh), the stale empty banner disappears.
+    setModels([
+      {
+        id: 'one/deepseek-v4',
+        name: 'DeepSeek V4',
+        modelKey: `${connection.id}/one/deepseek-v4`,
+        connectionId: connection.id,
+        available: true,
+        tools: true,
+      },
+    ]);
+    await flushUi();
+    expect(view.container.querySelector('.connection-test-status')).toBeNull();
   });
 });
