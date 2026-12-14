@@ -75,6 +75,8 @@ export interface Conversation {
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
   planMode?: boolean;
+  modelOverride?: ModelSelection;
+  modelOverrideUpdatedAt?: number;
   pinned?: boolean;
   lastReadAt?: number;
   lastAssistantMessageAt?: number;

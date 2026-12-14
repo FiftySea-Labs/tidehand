@@ -120,6 +120,7 @@ export function areBotConversationsEqual(
           row.archived === incoming[idx]?.archived &&
           row.pinned === incoming[idx]?.pinned &&
           row.planMode === incoming[idx]?.planMode &&
+          JSON.stringify(row.modelOverride ?? null) === JSON.stringify(incoming[idx]?.modelOverride ?? null) &&
           areRuntimeSummariesEqual(row.runtimeSummary, incoming[idx]?.runtimeSummary),
       ),
   );

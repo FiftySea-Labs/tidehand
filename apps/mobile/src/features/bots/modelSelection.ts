@@ -28,7 +28,7 @@ export interface ResolvedMobileModelSelection {
   isDeepSeekHarness?: boolean;
   effort: MobileEffortLevel;
   fast: boolean;
-  source: 'bot' | 'workspace' | 'unset';
+  source: 'session' | 'bot' | 'workspace' | 'unset';
   /** True when the saved selection references a model/connection that is no longer active. */
   unavailable: boolean;
 }
@@ -111,23 +111,33 @@ export function filterActiveModelCatalog(catalog: MobileModelCatalog | null): Mo
 }
 
 /**
- * Resolves the effective model selection for a BOT by cascading:
- *   BOT explicit selection -> Workspace bot default -> Workspace global default.
+ * Resolves the effective model selection for a BOT (or conversation) by cascading:
+ *   Session temporary override -> BOT explicit selection -> Workspace bot default -> Workspace global default.
  */
 export function resolveEffectiveModelSelection(params: {
+  sessionSelection?: Record<string, unknown>;
   botSelection?: Record<string, unknown>;
   catalog: MobileModelCatalog | null;
   language?: MobileLanguage;
 }): ResolvedMobileModelSelection {
-  const { botSelection, catalog, language = 'en' } = params;
+  const { sessionSelection, botSelection, catalog, language = 'en' } = params;
+  const hasSessionSelection = Boolean(sessionSelection && typeof sessionSelection.kind === 'string');
   const hasBotSelection = Boolean(botSelection && typeof botSelection.kind === 'string');
   const workspaceSelection = catalog?.botSelection ?? catalog?.selection;
-  const raw = hasBotSelection
-    ? botSelection
-    : workspaceSelection && typeof workspaceSelection.kind === 'string'
-      ? workspaceSelection
-      : undefined;
-  const source: 'bot' | 'workspace' | 'unset' = hasBotSelection ? 'bot' : raw ? 'workspace' : 'unset';
+  const raw = hasSessionSelection
+    ? sessionSelection
+    : hasBotSelection
+      ? botSelection
+      : workspaceSelection && typeof workspaceSelection.kind === 'string'
+        ? workspaceSelection
+        : undefined;
+  const source: 'session' | 'bot' | 'workspace' | 'unset' = hasSessionSelection
+    ? 'session'
+    : hasBotSelection
+      ? 'bot'
+      : raw
+        ? 'workspace'
+        : 'unset';
 
   if (!raw) {
     return {

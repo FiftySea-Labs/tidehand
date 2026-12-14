@@ -136,6 +136,7 @@ const REMOTE_ACTION_SPECS = {
   'conversations.editAndResend': write(),
   'conversations.compact': write({ timeoutMs: 300_000 }),
   'conversations.setPlanMode': write(),
+  'conversations.setModelOverride': write(),
   'conversations.fork': write(),
   'runs.cancel': write(),
   'runs.updateQueued': write(),

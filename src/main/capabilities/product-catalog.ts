@@ -230,6 +230,27 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '4. session_history_search supports listing recent turns without a query, session_history_read supports includeWorkSteps for redacted tool step recall, and start_side_task supports readOnly mode paired with message_side_task follow-ups.',
     ].join('\n'),
   },
+  {
+    key: 'conversation-model-override',
+    title: 'Temporary Per-Conversation Model Switching',
+    summary:
+      'Switch models for a single BOT conversation from the chat composer without changing the BOT default, sibling chats, or schedules.',
+    aliases: [
+      'temporary model',
+      'session model',
+      'model override',
+      'switch model',
+      '临时切换模型',
+      '临时模型',
+      '对话模型',
+    ],
+    content: [
+      '1. Use the model trigger in the Desktop or Mobile chat composer (or type /model) to set a temporary model override for the active conversation only (conversations.setModelOverride). This never changes the BOT default model, sibling sessions, new conversations, forks, or recurring schedules.',
+      '2. When a temporary override is active, the composer displays a subtle highlighted model pill with one-click reset to default (× on Desktop, top "Use default" row on Mobile) and an optional "Set as BOT default" promotion action.',
+      '3. To change the BOT permanent default across all new chats and schedules, use the Model row in the right Inspector (Desktop) or BOT Info (Mobile).',
+      '4. If a temporarily selected model later becomes unavailable or hits quota limits, the inline turn error card offers a one-click "Reset to default & retry" action without silently sending prompts to another provider.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

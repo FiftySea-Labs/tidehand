@@ -3,6 +3,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { defaultSelection } from '../../models/settings';
 import { extractReportedContextTokens, latestCompaction } from '../context';
 import type { createBotAutoCompactor } from './auto-compaction';
+import { isInteractiveSessionOverrideRun } from './session-model-override';
 import type { Bot, Session } from './types';
 
 export type ContextUsageCallerScope = {
@@ -169,7 +170,11 @@ export function createSettledUsageCompactor(deps: {
   return (bot: Bot, targetSession: Session, run: Run, prepared: PreparedRun | undefined, fallbackTurnSeq?: number) => {
     if (!markOnce(run.id)) return;
     const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
-    const effectiveSelection = run.request.modelOverride ?? bot.selection ?? defaultSelection(deps.store, 'bot');
+    const effectiveSelection =
+      run.request.modelOverride ??
+      (isInteractiveSessionOverrideRun(run) ? targetSession.modelOverride : undefined) ??
+      bot.selection ??
+      defaultSelection(deps.store, 'bot');
     const selectionKey = effectiveSelection ? JSON.stringify(effectiveSelection) : undefined;
     deps.autoCompactor.observeUsage(targetSession.id, observedUsage, bot.id, selectionKey);
     deps.autoCompactor.reconcileObservedUsage(bot, targetSession, run);

@@ -109,10 +109,14 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const createBotConversation = useCallback(
-    async (botId: string, title?: string): Promise<MobileConversationItem | undefined> => {
+    async (
+      botId: string,
+      title?: string,
+      options?: { modelOverride?: Record<string, unknown> },
+    ): Promise<MobileConversationItem | undefined> => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return undefined;
-      const created = await ctrl.createConversation(botId, title);
+      const created = await ctrl.createConversation(botId, title, options);
       setConversationsByBot((prev) => ({
         ...prev,
         [botId]: [created, ...(prev[botId] ?? []).filter((c) => c.id !== created.id)],
@@ -318,6 +322,31 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             : c,
         ),
       }));
+    },
+    [chatCtrlRef, setConversationsByBot],
+  );
+
+  const setConversationModelOverride = useCallback(
+    async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
+      const ctrl = chatCtrlRef.current;
+      if (!ctrl) return undefined;
+      const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
+      setConversationsByBot((prev) => ({
+        ...prev,
+        [botId]: (prev[botId] ?? []).map((c) =>
+          c.id === sessionId
+            ? {
+                ...c,
+                ...(updated
+                  ? { version: updated.version ?? c.version, updatedAt: updated.updatedAt ?? c.updatedAt }
+                  : {}),
+                modelOverride: updated ? updated.modelOverride : (selection ?? undefined),
+                modelOverrideUpdatedAt: updated?.modelOverrideUpdatedAt ?? Date.now(),
+              }
+            : c,
+        ),
+      }));
+      return updated;
     },
     [chatCtrlRef, setConversationsByBot],
   );
@@ -1039,6 +1068,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       setConversationPinned,
       markConversationRead,
       setConversationPlanMode,
+      setConversationModelOverride,
       exportConversationMarkdown,
       deleteConversationPreview,
       deleteConversation,
@@ -1067,6 +1097,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       setConversationPinned,
       markConversationRead,
       setConversationPlanMode,
+      setConversationModelOverride,
       exportConversationMarkdown,
       deleteConversationPreview,
       deleteConversation,

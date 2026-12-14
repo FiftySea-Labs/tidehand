@@ -87,6 +87,7 @@ export function ModelPicker(props: {
   label: string;
   emptyLabel: string;
   selection?: ModelSelection;
+  showClear?: boolean;
   requireTools?: boolean;
   autoOpen?: boolean;
   onChange: (selection?: ModelSelection) => void;
@@ -596,7 +597,7 @@ export function ModelPicker(props: {
             </ul>
           </div>
 
-          <Show when={props.selection}>
+          <Show when={props.selection && props.showClear !== false}>
             <div class="model-picker-footer">
               <span class="muted">{modelLabel(catalog.data(), props.selection)}</span>
               <button

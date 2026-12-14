@@ -219,6 +219,16 @@ export function createLiveWarmPrefixStore(store: Store) {
     }
   }
 
+  function invalidateSession(sessionId: string): void {
+    liveWarmPrefixes.delete(sessionId);
+    invalidatedWarmSessions.delete(sessionId);
+    invalidatedWarmSessions.add(sessionId);
+    if (invalidatedWarmSessions.size > MAX_LIVE_WARM_PREFIXES * 4) {
+      const oldest = invalidatedWarmSessions.values().next().value;
+      if (oldest !== undefined) invalidatedWarmSessions.delete(oldest);
+    }
+  }
+
   function clearSession(sessionId: string): void {
     liveWarmPrefixes.delete(sessionId);
   }
@@ -228,5 +238,5 @@ export function createLiveWarmPrefixStore(store: Store) {
     invalidatedWarmSessions.delete(sessionId);
   }
 
-  return { record, lookup, invalidateBot, clearSession, resetSession };
+  return { record, lookup, invalidateBot, invalidateSession, clearSession, resetSession };
 }

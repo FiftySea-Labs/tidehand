@@ -19,6 +19,7 @@ import {
 import {
   createSessionOwnerWriteEvaluator,
   evalControlActionsListPolicy,
+  createSessionModelOverrideEvaluator,
   evalConversationCreatePolicy,
   evalConversationDeleteMessagePolicy,
   evalConversationDeletePolicy,
@@ -646,7 +647,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     // BOT read / write & workspace read
     'bots.get': { kind: 'bot_read' },
     'followUps.list': { kind: 'bot_read' },
-    'runs.steerCapability': { kind: 'bot_read' },
+    'runs.steerCapability': { kind: 'bot_read', optionalSession: true },
     'conversations.list': { kind: 'bot_read' },
     'conversations.search': { kind: 'bot_read' },
     'conversations.openBot': { kind: 'bot_read', optionalSession: true },
@@ -688,6 +689,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.setPlanMode': {
       kind: 'custom',
       evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+    },
+    'conversations.setModelOverride': {
+      kind: 'custom',
+      evaluate: createSessionModelOverrideEvaluator(createSessionOwnerWriteEvaluator({ allowIdAlias: true })),
     },
 
     // Group chat read / session
@@ -813,6 +818,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const botId = ctx.readBotId(input);
         const mode = getBotGrantMode(policy, botId);
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
+        const bot = ctx.store.get<Item & { dedicatedPrincipalId?: string }>('bots', botId);
+        if (!bot || bot.dedicatedPrincipalId !== policy.id) {
+          return { allowed: false, code: 'ACL_FORBIDDEN' };
+        }
         if (!isBotWritable(mode) || !policy.capabilities.canSelectBotModel) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
         }
@@ -862,8 +871,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
         if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
         if (
-          Object.hasOwn(input, 'modelOverride') &&
-          input.modelOverride !== undefined &&
+          ((Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined) ||
+            (Object.hasOwn(input, 'sessionModelOverride') &&
+              input.sessionModelOverride !== undefined &&
+              input.sessionModelOverride !== null)) &&
           !policy.capabilities.canSelectBotModel
         ) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
@@ -887,8 +898,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
         if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
         if (
-          Object.hasOwn(input, 'modelOverride') &&
-          input.modelOverride !== undefined &&
+          ((Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined) ||
+            (Object.hasOwn(input, 'sessionModelOverride') &&
+              input.sessionModelOverride !== undefined &&
+              input.sessionModelOverride !== null)) &&
           !policy.capabilities.canSelectBotModel
         ) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
@@ -1000,8 +1013,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
         if (
-          Object.hasOwn(input, 'modelOverride') &&
-          input.modelOverride !== undefined &&
+          ((Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined) ||
+            (Object.hasOwn(input, 'sessionModelOverride') &&
+              input.sessionModelOverride !== undefined &&
+              input.sessionModelOverride !== null)) &&
           !policy.capabilities.canSelectBotModel
         ) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };

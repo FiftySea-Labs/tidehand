@@ -285,8 +285,22 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
 
     'runs.steerCapability': (input) => {
       const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
       const bot = botId ? store.get<Item & { selection?: ModelSelection }>(STORE_TABLES.bots, botId) : undefined;
-      const mode = getModels()?.steerCapability?.(bot?.selection, 'bot') ?? 'queue-only';
+      const session =
+        botId && sessionId
+          ? store.get<Item & { botId?: string; modelOverride?: ModelSelection }>(STORE_TABLES.bot_sessions, sessionId)
+          : undefined;
+      const scopeKey = botId && sessionId ? `bot:${botId}:${sessionId}` : undefined;
+      const activeRun = scopeKey
+        ? Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey)?.[0]
+        : undefined;
+      const liveRun = activeRun ? store.get<Run>(STORE_TABLES.runs, activeRun) : undefined;
+      const effectiveSelection =
+        liveRun?.request.modelOverride ??
+        (session && session.botId === botId ? session.modelOverride : undefined) ??
+        bot?.selection;
+      const mode = getModels()?.steerCapability?.(effectiveSelection, 'bot') ?? 'queue-only';
       return { mode, supported: mode === 'native' || mode === 'reported' };
     },
 

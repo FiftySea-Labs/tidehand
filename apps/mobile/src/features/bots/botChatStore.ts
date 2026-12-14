@@ -62,6 +62,8 @@ export interface MobileConversationItem {
   archived?: boolean;
   pinned?: boolean;
   planMode?: boolean;
+  modelOverride?: Record<string, unknown>;
+  modelOverrideUpdatedAt?: number;
   runtimeSummary?: ConversationRuntimeSummary;
 }
 
@@ -934,10 +936,15 @@ export function createBotChatController(
       return client.invoke<MobileConversationItem[]>('conversations.list', { botId });
     },
 
-    async createConversation(botId: string, title?: string): Promise<MobileConversationItem> {
+    async createConversation(
+      botId: string,
+      title?: string,
+      options?: { modelOverride?: Record<string, unknown> },
+    ): Promise<MobileConversationItem> {
       return client.invoke<MobileConversationItem>('conversations.create', {
         botId,
         ...(title ? { title } : {}),
+        ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
       });
     },
 
@@ -1199,6 +1206,18 @@ export function createBotChatController(
         botId,
         sessionId,
         enabled,
+      });
+    },
+
+    async setConversationModelOverride(
+      botId: string,
+      sessionId: string,
+      selection: Record<string, unknown> | null,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.setModelOverride', {
+        botId,
+        sessionId,
+        selection,
       });
     },
 

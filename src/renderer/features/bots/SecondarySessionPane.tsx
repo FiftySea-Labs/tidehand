@@ -325,6 +325,23 @@ export function SecondarySessionPane(props: {
     );
   }
 
+  function resetModelAndRetryRun(runId: string) {
+    if (inProgress() || props.bot.archived || session()?.archived) return;
+    setDismissedFailedRunId(null);
+    void action.execute(async () => {
+      await invoke('conversations.setModelOverride', {
+        botId: props.bot.id,
+        sessionId: props.sessionId,
+        selection: null,
+      });
+      return invoke('conversations.retry', {
+        botId: props.bot.id,
+        runId,
+        requestId: requestId(),
+      });
+    }, refreshHostViews);
+  }
+
   function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
     if (
       (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
@@ -638,6 +655,10 @@ export function SecondarySessionPane(props: {
                     <ChatTurnErrorCard
                       run={failed()}
                       retrying={action.pending()}
+                      hasSessionModelOverride={Boolean(session()?.modelOverride)}
+                      onResetModelAndRetry={
+                        props.bot.archived || session()?.archived ? undefined : () => resetModelAndRetryRun(failed().id)
+                      }
                       onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
                       onEditAndResend={
                         props.bot.archived || session()?.archived || !editableUser()

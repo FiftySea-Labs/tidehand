@@ -47,6 +47,7 @@ import {
   type LiveWarmPrefixMessage,
   type LiveWarmPrefixSnapshot,
 } from './auto-compaction-helpers';
+import { isInteractiveSessionOverrideRun } from './session-model-override';
 import { computeBotContextFingerprint, type Bot, type Message, type Session } from './types';
 
 export {
@@ -120,6 +121,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     cacheExpiryCompaction.forgetBot(botId);
   }
 
+  function invalidateSessionWarmPrefix(sessionId: string): void {
+    warmPrefixStore.invalidateSession(sessionId);
+    cacheExpiryCompaction.cancel(sessionId);
+  }
+
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
     enabled: () => {
       const pref = deps.store.get<Item & { expiryCompactionEnabled?: unknown }>(
@@ -149,7 +155,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         botName: bot.name,
         botRole: bot.role,
         workspacePath: bot.workspacePath,
-        selection: bot.selection,
+        selection: session.modelOverride ?? bot.selection,
         memories: remembered.essentialItems ?? remembered.items,
         messages,
         lastReportedContextTokens: reported,
@@ -243,6 +249,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     readonly beforeBotVersion: number;
     readonly beforePlanMode: boolean;
     readonly beforeBotSelectionJson: string;
+    readonly beforeSessionSelectionJson: string;
     readonly beforeCompactionId?: string;
     readonly targetMaxSeq: number;
     readonly eligibleIds: string[];
@@ -263,6 +270,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     const beforeBotVersion = bot.version;
     const beforePlanMode = session.planMode === true;
     const beforeBotSelectionJson = JSON.stringify(bot.selection ?? null);
+    const beforeSessionSelectionJson = JSON.stringify(session.modelOverride ?? null);
     const beforeCompactionId = latest?.id;
     const targetMaxSeq = eligible[eligible.length - 1]!.seq;
     const eligibleIds = eligible.map((m) => m.id);
@@ -354,6 +362,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       beforeBotVersion,
       beforePlanMode,
       beforeBotSelectionJson,
+      beforeSessionSelectionJson,
       beforeCompactionId,
       targetMaxSeq,
       eligibleIds,
@@ -377,7 +386,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       !nativeTarget ||
       freshBot.version !== plan.beforeBotVersion ||
       (freshSession.planMode === true) !== plan.beforePlanMode ||
-      JSON.stringify(freshBot.selection ?? null) !== plan.beforeBotSelectionJson
+      JSON.stringify(freshBot.selection ?? null) !== plan.beforeBotSelectionJson ||
+      JSON.stringify(freshSession.modelOverride ?? null) !== plan.beforeSessionSelectionJson
     ) {
       return;
     }
@@ -433,7 +443,9 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           extractReportedContextTokens(
             options?.completedRun?.usage ?? (options?.completedRun?.result?.usage as Data | undefined),
           ) ?? deps.latestSessionReportedTokens(bot.id, session.id);
-        const selectionUsed = options?.selectionOverride ?? bot.selection;
+        const allowSessionOverride = !options?.completedRun || isInteractiveSessionOverrideRun(options.completedRun);
+        const selectionUsed =
+          options?.selectionOverride ?? (allowSessionOverride ? session.modelOverride : undefined) ?? bot.selection;
         const breakdown = inspectSessionContext(deps.store, {
           botId: bot.id,
           sessionId: session.id,
@@ -613,7 +625,10 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         : selectEligibleCompactionMessages(uncompacted, 2);
 
     const remembered = deps.memory(bot.id);
-    const selectionUsed = completedRun.request.modelOverride ?? bot.selection;
+    const selectionUsed =
+      completedRun.request.modelOverride ??
+      (isInteractiveSessionOverrideRun(completedRun) ? session.modelOverride : undefined) ??
+      bot.selection;
     const reported =
       extractReportedContextTokens(completedRun.usage ?? (completedRun.result?.usage as Data | undefined)) ??
       deps.latestSessionReportedTokens(bot.id, session.id);
@@ -705,7 +720,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       completedRun?.usage ?? (completedRun?.result?.usage as Data | undefined),
     );
     if (reported === undefined) return;
-    const selectionUsed = completedRun?.request.modelOverride ?? bot.selection;
+    const allowSessionOverride = !completedRun || isInteractiveSessionOverrideRun(completedRun);
+    const selectionUsed =
+      completedRun?.request.modelOverride ??
+      (allowSessionOverride ? session.modelOverride : undefined) ??
+      bot.selection;
     const windowTokens = resolveContextWindow(deps.store, selectionUsed);
     if (windowTokens <= 0) return;
     const effectiveWindow = resolveEffectiveAutoCompactWindow(windowTokens, bot.allowExtendedContextWindow);
@@ -718,7 +737,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   }
 
   function maybeAutoCompact(bot: Bot, session: Session, completedRun?: Run) {
-    const selectionUsed = completedRun?.request.modelOverride ?? bot.selection;
+    const allowSessionOverride = !completedRun || isInteractiveSessionOverrideRun(completedRun);
+    const selectionUsed =
+      completedRun?.request.modelOverride ??
+      (allowSessionOverride ? session.modelOverride : undefined) ??
+      bot.selection;
     if (deps.getCompactionSummarizer?.()) {
       queueMicrotask(() => {
         void runAutoCompactAsync(bot.id, session.id, {
@@ -860,6 +883,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         : snapshotMessages;
       const eligibleBefore = selectEligibleCompactionMessages(uncompactedBefore, 0);
       const rememberedBefore = deps.memory(botId);
+      const manualSelectionSnapshot = sessionSnapshot.modelOverride ?? botSnapshot.selection;
       let allowSingleMessageToolBloat = false;
       if (eligibleBefore.length < 2) {
         if (eligibleBefore.length === 1) {
@@ -869,7 +893,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             botName: botSnapshot.name,
             botRole: botSnapshot.role,
             workspacePath: botSnapshot.workspacePath,
-            selection: botSnapshot.selection,
+            selection: manualSelectionSnapshot,
             memories: rememberedBefore.essentialItems ?? rememberedBefore.items,
             messages: snapshotMessages,
             lastReportedContextTokens: deps.latestSessionReportedTokens(botId, sessionId),
@@ -885,7 +909,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         sessionSnapshot,
         eligibleBefore,
         latestBefore,
-        botSnapshot.selection,
+        manualSelectionSnapshot,
       );
 
       let summaryOverride: string | undefined;
@@ -898,7 +922,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             botId: botSnapshot.id,
             botName: botSnapshot.name,
             sessionId,
-            selection: botSnapshot.selection,
+            selection: manualSelectionSnapshot,
             messages: eligibleBefore,
             instructions,
             warmPrefix: plan.warmPrefix,
@@ -942,7 +966,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           botName: bot.name,
           botRole: bot.role,
           workspacePath: bot.workspacePath,
-          selection: bot.selection,
+          selection: session.modelOverride ?? bot.selection,
           memories: remembered.essentialItems ?? remembered.items,
           messages,
           lastReportedContextTokens: deps.latestSessionReportedTokens(botId, sessionId),
@@ -1005,6 +1029,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     },
     recordWarmPrefixSnapshot,
     invalidateBotWarmPrefixes,
+    invalidateSessionWarmPrefix,
     beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
     observeUsage: (sessionId: string, usage?: Data, botId?: string, selectionKey?: string) =>
       cacheExpiryCompaction.observeUsage(sessionId, usage, botId, selectionKey),

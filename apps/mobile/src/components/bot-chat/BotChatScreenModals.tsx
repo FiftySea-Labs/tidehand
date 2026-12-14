@@ -20,7 +20,8 @@ import type {
   MobileRunInspectDetail,
   MobileSessionContextSnapshot,
 } from '../../features/bots/controlAndInsightsStore';
-import type { ResolvedMobileModelSelection } from '../../features/bots/modelSelection';
+import { resolveEffectiveModelSelection, type ResolvedMobileModelSelection } from '../../features/bots/modelSelection';
+import { resolveMobileModelPickerSelectionPlan } from '../../features/bots/sessionModelPickerLogic';
 import type { SessionSwitchGuard } from '../../features/bots/sessionSwitchGuard';
 import type { MobileTurnChangeSetDetail, MobileWorkspaceFileEntry } from '../../features/files/diffAndFilesStore';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
@@ -101,6 +102,8 @@ export interface BotChatScreenModalsProps {
   resolvedModelSelection: ResolvedMobileModelSelection;
   selectedModelKey: string | undefined;
   setSelectedModelKey: React.Dispatch<React.SetStateAction<string | undefined>>;
+  draftModelOverride?: Record<string, unknown>;
+  setDraftModelOverride?: (next: Record<string, unknown> | undefined) => void;
   onOpenModelPicker: () => void;
 
   // Diff & artifact
@@ -238,6 +241,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     resolvedModelSelection,
     selectedModelKey,
     setSelectedModelKey,
+    draftModelOverride,
+    setDraftModelOverride,
     onOpenModelPicker,
     showDiffModal,
     setShowDiffModal,
@@ -312,6 +317,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     deleteConversation,
     cancelRun,
     selectBotModel,
+    setConversationModelOverride,
     listBotMemory,
     saveBotMemory,
     deleteBotMemory,
@@ -371,6 +377,24 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     unbindSkillFromBot,
     trustWorkspaceSkills,
   } = useRemoteActions();
+
+  const [modelPickerScope, setModelPickerScope] = useState<'session' | 'bot'>('session');
+  const activeConversation = useMemo(
+    () => (resolvedSessionId ? conversations.find((c) => c.id === resolvedSessionId) : undefined),
+    [conversations, resolvedSessionId],
+  );
+  const botDefaultSelection = useMemo(
+    () =>
+      resolveEffectiveModelSelection({
+        botSelection: bot?.selection,
+        catalog: modelCatalog,
+        language,
+      }),
+    [bot?.selection, language, modelCatalog],
+  );
+  const isSessionScopedPicker = modelPickerScope === 'session';
+  const activeSessionOverride = resolvedSessionId ? activeConversation?.modelOverride : draftModelOverride;
+  const canPromoteSessionModel = allowEditBot && allowManageV1 && canSwitchModel;
 
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
   const allScheduleSessions = useMemo(() => {
@@ -464,21 +488,152 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         visible={showModels}
         language={language}
         catalog={modelCatalog}
-        botSelection={bot?.selection}
-        resolvedSelection={resolvedModelSelection}
-        activeSelectionKey={selectedModelKey}
+        botSelection={isSessionScopedPicker ? (activeSessionOverride ?? bot?.selection) : bot?.selection}
+        resolvedSelection={isSessionScopedPicker ? resolvedModelSelection : botDefaultSelection}
+        activeSelectionKey={isSessionScopedPicker ? selectedModelKey : botDefaultSelection.selectionKey}
+        scopeHint={
+          isSessionScopedPicker
+            ? tMobile(language, 'mobile.bots.sessionModelScopeHint', { defaultModel: botDefaultSelection.label })
+            : undefined
+        }
+        hasOverride={isSessionScopedPicker ? Boolean(activeSessionOverride) : Boolean(bot?.selection)}
+        allowClear={isSessionScopedPicker && Boolean(activeSessionOverride)}
+        clearLabel={
+          isSessionScopedPicker
+            ? tMobile(language, 'mobile.bots.resetToDefaultModel', { defaultModel: botDefaultSelection.label })
+            : undefined
+        }
+        onClear={
+          isSessionScopedPicker && activeSessionOverride
+            ? () => {
+                setShowModels(false);
+                setModelPickerScope('session');
+                if (botId && resolvedSessionId) {
+                  void setConversationModelOverride(botId, resolvedSessionId, null)
+                    .then(() => {
+                      flashNotice(
+                        tMobile(
+                          language,
+                          isStreaming ? 'mobile.bots.sessionModelResetNextTurn' : 'mobile.bots.sessionModelResetDone',
+                        ),
+                      );
+                      return getConversationContext(botId, resolvedSessionId)
+                        .then((snap) => setSessionContextSnap(snap))
+                        .catch(() => {
+                          // Best-effort context gauge refresh after clearing override.
+                        });
+                    })
+                    .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                } else {
+                  setDraftModelOverride?.(undefined);
+                  flashNotice(tMobile(language, 'mobile.bots.sessionModelResetDone'));
+                }
+              }
+            : undefined
+        }
+        promoteLabel={
+          isSessionScopedPicker && activeSessionOverride && canPromoteSessionModel
+            ? tMobile(language, 'mobile.bots.setAsBotDefault')
+            : undefined
+        }
+        onPromoteToDefault={
+          isSessionScopedPicker && activeSessionOverride && canPromoteSessionModel && botId
+            ? () => {
+                setShowModels(false);
+                setModelPickerScope('session');
+                void selectBotModel(botId, activeSessionOverride)
+                  .then(() => {
+                    if (resolvedSessionId) {
+                      return setConversationModelOverride(botId, resolvedSessionId, null);
+                    }
+                    setDraftModelOverride?.(undefined);
+                    return undefined;
+                  })
+                  .then(() => flashNotice(tMobile(language, 'mobile.bots.botDefaultUpdated')))
+                  .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+              }
+            : undefined
+        }
         onSelect={(selection) => {
           setShowModels(false);
-          const key =
-            selection.kind === 'direct'
-              ? `direct:${String(selection.connectionId)}:${String(selection.modelId)}`
-              : `route:${String(selection.routeId)}`;
-          setSelectedModelKey(key);
-          if (botId) {
-            void selectBotModel(botId, selection).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+          const scope = modelPickerScope;
+          setModelPickerScope('session');
+          const plan = resolveMobileModelPickerSelectionPlan({
+            scope,
+            botId,
+            resolvedSessionId,
+            selection,
+            botSelection: bot?.selection,
+            catalog: modelCatalog,
+          });
+          if (plan.kind === 'persist_session') {
+            setSelectedModelKey(plan.selectionKey);
+            const picked = resolveEffectiveModelSelection({
+              sessionSelection: plan.selection,
+              botSelection: bot?.selection,
+              catalog: modelCatalog,
+              language,
+            });
+            void setConversationModelOverride(plan.botId, plan.sessionId, plan.selection)
+              .then((updated) => {
+                if (updated && !updated.modelOverride) {
+                  flashNotice(
+                    tMobile(
+                      language,
+                      isStreaming ? 'mobile.bots.sessionModelResetNextTurn' : 'mobile.bots.sessionModelResetDone',
+                    ),
+                  );
+                } else {
+                  flashNotice(
+                    tMobile(
+                      language,
+                      isStreaming ? 'mobile.bots.sessionModelSwitchedNextTurn' : 'mobile.bots.sessionModelSwitched',
+                      { model: picked.label },
+                    ),
+                  );
+                }
+                return getConversationContext(plan.botId, plan.sessionId)
+                  .then((snap) => setSessionContextSnap(snap))
+                  .catch(() => {
+                    // Best-effort context gauge refresh after session model switch.
+                  });
+              })
+              .catch((err) => {
+                setSelectedModelKey(resolvedModelSelection.selectionKey);
+                const code = (err as { code?: string } | null)?.code;
+                if (code === 'REMOTE_ACTION_NOT_ALLOWED' || code === 'UNKNOWN_ACTION') {
+                  flashNotice(tMobile(language, 'mobile.bots.sessionModelOverrideUnsupportedHost'));
+                } else {
+                  flashNotice(formatRemoteErrorMessage(err, language));
+                }
+              });
+          } else if (plan.kind === 'stage_draft') {
+            setDraftModelOverride?.(plan.normalizedOverride);
+            if (plan.normalizedOverride) {
+              setSelectedModelKey(plan.selectionKey);
+              const picked = resolveEffectiveModelSelection({
+                sessionSelection: plan.normalizedOverride,
+                botSelection: bot?.selection,
+                catalog: modelCatalog,
+                language,
+              });
+              flashNotice(tMobile(language, 'mobile.bots.sessionModelSwitched', { model: picked.label }));
+            } else {
+              setSelectedModelKey(botDefaultSelection.selectionKey);
+              flashNotice(tMobile(language, 'mobile.bots.sessionModelResetDone'));
+            }
+          } else if (plan.kind === 'persist_bot_default') {
+            setSelectedModelKey(plan.selectionKey);
+            void selectBotModel(plan.botId, plan.selection).catch((err) => {
+              setSelectedModelKey(resolvedModelSelection.selectionKey);
+              flashNotice(formatRemoteErrorMessage(err, language));
+            });
           }
         }}
-        onClose={() => setShowModels(false)}
+        onClose={() => {
+          setShowModels(false);
+          setModelPickerScope('session');
+        }}
       />
 
       <UnifiedDiffModal
@@ -589,10 +744,10 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         language={language}
         bot={bot}
         sessionId={resolvedSessionId}
-        resolvedModel={resolvedModelSelection}
+        resolvedModel={botDefaultSelection}
         initialContext={sessionContextSnap}
         canChat={canChat}
-        canSwitchModel={canSwitchModel}
+        canSwitchModel={canSwitchModel && allowEditBot}
         canReadWorkspace={Boolean(bot?.hasWorkspace && canReadWorkspace)}
         canStartGroupChat={ownerAccess && bots.length > 1}
         canEditBot={allowEditBot}
@@ -646,7 +801,12 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onLoadWebhookRelayStatus={getWebhookRelayStatus}
         onToggleWebhookEnabled={setWebhookEnabled}
         onRotateWebhookUrl={rotateWebhookUrl}
-        onOpenModelPicker={() => queueModalAfterDismiss(onOpenModelPicker)}
+        onOpenModelPicker={() =>
+          queueModalAfterDismiss(() => {
+            setModelPickerScope('bot');
+            onOpenModelPicker();
+          })
+        }
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}
         onOpenPermissionSheet={() => queueModalAfterDismiss(() => setShowBotPermissionSheet(true))}

@@ -4,6 +4,7 @@ export interface RemoteDomainHooks {
   botGroupsChanged?: () => void;
   groupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
   sessionCompacted?: (botId: string, sessionId: string) => void;
+  sessionChanged?: (botId: string, sessionId: string) => void;
   skillsHotReload?: (skillId: string) => void;
 }
 
@@ -28,6 +29,10 @@ export function bindRemoteDomainHooks(
     deps.eventBus.emitGroupSessionsChanged(groupChatId, groupSessionId);
   };
   hooks.sessionCompacted = (botId, sessionId) => {
+    deps.bumpSyncRevision();
+    deps.eventBus.emitBotSessionsChanged(botId, sessionId);
+  };
+  hooks.sessionChanged = (botId, sessionId) => {
     deps.bumpSyncRevision();
     deps.eventBus.emitBotSessionsChanged(botId, sessionId);
   };

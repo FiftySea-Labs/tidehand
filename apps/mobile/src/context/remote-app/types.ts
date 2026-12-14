@@ -238,12 +238,21 @@ export interface RemoteAppContextValue {
     options?: { loadOlder?: boolean },
   ) => Promise<string | undefined>;
   listBotConversations: (botId: string) => Promise<MobileConversationItem[]>;
-  createBotConversation: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
+  createBotConversation: (
+    botId: string,
+    title?: string,
+    options?: { modelOverride?: Record<string, unknown> },
+  ) => Promise<MobileConversationItem | undefined>;
   renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
   setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
   markConversationRead: (botId: string, sessionId: string) => Promise<void>;
   setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;
+  setConversationModelOverride: (
+    botId: string,
+    sessionId: string,
+    selection: Record<string, unknown> | null,
+  ) => Promise<MobileConversationItem | undefined>;
   exportConversationMarkdown: (
     botId: string,
     sessionId: string,

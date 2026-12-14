@@ -85,6 +85,8 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
+  hasSessionModelOverride?: boolean;
+  onResetModelAndRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onEditFailedUserMessage?: (msg: MobileChatMessage) => void;
   onOpenSchedule?: (scheduleId: string) => void;
@@ -277,6 +279,10 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             failedRun={failedRun}
             language={props.language}
             retrying={props.retryingFailedRunId === failedRun.runId}
+            hasSessionModelOverride={props.hasSessionModelOverride}
+            onResetModelAndRetry={
+              props.onResetModelAndRetryFailedRun ? () => props.onResetModelAndRetryFailedRun?.(failedRun) : undefined
+            }
             onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
             onEditAndResend={
               props.onEditFailedUserMessage && editableFailedUserMessage
@@ -722,6 +728,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
           retryingFailedRunId={props.retryingFailedRunId}
+          hasSessionModelOverride={props.hasSessionModelOverride}
+          onResetModelAndRetryFailedRun={props.onResetModelAndRetryFailedRun}
           onRetryFailedRun={props.onRetryFailedRun}
           onEditFailedUserMessage={props.onEditFailedUserMessage}
           onOpenSchedule={props.onOpenSchedule}
@@ -756,6 +764,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onReorderQueuedMessages,
       props.onRespondAttention,
       props.onRespondSwitchOffer,
+      props.hasSessionModelOverride,
+      props.onResetModelAndRetryFailedRun,
       props.onRetryFailedRun,
       props.onSubmitA2ui,
       props.onUpdateQueuedMessage,

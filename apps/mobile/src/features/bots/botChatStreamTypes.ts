@@ -89,6 +89,8 @@ export interface BotChatMessageListProps {
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
+  hasSessionModelOverride?: boolean;
+  onResetModelAndRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onEditFailedUserMessage?: (msg: MobileChatMessage) => void;
   onOpenSchedule?: (scheduleId: string) => void;

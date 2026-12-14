@@ -81,6 +81,10 @@ export type Session = Item & {
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
   planMode?: boolean;
+  /** Conversation-scoped temporary model override (undefined = inherit BOT / workspace default). */
+  modelOverride?: ModelSelection;
+  /** Timestamp of the most recent explicit session-level model override or reset. */
+  modelOverrideUpdatedAt?: number;
   pinned?: boolean;
   lastReadAt?: number;
   readByPrincipal?: Record<string, number>;

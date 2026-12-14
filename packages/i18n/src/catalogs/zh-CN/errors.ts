@@ -24,6 +24,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.turn.technicalDetails': '技术详情',
   'errors.turn.copySummary': '复制诊断摘要',
   'errors.turn.modelSettings': '模型设置',
+  'errors.turn.resetModelAndRetry': '恢复默认模型并重试',
   'errors.turn.runDetails': '查看运行详情',
   'errors.turn.dismiss': '关闭提示',
   'errors.turn.modelLabel': '模型',

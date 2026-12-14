@@ -2,7 +2,7 @@ import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } f
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
-import type { Run } from '../../../shared/host';
+import type { ModelSelection, Run } from '../../../shared/host';
 import {
   activeRunStatuses,
   createHostAction,
@@ -464,7 +464,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const isStepCommittedConnection = createMemo(() => {
     const dir = models.data();
     if (!dir) return false;
-    const sel = props.bot.selection ?? dir.botSelection ?? dir.selection;
+    const sel = session()?.modelOverride ?? props.bot.selection ?? dir.botSelection ?? dir.selection;
     if (!sel) return false;
     if (sel.kind === 'direct') {
       return (
@@ -675,12 +675,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     if (!sid || props.bot.archived || session()?.archived) return;
     const nextEnabled = !session()?.planMode;
     void action.execute(
-      () =>
-        invoke('conversations.setPlanMode', {
-          botId: props.bot.id,
-          sessionId: sid,
-          enabled: nextEnabled,
-        }),
+      () => invoke('conversations.setPlanMode', { botId: props.bot.id, sessionId: sid, enabled: nextEnabled }),
       () => {
         refreshHostViews();
         showNotice(nextEnabled ? t('common.session.planModeOn') : t('common.session.planModeOff'));
@@ -692,6 +687,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     messageText: string,
     attachmentIds: string[],
     contextRefs?: StructuredContextRef[],
+    sessionModelOverride?: ModelSelection,
   ): Promise<boolean> {
     if (
       (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
@@ -720,6 +716,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
           ...(contextRefs?.length ? { contextRefs } : {}),
           ...(replyId ? { replyToMessageId: replyId } : {}),
+          ...(!selected() && sessionModelOverride ? { sessionModelOverride } : {}),
         });
       },
       (result) => {

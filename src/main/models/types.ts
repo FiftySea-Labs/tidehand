@@ -157,7 +157,7 @@ export type OwnedSession = Item & {
   effort?: string;
   restrictHistory?: boolean;
   historyFloor?: number;
-  routing?: { id: string; version: number; effectiveId: string; effectiveVersion: number };
+  routing?: { id: string; version: number; effectiveId: string; effectiveVersion: number; modelKey?: string };
 };
 export interface NativeMidTurnCompaction {
   readonly summary: string;

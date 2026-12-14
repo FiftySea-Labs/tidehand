@@ -72,7 +72,8 @@ import type {
   MobileRewindPreview,
   MobileRunInspectDetail,
 } from '../../../src/features/bots/controlAndInsightsStore';
-import { formatEffortLabel, resolveEffectiveModelSelection } from '../../../src/features/bots/modelSelection';
+import { formatEffortLabel } from '../../../src/features/bots/modelSelection';
+import { useMobileBotModelState } from '../../../src/features/bots/sessionModelPickerLogic';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import { computeBotHeaderRunSummary } from '../../../src/features/bots/bot-chat-helpers';
 import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachmentMedia';
@@ -158,6 +159,7 @@ export default function BotChatScreen() {
     createBotConversation,
     markConversationRead,
     setConversationPlanMode,
+    setConversationModelOverride,
     exportConversationMarkdown,
     getMentionCatalog,
     searchBotConversations,
@@ -237,7 +239,6 @@ export default function BotChatScreen() {
     [theme.typography.base],
   );
   const [showAttachSheet, setShowAttachSheet] = useState(false);
-  const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
   const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -491,20 +492,15 @@ export default function BotChatScreen() {
     (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
     !hasUploadingAttachment;
 
-  const resolvedModelSelection = useMemo(
-    () =>
-      resolveEffectiveModelSelection({
-        botSelection: bot?.selection,
-        catalog: modelCatalog,
-        language,
-      }),
-    [bot?.selection, language, modelCatalog],
-  );
-
-  // Sync local selection override whenever the host's authoritative BOT selection updates.
-  useEffect(() => {
-    setSelectedModelKey(resolvedModelSelection.selectionKey);
-  }, [resolvedModelSelection.selectionKey]);
+  const { draftModelOverride, setDraftModelOverride, resolvedModelSelection, selectedModelKey, setSelectedModelKey } =
+    useMobileBotModelState({
+      botId,
+      resolvedSessionId,
+      sessionOverride: activeConversation?.modelOverride,
+      botSelection: bot?.selection,
+      catalog: modelCatalog,
+      language,
+    });
 
   const anyModalOpen =
     showSessions ||
@@ -864,6 +860,7 @@ export default function BotChatScreen() {
     const seq = guard.beginManualSwitch();
     try {
       const created = await createBotConversation(botId);
+      setDraftModelOverride(undefined);
       if (!guard.isCurrent(seq)) return;
       if (created) {
         setSessionId(created.id);
@@ -923,7 +920,12 @@ export default function BotChatScreen() {
       if (!botId) return undefined;
       const guard = sessionGuardRef.current!;
       const seq = guard.beginManualSwitch();
-      const created = await createBotConversation(botId);
+      const created = await createBotConversation(
+        botId,
+        undefined,
+        draftModelOverride ? { modelOverride: draftModelOverride } : undefined,
+      );
+      setDraftModelOverride(undefined);
       const nextSid = created?.id;
       if (nextSid && guard.isCurrent(seq)) setSessionId(nextSid);
       return nextSid;
@@ -1090,6 +1092,16 @@ export default function BotChatScreen() {
             onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}
+            hasSessionModelOverride={Boolean(activeConversation?.modelOverride)}
+            onResetModelAndRetryFailedRun={
+              canChat && botId && resolvedSessionId
+                ? (failed) => {
+                    void setConversationModelOverride(botId, resolvedSessionId, null)
+                      .then(() => handleRetryFailedRun(failed))
+                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }
+                : undefined
+            }
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
             onEditFailedUserMessage={canChat ? handleEditFailedUserMessage : undefined}
             onOpenSchedule={allowCreateSchedule ? handleOpenFailedSchedule : undefined}
@@ -1259,6 +1271,7 @@ export default function BotChatScreen() {
                 delegationsExpanded={delegationsExpanded}
                 showComposerStatusStrip={showComposerStatusStrip}
                 resolvedModelUnavailable={resolvedModelSelection.unavailable}
+                isSessionModelOverride={resolvedModelSelection.source === 'session'}
                 composerModelLabel={composerModelLabel}
                 sessionContextSnap={sessionContextSnap}
                 composerCtxPct={composerCtxPct}
@@ -1391,6 +1404,8 @@ export default function BotChatScreen() {
         resolvedModelSelection={resolvedModelSelection}
         selectedModelKey={selectedModelKey}
         setSelectedModelKey={setSelectedModelKey}
+        draftModelOverride={draftModelOverride}
+        setDraftModelOverride={setDraftModelOverride}
         onOpenModelPicker={() => void handleOpenModelPicker()}
         showDiffModal={showDiffModal}
         setShowDiffModal={setShowDiffModal}

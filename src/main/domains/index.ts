@@ -88,6 +88,7 @@ export interface CreateDomainsOptions {
   onBotGroupsChanged?: () => void;
   onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
   onSessionCompacted?: (botId: string, sessionId: string) => void;
+  onSessionChanged?: (botId: string, sessionId: string) => void;
   onSkillsHotReload?: (skillId: string) => void;
   now?: () => number;
 }
@@ -271,6 +272,7 @@ export function createDomains(
         reviews.maybeTriggerEventReview(botId, 'pre_compaction');
       },
       onSessionCompacted: options.onSessionCompacted,
+      onSessionChanged: options.onSessionChanged,
       onSessionBoundary: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'session_boundary');
       },

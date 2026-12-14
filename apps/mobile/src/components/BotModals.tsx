@@ -645,9 +645,13 @@ export interface ModelPickerContentProps {
   botSelection?: Record<string, unknown>;
   resolvedSelection?: ResolvedMobileModelSelection;
   activeSelectionKey?: string;
+  scopeHint?: string;
+  hasOverride?: boolean;
   allowClear?: boolean;
   clearLabel?: string;
   onClear?: () => void;
+  promoteLabel?: string;
+  onPromoteToDefault?: () => void;
   onSelect: (selection: Record<string, unknown>) => void;
 }
 
@@ -755,6 +759,16 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
             {currentMetaParts.join(' · ')}
           </Text>
         ) : null}
+        {props.scopeHint ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 11.5, marginTop: 2 }} numberOfLines={2}>
+            {props.scopeHint}
+          </Text>
+        ) : null}
+        {props.promoteLabel && props.onPromoteToDefault ? (
+          <Pressable onPress={props.onPromoteToDefault} hitSlop={6} style={{ alignSelf: 'flex-start', marginTop: 4 }}>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>{props.promoteLabel}</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       <View style={[styles.effortBar, { borderBottomColor: theme.colors.border }]}>
@@ -828,7 +842,9 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
               style={[
                 styles.row,
                 {
-                  backgroundColor: !props.botSelection ? theme.colors.selected : 'transparent',
+                  backgroundColor: !(props.hasOverride ?? Boolean(props.botSelection))
+                    ? theme.colors.selected
+                    : 'transparent',
                   borderBottomWidth: StyleSheet.hairlineWidth,
                   borderBottomColor: theme.colors.border,
                 },
@@ -836,16 +852,18 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
             >
               <Text
                 style={{
-                  color: !props.botSelection ? theme.colors.accent : theme.colors.text,
+                  color: !(props.hasOverride ?? Boolean(props.botSelection)) ? theme.colors.accent : theme.colors.text,
                   fontSize: 14.5,
-                  fontWeight: !props.botSelection ? '700' : '500',
+                  fontWeight: !(props.hasOverride ?? Boolean(props.botSelection)) ? '700' : '500',
                   flex: 1,
                 }}
                 numberOfLines={1}
               >
                 {props.clearLabel || tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
               </Text>
-              {!props.botSelection ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+              {!(props.hasOverride ?? Boolean(props.botSelection)) ? (
+                <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} />
+              ) : null}
             </Pressable>
           ) : null
         }
@@ -985,9 +1003,13 @@ export function ModelPickerModal(
         botSelection={props.botSelection}
         resolvedSelection={props.resolvedSelection}
         activeSelectionKey={props.activeSelectionKey}
+        scopeHint={props.scopeHint}
+        hasOverride={props.hasOverride}
         allowClear={props.allowClear}
         clearLabel={props.clearLabel}
         onClear={props.onClear}
+        promoteLabel={props.promoteLabel}
+        onPromoteToDefault={props.onPromoteToDefault}
         onSelect={props.onSelect}
       />
     </KeyboardAwareBottomSheet>
