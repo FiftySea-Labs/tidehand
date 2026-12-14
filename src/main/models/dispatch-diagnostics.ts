@@ -143,7 +143,8 @@ export function isMidTurnAutoFallbackEligibleCode(code: string): boolean {
   return (
     isDeterministicReadOnlySafeCutoffCode(code) ||
     code === 'MODEL_CONTENT_FILTERED' ||
-    code === 'MODEL_OUTPUT_TRUNCATED'
+    code === 'MODEL_OUTPUT_TRUNCATED' ||
+    code === 'MODEL_STREAM_INTERRUPTED'
   );
 }
 

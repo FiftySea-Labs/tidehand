@@ -3,6 +3,7 @@ import { HostError } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { summarizeProxyError } from './pi-proxy-helpers';
 
+export const MAX_FIRST_HOP_CONNECT_RETRIES = 1;
 export const MAX_TRANSIENT_STEP_RETRIES = 2;
 export const MAX_TRANSIENT_RUN_RETRIES = 3;
 export const TRANSIENT_RETRY_BASE_DELAYS_MS = [1_500, 3_500] as const;
@@ -471,19 +472,18 @@ export function classifyPiProxyStreamFailure(params: {
     !localProxyUnreachable &&
     !hasUnconfirmedSideEffect &&
     isTransientUpstreamStreamError(primaryError);
-  const isTransientAcceptedConnectBreak =
+  const isTransientConnectBreak =
     faultSource === 'upstream_connect_error' &&
-    params.accepted &&
     !localProxyUnreachable &&
     !hasUnconfirmedSideEffect &&
     isTransientUpstreamStreamError(primaryError);
 
   const providerError = localProxyUnreachable
     ? 'MODEL_ENDPOINT_FAILED'
-    : isPureTransientStreamBreak || isTransientAcceptedConnectBreak
+    : isPureTransientStreamBreak || isTransientConnectBreak
       ? 'MODEL_STREAM_INTERRUPTED'
       : 'EXECUTION_UNKNOWN';
-  const rejectionProven = localProxyUnreachable && !params.accepted;
+  const rejectionProven = !params.accepted && (localProxyUnreachable || isTransientConnectBreak);
   const grantTransientRetry =
     isPureTransientStreamBreak &&
     !params.emittedVisibleText &&
@@ -492,7 +492,7 @@ export function classifyPiProxyStreamFailure(params: {
 
   const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
   const retryTag =
-    (isPureTransientStreamBreak || isTransientAcceptedConnectBreak) && params.transientRunRetries > 0
+    (isPureTransientStreamBreak || isTransientConnectBreak) && params.transientRunRetries > 0
       ? `, after ${params.transientRunRetries} ${params.transientRunRetries === 1 ? 'retry' : 'retries'}`
       : '';
   const rawReason = localProxyUnreachable
@@ -576,8 +576,35 @@ export function buildPiProxyFailureLogData(
 }
 
 /**
- * Retries transient pre-header upstream connect errors transparently on accepted
- * continuation turns while respecting retry budgets and abort signals.
+ * Evaluates whether a pre-header upstream retry is permitted under active
+ * step/run retry budgets and cancellation/tool-flight guards.
+ *
+ * First-hop (`accepted === false`) requests allow bounded connect retries
+ * (`MAX_FIRST_HOP_CONNECT_RETRIES`) for transient socket/transport drops while
+ * leaving HTTP `5xx` and pre-output SSE retries to accepted continuation hops
+ * so initial HTTP `502` responses continue fast dispatch-level failover.
+ */
+export function canRetryPreHeaderStep(params: {
+  kind: 'connect' | 'http_or_sse';
+  accepted: boolean;
+  closed: boolean;
+  aborted: boolean;
+  inFlightToolCalls: number;
+  transientStepRetries: number;
+  transientRunRetries: number;
+}): boolean {
+  if (params.closed || params.aborted || params.inFlightToolCalls > 0) return false;
+  if (params.transientRunRetries >= MAX_TRANSIENT_RUN_RETRIES) return false;
+  if (params.kind === 'http_or_sse') {
+    return params.accepted && params.transientStepRetries < MAX_TRANSIENT_STEP_RETRIES;
+  }
+  const stepLimit = params.accepted ? MAX_TRANSIENT_STEP_RETRIES : MAX_FIRST_HOP_CONNECT_RETRIES;
+  return params.transientStepRetries < stepLimit;
+}
+
+/**
+ * Retries transient pre-header upstream connect errors transparently while
+ * respecting retry budgets and abort signals.
  */
 export async function runWithPreHeaderTransientRetry<T>(params: {
   run: () => Promise<T>;

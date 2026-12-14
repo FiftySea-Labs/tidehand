@@ -53,12 +53,7 @@ import {
 import { dispatchPiProxyUpstreamWithRetry, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
-import {
-  buildPiProxyFailureLogData,
-  classifyPiProxyStreamFailure,
-  MAX_TRANSIENT_RUN_RETRIES,
-  MAX_TRANSIENT_STEP_RETRIES,
-} from './stream-resilience';
+import { buildPiProxyFailureLogData, canRetryPreHeaderStep, classifyPiProxyStreamFailure } from './stream-resilience';
 import { unwrapDeferredToolCall } from '../tools/redaction';
 import { resolveToolEffectClass } from './tool-effect';
 import {
@@ -917,6 +912,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             canonId,
           )
         : [];
+      const canRetryKind = (kind: 'connect' | 'http_or_sse') =>
+        canRetryPreHeaderStep({
+          kind,
+          accepted,
+          closed,
+          aborted: upstreamSignal.aborted,
+          inFlightToolCalls,
+          transientStepRetries,
+          transientRunRetries,
+        });
       const dispatched = await dispatchPiProxyUpstreamWithRetry({
         dispatchParams: {
           input: effectiveInput,
@@ -936,13 +941,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           upstreamSignal,
           accepted,
         },
-        canRetry: () =>
-          accepted &&
-          !closed &&
-          !upstreamSignal.aborted &&
-          inFlightToolCalls === 0 &&
-          transientStepRetries < MAX_TRANSIENT_STEP_RETRIES &&
-          transientRunRetries < MAX_TRANSIENT_RUN_RETRIES,
+        canRetry: () => canRetryKind('http_or_sse'),
+        canRetryConnect: () => canRetryKind('connect'),
         consumeRetryBudget: () => {
           transientStepRetries += 1;
           transientRunRetries += 1;
@@ -956,7 +956,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
               : kind === 'http'
                 ? 'Retrying transient upstream HTTP server error before response headers'
                 : 'Retrying transient pre-output SSE server error before committing headers';
-          piProxyLogger.warn(msg, { protocol, modelId: input.modelId, ...meta }, activeLogContext);
+          piProxyLogger.warn(msg, { protocol, modelId: input.modelId, accepted, ...meta }, activeLogContext);
         },
         onActivity: options.onActivity,
       });

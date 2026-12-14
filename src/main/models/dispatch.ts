@@ -421,10 +421,7 @@ export async function dispatch(
         : rawTools;
     const tools = filterRedundantHostTools(webDedupedTools, executionProfile, effectiveHarness);
     const identity = destination(connection);
-    attempted.add(candidate.key);
-    const fromConnection = lastConnection?.id ?? previous?.connectionId;
-    lastConnection = connection;
-    if (!snapshot.autoFallback && attempted.size > 1) break;
+    if (!snapshot.autoFallback && attempted.size > 0 && !attempted.has(candidate.key)) break;
     if (
       !snapshot.autoFallback &&
       selection.kind !== 'direct' &&
@@ -433,6 +430,9 @@ export async function dispatch(
       candidate.connectionId !== snapshot.effective?.candidates.find((item) => item.enabled)?.connectionId
     )
       break;
+    attempted.add(candidate.key);
+    const fromConnection = lastConnection?.id ?? previous?.connectionId;
+    lastConnection = connection;
 
     const fresh = latest(candidate, next);
     if (fresh.status === 'ineligible') throw new HostError(fresh.reason ?? 'MODEL_CANDIDATE_UNAVAILABLE');
@@ -1149,7 +1149,9 @@ export async function dispatch(
       ) {
         if (
           !requiresVerification &&
-          (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' || effectiveCode === 'MODEL_CONTENT_FILTERED')
+          (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ||
+            effectiveCode === 'MODEL_CONTENT_FILTERED' ||
+            effectiveCode === 'MODEL_STREAM_INTERRUPTED')
         ) {
           const fallback = tryScheduleMidTurnFallback(effectiveDiagDetails);
           if (fallback.continued) continue;
