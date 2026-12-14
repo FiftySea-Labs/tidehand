@@ -54,13 +54,22 @@ function isPlainRecord(value: unknown): value is Data {
  * - Maps legacy tone aliases (`slate`/`forest`/`graphite`) onto the canonical 8 tones.
  */
 export function prepareBotAvatarToolArgs(toolName: string, rawInput: unknown): unknown {
-  if (!isPlainRecord(rawInput)) {
+  let rootInput: unknown = rawInput;
+  if (typeof rootInput === 'string' && rootInput.trim().startsWith('{')) {
+    try {
+      const parsedRoot = JSON.parse(rootInput.trim());
+      if (isPlainRecord(parsedRoot)) rootInput = parsedRoot;
+    } catch {
+      return rawInput;
+    }
+  }
+  if (!isPlainRecord(rootInput)) {
     return rawInput;
   }
-  let nextInput: Data = rawInput;
-  if (typeof rawInput.avatarColor === 'string') {
-    const canonicalColor = normalizeAvatarTone(rawInput.avatarColor);
-    if (canonicalColor && canonicalColor !== rawInput.avatarColor) {
+  let nextInput: Data = rootInput;
+  if (typeof rootInput.avatarColor === 'string') {
+    const canonicalColor = normalizeAvatarTone(rootInput.avatarColor);
+    if (canonicalColor && canonicalColor !== rootInput.avatarColor) {
       nextInput = { ...nextInput, avatarColor: canonicalColor };
     }
   }

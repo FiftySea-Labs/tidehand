@@ -421,6 +421,78 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
       });
       assert.equal((bots.get(createdEmoji.botId).avatar as Data).id, 'breaker');
 
+      // 4b. Additional contract paths: default 'coral' fallback when both tone & avatarColor omitted,
+      //     update_bot inheriting existing BOT tone, string version "2", image branch without version/tone,
+      //     and top-level stringified JSON payload with legacy version + tone aliases.
+      const createdDefaultTone = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: {
+          name: 'Default Tone Bot',
+          role: 'Fallback tone specialist',
+          avatar: { kind: 'emoji', emoji: '🧭' },
+        },
+      })) as { botId: string };
+      assert.deepEqual(bots.get(createdDefaultTone.botId).avatar, {
+        kind: 'emoji',
+        version: 2,
+        emoji: '🧭',
+        tone: 'coral',
+      });
+
+      const createdImageAsset = 'a'.repeat(64);
+      const createdImage = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: {
+          name: 'Image Bot',
+          role: 'Image specialist',
+          avatarColor: 'teal',
+          avatar: { kind: 'image', assetId: createdImageAsset, mimeType: 'image/webp' },
+        },
+      })) as { botId: string };
+      assert.deepEqual(bots.get(createdImage.botId).avatar, {
+        kind: 'image',
+        version: 2,
+        assetId: createdImageAsset,
+        mimeType: 'image/webp',
+        tone: 'teal',
+      });
+
+      // update_bot omitting tone inherits existing BOT tone ('teal') and accepts string version "2"
+      await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'update_bot',
+        input: {
+          botId: createdImage.botId,
+          avatar: { kind: 'emoji', version: '2', emoji: '🧪' },
+        },
+      });
+      assert.deepEqual(bots.get(createdImage.botId).avatar, {
+        kind: 'emoji',
+        version: 2,
+        emoji: '🧪',
+        tone: 'teal',
+      });
+
+      // Top-level stringified JSON input (e.g. Codex/MCP bridge) still runs prepareBotAvatarToolArgs
+      const createdFromTopLevelJson = (await executeBotLifecycleTool({
+        ...baseDeps,
+        name: 'create_bot',
+        input: JSON.stringify({
+          name: 'Stringified Root Bot',
+          role: 'Bridge specialist',
+          avatarColor: 'forest',
+          avatar: { kind: 'emoji', version: 2, emoji: '🦊', tone: 'slate' },
+        }) as unknown as Data,
+      })) as { botId: string };
+      assert.deepEqual(bots.get(createdFromTopLevelJson.botId).avatar, {
+        kind: 'emoji',
+        version: 2,
+        emoji: '🦊',
+        tone: 'cobalt',
+      });
+
       // 5. Unsupported explicit version and multi-grapheme emoji throw structured INVALID_TOOL_ARGUMENTS
       await assert.rejects(
         () =>

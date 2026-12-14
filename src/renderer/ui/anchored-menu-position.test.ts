@@ -159,4 +159,7 @@ test('resolveAnchoredPortalResizeAction and isRectIntersectingBounds keep dialog
   assert.equal(isRectIntersectingBounds({ top: 10, bottom: 40, left: 900, right: 930 }, viewport), true);
   assert.equal(isRectIntersectingBounds({ top: -60, bottom: -10, left: 900, right: 930 }, viewport), false);
   assert.equal(isRectIntersectingBounds({ top: 820, bottom: 850, left: 900, right: 930 }, viewport), false);
+  // Zero-area rects (e.g. collapsed 0px-wide inspector column) must not count as visible.
+  assert.equal(isRectIntersectingBounds({ top: 10, bottom: 40, left: 900, right: 900 }, viewport), false);
+  assert.equal(isRectIntersectingBounds({ top: 10, bottom: 10, left: 900, right: 930 }, viewport), false);
 });

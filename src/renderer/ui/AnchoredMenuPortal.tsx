@@ -122,12 +122,36 @@ export function AnchoredMenuPortal(
         props.onClose();
         anchorEl?.focus({ preventScroll: true });
       };
+      const isAnchorElementVisible = (el: HTMLElement | null | undefined, scrollContainer?: Element): boolean => {
+        if (!el?.isConnected) return false;
+        if (el.closest('[inert]')) return false;
+        if (typeof getComputedStyle === 'function' && getComputedStyle(el).visibility === 'hidden') {
+          return false;
+        }
+        const anchorRect = el.getBoundingClientRect();
+        const viewportBounds = {
+          top: 0,
+          left: 0,
+          right: window.innerWidth,
+          bottom: window.innerHeight,
+        };
+        if (!isRectIntersectingBounds(anchorRect, viewportBounds)) return false;
+        if (scrollContainer) {
+          const containerRect = scrollContainer.getBoundingClientRect();
+          if (!isRectIntersectingBounds(anchorRect, containerRect)) return false;
+        }
+        return true;
+      };
       const onScroll = (event: Event) => {
         const target = event.target;
         const targetNode = target instanceof Node ? target : null;
         const isInsideMenu = Boolean(targetNode && menuRef?.contains(targetNode));
         const isRootScroll =
-          target === window || target === document || target === document.documentElement || target === document.body;
+          target === event.currentTarget ||
+          target === window ||
+          target === document ||
+          target === document.documentElement ||
+          target === document.body;
         const hasAnchorEl = !anchorPoint && Boolean(anchorEl);
         const anchorInsideTarget = Boolean(hasAnchorEl && anchorEl && targetNode?.contains(anchorEl));
         let anchorPointInsideTarget: boolean | undefined;
@@ -149,27 +173,10 @@ export function AnchoredMenuPortal(
         });
         if (action === 'ignore') return;
         if (action === 'reposition') {
-          if (!anchorEl?.isConnected) {
+          const container = !isRootScroll && target instanceof Element ? target : undefined;
+          if (!isAnchorElementVisible(anchorEl, container)) {
             props.onClose();
             return;
-          }
-          const anchorRect = anchorEl.getBoundingClientRect();
-          const viewportBounds = {
-            top: 0,
-            left: 0,
-            right: window.innerWidth,
-            bottom: window.innerHeight,
-          };
-          if (!isRectIntersectingBounds(anchorRect, viewportBounds)) {
-            props.onClose();
-            return;
-          }
-          if (!isRootScroll && target instanceof Element) {
-            const containerRect = target.getBoundingClientRect();
-            if (!isRectIntersectingBounds(anchorRect, containerRect)) {
-              props.onClose();
-              return;
-            }
           }
           reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
           return;
@@ -182,6 +189,10 @@ export function AnchoredMenuPortal(
           anchorConnected: Boolean(!anchorPoint && anchorEl?.isConnected),
         });
         if (action === 'reposition') {
+          if (!isAnchorElementVisible(anchorEl)) {
+            props.onClose();
+            return;
+          }
           reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
           return;
         }

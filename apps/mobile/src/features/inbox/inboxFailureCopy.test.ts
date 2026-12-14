@@ -17,12 +17,27 @@ test('formatInboxRunFailureMessage localizes legacy-host failed_bot_turn and fai
     },
   };
   const zhLoop = formatInboxRunFailureMessage(loopItem, 'zh-CN');
-  assert.ok(zhLoop && !zhLoop.includes('MODEL_TOOL_LOOP_DETECTED'));
-  assert.match(zhLoop, /连续 3 次传入无效工具参数/u);
+  assert.ok(zhLoop && !zhLoop.includes('MODEL_TOOL_LOOP_DETECTED') && !zhLoop.includes('http_request'));
+  assert.match(zhLoop, /向「请求网络接口」传入无效参数/u);
 
   const enLoop = formatInboxRunFailureMessage(loopItem, 'en');
-  assert.ok(enLoop && !enLoop.includes('MODEL_TOOL_LOOP_DETECTED'));
-  assert.match(enLoop, /3 times|invalid tool arguments/iu);
+  assert.ok(enLoop && !enLoop.includes('MODEL_TOOL_LOOP_DETECTED') && !enLoop.includes('http_request'));
+  assert.match(enLoop, /"HTTP request"/u);
+
+  // Unknown raw toolName without explicit toolLabel falls back to unnamed contract copy (never leaks raw name).
+  const unknownToolLoop = {
+    ...loopItem,
+    payload: {
+      error: 'MODEL_TOOL_LOOP_DETECTED',
+      errorDetail: {
+        errRef: 'runtime/MODEL_TOOL_LOOP_DETECTED',
+        toolLoop: { kind: 'contract', count: 3, toolName: 'custom_internal_tool_xyz' },
+      },
+    },
+  };
+  const zhUnknownLoop = formatInboxRunFailureMessage(unknownToolLoop, 'zh-CN');
+  assert.ok(zhUnknownLoop && !zhUnknownLoop.includes('custom_internal_tool_xyz'));
+  assert.match(zhUnknownLoop, /连续 3 次传入无效工具参数/u);
 
   const streamItem = {
     kind: 'failed_flow_run',

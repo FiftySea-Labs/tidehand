@@ -103,9 +103,11 @@ export function resolveAnchoredPortalResizeAction(params: {
 }
 
 /**
- * Returns whether an anchor rect still intersects the visible bounds (viewport or its
- * scrolling container).
+ * Returns whether an anchor rect has positive visible area and intersects the visible
+ * bounds (viewport or its scrolling container). Rejects zero-area rects produced by
+ * collapsed columns (e.g. a 0px-wide closed inspector).
  */
 export function isRectIntersectingBounds(rect: RectLike, bounds: RectLike): boolean {
+  if (rect.right <= rect.left || rect.bottom <= rect.top) return false;
   return rect.bottom > bounds.top && rect.top < bounds.bottom && rect.right > bounds.left && rect.left < bounds.right;
 }

@@ -28,7 +28,7 @@ Production diagnostics surfaced two user-facing issues across TideHand's built-i
 
 - Remove internal `version` from the advertised `botAvatarConfigSchema` variants (`preset`, `emoji`, `initials`, `image`) so LLM schemas never expose `version` or `const: 2`, and omit redundant `tone` from the `preset` branch (presets always own their palette via `presetAvatar(id)`).
 - Backward compatibility (`src/main/domains/bots/avatar-tool-input.ts`): `prepareBotAvatarToolArgs()` runs before strict Zod parsing to:
-  - Parse stringified JSON `avatar` objects if needed, transparently strip compatible `avatar.version === 2` (or `"2"`), and reject unsupported explicit version values (e.g., `version: 1` or `99`) with a clear `INVALID_TOOL_ARGUMENTS` error.
+  - Parse stringified JSON at either the top-level tool arguments or nested `avatar` level if needed, transparently strip compatible `avatar.version === 2` (or `"2"`), and reject unsupported explicit version values (e.g., `version: 1` or `99`) with a clear `INVALID_TOOL_ARGUMENTS` error.
   - Strip redundant `tone` when `kind === 'preset'`.
   - Normalize legacy tone aliases (`slate` -> `cobalt`, `forest` -> `sage`, `graphite` -> `ink`) on both `avatar.tone` and `avatarColor` so the advertised schema stays compact on the canonical 8 tones (`AVATAR_TONE_IDS`) while remaining backward-compatible.
 - Make `tone` optional on `emoji`, `initials`, and `image`, falling back to normalized `avatarColor` or `'coral'` on `create_bot`, and to the existing BOT's resolved tone on `update_bot`.
@@ -46,9 +46,9 @@ Production diagnostics surfaced two user-facing issues across TideHand's built-i
 
 - In `src/main/runtime/run-error-detail.ts`, `resolveToolLoopLabel(toolName, explicitLabel, steps)`:
   - Preserve any explicit `toolLabel`.
-  - Look up `step.label` from `steps` when `toolName` is an opaque MCP tool identifier (`/^mcp_[0-9a-f]{16,}$/iu`), preserving human-readable MCP server/tool labels such as `Notion · notion-create-file-upload`.
-  - Do NOT substitute an instance-specific `step.label` (e.g., `Create BOT: 瓦里斯`, `Read README.md`) for non-opaque built-in tool names.
-- Export `formatBuiltinToolLabel(toolName, locale)` from `packages/i18n/src/execution-format.ts` backed by `BUILTIN_TOOL_LABELS`.
+  - Look up `step.label` from `steps` when `toolName` is an MCP tool identifier (`/^mcp_[0-9a-f]{16,}$/iu` or `mcp__<server>__<tool>`), preserving human-readable MCP server/tool labels such as `Notion · notion-create-file-upload`.
+  - Do NOT substitute an instance-specific `step.label` (e.g., `Create BOT: 瓦里斯`, `Read README.md`) for non-MCP built-in tool names.
+- Export `lookupBuiltinToolLabel(rawName, locale)` from `packages/i18n/src/execution-format.ts` backed by `BUILTIN_TOOL_LABELS` (including `invoke_flow_tool`, `start_side_task`, `session_start_new`, `session_manage`, `propose_skill_learning`) plus `browser_*`, `cua_*`, and `mcp__<server>__<tool>` formatting.
 - In `packages/i18n/src/error-mapper.ts`, update `resolveReadableToolLoopLabel(toolLoop, locale, options)` so that when `toolLabel` is absent:
   - Known built-in tool names resolve to their localized human-readable label (e.g., `create_bot` -> `创建助手` in `zh-CN`, `Create BOT` in `en`), while unknown raw tool identifiers still respect `allowRawToolName: false`.
   - Explicit/MCP `toolLabel` continues to take precedence.
@@ -58,9 +58,10 @@ Production diagnostics surfaced two user-facing issues across TideHand's built-i
 - Extract pure decision helpers in `src/renderer/ui/anchored-menu-position.ts`:
   - `resolveAnchoredPortalScrollAction(...)`:
     - Returns `'ignore'` when the scroll event originates inside `menuRef`.
-    - When `anchorEl` is present: returns `'ignore'` whenever `target` is a non-root DOM node that does NOT contain `anchorEl` (e.g., `.entity-scroll` auto-scrolling during streaming while `anchorEl` sits in `.inspector-header`). When an ancestor of `anchorEl` or the root document scrolls, returns `'reposition'` for `role === 'dialog'` (closing only if the anchor is disconnected or scrolled completely out of the viewport) and `'close'` for `role === 'menu'`.
+    - Treats `target === event.currentTarget` (as well as `window` / `document` / `documentElement` / `body`) as a root scroll so cross-realm / Vitest jsdom `window` scroll events are classified accurately.
+    - When `anchorEl` is present: returns `'ignore'` whenever `target` is a non-root DOM node that does NOT contain `anchorEl` (e.g., `.entity-scroll` auto-scrolling during streaming while `anchorEl` sits in `.inspector-header`). When an ancestor of `anchorEl` or the root document scrolls, returns `'reposition'` for `role === 'dialog'` (closing if the anchor is disconnected, inside `[inert]`, `visibility: hidden`, zero-area, or scrolled out of bounds) and `'close'` for `role === 'menu'`.
     - When only `anchorPoint` is present (context menu): returns `'ignore'` when `target` is a non-root element whose bounding rect does not contain `anchorPoint`, and `'close'` otherwise.
-  - `resolveAnchoredPortalResizeAction(...)`: returns `'reposition'` when `role === 'dialog'` and `anchorEl` is connected, otherwise `'close'`.
+  - `resolveAnchoredPortalResizeAction(...)`: returns `'reposition'` when `role === 'dialog'` and `anchorEl` is connected (subject to the same anchor visibility / non-zero viewport intersection check so collapsing the inspector closes the popover cleanly), otherwise `'close'`.
 - Wire these helpers into `src/renderer/ui/AnchoredMenuPortal.tsx`.
 
 ### 5. System Skills Synchronization
