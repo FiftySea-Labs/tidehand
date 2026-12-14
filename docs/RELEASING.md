@@ -42,8 +42,8 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
 
 - **Trigger**: **Actions → Mobile Release (Android & iOS) → Run workflow** (`platform: both | android | ios`).
 - **Android assets uploaded to `mobile-vX.Y.Z`**:
-  - `preview`: signed `tidehand-mobile-<version>-android-preview.apk` + `.sha256` (staging OTA/telemetry + in-app APK self-update permission)
-  - `production-apk`: signed `tidehand-mobile-<version>-android-production-apk.apk` + `.sha256` (Android-only direct-install APK using production OTA/telemetry + in-app APK self-update permission; not for iOS or Google Play submission)
+  - `preview`: signed `tidehand-mobile-<version>-android-preview.apk` + `.sha256` (v1 + v2 + v3 APK signing verified by `scripts/android-apk-release.ts`, staging OTA/telemetry + in-app APK self-update permission)
+  - `production-apk`: signed `tidehand-mobile-<version>-android-production-apk.apk` + `.sha256` (Android-only direct-install APK with v1 + v2 + v3 signing verified by `scripts/android-apk-release.ts`, production OTA/telemetry + in-app APK self-update permission; not for iOS or Google Play submission)
   - `production`: `tidehand-mobile-<version>-android-production.aab` + `.sha256` (Google Play App Bundle without `REQUEST_INSTALL_PACKAGES`; optional Google Play internal track submission via `submit_stores: true`)
 - **iOS assets uploaded to `mobile-vX.Y.Z`**:
   - Always uploads a clean **unsigned IPA** (`tidehand-mobile-<version>-ios-<profile>-unsigned.ipa` + `.sha256`) with zero Apple signing/provisioning artifacts:

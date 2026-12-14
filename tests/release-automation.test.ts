@@ -4,6 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import {
+  assertRequiredApksignerSchemes,
+  parseApksignerCertDigests,
+  parseApksignerSchemes,
+} from '../scripts/android-apk-release';
 import { decodeAppleApiKeyPem, materializeAppleApiKey } from '../scripts/materialize-apple-api-key.mjs';
 import { packageUnsignedIosIpa } from '../scripts/package-unsigned-ios-ipa.mjs';
 import {
@@ -304,4 +309,33 @@ test('materializeAppleApiKey decodes raw PEM and base64 secrets to a 0600 file a
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
+});
+
+test('parseApksignerSchemes and assertRequiredApksignerSchemes enforce v1 + v2 + v3 Android APK signatures', () => {
+  const fullVerbose = [
+    'Verifies',
+    'Verified using v1 scheme (JAR signing): true',
+    'Verified using v2 scheme (APK Signature Scheme v2): true',
+    'Verified using v3 scheme (APK Signature Scheme v3): true',
+    'Verified using v3.1 scheme (APK Signature Scheme v3.1): false',
+    'Signer #1 certificate DN: CN=TideHand, OU=Mobile, O=FiftySea, C=CN',
+    'Signer #1 certificate SHA-256 digest: 92540abe09312dc27daccb6410e38223d6dadd89ceede22c8a77d54873138285',
+  ].join('\n');
+
+  const schemes = parseApksignerSchemes(fullVerbose);
+  assert.deepEqual(schemes, { v1: true, v2: true, v3: true });
+  assert.doesNotThrow(() => assertRequiredApksignerSchemes(schemes));
+  assert.deepEqual(parseApksignerCertDigests(fullVerbose), [
+    '92540abe09312dc27daccb6410e38223d6dadd89ceede22c8a77d54873138285',
+  ]);
+
+  const v2OnlyVerbose = [
+    'Verifies',
+    'Verified using v1 scheme (JAR signing): false',
+    'Verified using v2 scheme (APK Signature Scheme v2): true',
+    'Verified using v3 scheme (APK Signature Scheme v3): false',
+  ].join('\n');
+  const v2Only = parseApksignerSchemes(v2OnlyVerbose);
+  assert.deepEqual(v2Only, { v1: false, v2: true, v3: false });
+  assert.throws(() => assertRequiredApksignerSchemes(v2Only), /missing required signing scheme\(s\): v1, v3/);
 });

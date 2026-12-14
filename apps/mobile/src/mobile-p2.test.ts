@@ -91,6 +91,16 @@ test('M07/M14 P2: Expo config plugins apply Android R8/LAN security and idempote
   );
   assert.ok(upgraded.includes('proguard-android-optimize.txt'));
 
+  const withSigningOnce = androidPlugin.enableFullApkSigningSchemes(
+    'android {\n  signingConfigs {\n    debug {}\n  }\n}\n',
+  );
+  assert.ok(withSigningOnce.includes('signingConfigs.configureEach'));
+  assert.ok(withSigningOnce.includes("signingConfig.name == 'release'"));
+  assert.ok(withSigningOnce.includes('signingConfig.enableV1Signing = true'));
+  assert.ok(withSigningOnce.includes('signingConfig.enableV2Signing = true'));
+  assert.ok(withSigningOnce.includes('signingConfig.enableV3Signing = true'));
+  assert.equal(androidPlugin.enableFullApkSigningSchemes(withSigningOnce), withSigningOnce);
+
   const netXml = androidPlugin.buildNetworkSecurityConfigXml();
   assert.ok(netXml.includes('<base-config cleartextTrafficPermitted="true" />'));
   assert.ok(netXml.includes('<domain-config cleartextTrafficPermitted="false">'));
