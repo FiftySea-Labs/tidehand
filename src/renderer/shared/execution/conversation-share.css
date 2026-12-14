@@ -74,6 +74,16 @@
   line-height: 1.3;
 }
 
+/* Preserve right-aligned column layout and 4px bubble-to-actions gap in normal mode */
+.message-user-row > .share-row-content {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
 /* Multi-select rows inside transcripts */
 .message-bot.is-share-selecting,
 .message-user-row.is-share-selecting {
@@ -95,17 +105,23 @@
   justify-content: space-between;
 }
 
-.message-user-row.is-share-selecting .share-row-content {
+.message-user-row.is-share-selecting > .share-row-content {
   flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  width: auto;
+  pointer-events: none;
 }
 
 .message-bot.is-share-selecting .message-copy {
   flex: 1;
   min-width: 0;
+  pointer-events: none;
+}
+
+.message-bot.is-share-unselectable,
+.message-user-row.is-share-unselectable {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
 }
 
 .message-bot.is-share-selecting:hover,

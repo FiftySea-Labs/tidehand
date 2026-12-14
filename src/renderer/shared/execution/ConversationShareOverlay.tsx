@@ -3,10 +3,11 @@ import {
   buildConversationShareHtml,
   renderMentionDisplayText,
 } from '@tidehand/composer-kit';
-import { type Accessor, createEffect, createMemo, createSignal, Show } from 'solid-js';
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import {
   buildDesktopShareCardMessages,
   copyPngBlobToClipboard,
@@ -63,13 +64,25 @@ export function createDesktopConversationShare(options: {
   const [previewResult, setPreviewResult] = createSignal<DesktopSharePngResult | undefined>(undefined);
   const [copiedImage, setCopiedImage] = createSignal(false);
   let renderSeq = 0;
+  let activeAbort: AbortController | undefined;
 
-  createEffect(options.resetKey, () => {
+  const abortActiveRender = () => {
+    renderSeq += 1;
+    activeAbort?.abort();
+    activeAbort = undefined;
+  };
+
+  onCleanup(abortActiveRender);
+
+  createKeyedEffect(options.resetKey, () => {
+    abortActiveRender();
     setSelectMode(false);
     setSelectedIds([]);
     setPreviewOpen(false);
+    setPreviewLoading(false);
     setPreviewResult(undefined);
     setPreviewError(undefined);
+    setCopiedImage(false);
   });
 
   const allShareableIds = createMemo(() => options.messages().map((m) => m.id));
@@ -117,14 +130,17 @@ export function createDesktopConversationShare(options: {
     const chosen = options.messages().filter((m) => idSet.has(m.id));
     if (chosen.length === 0) return;
 
-    const seq = ++renderSeq;
+    abortActiveRender();
+    const seq = renderSeq;
+    const abortController = new AbortController();
+    activeAbort = abortController;
     setPreviewLoading(true);
     setPreviewError(undefined);
     setCopiedImage(false);
 
     try {
       const cardMessages = await buildDesktopShareCardMessages(chosen);
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || abortController.signal.aborted) return;
       const html = buildConversationShareHtml({
         selectedMessages: cardMessages,
         allShareableIds: allShareableIds(),
@@ -133,23 +149,26 @@ export function createDesktopConversationShare(options: {
         brandName: t('common.appName'),
         conversationTitle: options.conversationTitle(),
       });
-      const result = await renderShareHtmlToPngBlob(html, DESKTOP_SHARE_CARD_WIDTH, 2);
-      if (seq !== renderSeq) return;
+      const result = await renderShareHtmlToPngBlob(html, DESKTOP_SHARE_CARD_WIDTH, 2, abortController.signal);
+      if (seq !== renderSeq || abortController.signal.aborted) return;
       setPreviewResult(result);
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || abortController.signal.aborted) return;
       const code = err instanceof Error ? err.message : '';
+      if (code === 'SHARE_EXPORT_ABORTED') return;
       setPreviewResult(undefined);
       setPreviewError(code === 'SHARE_CONTENT_TOO_LARGE' ? t('common.share.tooLarge') : t('common.share.failed'));
     } finally {
       if (seq === renderSeq) {
+        if (activeAbort === abortController) activeAbort = undefined;
         setPreviewLoading(false);
       }
     }
   }
 
   function openPreview() {
-    if (selectedIds().length === 0) return;
+    const idSet = selectedSet();
+    if (!options.messages().some((m) => idSet.has(m.id))) return;
     const initialMode = detectCurrentDesktopColorMode();
     setPreviewThemeSignal(initialMode);
     setPreviewOpen(true);
@@ -157,7 +176,7 @@ export function createDesktopConversationShare(options: {
   }
 
   function closePreview() {
-    renderSeq += 1;
+    abortActiveRender();
     setPreviewOpen(false);
     setPreviewLoading(false);
     setPreviewError(undefined);

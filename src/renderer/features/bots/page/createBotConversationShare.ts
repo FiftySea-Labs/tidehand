@@ -61,7 +61,7 @@ export function createBotConversationShare(options: {
   return createDesktopConversationShare({
     messages: shareableMessages,
     conversationTitle: () => options.session()?.title ?? options.bot().name,
-    resetKey: options.sessionId,
+    resetKey: () => `${options.bot().id}:${options.sessionId() ?? ''}`,
     onNotice: options.onNotice,
   });
 }

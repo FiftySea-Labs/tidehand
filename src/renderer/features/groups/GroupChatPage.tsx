@@ -406,7 +406,7 @@ export function GroupChatPage(props: {
     messages: shareableMessages,
     conversationTitle: () =>
       (sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title ?? props.groupChat.name,
-    resetKey: selectedSessionId,
+    resetKey: () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
     onNotice: (text) => toast.neutral(text),
   });
 
@@ -538,7 +538,8 @@ export function GroupChatPage(props: {
                 });
                 const isExpanded = () => Boolean(expandedUserIds()[msg.id]);
                 const isCollapsed = () => foldInfo.shouldCollapse && !isExpanded();
-                const isShareSelecting = () => groupShare.selectMode();
+                const canShareUser = Boolean(msg.text.trim() || msg.attachments?.length);
+                const isShareSelecting = () => groupShare.selectMode() && canShareUser;
                 const isShareSelected = () => groupShare.selectedSet().has(msg.id);
                 return (
                   <div
@@ -548,6 +549,7 @@ export function GroupChatPage(props: {
                         'is-menu-open': shareMenuMsgId() === msg.id,
                         'is-share-selecting': isShareSelecting(),
                         'is-share-selected': isShareSelecting() && isShareSelected(),
+                        'is-share-unselectable': groupShare.selectMode() && !canShareUser,
                       },
                     ]}
                     data-message-id={msg.id}
@@ -569,7 +571,7 @@ export function GroupChatPage(props: {
                         </Show>
                       </span>
                     </Show>
-                    <div class={isShareSelecting() ? 'share-row-content' : undefined}>
+                    <div class="share-row-content" inert={groupShare.selectMode() ? true : undefined}>
                       <div class="message-user">
                         <Show when={msg.replyPreview}>
                           {(quote) => (
@@ -611,7 +613,7 @@ export function GroupChatPage(props: {
                           />
                         </Show>
                       </div>
-                      <Show when={!isShareSelecting()}>
+                      <Show when={!groupShare.selectMode()}>
                         <div class="message-actions message-actions-user">
                           <button
                             type="button"
@@ -631,12 +633,14 @@ export function GroupChatPage(props: {
                               <Icon name="chat" />
                             </button>
                           </Show>
-                          <MessageSharePopoverButton
-                            alignEnd
-                            onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
-                            onShareText={() => groupShare.shareText(msg.text)}
-                            onShareLongImage={() => groupShare.startLongImage(msg.id)}
-                          />
+                          <Show when={canShareUser}>
+                            <MessageSharePopoverButton
+                              alignEnd
+                              onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                              onShareText={() => groupShare.shareText(msg.text)}
+                              onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                            />
+                          </Show>
                         </div>
                       </Show>
                     </div>
@@ -654,7 +658,8 @@ export function GroupChatPage(props: {
               const isFoldedBot = () => canFoldBot && Boolean(foldedBotIds()[msg.id]);
               const botSummary = canFoldBot ? buildAssistantFoldSummary(msg.text) : undefined;
 
-              const isShareSelecting = () => groupShare.selectMode();
+              const canShareBot = Boolean(msg.text.trim() || msg.attachments?.length);
+              const isShareSelecting = () => groupShare.selectMode() && canShareBot;
               const isShareSelected = () => groupShare.selectedSet().has(msg.id);
 
               return (
@@ -666,6 +671,7 @@ export function GroupChatPage(props: {
                       'is-menu-open': shareMenuMsgId() === msg.id,
                       'is-share-selecting': isShareSelecting(),
                       'is-share-selected': isShareSelecting() && isShareSelected(),
+                      'is-share-unselectable': groupShare.selectMode() && !canShareBot,
                     },
                   ]}
                   data-message-id={msg.id}
@@ -687,7 +693,7 @@ export function GroupChatPage(props: {
                       </Show>
                     </span>
                   </Show>
-                  <div class="message-copy">
+                  <div class="message-copy" inert={groupShare.selectMode() ? true : undefined}>
                     <Show
                       when={isFoldedBot() && botSummary}
                       fallback={
@@ -820,7 +826,7 @@ export function GroupChatPage(props: {
                         </For>
                       </div>
                     </Show>
-                    <Show when={!isShareSelecting()}>
+                    <Show when={!groupShare.selectMode()}>
                       <div class="message-actions">
                         <button
                           type="button"
@@ -850,11 +856,13 @@ export function GroupChatPage(props: {
                             <Icon name="refresh" />
                           </button>
                         </Show>
-                        <MessageSharePopoverButton
-                          onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
-                          onShareText={() => groupShare.shareText(msg.text)}
-                          onShareLongImage={() => groupShare.startLongImage(msg.id)}
-                        />
+                        <Show when={canShareBot}>
+                          <MessageSharePopoverButton
+                            onOpenChange={(open) => setShareMenuMsgId(open ? msg.id : undefined)}
+                            onShareText={() => groupShare.shareText(msg.text)}
+                            onShareLongImage={() => groupShare.startLongImage(msg.id)}
+                          />
+                        </Show>
                       </div>
                     </Show>
                   </div>

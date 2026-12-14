@@ -33,7 +33,7 @@ export interface MobileShareChoiceTarget {
  */
 export function isMobileBotMessageShareable(msg: MobileChatMessage): boolean {
   if (msg.role !== 'user' && msg.role !== 'assistant') return false;
-  if (msg.outboxStatus) return false;
+  if (msg.pending || msg.outboxEntryId || msg.outboxStatus) return false;
   if (msg.kind === 'compaction' || msg.kind === 'delegation_result') return false;
   return msg.text.trim().length > 0 || Boolean(msg.attachments?.length);
 }

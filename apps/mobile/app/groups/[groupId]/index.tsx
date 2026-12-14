@@ -417,6 +417,7 @@ export default function GroupChatScreen() {
 
   const { controller: groupShare, handleShareMessage: handleShareGroupMessage } = useMobileGroupConversationShare({
     messages,
+    groupId: decodedId,
     groupName: groupChat?.name,
     sessionTitle: activeSession?.title,
     sessionId: activeSessionId,
@@ -726,6 +727,7 @@ export default function GroupChatScreen() {
           <LegendList
             ref={listRef}
             data={messages as MobileGroupMessage[]}
+            extraData={groupShare.shareSelection}
             keyExtractor={groupMessageKeyExtractor}
             getItemType={groupMessageItemType}
             renderItem={renderMessage}

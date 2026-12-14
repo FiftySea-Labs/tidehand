@@ -116,3 +116,31 @@ test('buildConversationShareFilename formats clean timestamped PNG names', () =>
   const name = buildConversationShareFilename('My BOT!!', new Date(2026, 11, 14, 9, 5));
   assert.equal(name, 'my-bot-20261214-0905.png');
 });
+
+test('renderShareMarkdownHtml strips XML illegal control chars, handles markdown images, and respects closing fences', () => {
+  const html = renderShareMarkdownHtml(
+    [
+      'ANSI \u001b[31mred\u001b[0m and ![diagram](https://example.com/a.png)',
+      '```markdown',
+      '```ts nested info line should not close outer fence',
+      'const ok = true;',
+      '```',
+    ].join('\n'),
+  );
+  assert.equal(html.includes('\u001b'), false);
+  assert.equal(html.includes('!<span'), false);
+  assert.equal(html.includes('https://example.com/a.png'), false);
+  assert.ok(html.includes('diagram'));
+  assert.ok(html.includes('const ok = true;'));
+});
+
+test('buildConversationShareHtml declares font-family on .sh-stage and wraps foreignObject style in CDATA', () => {
+  const html = buildConversationShareHtml({
+    selectedMessages: [{ id: 'm1', role: 'assistant', senderName: 'Bot', text: 'Hello' }],
+    colors: LIGHT_COLORS,
+    width: 420,
+  });
+  assert.match(html, /\.sh-stage\{[^}]*font-family:/);
+  assert.ok(html.includes('<style><![CDATA['));
+  assert.ok(html.includes('x="0" y="0"'));
+});

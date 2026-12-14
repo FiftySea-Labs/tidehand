@@ -66,7 +66,7 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     messages: shareableMessages,
     conversationTitle: conversationTitle ?? botName,
     language,
-    resetKey: resolvedSessionId,
+    resetKey: `${botId ?? ''}:${resolvedSessionId ?? ''}`,
     onNotice: flashNotice,
   });
 

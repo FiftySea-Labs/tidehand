@@ -50,7 +50,6 @@ export const ShareSelectionBar = React.memo(function ShareSelectionBar(props: Sh
           haptic();
           onCancel();
         }}
-        disabled={busy}
         hitSlop={8}
         accessibilityRole="button"
         accessibilityLabel={tMobile(language, 'common.action.cancel')}

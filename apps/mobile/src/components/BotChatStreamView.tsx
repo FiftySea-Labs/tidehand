@@ -784,6 +784,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     <LegendList
       ref={props.listRef}
       data={props.messages as MobileChatMessage[]}
+      extraData={props.shareSelection}
       keyExtractor={messageKeyExtractor}
       getItemType={messageItemType}
       renderItem={renderMessage}

@@ -30,6 +30,20 @@ test('isMobileBotMessageShareable excludes system, compaction, delegation, outbo
     createdAt: 4,
     outboxStatus: 'queued_offline',
   };
+  const pendingMsg: MobileChatMessage = {
+    id: 'u4',
+    role: 'user',
+    text: 'Optimistic pending',
+    createdAt: 4,
+    pending: true,
+  };
+  const outboxEntryMsg: MobileChatMessage = {
+    id: 'u5',
+    role: 'user',
+    text: 'Outbox entry',
+    createdAt: 4,
+    outboxEntryId: 'ob-1',
+  };
   const systemMsg: MobileChatMessage = { id: 's1', role: 'system', text: 'Joined', createdAt: 5 };
   const compactionMsg: MobileChatMessage = {
     id: 'c1',
@@ -51,6 +65,8 @@ test('isMobileBotMessageShareable excludes system, compaction, delegation, outbo
   assert.equal(isMobileBotMessageShareable(botMsg), true);
   assert.equal(isMobileBotMessageShareable(attachOnly), true);
   assert.equal(isMobileBotMessageShareable(outboxMsg), false);
+  assert.equal(isMobileBotMessageShareable(pendingMsg), false);
+  assert.equal(isMobileBotMessageShareable(outboxEntryMsg), false);
   assert.equal(isMobileBotMessageShareable(systemMsg), false);
   assert.equal(isMobileBotMessageShareable(compactionMsg), false);
   assert.equal(isMobileBotMessageShareable(delegationMsg), false);

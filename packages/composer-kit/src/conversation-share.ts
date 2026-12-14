@@ -113,8 +113,16 @@ export function buildConversationShareFilename(prefix = 'tidehand-share', now = 
   return `${safePrefix}-${stamp}.png`;
 }
 
+// Strip XML 1.0 illegal control characters (e.g. ANSI ESC `\x1b`, NUL, form-feed)
+// so XMLSerializer -> SVG `<foreignObject>` never fails XML parsing.
+const XML_ILLEGAL_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+function stripXmlIllegalChars(value: string): string {
+  return value.replace(XML_ILLEGAL_CONTROL_RE, '');
+}
+
 function escapeHtml(value: string): string {
-  return value
+  return stripXmlIllegalChars(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -127,7 +135,9 @@ function escapeAttr(value: string): string {
 }
 
 function sanitizeCssValue(value: string): string {
-  return value.replace(/[;<>"{}]/g, '').trim();
+  return stripXmlIllegalChars(value)
+    .replace(/[;&'"<>{}\r\n]/g, '')
+    .trim();
 }
 
 function renderInlineMarkdownHtml(raw: string): string {
@@ -152,7 +162,7 @@ function renderInlineMarkdownHtml(raw: string): string {
         out += formatInlineText(segment.slice(cursor, absStart));
       }
       try {
-        const mml = latexToMathMl(mathMatch.tex, mathMatch.display ? 'block' : 'inline');
+        const mml = stripXmlIllegalChars(latexToMathMl(mathMatch.tex, mathMatch.display ? 'block' : 'inline'));
         out += mathMatch.display
           ? `<div class="sh-math-block">${mml}</div>`
           : `<span class="sh-math-inline">${mml}</span>`;
@@ -188,6 +198,10 @@ function renderInlineMarkdownHtml(raw: string): string {
 
 function formatInlineText(segment: string): string {
   let html = escapeHtml(segment);
+  // Markdown images ![alt](url) -> quiet alt chip/text (zero external image loads in offline PNG)
+  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string) =>
+    alt ? `<span class="sh-att-chip">${alt}</span>` : '',
+  );
   // Markdown links [label](url) -> styled underlined label (no external navigation in static PNG)
   html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string) => `<span class="sh-link">${label}</span>`);
   // Bold + italic ***text***
@@ -244,12 +258,14 @@ export function renderShareMarkdownHtml(markdown: string): string {
     const fenceMatch = /^(`{3,}|~{3,})([^\n]*)$/.exec(trimmed);
     if (fenceMatch) {
       const fence = fenceMatch[1]!;
+      const fenceChar = fence[0]!;
+      const closeFenceRe = new RegExp(`^\\${fenceChar}{${fence.length},}\\s*$`);
       const lang = (fenceMatch[2] ?? '').trim().split(/\s+/)[0] ?? '';
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length) {
         const cur = lines[i] ?? '';
-        if (cur.trim().startsWith(fence[0]!.repeat(fence.length))) {
+        if (closeFenceRe.test(cur.trim())) {
           i += 1;
           break;
         }
@@ -511,12 +527,15 @@ function buildExportBridgeScript(): string {
       var outW = Math.max(1, Math.ceil(width * effectiveScale));
       var outH = Math.max(1, Math.ceil(height * effectiveScale));
       var styles = Array.prototype.map.call(document.querySelectorAll('style'), function (s) {
-        return s.textContent || '';
+        return (s.textContent || '').replace(/]]>/g, ']]]]><![CDATA[>');
       }).join('\\n');
-      var bg = stage.getAttribute('data-bg') || '#ffffff';
-      var markup = new XMLSerializer().serializeToString(stage);
+      var rawBg = (stage.getAttribute('data-bg') || '#ffffff').replace(/[;&'"<>{}\\r\\n]/g, '').trim() || '#ffffff';
+      var xmlBg = rawBg.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+      var markup = new XMLSerializer()
+        .serializeToString(stage)
+        .replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]/g, '');
       var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + outW + '" height="' + outH + '" viewBox="0 0 ' + width + ' ' + height + '">' +
-        '<foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:' + width + 'px;background:' + bg + '"><style>' + styles + '</style>' + markup + '</div></foreignObject></svg>';
+        '<foreignObject x="0" y="0" width="' + width + '" height="' + height + '"><div xmlns="http://www.w3.org/1999/xhtml" style="width:' + width + 'px;background:' + xmlBg + '"><style><![CDATA[' + styles + ']]></style>' + markup + '</div></foreignObject></svg>';
       var img = new Image();
       img.onload = function () {
         try {
@@ -525,7 +544,7 @@ function buildExportBridgeScript(): string {
           canvas.height = outH;
           var ctx = canvas.getContext('2d');
           if (!ctx) throw new Error('canvas-context-missing');
-          ctx.fillStyle = bg;
+          ctx.fillStyle = rawBg;
           ctx.fillRect(0, 0, outW, outH);
           ctx.drawImage(img, 0, 0, outW, outH);
           var dataUrl = canvas.toDataURL('image/png');
@@ -598,10 +617,12 @@ export function buildConversationShareHtml(options: BuildConversationShareHtmlOp
     ? `<span class="sh-footer-meta">${escapeHtml(options.generatedAtLabel.trim())}</span>`
     : '';
 
+  const fontStack =
+    '-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
   const css = `
 *{box-sizing:border-box;}
-html,body{margin:0;padding:0;background:${bg};color:${text};font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;}
-.sh-stage{width:${width}px;padding:24px 22px 20px;background:${bg};color:${text};display:flex;flex-direction:column;gap:16px;}
+html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;}
+.sh-stage{width:${width}px;padding:24px 22px 20px;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;gap:16px;}
 .sh-header{padding-bottom:10px;border-bottom:1px solid ${border};}
 .sh-title{font-size:13px;font-weight:600;color:${textSecondary};letter-spacing:-0.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .sh-messages{display:flex;flex-direction:column;gap:18px;}

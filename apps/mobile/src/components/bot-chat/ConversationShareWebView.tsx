@@ -12,6 +12,7 @@ export interface ConversationShareExportResult {
 
 export interface ConversationShareWebViewHandle {
   exportPng: (html: string, scale?: number) => Promise<ConversationShareExportResult>;
+  cancel: () => void;
 }
 
 const SHARE_EXPORT_TIMEOUT_MS = 20_000;
@@ -63,6 +64,8 @@ export async function pruneConversationSharePngTemps(keepCount = MAX_RETAINED_TE
   }
 }
 
+let tempFileSeq = 0;
+
 /**
  * Writes a base64-encoded PNG to the app cache directory and prunes older exports.
  */
@@ -70,7 +73,11 @@ export async function writeConversationSharePngTemp(base64: string, prefix = 'ti
   const dir = getShareTempDir();
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   await pruneConversationSharePngTemps(MAX_RETAINED_TEMP_PNGS - 1);
-  const filename = buildConversationShareFilename(prefix);
+  const now = new Date();
+  tempFileSeq += 1;
+  const baseName = buildConversationShareFilename(prefix, now).replace(/\.png$/i, '');
+  const sec = String(now.getSeconds()).padStart(2, '0');
+  const filename = `${baseName}${sec}-${tempFileSeq}.png`;
   const targetUri = `${dir}${filename}`;
   await FileSystem.writeAsStringAsync(targetUri, base64, {
     encoding: FileSystem.EncodingType.Base64,
@@ -150,16 +157,23 @@ export const ConversationShareWebView = forwardRef<ConversationShareWebViewHandl
             setActiveJob({ key: seqRef.current, html });
           });
         },
+        cancel() {
+          if (pendingRef.current) {
+            settlePending({ ok: false, error: new Error('SHARE_EXPORT_CANCELLED') });
+          } else {
+            setActiveJob(null);
+          }
+        },
       }),
       [settlePending],
     );
 
     const triggerExportInWebView = useCallback(() => {
       const job = pendingRef.current;
-      if (!job || job.triggered) return;
+      if (!job || job.triggered || !webViewRef.current) return;
       job.triggered = true;
       const script = `window.__tidehandShareExportPng && window.__tidehandShareExportPng(${JSON.stringify(job.id)}, ${job.scale}); true;`;
-      webViewRef.current?.injectJavaScript(script);
+      webViewRef.current.injectJavaScript(script);
     }, []);
 
     const handleMessage = useCallback(
@@ -209,7 +223,9 @@ export const ConversationShareWebView = forwardRef<ConversationShareWebViewHandl
           key={activeJob.key}
           ref={webViewRef}
           source={{ html: activeJob.html }}
-          originWhitelist={['*']}
+          originWhitelist={['about:blank', 'data:*']}
+          mixedContentMode="never"
+          onShouldStartLoadWithRequest={(req) => req.url === 'about:blank' || req.url.startsWith('data:')}
           javaScriptEnabled
           domStorageEnabled={false}
           allowFileAccess={false}

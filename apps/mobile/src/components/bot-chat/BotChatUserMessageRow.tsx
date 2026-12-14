@@ -80,7 +80,11 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
   const handleMorePress = useCallback(() => onOpenMore(msg), [msg, onOpenMore]);
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
-  const canShareSelect = !msg.outboxStatus && (msg.text.trim().length > 0 || Boolean(msg.attachments?.length));
+  const canShareSelect =
+    !msg.pending &&
+    !msg.outboxEntryId &&
+    !msg.outboxStatus &&
+    (msg.text.trim().length > 0 || Boolean(msg.attachments?.length));
 
   return (
     <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>

@@ -92,9 +92,11 @@ export async function buildDesktopShareCardMessages(
     if (msg.attachments?.length) {
       cardAttachments = [];
       for (const att of msg.attachments) {
+        const owner =
+          att.owner ?? (att.botId ? { kind: 'bot' as const, id: att.botId } : undefined) ?? msg.attachmentOwner;
         if (
           !isImageAttachment(att) ||
-          !msg.attachmentOwner ||
+          !owner ||
           remainingBytes <= 0 ||
           (typeof att.bytes === 'number' && att.bytes > MAX_SINGLE_EMBEDDED_IMAGE_BYTES)
         ) {
@@ -103,7 +105,7 @@ export async function buildDesktopShareCardMessages(
         }
         try {
           const payload = await invoke<{ meta: AttachmentMeta; dataUrl?: string }>('attachments.read', {
-            owner: msg.attachmentOwner,
+            owner,
             attachmentId: att.id,
           });
           const dataUrl = payload?.dataUrl;
@@ -150,8 +152,17 @@ let shareFrameSeq = 0;
  * Renders a self-contained conversation share HTML document inside a hidden sandboxed
  * iframe and exports a crisp scaled PNG `Blob` + preview data URL.
  */
-export function renderShareHtmlToPngBlob(html: string, width: number, scale = 2): Promise<DesktopSharePngResult> {
+export function renderShareHtmlToPngBlob(
+  html: string,
+  width: number,
+  scale = 2,
+  signal?: AbortSignal,
+): Promise<DesktopSharePngResult> {
   return new Promise<DesktopSharePngResult>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('SHARE_EXPORT_ABORTED'));
+      return;
+    }
     if (typeof document === 'undefined' || !document.body) {
       reject(new Error('SHARE_DOM_UNAVAILABLE'));
       return;
@@ -174,9 +185,14 @@ export function renderShareHtmlToPngBlob(html: string, width: number, scale = 2)
     let settled = false;
     let requested = false;
 
+    const onAbort = () => {
+      fail(new Error('SHARE_EXPORT_ABORTED'));
+    };
+
     const cleanup = () => {
       clearTimeout(timer);
       window.removeEventListener('message', onMessage);
+      signal?.removeEventListener('abort', onAbort);
       iframe.remove();
     };
 
@@ -232,6 +248,7 @@ export function renderShareHtmlToPngBlob(html: string, width: number, scale = 2)
       fail(new Error('SHARE_EXPORT_TIMEOUT'));
     }, SHARE_EXPORT_TIMEOUT_MS);
 
+    signal?.addEventListener('abort', onAbort, { once: true });
     window.addEventListener('message', onMessage);
     iframe.addEventListener('load', () => {
       // Fallback trigger if the ready event fired before load settled.

@@ -10,6 +10,7 @@ import {
 } from '../../components/bot-chat/ConversationShareWebView';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import type { MobileGroupMessage } from '../groups/groupChatStore';
 import type { MobileChatAttachment } from './botChatStore';
 import { formatMobileMessageShareText } from './messageActionBarModel';
 import {
@@ -21,7 +22,6 @@ import {
   type MobileShareChoiceTarget,
   type MobileShareSelectionState,
 } from './mobileConversationShareModel';
-import type { MobileGroupMessage } from '../groups/groupChatStore';
 
 const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -31,7 +31,7 @@ export interface UseMobileConversationShareOptions {
   messages: readonly MobileShareableMessage[];
   conversationTitle?: string;
   language: MobileLanguage;
-  /** Session or thread key; changing it resets active multi-select mode. */
+  /** Entity + session key; changing it resets active multi-select mode and cancels in-flight exports. */
   resetKey?: string;
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
   onNotice: (text: string) => void;
@@ -47,11 +47,16 @@ export interface MobileConversationShareController {
   webViewRef: React.RefObject<ConversationShareWebViewHandle | null>;
   openShareChoice: (target: MobileShareChoiceTarget) => void;
   closeChoice: () => void;
+  handleChoiceDismiss: () => void;
   handleShareText: () => void;
   handleChooseLongImage: () => void;
   cancelSelection: () => void;
   toggleSelectAll: () => void;
   generateAndShareImage: (resolveImageUriOverride?: (att: MobileChatAttachment) => Promise<string | undefined>) => void;
+}
+
+function estimateBase64Bytes(base64Payload: string): number {
+  return Math.floor((base64Payload.length * 3) / 4);
 }
 
 async function resolveAttachmentForCard(
@@ -68,20 +73,31 @@ async function resolveAttachmentForCard(
       return { kind: 'file', name: att.name };
     }
     if (uri.startsWith('data:image/')) {
+      const commaIdx = uri.indexOf(',');
+      const payload = commaIdx >= 0 ? uri.slice(commaIdx + 1) : uri;
+      const approxBytes = estimateBase64Bytes(payload);
+      if (approxBytes > MAX_EMBEDDED_IMAGE_BYTES || approxBytes > budget.remainingBytes) {
+        return { kind: 'file', name: att.name };
+      }
+      budget.remainingBytes -= approxBytes;
       return { kind: 'image', name: att.name, dataUri: uri };
     }
     const info = await FileSystem.getInfoAsync(uri);
     if (!info.exists || ('size' in info && typeof info.size === 'number' && info.size > MAX_EMBEDDED_IMAGE_BYTES)) {
       return { kind: 'file', name: att.name };
     }
-    const size = 'size' in info && typeof info.size === 'number' ? info.size : 0;
-    if (size > budget.remainingBytes) {
+    const knownSize = 'size' in info && typeof info.size === 'number' ? info.size : undefined;
+    if (knownSize !== undefined && knownSize > budget.remainingBytes) {
       return { kind: 'file', name: att.name };
     }
     const base64 = await FileSystem.readAsStringAsync(uri, {
       encoding: FileSystem.EncodingType.Base64,
     });
-    budget.remainingBytes -= Math.max(size, Math.floor((base64.length * 3) / 4));
+    const decodedBytes = Math.max(knownSize ?? 0, estimateBase64Bytes(base64));
+    if (decodedBytes > MAX_EMBEDDED_IMAGE_BYTES || decodedBytes > budget.remainingBytes) {
+      return { kind: 'file', name: att.name };
+    }
+    budget.remainingBytes -= decodedBytes;
     const mime = att.mimeType?.startsWith('image/') ? att.mimeType : 'image/png';
     return { kind: 'image', name: att.name, dataUri: `data:${mime};base64,${base64}` };
   } catch {
@@ -103,23 +119,29 @@ export function useMobileConversationShare(
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const webViewRef = useRef<ConversationShareWebViewHandle | null>(null);
-  const shareTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const exportSeqRef = useRef(0);
+  const pendingShareTextRef = useRef<{ message: string; title?: string } | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      exportSeqRef.current += 1;
+      pendingShareTextRef.current = null;
+      webViewRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    exportSeqRef.current += 1;
+    pendingShareTextRef.current = null;
+    webViewRef.current?.cancel();
     setChoiceTarget(null);
     setSelectMode(false);
     setSelectedIds([]);
     setBusy(false);
   }, [resetKey]);
-
-  useEffect(() => {
-    return () => {
-      if (shareTextTimerRef.current) {
-        clearTimeout(shareTextTimerRef.current);
-        shareTextTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const allShareableIds = useMemo(() => messages.map((m) => m.id), [messages]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -134,33 +156,47 @@ export function useMobileConversationShare(
     setChoiceTarget(null);
   }, []);
 
+  const invokeOsTextShare = useCallback(
+    (payload: { message: string; title?: string }) => {
+      void Share.share(
+        payload.title ? { message: payload.message, title: payload.title } : { message: payload.message },
+      ).catch(() => {
+        if (mountedRef.current) {
+          onNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
+        }
+      });
+    },
+    [language, onNotice],
+  );
+
+  const handleChoiceDismiss = useCallback(() => {
+    const pending = pendingShareTextRef.current;
+    if (!pending) return;
+    pendingShareTextRef.current = null;
+    if (mountedRef.current) {
+      invokeOsTextShare(pending);
+    }
+  }, [invokeOsTextShare]);
+
   const handleShareText = useCallback(() => {
     const target = choiceTarget;
     if (!target) return;
     const clean = formatMobileMessageShareText(target.text);
     if (!clean) return;
-    const runShare = () => {
-      void Share.share(target.shareTitle ? { message: clean, title: target.shareTitle } : { message: clean }).catch(
-        () => {
-          onNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
-        },
-      );
-    };
-    // Defer slightly on iOS so UIKit finishes dismissing the bottom sheet modal before presenting UIActivityViewController.
+    const payload = target.shareTitle ? { message: clean, title: target.shareTitle } : { message: clean };
+    // On iOS, wait for SafeModal/KeyboardAwareBottomSheet native `onDismiss` before presenting
+    // UIActivityViewController so modal dismissal never swallows the share sheet.
     if (Platform.OS === 'ios') {
-      if (shareTextTimerRef.current) clearTimeout(shareTextTimerRef.current);
-      shareTextTimerRef.current = setTimeout(() => {
-        shareTextTimerRef.current = null;
-        runShare();
-      }, 280);
+      pendingShareTextRef.current = payload;
     } else {
-      runShare();
+      invokeOsTextShare(payload);
     }
-  }, [choiceTarget, language, onNotice]);
+  }, [choiceTarget, invokeOsTextShare]);
 
   const handleChooseLongImage = useCallback(() => {
     const target = choiceTarget;
     if (!target) return;
+    pendingShareTextRef.current = null;
     setSelectMode(true);
     setSelectedIds([target.id]);
   }, [choiceTarget]);
@@ -174,10 +210,12 @@ export function useMobileConversationShare(
   }, [allShareableIds]);
 
   const cancelSelection = useCallback(() => {
-    if (busy) return;
+    exportSeqRef.current += 1;
+    webViewRef.current?.cancel();
+    setBusy(false);
     setSelectMode(false);
     setSelectedIds([]);
-  }, [busy]);
+  }, []);
 
   const generateAndShareImage = useCallback(
     (resolveImageUriOverride?: (att: MobileChatAttachment) => Promise<string | undefined>) => {
@@ -186,11 +224,15 @@ export function useMobileConversationShare(
       const chosen = messages.filter((m) => idSet.has(m.id));
       if (chosen.length === 0) return;
       const resolver = resolveImageUriOverride ?? onResolveImageUri;
+      const seq = exportSeqRef.current + 1;
+      exportSeqRef.current = seq;
+      const isCurrent = () => mountedRef.current && exportSeqRef.current === seq;
 
       setBusy(true);
       void (async () => {
         try {
           const available = await Sharing.isAvailableAsync().catch(() => false);
+          if (!isCurrent()) return;
           if (!available) {
             onNotice(tMobile(language, 'mobile.workspace.systemSharingIsUnavailableOn'));
             return;
@@ -203,6 +245,7 @@ export function useMobileConversationShare(
               cardAttachments = [];
               for (const att of msg.attachments) {
                 cardAttachments.push(await resolveAttachmentForCard(att, budget, resolver));
+                if (!isCurrent()) return;
               }
             }
             cardMessages.push({
@@ -215,6 +258,7 @@ export function useMobileConversationShare(
             });
           }
 
+          if (!isCurrent()) return;
           const html = buildConversationShareHtml({
             selectedMessages: cardMessages,
             allShareableIds,
@@ -229,23 +273,32 @@ export function useMobileConversationShare(
             throw new Error('SHARE_EXPORTER_UNAVAILABLE');
           }
           const exported = await exporter.exportPng(html, 2);
+          if (!isCurrent()) return;
           const fileUri = await writeConversationSharePngTemp(exported.base64, 'tidehand-chat');
+          if (!isCurrent()) return;
           await Sharing.shareAsync(fileUri, {
             mimeType: 'image/png',
             UTI: 'public.png',
             dialogTitle: conversationTitle ?? tMobile(language, 'common.share.longImage'),
           });
+          if (!isCurrent()) return;
           setSelectMode(false);
           setSelectedIds([]);
         } catch (err) {
+          if (!isCurrent()) return;
           const code = err instanceof Error ? err.message : '';
+          if (code === 'SHARE_EXPORT_CANCELLED' || code === 'SHARE_EXPORT_UNMOUNTED') {
+            return;
+          }
           if (code === 'SHARE_CONTENT_TOO_LARGE') {
             onNotice(tMobile(language, 'common.share.tooLarge'));
-          } else if (code !== 'SHARE_EXPORT_UNMOUNTED') {
+          } else {
             onNotice(tMobile(language, 'common.share.failed'));
           }
         } finally {
-          setBusy(false);
+          if (isCurrent()) {
+            setBusy(false);
+          }
         }
       })();
     },
@@ -271,6 +324,7 @@ export function useMobileConversationShare(
     webViewRef,
     openShareChoice,
     closeChoice,
+    handleChoiceDismiss,
     handleShareText,
     handleChooseLongImage,
     cancelSelection,
@@ -285,13 +339,14 @@ export function useMobileConversationShare(
  */
 export function useMobileGroupConversationShare(options: {
   messages: readonly MobileGroupMessage[];
+  groupId?: string;
   groupName?: string;
   sessionTitle?: string;
   sessionId?: string;
   language: MobileLanguage;
   onNotice: (text: string) => void;
 }) {
-  const { messages, groupName, sessionTitle, sessionId, language, onNotice } = options;
+  const { messages, groupId, groupName, sessionTitle, sessionId, language, onNotice } = options;
   const shareableMessages = useMemo(
     () =>
       projectMobileGroupShareMessages(messages, {
@@ -304,7 +359,7 @@ export function useMobileGroupConversationShare(options: {
     messages: shareableMessages,
     conversationTitle: sessionTitle ?? groupName,
     language,
-    resetKey: sessionId,
+    resetKey: `${groupId ?? ''}:${sessionId ?? ''}`,
     onNotice,
   });
   const handleShareMessage = useCallback(

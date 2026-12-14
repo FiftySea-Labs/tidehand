@@ -34,6 +34,7 @@ export const MobileConversationShareHost = React.memo(function MobileConversatio
         onShareText={controller.handleShareText}
         onShareLongImage={controller.handleChooseLongImage}
         onClose={controller.closeChoice}
+        onDismiss={controller.handleChoiceDismiss}
       />
 
       {controller.selectMode ? (

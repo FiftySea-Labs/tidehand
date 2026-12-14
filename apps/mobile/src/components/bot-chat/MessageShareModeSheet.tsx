@@ -12,6 +12,7 @@ export interface MessageShareModeSheetProps {
   onShareText: () => void;
   onShareLongImage: () => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }
 
 /**
@@ -20,7 +21,7 @@ export interface MessageShareModeSheetProps {
  */
 export const MessageShareModeSheet = React.memo(function MessageShareModeSheet(props: MessageShareModeSheetProps) {
   const { theme } = useMobileTheme();
-  const { visible, language, onShareText, onShareLongImage, onClose } = props;
+  const { visible, language, onShareText, onShareLongImage, onClose, onDismiss } = props;
 
   const trigger = (fn: () => void) => {
     if (Platform.OS === 'ios') {
@@ -33,7 +34,7 @@ export const MessageShareModeSheet = React.memo(function MessageShareModeSheet(p
   };
 
   return (
-    <KeyboardAwareBottomSheet visible={visible} onClose={onClose} maxWidth={480}>
+    <KeyboardAwareBottomSheet visible={visible} onClose={onClose} onDismiss={onDismiss} maxWidth={480}>
       <View style={styles.container} testID="messageShareModeSheet">
         <Text style={[styles.title, { color: theme.colors.muted }]}>{tMobile(language, 'common.action.share')}</Text>
 

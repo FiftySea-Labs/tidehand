@@ -224,13 +224,20 @@ export function MessageItem(props: {
   }
 
   if (props.message.role === 'user') {
+    const canShareUser = () => Boolean(props.message.text.trim() || props.message.attachments?.length);
     const hasUserOverflow = () =>
-      Boolean(props.onSideQuestion || !props.archived || (!props.busy && !props.archived && props.onRewind));
+      Boolean(
+        props.onSideQuestion ||
+          !props.archived ||
+          (!props.busy && !props.archived && props.onRewind) ||
+          (props.onShareText && props.onStartShareImage && canShareUser()),
+      );
     const userFoldInfo = createMemo(() =>
       shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
     );
     const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
     const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
+    const isUserShareSelecting = () => Boolean(props.shareSelectMode && canShareUser());
     return (
       <div
         data-message-id={props.message.id}
@@ -241,18 +248,19 @@ export function MessageItem(props: {
             'is-search-hit': props.searchHit,
             'is-search-active': props.searchActive,
             'is-menu-open': moreOpen() || shareMenuOpen(),
-            'is-share-selecting': Boolean(props.shareSelectMode),
-            'is-share-selected': Boolean(props.shareSelectMode && props.shareSelected),
+            'is-share-selecting': isUserShareSelecting(),
+            'is-share-selected': isUserShareSelecting() && Boolean(props.shareSelected),
+            'is-share-unselectable': Boolean(props.shareSelectMode && !canShareUser()),
           },
         ]}
         onClick={(e) => {
-          if (!props.shareSelectMode) return;
+          if (!isUserShareSelecting()) return;
           e.preventDefault();
           e.stopPropagation();
           props.onToggleShareSelect?.(props.message.id);
         }}
       >
-        <Show when={props.shareSelectMode}>
+        <Show when={isUserShareSelecting()}>
           <span
             class={['share-select-check', { 'is-checked': Boolean(props.shareSelected) }]}
             role="checkbox"
@@ -263,7 +271,7 @@ export function MessageItem(props: {
             </Show>
           </span>
         </Show>
-        <div class={props.shareSelectMode ? 'share-row-content' : undefined}>
+        <div class="share-row-content" inert={props.shareSelectMode ? true : undefined}>
           <Show
             when={editing() && !props.shareSelectMode}
             fallback={
@@ -413,7 +421,7 @@ export function MessageItem(props: {
                                 <span>{t('desktop.bots.rewindToHere')}</span>
                               </button>
                             </Show>
-                            <Show when={props.onShareText && props.onStartShareImage}>
+                            <Show when={props.onShareText && props.onStartShareImage && canShareUser()}>
                               <button
                                 type="button"
                                 role="menuitem"
@@ -495,6 +503,11 @@ export function MessageItem(props: {
     () => normalizeMessageTriggerMeta(props.message.trigger) ?? deriveMessageTriggerMeta(props.run?.request),
   );
 
+  const assistantDisplayText = () =>
+    formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language());
+  const canShareAssistant = () => Boolean(assistantDisplayText().trim() || props.message.attachments?.length);
+  const isAssistantShareSelecting = () => Boolean(props.shareSelectMode && canShareAssistant());
+
   return (
     <article
       data-message-id={props.message.id}
@@ -508,18 +521,19 @@ export function MessageItem(props: {
           'is-folded': assistantFolded(),
           'is-speaking': isSpeakingThis(),
           'has-trigger-boundary': Boolean(triggerMeta()),
-          'is-share-selecting': Boolean(props.shareSelectMode),
-          'is-share-selected': Boolean(props.shareSelectMode && props.shareSelected),
+          'is-share-selecting': isAssistantShareSelecting(),
+          'is-share-selected': isAssistantShareSelecting() && Boolean(props.shareSelected),
+          'is-share-unselectable': Boolean(props.shareSelectMode && !canShareAssistant()),
         },
       ]}
       onClick={(e) => {
-        if (!props.shareSelectMode) return;
+        if (!isAssistantShareSelecting()) return;
         e.preventDefault();
         e.stopPropagation();
         props.onToggleShareSelect?.(props.message.id);
       }}
     >
-      <Show when={props.shareSelectMode}>
+      <Show when={isAssistantShareSelecting()}>
         <span
           class={['share-select-check', { 'is-checked': Boolean(props.shareSelected) }]}
           role="checkbox"
@@ -530,7 +544,7 @@ export function MessageItem(props: {
           </Show>
         </span>
       </Show>
-      <div class="message-copy">
+      <div class="message-copy" inert={props.shareSelectMode ? true : undefined}>
         <Show
           when={assistantCollapsible() && assistantFolded() && assistantSummary()}
           fallback={
@@ -736,14 +750,10 @@ export function MessageItem(props: {
                 <Icon name="refresh" size="md" />
               </button>
             </Show>
-            <Show when={props.onShareText && props.onStartShareImage}>
+            <Show when={props.onShareText && props.onStartShareImage && canShareAssistant()}>
               <MessageSharePopoverButton
                 onOpenChange={setShareMenuOpen}
-                onShareText={() =>
-                  props.onShareText?.(
-                    formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language()),
-                  )
-                }
+                onShareText={() => props.onShareText?.(assistantDisplayText())}
                 onShareLongImage={() => props.onStartShareImage?.(props.message.id)}
               />
             </Show>
