@@ -32,6 +32,11 @@ export interface ApkSigningSchemes {
   v3: boolean;
 }
 
+/** Builds `apksigner verify` args covering API 21+ so v1 (JAR), v2, and v3 are all verified even when `minSdk >= 24`. */
+export function buildApksignerVerifyArgs(apkPath: string): string[] {
+  return ['verify', '--verbose', '--print-certs', '--min-sdk-version', '21', apkPath];
+}
+
 /** Parses v1/v2/v3 verification flags from `apksigner verify --verbose`. */
 export function parseApksignerSchemes(stdout: string): ApkSigningSchemes {
   const flag = (label: string) => {
@@ -113,12 +118,7 @@ export async function verifyAndroidReleaseApk(options: {
     throw new Error(`APK versionCode mismatch: expected ${options.expectedVersionCode}, got ${identity.versionCode}.`);
   }
 
-  const { stdout: certsOut } = await run(locateAndroidBuildTool('apksigner'), [
-    'verify',
-    '--verbose',
-    '--print-certs',
-    apkPath,
-  ]);
+  const { stdout: certsOut } = await run(locateAndroidBuildTool('apksigner'), buildApksignerVerifyArgs(apkPath));
   const signingSchemes = parseApksignerSchemes(certsOut);
   assertRequiredApksignerSchemes(signingSchemes);
   const certDigests = parseApksignerCertDigests(certsOut);

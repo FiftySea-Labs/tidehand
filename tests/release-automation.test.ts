@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
   assertRequiredApksignerSchemes,
+  buildApksignerVerifyArgs,
   parseApksignerCertDigests,
   parseApksignerSchemes,
 } from '../scripts/android-apk-release';
@@ -338,4 +339,12 @@ test('parseApksignerSchemes and assertRequiredApksignerSchemes enforce v1 + v2 +
   const v2Only = parseApksignerSchemes(v2OnlyVerbose);
   assert.deepEqual(v2Only, { v1: false, v2: true, v3: false });
   assert.throws(() => assertRequiredApksignerSchemes(v2Only), /missing required signing scheme\(s\): v1, v3/);
+  assert.deepEqual(buildApksignerVerifyArgs('/tmp/app.apk'), [
+    'verify',
+    '--verbose',
+    '--print-certs',
+    '--min-sdk-version',
+    '21',
+    '/tmp/app.apk',
+  ]);
 });
