@@ -163,13 +163,23 @@ export function extractReleaseTagsFromAtom(atomXml: string): string[] {
   return tags;
 }
 
+function rankAndroidApkAsset(fileName: string): number {
+  const lower = fileName.toLowerCase();
+  if (lower.includes('production-apk') || lower.endsWith('-production.apk')) return 3;
+  if (!/(?:^|[-_.])preview(?:[-_.]|$)/.test(lower)) return 2;
+  return 1;
+}
+
 /**
- * Extract the first safe `.apk` asset download URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
+ * Extract the preferred safe `.apk` asset download URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
+ * Prefers production direct-install APKs over staging preview APKs when both exist on the same release.
  */
 export function extractApkUrlFromExpandedAssets(html: string, expectedTag: string): string | null {
   if (!html || html.length > 512 * 1024) return null;
   const encodedTag = encodeURIComponent(expectedTag);
   const hrefRe = /href="([^"]+\.apk)"/gi;
+  let bestFileName: string | null = null;
+  let bestRank = -1;
   for (const match of html.matchAll(hrefRe)) {
     const rawPath = match[1];
     if (!rawPath) continue;
@@ -182,9 +192,13 @@ export function extractApkUrlFromExpandedAssets(html: string, expectedTag: strin
     if (pathTag !== encodedTag && safeDecodeURIComponent(pathTag) !== expectedTag) continue;
     const fileName = safeDecodeURIComponent(rawFile);
     if (!fileName || !isSafeArtifactName(fileName, SAFE_APK_NAME_RE)) continue;
-    return buildAssetUrl(expectedTag, fileName);
+    const rank = rankAndroidApkAsset(fileName);
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestFileName = fileName;
+    }
   }
-  return null;
+  return bestFileName ? buildAssetUrl(expectedTag, bestFileName) : null;
 }
 
 /**
@@ -428,13 +442,22 @@ export function selectAndroidApkFromApi(releases: GitHubReleaseRecord[]): string
       if (rel.draft) continue;
       if (!allowPrerelease && rel.prerelease) continue;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const apk = assets.find(
-        (a) =>
+      let bestUrl: string | null = null;
+      let bestRank = -1;
+      for (const a of assets) {
+        if (
           typeof a.name === 'string' &&
           isSafeArtifactName(a.name, SAFE_APK_NAME_RE) &&
-          isSafeDownloadUrl(a.browser_download_url),
-      );
-      if (apk) return apk.browser_download_url;
+          isSafeDownloadUrl(a.browser_download_url)
+        ) {
+          const rank = rankAndroidApkAsset(a.name);
+          if (rank > bestRank) {
+            bestRank = rank;
+            bestUrl = a.browser_download_url;
+          }
+        }
+      }
+      if (bestUrl) return bestUrl;
     }
     return null;
   };
