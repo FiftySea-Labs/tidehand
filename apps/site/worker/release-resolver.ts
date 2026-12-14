@@ -7,10 +7,19 @@
  *   2. Secondary A: `github.com/.../releases.atom` -> newest stable desktop SemVer tag `vX.Y.Z`
  *      -> `releases/download/<tag>/latest-mac.yml` (zero REST API rate limit, guards against
  *      non-desktop releases accidentally marked as GitHub Latest).
- *   3. Secondary B: `api.github.com/repos/.../releases?per_page=15` scanning for the newest
+ *   3. Secondary B: `api.github.com/repos/.../releases?per_page=100` scanning for the newest
  *      stable non-draft, non-prerelease release containing macOS `.dmg` assets.
  *   4. Tertiary fail-safe: `https://github.com/FiftySea-Labs/tidehand/releases/latest`
  *      (guarantees zero 404/500 responses even during upstream outages).
+ *
+ * Resolution cascade for Android APKs:
+ *   1. Primary: Git Smart HTTP v2 `ls-refs` (`ref-prefix refs/tags/mobile-v`, exempt from
+ *      `api.github.com` 60 req/hr limits and unaffected by desktop/relay release volume)
+ *      -> SemVer-descending tag probe via `releases/expanded_assets/<tag>`.
+ *   2. Secondary A: `github.com/.../releases.atom` -> `releases/expanded_assets/<tag>`.
+ *   3. Secondary B: `api.github.com/repos/.../git/matching-refs/tags/mobile-v` +
+ *      `releases/tags/<tag>`, then `releases?per_page=100` scan.
+ *   4. Tertiary fail-safe: `https://github.com/FiftySea-Labs/tidehand/releases`.
  *
  * Caching invariant:
  *   Edge cache TTL (`caches.default`) is strictly decoupled from client `Cache-Control`.
@@ -20,7 +29,10 @@
  */
 
 import {
+  GITHUB_GIT_UPLOAD_PACK_URL,
+  GITHUB_MOBILE_TAGS_API_URL,
   GITHUB_RELEASES_API_URL,
+  GITHUB_RELEASE_BY_TAG_API_PREFIX,
   GITHUB_REPO,
   LATEST_MAC_MANIFEST_URL,
   LATEST_RELEASE_URL,
@@ -36,17 +48,27 @@ export const FALLBACK_CACHE_TTL_SECONDS = 60;
 export const CLIENT_DOWNLOAD_CACHE_CONTROL = 'no-store';
 export const CLIENT_API_CACHE_CONTROL = 'no-cache';
 const UPSTREAM_TIMEOUT_MS = 4500;
+const ANDROID_MAX_TOTAL_TIMEOUT_MS = 12000;
 
 const DOWNLOAD_ORIGIN_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
 const DOWNLOAD_PATH_PREFIX = `/${GITHUB_REPO}/releases/download/`;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const STABLE_DESKTOP_TAG_RE = /^v\d+\.\d+\.\d+$/;
-const STABLE_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+$/;
-const ANY_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const ANY_MOBILE_TAG_RE = /^mobile-v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const SAFE_DMG_NAME_RE = /^[A-Za-z0-9._-]+\.dmg$/;
 const SAFE_EXE_NAME_RE = /^[A-Za-z0-9._-]+\.exe$/;
 const SAFE_APK_NAME_RE = /^[A-Za-z0-9._-]+\.apk$/;
+const PREVIEW_APK_RE = /(?:^|[-_.])preview(?:[-_.]|\.apk$)/i;
+const DEBUG_OR_UNSIGNED_APK_RE = /(?:^|[-_.])(?:debug|unsigned)(?:[-_.]|\.apk$)/i;
+const PRODUCTION_APK_MIN_RANK = 3;
+const MAX_MOBILE_TAG_PROBES = 5;
+// Git Smart HTTP v2 pkt-line request: command=ls-refs + delimiter + ref-prefix refs/tags/mobile-v + flush
+const MOBILE_TAGS_LS_REFS_BODY = '0014command=ls-refs\n00010022ref-prefix refs/tags/mobile-v\n0000';
+
+export interface GitHubMatchingRefRecord {
+  ref?: string;
+}
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -86,6 +108,7 @@ export interface ResolvedWindowsRelease {
 export interface ResolveOptions {
   githubToken?: string;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
 }
 
 export interface AssetsBinding {
@@ -163,23 +186,142 @@ export function extractReleaseTagsFromAtom(atomXml: string): string[] {
   return tags;
 }
 
-function rankAndroidApkAsset(fileName: string): number {
-  const lower = fileName.toLowerCase();
-  if (lower.includes('production-apk') || lower.endsWith('-production.apk')) return 3;
-  if (!/(?:^|[-_.])preview(?:[-_.]|$)/.test(lower)) return 2;
-  return 1;
+interface ParsedMobileTag {
+  tag: string;
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string | null;
+}
+
+function parseMobileTag(tag: string): ParsedMobileTag | null {
+  if (tag.includes('..')) return null;
+  const match = tag.match(ANY_MOBILE_TAG_RE);
+  if (!match) return null;
+  return {
+    tag,
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ?? null,
+  };
+}
+
+function comparePrereleaseDescending(a: string, b: string): number {
+  const aParts = a.split('.');
+  const bParts = b.split('.');
+  const len = Math.max(aParts.length, bParts.length);
+  for (let i = 0; i < len; i += 1) {
+    const ap = aParts[i];
+    const bp = bParts[i];
+    if (ap === undefined) return 1;
+    if (bp === undefined) return -1;
+    const aNum = /^\d+$/.test(ap) ? Number(ap) : null;
+    const bNum = /^\d+$/.test(bp) ? Number(bp) : null;
+    if (aNum !== null && bNum !== null) {
+      if (aNum !== bNum) return bNum - aNum;
+    } else if (aNum !== null && bNum === null) {
+      // SemVer 2.0.0 §11.4.4: numeric identifiers always have lower precedence than non-numeric.
+      return 1;
+    } else if (aNum === null && bNum !== null) {
+      return -1;
+    } else if (ap !== bp) {
+      return bp < ap ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 /**
- * Extract the preferred safe `.apk` asset download URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
- * Prefers production direct-install APKs over staging preview APKs when both exist on the same release.
+ * Deduplicate and sort `mobile-v*` tags in SemVer descending order, preferring
+ * stable `mobile-vX.Y.Z` tags ahead of prerelease `mobile-vX.Y.Z-*` tags.
  */
-export function extractApkUrlFromExpandedAssets(html: string, expectedTag: string): string | null {
+export function sortMobileTagsDescending(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const parsed: ParsedMobileTag[] = [];
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    const item = parseMobileTag(tag);
+    if (!item) continue;
+    seen.add(tag);
+    parsed.push(item);
+  }
+  parsed.sort((a, b) => {
+    const aStable = a.prerelease === null ? 1 : 0;
+    const bStable = b.prerelease === null ? 1 : 0;
+    if (aStable !== bStable) return bStable - aStable;
+    if (a.major !== b.major) return b.major - a.major;
+    if (a.minor !== b.minor) return b.minor - a.minor;
+    if (a.patch !== b.patch) return b.patch - a.patch;
+    if (a.prerelease && b.prerelease) return comparePrereleaseDescending(a.prerelease, b.prerelease);
+    return 0;
+  });
+  return parsed.map((item) => item.tag);
+}
+
+/**
+ * Extract valid `mobile-v*` tags from a Git Smart HTTP v2 `ls-refs` pkt-line response.
+ */
+export function extractMobileTagsFromGitLsRefs(payload: string): string[] {
+  if (!payload || payload.length > 512 * 1024) return [];
+  const tags: string[] = [];
+  const refRe = /refs\/tags\/(mobile-v[^\s\0^{}]+)(\^\{\})?/g;
+  for (const match of payload.matchAll(refRe)) {
+    // Ignore peeled tag entries (`^{}`) and validate against strict mobile SemVer pattern.
+    if (match[2]) continue;
+    const candidate = match[1];
+    if (candidate && ANY_MOBILE_TAG_RE.test(candidate)) {
+      tags.push(candidate);
+    }
+  }
+  return sortMobileTagsDescending(tags);
+}
+
+/**
+ * Extract valid `mobile-v*` tags from GitHub's `git/matching-refs/tags/mobile-v` API response.
+ */
+export function extractMobileTagsFromMatchingRefsApi(records: GitHubMatchingRefRecord[]): string[] {
+  if (!Array.isArray(records)) return [];
+  const tags: string[] = [];
+  for (const rec of records) {
+    if (typeof rec?.ref !== 'string' || !rec.ref.startsWith('refs/tags/')) continue;
+    const candidate = rec.ref.slice('refs/tags/'.length).trim();
+    if (ANY_MOBILE_TAG_RE.test(candidate)) {
+      tags.push(candidate);
+    }
+  }
+  return sortMobileTagsDescending(tags);
+}
+
+/**
+ * Rank Android APK assets so direct-install production APKs are always preferred over
+ * staging preview or debug/unsigned APKs when multiple APKs exist on the same or recent releases.
+ */
+export function rankAndroidApkAsset(fileName: string): number {
+  const lower = fileName.toLowerCase();
+  if (lower.includes('production-apk') || lower.endsWith('-production.apk')) return 4;
+  if (DEBUG_OR_UNSIGNED_APK_RE.test(lower)) return 1;
+  if (PREVIEW_APK_RE.test(lower)) return 2;
+  return 3;
+}
+
+function pickPreferredApk<T extends { name: string }>(candidates: T[]): { item: T; rank: number } | null {
+  let best: { item: T; rank: number } | null = null;
+  for (const item of candidates) {
+    const rank = rankAndroidApkAsset(item.name);
+    if (!best || rank > best.rank) {
+      best = { item, rank };
+    }
+  }
+  return best;
+}
+
+function extractRankedApkFromExpandedAssets(html: string, expectedTag: string): { url: string; rank: number } | null {
   if (!html || html.length > 512 * 1024) return null;
   const encodedTag = encodeURIComponent(expectedTag);
   const hrefRe = /href="([^"]+\.apk)"/gi;
-  let bestFileName: string | null = null;
-  let bestRank = -1;
+  const candidates: Array<{ name: string; url: string }> = [];
   for (const match of html.matchAll(hrefRe)) {
     const rawPath = match[1];
     if (!rawPath) continue;
@@ -192,13 +334,18 @@ export function extractApkUrlFromExpandedAssets(html: string, expectedTag: strin
     if (pathTag !== encodedTag && safeDecodeURIComponent(pathTag) !== expectedTag) continue;
     const fileName = safeDecodeURIComponent(rawFile);
     if (!fileName || !isSafeArtifactName(fileName, SAFE_APK_NAME_RE)) continue;
-    const rank = rankAndroidApkAsset(fileName);
-    if (rank > bestRank) {
-      bestRank = rank;
-      bestFileName = fileName;
-    }
+    candidates.push({ name: fileName, url: buildAssetUrl(expectedTag, fileName) });
   }
-  return bestFileName ? buildAssetUrl(expectedTag, bestFileName) : null;
+  const best = pickPreferredApk(candidates);
+  return best ? { url: best.item.url, rank: best.rank } : null;
+}
+
+/**
+ * Extract the preferred safe `.apk` asset download URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
+ * Prefers production direct-install APKs (`production-apk` / `-production.apk`) over staging `preview` APKs.
+ */
+export function extractApkUrlFromExpandedAssets(html: string, expectedTag: string): string | null {
+  return extractRankedApkFromExpandedAssets(html, expectedTag)?.url ?? null;
 }
 
 /**
@@ -432,37 +579,36 @@ export function selectWindowsReleaseFromApi(releases: GitHubReleaseRecord[]): Re
 
 /**
  * Select the newest Android APK asset from GitHub Releases API records.
- * Prefers stable non-prerelease mobile releases first, then falls back to preview mobile releases.
+ * Prefers production direct-install APKs over staging preview APKs, and stable non-prerelease
+ * releases ahead of prereleases.
  */
 export function selectAndroidApkFromApi(releases: GitHubReleaseRecord[]): string | null {
   if (!Array.isArray(releases)) return null;
 
-  const findApk = (allowPrerelease: boolean): string | null => {
+  const findApk = (allowPrerelease: boolean, minRank: number): string | null => {
     for (const rel of releases) {
-      if (rel.draft) continue;
+      if (!rel || rel.draft) continue;
       if (!allowPrerelease && rel.prerelease) continue;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      let bestUrl: string | null = null;
-      let bestRank = -1;
-      for (const a of assets) {
-        if (
+      const safeApks = assets.filter(
+        (a) =>
+          Boolean(a) &&
           typeof a.name === 'string' &&
           isSafeArtifactName(a.name, SAFE_APK_NAME_RE) &&
-          isSafeDownloadUrl(a.browser_download_url)
-        ) {
-          const rank = rankAndroidApkAsset(a.name);
-          if (rank > bestRank) {
-            bestRank = rank;
-            bestUrl = a.browser_download_url;
-          }
-        }
-      }
-      if (bestUrl) return bestUrl;
+          isSafeDownloadUrl(a.browser_download_url),
+      );
+      const best = pickPreferredApk(safeApks);
+      if (best && best.rank >= minRank) return best.item.browser_download_url;
     }
     return null;
   };
 
-  return findApk(false) ?? findApk(true);
+  return (
+    findApk(false, PRODUCTION_APK_MIN_RANK) ??
+    findApk(true, PRODUCTION_APK_MIN_RANK) ??
+    findApk(false, 1) ??
+    findApk(true, 1)
+  );
 }
 
 async function fetchWithTimeout(
@@ -684,71 +830,243 @@ export async function resolveLatestWindowsRelease(
   return fallbackWindowsRelease();
 }
 
+function discardResponseBody(res: Response): void {
+  void res.body?.cancel();
+}
+
+function isRateLimitedStatus(status: number): boolean {
+  return status === 403 || status === 429;
+}
+
+function remainingTimeoutMs(deadline: number, perRequestTimeoutMs: number): number {
+  return Math.min(perRequestTimeoutMs, deadline - Date.now());
+}
+
+async function probeExpandedAssetsForMobileTags(
+  fetchImpl: typeof fetch,
+  candidateTags: string[],
+  timeoutMs: number,
+  deadline: number,
+  probedTags: Set<string>,
+): Promise<string | null> {
+  const tagsToCheck = candidateTags.filter((tag) => !probedTags.has(tag)).slice(0, MAX_MOBILE_TAG_PROBES);
+  let fallbackPreview: { url: string; rank: number } | null = null;
+  for (const mobileTag of tagsToCheck) {
+    const budget = remainingTimeoutMs(deadline, timeoutMs);
+    if (budget <= 0) break;
+    probedTags.add(mobileTag);
+    const expandedUrl = `${RELEASES_URL}/expanded_assets/${encodeURIComponent(mobileTag)}`;
+    try {
+      const assetsRes = await fetchWithTimeout(
+        fetchImpl,
+        expandedUrl,
+        {
+          headers: { 'User-Agent': 'TideHand-Site/1.0' },
+          redirect: 'follow',
+        },
+        budget,
+      );
+      if (!assetsRes.ok) {
+        discardResponseBody(assetsRes);
+        continue;
+      }
+      const hit = extractRankedApkFromExpandedAssets(await assetsRes.text(), mobileTag);
+      if (hit) {
+        if (hit.rank >= PRODUCTION_APK_MIN_RANK) {
+          return hit.url;
+        }
+        if (!fallbackPreview || hit.rank > fallbackPreview.rank) {
+          fallbackPreview = hit;
+        }
+      }
+    } catch {
+      // Continue trying older candidate mobile tags within the remaining deadline.
+    }
+  }
+  return fallbackPreview?.url ?? null;
+}
+
 export async function resolveLatestAndroidApk(
   fetchImpl: typeof fetch = fetch,
   options: ResolveOptions = {},
 ): Promise<{ url: string; fallback: boolean }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const totalBudgetMs = options.totalTimeoutMs ?? Math.min(timeoutMs * 3, ANDROID_MAX_TOTAL_TIMEOUT_MS);
+  const deadline = Date.now() + totalBudgetMs;
+  const probedExpandedTags = new Set<string>();
 
-  // Primary: GitHub Atom feed + expanded_assets (zero REST API 60 req/hr rate limit).
+  // Tier 1 (Primary): Git Smart HTTP v2 `ls-refs` scoped to `refs/tags/mobile-v*` + `expanded_assets`.
+  // Exempt from `api.github.com` 60 req/hr rate limits and unaffected by high desktop/relay release volume.
   try {
-    const atomRes = await fetchWithTimeout(
-      fetchImpl,
-      RELEASES_ATOM_URL,
-      {
-        headers: { 'User-Agent': 'TideHand-Site/1.0', Accept: 'application/atom+xml, application/xml' },
-        redirect: 'follow',
-      },
-      timeoutMs,
-    );
-    if (atomRes.ok) {
-      const tags = extractReleaseTagsFromAtom(await atomRes.text());
-      const candidateTags = [
-        ...tags.filter((tag) => STABLE_MOBILE_TAG_RE.test(tag)),
-        ...tags.filter((tag) => ANY_MOBILE_TAG_RE.test(tag) && !STABLE_MOBILE_TAG_RE.test(tag)),
-      ].slice(0, 3);
-      for (const mobileTag of candidateTags) {
-        const expandedUrl = `${RELEASES_URL}/expanded_assets/${encodeURIComponent(mobileTag)}`;
-        const assetsRes = await fetchWithTimeout(
-          fetchImpl,
-          expandedUrl,
-          {
-            headers: { 'User-Agent': 'TideHand-Site/1.0' },
-            redirect: 'follow',
+    const budget = remainingTimeoutMs(deadline, timeoutMs);
+    if (budget > 0) {
+      const lsRefsRes = await fetchWithTimeout(
+        fetchImpl,
+        GITHUB_GIT_UPLOAD_PACK_URL,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': 'TideHand-Site/1.0',
+            'Git-Protocol': 'version=2',
+            'Content-Type': 'application/x-git-upload-pack-request',
           },
+          body: MOBILE_TAGS_LS_REFS_BODY,
+        },
+        budget,
+      );
+      if (lsRefsRes.ok) {
+        const candidateTags = extractMobileTagsFromGitLsRefs(await lsRefsRes.text());
+        const apkUrl = await probeExpandedAssetsForMobileTags(
+          fetchImpl,
+          candidateTags,
           timeoutMs,
+          deadline,
+          probedExpandedTags,
         );
-        if (assetsRes.ok) {
-          const apkUrl = extractApkUrlFromExpandedAssets(await assetsRes.text(), mobileTag);
-          if (apkUrl) {
-            return { url: apkUrl, fallback: false };
+        if (apkUrl) {
+          return { url: apkUrl, fallback: false };
+        }
+      } else {
+        discardResponseBody(lsRefsRes);
+      }
+    }
+  } catch {
+    // Fall through to Tier 2A (Atom feed).
+  }
+
+  // Tier 2A (Secondary A): GitHub Atom feed + expanded_assets (zero REST API rate limit).
+  try {
+    const budget = remainingTimeoutMs(deadline, timeoutMs);
+    if (budget > 0) {
+      const atomRes = await fetchWithTimeout(
+        fetchImpl,
+        RELEASES_ATOM_URL,
+        {
+          headers: { 'User-Agent': 'TideHand-Site/1.0', Accept: 'application/atom+xml, application/xml' },
+          redirect: 'follow',
+        },
+        budget,
+      );
+      if (atomRes.ok) {
+        const tags = extractReleaseTagsFromAtom(await atomRes.text());
+        const candidateTags = sortMobileTagsDescending(tags.filter((tag) => ANY_MOBILE_TAG_RE.test(tag)));
+        const apkUrl = await probeExpandedAssetsForMobileTags(
+          fetchImpl,
+          candidateTags,
+          timeoutMs,
+          deadline,
+          probedExpandedTags,
+        );
+        if (apkUrl) {
+          return { url: apkUrl, fallback: false };
+        }
+      } else {
+        discardResponseBody(atomRes);
+      }
+    }
+  } catch {
+    // Fall through to Tier 2B (GitHub REST API).
+  }
+
+  let apiRateLimited = false;
+
+  // Tier 2B-1: GitHub Git matching-refs API scoped to `mobile-v*` + release-by-tag lookup.
+  try {
+    const refsBudget = remainingTimeoutMs(deadline, timeoutMs);
+    if (refsBudget > 0) {
+      const refsRes = await fetchWithTimeout(
+        fetchImpl,
+        GITHUB_MOBILE_TAGS_API_URL,
+        {
+          headers: buildGithubApiHeaders(options.githubToken),
+        },
+        refsBudget,
+      );
+      if (refsRes.ok) {
+        const refs = (await refsRes.json()) as GitHubMatchingRefRecord[];
+        const candidateTags = extractMobileTagsFromMatchingRefsApi(refs).slice(0, MAX_MOBILE_TAG_PROBES);
+        const fetchedReleases: GitHubReleaseRecord[] = [];
+        for (const mobileTag of candidateTags) {
+          const relBudget = remainingTimeoutMs(deadline, timeoutMs);
+          if (relBudget <= 0) break;
+          try {
+            const relRes = await fetchWithTimeout(
+              fetchImpl,
+              `${GITHUB_RELEASE_BY_TAG_API_PREFIX}${encodeURIComponent(mobileTag)}`,
+              {
+                headers: buildGithubApiHeaders(options.githubToken),
+              },
+              relBudget,
+            );
+            if (!relRes.ok) {
+              discardResponseBody(relRes);
+              if (isRateLimitedStatus(relRes.status)) {
+                apiRateLimited = true;
+                break;
+              }
+              continue;
+            }
+            const record = (await relRes.json()) as GitHubReleaseRecord;
+            fetchedReleases.push(record);
+            if (!record.prerelease && !record.draft) {
+              const assets = Array.isArray(record.assets) ? record.assets : [];
+              const safeApks = assets.filter(
+                (a) =>
+                  Boolean(a) &&
+                  typeof a.name === 'string' &&
+                  isSafeArtifactName(a.name, SAFE_APK_NAME_RE) &&
+                  isSafeDownloadUrl(a.browser_download_url),
+              );
+              const best = pickPreferredApk(safeApks);
+              if (best && best.rank >= PRODUCTION_APK_MIN_RANK) {
+                return { url: best.item.browser_download_url, fallback: false };
+              }
+            }
+          } catch {
+            // Continue probing remaining mobile tags within the remaining deadline.
           }
+        }
+        const bestFromTags = selectAndroidApkFromApi(fetchedReleases);
+        if (bestFromTags) {
+          return { url: bestFromTags, fallback: false };
+        }
+      } else {
+        discardResponseBody(refsRes);
+        if (isRateLimitedStatus(refsRes.status)) {
+          apiRateLimited = true;
         }
       }
     }
   } catch {
-    // Fall through to GitHub Releases API.
+    // Fall through to Tier 2B-2 (GitHub Releases API scan).
   }
 
-  // Secondary: GitHub Releases API scan.
-  try {
-    const res = await fetchWithTimeout(
-      fetchImpl,
-      GITHUB_RELEASES_API_URL,
-      {
-        headers: buildGithubApiHeaders(options.githubToken),
-      },
-      timeoutMs,
-    );
-    if (res.ok) {
-      const records = (await res.json()) as GitHubReleaseRecord[];
-      const apkUrl = selectAndroidApkFromApi(records);
-      if (apkUrl) {
-        return { url: apkUrl, fallback: false };
+  // Tier 2B-2: GitHub Releases API scan (`per_page=100`).
+  if (!apiRateLimited) {
+    try {
+      const apiBudget = remainingTimeoutMs(deadline, timeoutMs);
+      if (apiBudget > 0) {
+        const res = await fetchWithTimeout(
+          fetchImpl,
+          GITHUB_RELEASES_API_URL,
+          {
+            headers: buildGithubApiHeaders(options.githubToken),
+          },
+          apiBudget,
+        );
+        if (res.ok) {
+          const records = (await res.json()) as GitHubReleaseRecord[];
+          const apkUrl = selectAndroidApkFromApi(records);
+          if (apkUrl) {
+            return { url: apkUrl, fallback: false };
+          }
+        } else {
+          discardResponseBody(res);
+        }
       }
+    } catch {
+      // Fall through to GitHub Releases list.
     }
-  } catch {
-    // Fall through to GitHub Releases list.
   }
 
   return { url: RELEASES_URL, fallback: true };
