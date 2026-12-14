@@ -2,7 +2,7 @@ import { normalizeLocale } from '@tidehand/i18n';
 import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { createEventLoopDelayMonitor } from './event-loop-monitor';
 import {
   HostError,
   type Data,
@@ -264,7 +264,7 @@ export function createCoreHost(
     }, 50);
   });
 
-  const eventLoop = monitorEventLoopDelay({ resolution: 20 });
+  const eventLoop = createEventLoopDelayMonitor({ resolution: 20 });
   eventLoop.enable();
 
   const buildCommit = resolveMainBuildCommit({

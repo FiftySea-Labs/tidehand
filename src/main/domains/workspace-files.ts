@@ -20,7 +20,12 @@ const IGNORED_NAMES = new Set([
 ]);
 const MAX_DEPTH = 4;
 const MAX_SCAN_ENTRIES = 250;
+const MAX_QUERY_SCAN_ENTRIES = 4_000;
 const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
+
+function normalizeSearchText(value: string): string {
+  return value.normalize('NFC').toLowerCase();
+}
 
 export type WorkspaceFileEntry = {
   path: string;
@@ -218,16 +223,23 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
     'workspace.listFiles': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = getBot(botId);
-      const query = (optionalText(input.query, 'query', 160) ?? '').toLowerCase();
+      const query = normalizeSearchText(optionalText(input.query, 'query', 160) ?? '');
       const limit = input.limit === undefined ? 40 : integer(input.limit, 'limit', 1, 100);
       const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[] };
 
-      const items: WorkspaceFileEntry[] = [];
+      const isPathQuery = query.includes('/');
+      const scanCap = query ? MAX_QUERY_SCAN_ENTRIES : MAX_SCAN_ENTRIES;
+      const basenameMatches: WorkspaceFileEntry[] = [];
+      const pathMatches: WorkspaceFileEntry[] = [];
       let scanned = 0;
 
+      const shouldStop = () =>
+        scanned >= scanCap ||
+        (query ? (isPathQuery ? pathMatches.length >= limit : basenameMatches.length >= limit) : false);
+
       const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
-        if (depth > MAX_DEPTH || scanned >= MAX_SCAN_ENTRIES) return;
+        if (depth > MAX_DEPTH || shouldStop()) return;
         let entries: import('node:fs').Dirent[];
         try {
           entries = await readdir(currentDir, { withFileTypes: true });
@@ -237,7 +249,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
         entries.sort((a, b) => a.name.localeCompare(b.name));
         const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
         for (const entry of resolved) {
-          if (scanned >= MAX_SCAN_ENTRIES) break;
+          if (shouldStop()) break;
           scanned++;
           if (entry.isDirectory) {
             if (depth < MAX_DEPTH) await walk(root, rootLabel, writable, entry.real, depth + 1);
@@ -245,52 +257,69 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           }
           if (!entry.isFile) continue;
           const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
-          if (!query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query)) {
-            items.push({
-              path: entry.real,
-              displayPath,
-              name: entry.name,
-              rootLabel,
-              size: entry.size,
-              kind: 'file',
-              writable,
-            });
+          const item: WorkspaceFileEntry = {
+            path: entry.real,
+            displayPath,
+            name: entry.name,
+            rootLabel,
+            size: entry.size,
+            kind: 'file',
+            writable,
+          };
+          if (!query) {
+            basenameMatches.push(item);
+          } else if (!isPathQuery && normalizeSearchText(entry.name).includes(query)) {
+            basenameMatches.push(item);
+          } else if (normalizeSearchText(displayPath).includes(query)) {
+            if (pathMatches.length < limit) pathMatches.push(item);
           }
         }
       };
 
       for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
-      items.sort((a, b) => {
+      basenameMatches.sort((a, b) => {
         if (query) {
-          const aExact = a.name.toLowerCase().startsWith(query) ? 0 : 1;
-          const bExact = b.name.toLowerCase().startsWith(query) ? 0 : 1;
+          const aExact = normalizeSearchText(a.name).startsWith(query) ? 0 : 1;
+          const bExact = normalizeSearchText(b.name).startsWith(query) ? 0 : 1;
           if (aExact !== bExact) return aExact - bExact;
         }
         return a.displayPath.localeCompare(b.displayPath);
       });
+      pathMatches.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
 
       return {
         roots: roots.map((r) => r.label),
-        items: items.slice(0, limit),
+        items: [...basenameMatches, ...pathMatches].slice(0, limit),
       };
     },
 
     'workspace.tree': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = getBot(botId);
-      const query = (optionalText(input.query, 'query', 160) ?? '').toLowerCase();
+      const query = normalizeSearchText(optionalText(input.query, 'query', 160) ?? '');
       const maxDepth = input.maxDepth === undefined ? 3 : integer(input.maxDepth, 'maxDepth', 1, MAX_DEPTH);
       const limit = input.limit === undefined ? 120 : integer(input.limit, 'limit', 1, 250);
       const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[], truncated: false };
 
-      const items: WorkspaceFileEntry[] = [];
+      const isPathQuery = query.includes('/');
+      const scanCap = query ? MAX_QUERY_SCAN_ENTRIES : MAX_SCAN_ENTRIES;
+      const basenameMatches: WorkspaceFileEntry[] = [];
+      const pathMatches: WorkspaceFileEntry[] = [];
       let scanned = 0;
       let truncated = false;
 
+      const shouldStop = () =>
+        scanned >= scanCap ||
+        (query
+          ? isPathQuery
+            ? pathMatches.length >= limit
+            : basenameMatches.length >= limit
+          : basenameMatches.length >= limit);
+
       const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
-        if (depth > maxDepth || scanned >= MAX_SCAN_ENTRIES || items.length >= limit) {
-          if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) truncated = true;
+        if (depth > maxDepth || shouldStop()) {
+          if (shouldStop()) truncated = true;
           return;
         }
         let entries: import('node:fs').Dirent[];
@@ -307,17 +336,19 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
         });
         const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
         for (const entry of resolved) {
-          if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) {
+          if (shouldStop()) {
             truncated = true;
             break;
           }
           scanned++;
           const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
-          const matches =
-            !query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query);
+          const normName = query ? normalizeSearchText(entry.name) : '';
+          const normPath = query ? normalizeSearchText(displayPath) : '';
+          const basenameHit = !query || (!isPathQuery && normName.includes(query));
+          const pathHit = Boolean(query) && !basenameHit && normPath.includes(query);
           if (entry.isDirectory) {
-            if (matches) {
-              items.push({
+            if (basenameHit || pathHit) {
+              const dirItem: WorkspaceFileEntry = {
                 path: entry.real,
                 displayPath,
                 name: entry.name,
@@ -326,14 +357,17 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
                 kind: 'directory',
                 depth,
                 writable,
-              });
+              };
+              if (basenameHit) basenameMatches.push(dirItem);
+              else if (pathMatches.length < limit) pathMatches.push(dirItem);
+              else truncated = true;
             }
             if (depth < maxDepth) await walk(root, rootLabel, writable, entry.real, depth + 1);
             continue;
           }
           if (!entry.isFile) continue;
-          if (matches) {
-            items.push({
+          if (basenameHit || pathHit) {
+            const fileItem: WorkspaceFileEntry = {
               path: entry.real,
               displayPath,
               name: entry.name,
@@ -342,15 +376,20 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
               kind: 'file',
               depth,
               writable,
-            });
+            };
+            if (basenameHit) basenameMatches.push(fileItem);
+            else if (pathMatches.length < limit) pathMatches.push(fileItem);
+            else truncated = true;
           }
         }
       };
 
       for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
+      const merged = [...basenameMatches, ...pathMatches];
+      if (merged.length > limit) truncated = true;
       return {
         roots: roots.map((r) => r.label),
-        items,
+        items: merged.slice(0, limit),
         truncated,
       };
     },
@@ -433,15 +472,26 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
     const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
     if (!roots.length) return { hasWorkspace: false, truncated: false, items: [] };
 
-    const q = rawQuery.trim().toLowerCase();
-    const scanCap = Math.min(1_200, Math.max(250, maxEntries * 2));
-    const items: Array<{ kind: 'file' | 'dir'; relPath: string; name: string; size?: number }> = [];
+    const q = normalizeSearchText(rawQuery.trim());
+    const isPathQuery = q.includes('/');
+    const scanCap = q ? MAX_QUERY_SCAN_ENTRIES : Math.min(1_200, Math.max(250, maxEntries * 2));
+    type MentionItem = { kind: 'file' | 'dir'; relPath: string; name: string; size?: number };
+    const basenameMatches: MentionItem[] = [];
+    const pathMatches: MentionItem[] = [];
     let scanned = 0;
     let truncated = false;
 
+    const shouldStop = () =>
+      scanned >= scanCap ||
+      (q
+        ? isPathQuery
+          ? pathMatches.length >= maxEntries
+          : basenameMatches.length >= maxEntries
+        : basenameMatches.length >= maxEntries);
+
     const walk = async (root: string, rootLabel: string, currentDir: string, depth: number) => {
-      if (depth > MAX_DEPTH || scanned >= scanCap || items.length >= maxEntries) {
-        if (scanned >= scanCap || items.length >= maxEntries) truncated = true;
+      if (depth > MAX_DEPTH || shouldStop()) {
+        if (shouldStop()) truncated = true;
         return;
       }
       let entries: import('node:fs').Dirent[];
@@ -457,28 +507,37 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
       });
       const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
       for (const entry of resolved) {
-        if (scanned >= scanCap || items.length >= maxEntries) {
+        if (shouldStop()) {
           truncated = true;
           break;
         }
         scanned++;
         const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
-        const matches = !q || displayPath.toLowerCase().includes(q) || entry.name.toLowerCase().includes(q);
+        const basenameHit = !q || (!isPathQuery && normalizeSearchText(entry.name).includes(q));
+        const pathHit = Boolean(q) && !basenameHit && normalizeSearchText(displayPath).includes(q);
         if (entry.isDirectory) {
-          if (matches) {
-            items.push({ kind: 'dir', relPath: displayPath, name: entry.name });
+          if (basenameHit || pathHit) {
+            const item: MentionItem = { kind: 'dir', relPath: displayPath, name: entry.name };
+            if (basenameHit) basenameMatches.push(item);
+            else if (pathMatches.length < maxEntries) pathMatches.push(item);
+            else truncated = true;
           }
           if (depth < MAX_DEPTH) await walk(root, rootLabel, entry.real, depth + 1);
           continue;
         }
-        if (entry.isFile && matches) {
-          items.push({ kind: 'file', relPath: displayPath, name: entry.name, size: entry.size });
+        if (entry.isFile && (basenameHit || pathHit)) {
+          const item: MentionItem = { kind: 'file', relPath: displayPath, name: entry.name, size: entry.size };
+          if (basenameHit) basenameMatches.push(item);
+          else if (pathMatches.length < maxEntries) pathMatches.push(item);
+          else truncated = true;
         }
       }
     };
 
     for (const entry of roots) await walk(entry.root, entry.label, entry.root, 0);
-    return { hasWorkspace: true, truncated, items };
+    const merged = [...basenameMatches, ...pathMatches];
+    if (merged.length > maxEntries) truncated = true;
+    return { hasWorkspace: true, truncated, items: merged.slice(0, maxEntries) };
   }
 
   /**

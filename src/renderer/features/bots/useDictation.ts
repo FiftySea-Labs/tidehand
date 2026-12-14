@@ -9,6 +9,10 @@ import { invoke } from '../../app/host';
 import { stopSpeechTts } from './useSpeechTts';
 
 const WORKLET_PROCESSOR_NAME = 'tidehand-pcm-capture';
+const MAX_DICTATION_PCM_SAMPLES = MAX_DICTATION_SECONDS * DICTATION_SAMPLE_RATE;
+const WORKLET_ADD_MODULE_TIMEOUT_MS = 2_000;
+const AUDIO_CTX_RESUME_TIMEOUT_MS = 3_000;
+
 const WORKLET_SOURCE = `
 class TideHandPcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -41,13 +45,55 @@ class TideHandPcmCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('${WORKLET_PROCESSOR_NAME}', TideHandPcmCaptureProcessor);
 `;
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function stopStreamTracks(stream: MediaStream | undefined): void {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Best-effort track teardown.
+    }
+  }
+}
+
+function closeAudioContextSafely(ctx: AudioContext | undefined): void {
+  if (!ctx) return;
+  try {
+    void ctx.close();
+  } catch {
+    // Best-effort AudioContext cleanup.
+  }
+}
+
 function pcm16ChunksToBase64(chunks: Int16Array[]): string {
-  const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
+  const rawTotal = chunks.reduce((acc, c) => acc + c.length, 0);
+  const totalSamples = Math.min(rawTotal, MAX_DICTATION_PCM_SAMPLES);
   const merged = new Int16Array(totalSamples);
   let offset = 0;
   for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.length;
+    if (offset >= totalSamples) break;
+    const remaining = totalSamples - offset;
+    const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+    merged.set(slice, offset);
+    offset += slice.length;
   }
   const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
   let binary = '';
@@ -61,8 +107,10 @@ function pcm16ChunksToBase64(chunks: Int16Array[]): string {
 /**
  * Web Audio 16kHz mono PCM capture hook for BotComposer dictation.
  * Prefers `AudioWorkletNode` (off-main-thread capture via inline Blob processor)
- * with graceful fallback to `ScriptProcessorNode`, computes live RMS amplitude,
- * retains failed audio in memory for one-click retry, and supports Option+Space toggling.
+ * with timeout-guarded fallback to `ScriptProcessorNode`, caps samples at the
+ * 5-minute PCM limit, guards async setup/transcription with a monotonic
+ * cancellation epoch, computes live RMS amplitude, retains failed audio in
+ * memory for one-click retry, and supports Option+Space toggling.
  */
 export function createDictationController(options: {
   disabled: () => boolean;
@@ -85,16 +133,25 @@ export function createDictationController(options: {
   let sourceNode: MediaStreamAudioSourceNode | undefined;
   let workletBlobUrl: string | undefined;
   let pcmChunks: Int16Array[] = [];
+  let pcmSampleCount = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let startedAt = 0;
+  let captureEpoch = 0;
 
   function ingestAudioFrame(input: Float32Array, sampleRate: number) {
     let sumSq = 0;
     for (let i = 0; i < input.length; i++) sumSq += input[i]! * input[i]!;
     const rms = Math.sqrt(sumSq / Math.max(1, input.length));
     setLevel(Math.min(1, rms * 5.5));
+
+    const remaining = MAX_DICTATION_PCM_SAMPLES - pcmSampleCount;
+    if (remaining <= 0) return;
+
     const downsampled = downsampleFloat32ToPcm16(input, sampleRate, DICTATION_SAMPLE_RATE);
-    if (downsampled.length) pcmChunks.push(downsampled);
+    if (!downsampled.length) return;
+    const bounded = downsampled.length > remaining ? downsampled.subarray(0, remaining) : downsampled;
+    pcmChunks.push(bounded);
+    pcmSampleCount += bounded.length;
   }
 
   function stopCaptureHandles() {
@@ -127,18 +184,12 @@ export function createDictationController(options: {
     } catch {
       /* ignore */
     }
-    try {
-      void audioCtx?.close();
-    } catch {
-      /* ignore */
-    }
+    closeAudioContextSafely(audioCtx);
     if (workletBlobUrl) {
       URL.revokeObjectURL(workletBlobUrl);
       workletBlobUrl = undefined;
     }
-    if (mediaStream) {
-      for (const track of mediaStream.getTracks()) track.stop();
-    }
+    stopStreamTracks(mediaStream);
     workletNode = undefined;
     scriptNode = undefined;
     silentGain = undefined;
@@ -149,9 +200,14 @@ export function createDictationController(options: {
     setRecording(false);
   }
 
-  onCleanup(() => stopCaptureHandles());
+  onCleanup(() => {
+    captureEpoch += 1;
+    pcmChunks = [];
+    pcmSampleCount = 0;
+    stopCaptureHandles();
+  });
 
-  async function submitPcmBase64(pcm16Base64: string) {
+  async function submitPcmBase64(pcm16Base64: string, epoch: number) {
     setTranscribing(true);
     setErrorCode(undefined);
     try {
@@ -159,6 +215,7 @@ export function createDictationController(options: {
         pcm16Base64,
         sampleRate: DICTATION_SAMPLE_RATE,
       });
+      if (epoch !== captureEpoch) return;
       setRetryBuffer(undefined);
       if (res.text.trim()) {
         options.onTranscript(res.text.trim());
@@ -166,21 +223,26 @@ export function createDictationController(options: {
         setErrorCode('DICTATION_EMPTY');
       }
     } catch (err) {
+      if (epoch !== captureEpoch) return;
       setRetryBuffer(pcm16Base64);
       setErrorCode(err instanceof Error ? err.message : 'DICTATION_FAILED');
     } finally {
-      setTranscribing(false);
+      if (epoch === captureEpoch) {
+        setTranscribing(false);
+      }
     }
   }
 
   async function start() {
     if (options.disabled() || recording() || transcribing()) return;
+    const epoch = ++captureEpoch;
     stopSpeechTts();
     setErrorCode(undefined);
     try {
       const perm = await invoke<{ micPermission: string }>('dictation.requestMicPermission').catch(() => ({
         micPermission: 'unsupported',
       }));
+      if (epoch !== captureEpoch) return;
       if (perm.micPermission === 'denied') {
         setErrorCode('DICTATION_MIC_DENIED');
         return;
@@ -189,52 +251,105 @@ export function createDictationController(options: {
         setErrorCode('DICTATION_MIC_UNAVAILABLE');
         return;
       }
-      mediaStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      audioCtx = new AudioContext();
-      sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+      if (epoch !== captureEpoch) {
+        stopStreamTracks(stream);
+        return;
+      }
+      mediaStream = stream;
+
+      let ctx = new AudioContext();
+      audioCtx = ctx;
+      if (typeof ctx.resume === 'function') {
+        try {
+          await withTimeout(ctx.resume(), AUDIO_CTX_RESUME_TIMEOUT_MS, 'AudioContext.resume');
+        } catch {
+          // Continue to capture fallback if initial resume times out or rejects.
+        }
+        if (epoch !== captureEpoch) {
+          stopCaptureHandles();
+          return;
+        }
+      }
+
+      sourceNode = ctx.createMediaStreamSource(stream);
       pcmChunks = [];
+      pcmSampleCount = 0;
       startedAt = Date.now();
       setElapsedSec(0);
       setRecording(true);
 
-      const sampleRate = audioCtx.sampleRate || DICTATION_SAMPLE_RATE;
+      let sampleRate = ctx.sampleRate || DICTATION_SAMPLE_RATE;
       let attachedWorklet = false;
-      if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
         try {
           const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
           workletBlobUrl = URL.createObjectURL(blob);
-          await audioCtx.audioWorklet.addModule(workletBlobUrl);
-          workletNode = new AudioWorkletNode(audioCtx, WORKLET_PROCESSOR_NAME);
+          await withTimeout(
+            ctx.audioWorklet.addModule(workletBlobUrl),
+            WORKLET_ADD_MODULE_TIMEOUT_MS,
+            'AudioWorklet.addModule',
+          );
+          if (epoch !== captureEpoch) {
+            stopCaptureHandles();
+            return;
+          }
+          workletNode = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME);
           workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
             if (event.data instanceof Float32Array) {
               ingestAudioFrame(event.data, sampleRate);
             }
           };
-          silentGain = audioCtx.createGain();
+          silentGain = ctx.createGain();
           silentGain.gain.value = 0;
           sourceNode.connect(workletNode);
           workletNode.connect(silentGain);
-          silentGain.connect(audioCtx.destination);
+          silentGain.connect(ctx.destination);
           setCaptureEngine('worklet');
           attachedWorklet = true;
         } catch {
-          // Fall back to ScriptProcessorNode below if CSP/environment blocks AudioWorklet.
+          // Close potentially wedged worklet context, revoke blob URL, and fall back to ScriptProcessorNode.
           if (workletBlobUrl) {
             URL.revokeObjectURL(workletBlobUrl);
             workletBlobUrl = undefined;
           }
+          try {
+            sourceNode?.disconnect();
+          } catch {
+            // Best-effort disconnect before recreating fallback context.
+          }
+          closeAudioContextSafely(ctx);
+          if (epoch !== captureEpoch) {
+            stopCaptureHandles();
+            return;
+          }
+          ctx = new AudioContext();
+          audioCtx = ctx;
+          if (typeof ctx.resume === 'function') {
+            try {
+              await withTimeout(ctx.resume(), AUDIO_CTX_RESUME_TIMEOUT_MS, 'AudioContext.resume');
+            } catch {
+              // Proceed with fallback ScriptProcessorNode attachment.
+            }
+            if (epoch !== captureEpoch) {
+              stopCaptureHandles();
+              return;
+            }
+          }
+          sourceNode = ctx.createMediaStreamSource(stream);
+          sampleRate = ctx.sampleRate || DICTATION_SAMPLE_RATE;
         }
       }
 
       if (!attachedWorklet) {
-        scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        scriptNode = ctx.createScriptProcessor(4096, 1, 1);
         scriptNode.onaudioprocess = (event) => {
           ingestAudioFrame(event.inputBuffer.getChannelData(0), sampleRate);
         };
         sourceNode.connect(scriptNode);
-        scriptNode.connect(audioCtx.destination);
+        scriptNode.connect(ctx.destination);
         setCaptureEngine('script-processor');
       }
 
@@ -246,6 +361,7 @@ export function createDictationController(options: {
         }
       }, 250);
     } catch {
+      if (epoch !== captureEpoch) return;
       stopCaptureHandles();
       setErrorCode('DICTATION_MIC_DENIED');
     }
@@ -253,24 +369,30 @@ export function createDictationController(options: {
 
   async function stopAndTranscribe() {
     if (!recording()) return;
+    const epoch = captureEpoch;
     const captured = pcmChunks;
     pcmChunks = [];
+    pcmSampleCount = 0;
     stopCaptureHandles();
     if (!captured.length) return;
     const base64 = pcm16ChunksToBase64(captured);
-    await submitPcmBase64(base64);
+    await submitPcmBase64(base64, epoch);
   }
 
   function cancel() {
+    captureEpoch += 1;
     pcmChunks = [];
+    pcmSampleCount = 0;
     stopCaptureHandles();
+    setTranscribing(false);
     setErrorCode(undefined);
   }
 
   async function retryLast() {
     const cached = retryBuffer();
     if (!cached || transcribing()) return;
-    await submitPcmBase64(cached);
+    const epoch = ++captureEpoch;
+    await submitPcmBase64(cached, epoch);
   }
 
   function dismissRetry() {

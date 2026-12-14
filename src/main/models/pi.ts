@@ -540,11 +540,25 @@ export function createPi(
             void client.call('abort').catch(() => {});
           });
           activeComplete = complete;
-          client.disconnect = complete.reject;
+          let activeToolStarts = 0;
+          let activeToolEnds = 0;
+          const activeLogContext = getLogContext();
+          client.disconnect = (err) => {
+            const unsettledTools = Math.max(0, activeToolStarts - activeToolEnds);
+            if (unsettledTools > 0 && !input.signal.aborted) {
+              piLogger.warn(
+                'Pi process exited unexpectedly during tool execution',
+                { unsettledTools, code: err.code },
+                activeLogContext,
+              );
+              complete.reject(new HostError(err.code, { ...(err.details ?? {}), phase: 'tool_execution' }));
+              return;
+            }
+            complete.reject(err);
+          };
           let settled = false;
           let awaitingAutoRetry = false;
           let pendingAutoRetryDecision = false;
-          const activeLogContext = getLogContext();
           const exposedToolNames = new Set<string>();
           for (const binding of resolvePiToolBindings(input.tools)) {
             exposedToolNames.add(binding.tool.name);
@@ -843,6 +857,7 @@ export function createPi(
               }
             }
             if (event.type === 'tool_execution_start') {
+              activeToolStarts += 1;
               flushLeakFilter();
               finalTurnHasToolCall = true;
               const startedToolName = str(event.toolName);
@@ -863,6 +878,9 @@ export function createPi(
                 needsParagraphBreak = false;
                 input.archiveInterimText?.();
               }
+            }
+            if (event.type === 'tool_execution_end') {
+              activeToolEnds += 1;
             }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {

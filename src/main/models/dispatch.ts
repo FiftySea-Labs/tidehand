@@ -15,6 +15,7 @@ import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
   extractDispatchCutoffDetails,
   isDeterministicReadOnlySafeCutoffCode,
+  isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
   pickDispatchDiagnosticDetails,
 } from './dispatch-diagnostics';
@@ -1022,6 +1023,9 @@ export async function dispatch(
         }
         continue;
       }
+      if (isConnectionRejectingErrorCode(effectiveCode) || effectiveCode === 'MODEL_QUOTA_EXHAUSTED') {
+        rejectedConnections.add(connection.id);
+      }
       const effectSummary = attemptGuards.effectSummary();
       const requiresVerification =
         effectSummary.completedExternalMutation ||
@@ -1148,12 +1152,7 @@ export async function dispatch(
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
         if (tryScheduleStepRelay()) continue;
-        if (
-          !requiresVerification &&
-          (effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ||
-            effectiveCode === 'MODEL_CONTENT_FILTERED' ||
-            effectiveCode === 'MODEL_STREAM_INTERRUPTED')
-        ) {
+        if (!requiresVerification && isMidTurnAutoFallbackEligibleCode(effectiveCode)) {
           const fallback = tryScheduleMidTurnFallback(effectiveDiagDetails);
           if (fallback.continued) continue;
           switchOffer = offerSwitch(fallback.blockedReason);

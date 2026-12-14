@@ -476,8 +476,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
     options.onChange?.();
     const targetVersion = downloadedRelease?.version ?? availableRelease?.version ?? 'latest';
     try {
+      await backend.prepareInstall?.();
       await options.beforeInstall?.(targetVersion);
-      backend.quitAndInstall();
+      await backend.quitAndInstall();
       return { started: true };
     } catch (error) {
       installing = false;

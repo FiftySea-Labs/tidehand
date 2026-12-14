@@ -3,8 +3,9 @@ import { contextBridge } from 'electron';
 /**
  * Sandboxed zero-IPC preload script for embedded browser tabs.
  * Aligns page-visible Chrome globals and window geometry with desktop Chrome
- * using native-masked Proxies, suppresses modal macOS Passkey/Print dialogs
- * that stall sign-in flows, and masks SwiftShader WebGL names on headless Linux.
+ * using native-masked Proxies, suppresses modal macOS/Linux Passkey and Print
+ * dialogs, silences page App Badge writes, and masks SwiftShader WebGL names
+ * on headless Linux.
  */
 function matchChromePageValues(): void {
   const nativesRequest = 'matchChromePageValues:natives';
@@ -158,6 +159,21 @@ function matchChromePageValues(): void {
     Object.defineProperty(target, 'print', { ...descriptor, value: print });
   };
 
+  const silenceAppBadge = (target: typeof globalThis): void => {
+    const navProto = (target as unknown as { Navigator?: { prototype?: Record<string, unknown> } }).Navigator
+      ?.prototype;
+    if (!navProto) return;
+    for (const methodName of ['setAppBadge', 'clearAppBadge'] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(navProto, methodName);
+      if (!descriptor || typeof descriptor.value !== 'function') continue;
+      const stub = nativeProxy(target, descriptor.value as (...args: never[]) => unknown, () =>
+        target.Promise.resolve(undefined),
+      );
+      natives.set(stub, methodName);
+      Object.defineProperty(navProto, methodName, { ...descriptor, value: stub });
+    }
+  };
+
   const debugVendor = 0x9245; // WEBGL_debug_renderer_info.UNMASKED_VENDOR_WEBGL
   const debugRenderer = 0x9246; // WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL
   const laptopGpu: Record<number, string> = {
@@ -277,8 +293,9 @@ function matchChromePageValues(): void {
     });
     natives.set(maskedToString, 'toString');
     Object.defineProperty(functionPrototype, 'toString', { value: maskedToString });
-    if (onMac) refusePasskeyDialogs(target);
+    if (onMac || onLinux) refusePasskeyDialogs(target);
     refusePrintDialogs(target);
+    silenceAppBadge(target);
     if (onLinux) replaceSoftwareGpuName(target);
 
     const chrome = existing ?? {};

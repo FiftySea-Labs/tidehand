@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Stats } from 'node:fs';
+import { constants as fsConstants, type Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
@@ -38,8 +38,14 @@ import {
 async function readMagicHeader(realPath: string, length: number, signal?: AbortSignal): Promise<Buffer> {
   return withFsTimeout(
     async () => {
-      const handle = await open(realPath, 'r');
+      const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+      const nonBlock = typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0;
+      const handle = await open(realPath, fsConstants.O_RDONLY | noFollow | nonBlock);
       try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+          throw new HostError('RESOURCE_UNREADABLE');
+        }
         const buf = Buffer.alloc(length);
         const { bytesRead } = await handle.read(buf, 0, length, 0);
         return buf.subarray(0, bytesRead);

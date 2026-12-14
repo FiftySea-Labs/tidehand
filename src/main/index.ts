@@ -1133,10 +1133,11 @@ else {
       return;
     }
     if (app.isReady()) {
-      if (!mainWindow) createWindow();
-      if (mainWindow?.isMinimized()) mainWindow.restore();
-      mainWindow?.show();
-      mainWindow?.focus();
+      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     }
   });
   void app.whenReady().then(() => startDesktopApp());

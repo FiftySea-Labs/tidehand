@@ -828,7 +828,7 @@ export async function executeAcpTurn(
               );
             } else {
               const errCode =
-                gatewayError ?? (answer.stopReason === 'refusal' ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_PROVIDER_FAILED');
+                gatewayError ?? (answer.stopReason === 'refusal' ? 'MODEL_CONTENT_FILTERED' : 'MODEL_PROVIDER_FAILED');
               complete.reject(new RunError(errCode, 'failed'));
             }
           },
@@ -849,8 +849,16 @@ export async function executeAcpTurn(
           }
           const payload = [{ type: 'text', text: wrapPromptEnvelope([steered]) }];
           if (capabilities.explicitSteer) {
-            await activeClient.call('_session/steering', { sessionId: activeSessionId, prompt: payload }, 15_000);
-            return true;
+            try {
+              await activeClient.call('_session/steering', { sessionId: activeSessionId, prompt: payload }, 15_000);
+              return true;
+            } catch (error) {
+              log.warn('ACP explicit steering RPC rejected; falling back to queue', {
+                sessionId: activeSessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return false;
+            }
           }
           if (capabilities.promptSteer) {
             const steerCall = activeClient.call(

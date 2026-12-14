@@ -70,6 +70,9 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (typeof err.details.reason === 'string' && err.details.reason) {
     out.reason = err.details.reason;
   }
+  if (typeof err.details.phase === 'string' && err.details.phase) {
+    out.phase = err.details.phase;
+  }
   if (typeof err.details.protocolCode === 'number') out.protocolCode = err.details.protocolCode;
   if (typeof err.details.protocolMessage === 'string' && err.details.protocolMessage) {
     out.protocolMessage = err.details.protocolMessage;
@@ -144,7 +147,9 @@ export function isMidTurnAutoFallbackEligibleCode(code: string): boolean {
     isDeterministicReadOnlySafeCutoffCode(code) ||
     code === 'MODEL_CONTENT_FILTERED' ||
     code === 'MODEL_OUTPUT_TRUNCATED' ||
-    code === 'MODEL_STREAM_INTERRUPTED'
+    code === 'MODEL_STREAM_INTERRUPTED' ||
+    code === 'MODEL_PAYMENT_REQUIRED' ||
+    code === 'MODEL_QUOTA_EXHAUSTED'
   );
 }
 

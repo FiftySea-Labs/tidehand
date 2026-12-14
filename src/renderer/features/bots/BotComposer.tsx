@@ -447,6 +447,16 @@ export function BotComposer(props: {
     },
   );
 
+  // Cancel active dictation and discard stale retry buffers when switching BOT or session.
+  createEffect(
+    () => `${props.bot.id}:${props.session?.id ?? ''}`,
+    (_next, prev) => {
+      if (prev === undefined) return;
+      dictation.cancel();
+      dictation.dismissRetry();
+    },
+  );
+
   // Option+Space quick dictation toggle when composer window is focused.
   const onOptionSpace = (event: KeyboardEvent) => {
     if (

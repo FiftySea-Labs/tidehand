@@ -122,6 +122,9 @@ export class AcpUpdateTranslator {
   private text = '';
   private lastArchivedText = '';
   private needsParagraphBreak = false;
+  private lastThoughtMessageId?: string;
+  private lastThoughtEndedWithNewline = true;
+  private hasEmittedThought = false;
   private usage?: Data;
   private toolCallsCount = 0;
 
@@ -171,7 +174,19 @@ export class AcpUpdateTranslator {
       const thought = str(record(update.content).text);
       if (thought) {
         this.callbacks.onAccepted();
-        this.callbacks.onReasoningDelta(thought);
+        const msgId = nonEmptyStr(update.messageId);
+        const needsBreak =
+          this.hasEmittedThought &&
+          msgId !== undefined &&
+          this.lastThoughtMessageId !== undefined &&
+          msgId !== this.lastThoughtMessageId &&
+          !this.lastThoughtEndedWithNewline &&
+          !thought.startsWith('\n');
+        const emitted = needsBreak ? `\n\n${thought}` : thought;
+        this.hasEmittedThought = true;
+        if (msgId !== undefined) this.lastThoughtMessageId = msgId;
+        this.lastThoughtEndedWithNewline = emitted.endsWith('\n');
+        this.callbacks.onReasoningDelta(emitted);
       }
       return;
     }

@@ -91,7 +91,7 @@
     "@types/katex": "^0.16.8",
     "@types/node": "^24.0.0",
     "@types/qrcode": "^1.5.6",
-    "electron": "45.5.0",
+    "electron": "45.7.0",
     "electron-builder": "26.18.0",
     "jsdom": "^31.0.1",
     "playwright": "^1.65.1",
