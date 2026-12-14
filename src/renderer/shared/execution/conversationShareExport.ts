@@ -21,7 +21,6 @@ export interface DesktopShareableMessage {
   attachmentOwner?: ObjectRef;
 }
 
-const SHARE_EXPORT_TIMEOUT_MS = 20_000;
 const MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_SINGLE_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
 
@@ -146,117 +145,67 @@ function base64ToPngBlob(base64: string): Blob {
   return new Blob([bytes], { type: 'image/png' });
 }
 
-let shareFrameSeq = 0;
-
 /**
- * Renders a self-contained conversation share HTML document inside a hidden sandboxed
- * iframe and exports a crisp scaled PNG `Blob` + preview data URL.
+ * Renders a zero-script conversation share HTML document via the local Desktop main-process
+ * offscreen snapshot renderer (`shareImage.renderPng`), returning a crisp scaled PNG `Blob`
+ * + preview data URL without weakening the main window CSP.
  */
-export function renderShareHtmlToPngBlob(
+export async function renderShareHtmlToPngBlob(
   html: string,
   width: number,
   scale = 2,
   signal?: AbortSignal,
+  appearance?: 'light' | 'dark',
 ): Promise<DesktopSharePngResult> {
-  return new Promise<DesktopSharePngResult>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('SHARE_EXPORT_ABORTED'));
-      return;
-    }
-    if (typeof document === 'undefined' || !document.body) {
-      reject(new Error('SHARE_DOM_UNAVAILABLE'));
-      return;
-    }
+  if (signal?.aborted) {
+    throw new Error('SHARE_EXPORT_ABORTED');
+  }
 
-    shareFrameSeq += 1;
-    const reqId = `desktop-share-${shareFrameSeq}`;
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute('sandbox', 'allow-scripts');
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.position = 'fixed';
-    iframe.style.left = '-10000px';
-    iframe.style.top = '0';
-    iframe.style.width = `${width}px`;
-    iframe.style.height = '800px';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
-    iframe.style.border = '0';
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          void invoke('shareImage.cancel').catch(() => {
+            // Best-effort cancellation propagation to the main-process offscreen queue.
+          });
+          reject(new Error('SHARE_EXPORT_ABORTED'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : undefined;
 
-    let settled = false;
-    let requested = false;
-
-    const onAbort = () => {
-      fail(new Error('SHARE_EXPORT_ABORTED'));
-    };
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
-      signal?.removeEventListener('abort', onAbort);
-      iframe.remove();
-    };
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    const succeed = (result: DesktopSharePngResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(result);
-    };
-
-    const triggerExport = () => {
-      if (requested || settled) return;
-      requested = true;
-      iframe.contentWindow?.postMessage({ type: 'tidehand-share-request', id: reqId, scale }, '*');
-    };
-
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== iframe.contentWindow) return;
-      const data = event.data as Record<string, unknown> | null;
-      if (!data || typeof data !== 'object') return;
-      if (data.type === 'tidehand-share-ready') {
-        triggerExport();
-        return;
-      }
-      if (data.type === 'tidehand-share-export' && data.id === reqId) {
-        if (data.ok && typeof data.base64 === 'string' && data.base64.length > 0) {
-          try {
-            const blob = base64ToPngBlob(data.base64);
-            succeed({
-              blob,
-              dataUrl: `data:image/png;base64,${data.base64}`,
-              width: typeof data.width === 'number' ? data.width : width,
-              height: typeof data.height === 'number' ? data.height : 0,
-            });
-          } catch {
-            fail(new Error('SHARE_DECODE_FAILED'));
-          }
-        } else {
-          const code = typeof data.error === 'string' ? data.error : 'SHARE_EXPORT_FAILED';
-          fail(new Error(code));
-        }
-      }
-    };
-
-    const timer = setTimeout(() => {
-      fail(new Error('SHARE_EXPORT_TIMEOUT'));
-    }, SHARE_EXPORT_TIMEOUT_MS);
-
-    signal?.addEventListener('abort', onAbort, { once: true });
-    window.addEventListener('message', onMessage);
-    iframe.addEventListener('load', () => {
-      // Fallback trigger if the ready event fired before load settled.
-      setTimeout(triggerExport, 60);
+  let payload: { base64?: string; width?: number; height?: number };
+  try {
+    const invokePromise = invoke<{ base64?: string; width?: number; height?: number }>('shareImage.renderPng', {
+      html,
+      width,
+      scale,
+      appearance: appearance ?? detectCurrentDesktopColorMode(),
     });
-    iframe.srcdoc = html;
-    document.body.appendChild(iframe);
-  });
+    payload = abortPromise ? await Promise.race([invokePromise, abortPromise]) : await invokePromise;
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
+  if (signal?.aborted) {
+    throw new Error('SHARE_EXPORT_ABORTED');
+  }
+  if (!payload || typeof payload.base64 !== 'string' || payload.base64.length === 0) {
+    throw new Error('SHARE_EXPORT_FAILED');
+  }
+
+  let blob: Blob;
+  try {
+    blob = base64ToPngBlob(payload.base64);
+  } catch {
+    throw new Error('SHARE_DECODE_FAILED');
+  }
+
+  return {
+    blob,
+    dataUrl: `data:image/png;base64,${payload.base64}`,
+    width: typeof payload.width === 'number' && payload.width > 0 ? payload.width : width,
+    height: typeof payload.height === 'number' && payload.height > 0 ? payload.height : 0,
+  };
 }
 
 export async function copyPngBlobToClipboard(blob: Blob): Promise<void> {

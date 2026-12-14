@@ -5,7 +5,7 @@ import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import type { MobileConversationShareController } from '../../features/bots/useMobileConversationShare';
 import type { MobileLanguage } from '../../i18n';
 import { useAdaptiveLayout } from '../ResponsiveLayout';
-import { ConversationShareWebView } from './ConversationShareWebView';
+import { ConversationShareSvg } from './ConversationShareSvg';
 import { MessageShareModeSheet } from './MessageShareModeSheet';
 import { ShareSelectionBar } from './ShareSelectionBar';
 
@@ -16,8 +16,8 @@ export interface MobileConversationShareHostProps {
 }
 
 /**
- * Mounts the Mobile share mode sheet, floating multi-select dock bar, and offscreen
- * PNG WebView renderer in one cohesive host component.
+ * Mounts the Mobile share mode sheet, floating multi-select dock bar, and fallback
+ * SVG PNG renderer in one cohesive host component.
  */
 export const MobileConversationShareHost = React.memo(function MobileConversationShareHost(
   props: MobileConversationShareHostProps,
@@ -61,7 +61,7 @@ export const MobileConversationShareHost = React.memo(function MobileConversatio
         </View>
       ) : null}
 
-      <ConversationShareWebView ref={controller.webViewRef} width={390} />
+      <ConversationShareSvg ref={controller.svgExporterRef} />
     </>
   );
 });

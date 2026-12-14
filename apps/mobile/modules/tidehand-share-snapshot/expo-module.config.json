@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TideHandShareSnapshotModule"]
+  },
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.sharesnapshot.TideHandShareSnapshotModule"]
+  }
+}

@@ -91,6 +91,21 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-share-snapshot/ios',
+      reasons: ['TideHand conversation long-image iOS native WKWebView snapshot module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-share-snapshot/android',
+      reasons: ['TideHand conversation long-image Android native WebView snapshot module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-share-snapshot/expo-module.config.json',
+      reasons: ['TideHand conversation long-image native snapshot module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },

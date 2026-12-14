@@ -19,9 +19,18 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { computeShareExportMetrics } from '@tidehand/composer-kit';
 import { HostError } from '../../shared/host';
 import { redactOutboundText } from '../diagnostics/redact';
 import { redactSecretTokens } from './bots/types';
+import {
+  type BgraTile,
+  hasVisibleBgraVariation,
+  planShareCaptureTiles,
+  SHARE_OFFLINE_CSP,
+  SHARE_STAGE_MEASURE_SCRIPT,
+  stitchBgraTiles,
+} from './share-image-stitch';
 
 type ElectronModule = typeof import('electron');
 
@@ -61,9 +70,27 @@ export interface HtmlPreviewCaptureResult {
   consoleLogs: string[];
 }
 
+export interface ShareHtmlPngOptions {
+  html: string;
+  width?: number;
+  scale?: number;
+  appearance?: 'light' | 'dark';
+  signal?: AbortSignal;
+}
+
+export interface ShareHtmlPngResult {
+  pngBuffer: Buffer;
+  width: number;
+  height: number;
+}
+
 export interface HtmlOffscreenRenderer {
   renderHtmlToPdf(opts: HtmlPdfRenderOptions): Promise<Buffer>;
   captureHtmlPreview(opts: HtmlPreviewCaptureOptions): Promise<HtmlPreviewCaptureResult>;
+}
+
+export interface ShareHtmlOffscreenRenderer extends HtmlOffscreenRenderer {
+  renderShareHtmlToPng(opts: ShareHtmlPngOptions): Promise<ShareHtmlPngResult>;
 }
 
 export interface WrapEditorialPrintOptions {
@@ -562,9 +589,15 @@ interface OffscreenSessionHandle {
 function createOffscreenWindowHandle(
   electron: ElectronModule,
   htmlContent: string,
-  options: { width: number; height: number; appearance: 'light' | 'dark'; captureConsole: boolean },
+  options: {
+    width: number;
+    height: number;
+    appearance: 'light' | 'dark';
+    captureConsole: boolean;
+    cspOverride?: string;
+  },
 ): OffscreenSessionHandle {
-  const csp = options.captureConsole ? PREVIEW_OFFLINE_CSP : PDF_OFFLINE_CSP;
+  const csp = options.cspOverride ?? (options.captureConsole ? PREVIEW_OFFLINE_CSP : PDF_OFFLINE_CSP);
   const tempDir = mkdtempSync(join(tmpdir(), 'th-offscreen-'));
   const entryPath = join(tempDir, 'index.html');
   writeFileSync(entryPath, injectOfflineCspMeta(htmlContent, csp), 'utf8');
@@ -799,7 +832,7 @@ function requireElectronRuntime(loadRuntime: () => ElectronModule | null): Elect
 
 export function createElectronOffscreenRenderer(
   loadRuntime: () => ElectronModule | null = loadElectronRuntime,
-): HtmlOffscreenRenderer {
+): ShareHtmlOffscreenRenderer {
   return {
     async renderHtmlToPdf(opts: HtmlPdfRenderOptions): Promise<Buffer> {
       const electron = requireElectronRuntime(loadRuntime);
@@ -939,6 +972,156 @@ export function createElectronOffscreenRenderer(
               consoleErrors: [...handle.consoleErrors],
               consoleWarnings: [...handle.consoleWarnings],
               consoleLogs: [...handle.consoleLogs],
+            };
+          });
+        } finally {
+          handle.cleanup();
+        }
+      });
+    },
+
+    async renderShareHtmlToPng(opts: ShareHtmlPngOptions): Promise<ShareHtmlPngResult> {
+      const electron = requireElectronRuntime(loadRuntime);
+      const requestedWidth = Math.max(320, Math.min(720, Math.round(opts.width ?? 560)));
+      const requestedScale = Math.max(1, Math.min(3, Number.isFinite(opts.scale) ? (opts.scale ?? 2) : 2));
+      const appearance: 'light' | 'dark' = opts.appearance === 'dark' ? 'dark' : 'light';
+
+      return runSerializedOffscreen(async () => {
+        const handle = createOffscreenWindowHandle(electron, opts.html, {
+          width: requestedWidth,
+          height: 800,
+          appearance,
+          captureConsole: false,
+          cspOverride: SHARE_OFFLINE_CSP,
+        });
+
+        try {
+          return await runWithOffscreenGuards(handle.win, OFFSCREEN_RENDER_TIMEOUT_MS, opts.signal, async () => {
+            await handle.win.loadURL(handle.entryFileUrl);
+            const measured = await evalInIsolatedWorld<{ width: number; height: number; background: string }>(
+              handle.win.webContents,
+              SHARE_STAGE_MEASURE_SCRIPT,
+            );
+            const stageWidth = Math.max(320, Math.min(720, Math.ceil(measured?.width || requestedWidth)));
+            const stageHeight = Math.max(MIN_CAPTURE_HEIGHT, Math.ceil(measured?.height || MIN_CAPTURE_HEIGHT));
+            const metrics = computeShareExportMetrics(stageWidth, stageHeight, requestedScale);
+            if (metrics.sourceTooLarge) {
+              throw new HostError('SHARE_CONTENT_TOO_LARGE');
+            }
+
+            const tiles = planShareCaptureTiles(stageHeight);
+            const viewportH = Math.min(stageHeight, 1200);
+            let useCdp = false;
+            try {
+              handle.win.webContents.debugger.attach('1.3');
+              handle.debuggerAttached = true;
+              await handle.win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+                width: stageWidth,
+                height: viewportH,
+                deviceScaleFactor: metrics.effectiveScale,
+                mobile: false,
+              });
+              try {
+                await handle.win.webContents.debugger.sendCommand('Emulation.setScrollbarsHidden', { hidden: true });
+              } catch {
+                // Best-effort scrollbar hiding; CSS already hides scrollbars on html/body.
+              }
+              useCdp = true;
+            } catch {
+              useCdp = false;
+            }
+
+            const assertActive = () => {
+              if (opts.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+              if (handle.win.isDestroyed()) {
+                throw new HostError('RENDER_FAILED', { message: 'Offscreen window destroyed during capture.' });
+              }
+            };
+
+            const pngTiles: Buffer[] = [];
+            if (useCdp) {
+              for (const tile of tiles) {
+                assertActive();
+                const shot = (await handle.win.webContents.debugger.sendCommand('Page.captureScreenshot', {
+                  format: 'png',
+                  fromSurface: true,
+                  captureBeyondViewport: true,
+                  clip: {
+                    x: 0,
+                    y: tile.y,
+                    width: stageWidth,
+                    height: tile.height,
+                    scale: 1,
+                  },
+                })) as { data?: string };
+                if (!shot?.data) {
+                  throw new HostError('RENDER_FAILED', { message: 'Offscreen CDP screenshot returned empty data.' });
+                }
+                pngTiles.push(Buffer.from(shot.data, 'base64'));
+              }
+            } else {
+              // Fixed viewport height + scrolled rect capture avoids OS minimum-window-height clamping
+              // on short tail tiles and enforces `metrics.effectiveScale` via bounded tile resizing.
+              handle.win.setContentSize(stageWidth, viewportH);
+              const maxScrollY = Math.max(0, stageHeight - viewportH);
+              for (const tile of tiles) {
+                assertActive();
+                const targetScrollY = Math.min(tile.y, maxScrollY);
+                const rectY = tile.y - targetScrollY;
+                await evalInIsolatedWorld(
+                  handle.win.webContents,
+                  `window.scrollTo(0, ${targetScrollY}); new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 25))))`,
+                );
+                assertActive();
+                let captured = await handle.win.webContents.capturePage({
+                  x: 0,
+                  y: rectY,
+                  width: stageWidth,
+                  height: tile.height,
+                });
+                const targetTileW = metrics.outWidth;
+                const targetTileH = Math.max(1, Math.round(tile.height * metrics.effectiveScale));
+                const capSize = captured.getSize();
+                if (capSize.width > targetTileW || capSize.height > targetTileH) {
+                  captured = captured.resize({
+                    width: targetTileW,
+                    height: targetTileH,
+                    quality: 'good',
+                  });
+                }
+                pngTiles.push(captured.toPNG());
+              }
+            }
+
+            assertActive();
+            if (pngTiles.length === 1) {
+              const singlePng = pngTiles[0]!;
+              const img = electron.nativeImage.createFromBuffer(singlePng);
+              const size = img.getSize();
+              const bitmap = img.toBitmap();
+              if (size.width <= 0 || size.height <= 0 || !hasVisibleBgraVariation(bitmap, size.width, size.height)) {
+                throw new HostError('RENDER_FAILED', { message: 'Captured share image was blank.' });
+              }
+              return { pngBuffer: singlePng, width: size.width, height: size.height };
+            }
+
+            const bgraTiles: BgraTile[] = pngTiles.map((buf) => {
+              const img = electron.nativeImage.createFromBuffer(buf);
+              const size = img.getSize();
+              return { bitmap: img.toBitmap(), width: size.width, height: size.height };
+            });
+            const stitched = stitchBgraTiles(bgraTiles);
+            if (!hasVisibleBgraVariation(stitched.bitmap, stitched.width, stitched.height)) {
+              throw new HostError('RENDER_FAILED', { message: 'Stitched share image was blank.' });
+            }
+            const finalImg = electron.nativeImage.createFromBitmap(stitched.bitmap, {
+              width: stitched.width,
+              height: stitched.height,
+            });
+            return {
+              pngBuffer: finalImg.toPNG(),
+              width: stitched.width,
+              height: stitched.height,
             };
           });
         } finally {

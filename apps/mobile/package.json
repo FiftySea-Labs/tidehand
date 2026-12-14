@@ -70,6 +70,7 @@
     "tidehand-glass": "file:./modules/tidehand-glass",
     "tidehand-key-commands": "file:./modules/tidehand-key-commands",
     "tidehand-push-seal": "file:./modules/tidehand-push-seal",
+    "tidehand-share-snapshot": "file:./modules/tidehand-share-snapshot",
     "zustand": "^5.0.3"
   },
   "devDependencies": {

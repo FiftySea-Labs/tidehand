@@ -56,6 +56,44 @@ export interface BuildConversationShareHtmlOptions {
 export const SHARE_EXPORT_MAX_SOURCE_PIXELS = 12_000_000;
 export const SHARE_EXPORT_MAX_OUTPUT_PIXELS = 12_000_000;
 
+export interface ShareExportMetrics {
+  sourceTooLarge: boolean;
+  effectiveScale: number;
+  outWidth: number;
+  outHeight: number;
+}
+
+/**
+ * Computes bounded HiDPI export dimensions shared across Desktop and Mobile renderers
+ * so oversized transcripts fail fast instead of exhausting GPU or heap memory.
+ */
+export function computeShareExportMetrics(
+  logicalWidth: number,
+  logicalHeight: number,
+  requestedScale = 2,
+): ShareExportMetrics {
+  const safeW = Math.max(1, Math.ceil(logicalWidth));
+  const safeH = Math.max(1, Math.ceil(logicalHeight));
+  const sourcePixels = safeW * safeH;
+  if (sourcePixels > SHARE_EXPORT_MAX_SOURCE_PIXELS) {
+    return {
+      sourceTooLarge: true,
+      effectiveScale: 1,
+      outWidth: safeW,
+      outHeight: safeH,
+    };
+  }
+  const safeRequested = Math.max(0.5, Math.min(3, Number.isFinite(requestedScale) ? requestedScale : 2));
+  const maxScale = Math.sqrt(SHARE_EXPORT_MAX_OUTPUT_PIXELS / sourcePixels);
+  const effectiveScale = Math.min(safeRequested, maxScale);
+  return {
+    sourceTooLarge: false,
+    effectiveScale,
+    outWidth: Math.max(1, Math.ceil(safeW * effectiveScale)),
+    outHeight: Math.max(1, Math.ceil(safeH * effectiveScale)),
+  };
+}
+
 /**
  * Orders selected messages according to transcript order and annotates non-contiguous
  * gaps so the exported image inserts a calm ellipsis separator between omitted turns.
@@ -450,141 +488,10 @@ function buildClaspTideSvgMarkup(accentColor: string, neutralColor: string): str
   return `<svg class="sh-brand-mark" width="18" height="18" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"><path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="${c1}"/><path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="${c2}"/></g></svg>`;
 }
 
-function buildExportBridgeScript(): string {
-  return `<script>
-(function () {
-  var MAX_SOURCE_PIXELS = ${SHARE_EXPORT_MAX_SOURCE_PIXELS};
-  var MAX_OUTPUT_PIXELS = ${SHARE_EXPORT_MAX_OUTPUT_PIXELS};
-
-  function post(payload) {
-    try {
-      if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
-        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
-        return;
-      }
-      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
-        window.parent.postMessage(payload, '*');
-      }
-    } catch (_) {}
-  }
-
-  function waitForImages() {
-    var imgs = Array.prototype.slice.call(document.images || []);
-    return Promise.all(imgs.map(function (img) {
-      var ready = img.complete
-        ? Promise.resolve()
-        : new Promise(function (resolve) {
-            img.addEventListener('load', resolve, { once: true });
-            img.addEventListener('error', resolve, { once: true });
-          });
-      return ready.then(function () {
-        return img.decode ? img.decode().catch(function () {}) : undefined;
-      });
-    }));
-  }
-
-  function waitForFonts() {
-    if (!document.fonts || !document.fonts.ready) return Promise.resolve();
-    return Promise.resolve(document.fonts.ready).catch(function () {});
-  }
-
-  function scrubExternalImages(stage) {
-    Array.prototype.slice.call(stage.querySelectorAll('img')).forEach(function (img) {
-      var src = img.getAttribute('src') || '';
-      if (src.indexOf('data:') !== 0) {
-        img.replaceWith(document.createTextNode(img.getAttribute('alt') || ''));
-      }
-    });
-  }
-
-  function encodeUtf8Base64(str) {
-    var bytes = new TextEncoder().encode(str);
-    var chunks = [];
-    var step = 0x8000;
-    for (var i = 0; i < bytes.length; i += step) {
-      chunks.push(String.fromCharCode.apply(null, Array.prototype.slice.call(bytes, i, i + step)));
-    }
-    return btoa(chunks.join(''));
-  }
-
-  window.__tidehandShareExportPng = function (id, scale) {
-    var stage = document.getElementById('th-share-stage');
-    if (!stage) {
-      post({ type: 'tidehand-share-export', id: id, ok: false, error: 'stage-not-found' });
-      return;
-    }
-    scrubExternalImages(stage);
-    waitForImages().then(waitForFonts).then(function () {
-      var rect = stage.getBoundingClientRect();
-      var width = Math.max(stage.scrollWidth, Math.ceil(rect.width), 320);
-      var height = Math.max(stage.scrollHeight, Math.ceil(rect.height), 120);
-      if (width * height > MAX_SOURCE_PIXELS) {
-        throw new Error('SHARE_CONTENT_TOO_LARGE');
-      }
-      var requestedScale = Math.max(Number(scale) || 2, 0.5);
-      var maxScale = Math.sqrt(MAX_OUTPUT_PIXELS / Math.max(1, width * height));
-      var effectiveScale = Math.min(requestedScale, maxScale);
-      var outW = Math.max(1, Math.ceil(width * effectiveScale));
-      var outH = Math.max(1, Math.ceil(height * effectiveScale));
-      var styles = Array.prototype.map.call(document.querySelectorAll('style'), function (s) {
-        return (s.textContent || '').replace(/]]>/g, ']]]]><![CDATA[>');
-      }).join('\\n');
-      var rawBg = (stage.getAttribute('data-bg') || '#ffffff').replace(/[;&'"<>{}\\r\\n]/g, '').trim() || '#ffffff';
-      var xmlBg = rawBg.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-      var markup = new XMLSerializer()
-        .serializeToString(stage)
-        .replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]/g, '');
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + outW + '" height="' + outH + '" viewBox="0 0 ' + width + ' ' + height + '">' +
-        '<foreignObject x="0" y="0" width="' + width + '" height="' + height + '"><div xmlns="http://www.w3.org/1999/xhtml" style="width:' + width + 'px;background:' + xmlBg + '"><style><![CDATA[' + styles + ']]></style>' + markup + '</div></foreignObject></svg>';
-      var img = new Image();
-      img.onload = function () {
-        try {
-          var canvas = document.createElement('canvas');
-          canvas.width = outW;
-          canvas.height = outH;
-          var ctx = canvas.getContext('2d');
-          if (!ctx) throw new Error('canvas-context-missing');
-          ctx.fillStyle = rawBg;
-          ctx.fillRect(0, 0, outW, outH);
-          ctx.drawImage(img, 0, 0, outW, outH);
-          var dataUrl = canvas.toDataURL('image/png');
-          post({
-            type: 'tidehand-share-export',
-            id: id,
-            ok: true,
-            width: outW,
-            height: outH,
-            base64: dataUrl.slice('data:image/png;base64,'.length)
-          });
-        } catch (err) {
-          post({ type: 'tidehand-share-export', id: id, ok: false, error: String(err && err.message || err) });
-        }
-      };
-      img.onerror = function () {
-        post({ type: 'tidehand-share-export', id: id, ok: false, error: 'svg-decode-failed' });
-      };
-      img.src = 'data:image/svg+xml;base64,' + encodeUtf8Base64(svg);
-    }).catch(function (err) {
-      post({ type: 'tidehand-share-export', id: id, ok: false, error: String(err && err.message || err) });
-    });
-  };
-
-  window.addEventListener('message', function (ev) {
-    var data = ev && ev.data;
-    if (data && data.type === 'tidehand-share-request' && typeof data.id === 'string') {
-      window.__tidehandShareExportPng(data.id, data.scale || 2);
-    }
-  });
-
-  post({ type: 'tidehand-share-ready' });
-})();
-</script>`;
-}
-
 /**
- * Builds a strict-CSP, offline standalone HTML document representing selected
+ * Builds a strict zero-script, zero-egress standalone HTML document representing selected
  * conversation turns styled with TideHand's editorial visual tokens and Clasp Tide
- * brand footer, ready for 2x PNG rasterization on both Desktop and Mobile.
+ * brand footer, ready for native 2x PNG snapshot rasterization on Desktop and Mobile.
  */
 export function buildConversationShareHtml(options: BuildConversationShareHtmlOptions): string {
   const width = Math.max(320, Math.min(720, Math.round(options.width ?? 420)));
@@ -621,7 +528,8 @@ export function buildConversationShareHtml(options: BuildConversationShareHtmlOp
     '-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
   const css = `
 *{box-sizing:border-box;}
-html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;}
+html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;scrollbar-width:none;}
+html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;}
 .sh-stage{width:${width}px;padding:24px 22px 20px;background:${bg};color:${text};font-family:${fontStack};-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;gap:16px;}
 .sh-header{padding-bottom:10px;border-bottom:1px solid ${border};}
 .sh-title{font-size:13px;font-weight:600;color:${textSecondary};letter-spacing:-0.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -676,7 +584,7 @@ html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontSt
     '<head>',
     '<meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />',
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';\" />",
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';\" />",
     `<style id="th-share-style">${css}</style>`,
     '</head>',
     '<body>',
@@ -685,7 +593,6 @@ html,body{margin:0;padding:0;background:${bg};color:${text};font-family:${fontSt
     `<section class="sh-messages">${bodyMarkup}</section>`,
     `<footer class="sh-footer"><div class="sh-brand">${buildClaspTideSvgMarkup(accent, text)}<span class="sh-brand-name">${escapeHtml(brandName)}</span></div>${metaHtml}</footer>`,
     '</main>',
-    buildExportBridgeScript(),
     '</body>',
     '</html>',
   ].join('');
