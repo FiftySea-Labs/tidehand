@@ -466,6 +466,67 @@
 .model-link > .icon {
   flex: none;
 }
+.composer-model-override {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--accent-outline);
+  border-radius: var(--radius-pill);
+  background: var(--accent-wash);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.composer-model-override.is-unavailable {
+  border-color: var(--danger-border-soft);
+  background: var(--danger-soft);
+}
+.composer-model-override .model-link.is-override {
+  height: 26px;
+  padding: 0 6px 0 9px;
+  color: var(--accent);
+}
+.composer-model-override.is-unavailable .model-link.is-override {
+  color: var(--status-danger);
+}
+.composer-model-override .model-link.is-override:hover,
+.composer-model-override .model-link.is-override[aria-expanded="true"] {
+  background: transparent;
+}
+.composer-model-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  opacity: 0.72;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.composer-model-override.is-unavailable .composer-model-reset-btn {
+  color: var(--status-danger);
+}
+.composer-model-reset-btn:hover:not(:disabled) {
+  background: var(--hover);
+  opacity: 1;
+}
+.composer-model-scope-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.composer-model-footer-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
 .composer-policy-wrap {
   position: relative;
   display: inline-flex;

@@ -345,4 +345,15 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.policyMenuPlanModeHint': 'Plan mode active for this session (read-only)',
   'desktop.bots.trustedElevationScheduleImpact':
     'Also applies to {count} active schedule(s) bound to this BOT, allowing unattended execution without confirmation.',
+  'desktop.bots.sessionModelTitle': 'Conversation model',
+  'desktop.bots.sessionModelScopeHint': 'Applies to this conversation only · Default: {defaultModel}',
+  'desktop.bots.sessionModelOverrideHint': 'Temporary model for this conversation · Default: {defaultModel}',
+  'desktop.bots.sessionModelResetLabel': 'Reset to default ({defaultModel})',
+  'desktop.bots.resetToDefaultModel': 'Use default',
+  'desktop.bots.setAsBotDefault': 'Set as BOT default',
+  'desktop.bots.sessionModelSwitched': 'Switched this conversation to {model}',
+  'desktop.bots.sessionModelSwitchedNextTurn': 'Switched this conversation to {model} — applies on the next message',
+  'desktop.bots.sessionModelResetDone': 'Conversation restored to default model',
+  'desktop.bots.sessionModelResetNextTurn': 'Restored to default model — applies on the next message',
+  'desktop.bots.botDefaultUpdated': 'Saved as BOT default model',
 });

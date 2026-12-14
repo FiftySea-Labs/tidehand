@@ -50,6 +50,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'conversations.archive',
   'conversations.restore',
   'conversations.setPlanMode',
+  'conversations.setModelOverride',
   'conversations.fork',
   'conversations.delete',
   'conversations.deleteMessage',

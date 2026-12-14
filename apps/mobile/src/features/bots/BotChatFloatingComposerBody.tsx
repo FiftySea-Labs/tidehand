@@ -45,6 +45,7 @@ export interface BotChatFloatingComposerBodyProps {
   delegationsExpanded: boolean;
   showComposerStatusStrip: boolean;
   resolvedModelUnavailable: boolean;
+  isSessionModelOverride?: boolean;
   composerModelLabel: string;
   sessionContextSnap: MobileSessionContextSnapshot | null;
   composerCtxPct: number;
@@ -203,21 +204,39 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             style={[
               styles.composerStatusPill,
               {
-                backgroundColor: resolvedModelUnavailable ? theme.colors.dangerBg : theme.colors.surface,
-                borderColor: resolvedModelUnavailable ? theme.colors.danger : theme.colors.border,
+                backgroundColor: resolvedModelUnavailable
+                  ? theme.colors.dangerBg
+                  : props.isSessionModelOverride
+                    ? theme.colors.selected
+                    : theme.colors.surface,
+                borderColor: resolvedModelUnavailable
+                  ? theme.colors.danger
+                  : props.isSessionModelOverride
+                    ? theme.colors.accent
+                    : theme.colors.border,
                 flexShrink: 1,
               },
             ]}
           >
             <Reicon
-              name="sparkles"
-              color={resolvedModelUnavailable ? theme.colors.dangerFg : theme.colors.muted}
+              name={resolvedModelUnavailable ? 'alertCircle' : 'sparkles'}
+              color={
+                resolvedModelUnavailable
+                  ? theme.colors.dangerFg
+                  : props.isSessionModelOverride
+                    ? theme.colors.accent
+                    : theme.colors.muted
+              }
               size={13}
               boxSize={15}
             />
             <Text
               style={{
-                color: resolvedModelUnavailable ? theme.colors.dangerFg : theme.colors.textSecondary,
+                color: resolvedModelUnavailable
+                  ? theme.colors.dangerFg
+                  : props.isSessionModelOverride
+                    ? theme.colors.accent
+                    : theme.colors.textSecondary,
                 fontSize: 11.5,
                 fontWeight: '600',
                 flexShrink: 1,

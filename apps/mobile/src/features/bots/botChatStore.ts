@@ -62,6 +62,8 @@ export interface MobileConversationItem {
   archived?: boolean;
   pinned?: boolean;
   planMode?: boolean;
+  modelOverride?: Record<string, unknown>;
+  modelOverrideUpdatedAt?: number;
   runtimeSummary?: ConversationRuntimeSummary;
 }
 
@@ -1199,6 +1201,18 @@ export function createBotChatController(
         botId,
         sessionId,
         enabled,
+      });
+    },
+
+    async setConversationModelOverride(
+      botId: string,
+      sessionId: string,
+      selection: Record<string, unknown> | null,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.setModelOverride', {
+        botId,
+        sessionId,
+        selection,
       });
     },
 

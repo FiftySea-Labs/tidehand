@@ -23,6 +23,8 @@ export interface ConversationSessionDto {
   botId?: string;
   title?: string;
   archived?: boolean;
+  modelOverride?: Record<string, unknown>;
+  modelOverrideUpdatedAt?: number;
   updatedAt?: number;
   [key: string]: unknown;
 }
@@ -275,7 +277,13 @@ export interface CoreHostActionSchemaMap {
     output: ConversationDeletePreviewDto;
   };
   'conversations.create': {
-    input: { botId: string; title?: string; visibility?: 'private' | 'shared'; origin?: Record<string, unknown> };
+    input: {
+      botId: string;
+      title?: string;
+      visibility?: 'private' | 'shared';
+      modelOverride?: Record<string, unknown>;
+      origin?: Record<string, unknown>;
+    };
     output: ConversationSessionDto;
   };
   'conversations.rename': {
@@ -310,6 +318,10 @@ export interface CoreHostActionSchemaMap {
     input: { botId: string; sessionId: string; enabled: boolean };
     output: ConversationSessionDto;
   };
+  'conversations.setModelOverride': {
+    input: { botId: string; sessionId: string; selection: Record<string, unknown> | null };
+    output: ConversationSessionDto;
+  };
   'conversations.send': {
     input: {
       botId: string;
@@ -320,6 +332,7 @@ export interface CoreHostActionSchemaMap {
       contextRefs?: unknown[];
       replyToMessageId?: string;
       modelOverride?: Record<string, unknown>;
+      sessionModelOverride?: Record<string, unknown>;
       sessionTitle?: string;
       visibility?: 'private' | 'shared';
       origin?: Record<string, unknown>;

@@ -338,4 +338,15 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.policyMenuPlanModeHint': '当前会话已开启规划模式（强制只读）',
   'desktop.bots.trustedElevationScheduleImpact':
     '同时将对绑定此助手的 {count} 个活跃定时任务生效，后续定时运行将免确认执行常规与高危操作。',
+  'desktop.bots.sessionModelTitle': '当前对话模型',
+  'desktop.bots.sessionModelScopeHint': '仅对当前对话临时生效 · 默认：{defaultModel}',
+  'desktop.bots.sessionModelOverrideHint': '当前对话临时模型 · 默认：{defaultModel}',
+  'desktop.bots.sessionModelResetLabel': '恢复默认（{defaultModel}）',
+  'desktop.bots.resetToDefaultModel': '恢复默认',
+  'desktop.bots.setAsBotDefault': '设为助手默认',
+  'desktop.bots.sessionModelSwitched': '当前对话已临时切换为 {model}',
+  'desktop.bots.sessionModelSwitchedNextTurn': '当前对话已切换为 {model}，将在下条消息生效',
+  'desktop.bots.sessionModelResetDone': '当前对话已恢复默认模型',
+  'desktop.bots.sessionModelResetNextTurn': '已恢复默认模型，将在下条消息生效',
+  'desktop.bots.botDefaultUpdated': '已设为助手默认模型',
 });

@@ -11,8 +11,6 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
-import { readSubagentRoleSlot } from '../../models/role-routing';
-import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
 import { isInteractiveBotMessage } from '../../policy/run-origin';
 import {
@@ -66,6 +64,7 @@ import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proacti
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
+import { resolveEffectiveBotSessionSelection } from './session-model-override';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
@@ -202,7 +201,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       await autoCompactor.runAutoCompactAsync(bot.id, session.id, {
         incomingInputTokens: incomingTokens,
         excludeFromSeq,
-        selectionOverride: run.request.modelOverride,
+        selectionOverride: run.request.modelOverride ?? session.modelOverride,
       });
       bot = getActiveBot(run.request.executor.id);
     }
@@ -279,10 +278,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
-    const activeSelection = run.request.modelOverride ?? bot.selection;
-    const subagentSelection =
-      isObjectCall && !run.request.modelOverride ? readSubagentRoleSlot(store).selection : undefined;
-    const explicitSelection = subagentSelection ?? activeSelection ?? savedDefaultSelection(store, 'bot');
+    const { activeSelection, explicitSelection } = resolveEffectiveBotSessionSelection({ store, bot, session, run });
     const windowTokens = resolveContextWindow(store, explicitSelection, 'bot', dataRoot);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
 

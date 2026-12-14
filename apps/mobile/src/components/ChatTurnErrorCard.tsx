@@ -9,6 +9,29 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RunActivityPanel } from './RunActivityPanel';
 
+function isModelConfigErrorCode(code: string | undefined): boolean {
+  if (!code) return false;
+  return (
+    (code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
+    code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
+    code === 'MODEL_SELECTION_REQUIRED' ||
+    code === 'MODEL_CONNECTION_MISSING' ||
+    code === 'MODEL_NOT_FOUND' ||
+    code === 'MODEL_ROUTE_UNAVAILABLE' ||
+    code === 'MODEL_EFFORT_UNAVAILABLE' ||
+    code === 'MODEL_FAST_UNAVAILABLE' ||
+    code === 'MODEL_TOOLS_UNVERIFIED' ||
+    code === 'MODEL_AUTH_REQUIRED' ||
+    code === 'MODEL_AUTH_FAILED' ||
+    code === 'MODEL_CONNECTION_DISABLED' ||
+    code === 'MODEL_DISABLED' ||
+    code === 'MODEL_QUOTA_EXHAUSTED' ||
+    code === 'MODEL_PAYMENT_REQUIRED' ||
+    code === 'MODEL_CREDITS_DISABLED' ||
+    code === 'MODEL_ACCOUNT_PAUSED'
+  );
+}
+
 function formatDurationCompact(ms: number | undefined): string | undefined {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return undefined;
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -72,6 +95,8 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   failedRun: MobileFailedRunSummary;
   language: MobileLanguage;
   retrying?: boolean;
+  hasSessionModelOverride?: boolean;
+  onResetModelAndRetry?: () => void;
   onRetry?: () => void;
   onEditAndResend?: () => void;
   onOpenSchedule?: (scheduleId: string) => void;
@@ -209,9 +234,12 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
         </View>
 
         <View style={styles.actions}>
-          {canOfferRetry ? (
+          {props.hasSessionModelOverride &&
+          props.onResetModelAndRetry &&
+          isModelConfigErrorCode(failedRun.error) &&
+          canOfferRetry ? (
             <Pressable
-              onPress={props.onRetry}
+              onPress={props.onResetModelAndRetry}
               disabled={props.retrying}
               style={[
                 styles.primaryBtn,
@@ -223,6 +251,59 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
             >
               <Reicon name="refresh" color={theme.colors.onCtaNeutral} size={13} boxSize={14} />
               <Text style={[styles.primaryBtnText, { color: theme.colors.onCtaNeutral }]}>
+                {tMobile(language, 'mobile.bots.resetModelAndRetry')}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {canOfferRetry ? (
+            <Pressable
+              onPress={props.onRetry}
+              disabled={props.retrying}
+              style={[
+                props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigErrorCode(failedRun.error)
+                  ? [
+                      styles.secondaryBtn,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        opacity: props.retrying ? 0.55 : 1,
+                      },
+                    ]
+                  : [
+                      styles.primaryBtn,
+                      {
+                        backgroundColor: theme.colors.ctaNeutral,
+                        opacity: props.retrying ? 0.55 : 1,
+                      },
+                    ],
+              ]}
+            >
+              <Reicon
+                name="refresh"
+                color={
+                  props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigErrorCode(failedRun.error)
+                    ? theme.colors.text
+                    : theme.colors.onCtaNeutral
+                }
+                size={13}
+                boxSize={14}
+              />
+              <Text
+                style={[
+                  props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigErrorCode(failedRun.error)
+                    ? styles.secondaryBtnText
+                    : styles.primaryBtnText,
+                  {
+                    color:
+                      props.hasSessionModelOverride &&
+                      props.onResetModelAndRetry &&
+                      isModelConfigErrorCode(failedRun.error)
+                        ? theme.colors.text
+                        : theme.colors.onCtaNeutral,
+                  },
+                ]}
+              >
                 {tMobile(language, 'common.action.retry')}
               </Text>
             </Pressable>

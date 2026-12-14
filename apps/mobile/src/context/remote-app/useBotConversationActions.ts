@@ -322,6 +322,31 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, setConversationsByBot],
   );
 
+  const setConversationModelOverride = useCallback(
+    async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
+      const ctrl = chatCtrlRef.current;
+      if (!ctrl) return undefined;
+      const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
+      setConversationsByBot((prev) => ({
+        ...prev,
+        [botId]: (prev[botId] ?? []).map((c) =>
+          c.id === sessionId
+            ? {
+                ...c,
+                ...(updated
+                  ? { version: updated.version ?? c.version, updatedAt: updated.updatedAt ?? c.updatedAt }
+                  : {}),
+                modelOverride: updated ? updated.modelOverride : (selection ?? undefined),
+                modelOverrideUpdatedAt: updated?.modelOverrideUpdatedAt ?? Date.now(),
+              }
+            : c,
+        ),
+      }));
+      return updated;
+    },
+    [chatCtrlRef, setConversationsByBot],
+  );
+
   const exportConversationMarkdown = useCallback(
     async (botId: string, sessionId: string) => {
       const ctrl = chatCtrlRef.current;
@@ -1039,6 +1064,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       setConversationPinned,
       markConversationRead,
       setConversationPlanMode,
+      setConversationModelOverride,
       exportConversationMarkdown,
       deleteConversationPreview,
       deleteConversation,
@@ -1067,6 +1093,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       setConversationPinned,
       markConversationRead,
       setConversationPlanMode,
+      setConversationModelOverride,
       exportConversationMarkdown,
       deleteConversationPreview,
       deleteConversation,

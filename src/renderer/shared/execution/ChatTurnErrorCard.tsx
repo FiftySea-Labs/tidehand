@@ -19,6 +19,11 @@ function isModelConfigErrorCode(code: string | undefined): boolean {
     (code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
     code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
     code === 'MODEL_SELECTION_REQUIRED' ||
+    code === 'MODEL_CONNECTION_MISSING' ||
+    code === 'MODEL_NOT_FOUND' ||
+    code === 'MODEL_ROUTE_UNAVAILABLE' ||
+    code === 'MODEL_EFFORT_UNAVAILABLE' ||
+    code === 'MODEL_FAST_UNAVAILABLE' ||
     code === 'MODEL_TOOLS_UNVERIFIED' ||
     code === 'MODEL_AUTH_REQUIRED' ||
     code === 'MODEL_AUTH_FAILED' ||
@@ -47,6 +52,8 @@ function formatDurationCompact(ms: number | undefined): string | undefined {
 export function ChatTurnErrorCard(props: {
   run: Run;
   retrying?: boolean;
+  hasSessionModelOverride?: boolean;
+  onResetModelAndRetry?: () => void;
   onRetry?: () => void;
   onEditAndResend?: () => void;
   onDismiss?: () => void;
@@ -79,6 +86,10 @@ export function ChatTurnErrorCard(props: {
   const osPermission = () => props.run.errorDetail?.osPermission;
   const isOsPermissionError = () => Boolean(osPermission() || errorCode() === 'OS_PERMISSION_REQUIRED');
   const isModelConfigError = () => isModelConfigErrorCode(errorCode());
+  const showResetModelAndRetry = () =>
+    Boolean(
+      props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigError() && isRetryableTrigger(),
+    );
   const isRemoteRestricted = () =>
     errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
   const isRetryableTrigger = () => props.run.request.trigger === 'bot_message';
@@ -210,8 +221,23 @@ export function ChatTurnErrorCard(props: {
               </button>
             </Show>
 
+            <Show when={showResetModelAndRetry()}>
+              <button
+                type="button"
+                class="chat-error-btn is-primary"
+                disabled={props.retrying}
+                onClick={() => props.onResetModelAndRetry?.()}
+              >
+                <Icon name="refresh" />
+                <span>{t('errors.turn.resetModelAndRetry')}</span>
+              </button>
+            </Show>
+
             <Show when={isModelConfigError()}>
-              <a class="chat-error-btn is-primary" href={href('settings/models')}>
+              <a
+                class={showResetModelAndRetry() ? 'chat-error-btn is-secondary' : 'chat-error-btn is-primary'}
+                href={href('settings/models')}
+              >
                 <Icon name="sliders" />
                 <span>{t('errors.turn.modelSettings')}</span>
               </a>

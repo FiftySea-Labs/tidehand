@@ -10,6 +10,7 @@ import {
   type Domains,
   type Handlers,
   type Item,
+  type ModelSelection,
   type PreparedRun,
   type Run,
   type Runs,
@@ -80,6 +81,12 @@ import {
   tryResolvePendingAskUserByMessage,
 } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
+import {
+  applySessionModelOverride,
+  applySessionPinned,
+  applySessionPlanMode,
+  normalizeSessionModelOverride,
+} from './bots/session-model-override';
 import { deleteBotCascade, previewBotDeletion, purgeDeletedSessionStoreRows } from './bots/bot-deletion';
 import {
   assertPreparedBotSessionValid,
@@ -203,15 +210,16 @@ export function createBots(
     title: string,
     purpose: Session['purpose'] = 'chat',
     purposeRef?: string,
-    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; modelOverride?: ModelSelection },
   ) {
-    active(botId);
+    const bot = active(botId);
     const now = Date.now();
     const ownerPrincipalId =
       typeof ownership?.ownerPrincipalId === 'string' && ownership.ownerPrincipalId.trim()
         ? ownership.ownerPrincipalId.trim()
         : OWNER_PRINCIPAL_ID;
     const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
+    const normalizedOverride = normalizeSessionModelOverride(store, bot, ownership?.modelOverride);
     return store.put<Session>('bot_sessions', {
       id: id(),
       version: 1,
@@ -221,6 +229,7 @@ export function createBots(
       purposeRef,
       ownerPrincipalId,
       visibility,
+      ...(normalizedOverride ? { modelOverride: normalizedOverride, modelOverrideUpdatedAt: now } : {}),
       archived: false,
       createdAt: now,
       updatedAt: now,
@@ -311,6 +320,10 @@ export function createBots(
       ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
       : optionalText(input.replyToMessageId, 'replyToMessageId', 200);
     const modelOverride = Object.hasOwn(input, 'modelOverride') ? selection(input.modelOverride) : undefined;
+    const sessionModelOverride =
+      !requestedSession && Object.hasOwn(input, 'sessionModelOverride')
+        ? selection(input.sessionModelOverride)
+        : undefined;
     const {
       origin: explicitOrigin,
       principalId: callerPrincipalId,
@@ -325,6 +338,7 @@ export function createBots(
       messageText,
       retry: retry?.id,
       modelOverride,
+      ...(sessionModelOverride ? { sessionModelOverride } : {}),
       rawAttachments,
       ...(contextRefs.length ? { contextRefs } : {}),
       replyToMessageId,
@@ -350,7 +364,11 @@ export function createBots(
               heading(renderMentionDisplayText(messageText), 'New conversation'),
             'chat',
             undefined,
-            { ownerPrincipalId: callerPrincipalId, visibility: requestedVisibility },
+            {
+              ownerPrincipalId: callerPrincipalId,
+              visibility: requestedVisibility,
+              modelOverride: sessionModelOverride,
+            },
           );
       const directReplyResult = tryHandleDirectReplyInSend(store, {
         requestedSession,
@@ -939,24 +957,11 @@ export function createBots(
       return createSession(botId, optionalText(input.title, 'title', 120) ?? 'New conversation', 'chat', undefined, {
         ownerPrincipalId,
         visibility,
+        ...(Object.hasOwn(input, 'modelOverride') ? { modelOverride: selection(input.modelOverride) } : {}),
       });
     },
     'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
-    'conversations.setPinned': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        if (typeof input.pinned !== 'boolean') {
-          throw new HostError('INVALID_FIELD', { field: 'pinned', reason: 'Expected boolean.' });
-        }
-        const session = getSession(botId, sessionId);
-        return store.put<Session>('bot_sessions', {
-          ...session,
-          pinned: input.pinned,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      }),
+    'conversations.setPinned': (input) => applySessionPinned({ store, getSession, now: nowMs }, input),
     'conversations.markRead': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -1046,21 +1051,18 @@ export function createBots(
       return { sessionId };
     },
     'conversations.setPlanMode': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        if (typeof input.enabled !== 'boolean') {
-          throw new HostError('INVALID_FIELD', { field: 'enabled', reason: 'Expected boolean.' });
-        }
-        active(botId);
-        const session = getSession(botId, sessionId, true);
-        return store.put<Session>('bot_sessions', {
-          ...session,
-          planMode: input.enabled,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      }),
+      applySessionPlanMode({ store, getActiveBot: active, getSession, now: nowMs }, input),
+    'conversations.setModelOverride': (input) =>
+      applySessionModelOverride(
+        {
+          store,
+          getActiveBot: active,
+          getSession,
+          invalidateSessionWarmPrefix: (sid) => autoCompactor.invalidateSessionWarmPrefix(sid),
+          now: nowMs,
+        },
+        input,
+      ),
     'conversations.deleteMessage': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -1111,7 +1113,7 @@ export function createBots(
         botName: bot.name,
         botRole: bot.role,
         workspacePath: workspaceAllowed ? bot.workspacePath : undefined,
-        selection: bot.selection,
+        selection: session?.modelOverride ?? bot.selection,
         memories: memoryAllowed ? (remembered.essentialItems ?? remembered.items) : [],
         messages,
         lastReportedContextTokens: reportedContext?.tokens,

@@ -145,8 +145,27 @@ export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   if (input.visibility === 'shared' && mode !== 'chat_shared') {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
   }
+  if (
+    Object.hasOwn(input, 'modelOverride') &&
+    input.modelOverride !== undefined &&
+    input.modelOverride !== null &&
+    !policy.capabilities.canSelectBotModel
+  ) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+  }
   return { allowed: true };
 };
+
+export function createSessionModelOverrideEvaluator(baseSessionWrite: RpcAclEvaluator): RpcAclEvaluator {
+  return (ctx, policy, input, action) => {
+    const base = baseSessionWrite(ctx, policy, input, action);
+    if (!base.allowed) return base;
+    if (!policy.capabilities.canSelectBotModel) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+    }
+    return { allowed: true };
+  };
+}
 
 function resolveSessionOwnerPrincipalId(session: { ownerPrincipalId?: string } | undefined): string {
   return typeof session?.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()

@@ -2,7 +2,7 @@ import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go } from '../../../app/navigation';
-import { refreshHostViews } from '../../../app/host';
+import { invoke, refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import type { A2uiUserAction } from '../../../shared/execution/a2ui';
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
@@ -179,6 +179,26 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
               <ChatTurnErrorCard
                 run={failed()}
                 retrying={props.actionPending}
+                hasSessionModelOverride={Boolean(props.session?.modelOverride)}
+                onResetModelAndRetry={
+                  props.bot.archived || props.session?.archived || !props.session?.id
+                    ? undefined
+                    : () => {
+                        const sid = props.session!.id;
+                        void invoke('conversations.setModelOverride', {
+                          botId: props.bot.id,
+                          sessionId: sid,
+                          selection: null,
+                        })
+                          .then(() => {
+                            refreshHostViews();
+                            props.onRetryRun(failed().id);
+                          })
+                          .catch(() => {
+                            // Best-effort reset; user can retry or clear override from the composer.
+                          });
+                      }
+                }
                 onRetry={
                   props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
                 }

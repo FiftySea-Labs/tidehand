@@ -30,12 +30,10 @@ import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
-import { modelLabel, ModelPicker } from '../settings/ModelPicker';
 import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import type { ModelDirectory } from '../settings/model-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
@@ -55,6 +53,7 @@ import { SpeechTtsBar } from './SpeechTtsBar';
 import { createDictationController } from './useDictation';
 import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
+import { ComposerModelControl } from './composer/ComposerModelControl';
 import { ComposerQueueCollar, QueuedEditModal, type EditingQueuedRun } from './composer/ComposerQueueCollar';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
@@ -86,7 +85,12 @@ export function BotComposer(props: {
   onRemoveAttachment?: (attachmentId: string) => void;
   replyTo?: ConversationMessage;
   onClearReply: () => void;
-  onSend: (text: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) => ComposerSubmitResult;
+  onSend: (
+    text: string,
+    attachmentIds: string[],
+    contextRefs?: StructuredContextRef[],
+    sessionModelOverride?: ModelSelection,
+  ) => ComposerSubmitResult;
   onSteer?: (text: string, attachmentIds: string[]) => ComposerSubmitResult;
   onStop: () => void;
   onNewConversation: () => void;
@@ -114,6 +118,8 @@ export function BotComposer(props: {
   const [attachError, setAttachError] = createSignal<unknown>();
   const [uploading, setUploading] = createSignal(false);
   const [modelPopoverOpen, setModelPopoverOpen] = createSignal(false);
+  const [draftModelOverride, setDraftModelOverride] = createSignal<ModelSelection | undefined>(undefined);
+  const [modelError, setModelError] = createSignal<unknown>();
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [paletteIndex, setPaletteIndex] = createSignal(0);
@@ -131,9 +137,11 @@ export function BotComposer(props: {
   let plusWrapRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
   let lastDraftSeen = props.draft;
-  const modelAction = createHostAction();
   const editQueueAction = createHostAction();
-  const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({ botId: props.bot.id }));
+  const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({
+    botId: props.bot.id,
+    ...(props.session?.id ? { sessionId: props.session.id } : {}),
+  }));
   const allBotsQuery = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botsById = createMemo(() => new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
   const nativeSteer = () => steerCapability.data()?.mode === 'native';
@@ -372,7 +380,6 @@ export function BotComposer(props: {
 
   const disabled = () => props.bot.archived || props.session?.archived === true;
   const inProgress = () => !!props.activeRun;
-  const selection = () => props.bot.selection ?? props.models?.botSelection;
   const hasPayload = () =>
     props.draft.trim().length > 0 ||
     pastes().length > 0 ||
@@ -671,13 +678,22 @@ export function BotComposer(props: {
         const stripped = removeTriggerRange(props.draft, trackedMentions(), { start: 0, end: parsedSkill.prefixEnd });
         const { combined, attachmentIds, contextRefs } = buildPayload(stripped.text, stripped.tracked, nextTray);
         const fallback = `Use the "${parsedSkill.skill.name}" skill for this request.`;
-        finalizeSubmit(props.onSend(combined || fallback, attachmentIds, contextRefs));
+        finalizeSubmit(
+          props.onSend(
+            combined || fallback,
+            attachmentIds,
+            contextRefs,
+            props.session ? undefined : draftModelOverride(),
+          ),
+        );
         return;
       }
     }
     const { combined, attachmentIds, contextRefs } = buildPayload();
     const fallback = contextRefs.length ? 'Please inspect the referenced context.' : '';
-    finalizeSubmit(props.onSend(combined || fallback, attachmentIds, contextRefs));
+    finalizeSubmit(
+      props.onSend(combined || fallback, attachmentIds, contextRefs, props.session ? undefined : draftModelOverride()),
+    );
   }
 
   function submitSteer() {
@@ -830,22 +846,6 @@ export function BotComposer(props: {
         }
       }
     }
-  }
-
-  function saveModelSelection(next?: ModelSelection) {
-    void modelAction.execute(
-      () =>
-        invoke('bots.save', {
-          id: props.bot.id,
-          expectedVersion: props.bot.version,
-          name: props.bot.name,
-          role: props.bot.role,
-          selection: next ?? null,
-        }),
-      () => {
-        refreshHostViews();
-      },
-    );
   }
 
   function startEditQueued(runId: string, currentText: string) {
@@ -1117,7 +1117,7 @@ export function BotComposer(props: {
           </div>
 
           <ErrorNotice
-            error={props.error ?? attachError() ?? queueError() ?? editQueueAction.error() ?? modelAction.error()}
+            error={props.error ?? attachError() ?? queueError() ?? editQueueAction.error() ?? modelError()}
           />
 
           <Show when={props.compacting}>
@@ -1209,17 +1209,19 @@ export function BotComposer(props: {
                 </Show>
               </div>
 
-              <button
-                type="button"
-                class="model-link"
-                aria-expanded={modelPopoverOpen() ? 'true' : 'false'}
-                onClick={() => setModelPopoverOpen((v) => !v)}
-              >
-                <Icon name="sparkles" size="sm" />
-                <span>{modelLabel(props.models, selection()) || t('desktop.base.workspaceDefault')}</span>
-                <Show when={selection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
-                <Icon name="down" size="xs" />
-              </button>
+              <ComposerModelControl
+                bot={props.bot}
+                session={props.session}
+                models={props.models}
+                draftOverride={draftModelOverride()}
+                onDraftOverrideChange={setDraftModelOverride}
+                inProgress={inProgress()}
+                disabled={disabled()}
+                open={modelPopoverOpen()}
+                onOpenChange={setModelPopoverOpen}
+                onNotice={props.onNotice}
+                onError={setModelError}
+              />
               <PermissionPolicyPill bot={props.bot} session={props.session} disabled={disabled()} />
               <Show when={props.planMode}>
                 <button
@@ -1324,32 +1326,6 @@ export function BotComposer(props: {
       </div>
 
       <ComposerHelpModal open={helpOpen()} voiceInputEnabled={voiceInputEnabled()} onClose={() => setHelpOpen(false)} />
-
-      <Show when={modelPopoverOpen()}>
-        <Modal title={t('desktop.bots.modelReasoning')} class="modal-wide" onClose={() => setModelPopoverOpen(false)}>
-          <div class="live-stack">
-            <ModelPicker
-              label={t('desktop.base.model')}
-              emptyLabel={t('desktop.base.inheritDefault')}
-              selection={props.bot.selection}
-              autoOpen
-              onChange={(next) => saveModelSelection(next)}
-            />
-            <div class="dialog-footer-actions">
-              <a
-                class="text-link"
-                href={href(`settings/models/routes/${props.bot.id}`)}
-                onClick={() => setModelPopoverOpen(false)}
-              >
-                {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
-              </a>
-              <Action primary onClick={() => setModelPopoverOpen(false)}>
-                {t('common.action.done')}
-              </Action>
-            </div>
-          </div>
-        </Modal>
-      </Show>
 
       <CollapsedPasteModal
         paste={editingPaste()}

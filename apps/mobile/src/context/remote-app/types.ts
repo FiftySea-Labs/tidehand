@@ -244,6 +244,11 @@ export interface RemoteAppContextValue {
   setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
   markConversationRead: (botId: string, sessionId: string) => Promise<void>;
   setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;
+  setConversationModelOverride: (
+    botId: string,
+    sessionId: string,
+    selection: Record<string, unknown> | null,
+  ) => Promise<MobileConversationItem | undefined>;
   exportConversationMarkdown: (
     botId: string,
     sessionId: string,

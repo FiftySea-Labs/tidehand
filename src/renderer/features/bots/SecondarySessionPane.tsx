@@ -638,6 +638,25 @@ export function SecondarySessionPane(props: {
                     <ChatTurnErrorCard
                       run={failed()}
                       retrying={action.pending()}
+                      hasSessionModelOverride={Boolean(session()?.modelOverride)}
+                      onResetModelAndRetry={
+                        props.bot.archived || session()?.archived
+                          ? undefined
+                          : () => {
+                              void invoke('conversations.setModelOverride', {
+                                botId: props.bot.id,
+                                sessionId: props.sessionId,
+                                selection: null,
+                              })
+                                .then(() => {
+                                  refreshHostViews();
+                                  retryRun(failed().id);
+                                })
+                                .catch(() => {
+                                  // Best-effort reset; user can retry or clear override from the composer.
+                                });
+                            }
+                      }
                       onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
                       onEditAndResend={
                         props.bot.archived || session()?.archived || !editableUser()

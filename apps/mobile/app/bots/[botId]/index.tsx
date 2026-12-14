@@ -157,6 +157,7 @@ export default function BotChatScreen() {
     createBotConversation,
     markConversationRead,
     setConversationPlanMode,
+    setConversationModelOverride,
     exportConversationMarkdown,
     getMentionCatalog,
     searchBotConversations,
@@ -482,11 +483,12 @@ export default function BotChatScreen() {
   const resolvedModelSelection = useMemo(
     () =>
       resolveEffectiveModelSelection({
+        sessionSelection: activeConversation?.modelOverride,
         botSelection: bot?.selection,
         catalog: modelCatalog,
         language,
       }),
-    [bot?.selection, language, modelCatalog],
+    [activeConversation?.modelOverride, bot?.selection, language, modelCatalog],
   );
 
   // Sync local selection override whenever the host's authoritative BOT selection updates.
@@ -1074,6 +1076,16 @@ export default function BotChatScreen() {
             onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}
+            hasSessionModelOverride={Boolean(activeConversation?.modelOverride)}
+            onResetModelAndRetryFailedRun={
+              canChat && botId && resolvedSessionId
+                ? (failed) => {
+                    void setConversationModelOverride(botId, resolvedSessionId, null)
+                      .then(() => handleRetryFailedRun(failed))
+                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }
+                : undefined
+            }
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
             onEditFailedUserMessage={canChat ? handleEditFailedUserMessage : undefined}
             onOpenSchedule={allowCreateSchedule ? handleOpenFailedSchedule : undefined}
@@ -1243,6 +1255,7 @@ export default function BotChatScreen() {
                 delegationsExpanded={delegationsExpanded}
                 showComposerStatusStrip={showComposerStatusStrip}
                 resolvedModelUnavailable={resolvedModelSelection.unavailable}
+                isSessionModelOverride={resolvedModelSelection.source === 'session'}
                 composerModelLabel={composerModelLabel}
                 sessionContextSnap={sessionContextSnap}
                 composerCtxPct={composerCtxPct}

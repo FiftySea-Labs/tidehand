@@ -23,6 +23,7 @@ export const enErrors = defineMessages('errors', {
   'errors.turn.technicalDetails': 'Technical details',
   'errors.turn.copySummary': 'Copy diagnostic summary',
   'errors.turn.modelSettings': 'Model settings',
+  'errors.turn.resetModelAndRetry': 'Reset to default & retry',
   'errors.turn.runDetails': 'Run details',
   'errors.turn.dismiss': 'Dismiss error',
   'errors.turn.modelLabel': 'Model',
