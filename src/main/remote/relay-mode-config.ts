@@ -1,11 +1,18 @@
 import {
+  isOfficialRelayUrl,
+  isRelayEnvironment,
   isValidRelaySpkiPin,
   normalizeDirectEndpointHint,
   normalizeRelayRegisterSecret,
+  OFFICIAL_PUSH_PROXY_URLS,
+  OFFICIAL_RELAY_URLS,
   parseRelayConnectionInput,
   RemoteProtocolError,
+  validateRelayBaseUrl,
+  type RelayEndpointDescriptor,
+  type RelayEnvironment,
 } from '@tidehand/remote-protocol';
-import { HostError, type Data } from '../../shared/host';
+import { HostError, type Data, type WebhookPublicRelayStatus } from '../../shared/host';
 import type { RelayMode, RemoteSettingsRecord } from './devices';
 import type { SecretVault } from './identity';
 import { MAX_CUSTOM_DIRECT_ENDPOINTS } from './overlay-network';
@@ -111,6 +118,129 @@ export async function applyRelayRegisterSecretMutation(
   }
   const secretKey = relayRegisterSecretVaultKey(mutation.customRelayUrl);
   await secrets.set(secretKey, mutation.registerSecretAction.kind === 'set' ? mutation.registerSecretAction.value : '');
+}
+
+export function resolveEffectiveRelayEnv(settings: RemoteSettingsRecord, testEntryEnabled: boolean): RelayEnvironment {
+  if (testEntryEnabled && isRelayEnvironment(settings.relayEnv)) {
+    return settings.relayEnv;
+  }
+  return 'production';
+}
+
+export function resolveBlindPushEndpointUrl(
+  settings: RemoteSettingsRecord,
+  options: {
+    testEntryEnabled: boolean;
+    officialPushProxyUrls: Readonly<Record<RelayEnvironment, string>>;
+  },
+): string {
+  const envOverride = process.env.TIDEHAND_BLIND_PUSH_URL?.trim();
+  if (envOverride) {
+    let normalized: string;
+    try {
+      normalized = validateRelayBaseUrl(envOverride);
+    } catch {
+      throw new HostError('INVALID_RELAY_URL');
+    }
+    const parsed = new URL(envOverride);
+    return parsed.pathname && parsed.pathname !== '/'
+      ? `${normalized}${parsed.pathname}`
+      : `${normalized}/v1/push/blind-dispatch`;
+  }
+  const env = resolveEffectiveRelayEnv(settings, options.testEntryEnabled);
+  const base = options.officialPushProxyUrls[env] ?? OFFICIAL_PUSH_PROXY_URLS.production;
+  return `${base.replace(/\/+$/, '')}/v1/push/blind-dispatch`;
+}
+
+export function resolveEffectiveRelayHttpUrl(
+  settings: RemoteSettingsRecord,
+  options: {
+    localRelayHttpUrl?: string;
+    relayConfigHttpUrl?: string;
+    defaultRelayUrl?: string;
+    testEntryEnabled: boolean;
+    officialRelayUrls: Readonly<Record<RelayEnvironment, string>>;
+  },
+): string {
+  if (settings.relayMode === 'custom' && settings.customRelayUrl) return settings.customRelayUrl;
+  if (options.localRelayHttpUrl) return options.localRelayHttpUrl;
+  if (options.relayConfigHttpUrl) return options.relayConfigHttpUrl;
+  const env = resolveEffectiveRelayEnv(settings, options.testEntryEnabled);
+  const officialUrl = options.officialRelayUrls[env] ?? OFFICIAL_RELAY_URLS.production;
+  if (options.defaultRelayUrl?.trim()) {
+    try {
+      const normalized = validateRelayBaseUrl(options.defaultRelayUrl);
+      if (options.testEntryEnabled && isOfficialRelayUrl(normalized)) {
+        return officialUrl;
+      }
+      return normalized;
+    } catch {
+      // Fall through to official relay URL when env override is malformed.
+    }
+  }
+  return officialUrl;
+}
+
+export function buildRelayEndpointDescriptor(
+  settings: RemoteSettingsRecord,
+  resolveRelayHttpUrl: (s: RemoteSettingsRecord) => string,
+  now: () => number,
+): RelayEndpointDescriptor {
+  const revision = settings.relayConfigRevision ?? 1;
+  const updatedAt = settings.updatedAt || now();
+  if (settings.relayMode === 'lan_only') {
+    return { mode: 'lan_only', url: '', revision, updatedAt };
+  }
+  const url = resolveRelayHttpUrl(settings);
+  const spkiPin =
+    settings.relayMode === 'custom' && settings.customRelaySpkiPin && isValidRelaySpkiPin(settings.customRelaySpkiPin)
+      ? settings.customRelaySpkiPin
+      : undefined;
+  return { mode: settings.relayMode, url, ...(spkiPin ? { spkiPin } : {}), revision, updatedAt };
+}
+
+export function resolvePublicWebhookRelayStatus(params: {
+  settings: RemoteSettingsRecord;
+  localBaseUrl?: string;
+  activeRelayOrigin?: string;
+  relayConnected: boolean;
+  relaySupportsWebhooks: boolean;
+  resolveRelayHttpUrl: (s: RemoteSettingsRecord) => string;
+  webhookQuotaState: {
+    dailyUsed?: number;
+    dailyLimit?: number;
+    dailyResetAt?: number;
+    droppedSinceLastDrain?: number;
+  };
+}): WebhookPublicRelayStatus {
+  const { settings, localBaseUrl } = params;
+  if (!settings.enabled) {
+    return {
+      relayConnected: false,
+      relayMode: 'disabled',
+      relaySupportsWebhooks: false,
+      ...(localBaseUrl ? { localBaseUrl } : {}),
+    };
+  }
+  if (settings.relayMode === 'lan_only') {
+    return {
+      relayConnected: false,
+      relayMode: 'lan_only',
+      relaySupportsWebhooks: false,
+      ...(localBaseUrl ? { localBaseUrl } : {}),
+    };
+  }
+  const relayOrigin =
+    params.activeRelayOrigin ??
+    (settings.relayMode === 'custom' ? settings.customRelayUrl || undefined : params.resolveRelayHttpUrl(settings));
+  return {
+    relayConnected: params.relayConnected,
+    relayMode: settings.relayMode,
+    ...(relayOrigin ? { relayOrigin } : {}),
+    relaySupportsWebhooks: params.relaySupportsWebhooks,
+    ...(localBaseUrl ? { localBaseUrl } : {}),
+    ...params.webhookQuotaState,
+  };
 }
 
 /**

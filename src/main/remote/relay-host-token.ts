@@ -59,15 +59,20 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
   const inFlight = new Map<string, Promise<string | undefined>>();
   let lastErrorCode: string | undefined;
 
-  async function resolve(httpUrl: string): Promise<string | undefined> {
+  async function resolve(
+    httpUrl: string,
+    overrides?: { spkiPin?: string; registerSecret?: string; forceFresh?: boolean },
+  ): Promise<string | undefined> {
     if (options.relayConfig && options.relayConfig.httpUrl === httpUrl) {
       return options.relayConfig.hostToken;
     }
-    const cached = cachedTokens.get(httpUrl);
-    if (cached) return cached;
+    if (!overrides?.forceFresh) {
+      const cached = cachedTokens.get(httpUrl);
+      if (cached) return cached;
+    }
 
     const existingFlight = inFlight.get(httpUrl);
-    if (existingFlight) return existingFlight;
+    if (existingFlight && !overrides?.forceFresh) return existingFlight;
 
     const work = (async (): Promise<string | undefined> => {
       const localRelay = options.getLocalRelay();
@@ -82,17 +87,19 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
 
       const vaultKey = relayHostTokenVaultKey(httpUrl);
       const origin = redactRelayOrigin(httpUrl);
-      const persisted = await options.secrets?.get(vaultKey).catch((err) => {
-        remoteServiceLog.warn('Failed to read relay host token from secret vault', {
-          origin,
-          error: err instanceof Error ? err.message : String(err),
+      if (!overrides?.forceFresh) {
+        const persisted = await options.secrets?.get(vaultKey).catch((err) => {
+          remoteServiceLog.warn('Failed to read relay host token from secret vault', {
+            origin,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return undefined;
         });
-        return undefined;
-      });
-      if (persisted && persisted.trim()) {
-        lastErrorCode = undefined;
-        cachedTokens.set(httpUrl, persisted.trim());
-        return persisted.trim();
+        if (persisted && persisted.trim()) {
+          lastErrorCode = undefined;
+          cachedTokens.set(httpUrl, persisted.trim());
+          return persisted.trim();
+        }
       }
 
       lastErrorCode = undefined;
@@ -116,10 +123,11 @@ export function createRelayHostTokenResolver(options: RelayHostTokenResolverOpti
         ts: proof.ts,
         sig: proof.sig,
       });
-      const spkiPin = options.getRelaySpkiPin?.(httpUrl);
-      const registerSecret = (
-        await options.secrets?.get(relayRegisterSecretVaultKey(httpUrl)).catch(() => undefined)
-      )?.trim();
+      const spkiPin = overrides?.spkiPin !== undefined ? overrides.spkiPin : options.getRelaySpkiPin?.(httpUrl);
+      const registerSecret =
+        overrides?.registerSecret !== undefined
+          ? overrides.registerSecret.trim() || undefined
+          : (await options.secrets?.get(relayRegisterSecretVaultKey(httpUrl)).catch(() => undefined))?.trim();
       const registerHeaders: Record<string, string> = {
         'content-type': 'application/json',
         ...(registerSecret ? { [RELAY_REGISTER_SECRET_HEADER]: registerSecret } : {}),

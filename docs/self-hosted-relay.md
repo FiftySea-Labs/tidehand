@@ -165,8 +165,13 @@ Because idle keepalive frames use exact static `{"v":1,"kind":"ping"}` / `{"v":1
 
 1. On your Mac Host, open **Settings → Remote & Mobile**.
 2. Switch **Connection path** to **Custom relay**.
-3. Enter your HTTPS relay URL (for example `https://relay.example.com`), click **Test**, and click **Save**.
-4. Click **Connect new phone** and scan the QR code from the official TideHand iOS/Android app.
+3. Enter your HTTPS relay URL (for example `https://relay.example.com`) or bare `<IP>:8443` address, click **Test**, and click **Save**.
+4. **Already paired devices migrate automatically (no re-pairing required)**:
+   - TideHand pre-warms the new relay (host registration + `/v1/peers/admit-batch` for all active paired devices) before cutting over; if the new relay is unreachable or misconfigured, the switch aborts cleanly without dropping existing connections.
+   - Online phones and remote desktops receive an authenticated E2EE `relay.endpointUpdated` update and reconnect to the new relay automatically (devices currently connected over LAN/Tailscale/EasyTier update their stored relay silently without dropping the active session).
+   - Offline devices on cellular networks automatically converge via a temporary **15-minute auto-closing migration bridge** on the previous relay (auto-closes as soon as all paired devices sync, can be stopped immediately from **Settings → Remote & Mobile**, and is strictly disabled when switching to **LAN only**), or on their next direct LAN/Tailscale/EasyTier handshake.
+   - If an older mobile binary without `tidehand-pinned-transport` receives a self-signed `IP:port` (`spkiPin`) migration, it preserves its working connection and prompts the user to update the mobile app instead of locking itself out.
+5. To pair additional devices, click **Connect new phone** and scan the QR code from the official TideHand iOS/Android app.
    - Same-Wi-Fi traffic still connects directly over LAN (`_tidehand._tcp.local`, E2EE) whenever reachable.
    - Off-network traffic routes exclusively through your self-hosted relay and **never falls back** to `relay.tidehand.app`.
 

@@ -19,6 +19,7 @@ export interface HostPoolProfile {
   alias: string;
   hostPubKey: string;
   relayUrl: string;
+  relayPin?: string;
   lanHint?: string;
   dynamicLanHint?: string;
   overlayHints?: string[];
@@ -208,6 +209,41 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
       return false;
     }
     profile.overlayHints = next;
+    emit();
+    return true;
+  }
+
+  function updateHostRelayEndpoint(hostId: string, endpoint: { relayUrl: string; relayPin?: string }): boolean {
+    const profile = profiles.get(hostId);
+    if (!profile) return false;
+    const nextUrl = endpoint.relayUrl.trim();
+    const nextPin = endpoint.relayPin?.trim() || undefined;
+    if (profile.relayUrl === nextUrl && profile.relayPin === nextPin) {
+      return false;
+    }
+    profile.relayUrl = nextUrl;
+    if (nextPin) profile.relayPin = nextPin;
+    else delete profile.relayPin;
+    emit();
+    return true;
+  }
+
+  /**
+   * Immediately closes any current handle/standby for `hostId` and restarts
+   * connection recovery using the updated `HostPoolProfile` (e.g. after live
+   * relay endpoint migration).
+   */
+  function reconnectHostNow(hostId: string, reason = 'relay_migrated'): boolean {
+    const controller = controllers.get(hostId);
+    if (!controller) return false;
+    const kind = controller.currentState.kind;
+    if (kind === 'revoked' || kind === 'protocol_incompatible') return false;
+    clearStandby(hostId, reason);
+    const prev = handles.get(hostId);
+    handles.delete(hostId);
+    prev?.close(reason);
+    controller.stop();
+    controller.start();
     emit();
     return true;
   }
@@ -414,6 +450,8 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
     addHost,
     updateHostLanHint,
     updateHostOverlayHints,
+    updateHostRelayEndpoint,
+    reconnectHostNow,
     replaceHostHandle,
     attachHostStandby,
     removeHost,

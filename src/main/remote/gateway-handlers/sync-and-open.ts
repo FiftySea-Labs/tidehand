@@ -71,6 +71,28 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     value: ctx.buildEnrichedHostSummary(policy),
   }),
 
+  'remote.ackRelayMigration': async (ctx, input, device) => {
+    const revision =
+      typeof input.revision === 'number' && Number.isSafeInteger(input.revision) && input.revision > 0
+        ? input.revision
+        : 0;
+    const status = input.status === 'applied' || input.status === 'blocked' ? input.status : undefined;
+    const reason =
+      input.reason === 'PINNED_TRANSPORT_UNAVAILABLE' || input.reason === 'INVALID_ENDPOINT' ? input.reason : undefined;
+    if (!revision || !status) {
+      return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'revision' } } };
+    }
+    ctx.onRelayMigrationAck?.(device.deviceId, {
+      revision,
+      status,
+      ...(reason ? { reason } : {}),
+    });
+    return {
+      ok: true,
+      value: { ok: true, acknowledgedRevision: revision },
+    };
+  },
+
   'conversations.openBot': async (ctx, input, device, policy) => {
     const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
     if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };

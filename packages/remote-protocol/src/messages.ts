@@ -1,9 +1,12 @@
+import { validateRelayBaseUrl } from './relay-codec';
+import { isValidRelaySpkiPin } from './relay-pin';
 import {
   isValidRemoteTopic,
   MAX_PAYLOAD_DEPTH,
   MAX_PAYLOAD_NODES,
   MAX_PAYLOAD_STRING_CHARS,
   type EffectiveAclView,
+  type RelayEndpointDescriptor,
   type RemoteTopic,
 } from './types';
 
@@ -36,6 +39,7 @@ export type RemoteMessage =
       lanHint?: string;
       lanHints?: string[];
       overlayHints?: string[];
+      relayEndpoint?: RelayEndpointDescriptor;
     }
   | {
       kind: 'rpc.invoke';
@@ -131,6 +135,29 @@ function isShortId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 160;
 }
 
+/** Validates an untrusted `RelayEndpointDescriptor` delivered over E2EE. */
+export function isValidRelayEndpointDescriptor(raw: unknown): raw is RelayEndpointDescriptor {
+  if (!isPlainRecord(raw)) return false;
+  if (raw.mode !== 'default' && raw.mode !== 'custom' && raw.mode !== 'lan_only') return false;
+  if (typeof raw.url !== 'string' || raw.url.length > 256) return false;
+  if (raw.mode === 'lan_only') {
+    if (raw.url !== '' || raw.spkiPin !== undefined) return false;
+  } else {
+    if (!raw.url) return false;
+    try {
+      validateRelayBaseUrl(raw.url);
+    } catch {
+      return false;
+    }
+  }
+  if (raw.spkiPin !== undefined && (typeof raw.spkiPin !== 'string' || !isValidRelaySpkiPin(raw.spkiPin))) {
+    return false;
+  }
+  if (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision <= 0) return false;
+  if (typeof raw.updatedAt !== 'number' || !Number.isFinite(raw.updatedAt) || raw.updatedAt < 0) return false;
+  return true;
+}
+
 /** Validates an untrusted decrypted JSON object as a well-formed RemoteMessage. */
 export function isValidRemoteMessage(raw: unknown): raw is RemoteMessage {
   if (!isPlainRecord(raw) || typeof raw.kind !== 'string') return false;
@@ -173,7 +200,8 @@ export function isValidRemoteMessage(raw: unknown): raw is RemoteMessage {
         (raw.overlayHints === undefined ||
           (Array.isArray(raw.overlayHints) &&
             raw.overlayHints.length <= 16 &&
-            raw.overlayHints.every((item) => typeof item === 'string' && item.length <= 160)))
+            raw.overlayHints.every((item) => typeof item === 'string' && item.length <= 160))) &&
+        (raw.relayEndpoint === undefined || isValidRelayEndpointDescriptor(raw.relayEndpoint))
       );
     case 'rpc.invoke':
       return (

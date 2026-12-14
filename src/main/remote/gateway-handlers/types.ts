@@ -31,6 +31,14 @@ export interface GatewayNativeActionContext {
   computePayloadEtag: (value: unknown) => string;
   negotiatedCapabilities: (deviceId: string) => Set<string>;
   notifyAclChanged: (principalId?: string) => void;
+  onRelayMigrationAck?: (
+    deviceId: string,
+    ack: {
+      revision: number;
+      status: 'applied' | 'blocked';
+      reason?: 'PINNED_TRANSPORT_UNAVAILABLE' | 'INVALID_ENDPOINT';
+    },
+  ) => void;
 }
 
 export type GatewayNativeActionHandler = (

@@ -175,6 +175,7 @@ const REMOTE_ACTION_SPECS = {
   'remote.getPushPreferences': capRead('push-seal-v1'),
   'remote.setPushNotificationLevel': capWrite('push-seal-v1'),
   'remote.testPush': capWrite('push-seal-v1'),
+  'remote.ackRelayMigration': capWrite('relay-migrate-v1'),
   'remote.syncSnapshot': capRead('sync-v1'),
   'conversations.openBot': capRead('delta-sync-v1', { coalescable: true, timeoutMs: 12_000 }),
 

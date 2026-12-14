@@ -286,4 +286,11 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.relayAccessSecretInvalidNotice': '中继拒绝了接入密钥，请核对后重新保存。',
   'desktop.settingsRemote.hasAccessSecretLink': '需要填写接入密钥？',
   'desktop.settingsRemote.clearAccessSecret': '清除',
+  'desktop.settingsRemote.relayMigrationBridgeTitle': '旧中继迁移桥接运行中',
+  'desktop.settingsRemote.relayMigrationBridgeDesc':
+    '{count} 台离线设备待同步新中继 · 全部同步后或约 {minutes} 分钟后自动关闭。',
+  'desktop.settingsRemote.stopMigrationBridge': '立即停止',
+  'desktop.settingsRemote.deviceRelaySyncPending': '待同步新中继',
+  'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': '需升级移动端',
+  'desktop.settingsRemote.deviceRelaySyncLegacy': '需重新扫码',
 });

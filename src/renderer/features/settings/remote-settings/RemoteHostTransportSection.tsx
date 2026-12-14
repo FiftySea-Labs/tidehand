@@ -37,6 +37,7 @@ export function RemoteHostTransportSection(props: {
   onTrustDiscoveredPin: (pending: PendingPinConfirmation) => void;
   onProbeCustomRelay: () => void;
   onSaveCustomRelay: () => void;
+  onStopRelayMigrationBridge: () => void;
   onChangeRelayProxyMode: (mode: RelayProxyMode) => void;
   onToggleCustomBlindPush: (enabled: boolean) => void;
   envProbeFeedback?: FeedbackMessage;
@@ -314,6 +315,30 @@ export function RemoteHostTransportSection(props: {
             onChange={(checked) => props.onToggleCustomBlindPush(checked)}
           />
         </div>
+      </Show>
+
+      <Show when={props.current.relay.migrationBridge}>
+        {(bridge) => {
+          const remainingMin = () => Math.max(1, Math.ceil((bridge().expiresAt - Date.now()) / 60_000));
+          return (
+            <div class="setting-row" data-testid="relay-migration-bridge-row">
+              <div class="setting-label">
+                <span>{t('desktop.settingsRemote.relayMigrationBridgeTitle')}</span>
+                <small class="muted">
+                  {t('desktop.settingsRemote.relayMigrationBridgeDesc', {
+                    count: bridge().remainingDeviceCount,
+                    minutes: remainingMin(),
+                  })}
+                </small>
+              </div>
+              <div class="setting-inline-control">
+                <Action disabled={props.pending} onClick={() => props.onStopRelayMigrationBridge()}>
+                  {t('desktop.settingsRemote.stopMigrationBridge')}
+                </Action>
+              </div>
+            </div>
+          );
+        }}
       </Show>
 
       <Show when={props.current.relay.testEntryEnabled}>

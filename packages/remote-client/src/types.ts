@@ -13,6 +13,8 @@ export interface PairedHostCredential {
   relayUrl: string;
   /** Optional 43-char base64url SHA-256(SPKI) pin for self-signed custom IP:port relays. */
   relayPin?: string;
+  /** Monotonic host relay configuration revision applied to this credential. */
+  relayConfigRevision?: number;
   lanHint?: string;
   /** Optional owner-scoped virtual LAN / overlay direct endpoints (Tailscale, WireGuard, custom wss://). */
   overlayHints?: string[];

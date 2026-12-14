@@ -50,6 +50,7 @@ import {
   type MdnsLanBrowser,
 } from './mdns-browser';
 import { createHostActionableCountSync } from './pool-inbox-sync';
+import { handleDesktopRelayTopicEvent, syncDesktopSessionReadyMetadata } from './relay-migration-handler';
 import type { DesktopRemoteClientStorage, RemoteStartupTarget, StoredRemoteHostIndexEntry } from './storage';
 
 const poolLog = createLogger('remote-client:pool');
@@ -368,6 +369,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     options.onChange?.();
   }
 
+  const relayMigrationDeps = () => ({ storage: options.storage, indexByHost, saveIndexState, pool, onChange: emit });
+
   function attachSessionListeners(
     hostId: string,
     session: ConnectedHostSession,
@@ -409,6 +412,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         const nextAcl = event.payload.effectiveAcl as EffectiveAclView;
         applyEffectiveAcl(hostId, nextAcl, true);
         emit();
+      }
+      if (handleDesktopRelayTopicEvent(relayMigrationDeps(), hostId, event, session)) {
+        return;
       }
       if (event.topic === 'attention:inbox' || event.type.startsWith('attention.')) {
         actionableSync.refresh(hostId, session);
@@ -719,16 +725,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         throw new RemoteProtocolError('TRANSPORT_ABORTED');
       }
 
-      if (session.ready.overlayHints?.length) {
-        pool.updateHostOverlayHints(profile.hostId, session.ready.overlayHints);
-        const prevOverlay = cred.overlayHints ?? [];
-        const nextOverlay = session.ready.overlayHints;
-        const changed =
-          prevOverlay.length !== nextOverlay.length || prevOverlay.some((item, idx) => item !== nextOverlay[idx]);
-        if (changed) {
-          void options.storage.saveCredential({ ...cred, overlayHints: [...nextOverlay] }).catch(() => {});
-        }
-      }
+      syncDesktopSessionReadyMetadata(relayMigrationDeps(), profile.hostId, cred, session);
 
       const effectiveMode: 'full' | 'presence' = profile.hostId === activeHostId ? 'full' : mode;
       sessions.set(profile.hostId, session);

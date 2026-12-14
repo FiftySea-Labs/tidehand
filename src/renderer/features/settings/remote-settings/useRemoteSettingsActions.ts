@@ -791,6 +791,20 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     );
   }
 
+  async function stopRelayMigrationBridge() {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        relay: { ...prev.relay, migrationBridge: undefined },
+      }));
+      return;
+    }
+    await action.execute(
+      () => invoke('remote.stopRelayMigrationBridge', {}),
+      () => refreshHostViews(),
+    );
+  }
+
   async function disconnectAll() {
     if (!desktop()) {
       setPreviewState((prev) => ({ ...prev, activeConnections: [], keepAwakeActive: false }));
@@ -829,6 +843,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     commitRename,
     toggleDeviceEnabled,
     revokeDevice,
+    stopRelayMigrationBridge,
     disconnectAll,
   };
 }

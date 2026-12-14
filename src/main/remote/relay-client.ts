@@ -157,7 +157,16 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
   let retryAfterUntil = 0;
   let connectedAt = 0;
   let missedHeartbeats = 0;
+  let initialPeersSynced = false;
+  const readyWaiters = new Set<(ready: boolean) => void>();
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function resolveReadyWaiters(ready: boolean): void {
+    if (readyWaiters.size === 0) return;
+    const list = [...readyWaiters];
+    readyWaiters.clear();
+    for (const fn of list) fn(ready);
+  }
   let pingTimer: ReturnType<typeof setInterval> | undefined;
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
@@ -382,7 +391,13 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
 
   async function syncActivePeers(socket: WebSocket): Promise<void> {
     const peers = options.devices.listActiveRelayPeers();
-    if (peers.length === 0) return;
+    if (peers.length === 0) {
+      if (!stopped && ws === socket && socket.readyState === WebSocket.OPEN) {
+        initialPeersSynced = true;
+        resolveReadyWaiters(true);
+      }
+      return;
+    }
     let failed = false;
     for (let i = 0; i < peers.length; i += MAX_ADMIT_BATCH_PEERS) {
       const slice = peers.slice(i, i + MAX_ADMIT_BATCH_PEERS);
@@ -418,6 +433,10 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       scheduleAdmitRetry(socket);
     } else {
       admitRetryAttempt = 0;
+      if (!stopped && ws === socket && socket.readyState === WebSocket.OPEN) {
+        initialPeersSynced = true;
+        resolveReadyWaiters(true);
+      }
     }
   }
 
@@ -1113,6 +1132,28 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       const res = await relayRequest<{ acked?: number }>('POST', '/v1/webhooks/ack', { deliveryIds });
       return typeof res.acked === 'number' ? res.acked : 0;
     },
+    disconnectPeer(deviceId: string, code = 1000, reason = 'RELAY_MIGRATED') {
+      peerRunners.get(deviceId)?.close(code, reason);
+    },
+    waitUntilReadyAndAdmitted(timeoutMs = 8_000): Promise<boolean> {
+      if (stopped) return Promise.resolve(false);
+      if (ws && ws.readyState === WebSocket.OPEN && initialPeersSynced) {
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          readyWaiters.delete(finish);
+          resolve(ok);
+        };
+        readyWaiters.add(finish);
+        const timer = setTimeout(() => finish(false), Math.max(200, timeoutMs));
+        timer.unref?.();
+      });
+    },
     activeDeviceIds(): string[] {
       const ids: string[] = [];
       for (const [id, entry] of peerRunners) {
@@ -1122,6 +1163,8 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     },
     close() {
       stopped = true;
+      initialPeersSynced = false;
+      resolveReadyWaiters(false);
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = undefined;

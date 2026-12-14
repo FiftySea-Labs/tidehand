@@ -44,6 +44,7 @@ export interface RemoteDeviceView {
   publicKey: string;
   authEpoch: number;
   status: 'active' | 'disabled' | 'revoked';
+  relaySyncStatus?: 'synced' | 'pending' | 'needs_client_update' | 'legacy_repair_needed';
   pairedAt: number;
   lastSeenAt?: number;
 }
@@ -105,6 +106,12 @@ export interface RemoteDesktopState {
       lastDropAt?: number;
       lastDropUptimeSec?: number;
       lastDropCode?: number;
+    };
+    migrationBridge?: {
+      active: true;
+      targetRevision: number;
+      remainingDeviceCount: number;
+      expiresAt: number;
     };
     localRelay?: {
       running: boolean;

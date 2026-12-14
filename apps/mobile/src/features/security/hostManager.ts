@@ -106,6 +106,34 @@ export function createMobileHostManager(params: {
       return updated;
     },
 
+    async updateHostRelayEndpoint(
+      hostId: string,
+      endpoint: { relayUrl: string; relayPin?: string; relayConfigRevision: number },
+    ): Promise<PairedHostCredential | null> {
+      const cred = await creds.loadCredential(hostId);
+      if (!cred) return null;
+      const nextUrl = endpoint.relayUrl.trim();
+      const nextPin = endpoint.relayPin?.trim() || undefined;
+      if (
+        cred.relayUrl === nextUrl &&
+        (cred.relayPin || undefined) === nextPin &&
+        cred.relayConfigRevision === endpoint.relayConfigRevision
+      ) {
+        return cred;
+      }
+      const updated: PairedHostCredential = {
+        ...cred,
+        relayUrl: nextUrl,
+        relayConfigRevision: endpoint.relayConfigRevision,
+        ...(nextPin ? { relayPin: nextPin } : {}),
+      };
+      if (!nextPin) {
+        delete updated.relayPin;
+      }
+      await creds.saveCredential(updated);
+      return updated;
+    },
+
     /**
      * Atomic revocation / unpair pipeline (`AC-M16-4`):
      * wipes SecureStore credentials, offline workspace frame cache, and local

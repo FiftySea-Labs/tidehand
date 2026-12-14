@@ -298,4 +298,11 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.relayAccessSecretInvalidNotice': 'Relay rejected the access secret. Check and save again.',
   'desktop.settingsRemote.hasAccessSecretLink': 'Relay requires access secret?',
   'desktop.settingsRemote.clearAccessSecret': 'Clear',
+  'desktop.settingsRemote.relayMigrationBridgeTitle': 'Relay migration bridge active',
+  'desktop.settingsRemote.relayMigrationBridgeDesc':
+    '{count} offline device(s) pending new relay · Auto-closes in ~{minutes}m once synced.',
+  'desktop.settingsRemote.stopMigrationBridge': 'Stop now',
+  'desktop.settingsRemote.deviceRelaySyncPending': 'Pending relay sync',
+  'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': 'Update mobile app',
+  'desktop.settingsRemote.deviceRelaySyncLegacy': 'Re-scan required',
 });
