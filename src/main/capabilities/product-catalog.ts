@@ -259,7 +259,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     aliases: ['slash', 'mention', 'composer', 'shortcut', '快捷命令', '引用上下文', '输入框'],
     content: [
       '1. On Desktop (1:1 BOT chats and Multi-BOT Group Chats), click the bare-at-rest @ or / buttons beside the composer (or choose them from the + menu) or type @ / @-fullwidth anywhere and / (or Chinese dunhao) at message start.',
-      '2. On Mobile, tap the input to focus and use the compact / and @ triggers in the focused status strip above the capsule, or tap + to access / and @ from the bottom sheet even before focusing.',
+      '2. On Mobile, tap the input to focus and use the compact / and @ triggers in the focused status strip above the capsule, or tap + to open the grouped bottom sheet (3-column Camera/Photos/Files media tiles, conditional clipboard image paste when an image is on the clipboard, a Quick input section for / and @, and a single-row Share location action with City/Precise pills).',
       '3. Clicking / while the draft already has text opens a synthetic command palette without erasing the draft: picking a Skill attaches it to the top tray, and running non-destructive commands (/plan, /model, /compact, /export, /side, /help) keeps existing draft text intact.',
       '4. Clicking @ or / again toggles the palette closed and cleans up any bare sigil; the palette header also provides a quick @ / mode switch.',
     ].join('\n'),
