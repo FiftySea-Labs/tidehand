@@ -36,7 +36,7 @@ import kotlin.math.sqrt
  * Native Android tiled HTML-to-PNG snapshot module for conversation long-image sharing.
  *
  * Uses a fixed-height (`760dp`) network-locked ephemeral `WebView`, awaits embedded
- * `data:image/*` decode and font readiness, scrolls band-by-band into a scaled `Bitmap`
+ * `data:image/` decode and font readiness, scrolls band-by-band into a scaled `Bitmap`
  * via software `Canvas` clipping (never allocating a full-document WebView surface),
  * handles renderer crashes safely via `onRenderProcessGone`, and encodes PNG off-thread.
  */
