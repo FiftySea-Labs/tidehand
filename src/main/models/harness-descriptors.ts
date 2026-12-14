@@ -64,7 +64,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
   },
   antigravity: {
     kind: 'antigravity',
-    supportsNativeCliTools: false,
+    supportsNativeCliTools: true,
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     compactionOwnership: 'host_cold_summary',
     supportsStreamableHttpMcp: true,

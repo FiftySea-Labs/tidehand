@@ -1,10 +1,17 @@
+import { isAbsolute, resolve } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
-import { evaluateNativeToolDecision, type NativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
+import {
+  evaluateNativeToolDecision,
+  isTrustedOwnerExecutionProfile,
+  type NativeToolDecision,
+  type ToolExecutionProfile,
+} from '../execution-profile';
+import { resolveRealOrParent } from '../../policy/sensitive-paths';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import {
@@ -72,7 +79,7 @@ const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
   'code',
   'eval',
 ]);
-const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch']);
+const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch', 'replacement']);
 
 export type RejectedAcpPermission = {
   toolName?: string;
@@ -616,16 +623,33 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const paths = extractAcpToolPaths(params);
     if (paths.length === 0) return true;
     const toolCall = record(params.toolCall);
+    const rawInput = record(toolCall.rawInput);
     const kind = str(toolCall.kind)?.toLowerCase();
-    const isWrite = kind === 'edit' || kind === 'delete' || kind === 'move' || kind === 'write';
+    const hasMutating = Object.entries(rawInput).some(
+      ([k, v]) => v !== undefined && MUTATING_INPUT_KEYS.has(k.toLowerCase()),
+    );
+    const isWrite = kind === 'edit' || kind === 'delete' || kind === 'move' || kind === 'write' || hasMutating;
+    const trustedOwner = isTrustedOwnerExecutionProfile(options.executionProfile);
+    const allowedReadFiles = !isWrite ? options.executionProfile?.allowedReadFiles : undefined;
     for (const target of paths) {
       if (isSensitiveCredentialPath(target)) return false;
+      if (trustedOwner) {
+        // Genuine Owner `trusted` runs defer non-sensitive outside-workspace path checks
+        // to `evaluateNativeToolDecision` (which still hard-denies sensitive paths and `dataRoot`).
+        continue;
+      }
       if (isWrite) {
         const decision = guard.verifyWritePath(target, options.cwd);
         if (!decision.allowed) return false;
       } else {
         const decision = guard.verifyReadPath(target, options.cwd);
-        if (!decision.allowed) return false;
+        if (!decision.allowed) {
+          const candidatePath = isAbsolute(target) ? target : resolve(options.cwd, target);
+          const matchesAllowedFile =
+            Boolean(allowedReadFiles?.length) &&
+            allowedReadFiles!.some((allowed) => resolveRealOrParent(allowed) === resolveRealOrParent(candidatePath));
+          if (!matchesAllowedFile) return false;
+        }
       }
     }
     return true;
@@ -715,7 +739,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const rawCommandInput = allCommandInputs[0];
               const isShell =
                 kind === 'execute' || kind === 'shell' || kind === 'command' || allCommandInputs.length > 0;
-              const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
+              const WEB_SEARCH_NAME_RE = /^(?:web[_-]?search|search[_-]?web)$/iu;
               const nameCandidates = [
                 requestedTool,
                 str(toolCall.name),

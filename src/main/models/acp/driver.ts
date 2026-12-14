@@ -78,6 +78,10 @@ export type AcpTurnProfile = {
   preferHttpMcp?: boolean;
   /** Optional native tool allowlist patterns (e.g., `/^web[_-]?search$/iu`). */
   allowedNativeTools?: RegExp[];
+  /** Optional extra native tool names explicitly disallowed for this harness (merged with capability routing). */
+  extraDisallowedNativeTools?: readonly string[];
+  /** Optional desired ACP `mode` config option value (e.g., `'plan'` or `'default'`), applied when advertised. */
+  desiredSessionMode?: string;
   /** Optional extra external MCP server names to suppress in the ACP permission gate (e.g., host-local CLI configs). */
   extraSuppressedExternalMcps?: readonly string[];
   /** Whether to split inline `<think>...</think>` blocks emitted inside `agent_message_chunk`. */
@@ -276,6 +280,9 @@ export async function executeAcpTurn(
   let currentModel: string | undefined;
   let effortConfigId: string | undefined;
   let currentEffort: string | undefined;
+  let modeConfigId: string | undefined;
+  let currentMode: string | undefined;
+  let advertisedModes: string[] = [];
   let resumed = false;
   let sessionCwd = '';
   let resolveSpilloverReadOnlyDirs: ((sessionId: string) => SpilloverReadOnlyRoot[]) | undefined;
@@ -376,6 +383,9 @@ export async function executeAcpTurn(
       currentModel = warmEntry.currentModel;
       effortConfigId = warmEntry.effortConfigId;
       currentEffort = warmEntry.currentEffort;
+      modeConfigId = warmEntry.modeConfigId;
+      currentMode = warmEntry.currentMode;
+      advertisedModes = warmEntry.modes ? [...warmEntry.modes] : [];
       resumed = true;
       sessionCwd = warmEntry.sessionCwd;
       resolveSpilloverReadOnlyDirs = warmEntry.resolveSpilloverReadOnlyDirs;
@@ -429,13 +439,14 @@ export async function executeAcpTurn(
       const mcpServers = bridge ? await bridge.toAcpMcpServers(useHttpMcp, tempDir) : [];
 
       let sessionResult: Data | undefined;
+      const sessionMetaParams = spawnSpec.newSessionParams ?? {};
       if (!isNonOwner && wantResume && input.handle) {
         // Prefer `session/resume` (no history replay), falling back to `session/load`.
         if (capabilities.resumeSession) {
           try {
             sessionResult = await client.call(
               'session/resume',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers },
+              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
               20_000,
             );
             sessionId = input.handle;
@@ -448,7 +459,7 @@ export async function executeAcpTurn(
           try {
             sessionResult = await client.call(
               'session/load',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers },
+              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
               20_000,
             );
             sessionId = input.handle;
@@ -462,7 +473,7 @@ export async function executeAcpTurn(
           try {
             sessionResult = await client.call(
               'session/load',
-              { sessionId: input.handle, cwd: sessionCwd, mcpServers },
+              { sessionId: input.handle, cwd: sessionCwd, mcpServers, ...sessionMetaParams },
               20_000,
             );
             sessionId = input.handle;
@@ -479,7 +490,7 @@ export async function executeAcpTurn(
           {
             cwd: sessionCwd,
             mcpServers,
-            ...(spawnSpec.newSessionParams ?? {}),
+            ...sessionMetaParams,
           },
           25_000,
         );
@@ -492,6 +503,9 @@ export async function executeAcpTurn(
       currentModel = parsedOptions.currentModel;
       effortConfigId = parsedOptions.effortConfigId;
       currentEffort = parsedOptions.currentEffort;
+      modeConfigId = parsedOptions.modeConfigId;
+      currentMode = parsedOptions.currentMode;
+      advertisedModes = parsedOptions.modes;
     }
 
     // Apply model selection if not already active on a warm session.
@@ -562,6 +576,29 @@ export async function executeAcpTurn(
         .catch(() => {});
     }
 
+    // Apply desired ACP session mode (e.g., `plan` or `default`) when advertised.
+    if (
+      profile.desiredSessionMode &&
+      modeConfigId &&
+      advertisedModes.includes(profile.desiredSessionMode) &&
+      currentMode !== profile.desiredSessionMode
+    ) {
+      await client
+        .call(
+          'session/set_config_option',
+          {
+            sessionId,
+            configId: modeConfigId,
+            value: profile.desiredSessionMode,
+          },
+          10_000,
+        )
+        .then((res) => {
+          currentMode = parseAcpSessionOptions(res).currentMode ?? profile.desiredSessionMode;
+        })
+        .catch(() => {});
+    }
+
     let prompting = false;
     let promptUsage: Data | undefined;
     const activeSessionId = sessionId;
@@ -587,13 +624,17 @@ export async function executeAcpTurn(
 
     const spilloverReadOnlyDirs = resolveSpilloverReadOnlyDirs?.(activeSessionId) ?? [];
 
+    const mergedDisallowedNativeTools = [
+      ...new Set([...routingDecision.disallowedNativeTools, ...(profile.extraDisallowedNativeTools ?? [])]),
+    ];
+
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
       cwd: sessionCwd,
       signal: input.signal,
       bridge,
       allowedNativeTools: profile.allowedNativeTools,
-      disallowedNativeTools: routingDecision.disallowedNativeTools,
+      disallowedNativeTools: mergedDisallowedNativeTools,
       suppressedExternalMcps: mergedSuppressedExternalMcps,
       suppressedExternalMcpPatterns,
       executionProfile: input.executionProfile,
@@ -862,6 +903,9 @@ export async function executeAcpTurn(
           currentModel,
           effortConfigId,
           currentEffort,
+          modeConfigId,
+          currentMode,
+          ...(advertisedModes.length > 0 ? { modes: [...advertisedModes] } : {}),
           lastUsedAt: Date.now(),
           cleanup:
             warmEntry?.cleanup ??

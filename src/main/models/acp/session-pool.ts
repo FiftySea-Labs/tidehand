@@ -19,6 +19,9 @@ export type WarmAcpSession = {
   currentModel?: string;
   effortConfigId?: string;
   currentEffort?: string;
+  modeConfigId?: string;
+  currentMode?: string;
+  modes?: string[];
   lastUsedAt: number;
   shortestActiveScheduleIntervalMs?: number;
   cleanup?: () => Promise<void> | void;
