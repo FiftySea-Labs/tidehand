@@ -819,6 +819,7 @@ export interface PiProxyRetryDispatchResult extends PiProxyDispatchResult {
 export async function dispatchPiProxyUpstreamWithRetry(params: {
   dispatchParams: PiProxyDispatchParams;
   canRetry: () => boolean;
+  canRetryConnect?: () => boolean;
   consumeRetryBudget: () => { stepRetryAttempt: number; runRetryAttempt: number };
   delayMsForAttempt?: (attempt: number) => number;
   onRetryLog: (kind: 'connect' | 'http' | 'sse', meta: Record<string, unknown>) => void;
@@ -826,6 +827,7 @@ export async function dispatchPiProxyUpstreamWithRetry(params: {
 }): Promise<PiProxyRetryDispatchResult> {
   let activeCredentials = params.dispatchParams.activeCredentials;
   let mediaBudget = params.dispatchParams.mediaBudget;
+  const canRetryConnect = params.canRetryConnect ?? params.canRetry;
 
   while (true) {
     const dispatched = await runWithPreHeaderTransientRetry({
@@ -835,7 +837,7 @@ export async function dispatchPiProxyUpstreamWithRetry(params: {
           activeCredentials,
           mediaBudget,
         }),
-      canRetry: (connectErr) => params.canRetry() && isTransientUpstreamStreamError(connectErr),
+      canRetry: (connectErr) => canRetryConnect() && isTransientUpstreamStreamError(connectErr),
       delayMsForAttempt: params.delayMsForAttempt,
       signal: params.dispatchParams.upstreamSignal,
       onRetry: (_attempt, delayMs, errorMessage) => {
