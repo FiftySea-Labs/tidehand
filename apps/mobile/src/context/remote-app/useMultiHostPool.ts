@@ -20,6 +20,7 @@ import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileModelCatalog } from '../../features/bots/botChatStore';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
+import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
@@ -55,6 +56,7 @@ export interface MultiHostPoolDeps {
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
   durableOutbox: DurableOutboxStore;
+  durableReadQueue: DurableReadQueueStore;
   hostAccessRevisions: HostAccessRevisionTracker;
   modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
@@ -101,6 +103,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     workspaceCache,
     draftStore,
     durableOutbox,
+    durableReadQueue,
     hostAccessRevisions,
     modelCatalogCache,
     metaPersister,
@@ -193,8 +196,15 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         .getState()
         .retainHosts(validHostIds)
         .catch(() => {});
-      void draftStore.retainHosts(validHostIds).catch(() => {});
-      void durableOutbox.retainHosts(validHostIds).catch(() => {});
+      void draftStore.retainHosts(validHostIds).catch(() => {
+        // Best-effort orphan draft pruning.
+      });
+      void durableOutbox.retainHosts(validHostIds).catch(() => {
+        // Best-effort orphan outbox pruning.
+      });
+      void durableReadQueue.retainHosts(validHostIds).catch(() => {
+        // Best-effort orphan read queue pruning.
+      });
 
       if (hosts.length === 0) {
         poolRef.current = null;
@@ -726,6 +736,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             useRosterPrefsStore.getState().wipeHost(revokedHostId),
             draftStore.wipeHost(revokedHostId),
             durableOutbox.clearHost(revokedHostId),
+            durableReadQueue.clearHost(revokedHostId),
           ]);
           await unregisterHostSealedPush({
             hostId: revokedHostId,
@@ -912,6 +923,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       deferredPageWritesRef,
       draftStore,
       durableOutbox,
+      durableReadQueue,
       hostAccessRevisions,
       modelCatalogCache,
       hostManager,

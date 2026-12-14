@@ -53,7 +53,11 @@ export interface BotChatMessageListProps {
   shareSelection?: MobileShareSelectionState;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
-  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
+  onOpenAttachment: (
+    att: MobileChatAttachment,
+    resolvedUri?: string,
+    siblingImages?: readonly MobileChatAttachment[],
+  ) => void;
   onDownloadAttachment: (
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },

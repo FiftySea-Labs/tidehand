@@ -22,6 +22,11 @@ import type {
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
+import {
+  applyInboxUnreadToRosterSetters,
+  reconcileRosterUnreadFromInbox,
+} from '../../features/inbox/unreadSyncHelpers';
 import { useAttentionStore, type WorkspaceHydrationState } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { COLD_START_META_TIMEOUT_MS, QUIET_START_GRACE_MS } from './helpers';
@@ -31,6 +36,7 @@ export interface OfflineCacheHydrationDeps {
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
   durableOutbox: DurableOutboxStore;
+  durableReadQueue: DurableReadQueueStore;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
@@ -59,6 +65,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     workspaceCache,
     draftStore,
     durableOutbox,
+    durableReadQueue,
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
@@ -108,18 +115,29 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       if (hydrationStateRef.current === 'live') return;
 
       const hydrated = projectMetaSnapshotToMobileState(cached);
-      setBots(hydrated.bots);
+      const pendingReads = durableReadQueue.listHost(hostId);
+      const overlaidInbox = hydrated.inboxSnapshot
+        ? applyPendingReadQueueToSnapshot(hydrated.inboxSnapshot, pendingReads).snapshot
+        : null;
+      const reconciledRoster = overlaidInbox
+        ? reconcileRosterUnreadFromInbox({
+            bots: hydrated.bots,
+            groupChats: hydrated.groupChats,
+            unreadConversations: overlaidInbox.unreadConversations,
+          })
+        : null;
+      setBots(reconciledRoster ? reconciledRoster.bots : hydrated.bots);
       setBotGroups(hydrated.botGroups);
       setFlowGroups(hydrated.flowGroups);
       setSidebarPrefs(hydrated.sidebarPrefs);
-      setGroupChats(hydrated.groupChats);
+      setGroupChats(reconciledRoster ? reconciledRoster.groupChats : hydrated.groupChats);
       setFlows(hydrated.flows);
       setSchedules(hydrated.schedules);
       if (hydrated.effectiveAcl) setEffectiveAcl(hydrated.effectiveAcl);
       if (hydrated.hostCapabilities.size > 0) setHostCapabilities(hydrated.hostCapabilities);
       if (hydrated.hostSummary) setHostSummary(hydrated.hostSummary);
-      if (hydrated.inboxSnapshot) {
-        useAttentionStore.getState().syncUnifiedInbox(hostId, hydrated.inboxSnapshot, hostId);
+      if (overlaidInbox) {
+        useAttentionStore.getState().syncUnifiedInbox(hostId, overlaidInbox, hostId);
       }
       setHydrationState('cached');
       hydrationStateRef.current = 'cached';
@@ -127,6 +145,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     },
     [
       activeHostRef,
+      durableReadQueue,
       hostSwitchEpochRef,
       hydrationStateRef,
       setBotGroups,
@@ -288,13 +307,41 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       // Hydrate per-host collapsed groups & drafts (sync via MMKV when available).
       const prefsSyncHit = useRosterPrefsStore.getState().hydrateHostSync(hostId);
       const prefsPromise = prefsSyncHit ? Promise.resolve() : useRosterPrefsStore.getState().hydrateHost(hostId);
-      const draftsPromise = draftStore.hydrateHost(hostId).catch(() => {});
+      const draftsPromise = draftStore.hydrateHost(hostId).catch(() => {
+        // Best-effort draft hydration on cold start.
+      });
+      const readQueuePromise = durableReadQueue
+        .loadHost(hostId)
+        .then((pending) => {
+          if (pending.length === 0) return;
+          if (activeHostRef.current?.hostId !== hostId || hostSwitchEpochRef.current !== epoch) return;
+          if (hydrationStateRef.current === 'live') return;
+          const attentionState = useAttentionStore.getState();
+          const currentInbox = attentionState.unifiedInboxByHost[hostId] ?? attentionState.unifiedInbox;
+          const { snapshot: nextInbox, changed } = applyPendingReadQueueToSnapshot(currentInbox, pending);
+          if (changed && nextInbox) {
+            attentionState.syncUnifiedInbox(hostId, nextInbox, hostId, { force: true });
+            applyInboxUnreadToRosterSetters({
+              targetHostId: hostId,
+              activeHostId: hostId,
+              snapshot: nextInbox,
+              setBots,
+              setGroupChats,
+            });
+          }
+        })
+        .catch(() => {
+          // Best-effort read queue hydration on cold start.
+        });
 
       // Fast-path synchronous MMKV metadata read (<1ms) before falling back to bounded async read.
       const syncMeta = workspaceCache.readSkeletonFastSync(hostId);
       if (syncMeta) {
         applyCachedMetaSnapshot(hostId, epoch, syncMeta);
-        await Promise.race([Promise.all([prefsPromise, draftsPromise]), new Promise<void>((r) => setTimeout(r, 200))]);
+        await Promise.race([
+          Promise.all([prefsPromise, draftsPromise, readQueuePromise]),
+          new Promise<void>((r) => setTimeout(r, 200)),
+        ]);
         return;
       }
 
@@ -311,9 +358,22 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
           if (late) applyCachedMetaSnapshot(hostId, epoch, late);
         });
       }
-      await Promise.race([Promise.all([prefsPromise, draftsPromise]), new Promise<void>((r) => setTimeout(r, 250))]);
+      await Promise.race([
+        Promise.all([prefsPromise, draftsPromise, readQueuePromise]),
+        new Promise<void>((r) => setTimeout(r, 250)),
+      ]);
     },
-    [applyCachedMetaSnapshot, draftStore, workspaceCache],
+    [
+      activeHostRef,
+      applyCachedMetaSnapshot,
+      draftStore,
+      durableReadQueue,
+      hostSwitchEpochRef,
+      hydrationStateRef,
+      setBots,
+      setGroupChats,
+      workspaceCache,
+    ],
   );
 
   return {

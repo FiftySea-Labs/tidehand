@@ -2,7 +2,18 @@
  * Binary encoding & artifact preview classification utilities for Mobile (M12 / P1-2).
  */
 
-export type ArtifactPreviewKind = 'image' | 'pdf' | 'html' | 'text' | 'binary';
+export type ArtifactPreviewKind = 'image' | 'video' | 'pdf' | 'html' | 'text' | 'binary';
+
+const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm|mkv|3gp)$/i;
+
+/**
+ * Returns true when a file name or MIME type represents a playable mobile video attachment.
+ */
+export function isVideoMedia(name?: string, mimeType?: string): boolean {
+  const lowerMime = (mimeType ?? '').toLowerCase();
+  if (lowerMime.startsWith('video/')) return true;
+  return VIDEO_EXT_RE.test((name ?? '').toLowerCase());
+}
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -50,6 +61,9 @@ export function classifyArtifactPreviewKind(name: string, mimeType?: string): Ar
 
   if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|heic|svg)$/i.test(lowerName)) {
     return 'image';
+  }
+  if (isVideoMedia(lowerName, lowerMime)) {
+    return 'video';
   }
   if (lowerMime === 'application/pdf' || /\.pdf$/i.test(lowerName)) {
     return 'pdf';

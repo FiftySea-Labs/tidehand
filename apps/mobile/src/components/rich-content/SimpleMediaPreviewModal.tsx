@@ -1,7 +1,6 @@
 import type React from 'react';
 import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Image as ExpoImage } from 'expo-image';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import { WebView } from 'react-native-webview';
 import {
@@ -16,6 +15,9 @@ import { AdaptiveSheetModal } from '../AdaptiveSheetFrame';
 import { Reicon } from '../Reicon';
 import { useRetainedModalValue } from '../SafeModal';
 import { HighlightedCodeText } from './HighlightedCodeText';
+import { MobileImageLightbox, type MobileGalleryImageItem } from './MobileImageLightbox';
+import { MobilePdfPreview } from './MobilePdfPreview';
+import { MobileVideoPlayer } from './MobileVideoPlayer';
 
 export interface MobileArtifactPreviewPayload {
   name: string;
@@ -23,6 +25,11 @@ export interface MobileArtifactPreviewPayload {
   kind: ArtifactPreviewKind;
   text?: string;
   localUri?: string;
+  caption?: string;
+  width?: number;
+  height?: number;
+  gallery?: MobileGalleryImageItem[];
+  initialIndex?: number;
 }
 
 function isMarkdownArtifact(payload: MobileArtifactPreviewPayload): boolean {
@@ -81,6 +88,10 @@ function inferCodeLanguage(name: string, mimeType: string): string {
  * Leaf multi-format media & artifact preview modal (no dependency on `RichMessageContent`).
  * Accepts an optional `renderMarkdown` slot used by `ArtifactPreviewModal` to keep the
  * component import graph strictly acyclic.
+ *
+ * Delegates image previews directly to `MobileImageLightbox` (pinch-zoom, swipe-to-dismiss,
+ * multi-image gallery), PDFs to zero-egress `MobilePdfPreview` (Android + iOS), and videos
+ * to `MobileVideoPlayer`.
  */
 export function SimpleMediaPreviewModal(props: {
   payload: MobileArtifactPreviewPayload | null;
@@ -91,15 +102,12 @@ export function SimpleMediaPreviewModal(props: {
   const { theme } = useMobileTheme();
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
-  const [imageFailed, setImageFailed] = useState(false);
-  const [imageRetryNonce, setImageRetryNonce] = useState(0);
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
 
   useEffect(() => {
-    setImageFailed(false);
-    setImageRetryNonce(0);
     setViewMode('preview');
+    setShareNote(null);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
@@ -107,6 +115,28 @@ export function SimpleMediaPreviewModal(props: {
   const isSvg = payload ? isSvgArtifact(payload) : false;
   const canToggleSource = Boolean(payload && payload.text !== undefined && (payload.kind === 'html' || isMd || isSvg));
   const codeLang = payload ? inferCodeLanguage(payload.name, payload.mimeType) : 'text';
+
+  const lightboxItems = useMemo<MobileGalleryImageItem[]>(() => {
+    if (!props.payload || props.payload.kind !== 'image') return [];
+    if (props.payload.gallery && props.payload.gallery.length > 0) {
+      return props.payload.gallery;
+    }
+    if (!props.payload.localUri && !props.payload.text) return [];
+    return [
+      {
+        id: props.payload.localUri || props.payload.name,
+        name: props.payload.name,
+        mimeType: props.payload.mimeType || 'image/jpeg',
+        uri: props.payload.localUri,
+        caption: props.payload.caption,
+        width: props.payload.width,
+        height: props.payload.height,
+        svgText: isSvgArtifact(props.payload) ? props.payload.text : undefined,
+      },
+    ];
+  }, [props.payload]);
+
+  const delegateToImageLightbox = Boolean(props.payload && props.payload.kind === 'image' && lightboxItems.length > 0);
 
   async function handleShare() {
     if (!payload?.localUri || sharing) return;
@@ -130,178 +160,122 @@ export function SimpleMediaPreviewModal(props: {
   }
 
   return (
-    <AdaptiveSheetModal
-      visible={Boolean(props.payload)}
-      onClose={props.onClose}
-      onDismiss={clearRetainedPayload}
-      showIosGrabber
-      maxWidth={860}
-    >
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable onPress={props.onClose} hitSlop={12} style={styles.iconBtn}>
-          <Reicon name="x" color={theme.colors.text} size={18} />
-        </Pressable>
-        <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-          {payload?.name ?? ''}
-        </Text>
-        {canToggleSource ? (
-          <Pressable
-            onPress={() => setViewMode((m) => (m === 'preview' ? 'source' : 'preview'))}
-            style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-              {viewMode === 'preview'
-                ? tMobile(props.language, 'mobile.inbox.source')
-                : tMobile(props.language, 'mobile.inbox.preview')}
-            </Text>
+    <>
+      <MobileImageLightbox
+        visible={delegateToImageLightbox}
+        items={lightboxItems}
+        initialIndex={props.payload?.initialIndex ?? 0}
+        language={props.language}
+        onClose={props.onClose}
+      />
+      <AdaptiveSheetModal
+        visible={Boolean(props.payload) && !delegateToImageLightbox}
+        onClose={props.onClose}
+        onDismiss={clearRetainedPayload}
+        showIosGrabber
+        maxWidth={860}
+      >
+        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+          <Pressable onPress={props.onClose} hitSlop={12} style={styles.iconBtn}>
+            <Reicon name="x" color={theme.colors.text} size={18} />
           </Pressable>
-        ) : null}
-        {payload?.localUri?.startsWith('file://') ? (
-          <Pressable
-            disabled={sharing}
-            onPress={() => void handleShare()}
-            style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.workspace.share')}
-            </Text>
-          </Pressable>
-        ) : null}
-      </View>
-
-      {shareNote ? (
-        <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{shareNote}</Text>
-        </View>
-      ) : null}
-
-      {!payload ? null : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
-        <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <HighlightedCodeText code={payload.text} language={codeLang} />
-          </ScrollView>
-        </ScrollView>
-      ) : payload.kind === 'image' && (payload.localUri || (isSvg && payload.text)) ? (
-        imageFailed && isSvg && payload.text ? (
-          <WebView
-            originWhitelist={['about:blank', 'data:*']}
-            source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
-            javaScriptEnabled={false}
-            domStorageEnabled={false}
-            mixedContentMode="never"
-            allowFileAccess={false}
-            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-            style={{ flex: 1, backgroundColor: theme.colors.surface }}
-          />
-        ) : imageFailed ? (
-          <View style={styles.binaryFallback}>
-            <Reicon name="alertCircle" color={theme.colors.danger} size={32} boxSize={44} />
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
-              {payload.name}
-            </Text>
-            <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
-              {tMobile(props.language, 'common.media.imageDecodeFailed')}
-            </Text>
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+            {payload?.name ?? ''}
+          </Text>
+          {canToggleSource ? (
             <Pressable
-              onPress={() => {
-                setImageFailed(false);
-                setImageRetryNonce((n) => n + 1);
-              }}
-              style={[
-                styles.shareBtn,
-                {
-                  marginTop: 14,
-                  backgroundColor: theme.colors.quiet,
-                  borderRadius: theme.radius.pill,
-                },
-              ]}
+              onPress={() => setViewMode((m) => (m === 'preview' ? 'source' : 'preview'))}
+              style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
             >
               <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(props.language, 'common.action.retry')}
+                {viewMode === 'preview'
+                  ? tMobile(props.language, 'mobile.inbox.source')
+                  : tMobile(props.language, 'mobile.inbox.preview')}
               </Text>
             </Pressable>
-          </View>
-        ) : payload.localUri ? (
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={styles.imageStage}
-            maximumZoomScale={4}
-            minimumZoomScale={1}
-          >
-            <ExpoImage
-              key={`${payload.localUri}:${imageRetryNonce}`}
-              source={{ uri: payload.localUri }}
-              style={styles.previewImage}
-              contentFit="contain"
-              cachePolicy="memory-disk"
-              onError={() => setImageFailed(true)}
-            />
-          </ScrollView>
-        ) : (
-          <WebView
-            originWhitelist={['about:blank', 'data:*']}
-            source={{ html: buildSandboxedArtifactHtml(payload.text ?? '', { themeCss }) }}
-            javaScriptEnabled={false}
-            domStorageEnabled={false}
-            mixedContentMode="never"
-            allowFileAccess={false}
-            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-            style={{ flex: 1, backgroundColor: theme.colors.surface }}
-          />
-        )
-      ) : payload.kind === 'html' && payload.text !== undefined ? (
-        <View style={{ flex: 1 }}>
-          <View
-            style={[styles.noticeBar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
-          >
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-              {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
-            </Text>
-          </View>
-          <WebView
-            originWhitelist={['about:blank', 'data:*']}
-            source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
-            javaScriptEnabled
-            domStorageEnabled={false}
-            mixedContentMode="never"
-            allowFileAccess={false}
-            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-            style={{ flex: 1, backgroundColor: theme.colors.surface }}
-          />
+          ) : null}
+          {payload?.localUri?.startsWith('file://') ? (
+            <Pressable
+              disabled={sharing}
+              onPress={() => void handleShare()}
+              style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.workspace.share')}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
-      ) : payload.kind === 'pdf' && payload.localUri && Platform.OS === 'ios' ? (
-        <WebView
-          originWhitelist={['file://*']}
-          source={{ uri: payload.localUri }}
-          allowFileAccess
-          allowFileAccessFromFileURLs={false}
-          javaScriptEnabled={false}
-          style={{ flex: 1, backgroundColor: theme.colors.background }}
-        />
-      ) : payload.kind === 'text' && payload.text !== undefined ? (
-        isMd && props.renderMarkdown ? (
-          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
-            {props.renderMarkdown(payload.text, props.language)}
-          </ScrollView>
-        ) : (
+
+        {shareNote ? (
+          <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{shareNote}</Text>
+          </View>
+        ) : null}
+
+        {!payload ? null : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
           <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <HighlightedCodeText code={payload.text} language={codeLang} />
             </ScrollView>
           </ScrollView>
-        )
-      ) : (
-        <View style={styles.binaryFallback}>
-          <Reicon name="fileText" color={theme.colors.muted} size={32} boxSize={44} />
-          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
-            {payload.name}
-          </Text>
-          <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
-            {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
-          </Text>
-        </View>
-      )}
-    </AdaptiveSheetModal>
+        ) : payload.kind === 'video' && payload.localUri ? (
+          <MobileVideoPlayer
+            uri={payload.localUri}
+            name={payload.name}
+            mimeType={payload.mimeType}
+            language={props.language}
+          />
+        ) : payload.kind === 'pdf' && payload.localUri ? (
+          <MobilePdfPreview localUri={payload.localUri} name={payload.name} language={props.language} />
+        ) : payload.kind === 'html' && payload.text !== undefined ? (
+          <View style={{ flex: 1 }}>
+            <View
+              style={[
+                styles.noticeBar,
+                { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+              ]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
+              </Text>
+            </View>
+            <WebView
+              originWhitelist={['about:blank', 'data:*']}
+              source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
+              javaScriptEnabled
+              domStorageEnabled={false}
+              mixedContentMode="never"
+              allowFileAccess={false}
+              onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+              style={{ flex: 1, backgroundColor: theme.colors.surface }}
+            />
+          </View>
+        ) : payload.kind === 'text' && payload.text !== undefined ? (
+          isMd && props.renderMarkdown ? (
+            <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
+              {props.renderMarkdown(payload.text, props.language)}
+            </ScrollView>
+          ) : (
+            <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <HighlightedCodeText code={payload.text} language={codeLang} />
+              </ScrollView>
+            </ScrollView>
+          )
+        ) : (
+          <View style={styles.binaryFallback}>
+            <Reicon name="fileText" color={theme.colors.muted} size={32} boxSize={44} />
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
+              {payload.name}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
+              {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
+            </Text>
+          </View>
+        )}
+      </AdaptiveSheetModal>
+    </>
   );
 }
 
@@ -317,7 +291,5 @@ const styles = StyleSheet.create({
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   shareBtn: { paddingHorizontal: 12, paddingVertical: 7 },
   noticeBar: { paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  imageStage: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
-  previewImage: { width: '100%', height: 460 },
   binaryFallback: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
 });

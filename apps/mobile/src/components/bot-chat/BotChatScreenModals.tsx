@@ -29,6 +29,11 @@ import type { MobileTurnChangeSetDetail, MobileWorkspaceFileEntry } from '../../
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type { MobileBotGroup } from '../../features/groups/groupChatStore';
 import {
+  stopMobileSpeechTts,
+  toggleMobileSpeakMessage,
+  useMobileSpeechTtsStore,
+} from '../../features/media/mobileSpeechTts';
+import {
   canElevateRemotePrivilege,
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
@@ -197,6 +202,7 @@ export interface BotChatScreenModalsProps {
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
   const [showBotPermissionSheet, setShowBotPermissionSheet] = useState(false);
   const [rewindCommitError, setRewindCommitError] = useState<string | null>(null);
+  const speakingMessageId = useMobileSpeechTtsStore((s) => (s.status === 'idle' ? null : s.messageId));
   const {
     botId,
     bot,
@@ -665,10 +671,23 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         allowManageV1={allowManageV1}
         isStreaming={isStreaming}
         hasBotAndSession={Boolean(botId && resolvedSessionId)}
+        speakingMessageId={speakingMessageId}
         onClose={() => setActionMenuMsg(null)}
         onDismiss={() => {
           clearRetainedActionMenuMsg();
           handleModalDismissed();
+        }}
+        onReadAloud={(msg) => {
+          setActionMenuMsg(null);
+          const started = toggleMobileSpeakMessage(msg.id, msg.text, {
+            targetKind: 'bot',
+            entityId: botId,
+            entityName: bot?.name,
+            sessionId: resolvedSessionId,
+          });
+          if (!started) {
+            flashNotice(tMobile(language, 'mobile.bots.readAloudUnavailable'));
+          }
         }}
         onInspectRun={(rid) => {
           setActionMenuMsg(null);
@@ -720,6 +739,9 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         }}
         onDeleteMessage={(mid) => {
           setActionMenuMsg(null);
+          if (useMobileSpeechTtsStore.getState().messageId === mid) {
+            stopMobileSpeechTts();
+          }
           if (!botId || !resolvedSessionId) return;
           void deleteConversationMessage(botId, resolvedSessionId, mid)
             .then(() => flashNotice(tMobile(language, 'mobile.bots.messageDeleted')))

@@ -1,4 +1,12 @@
+import {
+  buildSpeechExcerpt,
+  detectSpeechLanguage,
+  splitSpeechChunks,
+  stripMarkdownForSpeech,
+} from '@tidehand/composer-kit';
 import { createSignal } from 'solid-js';
+
+export { buildSpeechExcerpt, detectSpeechLanguage, splitSpeechChunks, stripMarkdownForSpeech };
 
 export type SpeechTtsStatus = 'idle' | 'speaking' | 'paused';
 
@@ -48,9 +56,6 @@ export interface SpeechTtsRuntime {
   clearInterval: (handle: ReturnType<typeof setInterval>) => void;
 }
 
-const DEFAULT_MAX_CHUNK_CHARS = 320;
-const DEFAULT_MAX_TOTAL_CHARS = 24_000;
-const EXCERPT_MAX_CHARS = 96;
 const REPLACE_SPEAK_DELAY_MS = 40;
 const RESUME_VERIFY_DELAY_MS = 300;
 const WATCHDOG_INTERVAL_MS = 1000;
@@ -141,117 +146,6 @@ function bindWindowLifecycleOnce(): void {
   };
   window.addEventListener('beforeunload', handleUnload);
   window.addEventListener('pagehide', handleUnload);
-}
-
-/**
- * Strips Markdown formatting and fenced code blocks so Web Speech Synthesis
- * reads natural prose cleanly without spelling out punctuation.
- */
-export function stripMarkdownForSpeech(markdown: string): string {
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~>-]{1,3}/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Splits cleaned speech text into bounded chunks along sentence, clause, or
- * whitespace boundaries to prevent long-utterance stalls in desktop speech engines.
- */
-export function splitSpeechChunks(
-  text: string,
-  maxChunkChars = DEFAULT_MAX_CHUNK_CHARS,
-  maxTotalChars = DEFAULT_MAX_TOTAL_CHARS,
-): string[] {
-  const normalized = text.replace(/\s+/g, ' ').trim().slice(0, maxTotalChars).trim();
-  if (!normalized) return [];
-  const limit = Math.max(40, Math.floor(maxChunkChars));
-  const chunks: string[] = [];
-  let cursor = 0;
-
-  while (cursor < normalized.length) {
-    while (cursor < normalized.length && normalized[cursor] === ' ') cursor += 1;
-    if (cursor >= normalized.length) break;
-
-    const remaining = normalized.length - cursor;
-    if (remaining <= limit) {
-      const tail = normalized.slice(cursor).trim();
-      if (tail) chunks.push(tail);
-      break;
-    }
-
-    const windowText = normalized.slice(cursor, cursor + limit + 1);
-    let splitAt = -1;
-
-    // 1. Prefer sentence boundary in the back half of the window.
-    // For ASCII terminators (., !, ?), require whitespace, end-of-text, or a closing quote/bracket
-    // after the punctuation so decimals/versions/filenames like v3.14 or AGENTS.md stay intact.
-    const minPreferred = Math.floor(limit * 0.45);
-    for (let i = limit; i >= minPreferred; i -= 1) {
-      const ch = windowText[i - 1];
-      if (ch === '。' || ch === '！' || ch === '？') {
-        splitAt = i;
-        break;
-      }
-      if (ch === '.' || ch === '!' || ch === '?') {
-        const nextCh = windowText[i];
-        if (
-          nextCh === undefined ||
-          nextCh === ' ' ||
-          nextCh === ')' ||
-          nextCh === ']' ||
-          nextCh === '"' ||
-          nextCh === "'" ||
-          nextCh === '”' ||
-          nextCh === '’'
-        ) {
-          splitAt = i;
-          break;
-        }
-      }
-    }
-
-    // 2. Fall back to clause punctuation.
-    if (splitAt === -1) {
-      for (let i = limit; i >= minPreferred; i -= 1) {
-        const ch = windowText[i - 1];
-        if (ch === '，' || ch === '；' || ch === '、' || ch === ',' || ch === ';' || ch === ':') {
-          splitAt = i;
-          break;
-        }
-      }
-    }
-
-    // 3. Fall back to whitespace boundary.
-    if (splitAt === -1) {
-      const spaceIdx = windowText.lastIndexOf(' ', limit);
-      if (spaceIdx >= minPreferred) {
-        splitAt = spaceIdx;
-      }
-    }
-
-    // 4. Hard slice if no punctuation/space exists.
-    if (splitAt === -1) {
-      splitAt = limit;
-    }
-
-    const piece = normalized.slice(cursor, cursor + splitAt).trim();
-    if (piece) chunks.push(piece);
-    cursor += splitAt;
-  }
-
-  return chunks;
-}
-
-function buildExcerpt(cleanedText: string, explicitExcerpt?: string): string {
-  const source = (explicitExcerpt ?? cleanedText).replace(/\s+/g, ' ').trim();
-  if (source.length <= EXCERPT_MAX_CHARS) return source;
-  return `${source.slice(0, EXCERPT_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 export function isSpeechTtsSupported(): boolean {
@@ -491,14 +385,14 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
 
   const seq = ++playbackSeq;
   pendingChunks = chunks;
-  activeLang = /[\u4e00-\u9fff]/.test(cleaned) ? 'zh-CN' : 'en-US';
+  activeLang = detectSpeechLanguage(cleaned);
   setTtsState({
     status: 'speaking',
     messageId,
     botId: meta?.botId ?? null,
     botName: meta?.botName ?? null,
     sessionId: meta?.sessionId ?? null,
-    excerpt: buildExcerpt(cleaned, meta?.excerpt),
+    excerpt: buildSpeechExcerpt(cleaned, meta?.excerpt),
     chunkIndex: 0,
     chunkCount: chunks.length,
   });

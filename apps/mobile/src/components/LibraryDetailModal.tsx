@@ -16,7 +16,7 @@ import {
   type MobileLibraryItem,
   type MobileLibraryPreviewPayload,
 } from '../features/library/libraryClient';
-import { uint8ArrayToBase64 } from '../features/media/binaryUtils';
+import { isVideoMedia, uint8ArrayToBase64 } from '../features/media/binaryUtils';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { getHostLibraryDir } from '../features/media/hostMediaCache';
@@ -25,6 +25,9 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { MobileImageLightbox } from './rich-content/MobileImageLightbox';
+import { MobilePdfPreview } from './rich-content/MobilePdfPreview';
+import { MobileVideoPlayer } from './rich-content/MobileVideoPlayer';
 import { useRetainedModalValue } from './SafeModal';
 
 function originLabel(item: MobileLibraryItem, language: MobileLanguage): string {
@@ -128,6 +131,8 @@ export function LibraryDetailModal(props: {
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
+  const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
+  const [fullscreenPdfOpen, setFullscreenPdfOpen] = useState(false);
 
   useEffect(() => {
     setImageFailed(false);
@@ -174,10 +179,10 @@ export function LibraryDetailModal(props: {
             if (uri) setLocalFileUri(uri);
           }
         } else if (
-          payload.reason === 'TRANSFER_REQUIRED' &&
+          (payload.reason === 'TRANSFER_REQUIRED' || isVideoMedia(targetItem.name, targetItem.mimeType)) &&
           canTransferDownloadLibraryItem(targetItem, props.canDownload)
         ) {
-          // Automatically pull full encrypted bytes over E2EE chunked transfer for >450 KiB images/PDFs.
+          // Automatically pull full encrypted bytes over E2EE chunked transfer for >450 KiB images/PDFs and videos.
           setDownloadPercent(0);
           try {
             const uri = await downloadBinaryToLocal(targetItem);
@@ -202,6 +207,8 @@ export function LibraryDetailModal(props: {
     setDownloadPercent(null);
     setNotice(null);
     setMdMode('rendered');
+    setImageLightboxOpen(false);
+    setFullscreenPdfOpen(false);
     if (props.item) {
       void loadPreview(props.item);
     }
@@ -283,271 +290,295 @@ export function LibraryDetailModal(props: {
       typeof preview?.text === 'string');
 
   return (
-    <AdaptiveSheetModal
-      visible={Boolean(props.item)}
-      onClose={props.onClose}
-      onDismiss={() => {
-        clearRetainedItem();
-        props.onDismiss?.();
-      }}
-      showIosGrabber
-      maxWidth={860}
-      testID="library.detailModal"
-    >
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} testID="library.detail.close">
-          <Reicon name="x" color={theme.colors.text} size={18} />
-        </Pressable>
-        <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-          {tMobile(props.language, 'mobile.library.previewTitle')}
-        </Text>
-        {canShareCurrent ? (
-          <Pressable
-            disabled={sharing}
-            onPress={() => void handleShare()}
-            hitSlop={8}
-            style={styles.iconBtn}
-            testID="library.detail.shareIcon"
-          >
-            {sharing ? (
-              <ActivityIndicator size="small" color={theme.colors.accent} />
-            ) : (
-              <Reicon name="share" color={theme.colors.text} size={18} />
-            )}
+    <>
+      <AdaptiveSheetModal
+        visible={Boolean(props.item)}
+        onClose={props.onClose}
+        onDismiss={() => {
+          clearRetainedItem();
+          props.onDismiss?.();
+        }}
+        showIosGrabber
+        maxWidth={860}
+        testID="library.detailModal"
+      >
+        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+          <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} testID="library.detail.close">
+            <Reicon name="x" color={theme.colors.text} size={18} />
           </Pressable>
-        ) : null}
-      </View>
-
-      {!item ? null : (
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          {/* File title & subtitle */}
-          <View style={{ gap: 4 }}>
-            <Pressable onLongPress={() => void handleCopyName()}>
-              <Text
-                style={{
-                  color: theme.colors.text,
-                  fontSize: theme.typography.heading,
-                  fontWeight: '700',
-                  letterSpacing: -0.3,
-                }}
-              >
-                {item.name}
-              </Text>
-            </Pressable>
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-              {categoryLabel(item.category, props.language)} · {formatLibraryBytes(item.bytes)}
-              {item.sha256 ? ` · ${tMobile(props.language, 'mobile.library.e2eeVerified')}` : ''}
-            </Text>
-          </View>
-
-          {notice ? (
-            <View style={[styles.banner, { backgroundColor: theme.colors.quiet }]}>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>{notice}</Text>
-            </View>
-          ) : null}
-
-          {item.status === 'missing' ? (
-            <View style={[styles.banner, { backgroundColor: theme.colors.warningBg }]}>
-              <Text style={{ color: theme.colors.warningFg, fontSize: 13, lineHeight: 19 }}>
-                {tMobile(props.language, 'mobile.library.missingFile')}
-              </Text>
-            </View>
-          ) : null}
-
-          {item.dangerous ? (
-            <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
-              <Reicon name="shieldAlert" color={theme.colors.dangerFg} size={16} boxSize={20} />
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, flex: 1, lineHeight: 18 }}>
-                {tMobile(props.language, 'mobile.library.dangerousFileNote')}
-              </Text>
-            </View>
-          ) : null}
-
-          {/* Inline preview stage */}
-          {item.status === 'available' ? (
-            <View
-              style={[styles.previewStage, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              testID="library.detail.previewStage"
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+            {tMobile(props.language, 'mobile.library.previewTitle')}
+          </Text>
+          {canShareCurrent ? (
+            <Pressable
+              disabled={sharing}
+              onPress={() => void handleShare()}
+              hitSlop={8}
+              style={styles.iconBtn}
+              testID="library.detail.shareIcon"
             >
-              {loadingPreview || downloadPercent !== null ? (
-                <View style={styles.centerStage}>
-                  <ActivityIndicator color={theme.colors.accent} />
-                  <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
-                    {downloadPercent !== null
-                      ? tMobile(props.language, 'mobile.library.downloadingFile', { percent: downloadPercent })
-                      : tMobile(props.language, 'mobile.library.loadingPreview')}
-                  </Text>
-                </View>
-              ) : previewError ? (
-                <View style={styles.centerStage}>
-                  <Text style={{ color: theme.colors.dangerFg, fontSize: 13, textAlign: 'center' }}>
-                    {previewError}
-                  </Text>
-                </View>
-              ) : !preview ? (
-                <View style={styles.centerStage}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center' }}>
-                    {tMobile(props.language, 'mobile.library.previewUnavailable')}
-                  </Text>
-                </View>
-              ) : preview.previewKind === 'sheet' && preview.sheet ? (
-                <View style={{ gap: 10 }}>
-                  <View style={styles.sheetTopBar}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                      {preview.sheet.sheets.map((sheetName) => {
-                        const active = sheetName === preview.sheet!.activeSheet;
+              {sharing ? (
+                <ActivityIndicator size="small" color={theme.colors.accent} />
+              ) : (
+                <Reicon name="share" color={theme.colors.text} size={18} />
+              )}
+            </Pressable>
+          ) : null}
+        </View>
+
+        {!item ? null : (
+          <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+            {/* File title & subtitle */}
+            <View style={{ gap: 4 }}>
+              <Pressable onLongPress={() => void handleCopyName()}>
+                <Text
+                  style={{
+                    color: theme.colors.text,
+                    fontSize: theme.typography.heading,
+                    fontWeight: '700',
+                    letterSpacing: -0.3,
+                  }}
+                >
+                  {item.name}
+                </Text>
+              </Pressable>
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                {categoryLabel(item.category, props.language)} · {formatLibraryBytes(item.bytes)}
+                {item.sha256 ? ` · ${tMobile(props.language, 'mobile.library.e2eeVerified')}` : ''}
+              </Text>
+            </View>
+
+            {notice ? (
+              <View style={[styles.banner, { backgroundColor: theme.colors.quiet }]}>
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>{notice}</Text>
+              </View>
+            ) : null}
+
+            {item.status === 'missing' ? (
+              <View style={[styles.banner, { backgroundColor: theme.colors.warningBg }]}>
+                <Text style={{ color: theme.colors.warningFg, fontSize: 13, lineHeight: 19 }}>
+                  {tMobile(props.language, 'mobile.library.missingFile')}
+                </Text>
+              </View>
+            ) : null}
+
+            {item.dangerous ? (
+              <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
+                <Reicon name="shieldAlert" color={theme.colors.dangerFg} size={16} boxSize={20} />
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, flex: 1, lineHeight: 18 }}>
+                  {tMobile(props.language, 'mobile.library.dangerousFileNote')}
+                </Text>
+              </View>
+            ) : null}
+
+            {/* Inline preview stage */}
+            {item.status === 'available' ? (
+              <View
+                style={[
+                  styles.previewStage,
+                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                ]}
+                testID="library.detail.previewStage"
+              >
+                {loadingPreview || downloadPercent !== null ? (
+                  <View style={styles.centerStage}>
+                    <ActivityIndicator color={theme.colors.accent} />
+                    <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
+                      {downloadPercent !== null
+                        ? tMobile(props.language, 'mobile.library.downloadingFile', { percent: downloadPercent })
+                        : tMobile(props.language, 'mobile.library.loadingPreview')}
+                    </Text>
+                  </View>
+                ) : previewError ? (
+                  <View style={styles.centerStage}>
+                    <Text style={{ color: theme.colors.dangerFg, fontSize: 13, textAlign: 'center' }}>
+                      {previewError}
+                    </Text>
+                  </View>
+                ) : !preview ? (
+                  <View style={styles.centerStage}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center' }}>
+                      {tMobile(props.language, 'mobile.library.previewUnavailable')}
+                    </Text>
+                  </View>
+                ) : preview.previewKind === 'sheet' && preview.sheet ? (
+                  <View style={{ gap: 10 }}>
+                    <View style={styles.sheetTopBar}>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                        {preview.sheet.sheets.map((sheetName) => {
+                          const active = sheetName === preview.sheet!.activeSheet;
+                          return (
+                            <Pressable
+                              key={sheetName}
+                              onPress={() => void loadPreview(item, sheetName)}
+                              style={[
+                                styles.sheetTab,
+                                {
+                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                  borderColor: active ? theme.colors.accent : 'transparent',
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  color: active ? theme.colors.text : theme.colors.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: active ? '600' : '500',
+                                }}
+                              >
+                                {sheetName}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                      <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                        {tMobile(props.language, 'mobile.library.rowsCount', {
+                          shown: preview.sheet.rows.length,
+                          total: preview.sheet.totalRows,
+                        })}
+                      </Text>
+                    </View>
+
+                    <ScrollView horizontal showsHorizontalScrollIndicator>
+                      <View>
+                        {preview.sheet.rows.slice(0, 60).map((row, rIdx) => (
+                          <View
+                            key={`r-${rIdx}`}
+                            style={[
+                              styles.tableRow,
+                              {
+                                backgroundColor: rIdx === 0 ? theme.colors.quiet : 'transparent',
+                                borderBottomColor: theme.colors.border,
+                              },
+                            ]}
+                          >
+                            {row.slice(0, 12).map((cell, cIdx) => (
+                              <Text
+                                key={`c-${rIdx}-${cIdx}`}
+                                style={[
+                                  styles.tableCell,
+                                  {
+                                    color: rIdx === 0 ? theme.colors.text : theme.colors.textSecondary,
+                                    fontWeight: rIdx === 0 ? '600' : '400',
+                                  },
+                                ]}
+                                numberOfLines={2}
+                              >
+                                {cell}
+                              </Text>
+                            ))}
+                          </View>
+                        ))}
+                      </View>
+                    </ScrollView>
+                  </View>
+                ) : preview.previewKind === 'docx' && preview.docx ? (
+                  <View style={{ gap: 10 }}>
+                    {preview.docx.paragraphs.map((para, idx) => (
+                      <Text
+                        key={`p-${idx}`}
+                        style={{
+                          color: theme.colors.text,
+                          fontSize: theme.typography.base,
+                          lineHeight: Math.round(theme.typography.base * 1.55),
+                        }}
+                      >
+                        {para}
+                      </Text>
+                    ))}
+                    {preview.docx.truncated ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                        {tMobile(props.language, 'mobile.library.previewTruncated')}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : preview.previewKind === 'pptx' && preview.pptx ? (
+                  <View style={{ gap: 12 }}>
+                    {preview.pptx.slides.map((slide) => (
+                      <View
+                        key={`slide-${slide.index}`}
+                        style={[
+                          styles.slideCard,
+                          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                        ]}
+                      >
+                        <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                          {tMobile(props.language, 'mobile.library.slideNumber', { index: slide.index })}
+                        </Text>
+                        {slide.title ? (
+                          <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', marginTop: 2 }}>
+                            {slide.title}
+                          </Text>
+                        ) : null}
+                        {slide.lines.map((line, lIdx) => (
+                          <Text
+                            key={`sl-${slide.index}-${lIdx}`}
+                            style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 3 }}
+                          >
+                            {line}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </View>
+                ) : preview.previewKind === 'markdown' && typeof preview.text === 'string' ? (
+                  <View style={{ gap: 12 }}>
+                    <View style={[styles.mdSwitch, { backgroundColor: theme.colors.quiet }]}>
+                      {(['rendered', 'source'] as const).map((mode) => {
+                        const active = mdMode === mode;
                         return (
                           <Pressable
-                            key={sheetName}
-                            onPress={() => void loadPreview(item, sheetName)}
+                            key={mode}
+                            onPress={() => setMdMode(mode)}
                             style={[
-                              styles.sheetTab,
-                              {
-                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                borderColor: active ? theme.colors.accent : 'transparent',
-                              },
+                              styles.mdSwitchBtn,
+                              { backgroundColor: active ? theme.colors.surface : 'transparent' },
                             ]}
                           >
                             <Text
                               style={{
-                                color: active ? theme.colors.text : theme.colors.textSecondary,
+                                color: active ? theme.colors.text : theme.colors.muted,
                                 fontSize: 12,
                                 fontWeight: active ? '600' : '500',
                               }}
                             >
-                              {sheetName}
+                              {tMobile(
+                                props.language,
+                                mode === 'rendered' ? 'mobile.library.renderedView' : 'mobile.library.sourceView',
+                              )}
                             </Text>
                           </Pressable>
                         );
                       })}
-                    </ScrollView>
-                    <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                      {tMobile(props.language, 'mobile.library.rowsCount', {
-                        shown: preview.sheet.rows.length,
-                        total: preview.sheet.totalRows,
-                      })}
-                    </Text>
-                  </View>
-
-                  <ScrollView horizontal showsHorizontalScrollIndicator>
-                    <View>
-                      {preview.sheet.rows.slice(0, 60).map((row, rIdx) => (
-                        <View
-                          key={`r-${rIdx}`}
-                          style={[
-                            styles.tableRow,
-                            {
-                              backgroundColor: rIdx === 0 ? theme.colors.quiet : 'transparent',
-                              borderBottomColor: theme.colors.border,
-                            },
-                          ]}
-                        >
-                          {row.slice(0, 12).map((cell, cIdx) => (
-                            <Text
-                              key={`c-${rIdx}-${cIdx}`}
-                              style={[
-                                styles.tableCell,
-                                {
-                                  color: rIdx === 0 ? theme.colors.text : theme.colors.textSecondary,
-                                  fontWeight: rIdx === 0 ? '600' : '400',
-                                },
-                              ]}
-                              numberOfLines={2}
-                            >
-                              {cell}
-                            </Text>
-                          ))}
-                        </View>
-                      ))}
                     </View>
-                  </ScrollView>
-                </View>
-              ) : preview.previewKind === 'docx' && preview.docx ? (
-                <View style={{ gap: 10 }}>
-                  {preview.docx.paragraphs.map((para, idx) => (
-                    <Text
-                      key={`p-${idx}`}
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: theme.typography.base,
-                        lineHeight: Math.round(theme.typography.base * 1.55),
-                      }}
-                    >
-                      {para}
-                    </Text>
-                  ))}
-                  {preview.docx.truncated ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {tMobile(props.language, 'mobile.library.previewTruncated')}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : preview.previewKind === 'pptx' && preview.pptx ? (
-                <View style={{ gap: 12 }}>
-                  {preview.pptx.slides.map((slide) => (
-                    <View
-                      key={`slide-${slide.index}`}
-                      style={[
-                        styles.slideCard,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                        {tMobile(props.language, 'mobile.library.slideNumber', { index: slide.index })}
+                    {mdMode === 'rendered' ? (
+                      <RichMessageContent text={preview.text} language={props.language} />
+                    ) : (
+                      <Text
+                        selectable
+                        style={{
+                          color: theme.colors.textSecondary,
+                          fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+                          fontSize: 12.5,
+                          lineHeight: 19,
+                        }}
+                      >
+                        {preview.text}
                       </Text>
-                      {slide.title ? (
-                        <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', marginTop: 2 }}>
-                          {slide.title}
-                        </Text>
-                      ) : null}
-                      {slide.lines.map((line, lIdx) => (
-                        <Text
-                          key={`sl-${slide.index}-${lIdx}`}
-                          style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 3 }}
-                        >
-                          {line}
-                        </Text>
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              ) : preview.previewKind === 'markdown' && typeof preview.text === 'string' ? (
-                <View style={{ gap: 12 }}>
-                  <View style={[styles.mdSwitch, { backgroundColor: theme.colors.quiet }]}>
-                    {(['rendered', 'source'] as const).map((mode) => {
-                      const active = mdMode === mode;
-                      return (
-                        <Pressable
-                          key={mode}
-                          onPress={() => setMdMode(mode)}
-                          style={[
-                            styles.mdSwitchBtn,
-                            { backgroundColor: active ? theme.colors.surface : 'transparent' },
-                          ]}
-                        >
-                          <Text
-                            style={{
-                              color: active ? theme.colors.text : theme.colors.muted,
-                              fontSize: 12,
-                              fontWeight: active ? '600' : '500',
-                            }}
-                          >
-                            {tMobile(
-                              props.language,
-                              mode === 'rendered' ? 'mobile.library.renderedView' : 'mobile.library.sourceView',
-                            )}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                    )}
+                    {preview.truncated ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                        {tMobile(props.language, 'mobile.library.previewTruncated')}
+                      </Text>
+                    ) : null}
                   </View>
-                  {mdMode === 'rendered' ? (
-                    <RichMessageContent text={preview.text} language={props.language} />
-                  ) : (
+                ) : preview.previewKind === 'text' && typeof preview.text === 'string' ? (
+                  <View style={{ gap: 8 }}>
                     <Text
                       selectable
                       style={{
-                        color: theme.colors.textSecondary,
+                        color: theme.colors.text,
                         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
                         fontSize: 12.5,
                         lineHeight: 19,
@@ -555,208 +586,172 @@ export function LibraryDetailModal(props: {
                     >
                       {preview.text}
                     </Text>
-                  )}
-                  {preview.truncated ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {tMobile(props.language, 'mobile.library.previewTruncated')}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : preview.previewKind === 'text' && typeof preview.text === 'string' ? (
-                <View style={{ gap: 8 }}>
-                  <Text
-                    selectable
-                    style={{
-                      color: theme.colors.text,
-                      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-                      fontSize: 12.5,
-                      lineHeight: 19,
-                    }}
-                  >
-                    {preview.text}
-                  </Text>
-                  {preview.truncated ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {tMobile(props.language, 'mobile.library.previewTruncated')}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : preview.previewKind === 'html' && typeof preview.text === 'string' ? (
-                <View style={{ height: 340, borderRadius: 12, overflow: 'hidden' }}>
-                  <WebView
-                    originWhitelist={['about:blank', 'data:*']}
-                    source={{ html: buildSandboxedArtifactHtml(preview.text) }}
-                    javaScriptEnabled
-                    domStorageEnabled={false}
-                    mixedContentMode="never"
-                    allowFileAccess={false}
-                    onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-                    style={{ flex: 1, backgroundColor: theme.colors.surface }}
+                    {preview.truncated ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                        {tMobile(props.language, 'mobile.library.previewTruncated')}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : preview.previewKind === 'html' && typeof preview.text === 'string' ? (
+                  <View style={{ height: 340, borderRadius: 12, overflow: 'hidden' }}>
+                    <WebView
+                      originWhitelist={['about:blank', 'data:*']}
+                      source={{ html: buildSandboxedArtifactHtml(preview.text) }}
+                      javaScriptEnabled
+                      domStorageEnabled={false}
+                      mixedContentMode="never"
+                      allowFileAccess={false}
+                      onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+                      style={{ flex: 1, backgroundColor: theme.colors.surface }}
+                    />
+                  </View>
+                ) : isVideoMedia(item.name, item.mimeType) && localFileUri ? (
+                  <MobileVideoPlayer
+                    uri={localFileUri}
+                    name={item.name}
+                    mimeType={item.mimeType}
+                    language={props.language}
+                    compact
                   />
-                </View>
-              ) : preview.previewKind === 'image' && (localFileUri || preview.dataUrl) ? (
-                imageFailed ? (
+                ) : preview.previewKind === 'image' && (localFileUri || preview.dataUrl) ? (
+                  imageFailed ? (
+                    <View style={styles.centerStage}>
+                      <Reicon name="alertCircle" color={theme.colors.danger} size={28} boxSize={40} />
+                      <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
+                        {tMobile(props.language, 'common.media.imageDecodeFailed')}
+                      </Text>
+                    </View>
+                  ) : (
+                    <Pressable onPress={() => setImageLightboxOpen(true)} style={styles.imageWrap}>
+                      <ExpoImage
+                        source={{ uri: localFileUri ?? preview.dataUrl! }}
+                        style={styles.previewImage}
+                        contentFit="contain"
+                        cachePolicy="memory-disk"
+                        onError={() => setImageFailed(true)}
+                      />
+                    </Pressable>
+                  )
+                ) : preview.previewKind === 'pdf' && localFileUri ? (
+                  <View style={{ height: 380, borderRadius: 12, overflow: 'hidden' }}>
+                    <MobilePdfPreview
+                      localUri={localFileUri}
+                      name={item.name}
+                      language={props.language}
+                      compact
+                      onExpandFullscreen={() => setFullscreenPdfOpen(true)}
+                    />
+                  </View>
+                ) : preview.previewKind === 'pdf' ? (
                   <View style={styles.centerStage}>
-                    <Reicon name="alertCircle" color={theme.colors.danger} size={28} boxSize={40} />
-                    <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
-                      {tMobile(props.language, 'common.media.imageDecodeFailed')}
+                    <Reicon name="filePdf" color={theme.colors.muted} size={28} boxSize={40} />
+                    <Text
+                      style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 8, textAlign: 'center' }}
+                    >
+                      {tMobile(props.language, 'mobile.library.previewUnavailable')}
                     </Text>
                   </View>
                 ) : (
-                  <ScrollView
-                    horizontal
-                    maximumZoomScale={3}
-                    minimumZoomScale={1}
-                    contentContainerStyle={styles.imageWrap}
-                  >
-                    <ExpoImage
-                      source={{ uri: localFileUri ?? preview.dataUrl! }}
-                      style={styles.previewImage}
-                      contentFit="contain"
-                      cachePolicy="memory-disk"
-                      onError={() => setImageFailed(true)}
-                    />
-                  </ScrollView>
-                )
-              ) : preview.previewKind === 'pdf' && localFileUri && Platform.OS === 'ios' ? (
-                <View style={{ height: 380, borderRadius: 12, overflow: 'hidden' }}>
-                  <WebView
-                    originWhitelist={['file://*']}
-                    source={{ uri: localFileUri }}
-                    allowFileAccess
-                    allowFileAccessFromFileURLs={false}
-                    javaScriptEnabled={false}
-                    style={{ flex: 1, backgroundColor: theme.colors.surface }}
-                  />
-                </View>
-              ) : preview.previewKind === 'pdf' ? (
-                <View style={styles.centerStage}>
-                  <Reicon name="filePdf" color={theme.colors.muted} size={28} boxSize={40} />
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
-                    {tMobile(props.language, 'mobile.library.androidPdfHint')}
-                  </Text>
-                </View>
-              ) : (
-                <View style={styles.centerStage}>
-                  <Reicon name="fileText" color={theme.colors.muted} size={28} boxSize={40} />
-                  <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
-                    {tMobile(props.language, 'mobile.library.previewUnavailable')}
-                  </Text>
-                </View>
-              )}
-            </View>
-          ) : null}
-
-          {/* Provenance & attributes list */}
-          <View style={[styles.metaSection, { borderTopColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', marginBottom: 4 }}>
-              {tMobile(props.language, 'mobile.library.sectionMeta')}
-            </Text>
-
-            <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaSource')}
-              </Text>
-              <View style={styles.metaValueRow}>
-                <Text
-                  style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '500', flexShrink: 1 }}
-                  numberOfLines={1}
-                >
-                  {item.provenance.sourceName}
-                  {item.provenance.sourceArchived
-                    ? ` (${tMobile(props.language, 'mobile.library.sourceArchived')})`
-                    : ''}
-                </Text>
-                <Reicon name="arrowUpRight" color={theme.colors.accent} size={14} boxSize={16} />
-              </View>
-            </Pressable>
-
-            <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaRecord')}
-              </Text>
-              <Text
-                style={{ color: theme.colors.text, fontSize: 13.5, flexShrink: 1, textAlign: 'right' }}
-                numberOfLines={1}
-              >
-                {contextLabel}
-              </Text>
-            </Pressable>
-
-            <View style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaRole')}
-              </Text>
-              <Text style={{ color: theme.colors.text, fontSize: 13.5 }}>{originLabel(item, props.language)}</Text>
-            </View>
-
-            {item.caption ? (
-              <View style={styles.metaRow}>
-                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                  {tMobile(props.language, 'mobile.library.metaCaption')}
-                </Text>
-                <Text
-                  style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, textAlign: 'right' }}
-                  numberOfLines={3}
-                >
-                  {item.caption}
-                </Text>
+                  <View style={styles.centerStage}>
+                    <Reicon name="fileText" color={theme.colors.muted} size={28} boxSize={40} />
+                    <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 8, textAlign: 'center' }}>
+                      {tMobile(props.language, 'mobile.library.previewUnavailable')}
+                    </Text>
+                  </View>
+                )}
               </View>
             ) : null}
 
-            <View style={styles.metaRow}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.library.metaAccess')}
+            {/* Provenance & attributes list */}
+            <View style={[styles.metaSection, { borderTopColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', marginBottom: 4 }}>
+                {tMobile(props.language, 'mobile.library.sectionMeta')}
               </Text>
-              <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '500' }}>
-                {tMobile(props.language, 'mobile.library.aclProtected')}
-              </Text>
+
+              <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaSource')}
+                </Text>
+                <View style={styles.metaValueRow}>
+                  <Text
+                    style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '500', flexShrink: 1 }}
+                    numberOfLines={1}
+                  >
+                    {item.provenance.sourceName}
+                    {item.provenance.sourceArchived
+                      ? ` (${tMobile(props.language, 'mobile.library.sourceArchived')})`
+                      : ''}
+                  </Text>
+                  <Reicon name="arrowUpRight" color={theme.colors.accent} size={14} boxSize={16} />
+                </View>
+              </Pressable>
+
+              <Pressable onPress={() => props.onOpenSource(item)} style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaRecord')}
+                </Text>
+                <Text
+                  style={{ color: theme.colors.text, fontSize: 13.5, flexShrink: 1, textAlign: 'right' }}
+                  numberOfLines={1}
+                >
+                  {contextLabel}
+                </Text>
+              </Pressable>
+
+              <View style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaRole')}
+                </Text>
+                <Text style={{ color: theme.colors.text, fontSize: 13.5 }}>{originLabel(item, props.language)}</Text>
+              </View>
+
+              {item.caption ? (
+                <View style={styles.metaRow}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                    {tMobile(props.language, 'mobile.library.metaCaption')}
+                  </Text>
+                  <Text
+                    style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, textAlign: 'right' }}
+                    numberOfLines={3}
+                  >
+                    {item.caption}
+                  </Text>
+                </View>
+              ) : null}
+
+              <View style={styles.metaRow}>
+                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                  {tMobile(props.language, 'mobile.library.metaAccess')}
+                </Text>
+                <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.library.aclProtected')}
+                </Text>
+              </View>
             </View>
-          </View>
-        </ScrollView>
-      )}
+          </ScrollView>
+        )}
 
-      {/* Bottom sticky action footer matching approved mockup */}
-      {item ? (
-        <View
-          style={[styles.footer, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-        >
-          {props.canSendToBot && item.status === 'available' ? (
-            <Pressable
-              onPress={() => props.onSendToBot(item)}
-              style={[styles.primaryBtn, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
-              testID="library.detail.sendToBot"
-            >
-              <Reicon name="send" color={theme.colors.onAction} size={15} boxSize={18} />
-              <Text style={{ color: theme.colors.onAction, fontSize: 15, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.library.sendToBotAction')}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          <View style={styles.secondaryBtnRow}>
-            <Pressable
-              onPress={() => props.onOpenSource(item)}
-              style={[
-                styles.secondaryBtn,
-                {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  borderRadius: theme.radius.pill,
-                },
-              ]}
-              testID="library.detail.openSource"
-            >
-              <Reicon name="arrowUpRight" color={theme.colors.text} size={15} boxSize={18} />
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
-                {tMobile(props.language, 'mobile.library.openSource')}
-              </Text>
-            </Pressable>
-
-            {canShareCurrent ? (
+        {/* Bottom sticky action footer matching approved mockup */}
+        {item ? (
+          <View
+            style={[styles.footer, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+          >
+            {props.canSendToBot && item.status === 'available' ? (
               <Pressable
-                disabled={sharing}
-                onPress={() => void handleShare()}
+                onPress={() => props.onSendToBot(item)}
+                style={[styles.primaryBtn, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
+                testID="library.detail.sendToBot"
+              >
+                <Reicon name="send" color={theme.colors.onAction} size={15} boxSize={18} />
+                <Text style={{ color: theme.colors.onAction, fontSize: 15, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.library.sendToBotAction')}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <View style={styles.secondaryBtnRow}>
+              <Pressable
+                onPress={() => props.onOpenSource(item)}
                 style={[
                   styles.secondaryBtn,
                   {
@@ -765,18 +760,82 @@ export function LibraryDetailModal(props: {
                     borderRadius: theme.radius.pill,
                   },
                 ]}
-                testID="library.detail.shareButton"
+                testID="library.detail.openSource"
               >
-                <Reicon name="share" color={theme.colors.text} size={15} boxSize={18} />
+                <Reicon name="arrowUpRight" color={theme.colors.text} size={15} boxSize={18} />
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
-                  {tMobile(props.language, 'mobile.library.shareOrSave')}
+                  {tMobile(props.language, 'mobile.library.openSource')}
                 </Text>
               </Pressable>
-            ) : null}
+
+              {canShareCurrent ? (
+                <Pressable
+                  disabled={sharing}
+                  onPress={() => void handleShare()}
+                  style={[
+                    styles.secondaryBtn,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: theme.colors.border,
+                      borderRadius: theme.radius.pill,
+                    },
+                  ]}
+                  testID="library.detail.shareButton"
+                >
+                  <Reicon name="share" color={theme.colors.text} size={15} boxSize={18} />
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                    {tMobile(props.language, 'mobile.library.shareOrSave')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
+        ) : null}
+      </AdaptiveSheetModal>
+
+      <MobileImageLightbox
+        visible={Boolean(item && imageLightboxOpen && (localFileUri || preview?.dataUrl))}
+        items={
+          item && (localFileUri || preview?.dataUrl)
+            ? [
+                {
+                  id: item.id,
+                  name: item.name,
+                  mimeType: item.mimeType || 'image/jpeg',
+                  uri: localFileUri ?? preview?.dataUrl,
+                  caption: item.caption,
+                },
+              ]
+            : []
+        }
+        language={props.language}
+        onClose={() => setImageLightboxOpen(false)}
+      />
+
+      <AdaptiveSheetModal
+        visible={Boolean(item && fullscreenPdfOpen && localFileUri)}
+        onClose={() => setFullscreenPdfOpen(false)}
+        showIosGrabber
+        maxWidth={960}
+      >
+        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+          <Pressable onPress={() => setFullscreenPdfOpen(false)} hitSlop={10} style={styles.iconBtn}>
+            <Reicon name="x" color={theme.colors.text} size={18} />
+          </Pressable>
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+            {item?.name ?? ''}
+          </Text>
+          {canShareCurrent ? (
+            <Pressable disabled={sharing} onPress={() => void handleShare()} hitSlop={8} style={styles.iconBtn}>
+              <Reicon name="share" color={theme.colors.text} size={18} />
+            </Pressable>
+          ) : null}
         </View>
-      ) : null}
-    </AdaptiveSheetModal>
+        {item && localFileUri ? (
+          <MobilePdfPreview localUri={localFileUri} name={item.name} language={props.language} />
+        ) : null}
+      </AdaptiveSheetModal>
+    </>
   );
 }
 

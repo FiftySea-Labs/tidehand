@@ -14,6 +14,7 @@ import { buildGroupMessageActions } from '../../features/bots/messageActionBarMo
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
+import { toggleMobileSpeakMessage, useMobileSpeechTtsStore } from '../../features/media/mobileSpeechTts';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -47,7 +48,12 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onCancelMemberRun?: (runId: string) => Promise<void> | void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
-  onOpenAttachment?: (att: MobileChatAttachment, resolvedUri?: string) => void;
+  onOpenAttachment?: (
+    att: MobileChatAttachment,
+    resolvedUri?: string,
+    siblingImages?: readonly MobileChatAttachment[],
+  ) => void;
+  onReadAloudUnavailable?: () => void;
   onSubmitA2ui: GroupRowActions['submitA2uiAction'];
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
@@ -69,6 +75,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const isLiveRow = Boolean(msg.streaming && liveStream && isMobileActiveStreamingStatus(liveStream.status));
   const effectiveText = isLiveRow && liveStream ? liveStream.text : msg.text;
   const activitySource = isLiveRow && liveStream ? liveStream : settledActivity;
+  const isSpeaking = useMobileSpeechTtsStore((s) => s.status !== 'idle' && s.messageId === msg.id);
 
   const handleToggleBotFolded = useCallback(
     (next: boolean) => {
@@ -100,11 +107,23 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const onQuoteReply = props.onQuoteReply;
   const onShareMessage = props.onShareMessage;
   const onRetryBotReply = props.onRetryBotReply;
+  const onReadAloudUnavailable = props.onReadAloudUnavailable;
   const handleReplyPress = useCallback(() => onQuoteReply(msg), [msg, onQuoteReply]);
   const handleSharePress = useCallback(() => onShareMessage?.(msg), [msg, onShareMessage]);
   const handleRetryPress = useCallback(() => {
     if (msg.runId) onRetryBotReply(msg.runId);
   }, [msg.runId, onRetryBotReply]);
+  const handleReadAloudPress = useCallback(() => {
+    const started = toggleMobileSpeakMessage(msg.id, effectiveText, {
+      targetKind: 'group',
+      entityId: props.groupChatId,
+      entityName: msg.sender.displayName,
+      sessionId: props.groupSessionId,
+    });
+    if (!started) {
+      onReadAloudUnavailable?.();
+    }
+  }, [effectiveText, msg.id, msg.sender.displayName, onReadAloudUnavailable, props.groupChatId, props.groupSessionId]);
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
   if (msg.sender.kind === 'system') {
@@ -417,8 +436,10 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             rawText={effectiveText}
             shareTitle={msg.sender.displayName}
             language={language}
+            isSpeaking={isSpeaking}
             testIDPrefix={`groupBotAction.${msg.id}`}
             onCopied={props.onCopied}
+            onReadAloud={handleReadAloudPress}
             onShare={onShareMessage ? handleSharePress : undefined}
             onShareError={props.onShareError}
             onReply={handleReplyPress}

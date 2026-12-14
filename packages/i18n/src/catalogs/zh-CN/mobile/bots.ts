@@ -501,4 +501,11 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.discardChangesAction': '放弃更改',
   'mobile.bots.applyAvatar': '应用',
   'mobile.bots.characterCount': '{count} 字',
+  'mobile.bots.readAloud': '朗读回复',
+  'mobile.bots.readingAloud': '正在朗读',
+  'mobile.bots.readAloudPaused': '已暂停朗读',
+  'mobile.bots.pauseReading': '暂停朗读',
+  'mobile.bots.resumeReading': '继续朗读',
+  'mobile.bots.stopReading': '停止朗读',
+  'mobile.bots.readAloudUnavailable': '当前设备暂不支持语音朗读。',
 });

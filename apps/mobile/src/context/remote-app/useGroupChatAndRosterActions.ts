@@ -25,7 +25,9 @@ import type {
   MobileSidebarItemRef,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
+import { isTransientOutboxError } from '../../features/bots/durableOutbox';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
+import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
   applyOptimisticSessionReadToInbox,
   computeNextEntityUnreadCountAfterRead,
@@ -55,6 +57,7 @@ export interface GroupChatAndRosterActionDeps {
   setProjectedGroupSessions: (groupChatId: string, incoming: MobileGroupSession[]) => void;
   setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
   workspaceCache: WorkspaceFrameCache;
+  durableReadQueue: DurableReadQueueStore;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
   flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
@@ -84,6 +87,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
     setProjectedGroupSessions,
     setProjectedGroupMessages,
     workspaceCache,
+    durableReadQueue,
     activeHostRef,
     chatCtrlRef,
     flowCtrlRef,
@@ -627,29 +631,18 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
 
   const markGroupSessionRead = useCallback(
     async (groupChatId: string, groupSessionId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
       const inFlightKey = `${groupChatId}:${groupSessionId}`;
       if (markGroupReadInFlightRef.current.has(inFlightKey)) return;
       markGroupReadInFlightRef.current.add(inFlightKey);
       const capturedHostId = activeHostRef.current?.hostId;
-      try {
-        const updatedSession = await rpc.invoke<
-          { lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined
-        >('groupChats.sessions.markRead', { groupChatId, groupSessionId });
+
+      const applyLocalGroupReadState = (readWatermark: number) => {
         if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
         const attentionState = useAttentionStore.getState();
         const activeHostId = activeHostRef.current?.hostId;
         const currentInbox = activeHostId
           ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
-        const currentSession = (groupSessionsByChatRef.current[groupChatId] ?? []).find((s) => s.id === groupSessionId);
-        const readWatermark = extractAuthoritativeReadWatermark(
-          updatedSession,
-          currentInbox?.generatedAt,
-          currentSession?.lastBotMessageAt,
-          currentSession?.lastReadAt,
-        );
         setGroupSessionsByChat((prev) => ({
           ...prev,
           [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
@@ -700,13 +693,62 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
           });
           return changed ? next : prev;
         });
-      } catch {
-        // Preserve local unread state on transient RPC failure so reconnect or focus retries cleanly.
+      };
+
+      try {
+        const attentionState = useAttentionStore.getState();
+        const currentInbox = capturedHostId
+          ? (attentionState.unifiedInboxByHost[capturedHostId] ?? attentionState.unifiedInbox)
+          : attentionState.unifiedInbox;
+        const currentSession = (groupSessionsByChatRef.current[groupChatId] ?? []).find((s) => s.id === groupSessionId);
+        const optimisticWatermark = extractAuthoritativeReadWatermark(
+          undefined,
+          currentInbox?.generatedAt,
+          currentSession?.lastBotMessageAt,
+          currentSession?.lastReadAt,
+        );
+        applyLocalGroupReadState(optimisticWatermark);
+        if (capturedHostId) {
+          await durableReadQueue
+            .enqueue({
+              hostId: capturedHostId,
+              entityKind: 'group',
+              entityId: groupChatId,
+              sessionId: groupSessionId,
+              readWatermarkMs: optimisticWatermark,
+            })
+            .catch(() => {
+              // Best-effort durable read persistence.
+            });
+        }
+        const rpc = getActiveRpc();
+        if (!rpc) return;
+        const updatedSession = await rpc.invoke<
+          { lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined
+        >('groupChats.sessions.markRead', { groupChatId, groupSessionId });
+        if (capturedHostId) {
+          await durableReadQueue
+            .remove(capturedHostId, 'group', groupChatId, groupSessionId, optimisticWatermark)
+            .catch(() => {
+              // Best-effort queue cleanup after host ack.
+            });
+        }
+        if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return;
+        const authoritativeWatermark = extractAuthoritativeReadWatermark(updatedSession, optimisticWatermark);
+        if (authoritativeWatermark > optimisticWatermark) {
+          applyLocalGroupReadState(authoritativeWatermark);
+        }
+      } catch (err) {
+        if (capturedHostId && !isTransientOutboxError(err)) {
+          await durableReadQueue.remove(capturedHostId, 'group', groupChatId, groupSessionId).catch(() => {
+            // Drop deterministic markRead failure from durable queue.
+          });
+        }
       } finally {
         markGroupReadInFlightRef.current.delete(inFlightKey);
       }
     },
-    [activeHostRef, getActiveRpc, groupSessionsByChatRef, setGroupChats, setGroupSessionsByChat],
+    [activeHostRef, durableReadQueue, getActiveRpc, groupSessionsByChatRef, setGroupChats, setGroupSessionsByChat],
   );
 
   const archiveGroupSession = useCallback(

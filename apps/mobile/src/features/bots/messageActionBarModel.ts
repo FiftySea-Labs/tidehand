@@ -1,11 +1,11 @@
-import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import { renderMentionDisplayText, stripMarkdownForSpeech } from '@tidehand/composer-kit';
 import type { MobileChatMessage } from './botChatStore';
 import { canRegenerateMobileAssistantMessage } from './failedTurnRecovery';
 import type { MobileGroupMessage } from '../groups/groupChatStore';
 
 export type BotMessagePrimaryActionId = 'copy' | 'reply' | 'regenerate' | 'edit' | 'share' | 'more';
 
-export type BotMessageOverflowActionId = 'inspect_run' | 'fork' | 'side_question' | 'rewind' | 'delete';
+export type BotMessageOverflowActionId = 'read_aloud' | 'inspect_run' | 'fork' | 'side_question' | 'rewind' | 'delete';
 
 export interface BotMessageActionsInput {
   message:
@@ -27,7 +27,7 @@ export interface BotMessageActionsPlan {
   overflow: BotMessageOverflowActionId[];
 }
 
-export type GroupMessagePrimaryActionId = 'copy' | 'reply' | 'retry' | 'share';
+export type GroupMessagePrimaryActionId = 'copy' | 'reply' | 'retry' | 'read_aloud' | 'share';
 
 export interface GroupMessageActionsInput {
   message: Pick<MobileGroupMessage, 'id' | 'sender' | 'text' | 'attachments' | 'runId'> | null | undefined;
@@ -67,6 +67,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
   }
 
   const hasText = formatMobileMessageShareText(message.text).length > 0;
+  const hasSpokenText = Boolean(message.text && stripMarkdownForSpeech(message.text).length > 0);
   const hasQuotableContent = Boolean(message.text?.trim() || message.attachments?.length);
   const primary: BotMessagePrimaryActionId[] = [];
   const overflow: BotMessageOverflowActionId[] = [];
@@ -79,6 +80,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
     }
     if (hasText) primary.push('share');
 
+    if (hasSpokenText) overflow.push('read_aloud');
     if (message.runId) overflow.push('inspect_run');
     if (canCreateSession && hasBotAndSession) overflow.push('fork');
     if (canChat && allowManageV1 && hasBotAndSession) overflow.push('side_question');
@@ -112,6 +114,7 @@ export function buildGroupMessageActions(input: GroupMessageActionsInput): Group
   }
 
   const hasText = formatMobileMessageShareText(message.text).length > 0;
+  const hasSpokenText = Boolean(message.text && stripMarkdownForSpeech(message.text).length > 0);
   const hasQuotableContent = Boolean(message.text?.trim() || message.attachments?.length);
   const primary: GroupMessagePrimaryActionId[] = [];
 
@@ -119,6 +122,7 @@ export function buildGroupMessageActions(input: GroupMessageActionsInput): Group
     if (hasText) primary.push('copy');
     if (writable && hasQuotableContent) primary.push('reply');
     if (writable && message.runId) primary.push('retry');
+    if (hasSpokenText) primary.push('read_aloud');
     if (hasText) primary.push('share');
   } else if (message.sender.kind === 'user') {
     if (hasText) primary.push('copy');

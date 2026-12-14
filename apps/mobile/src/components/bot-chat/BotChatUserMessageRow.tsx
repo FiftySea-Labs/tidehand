@@ -33,7 +33,11 @@ export interface BotChatUserMessageRowProps {
   onEditMessage: (msg: MobileChatMessage) => void;
   onOpenMore: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
-  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
+  onOpenAttachment: (
+    att: MobileChatAttachment,
+    resolvedUri?: string,
+    siblingImages?: readonly MobileChatAttachment[],
+  ) => void;
   onRetryOutboxMessage?: (entryId: string) => void;
   onCancelOutboxMessage?: (entryId: string) => void;
   shareSelection?: MobileShareSelectionState;

@@ -6,6 +6,7 @@ import { zhCNMobileDemo } from './demo';
 import { zhCNMobileFlows } from './flows';
 import { zhCNMobileInbox } from './inbox';
 import { zhCNMobileLibrary } from './library';
+import { zhCNMobileMedia } from './media';
 import { zhCNMobileOnboarding } from './onboarding';
 import { zhCNMobilePair } from './pair';
 import { zhCNMobileRuns } from './runs';
@@ -94,6 +95,7 @@ export const zhCNMobile = {
   ...zhCNMobileWorkspace,
   ...zhCNMobileBots,
   ...zhCNMobileLibrary,
+  ...zhCNMobileMedia,
   ...zhCNMobileOnboarding,
   ...zhCNMobileRuns,
 } as const;

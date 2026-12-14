@@ -58,5 +58,6 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, 'node_modules'),
 ];
 config.resolver.unstable_enablePackageExports = true;
+config.resolver.assetExts = Array.from(new Set([...(config.resolver.assetExts || []), 'cgz']));
 
 module.exports = config;
