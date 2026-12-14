@@ -14,9 +14,11 @@ export const HighlightedCodeText = React.memo(function HighlightedCodeText(props
   code: string;
   language?: string;
   fontSize?: number;
+  selectable?: boolean;
 }) {
   const { theme } = useMobileTheme();
   const size = props.fontSize ?? theme.typography.code - 0.5;
+  const selectable = props.selectable ?? true;
   const tokenizedLines = useMemo(
     () => props.code.split('\n').map((line) => tokenizeCodeLineCached(line, props.language)),
     [props.code, props.language],
@@ -24,7 +26,7 @@ export const HighlightedCodeText = React.memo(function HighlightedCodeText(props
 
   return (
     <Text
-      selectable
+      selectable={selectable}
       style={{
         color: theme.colors.codeText,
         fontSize: size,

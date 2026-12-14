@@ -84,7 +84,8 @@ export type ReiconName =
   | 'keyboard'
   | 'activity'
   | 'edit'
-  | 'maximize';
+  | 'maximize'
+  | 'trash';
 
 interface ReiconProps {
   name: ReiconName;
@@ -958,6 +959,18 @@ export const Reicon = React.memo(function Reicon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        )}
+        {name === 'trash' && (
+          <>
+            <Path
+              d="M4.5 6.75h15M9.5 6.75V5a1.25 1.25 0 0 1 1.25-1.25h2.5A1.25 1.25 0 0 1 14.5 5v1.75M6.5 6.75l.85 11.7a1.5 1.5 0 0 0 1.5 1.3h6.3a1.5 1.5 0 0 0 1.5-1.3l.85-11.7"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path d="M10 10.75v5.5M14 10.75v5.5" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
         )}
       </Svg>
     </View>

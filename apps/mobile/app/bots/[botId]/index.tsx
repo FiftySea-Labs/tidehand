@@ -79,6 +79,7 @@ import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachme
 import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
 import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
 import { useBotChatSlashAndSend } from '../../../src/features/bots/useBotChatSlashAndSend';
+import { useBotMessageRowActions } from '../../../src/features/bots/useBotMessageRowActions';
 import { useAutoMarkSessionRead } from '../../../src/features/inbox/useAutoMarkSessionRead';
 import type {
   MobileArtifactRecord,
@@ -239,7 +240,6 @@ export default function BotChatScreen() {
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
   const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
-  const [actionMenuMsg, setActionMenuMsg] = useState<MobileChatMessage | null>(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<
@@ -263,7 +263,6 @@ export default function BotChatScreen() {
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
   sessionGuardRef.current ??= createSessionSwitchGuard();
   const modalTransitionRef = useRef(createModalTransitionController());
-  const [retainedActionMenuMsg, clearRetainedActionMenuMsg] = useRetainedModalValue(actionMenuMsg);
   const [retainedSideQuestionAnchor, clearRetainedSideQuestionAnchor] = useRetainedModalValue(sideQuestionAnchor);
 
   useEffect(() => {
@@ -452,6 +451,19 @@ export default function BotChatScreen() {
     fetchCatalog: getMentionCatalog,
   });
 
+  const msgActions = useBotMessageRowActions({
+    botId,
+    resolvedSessionId,
+    activeHostId,
+    language,
+    inputRef,
+    setQuotedMessage,
+    setEditingMessageId,
+    restoreComposerState: composerKit.restoreComposerState,
+    retryBotMessage,
+    flashNotice,
+  });
+
   useAutoMarkSessionRead({
     isFocused,
     online: connectionState.kind === 'online',
@@ -506,7 +518,7 @@ export default function BotChatScreen() {
     Boolean(sideQuestionAnchor) ||
     showCreateGroupFromBot ||
     showSearchModal ||
-    Boolean(actionMenuMsg) ||
+    Boolean(msgActions.actionMenuMsg) ||
     showAttachSheet ||
     Boolean(rewindPreview) ||
     showRunDetail ||
@@ -813,10 +825,6 @@ export default function BotChatScreen() {
     inputRef.current?.focus();
   }, []);
 
-  const handleLongPressMessage = useCallback((msg: MobileChatMessage) => {
-    setActionMenuMsg(msg);
-  }, []);
-
   const handleOpenMessageAttachmentCb = useCallback(
     (att: MobileChatAttachment, resolvedUri?: string) => void handleOpenMessageAttachment(att, resolvedUri),
     [handleOpenMessageAttachment],
@@ -1017,6 +1025,7 @@ export default function BotChatScreen() {
           <BotChatMessageList
             listRef={listRef}
             botId={botId}
+            botName={bot?.name}
             sessionId={resolvedSessionId}
             messages={messages}
             initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}
@@ -1026,6 +1035,10 @@ export default function BotChatScreen() {
             language={language}
             streamingMode={resolvedModelSelection.streamingMode}
             ownerAccess={ownerAccess}
+            canChat={canChat}
+            canCreateSession={canCreateSession}
+            allowManageV1={allowManageV1}
+            isStreaming={isStreaming}
             allowDownloadAttach={allowDownloadAttach}
             allowEditSchedule={allowCreateSchedule}
             topPadding={topChromeHeight + 12}
@@ -1041,7 +1054,10 @@ export default function BotChatScreen() {
             onContentSizeChange={handleContentSizeChange}
             onLoadOlder={handleLoadOlderCb}
             onPickStarterPrompt={handlePickStarterPrompt}
-            onLongPressMessage={handleLongPressMessage}
+            onQuoteMessage={msgActions.handleQuoteMessage}
+            onEditMessage={msgActions.handleEditMessage}
+            onRegenerateMessage={msgActions.handleRegenerateMessage}
+            onOpenMessageMore={msgActions.handleOpenMessageMore}
             onResolveImageUri={handleResolveAttachmentImageUri}
             onResolveLocalImage={handleResolveLocalImage}
             onOpenAttachment={handleOpenMessageAttachmentCb}
@@ -1341,7 +1357,6 @@ export default function BotChatScreen() {
         draft={draft}
         setDraft={setDraft}
         language={language}
-        activeHostId={activeHostId}
         hostKey={activeHostId ?? 'none'}
         isOnline={isOnline}
         onListSystemSkills={listSystemSkills}
@@ -1385,12 +1400,10 @@ export default function BotChatScreen() {
         onReapplyDiff={handleReapplyDiff}
         artifactPreview={artifactPreview}
         setArtifactPreview={setArtifactPreview}
-        actionMenuMsg={actionMenuMsg}
-        retainedActionMenuMsg={retainedActionMenuMsg}
-        setActionMenuMsg={setActionMenuMsg}
-        clearRetainedActionMenuMsg={clearRetainedActionMenuMsg}
-        setQuotedMessage={setQuotedMessage}
-        setEditingMessageId={setEditingMessageId}
+        actionMenuMsg={msgActions.actionMenuMsg}
+        retainedActionMenuMsg={msgActions.retainedActionMenuMsg}
+        setActionMenuMsg={msgActions.setActionMenuMsg}
+        clearRetainedActionMenuMsg={msgActions.clearRetainedActionMenuMsg}
         onInspectRun={(rid) => void handleInspectRun(rid)}
         showSearchModal={showSearchModal}
         setShowSearchModal={setShowSearchModal}

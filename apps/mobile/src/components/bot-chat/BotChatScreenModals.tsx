@@ -46,7 +46,6 @@ import { GroupCreateModal } from '../GroupChatModals';
 import { EntityPermissionSheet } from '../PermissionPolicyPicker';
 import { ScheduleEditorModal } from '../ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../TurnChangesAndDiff';
-import type { BotChatComposerQuote } from './BotChatComposerAttachmentsBar';
 
 export interface BotChatScreenModalsProps {
   botId: string | undefined;
@@ -64,7 +63,6 @@ export interface BotChatScreenModalsProps {
   draft: string;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   language: MobileLanguage;
-  activeHostId: string | undefined;
   hostKey: string;
   isOnline: boolean;
   onListSystemSkills: ReturnType<typeof useRemoteActions>['listSystemSkills'];
@@ -119,13 +117,11 @@ export interface BotChatScreenModalsProps {
   artifactPreview: MobileArtifactPreviewPayload | null;
   setArtifactPreview: React.Dispatch<React.SetStateAction<MobileArtifactPreviewPayload | null>>;
 
-  // Message action menu
+  // Message overflow action sheet
   actionMenuMsg: MobileChatMessage | null;
   retainedActionMenuMsg: MobileChatMessage | null;
   setActionMenuMsg: React.Dispatch<React.SetStateAction<MobileChatMessage | null>>;
   clearRetainedActionMenuMsg: () => void;
-  setQuotedMessage: React.Dispatch<React.SetStateAction<BotChatComposerQuote | null>>;
-  setEditingMessageId: React.Dispatch<React.SetStateAction<string | null>>;
   onInspectRun: (runId: string) => void;
 
   // Search
@@ -208,7 +204,6 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     draft,
     setDraft,
     language,
-    activeHostId,
     hostKey,
     isOnline,
     onListSystemSkills,
@@ -256,8 +251,6 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     retainedActionMenuMsg,
     setActionMenuMsg,
     clearRetainedActionMenuMsg,
-    setQuotedMessage,
-    setEditingMessageId,
     onInspectRun,
     showSearchModal,
     setShowSearchModal,
@@ -317,7 +310,6 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     setConversationPinned,
     exportConversationMarkdown,
     deleteConversation,
-    retryBotMessage,
     cancelRun,
     selectBotModel,
     listBotMemory,
@@ -501,12 +493,11 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
 
       <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
 
-      {/* Message long-press action menu (M09 / P1-3) */}
+      {/* Secondary message overflow sheet (`More ⋯` from MessageActionBar) */}
       <BotMessageActionSheet
         visible={Boolean(actionMenuMsg)}
         message={retainedActionMenuMsg}
         language={language}
-        activeHostId={activeHostId}
         canChat={canChat}
         canCreateSession={canCreateSession}
         allowManageV1={allowManageV1}
@@ -516,25 +507,6 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onDismiss={() => {
           clearRetainedActionMenuMsg();
           handleModalDismissed();
-        }}
-        onCopied={() => flashNotice(tMobile(language, 'mobile.bots.messageCopied'))}
-        onQuoteReply={(payload) => {
-          setQuotedMessage(payload);
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => inputRef.current?.focus());
-        }}
-        onEditResend={(menuMsg) => {
-          setEditingMessageId(menuMsg.id);
-          setDraft(menuMsg.text);
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => inputRef.current?.focus());
-        }}
-        onRegenerate={(mid, rid) => {
-          setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId || !rid) return;
-          void retryBotMessage(botId, resolvedSessionId, mid, rid).catch((err) =>
-            flashNotice(formatRemoteErrorMessage(err, language)),
-          );
         }}
         onInspectRun={(rid) => {
           setActionMenuMsg(null);

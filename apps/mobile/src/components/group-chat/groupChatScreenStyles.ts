@@ -147,8 +147,4 @@ export const groupChatScreenStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sheetRow: {
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-  },
 });

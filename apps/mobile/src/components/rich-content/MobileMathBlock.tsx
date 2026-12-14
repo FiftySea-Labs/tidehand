@@ -17,8 +17,12 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
  *   cases, aligned equations) compile to standards-compliant MathML rendered natively
  *   inside a tiny zero-egress offline WebView with auto-measured height.
  */
-export const MobileMathBlock = React.memo(function MobileMathBlock(props: { expression: string }) {
+export const MobileMathBlock = React.memo(function MobileMathBlock(props: {
+  expression: string;
+  selectable?: boolean;
+}) {
   const { theme } = useMobileTheme();
+  const selectable = props.selectable ?? true;
   const useRich = useMemo(() => shouldUseRichMathView(props.expression), [props.expression]);
   const [height, setHeight] = useState(64);
   const [failed, setFailed] = useState(false);
@@ -48,7 +52,7 @@ export const MobileMathBlock = React.memo(function MobileMathBlock(props: { expr
         contentContainerStyle={styles.nativeContent}
       >
         <Text
-          selectable
+          selectable={selectable}
           style={{
             color: theme.colors.text,
             fontFamily: theme.typography.fontMono,

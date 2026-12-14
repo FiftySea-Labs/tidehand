@@ -66,6 +66,7 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
   text: string;
   style?: TextStyle;
   numberOfLines?: number;
+  selectable?: boolean;
   highlightAllBroadcast?: boolean;
   onTextLayout?: (e: NativeSyntheticEvent<TextLayoutEventData>) => void;
 }) {
@@ -77,7 +78,12 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
   const baseFontSize = typeof props.style?.fontSize === 'number' ? props.style.fontSize : theme.typography.base;
 
   return (
-    <Text style={props.style} numberOfLines={props.numberOfLines} onTextLayout={props.onTextLayout}>
+    <Text
+      selectable={props.selectable}
+      style={props.style}
+      numberOfLines={props.numberOfLines}
+      onTextLayout={props.onTextLayout}
+    >
       {segments.map((seg, idx) => {
         if (seg.kind !== 'mention') {
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;

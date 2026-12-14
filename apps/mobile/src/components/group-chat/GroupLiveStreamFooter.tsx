@@ -110,7 +110,9 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
               hasFinalText={Boolean(entry.stream.text?.trim())}
               runId={entry.stream.runId}
             />
-            {entry.stream.text ? <RichMessageContent text={entry.stream.text} language={props.language} /> : null}
+            {entry.stream.text ? (
+              <RichMessageContent text={entry.stream.text} language={props.language} selectable={false} />
+            ) : null}
             {(entry.stream.uiBlocks ?? []).map((block, idx) => (
               <InteractiveUiBlockCard
                 key={`grp-live-ui-${entry.stream.runId}-${idx}`}

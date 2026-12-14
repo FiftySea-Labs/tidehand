@@ -14,9 +14,8 @@ import { Reicon } from '../Reicon';
 export const BotDelegationResultCard = React.memo(function BotDelegationResultCard(props: {
   msg: MobileChatMessage;
   language: MobileLanguage;
-  onLongPress: (msg: MobileChatMessage) => void;
 }) {
-  const { msg, language, onLongPress } = props;
+  const { msg, language } = props;
   const { theme } = useMobileTheme();
   const router = useRouter();
   const [expanded, setExpanded] = useState(false);
@@ -51,7 +50,7 @@ export const BotDelegationResultCard = React.memo(function BotDelegationResultCa
             : d.status;
 
   return (
-    <Pressable onLongPress={() => onLongPress(msg)} style={{ marginVertical: 4 }}>
+    <View style={{ marginVertical: 4 }}>
       <View
         style={{
           borderLeftWidth: 2,
@@ -99,6 +98,7 @@ export const BotDelegationResultCard = React.memo(function BotDelegationResultCa
         {summaryText ? (
           <>
             <Text
+              selectable
               style={{
                 color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
                 fontSize: 13,
@@ -124,6 +124,6 @@ export const BotDelegationResultCard = React.memo(function BotDelegationResultCa
           </>
         ) : null}
       </View>
-    </Pressable>
+    </View>
   );
 });

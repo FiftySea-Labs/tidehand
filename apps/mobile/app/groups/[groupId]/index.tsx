@@ -28,7 +28,6 @@ import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { GroupChatMessageRow } from '../../../src/components/group-chat/GroupChatMessageRow';
 import { GroupLiveStreamFooter } from '../../../src/components/group-chat/GroupLiveStreamFooter';
-import { GroupMessageActionSheet } from '../../../src/components/group-chat/GroupMessageActionSheet';
 import { groupChatScreenStyles as styles } from '../../../src/components/group-chat/groupChatScreenStyles';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
@@ -40,10 +39,8 @@ import { MobileComposerMentionStrip } from '../../../src/components/MobileCompos
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
-import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
-import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
-import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
+import type { MobileBotSummary, MobileChatAttachment } from '../../../src/features/bots/botChatStore';
 import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
 import {
   resolveComposerInputMetrics,
@@ -89,7 +86,7 @@ const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
  * - Virtualized LegendList with pull-to-refresh;
  * - Live per-member streaming (`activeRunsByGroupSession`) with reasoning/tool steps & skip;
  * - Rich Markdown + A2UI block rendering for BOT replies;
- * - Inline group approval cards (`AttentionCard`), voice input, message action sheet (Copy/Quote/Retry);
+ * - Inline group approval cards (`AttentionCard`), voice input, inline message action bar (Copy/Quote/Retry/Share);
  * - Group Inspector modal (overview, members, archive/restore, session switcher/creator).
  */
 export default function GroupChatScreen() {
@@ -149,7 +146,6 @@ export default function GroupChatScreen() {
   const groupChat = useMemo(() => groupChats.find((g) => g.id === decodedId), [groupChats, decodedId]);
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionId);
   const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
-  const [actionMsg, setActionMsg] = useState<MobileGroupMessage | null>(null);
   const [showInspector, setShowInspector] = useState(false);
   const [inspectorMode, setInspectorMode] = useState<'inspector' | 'sessions'>('inspector');
   const [sending, setSending] = useState(false);
@@ -261,9 +257,9 @@ export default function GroupChatScreen() {
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
-  function flashNotice(text: string) {
+  const flashNotice = useCallback((text: string) => {
     mobileToast.neutral(text);
-  }
+  }, []);
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec) {
     if (cmd.id === 'new') {
@@ -417,7 +413,7 @@ export default function GroupChatScreen() {
     };
   }, [groupScrollKey, messages.length]);
 
-  const anyModalOpen = showInspector || Boolean(actionMsg);
+  const anyModalOpen = showInspector;
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
 
   useEffect(() => {
@@ -425,14 +421,6 @@ export default function GroupChatScreen() {
       setComposerFocused(false);
     }
   }, [anyModalOpen, composerFocused]);
-  const modalTransitionRef = useRef(createModalTransitionController());
-  const [retainedActionMsg, clearRetainedActionMsg] = useRetainedModalValue(actionMsg);
-  useEffect(() => {
-    const controller = modalTransitionRef.current;
-    return () => {
-      controller.cancel();
-    };
-  }, []);
   useEffect(() => {
     if (chatKeyboardHeight > 0 && nearBottomRef.current) {
       const t1 = setTimeout(() => {
@@ -511,9 +499,24 @@ export default function GroupChatScreen() {
     listRef.current?.scrollToEnd({ animated: false });
   }, [messages.length]);
 
-  const handleLongPressMsg = useCallback((msg: MobileGroupMessage) => {
-    setActionMsg(msg);
+  const handleCopiedMessage = useCallback(
+    () => flashNotice(tMobile(language, 'mobile.bots.messageCopied')),
+    [flashNotice, language],
+  );
+  const handleShareErrorMessage = useCallback(
+    () => flashNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet')),
+    [flashNotice, language],
+  );
+  const handleQuoteReplyMessage = useCallback((targetMsg: MobileGroupMessage) => {
+    setReplyTo(targetMsg);
+    inputRef.current?.focus();
   }, []);
+  const handleRetryBotReply = useCallback(
+    (rid: string) => {
+      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+    },
+    [flashNotice, language, retryGroupMemberRun],
+  );
 
   const centeredColumnStyle = useMemo(
     () => ({
@@ -537,6 +540,13 @@ export default function GroupChatScreen() {
     flashNotice,
   });
 
+  const handleOpenGroupAttachmentRow = useCallback(
+    (att: MobileChatAttachment, uri?: string) => {
+      void handleOpenGroupAttachment(att, uri);
+    },
+    [handleOpenGroupAttachment],
+  );
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
       const trackOutline = msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
@@ -547,11 +557,15 @@ export default function GroupChatScreen() {
             groupChatId={decodedId}
             groupSessionId={activeSessionId}
             language={language}
+            writable={writable}
             allowDownloadAttach={allowDownloadAttach}
-            onLongPress={handleLongPressMsg}
+            onCopied={handleCopiedMessage}
+            onShareError={handleShareErrorMessage}
+            onQuoteReply={handleQuoteReplyMessage}
+            onRetryBotReply={handleRetryBotReply}
             onDownloadAttachment={downloadAttachment}
             onResolveImageUri={handleResolveGroupImageUri}
-            onOpenAttachment={(att, uri) => void handleOpenGroupAttachment(att, uri)}
+            onOpenAttachment={handleOpenGroupAttachmentRow}
             onSubmitA2ui={submitA2uiAction}
             trackOutline={trackOutline}
             onContentTopLayout={chatNav.onContentTopLayout}
@@ -568,11 +582,15 @@ export default function GroupChatScreen() {
       chatNav,
       decodedId,
       downloadAttachment,
-      handleLongPressMsg,
-      handleOpenGroupAttachment,
+      handleCopiedMessage,
+      handleOpenGroupAttachmentRow,
+      handleQuoteReplyMessage,
       handleResolveGroupImageUri,
+      handleRetryBotReply,
+      handleShareErrorMessage,
       language,
       submitA2uiAction,
+      writable,
     ],
   );
 
@@ -684,26 +702,6 @@ export default function GroupChatScreen() {
       return true;
     },
     isFocused && !anyModalOpen,
-  );
-
-  const handleCloseActionSheet = useCallback(() => setActionMsg(null), []);
-  const handleDismissActionSheet = useCallback(() => {
-    clearRetainedActionMsg();
-    modalTransitionRef.current.notifyDismissed();
-  }, [clearRetainedActionMsg]);
-  const handleCopiedMessage = useCallback(
-    () => flashNotice(tMobile(language, 'mobile.bots.messageCopied')),
-    [flashNotice, language],
-  );
-  const handleQuoteReplyMessage = useCallback((menuMsg: MobileGroupMessage) => {
-    setReplyTo(menuMsg);
-    modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
-  }, []);
-  const handleRetryBotReply = useCallback(
-    (rid: string) => {
-      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-    },
-    [flashNotice, language, retryGroupMemberRun],
   );
 
   return (
@@ -1076,19 +1074,6 @@ export default function GroupChatScreen() {
           </View>
         </KeyboardStickyView>
       </View>
-
-      {/* Group message action menu (Copy / Quote / Retry) */}
-      <GroupMessageActionSheet
-        visible={Boolean(actionMsg)}
-        message={retainedActionMsg}
-        language={language}
-        writable={writable}
-        onClose={handleCloseActionSheet}
-        onDismiss={handleDismissActionSheet}
-        onCopied={handleCopiedMessage}
-        onQuoteReply={handleQuoteReplyMessage}
-        onRetryBotReply={handleRetryBotReply}
-      />
 
       <GroupInspectorModal
         visible={showInspector}
