@@ -369,7 +369,12 @@ export function GroupComposerShortcutSheet(props: {
       maxWidth={460}
       maxHeightRatio={0.5}
     >
-      <View style={attachSheetSharedStyles.sheetBody}>
+      <ScrollView
+        style={{ flexShrink: 1 }}
+        contentContainerStyle={attachSheetSharedStyles.sheetBody}
+        nestedScrollEnabled
+        bounces={false}
+      >
         <AttachSheetGrabber />
         <AttachSheetSectionLabel label={tMobile(props.language, 'mobile.bots.attachSectionQuickInput')} />
         <AttachSheetShortcutRow
@@ -391,7 +396,7 @@ export function GroupComposerShortcutSheet(props: {
             props.onTriggerSlash();
           }}
         />
-      </View>
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }

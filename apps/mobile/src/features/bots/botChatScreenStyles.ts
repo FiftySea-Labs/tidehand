@@ -299,17 +299,4 @@ export const botChatScreenStyles = StyleSheet.create({
     justifyContent: 'flex-end',
     padding: 16,
   },
-  attachSheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 16,
-  },
 });

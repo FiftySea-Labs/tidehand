@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MobileLocationPrecision } from '@tidehand/remote-protocol';
 import {
   AttachSheetGrabber,
   AttachSheetSectionLabel,
   AttachSheetShortcutRow,
   attachSheetSharedStyles,
+  triggerAttachSheetSelectionHaptic,
 } from '../../components/composer/ComposerAttachSheetParts';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../components/Reicon';
@@ -14,8 +14,8 @@ import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { hasImageInClipboard } from '../media/clipboardImage';
 import {
+  createLatestClipboardCheckRunner,
   resolveBotAttachSheetSections,
-  runSafeClipboardImageCheck,
   type MobileAttachSourceKind,
 } from './botAttachSheetModel';
 
@@ -35,38 +35,42 @@ export interface BotAttachSheetProps {
   checkClipboardHasImage?: () => Promise<boolean>;
 }
 
-function triggerLightSelectionHaptic(): void {
-  if (Platform.OS === 'ios') {
-    void Haptics.selectionAsync().catch(() => {});
-  }
-}
+const LOCATION_PILL_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 } as const;
 
 export function BotAttachSheet(props: BotAttachSheetProps) {
   const { theme } = useMobileTheme();
   const [hasClipboardImage, setHasClipboardImage] = useState(false);
-  const checkClipboard = props.checkClipboardHasImage ?? hasImageInClipboard;
+
+  const checkClipboardRef = useRef(props.checkClipboardHasImage ?? hasImageInClipboard);
+  checkClipboardRef.current = props.checkClipboardHasImage ?? hasImageInClipboard;
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
+  const onDismissProp = props.onDismiss;
 
   // Silently check clipboard image metadata when the sheet opens or returns to foreground.
+  // Keep state intact while closing so iOS exit animations never jump in height; reset on dismiss.
   useEffect(() => {
-    if (!props.visible) {
-      setHasClipboardImage(false);
-      return;
-    }
-    let cancelled = false;
+    if (!props.visible) return;
+    const runner = createLatestClipboardCheckRunner();
     const refresh = () => {
-      void runSafeClipboardImageCheck(checkClipboard).then((hasImg) => {
-        if (!cancelled) setHasClipboardImage(hasImg);
-      });
+      void runner.refresh(() => checkClipboardRef.current(), setHasClipboardImage);
     };
     refresh();
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') refresh();
     });
     return () => {
-      cancelled = true;
+      runner.cancel();
       sub.remove();
     };
-  }, [checkClipboard, props.visible]);
+  }, [props.visible]);
+
+  const handleDismiss = useCallback(() => {
+    if (!visibleRef.current) {
+      setHasClipboardImage(false);
+    }
+    onDismissProp?.();
+  }, [onDismissProp]);
 
   const sections = resolveBotAttachSheetSections({
     hasClipboardImage,
@@ -79,7 +83,7 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
     <KeyboardAwareBottomSheet
       visible={props.visible}
       onClose={props.onClose}
-      onDismiss={props.onDismiss}
+      onDismiss={handleDismiss}
       maxWidth={460}
       maxHeightRatio={0.7}
     >
@@ -103,7 +107,7 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
                 accessibilityRole="button"
                 accessibilityLabel={a11yLabel}
                 onPress={() => {
-                  triggerLightSelectionHaptic();
+                  triggerAttachSheetSelectionHaptic();
                   props.onPickAttachment(tile.kind);
                 }}
                 style={({ pressed }) => [
@@ -112,7 +116,13 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
                 ]}
               >
                 <Reicon name={tile.icon} color={theme.colors.text} size={20} boxSize={24} />
-                <Text style={[localStyles.mediaTileLabel, { color: theme.colors.text }]} numberOfLines={1}>
+                <Text
+                  style={[localStyles.mediaTileLabel, { color: theme.colors.text }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                  maxFontSizeMultiplier={1.35}
+                >
                   {label}
                 </Text>
               </Pressable>
@@ -127,7 +137,7 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
             accessibilityRole="button"
             accessibilityLabel={tMobile(props.language, 'mobile.bots.pasteImageFromClipboard')}
             onPress={() => {
-              triggerLightSelectionHaptic();
+              triggerAttachSheetSelectionHaptic();
               props.onPickAttachment('clipboard');
             }}
             style={({ pressed }) => [
@@ -210,8 +220,9 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
                   testID="bot.attachSheet.location.city"
                   accessibilityRole="button"
                   accessibilityLabel={tMobile(props.language, 'mobile.bots.locationShareCity')}
+                  hitSlop={LOCATION_PILL_HIT_SLOP}
                   onPress={() => {
-                    triggerLightSelectionHaptic();
+                    triggerAttachSheetSelectionHaptic();
                     props.onAttachLocation('city');
                   }}
                   style={({ pressed }) => [
@@ -228,8 +239,9 @@ export function BotAttachSheet(props: BotAttachSheetProps) {
                   testID="bot.attachSheet.location.precise"
                   accessibilityRole="button"
                   accessibilityLabel={tMobile(props.language, 'mobile.bots.locationSharePrecise')}
+                  hitSlop={LOCATION_PILL_HIT_SLOP}
                   onPress={() => {
-                    triggerLightSelectionHaptic();
+                    triggerAttachSheetSelectionHaptic();
                     props.onAttachLocation('precise');
                   }}
                   style={({ pressed }) => [
@@ -325,12 +337,17 @@ const localStyles = StyleSheet.create({
   locationPills: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    marginLeft: 'auto',
+    maxWidth: '100%',
     gap: 8,
     flexShrink: 0,
   },
   locationPill: {
     minHeight: 32,
     paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',

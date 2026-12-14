@@ -4,12 +4,26 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 
 /**
+ * Fires light selection haptic feedback across iOS and Android (no-op on web).
+ */
+export function triggerAttachSheetSelectionHaptic(): void {
+  if (Platform.OS === 'ios' || Platform.OS === 'android') {
+    void Haptics.selectionAsync().catch(() => {});
+  }
+}
+
+/**
  * Minimalist top grabber indicator shared across composer `+` bottom sheets.
  */
 export function AttachSheetGrabber() {
   const { theme } = useMobileTheme();
   return (
-    <View style={styles.grabberWrap} accessible={false}>
+    <View
+      style={styles.grabberWrap}
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
       <View style={[styles.grabber, { backgroundColor: theme.colors.border }]} />
     </View>
   );
@@ -20,7 +34,11 @@ export function AttachSheetGrabber() {
  */
 export function AttachSheetSectionLabel(props: { label: string }) {
   const { theme } = useMobileTheme();
-  return <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>{props.label}</Text>;
+  return (
+    <Text accessibilityRole="header" style={[styles.sectionLabel, { color: theme.colors.muted }]}>
+      {props.label}
+    </Text>
+  );
 }
 
 /**
@@ -45,15 +63,22 @@ export function AttachSheetShortcutRow(props: {
         accessibilityRole="button"
         accessibilityLabel={props.label}
         onPress={() => {
-          if (Platform.OS === 'ios') {
-            void Haptics.selectionAsync().catch(() => {});
-          }
+          triggerAttachSheetSelectionHaptic();
           props.onPress();
         }}
         style={({ pressed }) => [styles.shortcutRow, pressed ? { backgroundColor: theme.colors.quiet } : undefined]}
       >
         <View style={styles.leadingSlot}>
-          <Text allowFontScaling={false} style={[styles.sigilGlyph, { color: theme.colors.textSecondary }]}>
+          <Text
+            allowFontScaling={false}
+            style={[
+              styles.sigilGlyph,
+              {
+                color: theme.colors.textSecondary,
+                fontFamily: theme.typography.fontMono,
+              },
+            ]}
+          >
             {props.sigil}
           </Text>
         </View>
@@ -114,7 +139,7 @@ const styles = StyleSheet.create({
   leadingSlot: attachSheetSharedStyles.leadingSlot,
   sigilGlyph: {
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
     lineHeight: 20,
     textAlign: 'center',
   },

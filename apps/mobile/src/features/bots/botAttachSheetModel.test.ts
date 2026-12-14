@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BOT_ATTACH_MEDIA_TILES,
+  createLatestClipboardCheckRunner,
   resolveBotAttachSheetSections,
   runSafeClipboardImageCheck,
 } from './botAttachSheetModel';
@@ -71,4 +72,48 @@ test('runSafeClipboardImageCheck returns boolean result and silently falls back 
     }),
     false,
   );
+});
+
+test('createLatestClipboardCheckRunner discards stale out-of-order and post-cancel responses', async () => {
+  const runner = createLatestClipboardCheckRunner();
+  const observed: boolean[] = [];
+
+  let resolveFirst!: (value: boolean) => void;
+  let resolveSecond!: (value: boolean) => void;
+  const firstPromise = new Promise<boolean>((r) => {
+    resolveFirst = r;
+  });
+  const secondPromise = new Promise<boolean>((r) => {
+    resolveSecond = r;
+  });
+
+  const p1 = runner.refresh(
+    () => firstPromise,
+    (v) => observed.push(v),
+  );
+  const p2 = runner.refresh(
+    () => secondPromise,
+    (v) => observed.push(v),
+  );
+
+  // Newer check completes first, older stale check finishes later and must not overwrite it.
+  resolveSecond(false);
+  await p2;
+  resolveFirst(true);
+  await p1;
+  assert.deepEqual(observed, [false]);
+
+  // Any in-flight check completing after cancel() must be ignored.
+  let resolveThird!: (value: boolean) => void;
+  const p3 = runner.refresh(
+    () =>
+      new Promise<boolean>((r) => {
+        resolveThird = r;
+      }),
+    (v) => observed.push(v),
+  );
+  runner.cancel();
+  resolveThird(true);
+  await p3;
+  assert.deepEqual(observed, [false]);
 });

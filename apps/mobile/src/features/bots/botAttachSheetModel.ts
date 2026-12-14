@@ -91,3 +91,30 @@ export async function runSafeClipboardImageCheck(checkFn: () => Promise<boolean>
     return false;
   }
 }
+
+export interface LatestClipboardCheckRunner {
+  refresh: (checkFn: () => Promise<boolean>, onResult: (hasImage: boolean) => void) => Promise<void>;
+  cancel: () => void;
+}
+
+/**
+ * Coordinates concurrent clipboard metadata refreshes with monotonic request sequencing
+ * and cancellation so out-of-order or post-close responses never overwrite newer state.
+ */
+export function createLatestClipboardCheckRunner(): LatestClipboardCheckRunner {
+  let cancelled = false;
+  let latestSeq = 0;
+
+  return {
+    async refresh(checkFn, onResult) {
+      const seq = ++latestSeq;
+      const hasImage = await runSafeClipboardImageCheck(checkFn);
+      if (!cancelled && seq === latestSeq) {
+        onResult(hasImage);
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  };
+}
