@@ -10,6 +10,7 @@ import { createRuntime } from '../runtime/runs';
 import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
+import { OFFER_MOBILE_ACTIONS_SPEC } from './mobile-action-tools';
 import {
   advertisedJsonSchema,
   coerceToolArguments,
@@ -117,6 +118,18 @@ test('Zod tool registry exports compact Draft-7 schemas without bare objects, co
       return true;
     },
   );
+
+  // Heterogeneous discriminated unions preserve lossless oneOf branches (never dropping branch-specific required keys)
+  const mobileActionsItem = ((OFFER_MOBILE_ACTIONS_SPEC.inputSchema.properties as Data).actions as Data).items as Data;
+  assert.ok(Array.isArray(mobileActionsItem.oneOf), 'offer_mobile_actions items must preserve oneOf');
+  const mapsBranch = (mobileActionsItem.oneOf as Data[]).find(
+    (b) => ((b.properties as Data)?.kind as Data)?.const === 'open_maps',
+  );
+  assert.deepEqual(mapsBranch?.required, ['kind', 'label', 'query']);
+  const calBranch = (mobileActionsItem.oneOf as Data[]).find(
+    (b) => ((b.properties as Data)?.kind as Data)?.const === 'add_calendar_event',
+  );
+  assert.deepEqual(calBranch?.required, ['kind', 'label', 'title', 'startAt', 'endAt']);
 });
 
 test('Hybrid progressive exposure keeps eager BOT tool payload under 12 KB and serves deferred tools through tool_search/describe/call', async () => {

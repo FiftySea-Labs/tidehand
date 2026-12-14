@@ -69,6 +69,101 @@ test('AC-1: buildRunErrorDetail resolves human-readable toolLabel from run steps
   assert.equal(detail.toolLoop?.toolName, 'mcp_6e842e3215eb1f4ffcbd8767444ff85a');
   assert.equal(detail.toolLoop?.toolLabel, 'Notion · notion-create-file-upload');
   assert.equal(formatToolLoopSummary(detail.toolLoop), 'contract ×3 · Notion · notion-create-file-upload');
+
+  // Built-in tools (e.g. create_bot across multiple distinct BOT names) must NOT latch onto
+  // the last step's instance-specific label (`Create BOT: 瓦里斯`); instead formatHostError
+  // resolves the localized tool-level label (`创建助手` / `Create BOT`).
+  const botSteps: RunStep[] = [
+    {
+      id: 'b1',
+      kind: 'tool',
+      name: 'create_bot',
+      label: 'Create BOT: 程序猿',
+      status: 'failed',
+      startedAt: 1,
+      endedAt: 2,
+    },
+    {
+      id: 'b2',
+      kind: 'tool',
+      name: 'create_bot',
+      label: 'Create BOT: 运维狮',
+      status: 'failed',
+      startedAt: 3,
+      endedAt: 4,
+    },
+    {
+      id: 'b3',
+      kind: 'tool',
+      name: 'create_bot',
+      label: 'Create BOT: 瓦里斯',
+      status: 'failed',
+      startedAt: 5,
+      endedAt: 6,
+    },
+  ];
+  const builtinErr = new HostError('EXECUTION_UNKNOWN', {
+    code: 'MODEL_TOOL_LOOP_DETECTED',
+    toolLoop: { kind: 'contract', count: 3, toolName: 'create_bot' },
+  });
+  const builtinDetail = buildRunErrorDetail(
+    builtinErr,
+    'EXECUTION_UNKNOWN',
+    { errRef: 'runtime/EXECUTION_UNKNOWN' },
+    { steps: botSteps },
+  );
+  assert.equal(builtinDetail.toolLoop?.toolName, 'create_bot');
+  assert.equal(builtinDetail.toolLoop?.toolLabel, undefined);
+  assert.equal(formatToolLoopSummary(builtinDetail.toolLoop), 'contract ×3 · create_bot');
+  const builtinZh = formatHostError('EXECUTION_UNKNOWN', 'zh-CN', builtinDetail);
+  const builtinEn = formatHostError('EXECUTION_UNKNOWN', 'en', builtinDetail);
+  assert.match(builtinZh.message, /向「创建助手」传入无效参数/);
+  assert.ok(!builtinZh.message.includes('瓦里斯'));
+  assert.match(builtinEn.message, /"Create BOT"/);
+  assert.ok(!builtinEn.message.includes('瓦里斯'));
+
+  // Direct MODEL_TOOL_LOOP_DETECTED localizes built-in tools (including newly added entries like
+  // session_manage) and formats `mcp__<server>__<tool>` cleanly while keeping unknown raw names unnamed.
+  const directCreateBotZh = formatHostError('MODEL_TOOL_LOOP_DETECTED', 'zh-CN', {
+    toolLoop: { kind: 'contract', count: 3, toolName: 'create_bot' },
+  });
+  assert.match(directCreateBotZh.message, /向「创建助手」传入无效参数/);
+  const directSessionManageEn = formatHostError('MODEL_TOOL_LOOP_DETECTED', 'en', {
+    toolLoop: { kind: 'contract', count: 3, toolName: 'session_manage' },
+  });
+  assert.match(directSessionManageEn.message, /"Manage conversation"/);
+  const directMcpPrefixed = formatHostError('MODEL_TOOL_LOOP_DETECTED', 'zh-CN', {
+    toolLoop: { kind: 'contract', count: 3, toolName: 'mcp__notion__create_file_upload' },
+  });
+  assert.match(directMcpPrefixed.message, /Notion · create file upload/i);
+  const directUnknownRaw = formatHostError('MODEL_TOOL_LOOP_DETECTED', 'zh-CN', {
+    toolLoop: { kind: 'contract', count: 3, toolName: 'unknown_raw_tool_name' },
+  });
+  assert.ok(!directUnknownRaw.message.includes('unknown_raw_tool_name'));
+  assert.match(directUnknownRaw.message, /连续 3 次传入无效工具参数/);
+
+  // `mcp__<server>__<tool>` also resolves `step.label` when steps are present.
+  const mcpPrefixedSteps: RunStep[] = [
+    {
+      id: 'm1',
+      kind: 'tool',
+      name: 'mcp__notion__create_file_upload',
+      label: 'Notion · create_file_upload',
+      status: 'failed',
+      startedAt: 1,
+      endedAt: 2,
+    },
+  ];
+  const mcpPrefixedDetail = buildRunErrorDetail(
+    new HostError('EXECUTION_UNKNOWN', {
+      code: 'MODEL_TOOL_LOOP_DETECTED',
+      toolLoop: { kind: 'contract', count: 3, toolName: 'mcp__notion__create_file_upload' },
+    }),
+    'EXECUTION_UNKNOWN',
+    { errRef: 'runtime/EXECUTION_UNKNOWN' },
+    { steps: mcpPrefixedSteps },
+  );
+  assert.equal(mcpPrefixedDetail.toolLoop?.toolLabel, 'Notion · create_file_upload');
 });
 
 test('AC-2: formatHostError preserves wrapped deterministic cutoff root causes alongside verification warnings', () => {

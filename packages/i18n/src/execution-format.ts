@@ -86,6 +86,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   start_bot_task: { zh: '启动后台助手任务', en: 'Start background BOT task' },
   get_bot_task: { zh: '查看后台助手任务', en: 'Check background BOT task' },
   cancel_bot_task: { zh: '取消后台助手任务', en: 'Cancel background BOT task' },
+  start_side_task: { zh: '启动并行支线任务', en: 'Start side task' },
   message_side_task: { zh: '向后台任务追加消息', en: 'Follow up on side task' },
   manage_group_chat: { zh: '管理群聊', en: 'Manage group chat' },
   channel_list_targets: { zh: '查看外部 IM 会话目标', en: 'List external IM targets' },
@@ -123,6 +124,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   list_flow_runs: { zh: '查看流程运行记录', en: 'List Flow runs' },
   get_flow_run: { zh: '查看流程运行详情', en: 'Inspect Flow run' },
   invoke_flow: { zh: '运行流程', en: 'Run Flow' },
+  invoke_flow_tool: { zh: '执行流程工具', en: 'Run Flow tool' },
   run_flow: { zh: '运行流程', en: 'Run Flow' },
   flow_report_no_update: { zh: '汇报暂无新变化', en: 'Report no update' },
   flow_request_approval: { zh: '流程审批确认', en: 'Flow approval checkpoint' },
@@ -156,6 +158,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   create_skill: { zh: '创建技能', en: 'Create skill' },
   update_skill: { zh: '更新技能', en: 'Update skill' },
   bind_skill: { zh: '绑定技能', en: 'Bind skill' },
+  propose_skill_learning: { zh: '提炼技能经验', en: 'Propose skill learning' },
   search_skill_registry: { zh: '搜索技能仓库', en: 'Search skill registry' },
   install_skill: { zh: '安装技能', en: 'Install remote skill' },
 
@@ -168,6 +171,8 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   memory_delete: { zh: '删除记忆', en: 'Delete memory' },
   session_history_search: { zh: '搜索历史对话', en: 'Search past conversations' },
   session_history_read: { zh: '读取历史对话', en: 'Read past conversation' },
+  session_start_new: { zh: '开启新会话', en: 'Start new conversation' },
+  session_manage: { zh: '管理会话', en: 'Manage conversation' },
 
   // Computer Use
   capture_screen: { zh: '截取桌面画面', en: 'Capture screen' },
@@ -319,16 +324,27 @@ function inferToolNameFromEnglishLabel(rawLabel: string): string | undefined {
   return undefined;
 }
 
+function formatMcpPrefixedToolName(trimmed: string): string {
+  const parts = trimmed.slice(5).split('__').filter(Boolean);
+  if (parts.length >= 2) {
+    const server = parts[0]!.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    const action = titleCaseWords(parts.slice(1).join(' '));
+    return `${server} · ${action}`;
+  }
+  return titleCaseWords(trimmed.slice(5));
+}
+
 /**
- * Formats a raw tool identifier (built-in snake_case or `mcp__server__tool`) into a
- * human-readable, locale-aware phrase suitable for sidebars, step rails, and timelines.
+ * Looks up a localized display label strictly for known built-in tools or
+ * structured `mcp__<server>__<tool>` identifiers (returning `undefined` for
+ * unknown/raw or opaque hashed identifiers so callers can distinguish
+ * human-readable tool labels from raw tool names).
  */
-export function formatSemanticToolName(rawName: string | undefined, locale: SupportedLocale): string {
+export function lookupBuiltinToolLabel(rawName: string | undefined, locale: SupportedLocale): string | undefined {
   const trimmed = rawName?.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return undefined;
   const exact = BUILTIN_TOOL_LABELS[trimmed];
   if (exact) return isZh(locale) ? exact.zh : exact.en;
-
   if (trimmed.startsWith('browser_')) {
     return isZh(locale) ? '操作内置浏览器' : `Browser · ${titleCaseWords(trimmed.slice('browser_'.length))}`;
   }
@@ -336,14 +352,20 @@ export function formatSemanticToolName(rawName: string | undefined, locale: Supp
     return isZh(locale) ? '操作桌面界面' : `Desktop · ${titleCaseWords(trimmed.slice('cua_'.length))}`;
   }
   if (trimmed.startsWith('mcp__')) {
-    const parts = trimmed.slice(5).split('__').filter(Boolean);
-    if (parts.length >= 2) {
-      const server = parts[0]!.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-      const action = titleCaseWords(parts.slice(1).join(' '));
-      return `${server} · ${action}`;
-    }
-    return titleCaseWords(trimmed.slice(5));
+    return formatMcpPrefixedToolName(trimmed);
   }
+  return undefined;
+}
+
+/**
+ * Formats a raw tool identifier (built-in snake_case or `mcp__server__tool`) into a
+ * human-readable, locale-aware phrase suitable for sidebars, step rails, and timelines.
+ */
+export function formatSemanticToolName(rawName: string | undefined, locale: SupportedLocale): string {
+  const trimmed = rawName?.trim();
+  if (!trimmed) return '';
+  const known = lookupBuiltinToolLabel(trimmed, locale);
+  if (known) return known;
   return titleCaseWords(trimmed);
 }
 

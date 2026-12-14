@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageItem } from '../../src/renderer/features/bots/MessageItem';
 import type { Bot, ConversationMessage } from '../../src/renderer/features/bots/live-types';
 import { MessageSharePopoverButton } from '../../src/renderer/shared/execution/ConversationShareOverlay';
+import { AnchoredMenuPortal } from '../../src/renderer/ui/AnchoredMenuPortal';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 const sampleBot: Bot = {
@@ -306,5 +307,70 @@ describe('Desktop message Share & More popovers (portalized outside content-visi
     await flushUi();
     expect(activeMsgId()).toBe('m2');
     expect(document.body.querySelectorAll('.msg-share-menu').length).toBe(1);
+  });
+
+  it('keeps role="dialog" AnchoredMenuPortal open during unrelated pane scroll and closes when anchor becomes inert or collapsed on resize', async () => {
+    const [open, setOpen] = createSignal(false);
+    let anchorBtn!: HTMLButtonElement;
+
+    view = renderWithProviders(() => (
+      <div class="workspace-shell">
+        <div class="entity-scroll" data-testid="streaming-transcript">
+          streaming output
+        </div>
+        <aside class="workspace-inspector" data-testid="inspector-pane">
+          <button ref={anchorBtn} type="button" data-testid="avatar-trigger" onClick={() => setOpen((v) => !v)}>
+            Avatar
+          </button>
+          <AnchoredMenuPortal
+            open={open()}
+            anchorEl={anchorBtn}
+            role="dialog"
+            class="avatar-popover-panel"
+            onClose={() => setOpen(false)}
+          >
+            <div data-testid="avatar-picker-body">Picker</div>
+          </AnchoredMenuPortal>
+        </aside>
+      </div>
+    ));
+    await flushUi();
+
+    let anchorRect = { top: 20, bottom: 52, left: 900, right: 932, width: 32, height: 32 };
+    vi.spyOn(anchorBtn, 'getBoundingClientRect').mockImplementation(
+      () => ({ ...anchorRect, x: anchorRect.left, y: anchorRect.top, toJSON: () => ({}) }) as DOMRect,
+    );
+
+    anchorBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).not.toBeNull();
+
+    // Unrelated chat transcript auto-scroll during streaming must NOT close the dialog popover.
+    const transcript = view.container.querySelector('[data-testid="streaming-transcript"]') as HTMLElement;
+    transcript.dispatchEvent(new Event('scroll', { bubbles: false }));
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).not.toBeNull();
+
+    // Window resize while anchor remains visible keeps the dialog popover open.
+    window.dispatchEvent(new Event('resize'));
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).not.toBeNull();
+
+    // Collapsing the inspector (zero-area rect) and resizing closes the dialog popover so it never floats orphaned.
+    anchorRect = { top: 20, bottom: 52, left: 900, right: 900, width: 0, height: 32 };
+    window.dispatchEvent(new Event('resize'));
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).toBeNull();
+
+    // Reopen with visible rect, then mark inspector inert -> resize closes cleanly.
+    anchorRect = { top: 20, bottom: 52, left: 900, right: 932, width: 32, height: 32 };
+    anchorBtn.click();
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).not.toBeNull();
+    const inspector = view.container.querySelector('[data-testid="inspector-pane"]') as HTMLElement;
+    inspector.setAttribute('inert', '');
+    window.dispatchEvent(new Event('resize'));
+    await flushUi();
+    expect(document.body.querySelector('.avatar-popover-panel')).toBeNull();
   });
 });

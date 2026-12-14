@@ -1,6 +1,12 @@
 import { Portal } from '@solidjs/web';
 import { createEffect, createSignal, Show, type ParentProps } from 'solid-js';
-import { computeAnchoredMenuPosition, type MenuPosition } from './anchored-menu-position';
+import {
+  computeAnchoredMenuPosition,
+  isRectIntersectingBounds,
+  resolveAnchoredPortalResizeAction,
+  resolveAnchoredPortalScrollAction,
+  type MenuPosition,
+} from './anchored-menu-position';
 
 const VIEWPORT_MARGIN = 8;
 
@@ -116,12 +122,82 @@ export function AnchoredMenuPortal(
         props.onClose();
         anchorEl?.focus({ preventScroll: true });
       };
+      const isAnchorElementVisible = (el: HTMLElement | null | undefined, scrollContainer?: Element): boolean => {
+        if (!el?.isConnected) return false;
+        if (el.closest('[inert]')) return false;
+        if (typeof getComputedStyle === 'function' && getComputedStyle(el).visibility === 'hidden') {
+          return false;
+        }
+        const anchorRect = el.getBoundingClientRect();
+        const viewportBounds = {
+          top: 0,
+          left: 0,
+          right: window.innerWidth,
+          bottom: window.innerHeight,
+        };
+        if (!isRectIntersectingBounds(anchorRect, viewportBounds)) return false;
+        if (scrollContainer) {
+          const containerRect = scrollContainer.getBoundingClientRect();
+          if (!isRectIntersectingBounds(anchorRect, containerRect)) return false;
+        }
+        return true;
+      };
       const onScroll = (event: Event) => {
         const target = event.target;
-        if (target instanceof Node && menuRef?.contains(target)) return;
+        const targetNode = target instanceof Node ? target : null;
+        const isInsideMenu = Boolean(targetNode && menuRef?.contains(targetNode));
+        const isRootScroll =
+          target === event.currentTarget ||
+          target === window ||
+          target === document ||
+          target === document.documentElement ||
+          target === document.body;
+        const hasAnchorEl = !anchorPoint && Boolean(anchorEl);
+        const anchorInsideTarget = Boolean(hasAnchorEl && anchorEl && targetNode?.contains(anchorEl));
+        let anchorPointInsideTarget: boolean | undefined;
+        if (anchorPoint && !isRootScroll && target instanceof Element) {
+          const rect = target.getBoundingClientRect();
+          anchorPointInsideTarget =
+            anchorPoint.x >= rect.left &&
+            anchorPoint.x <= rect.right &&
+            anchorPoint.y >= rect.top &&
+            anchorPoint.y <= rect.bottom;
+        }
+        const action = resolveAnchoredPortalScrollAction({
+          role: props.role,
+          isInsideMenu,
+          isRootScroll,
+          hasAnchorEl,
+          anchorInsideTarget,
+          anchorPointInsideTarget,
+        });
+        if (action === 'ignore') return;
+        if (action === 'reposition') {
+          const container = !isRootScroll && target instanceof Element ? target : undefined;
+          if (!isAnchorElementVisible(anchorEl, container)) {
+            props.onClose();
+            return;
+          }
+          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          return;
+        }
         props.onClose();
       };
-      const onResize = () => props.onClose();
+      const onResize = () => {
+        const action = resolveAnchoredPortalResizeAction({
+          role: props.role,
+          anchorConnected: Boolean(!anchorPoint && anchorEl?.isConnected),
+        });
+        if (action === 'reposition') {
+          if (!isAnchorElementVisible(anchorEl)) {
+            props.onClose();
+            return;
+          }
+          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          return;
+        }
+        props.onClose();
+      };
 
       document.addEventListener('pointerdown', onPointerDown, true);
       document.addEventListener('keydown', onKeyDown, true);

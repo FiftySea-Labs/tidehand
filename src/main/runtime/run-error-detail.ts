@@ -14,6 +14,8 @@ import {
 import { parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
 
+const OPAQUE_MCP_TOOL_NAME_RE = /^mcp_[0-9a-f]{16,}$/iu;
+
 function resolveToolLoopLabel(
   toolName: string | undefined,
   explicitLabel: unknown,
@@ -23,6 +25,11 @@ function resolveToolLoopLabel(
     return redactText(explicitLabel.trim(), { maxLength: 120 });
   }
   if (!toolName || !steps?.length) return undefined;
+  // Built-in tools have localized tool-level labels (e.g. `create_bot` -> "Create BOT" / "创建助手"),
+  // while their step labels are instance-specific (e.g. "Create BOT: 瓦里斯"). Only resolve
+  // `step.label` from steps for MCP tool identifiers (`mcp_<hex>` or `mcp__<server>__<tool>`)
+  // whose server/tool display name lives on `step.label`.
+  if (!OPAQUE_MCP_TOOL_NAME_RE.test(toolName) && !toolName.startsWith('mcp__')) return undefined;
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const step = steps[i];
     if (!step || step.name !== toolName) continue;

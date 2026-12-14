@@ -5,6 +5,7 @@
 
 import { enErrors } from './catalogs/en/errors';
 import { zhCNErrors } from './catalogs/zh-CN/errors';
+import { lookupBuiltinToolLabel } from './execution-format';
 import type { SupportedLocale } from './locale';
 import { createTranslate } from './message';
 
@@ -224,13 +225,16 @@ const OPAQUE_MCP_TOOL_NAME_RE = /^mcp_[0-9a-f]{16,}$/iu;
 
 function resolveReadableToolLoopLabel(
   toolLoop: NonNullable<HostErrorDetails['toolLoop']>,
+  locale: SupportedLocale,
   options?: { allowRawToolName?: boolean },
 ): string | undefined {
   const label = typeof toolLoop.toolLabel === 'string' ? toolLoop.toolLabel.trim() : '';
   if (label && !OPAQUE_MCP_TOOL_NAME_RE.test(label)) return label;
-  if (options?.allowRawToolName !== false) {
-    const rawName = typeof toolLoop.toolName === 'string' ? toolLoop.toolName.trim() : '';
-    if (rawName && !OPAQUE_MCP_TOOL_NAME_RE.test(rawName)) return rawName;
+  const rawName = typeof toolLoop.toolName === 'string' ? toolLoop.toolName.trim() : '';
+  if (rawName && !OPAQUE_MCP_TOOL_NAME_RE.test(rawName)) {
+    const builtinLabel = lookupBuiltinToolLabel(rawName, locale);
+    if (builtinLabel) return builtinLabel;
+    if (options?.allowRawToolName !== false) return rawName;
   }
   return undefined;
 }
@@ -405,7 +409,7 @@ export function formatHostError(
       const tl = details?.toolLoop && typeof details.toolLoop === 'object' ? details.toolLoop : undefined;
       const count =
         tl && typeof tl.count === 'number' && Number.isFinite(tl.count) && tl.count > 0 ? Math.round(tl.count) : 0;
-      const tool = tl ? resolveReadableToolLoopLabel(tl) : undefined;
+      const tool = tl ? resolveReadableToolLoopLabel(tl, locale) : undefined;
       if (tl && count > 0) {
         if (tl.kind === 'contract') {
           return {
@@ -488,7 +492,7 @@ export function formatHostError(
   if (code === 'MODEL_TOOL_LOOP_DETECTED' && details?.toolLoop && typeof details.toolLoop === 'object') {
     const tl = details.toolLoop;
     const count = typeof tl.count === 'number' && Number.isFinite(tl.count) && tl.count > 0 ? Math.round(tl.count) : 0;
-    const explicitTool = resolveReadableToolLoopLabel(tl, { allowRawToolName: false });
+    const explicitTool = resolveReadableToolLoopLabel(tl, locale, { allowRawToolName: false });
     if (count > 0) {
       if (tl.kind === 'consecutive') {
         return {
