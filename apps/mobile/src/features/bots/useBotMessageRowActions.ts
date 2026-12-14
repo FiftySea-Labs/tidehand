@@ -5,6 +5,7 @@ import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComp
 import { getCachedAttachmentThumbnailUri, isImageAttachment } from '../../components/ChatAttachmentGallery';
 import { useRetainedModalValue } from '../../components/SafeModal';
 import type { MobileLanguage } from '../../i18n';
+import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import type { MobileChatMessage } from './botChatStore';
 
@@ -16,7 +17,7 @@ export interface UseBotMessageRowActionsOptions {
   inputRef: React.RefObject<TextInput | null>;
   setQuotedMessage: React.Dispatch<React.SetStateAction<BotChatComposerQuote | null>>;
   setEditingMessageId: React.Dispatch<React.SetStateAction<string | null>>;
-  setDraft: React.Dispatch<React.SetStateAction<string>>;
+  restoreComposerState: ReturnType<typeof useMobileComposerKit>['restoreComposerState'];
   retryBotMessage: (botId: string, sessionId: string, messageId: string, runId: string) => Promise<unknown>;
   flashNotice: (text: string) => void;
 }
@@ -34,7 +35,7 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     inputRef,
     setQuotedMessage,
     setEditingMessageId,
-    setDraft,
+    restoreComposerState,
     retryBotMessage,
     flashNotice,
   } = options;
@@ -48,6 +49,7 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
       const cachedImgUri = firstImg
         ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id, activeHostId))
         : undefined;
+      setEditingMessageId(null);
       setQuotedMessage({
         id: msg.id,
         text: msg.text,
@@ -56,16 +58,17 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
       });
       inputRef.current?.focus();
     },
-    [activeHostId, inputRef, setQuotedMessage],
+    [activeHostId, inputRef, setEditingMessageId, setQuotedMessage],
   );
 
   const handleEditMessage = useCallback(
     (msg: MobileChatMessage) => {
+      setQuotedMessage(null);
       setEditingMessageId(msg.id);
-      setDraft(msg.text);
+      restoreComposerState(msg.text, [], []);
       inputRef.current?.focus();
     },
-    [inputRef, setDraft, setEditingMessageId],
+    [inputRef, restoreComposerState, setEditingMessageId, setQuotedMessage],
   );
 
   const handleRegenerateMessage = useCallback(

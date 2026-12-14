@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon, type ReiconName } from '../../components/Reicon';
@@ -48,6 +49,14 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
 
   const regularItems = overflow.filter((id) => !isBotOverflowActionDestructive(id));
   const destructiveItems = overflow.filter((id) => isBotOverflowActionDestructive(id));
+
+  // If streaming state or ACL changes drain all overflow actions while the sheet is open,
+  // explicitly notify the parent so `actionMenuMsg` / `anyModalOpen` cannot stay stuck open.
+  useEffect(() => {
+    if (props.visible && overflow.length === 0) {
+      props.onClose();
+    }
+  }, [overflow.length, props.onClose, props.visible]);
 
   const renderItem = (id: BotMessageOverflowActionId, index: number, destructive: boolean) => {
     if (!menuMsg) return null;

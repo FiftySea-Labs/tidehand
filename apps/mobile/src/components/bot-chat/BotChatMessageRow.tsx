@@ -128,18 +128,36 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
     onNotice(tMobile(language, 'mobile.workspace.couldNotOpenShareSheet'));
   }, [language, onNotice]);
 
+  const onQuoteMessage = props.onQuoteMessage;
+  const onRegenerateMessage = props.onRegenerateMessage;
+  const onOpenMessageMore = props.onOpenMessageMore;
+  const handleReplyAction = useCallback(() => {
+    onQuoteMessage(msg);
+  }, [msg, onQuoteMessage]);
+  const handleRegenerateAction = useCallback(() => {
+    onRegenerateMessage(msg);
+  }, [msg, onRegenerateMessage]);
+  const handleMoreAction = useCallback(() => {
+    onOpenMessageMore(msg);
+  }, [msg, onOpenMessageMore]);
+
+  const displayText = useMemo(
+    () => formatLocalizedSystemNotice(msg.text, (msg as { systemNotice?: SystemNoticePayload }).systemNotice, language),
+    [language, msg],
+  );
+
   const hasBotAndSession = Boolean(props.botId && props.sessionId);
   const { primary: assistantPrimaryActions } = useMemo(
     () =>
       buildBotMessageActions({
-        message: msg,
+        message: displayText === msg.text ? msg : { ...msg, text: displayText },
         canChat: props.canChat,
         canCreateSession: props.canCreateSession,
         allowManageV1: props.allowManageV1,
         isStreaming: props.isStreaming,
         hasBotAndSession,
       }),
-    [hasBotAndSession, msg, props.allowManageV1, props.canChat, props.canCreateSession, props.isStreaming],
+    [displayText, hasBotAndSession, msg, props.allowManageV1, props.canChat, props.canCreateSession, props.isStreaming],
   );
 
   if (msg.kind === 'delegation_result' && msg.delegation) {
@@ -213,12 +231,6 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         ((normalizedTrigger.kind === 'schedule' || normalizedTrigger.kind === 'schedule_trial') &&
           normalizedTrigger.sourceId &&
           props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
-  );
-
-  const displayText = formatLocalizedSystemNotice(
-    msg.text,
-    (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
-    language,
   );
 
   return (
@@ -388,9 +400,9 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           testIDPrefix={`botMsgAction.${msg.id}`}
           onCopied={handleCopiedNotice}
           onShareError={handleShareErrorNotice}
-          onReply={() => props.onQuoteMessage(msg)}
-          onRegenerate={() => props.onRegenerateMessage(msg)}
-          onMore={() => props.onOpenMessageMore(msg)}
+          onReply={handleReplyAction}
+          onRegenerate={handleRegenerateAction}
+          onMore={handleMoreAction}
         />
       ) : null}
     </View>

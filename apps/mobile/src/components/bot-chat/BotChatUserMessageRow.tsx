@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   COLLAPSED_USER_LINES_MOBILE,
@@ -68,6 +68,19 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
       }),
     [msg, props.allowManageV1, props.canChat, props.canCreateSession, props.hasBotAndSession, props.isStreaming],
   );
+
+  const onQuoteMessage = props.onQuoteMessage;
+  const onEditMessage = props.onEditMessage;
+  const onOpenMore = props.onOpenMore;
+  const handleReplyAction = useCallback(() => {
+    onQuoteMessage(msg);
+  }, [msg, onQuoteMessage]);
+  const handleEditAction = useCallback(() => {
+    onEditMessage(msg);
+  }, [msg, onEditMessage]);
+  const handleMoreAction = useCallback(() => {
+    onOpenMore(msg);
+  }, [msg, onOpenMore]);
 
   return (
     <View style={styles.messageRow}>
@@ -153,9 +166,9 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
           language={language}
           testIDPrefix={`botUserAction.${msg.id}`}
           onCopied={props.onCopied}
-          onReply={() => props.onQuoteMessage(msg)}
-          onEdit={() => props.onEditMessage(msg)}
-          onMore={() => props.onOpenMore(msg)}
+          onReply={handleReplyAction}
+          onEdit={handleEditAction}
+          onMore={handleMoreAction}
         />
       )}
     </View>

@@ -40,7 +40,7 @@ import { MobileMentionPalette } from '../../../src/components/MobileMentionPalet
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
-import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
+import type { MobileBotSummary, MobileChatAttachment } from '../../../src/features/bots/botChatStore';
 import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
 import {
   resolveComposerInputMetrics,
@@ -86,7 +86,7 @@ const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
  * - Virtualized LegendList with pull-to-refresh;
  * - Live per-member streaming (`activeRunsByGroupSession`) with reasoning/tool steps & skip;
  * - Rich Markdown + A2UI block rendering for BOT replies;
- * - Inline group approval cards (`AttentionCard`), voice input, message action sheet (Copy/Quote/Retry);
+ * - Inline group approval cards (`AttentionCard`), voice input, inline message action bar (Copy/Quote/Retry/Share);
  * - Group Inspector modal (overview, members, archive/restore, session switcher/creator).
  */
 export default function GroupChatScreen() {
@@ -257,9 +257,9 @@ export default function GroupChatScreen() {
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
-  function flashNotice(text: string) {
+  const flashNotice = useCallback((text: string) => {
     mobileToast.neutral(text);
-  }
+  }, []);
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec) {
     if (cmd.id === 'new') {
@@ -540,6 +540,13 @@ export default function GroupChatScreen() {
     flashNotice,
   });
 
+  const handleOpenGroupAttachmentRow = useCallback(
+    (att: MobileChatAttachment, uri?: string) => {
+      void handleOpenGroupAttachment(att, uri);
+    },
+    [handleOpenGroupAttachment],
+  );
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
       const trackOutline = msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
@@ -558,7 +565,7 @@ export default function GroupChatScreen() {
             onRetryBotReply={handleRetryBotReply}
             onDownloadAttachment={downloadAttachment}
             onResolveImageUri={handleResolveGroupImageUri}
-            onOpenAttachment={(att, uri) => void handleOpenGroupAttachment(att, uri)}
+            onOpenAttachment={handleOpenGroupAttachmentRow}
             onSubmitA2ui={submitA2uiAction}
             trackOutline={trackOutline}
             onContentTopLayout={chatNav.onContentTopLayout}
@@ -576,7 +583,7 @@ export default function GroupChatScreen() {
       decodedId,
       downloadAttachment,
       handleCopiedMessage,
-      handleOpenGroupAttachment,
+      handleOpenGroupAttachmentRow,
       handleQuoteReplyMessage,
       handleResolveGroupImageUri,
       handleRetryBotReply,

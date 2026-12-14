@@ -408,19 +408,6 @@ export default function BotChatScreen() {
     mobileToast.neutral(text);
   }, []);
 
-  const msgActions = useBotMessageRowActions({
-    botId,
-    resolvedSessionId,
-    activeHostId,
-    language,
-    inputRef,
-    setQuotedMessage,
-    setEditingMessageId,
-    setDraft,
-    retryBotMessage,
-    flashNotice,
-  });
-
   const {
     attachments,
     setAttachments,
@@ -462,6 +449,19 @@ export default function BotChatScreen() {
     fallbackItems: fallbackMentionItems,
     stagedAttachments: stagedMentionAttachments,
     fetchCatalog: getMentionCatalog,
+  });
+
+  const msgActions = useBotMessageRowActions({
+    botId,
+    resolvedSessionId,
+    activeHostId,
+    language,
+    inputRef,
+    setQuotedMessage,
+    setEditingMessageId,
+    restoreComposerState: composerKit.restoreComposerState,
+    retryBotMessage,
+    flashNotice,
   });
 
   useAutoMarkSessionRead({

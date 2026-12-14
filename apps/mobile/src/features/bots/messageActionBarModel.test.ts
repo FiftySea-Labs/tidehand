@@ -122,9 +122,10 @@ test('buildBotMessageActions hides More button when no overflow actions are perm
   assert.deepEqual(readOnlyNoRun.overflow, []);
 });
 
-test('buildBotMessageActions returns empty actions for outbox, system, compaction, and delegation messages', () => {
+test('buildBotMessageActions returns empty actions for outbox, pending, system, compaction, and delegation messages', () => {
   for (const msg of [
     makeBotMsg({ role: 'user', outboxEntryId: 'outbox-1' }),
+    makeBotMsg({ id: 'local-1', role: 'user', pending: true, runId: undefined }),
     makeBotMsg({ role: 'system' }),
     makeBotMsg({ kind: 'compaction' }),
     makeBotMsg({ kind: 'delegation_result' }),

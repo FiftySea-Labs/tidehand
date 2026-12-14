@@ -79,6 +79,15 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     [msg, props.writable],
   );
 
+  const onQuoteReply = props.onQuoteReply;
+  const onRetryBotReply = props.onRetryBotReply;
+  const handleReplyAction = useCallback(() => {
+    onQuoteReply(msg);
+  }, [msg, onQuoteReply]);
+  const handleRetryAction = useCallback(() => {
+    if (msg.runId) onRetryBotReply(msg.runId);
+  }, [msg.runId, onRetryBotReply]);
+
   if (msg.sender.kind === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -198,7 +207,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
           language={language}
           testIDPrefix={`groupUserAction.${msg.id}`}
           onCopied={props.onCopied}
-          onReply={() => props.onQuoteReply(msg)}
+          onReply={handleReplyAction}
         />
       </View>
     );
@@ -347,10 +356,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
           testIDPrefix={`groupBotAction.${msg.id}`}
           onCopied={props.onCopied}
           onShareError={props.onShareError}
-          onReply={() => props.onQuoteReply(msg)}
-          onRetry={() => {
-            if (msg.runId) props.onRetryBotReply(msg.runId);
-          }}
+          onReply={handleReplyAction}
+          onRetry={handleRetryAction}
         />
       ) : null}
     </View>

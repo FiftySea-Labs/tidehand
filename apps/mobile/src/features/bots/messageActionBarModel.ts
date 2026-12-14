@@ -9,7 +9,10 @@ export type BotMessageOverflowActionId = 'inspect_run' | 'fork' | 'side_question
 
 export interface BotMessageActionsInput {
   message:
-    | Pick<MobileChatMessage, 'id' | 'role' | 'kind' | 'text' | 'attachments' | 'runId' | 'trigger' | 'outboxEntryId'>
+    | Pick<
+        MobileChatMessage,
+        'id' | 'role' | 'kind' | 'text' | 'attachments' | 'runId' | 'trigger' | 'outboxEntryId' | 'pending'
+      >
     | null
     | undefined;
   canChat: boolean;
@@ -59,8 +62,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
     return { primary: [], overflow: [] };
   }
 
-  const isOutbox = Boolean(message.outboxEntryId);
-  if (isOutbox) {
+  if (message.outboxEntryId || message.pending) {
     return { primary: [], overflow: [] };
   }
 

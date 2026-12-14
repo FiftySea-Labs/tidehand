@@ -42,9 +42,13 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
   const { actions, align, rawText, shareTitle, language, testIDPrefix } = props;
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const sharingRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -57,6 +61,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
     if (!clean) return;
     try {
       await Clipboard.setStringAsync(clean);
+      if (!mountedRef.current) return;
       if (Platform.OS === 'ios') {
         void Haptics.selectionAsync().catch(() => {});
       }
@@ -64,7 +69,9 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
         copyTimerRef.current = null;
-        setCopied(false);
+        if (mountedRef.current) {
+          setCopied(false);
+        }
       }, COPY_FEEDBACK_MS);
       props.onCopied?.();
     } catch {
@@ -73,15 +80,21 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
   }, [props.onCopied, rawText]);
 
   const handleShare = useCallback(async () => {
+    if (sharingRef.current) return;
     const clean = formatMobileMessageShareText(rawText);
     if (!clean) return;
+    sharingRef.current = true;
     if (Platform.OS === 'ios') {
       void Haptics.selectionAsync().catch(() => {});
     }
     try {
       await Share.share(shareTitle ? { message: clean, title: shareTitle } : { message: clean });
     } catch {
-      props.onShareError?.();
+      if (mountedRef.current) {
+        props.onShareError?.();
+      }
+    } finally {
+      sharingRef.current = false;
     }
   }, [props.onShareError, rawText, shareTitle]);
 
