@@ -687,13 +687,13 @@ describe('Provider catalog auto-refresh, honest verification status, and default
     await runBoundedCatalogRefreshBatch(
       async () => {
         started += 1;
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 60));
       },
       ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10'],
-      { concurrency: 2, perItemTimeoutMs: 200, totalBudgetMs: 100 },
+      { concurrency: 2, perItemTimeoutMs: 90, totalBudgetMs: 50 },
     );
     const elapsed = Date.now() - t0;
     assert.ok(started <= 4, `expected total budget to stop scheduling remaining items, started=${started}`);
-    assert.ok(elapsed < 500, `expected batch to respect budget, elapsed=${elapsed}ms`);
+    assert.ok(elapsed < 400, `expected batch to respect budget, elapsed=${elapsed}ms`);
   });
 });
