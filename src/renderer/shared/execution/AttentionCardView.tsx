@@ -14,6 +14,7 @@ import {
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { invoke } from '../../app/host';
+import { openBrowserDock } from '../../features/browser/browser-dock-store';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
 import type { Flow } from '../../features/flows/live-types';
@@ -816,7 +817,7 @@ export function AttentionCardView(props: {
             <Show when={isBrowserHandoff()}>
               <Action
                 disabled={props.actionPending}
-                onClick={() => void invoke('browser.openWindow', { profileKey: browserProfileKey() }).catch(() => {})}
+                onClick={() => openBrowserDock({ profileKey: browserProfileKey() })}
               >
                 {translateAny('attention.ui.openBrowser')}
               </Action>

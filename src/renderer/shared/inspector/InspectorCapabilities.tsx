@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type { ExecutorPermissionPolicy, ObjectRef } from '../../../shared/host';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { openBrowserDock } from '../../features/browser/browser-dock-store';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -431,15 +432,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
 
   async function openBrowserWindow() {
     setError(undefined);
-    setBusyKey('browser-open');
-    try {
-      await invoke('browser.openWindow', { executor: props.executor });
-      model.browser.refresh();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusyKey('');
-    }
+    openBrowserDock({ executor: props.executor });
   }
 
   async function toggleComputer(checked: boolean) {

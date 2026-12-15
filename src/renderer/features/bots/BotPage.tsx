@@ -23,7 +23,6 @@ import {
 } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
@@ -64,6 +63,8 @@ import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } fro
 import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
+import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
+import { WorkspaceTerminalPane } from '../terminal/WorkspaceTerminalPane';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import {
   beginSplitPaneResize,
@@ -366,8 +367,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const findMatchSet = createMemo(() => new Set(findMatches()));
   const activeMatchId = () => findMatches()[findIndex()];
 
+  const [terminalOpen, setTerminalOpen] = createSignal(false);
   const onGlobalKeyDown = (event: KeyboardEvent) => {
     if (document.body.dataset.shortcutRecording === 'true') return;
+    if (matchesAppShortcut(event, 'toggleTerminal') && !document.querySelector('dialog[open]') && !remote.isRemote()) {
+      event.preventDefault();
+      setTerminalOpen((v) => !v);
+      return;
+    }
     if (matchesAppShortcut(event, 'findInChat')) {
       event.preventDefault();
       setFindOpen(true);
@@ -1010,6 +1017,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         pending={action.pending() || burningAnnotations()}
         error={action.error() ?? compactAction.error()}
       />
+      <WorkspaceTerminalPane
+        botId={props.bot.id}
+        workspacePath={props.bot.workspacePath}
+        open={terminalOpen() && !remote.isRemote()}
+        remoteActive={remote.isRemote()}
+        onClose={() => setTerminalOpen(false)}
+      />
     </Show>
   );
 
@@ -1215,18 +1229,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             />
           }
           actions={
-            <IconButton
-              class={['outlined', { 'is-active': props.panel.open && rightRailMode() === 'side_question' }]
-                .filter(Boolean)
-                .join(' ')}
-              icon="help"
-              label={t('desktop.bots.sideQuestion')}
-              onClick={() => {
-                if (props.panel.open && rightRailMode() === 'side_question') {
-                  props.panel.toggle();
-                } else {
-                  openSideQuestion();
-                }
+            <BotWorkspaceHeaderActions
+              botId={props.bot.id}
+              remoteActive={remote.isRemote()}
+              terminalOpen={terminalOpen() && !remote.isRemote()}
+              sideQuestionActive={props.panel.open && rightRailMode() === 'side_question'}
+              onToggleTerminal={() => setTerminalOpen((v) => !v)}
+              onToggleSideQuestion={() => {
+                if (props.panel.open && rightRailMode() === 'side_question') props.panel.toggle();
+                else openSideQuestion();
               }}
             />
           }

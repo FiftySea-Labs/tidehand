@@ -62,6 +62,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.nav.shortcut.newItem': 'New BOT or Flow',
   'desktop.nav.shortcut.findInChat': 'Find in conversation',
   'desktop.nav.shortcut.switchHost': 'Switch remote computer',
+  'desktop.nav.shortcut.toggleTerminal': 'Toggle workspace terminal',
   'desktop.nav.resizeInspector': 'Resize inspector (double-click to reset)',
   'desktop.nav.dragToResizeInspector': 'Drag to resize inspector (double-click to reset)',
   'desktop.nav.runtime': 'Runtime',

@@ -251,6 +251,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.BROWSER_STALE_REF': '页面内容已变化，请重新获取页面快照后再操作。',
   'errors.host.BROWSER_LANE_BUSY': '该浏览器配置档案正忙，请稍后重试。',
   'errors.host.BROWSER_WINDOW_UNAVAILABLE': '打开内置浏览器窗口需要在搭把手桌面端中操作。',
+  'errors.host.TERMINAL_PTY_UNAVAILABLE': '当前运行环境不支持交互式 PTY 终端。',
   'errors.host.BROWSER_HANDOFF_CANCELLED': '已取消内置浏览器人工接管，未继续后续操作。',
   'errors.host.BROWSER_SCRIPT_TIMEOUT': '浏览器自动化脚本执行超时，已自动终止。',
   'errors.host.BROWSER_SCRIPT_STEP_LIMIT': '浏览器自动化脚本达到单次步数上限。',

@@ -2,12 +2,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_BROWSER_PROFILE_ID,
+  type BrowserDockState,
   type BrowserProfileBinding,
   type BrowserSettingsState,
 } from '../../shared/browser';
 import { HostError, type Data, type Handlers, type Item, type ObjectRef, type Store } from '../../shared/host';
 import { bool, optionalText, text } from '../domains/common';
 import type { TrackProcess } from '../runtime/process-registry';
+import { normalizeDockNavigationUrl, parseDockBoundsInput } from './electron-dock-math';
 import { createElectronBrowserController } from './electron-views';
 import {
   discoverHostCookieSources,
@@ -192,6 +194,37 @@ export function createBuiltInBrowser(
     return defaultContext().profile;
   }
 
+  function unavailableDockState(): BrowserDockState {
+    const def = defaultContext().profile;
+    return {
+      open: false,
+      visible: false,
+      hostMode: 'parked',
+      profileKey: null,
+      profileName: def.name,
+      profileColor: def.color,
+      activeTabId: null,
+      url: '',
+      title: '',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      takeover: { active: false },
+      tabs: [],
+      detachedWindowOpen: false,
+      available: false,
+    };
+  }
+
+  function requireDockController(): BrowserWindowController {
+    if (!controller || !controller.attachDock) {
+      throw new HostError('BROWSER_WINDOW_UNAVAILABLE', {
+        reason: 'Embedded browser dock requires the TideHand desktop app.',
+      });
+    }
+    return controller;
+  }
+
   const handlers: Handlers = {
     'browser.settings': () => buildSettingsView(),
 
@@ -292,6 +325,96 @@ export function createBuiltInBrowser(
         takeover: lanes.getTakeover(profile.key),
       });
       return { opened: true, profileKey: profile.key, profileName: profile.name };
+    },
+
+    'browser.attachDock': async (input) => {
+      const ctrl = requireDockController();
+      const profile = resolveTargetProfileFromInput(input);
+      const rawUrl = optionalText(input.url, 'url', 4096);
+      const url = rawUrl ? normalizeDockNavigationUrl(rawUrl) : undefined;
+      if (url) validateBrowserUrl(url, []);
+      const bounds = parseDockBoundsInput(input.bounds);
+      const visible = input.visible === undefined ? true : bool(input.visible, 'visible');
+      if (!lanes.isBusy(profile.key)) {
+        ctrl.detachDebuggers?.(profile.key);
+      }
+      return ctrl.attachDock!(profile, {
+        ...(bounds ? { bounds } : {}),
+        ...(url ? { url } : {}),
+        visible,
+        takeover: lanes.getTakeover(profile.key),
+      });
+    },
+
+    'browser.updateDockBounds': (input) => {
+      const bounds = parseDockBoundsInput(input.bounds ?? input);
+      if (!bounds) throw new HostError('INVALID_FIELD', { field: 'bounds' });
+      if (!controller?.updateDockBounds) return unavailableDockState();
+      return controller.updateDockBounds(bounds);
+    },
+
+    'browser.setDockVisible': (input) => {
+      const visible = bool(input.visible, 'visible');
+      if (!controller?.setDockVisible) return unavailableDockState();
+      return controller.setDockVisible(visible);
+    },
+
+    'browser.detachDock': async (input) => {
+      const ctrl = requireDockController();
+      const hasExplicitProfile = Boolean(input.profileKey || input.profileId || input.id || input.executor);
+      const fallbackProfile = hasExplicitProfile ? resolveTargetProfileFromInput(input) : defaultContext().profile;
+      return ctrl.detachDock!(fallbackProfile);
+    },
+
+    'browser.closeDock': () => {
+      if (!controller?.closeDock) return unavailableDockState();
+      return controller.closeDock();
+    },
+
+    'browser.captureDockSnapshot': async () => {
+      if (!controller?.captureDockSnapshot) return { dataUrl: null };
+      const dataUrl = await controller.captureDockSnapshot();
+      return { dataUrl };
+    },
+
+    'browser.getDockState': () => {
+      if (!controller?.getDockState) return unavailableDockState();
+      return controller.getDockState(defaultContext().profile);
+    },
+
+    'browser.dockNavigate': (input) => {
+      const ctrl = requireDockController();
+      const action = optionalText(input.action, 'action', 32) ?? (input.url ? 'url' : '');
+      if (!['url', 'back', 'forward', 'reload', 'newTab'].includes(action)) {
+        throw new HostError('INVALID_FIELD', { field: 'action' });
+      }
+      const rawUrl = optionalText(input.url, 'url', 4096);
+      const normalized = rawUrl ? normalizeDockNavigationUrl(rawUrl) : undefined;
+      if (action === 'url') {
+        if (!normalized) throw new HostError('INVALID_FIELD', { field: 'url' });
+        validateBrowserUrl(normalized, []);
+      }
+      return ctrl.dockNavigate!(action as 'url' | 'back' | 'forward' | 'reload' | 'newTab', normalized);
+    },
+
+    'browser.dockSelectTab': (input) => {
+      const ctrl = requireDockController();
+      const tabId = text(input.tabId, 'tabId', 160);
+      return ctrl.dockSelectTab!(tabId);
+    },
+
+    'browser.dockCloseTab': (input) => {
+      const ctrl = requireDockController();
+      const tabId = text(input.tabId, 'tabId', 160);
+      return ctrl.dockCloseTab!(tabId);
+    },
+
+    'browser.dockSetTakeover': (input) => {
+      const active = bool(input.active, 'active');
+      const dockState = controller?.getDockState?.(defaultContext().profile);
+      const profileKey = optionalText(input.profileKey, 'profileKey', 160) ?? dockState?.profileKey ?? undefined;
+      lanes.setTakeover(profileKey, active, { by: 'user' });
+      return controller?.getDockState ? controller.getDockState(defaultContext().profile) : unavailableDockState();
     },
 
     'browser.setExecutorProfile': (input) => {
@@ -395,6 +518,12 @@ export function createBuiltInBrowser(
     handlers,
     isEnabled: () => readSettings().enabled,
     settingsView: buildSettingsView,
+    setDockHostWindow: (win: Electron.BrowserWindow | null) => {
+      controller?.setDockHostWindow?.(win);
+    },
+    closeDock: () => {
+      controller?.closeDock?.();
+    },
     inspectSensitivity: (toolName: string, input: Data, ctx?: BrowserRunContext) =>
       driver.inspectSensitivity(toolName, input, ctx ?? defaultContext()),
     executeTool: (toolName: string, input: Data, ctx?: BrowserRunContext) =>

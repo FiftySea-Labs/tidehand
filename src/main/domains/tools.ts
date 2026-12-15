@@ -2,6 +2,7 @@ import {
   HostError,
   type Data,
   type Execution,
+  type Handlers,
   type Item,
   type PreparedRun,
   type Run,
@@ -77,6 +78,8 @@ import {
   PROACTIVE_STAY_SILENT_SPEC,
 } from './proactive-tools';
 import { executeRunShell, RUN_SHELL_SPEC, type ShellApprovalRequest } from './shell-tool';
+import { optionalText, text } from './common';
+import { resolveCallerOriginAndPolicy } from './bots/conversation-ops';
 import { createTerminalManager, TERMINAL_TOOL_NAMES } from './terminal-tools';
 import { checkExecutor } from './skills';
 import {
@@ -210,7 +213,12 @@ export function createTools(
     validatePrepared,
   } = stamps;
 
-  const terminalManager = createTerminalManager();
+  const terminalManager = createTerminalManager({
+    onChanged: () => {
+      store.emitScopeChange?.('terminals', false);
+      store.emitScopeChange?.('terminals:changed', false);
+    },
+  });
   const buildExecutionContext = (execution: Execution): ToolExecutionContext => {
     const run = execution.run;
     const principalPolicy = resolveRunPolicy(run);
@@ -243,15 +251,45 @@ export function createTools(
     };
   };
 
-  const handlers = createGrantAndOptOutHandlers({
-    store,
-    runs,
-    mcp,
-    dataRoot: extras?.dataRoot,
-    listSessionApprovals: approvalService.listSessionApprovals,
-    clearSessionApprovals: approvalService.clearSessionApprovals,
-    clearGroupSessionApprovals: approvalService.clearGroupSessionApprovals,
-  });
+  const assertTerminalUiAccess = (input: Data) => {
+    const { policy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+    if (policy && !policy.isOwner) {
+      throw new HostError('ACL_FORBIDDEN', { resource: 'terminals' });
+    }
+  };
+
+  const handlers: Handlers = {
+    ...createGrantAndOptOutHandlers({
+      store,
+      runs,
+      mcp,
+      dataRoot: extras?.dataRoot,
+      listSessionApprovals: approvalService.listSessionApprovals,
+      clearSessionApprovals: approvalService.clearSessionApprovals,
+      clearGroupSessionApprovals: approvalService.clearGroupSessionApprovals,
+    }),
+    'terminals.list': (input: Data) => {
+      assertTerminalUiAccess(input);
+      const botId = optionalText(input.botId, 'botId', 200);
+      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      return terminalManager.listForUi({
+        ...(botId ? { botId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      });
+    },
+    'terminals.readTail': (input: Data) => {
+      assertTerminalUiAccess(input);
+      const terminalId = text(input.terminalId, 'terminalId', 160);
+      const maxLines =
+        typeof input.maxLines === 'number' && Number.isFinite(input.maxLines) ? Math.floor(input.maxLines) : 8;
+      return terminalManager.readTailForUi(terminalId, maxLines);
+    },
+    'terminals.stop': async (input: Data) => {
+      assertTerminalUiAccess(input);
+      const terminalId = text(input.terminalId, 'terminalId', 160);
+      return terminalManager.stopForUi(terminalId);
+    },
+  };
 
   function decorate(run: Run, prepared: PreparedRun) {
     assembleRunTools(
@@ -1077,6 +1115,8 @@ export function createTools(
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
     settle,
+    disposeTerminalsForSession: (sessionId: string) => terminalManager.disposeForSession(sessionId),
+    disposeTerminalsForBot: (botId: string) => terminalManager.disposeForBot(botId),
     close: () => terminalManager.closeAll(),
   };
 }

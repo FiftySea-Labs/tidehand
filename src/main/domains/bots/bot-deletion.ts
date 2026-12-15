@@ -111,6 +111,21 @@ export function previewBotDeletion(deps: BotDeletionDeps, input: Data) {
   };
 }
 
+export function redactDeletedSessionRuns(store: Store, relatedRuns: readonly Run[]): void {
+  for (const run of relatedRuns) {
+    store.put<Run>(STORE_TABLES.runs, {
+      ...run,
+      request: { ...run.request, input: undefined, inputRefs: undefined },
+      text: '',
+      reasoning: undefined,
+      steps: undefined,
+      stepNotes: undefined,
+      result: undefined,
+    });
+    (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
+  }
+}
+
 export function purgeDeletedSessionStoreRows(store: Store, botId: string, sessionId: string): string {
   const harnessKey = computeHarnessSessionKey(botId, sessionId);
   store.remove(STORE_TABLES.harness_sessions, harnessKey);

@@ -298,6 +298,15 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.shortcuts',
     synonymKeys: ['desktop.search.synonyms.shortcuts'],
   },
+  {
+    id: 'shortcuts.toggleTerminal',
+    placeId: 'shortcuts',
+    anchorId: 'shortcuts.item.toggleTerminal',
+    fallbackAnchorId: 'shortcuts.list',
+    titleKey: 'desktop.nav.shortcut.toggleTerminal',
+    sectionKey: 'desktop.base.shortcuts',
+    synonymKeys: ['desktop.search.synonyms.shortcuts'],
+  },
 ]);
 
 const preferencesSearchModule: SettingSearchModule = {

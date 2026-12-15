@@ -171,6 +171,8 @@ export function createDomains(
     owner?: ObjectRef,
   ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
   startComputerUseIfEnabled(): Promise<void>;
+  setBrowserDockHostWindow?(win: Electron.BrowserWindow | null): void;
+  closeBrowserDock?(): void;
   controlActions: ReturnType<typeof createControlActions>;
 } {
   const options: CreateDomainsOptions =
@@ -222,6 +224,7 @@ export function createDomains(
   let groupChatsRef: ReturnType<typeof createGroupChats> | undefined;
   let flowRetrospectiveRef: FlowRetrospective | undefined;
   let skillLearningSuggestionsRef: ReturnType<typeof createSkillLearningSuggestions> | undefined;
+  let toolsRef: ReturnType<typeof createTools> | undefined;
   const getCapabilityProbes = () => ({
     browser,
     computer,
@@ -283,6 +286,10 @@ export function createDomains(
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
         groupChatsRef?.onBotDeleted(botId);
+        toolsRef?.disposeTerminalsForBot(botId);
+      },
+      onSessionDeleted: (sessionId) => {
+        toolsRef?.disposeTerminalsForSession(sessionId);
       },
       getCapabilityProbes,
       ...(options.now ? { now: options.now } : {}),
@@ -531,6 +538,7 @@ export function createDomains(
     attentionControls?: ReturnType<typeof createAttention>;
     steerActive?: (input: Data) => Promise<unknown> | unknown;
   };
+  toolsRef = tools;
   runtimeRuns.attentionControls?.setOnNonBlockingInputAnswered(
     async ({ record, run, answer, origin, callerOrigin }) => {
       const origRun = runs.get(record.runId) ?? run;
@@ -778,6 +786,8 @@ export function createDomains(
     },
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
+    setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => browser.setDockHostWindow?.(win),
+    closeBrowserDock: () => browser.closeDock?.(),
     async close() {
       bots.close();
       reviews.close();

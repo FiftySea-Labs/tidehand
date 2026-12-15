@@ -1169,6 +1169,8 @@ export function createCoreHost(
     isAwake: () => awake,
     getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',
     prepareModels: () => models.prepareConfiguredRuntimes?.(),
+    setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => domains.setBrowserDockHostWindow?.(win),
+    closeBrowserDock: () => domains.closeBrowserDock?.(),
     shutdown() {
       return (session ??= (async () => {
         hostLog.info('Host shutting down');

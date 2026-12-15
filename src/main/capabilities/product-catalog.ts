@@ -45,11 +45,11 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
   },
   {
     key: 'built-in-browser',
-    title: 'Built-in Persistent Browser',
+    title: 'Built-in Persistent Browser & Main-Window Split Dock',
     oneLiner:
-      'Persistent-profile Chromium browser (browser_* tools) with snapshot refs, Vault secret fill, and interactive human handoff.',
+      'Persistent-profile Chromium browser (browser_* tools) with an inline main-window split dock, seamless detach/re-dock, snapshot refs, Vault secret fill, and interactive human handoff.',
     detail:
-      'TideHand includes a built-in Chromium browser with persistent named profiles managed in Settings -> Apps -> Local. Prefer connected authenticated MCP integrations when reading or updating supported services instead of automating their web UI. Use browser_open, browser_snapshot, and browser_act (preferring snapshot refs r<rev>:e<N> over CSS selectors). On login walls, captchas, or payment screens, call browser_handoff for human takeover or browser_fill_secret for saved Vault entries instead of asking for passwords in chat.',
+      'TideHand includes a built-in Chromium browser with persistent named profiles managed in Settings -> Apps -> Local. On Desktop, it opens directly inside a resizable right-side main-window split dock (with DOM tabs, URL bar, one-click Human Takeover toggle, seamless detach to a standalone window without reloading or dropping CDP sessions, DPI zoom scaling, and automatic modal occlusion snapshot cover). Prefer connected authenticated MCP integrations when reading or updating supported services instead of automating their web UI. Use browser_open, browser_snapshot, and browser_act (preferring snapshot refs r<rev>:e<N> over CSS selectors). On login walls, captchas, or payment screens, call browser_handoff for human takeover or browser_fill_secret for saved Vault entries instead of asking for passwords in chat.',
   },
   {
     key: 'skills',
@@ -145,12 +145,13 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
   },
   {
     key: 'browser-setup',
-    title: 'Built-in Browser & Persistent Profiles',
-    summary: 'How to enable Built-in Browser, manage persistent profiles, and handle logins.',
-    aliases: ['browser', 'profile', 'login', '浏览器', '登录'],
+    title: 'Built-in Browser Split Dock & Persistent Profiles',
+    summary:
+      'How to enable Built-in Browser, use the main-window split dock, detach windows, manage persistent profiles, and handle logins.',
+    aliases: ['browser', 'dock', 'split', 'profile', 'login', '浏览器', '分屏', '登录'],
     content: [
-      '1. Open Settings -> Apps -> Local Capabilities -> Built-in Browser.',
-      '2. Toggle Built-in Browser on and optionally create named persistent profiles for separate accounts.',
+      '1. Open Settings -> Apps -> Local Capabilities -> Built-in Browser to enable the browser or create named persistent profiles for separate accounts.',
+      '2. Inside a BOT workspace on Desktop, click the globe icon in the top-right header (or any "Open in Embedded Browser" chip) to open the resizable right-side split dock without leaving the conversation; toggle Take over to sign in manually or click Detach to pop out the same live tabs into a standalone window without losing cookies or CDP state.',
       '3. Bind a specific profile or disable Browser per BOT/Flow inside its right-hand Inspector -> Capabilities.',
     ].join('\n'),
   },
@@ -210,25 +211,31 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
   },
   {
     key: 'agent-core-tools',
-    title: 'Background Terminals, Zero-Token Schedule Guards, BYOK Image Gen & Deliverables',
+    title: 'Background Commands, Workspace PTY Terminal, Zero-Token Schedule Guards & Deliverables',
     summary:
-      'Use host-managed background terminals, sandboxed checkScript schedule guards, BYOK image generation, local PDF rendering, HTML preview self-check, and side-task follow-ups.',
+      'Use host-managed background terminals with composer status capsules and local URL chips, an on-demand interactive workspace PTY terminal, sandboxed checkScript schedule guards, BYOK image generation, local PDF rendering, and HTML preview self-check.',
     aliases: [
       'terminal',
+      'pty',
+      'background command',
+      'dev server',
       'checkScript',
       'generate_image',
       'pdf',
       'html_preview',
       'side task',
       '后台终端',
+      '后台命令',
+      '交互终端',
       '生图',
       '预检脚本',
     ],
     content: [
-      '1. Background terminals (terminal_start / terminal_read / terminal_write / terminal_stop) run long-lived builds or dev servers under the same Controlled Shell approval, Seatbelt sandbox, and vaultEnv redaction rules, and clean up automatically when a turn finishes.',
-      '2. Scheduled BOTs support an owner-approved zero-token preRunGuard (mode: "check_script" under <workspace>/scripts/) to skip empty ticks without waking a model, plus schedule_report_failure for structured upstream failure alerts.',
-      '3. generate_image reuses configured OpenAI, Google Gemini, or xAI API keys directly with pixel validation and inline attachment delivery; docs_render_pdf and html_preview render local PDFs and headless layout/console self-checks.',
-      '4. session_history_search supports listing recent turns without a query, session_history_read supports includeWorkSteps for redacted tool step recall, and start_side_task supports readOnly mode paired with message_side_task follow-ups.',
+      '1. Background terminals (terminal_start / terminal_read / terminal_write / terminal_stop) run long-lived builds or dev servers under the same Controlled Shell approval, Seatbelt sandbox, and vaultEnv redaction rules; pass keepAliveAfterRun: true for session-scoped dev servers (up to 4 per session). Active background commands appear in the composer collar with live elapsed duration, 8-line tail output, 5-minute stall hints, Stop controls, and clickable local service URL chips that open directly in the Embedded Browser dock.',
+      '2. On Desktop, users can also open an on-demand interactive workspace PTY terminal drawer (Mod+` or the workspace header terminal button) powered by @lydell/node-pty and @xterm/xterm; it is strictly isolated from AI tools and runs only local user shell input.',
+      '3. Scheduled BOTs support an owner-approved zero-token preRunGuard (mode: "check_script" under <workspace>/scripts/) to skip empty ticks without waking a model, plus schedule_report_failure for structured upstream failure alerts.',
+      '4. generate_image reuses configured OpenAI, Google Gemini, or xAI API keys directly with pixel validation and inline attachment delivery; docs_render_pdf and html_preview render local PDFs and headless layout/console self-checks.',
+      '5. session_history_search supports listing recent turns without a query, session_history_read supports includeWorkSteps for redacted tool step recall, and start_side_task supports readOnly mode paired with message_side_task follow-ups.',
     ].join('\n'),
   },
   {

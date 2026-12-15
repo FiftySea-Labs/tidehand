@@ -1,4 +1,7 @@
 import type {
+  BrowserDockBounds,
+  BrowserDockHostMode,
+  BrowserDockState,
   BrowserProfileBinding,
   BrowserProfileColor,
   BrowserProfileRecord,
@@ -11,6 +14,9 @@ import type { AttachmentMeta, Data, Item, ObjectRef } from '../../shared/host';
 import type { NormalizedImportCookie } from './cookie-import';
 
 export type {
+  BrowserDockBounds,
+  BrowserDockHostMode,
+  BrowserDockState,
   BrowserProfileBinding,
   BrowserProfileColor,
   BrowserProfileRecord,
@@ -93,6 +99,25 @@ export interface BrowserWindowController {
     profile: ResolvedBrowserProfile,
     options?: { url?: string; focus?: boolean; takeover?: BrowserTakeoverState },
   ): Promise<void>;
+  setDockHostWindow?(win: Electron.BrowserWindow | null): void;
+  attachDock?(
+    profile: ResolvedBrowserProfile,
+    options?: {
+      bounds?: BrowserDockBounds;
+      url?: string;
+      visible?: boolean;
+      takeover?: BrowserTakeoverState;
+    },
+  ): Promise<BrowserDockState>;
+  updateDockBounds?(bounds: BrowserDockBounds): BrowserDockState;
+  setDockVisible?(visible: boolean): BrowserDockState;
+  detachDock?(profile?: ResolvedBrowserProfile): Promise<BrowserDockState>;
+  closeDock?(): BrowserDockState;
+  captureDockSnapshot?(): Promise<string | null>;
+  getDockState?(fallbackProfile?: ResolvedBrowserProfile): BrowserDockState;
+  dockNavigate?(action: 'url' | 'back' | 'forward' | 'reload' | 'newTab', url?: string): BrowserDockState;
+  dockSelectTab?(tabId: string): BrowserDockState;
+  dockCloseTab?(tabId: string): BrowserDockState;
   notifyTakeoverState(profileKey: string, state: BrowserTakeoverState): void;
   detachDebuggers?(profileKey: string): void;
   listTabs(profileKey: string): BrowserTabSummary[];
