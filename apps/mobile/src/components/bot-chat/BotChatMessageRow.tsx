@@ -1,6 +1,11 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
+import {
+  buildAssistantFoldSummary,
+  hasVisibleRunActivity,
+  isAssistantMessageCollapsible,
+  shouldShowStreamingWait,
+} from '@tidehand/composer-kit';
 import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   normalizeMessageTriggerMeta,
@@ -285,14 +290,24 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
   );
 
-  const isWaitingLive =
-    isLiveRow && (liveStream?.status === 'waiting_approval' || liveStream?.status === 'waiting_input');
   const hasActivity = Boolean(
     activitySource &&
-      (activitySource.reasoningText || activitySource.steps.length > 0 || (activitySource.stepNotes?.length ?? 0) > 0),
+      hasVisibleRunActivity({
+        reasoning: activitySource.reasoningText,
+        steps: activitySource.steps,
+        stepNotes: activitySource.stepNotes,
+      }),
   );
-  const hasLiveBody = Boolean(rawAssistantText || hasActivity || effectiveUiBlocks.length > 0);
-  const showStreamingWait = Boolean(isLiveRow && !isWaitingLive && !props.hasInlineAttentions && !hasLiveBody);
+  const showStreamingWait = shouldShowStreamingWait({
+    streaming: isLiveRow,
+    runStatus: liveStream?.status,
+    hasVisibleBodyText: Boolean(rawAssistantText.trim()),
+    hasBlockingUiBlock: effectiveUiBlocks.length > 0,
+    hasInlineAttentions: Boolean(props.hasInlineAttentions),
+    reasoning: activitySource?.reasoningText,
+    steps: activitySource?.steps,
+    stepNotes: activitySource?.stepNotes,
+  });
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
   const canShareSelect = !isLiveRow && (displayText.trim().length > 0 || Boolean(msg.attachments?.length));

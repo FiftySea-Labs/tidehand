@@ -6,6 +6,7 @@ export * from './file-presentation';
 export * from './inline-chart';
 export * from './inline-links';
 export * from './latex-to-mathml';
+export * from './live-turn-indicator';
 export * from './local-image-href';
 export * from './long-message';
 export * from './markdown-fences';

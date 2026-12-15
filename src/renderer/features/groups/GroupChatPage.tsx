@@ -1,8 +1,10 @@
 import {
   buildAssistantFoldSummary,
   deriveTurnNavEntries,
+  hasVisibleRunActivity,
   isAssistantMessageCollapsible,
   shouldAutoCollapseUserMessage,
+  shouldShowStreamingWait,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { AttachmentMeta, Run, UiBlock } from '../../../shared/host';
@@ -343,7 +345,11 @@ export function GroupChatPage(props: {
         textLength: msg.text.length,
         attachmentCount: msg.attachments?.length ?? 0,
         uiBlockCount: msg.uiBlocks?.length ?? entry.run?.uiBlocks?.length ?? 0,
-        hasSteps: Boolean(entry.run?.steps?.length || entry.run?.reasoning),
+        hasSteps: hasVisibleRunActivity({
+          reasoning: entry.run?.reasoning,
+          steps: entry.run?.steps,
+          stepNotes: entry.run?.stepNotes,
+        }),
       });
     },
     getItemKey: (index) => unifiedTranscript()[index]?.id ?? `group-row:${index}`,
@@ -765,13 +771,15 @@ export function GroupChatPage(props: {
       });
     });
     const showStreamingWait = () =>
-      Boolean(
-        isStreaming() &&
-          !msg().text.trim() &&
-          !renderableUiBlocks().some((block) => block.kind === 'image_generation') &&
-          !run()?.reasoning?.trim() &&
-          !(run()?.steps?.length ?? 0),
-      );
+      shouldShowStreamingWait({
+        streaming: isStreaming(),
+        runStatus: run()?.status,
+        hasVisibleBodyText: Boolean(msg().text.trim()),
+        hasBlockingUiBlock: renderableUiBlocks().some((block) => block.kind === 'image_generation'),
+        reasoning: run()?.reasoning,
+        steps: run()?.steps,
+        stepNotes: run()?.stepNotes,
+      });
 
     return (
       <article

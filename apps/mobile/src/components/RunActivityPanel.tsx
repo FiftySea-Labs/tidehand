@@ -9,6 +9,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { getLatestStepNoteText, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { extractLatestThinkingSnippet, formatSemanticStepError, formatSemanticStepLabel } from '@tidehand/i18n';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
@@ -99,7 +100,11 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const hasReasoning = trimmedReasoning.length > 0;
   const hasSteps = props.steps.length > 0;
   const stepNotes = props.stepNotes ?? [];
-  const hasStepNotes = stepNotes.length > 0;
+  const hasActivity = hasVisibleRunActivity({
+    reasoning: props.reasoningText,
+    steps: props.steps,
+    stepNotes,
+  });
   const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes, Math.max(0, props.stepOffset ?? 0));
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
@@ -126,8 +131,9 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
     const stepLabel = runningStep
       ? formatSemanticStepLabel({ name: runningStep.name, title: runningStep.title }, props.language)
       : undefined;
-    return extractLatestThinkingSnippet(trimmedReasoning, stepLabel);
-  }, [props.active, runningStep, props.language, trimmedReasoning]);
+    const tickerSource = trimmedReasoning || getLatestStepNoteText(stepNotes);
+    return extractLatestThinkingSnippet(tickerSource, stepLabel);
+  }, [props.active, runningStep, props.language, stepNotes, trimmedReasoning]);
 
   useEffect(() => {
     if (!rawTicker) {
@@ -208,7 +214,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
     scrollRef.current?.scrollToEnd({ animated: !theme.reduceMotion });
   }, [theme.reduceMotion]);
 
-  if (!hasReasoning && !hasSteps && !hasStepNotes) return null;
+  if (!hasActivity) return null;
 
   const summaryLabel = hasSteps
     ? `${translateMobile(props.language, 'chatToolSteps')} (${props.steps.length})`

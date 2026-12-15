@@ -1,4 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
@@ -233,7 +234,11 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         textLength: msg.text.length,
         attachmentCount: msg.attachments?.length ?? 0,
         uiBlockCount: msg.uiBlocks?.length ?? entry.run?.uiBlocks?.length ?? 0,
-        hasSteps: Boolean(entry.run?.steps?.length || entry.run?.reasoning),
+        hasSteps: hasVisibleRunActivity({
+          reasoning: entry.run?.reasoning,
+          steps: entry.run?.steps,
+          stepNotes: entry.run?.stepNotes,
+        }),
       });
     },
     getItemKey: (index) => unifiedItems()[index]?.id ?? `row:${index}`,

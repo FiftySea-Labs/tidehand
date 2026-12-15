@@ -1,3 +1,4 @@
+import { getLatestStepNoteText, hasNonEmptyStepNotes, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import {
   extractLatestThinkingSnippet,
   formatCompactDuration,
@@ -127,10 +128,16 @@ export function MessageSteps(props: {
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
   const steps = () => props.run?.steps ?? [];
   const stepNotes = () => props.run?.stepNotes ?? [];
+  const hasStepNotes = () => hasNonEmptyStepNotes(stepNotes());
   const timeline = createMemo(() => buildStepTimeline(steps(), stepNotes()));
   const declared = () => props.declaredSteps ?? [];
   const hasContent = () =>
-    reasoning().length > 0 || steps().length > 0 || stepNotes().length > 0 || declared().length > 0;
+    hasVisibleRunActivity({
+      reasoning: props.run?.reasoning,
+      steps: props.run?.steps,
+      stepNotes: props.run?.stepNotes,
+      declaredSteps: props.declaredSteps,
+    });
   const duration = () => formatDuration(props.run?.startedAt ?? props.run?.createdAt, props.run?.endedAt);
   const isLiveThinking = () => Boolean(props.active) && reasoning().length > 0 && !props.hasFinalText;
 
@@ -201,7 +208,8 @@ export function MessageSteps(props: {
     if (!props.active) return '';
     const running = runningStep();
     const stepLabel = running ? formatSemanticStepLabel(running, language()) : undefined;
-    return extractLatestThinkingSnippet(reasoning(), stepLabel);
+    const tickerSource = reasoning() || getLatestStepNoteText(stepNotes());
+    return extractLatestThinkingSnippet(tickerSource, stepLabel);
   });
 
   createEffect(liveTickerCandidate, (next) => {
@@ -279,7 +287,7 @@ export function MessageSteps(props: {
       }
     } else if (declared().length > 0) {
       parts.push(t('desktop.execution.plannedStepsCount', { count: declared().length }));
-    } else if (stepNotes().length > 0 && parts.length === 0) {
+    } else if (hasStepNotes() && parts.length === 0) {
       parts.push(
         props.active
           ? t('desktop.execution.thinking')

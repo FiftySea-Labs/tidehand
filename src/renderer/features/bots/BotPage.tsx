@@ -581,7 +581,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const last = items.at(-1);
       const interimLen = interim().length;
       const run = activeRun();
-      const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
+      const streamingMarker = run
+        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
+        : '';
       olderReclaim.sync({
         olderCount: older().length,
         totalMessageCount: items.length,

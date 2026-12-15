@@ -262,7 +262,9 @@ export function SecondarySessionPane(props: {
       const last = items.at(-1);
       const interimLen = interim().length;
       const run = activeRun();
-      const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
+      const streamingMarker = run
+        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
+        : '';
       return {
         sessionKey: `${props.bot.id}:${props.sessionId}`,
         count: items.length + (interimLen > 0 || run ? 1 : 0),

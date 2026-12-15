@@ -10,6 +10,7 @@ import {
   isAssistantMessageCollapsible,
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
+  shouldShowStreamingWait,
 } from '@tidehand/composer-kit';
 import {
   buildOpenMapsActionForLocation,
@@ -658,15 +659,17 @@ export function MessageItem(props: {
     props.streaming
       ? props.message.text
       : formatLocalizedSystemNotice(props.message.text, props.message.systemNotice, language());
-  const hasVisibleBodyText = () => Boolean(props.streaming ? props.message.text : props.message.text.trim());
+  const hasVisibleBodyText = () => Boolean(props.message.text.trim());
   const showStreamingWait = () =>
-    Boolean(
-      props.streaming &&
-        !props.message.text &&
-        !uiBlocks().some((block) => block.kind === 'image_generation') &&
-        !props.run?.reasoning?.trim() &&
-        !(props.run?.steps?.length ?? 0),
-    );
+    shouldShowStreamingWait({
+      streaming: Boolean(props.streaming),
+      runStatus: props.run?.status,
+      hasVisibleBodyText: hasVisibleBodyText(),
+      hasBlockingUiBlock: uiBlocks().some((block) => block.kind === 'image_generation'),
+      reasoning: props.run?.reasoning,
+      steps: props.run?.steps,
+      stepNotes: props.run?.stepNotes,
+    });
   const canShareAssistant = () => Boolean(assistantDisplayText().trim() || props.message.attachments?.length);
   const isAssistantShareSelecting = () => Boolean(props.shareSelectMode && !props.streaming && canShareAssistant());
 
