@@ -1,19 +1,23 @@
 ---
 
 name: TideHand BOT Orchestrator
-description: Manage BOT lifecycle, avatars, groups, synchronous delegation, async background tasks, side threads, and multi-BOT group chats.
+description: Manage BOT lifecycle, avatars, groups, ephemeral dynamic subagents, synchronous delegation, async background tasks, side threads, and multi-BOT group chats.
 ---
 
 # TideHand BOT Orchestrator
 
-Use this Skill when creating/updating BOTs or coordinating work across multiple specialist BOTs and parallel side threads.
+Use this Skill when creating/updating BOTs or coordinating work across ephemeral subagents, parallel side threads, and persistent specialist BOTs.
 
 ## Choosing the Right Collaboration Pattern
 
-1. **Short specialist subtask needed before replying** → `delegate_to_bot` (synchronous, cycle & depth ≤ 3 protected; pass `attachmentPaths` for controlled cross-BOT file handoff instead of raw workspace paths).
-2. **Long-running specialist work that should not block this reply** → `start_bot_task` (also supports `attachmentPaths`), monitor live runtime state / redacted `pendingAttentions` via `get_bot_task` or `get_bot`, and cancel via `cancel_bot_task` (results automatically wake back into the conversation).
-3. **Up to 4 independent parallel research angles on THIS same BOT** → `start_side_task` (isolated side threads, non-nested; supports `readOnly: true` + `maxOutputChars` for lightweight read-only research) and `message_side_task` to send follow-up instructions to active or settled side tasks on the same thread. For long-running dev servers or builds beyond `run_shell`'s 120s synchronous cap, use the deferred `terminal_start` / `terminal_read` / `terminal_write` / `terminal_stop` tools. For recalling past turns or redacted tool steps, use `session_history_search` (empty query lists recent turns) and `session_history_read({ includeWorkSteps: true })`.
-4. **Multi-BOT discussion where the user wants multiple personas in one thread** → `manage_group_chat`.
+1. **Ephemeral specialist subagent(s) with custom role, focused instructions, and narrowed tools** → `run_subagent` (owner 1:1 only; non-nested `MAX_SUBAGENT_DEPTH = 1`; leaves zero persistent BOTs or chat sessions).
+   - Pick a built-in preset (`researcher`, `reviewer`, `planner`, `worker`) or supply an ad-hoc `role` + `instructions` + `toolProfile` (`none`, `web_only`, `workspace_read`, `research`, `workspace_write`, `inherit`) and optional `allowedTools` / `disallowedTools`.
+   - Use `tasks[]` (up to 6 items, up to 4 active concurrently shared with side threads) to fan out independent specialist angles in parallel; default `mode: "sync"` returns budget-balanced aggregated results in the same turn (synchronous approvals bubble to the parent chat), while `mode: "async"` runs in the background (fail-closed on interactive approvals) and wakes the conversation on completion.
+   - Use `modelTier` (`"subagent_default"` → Settings Subagent slot, `"fast"` → Auxiliary slot, `"inherit"` → parent model) and optional `effort` (`low` / `medium` / `high`); `maxSteps` enforces a soft wrap-up summary before hard cutoff, and Plan Mode restricts subagents strictly to read-only profiles.
+2. **Resumable background copy of THIS same BOT (same persona, memory, and multi-turn follow-ups)** → `start_side_task` (up to 4 concurrent active children per conversation shared with `run_subagent`, non-nested; supports `readOnly: true` + `maxOutputChars` and inherits Plan Mode) paired with `message_side_task` (`steer` / `queue` / `resume`). For long-running dev servers or builds beyond `run_shell`'s 120s synchronous cap, use `terminal_start` / `terminal_read` / `terminal_write` / `terminal_stop`. For recalling past turns or redacted tool steps, use `session_history_search` and `session_history_read({ includeWorkSteps: true })`.
+3. **Short persistent specialist subtask needed before replying** → `delegate_to_bot` (synchronous, cycle & depth ≤ 3 protected; pass `attachmentPaths` for controlled cross-BOT file handoff instead of raw workspace paths).
+4. **Long-running persistent specialist work that should not block this reply** → `start_bot_task` (also supports `attachmentPaths`; async runs fail closed on interactive approvals), monitor live runtime state / redacted `pendingAttentions` via `get_bot_task` or `get_bot`, and cancel via `cancel_bot_task` (results automatically wake back into the conversation).
+5. **Multi-BOT discussion where the user wants multiple personas in one thread** → `manage_group_chat`.
 
 ## BOT Lifecycle & Self-Profile Management
 

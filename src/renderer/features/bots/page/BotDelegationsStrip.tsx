@@ -32,31 +32,41 @@ export function BotDelegationsStrip(props: BotDelegationsStripProps) {
         <Show when={props.open}>
           <ul class="queue-list delegations-list">
             <For each={props.tasks}>
-              {(task) => (
-                <li class="queue-item">
-                  <span class="queue-item-text">
-                    <strong>{task.targetBotName}</strong> · {formatInlinePreviewText(task.requestSummary)}
-                  </span>
-                  <div class="queue-item-actions">
-                    <a
-                      class="mini-icon-btn"
-                      href={href(`runs/${task.childRunId}`)}
-                      title={t('desktop.bots.viewDetails')}
-                    >
-                      <Icon name="next" />
-                    </a>
-                    <button
-                      type="button"
-                      class="mini-icon-btn danger"
-                      disabled={props.pending}
-                      title={t('desktop.bots.stopDelegation')}
-                      onClick={() => props.onCancelTask(task.id)}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </div>
-                </li>
-              )}
+              {(task) => {
+                const kindLabel = () =>
+                  task.taskKind === 'subagent'
+                    ? t('desktop.bots.taskKind.subagent')
+                    : task.taskKind === 'side_task'
+                      ? t('desktop.bots.taskKind.sideTask')
+                      : t('desktop.bots.taskKind.delegation');
+                const title = () => task.subagentRole || task.targetBotName;
+                const detail = () => formatInlinePreviewText(task.currentStepSummary || task.requestSummary);
+                return (
+                  <li class="queue-item">
+                    <span class="queue-item-text">
+                      <span class="muted">{kindLabel()}</span> · <strong>{title()}</strong> · {detail()}
+                    </span>
+                    <div class="queue-item-actions">
+                      <a
+                        class="mini-icon-btn"
+                        href={href(`runs/${task.childRunId}`)}
+                        title={t('desktop.bots.viewDetails')}
+                      >
+                        <Icon name="next" />
+                      </a>
+                      <button
+                        type="button"
+                        class="mini-icon-btn danger"
+                        disabled={props.pending}
+                        title={t('desktop.bots.stopDelegation')}
+                        onClick={() => props.onCancelTask(task.id)}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>

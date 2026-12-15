@@ -63,15 +63,20 @@ import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from '
 import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts } from './memory-read-collector';
 import type { createScheduleDigestStore } from './schedule-digests';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
+import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
   formatRuntimeEnvironmentContext,
+  isInternalProactiveReflectionRun,
+  resolveBotRunSessionId,
   type Bot,
   type Message,
   type Session,
   type SessionSyncWatermark,
 } from './types';
+
+export { isInternalProactiveReflectionRun, resolveBotRunSessionId };
 
 export type OnProactiveSettle = (run: Run, options?: { hasDeliverableAttachments?: boolean }) => ProactiveSettleOutcome;
 
@@ -92,26 +97,6 @@ export interface BotRunLifecycleDeps {
   onProactiveSettle?: OnProactiveSettle;
   getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   turnContextSessions?: TurnContextSessionStore;
-}
-
-export function isInternalProactiveReflectionRun(run: Pick<Run, 'request'>): boolean {
-  return (
-    run.request.trigger === 'proactive' &&
-    (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
-  );
-}
-
-export function resolveBotRunSessionId(run: Pick<Run, 'request'>): string | undefined {
-  if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()) {
-    return run.request.target.sessionId.trim();
-  }
-  if (isInternalProactiveReflectionRun(run)) {
-    const inputSessionId = run.request.input?.sessionId;
-    if (typeof inputSessionId === 'string' && inputSessionId.trim()) return inputSessionId.trim();
-    const originSessionId = run.request.origin?.sourceSessionId;
-    if (typeof originSessionId === 'string' && originSessionId.trim()) return originSessionId.trim();
-  }
-  return undefined;
 }
 
 export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
@@ -145,6 +130,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
   async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
+    if (isEphemeralSubagentRun(run))
+      return prepareEphemeralSubagentRun({ store, run, bot, dataRoot, aclStore, getCapabilityProbes });
     const isInternalReflection = isInternalProactiveReflectionRun(run);
     let session = getSession(bot.id, text(resolveBotRunSessionId(run), 'sessionId', 200), true);
     if (!isInternalReflection) {
@@ -976,6 +963,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       });
     }
     recordScheduleGuard();
+    if (isEphemeralSubagentRun(run)) {
+      settleEphemeralSubagentRun({ store, run, stagedAttachments, patchRun });
+      return runPatch;
+    }
     const sessionId = run.request.target.sessionId;
     const session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
     if (!session || session.botId !== run.request.executor.id || store.get(STORE_TABLES.messages, 'run:' + run.id))

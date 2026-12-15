@@ -100,11 +100,18 @@ export function resolveAttentionRunLineage(
   for (const hopRun of orderedRuns) {
     const exec = hopRun.request.executor;
     if (exec.kind !== 'bot' && exec.kind !== 'flow') continue;
+    const subagentRole =
+      hopRun.request.origin?.ephemeralSubagent === true &&
+      typeof hopRun.request.origin?.subagentRole === 'string' &&
+      hopRun.request.origin.subagentRole.trim().length > 0
+        ? hopRun.request.origin.subagentRole.trim()
+        : undefined;
     delegationChain.push({
       kind: exec.kind,
       id: exec.id,
-      name: resolveExecutorName(store, exec),
+      name: subagentRole ?? resolveExecutorName(store, exec),
       runId: hopRun.id,
+      ...(subagentRole ? { subagentRole } : {}),
     });
   }
 

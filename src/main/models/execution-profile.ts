@@ -214,7 +214,9 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.readOnlyOnly === true;
   const forcedStrict =
     run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
-    meta.toolExecutionMode === 'host_controlled_strict';
+    meta.toolExecutionMode === 'host_controlled_strict' ||
+    (run.request.origin?.ephemeralSubagent === true &&
+      (run.request.origin?.mountWorkspace === false || run.request.origin?.subagentHasCustomToolFilter === true));
 
   const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
 

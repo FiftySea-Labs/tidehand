@@ -51,35 +51,48 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
   const { run, prepared } = execution;
   const settings = store.get(TABLE.settings, 'role-defaults');
   if (!settings || run.request.modelOverride) return;
+  const origin = run.request.origin ?? {};
+  const subagentTier = typeof origin.subagentModelTier === 'string' ? origin.subagentModelTier : undefined;
+  if (subagentTier === 'inherit') return;
+  const explicitSubagentEffort =
+    typeof origin.subagentEffort === 'string' && origin.subagentEffort.trim().length > 0
+      ? origin.subagentEffort.trim()
+      : undefined;
   const isAuxiliary =
     run.request.trigger === 'memory_review' ||
     run.request.trigger === 'memory_curation' ||
     run.request.trigger === 'flow_retrospective';
   const isChild = run.request.trigger === 'object_call';
   if (!isAuxiliary && !isChild) return;
+  const auxList = Array.isArray(settings.auxiliary) ? settings.auxiliary : [];
   const slots: unknown[] = isAuxiliary
-    ? Array.isArray(settings.auxiliary)
-      ? settings.auxiliary
-      : []
-    : [settings.subagent];
+    ? auxList
+    : subagentTier === 'fast'
+      ? [...auxList, settings.subagent]
+      : [settings.subagent];
   if (!slots.some(Boolean)) return;
 
   const candidates: Route['candidates'] = [];
   const unique = new Set<string>();
+  let resolvedRouteEffort: string | undefined = explicitSubagentEffort;
   for (const value of slots) {
     if (!value) continue;
     try {
       const selection = parseSelection(value);
       const result = resolve(store, selection, { allowFreshRoute: false, tools: prepared.requiresTools });
+      const slotEffort = selection.effort ?? result.effective?.effort;
+      if (!resolvedRouteEffort && slotEffort) resolvedRouteEffort = slotEffort;
       for (const item of result.candidates) {
         if (item.status !== 'eligible' || !item.connection || !item.model) continue;
         const dedupeKey = `${item.connection.id}:${item.model.modelId}`;
         if (unique.has(dedupeKey)) continue;
         unique.add(dedupeKey);
+        const candidateEffort = explicitSubagentEffort ?? slotEffort ?? item.effort;
         candidates.push({
           connectionId: item.connection.id,
           modelId: item.model.modelId,
           enabled: true,
+          ...(candidateEffort ? { effort: candidateEffort } : {}),
         });
       }
     } catch {
@@ -93,8 +106,28 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
     name: isAuxiliary ? 'Auxiliary models' : 'Subagent',
     kind: 'modelRoute',
     strategy: 'order',
+    ...(resolvedRouteEffort ? { effort: resolvedRouteEffort } : {}),
     candidates,
     enabled: true,
     autoFallback: true,
   };
+}
+
+export function selectionForHostedRole(hostedRole: Route | undefined, baseSelection: ModelSelection): ModelSelection {
+  if (!hostedRole) return baseSelection;
+  return {
+    kind: 'modelRoute',
+    routeId: hostedRole.id,
+    ...(hostedRole.effort ? { effort: hostedRole.effort } : {}),
+  };
+}
+
+export function resolveHostedRoleSelection(
+  store: Store,
+  configured: unknown,
+  execution: Execution,
+): { hostedRole: Route | undefined; selection: ModelSelection } {
+  const baseSelection = parseSelection(configured);
+  const hostedRole = roleRoute(store, baseSelection, execution);
+  return { hostedRole, selection: selectionForHostedRole(hostedRole, baseSelection) };
 }

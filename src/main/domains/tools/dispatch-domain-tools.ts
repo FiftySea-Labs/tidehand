@@ -38,6 +38,7 @@ import type { ToolExecutionContext } from '../../tools/types';
 import { ASK_USER_SPEC, executeAskUser, executeWithdrawAskUser, WITHDRAW_ASK_USER_SPEC } from '../ask-user-tool';
 import { CAPTURE_SCREEN_SPEC, executeCaptureScreen } from '../screen-capture-tool';
 import { BOT_COLLAB_TOOL_NAMES, executeBotCollabTool } from '../bot-collab-tools';
+import { executeRunSubagentTool, RUN_SUBAGENT_SPEC } from '../subagents';
 import { BOT_LIFECYCLE_TOOL_NAMES, executeBotLifecycleTool } from '../bot-lifecycle-tools';
 import { CHANNEL_OUTBOUND_TOOL_NAMES, executeChannelOutboundTool } from '../channel-outbound-tools';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
@@ -104,6 +105,7 @@ export interface DomainToolDispatchDeps {
   name: string;
   input: Data;
   intent: () => void;
+  consumeSubagentStepLimitFlag?: (childRunId: string) => boolean;
 }
 
 export type DomainToolDispatchResult = { handled: true; result: unknown } | { handled: false };
@@ -530,6 +532,25 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
 
   if (name === FLOW_REQUEST_APPROVAL_SPEC.name) {
     return { handled: true, result: await executeFlowRequestApproval(execution, input, intent) };
+  }
+
+  if (name === RUN_SUBAGENT_SPEC.name) {
+    if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    const result = await executeRunSubagentTool({
+      store,
+      runs,
+      bots: extras.bots,
+      attachments: extras.attachments,
+      activeGrants: effectiveReadGrants,
+      dataRoot: extras.dataRoot,
+      execution,
+      key,
+      input,
+      intent,
+      principalPolicy: runPolicy,
+      consumeStepLimitFlag: deps.consumeSubagentStepLimitFlag,
+    });
+    return { handled: true, result };
   }
 
   if (BOT_COLLAB_TOOL_NAMES.has(name)) {

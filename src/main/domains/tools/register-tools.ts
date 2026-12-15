@@ -61,6 +61,7 @@ import {
   START_BOT_TASK_SPEC,
   START_SIDE_TASK_SPEC,
 } from '../bot-collab-tools';
+import { isSubagentToolAllowed, readSubagentRuntimePolicy, RUN_SUBAGENT_SPEC } from '../subagents';
 import {
   ARCHIVE_BOT_SPEC,
   CREATE_BOT_SPEC,
@@ -256,6 +257,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   });
 
   const isReadOnlyRun = run.request.origin?.readOnlyOnly === true;
+  const subagentPolicy = readSubagentRuntimePolicy(run.request.origin);
   const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && isReadOnlyRun;
   const isReadOnlySpecAllowed = (spec: BuiltinToolSpec): boolean => {
     if (!isReadOnlyRun) return true;
@@ -275,12 +277,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       spec.name !== DELEGATE_TO_BOT_SPEC.name &&
       spec.name !== START_BOT_TASK_SPEC.name &&
       spec.name !== START_SIDE_TASK_SPEC.name &&
-      spec.name !== MESSAGE_SIDE_TASK_SPEC.name
+      spec.name !== MESSAGE_SIDE_TASK_SPEC.name &&
+      spec.name !== RUN_SUBAGENT_SPEC.name
     );
   };
 
   const registerSpec = (spec: BuiltinToolSpec) => {
     if (!isReadOnlySpecAllowed(spec)) return;
+    if (subagentPolicy && !isSubagentToolAllowed({ policy: subagentPolicy, toolName: spec.name, spec })) return;
     allBuiltinSpecs.push(spec);
     if (spec.exposure === 'deferred') {
       deferredSpecs.push(spec);
@@ -379,6 +383,9 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             if (!isReadOnlyRun) {
               registerSpec(START_SIDE_TASK_SPEC);
               registerSpec(MESSAGE_SIDE_TASK_SPEC);
+              if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+                registerSpec(RUN_SUBAGENT_SPEC);
+              }
             }
             for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
           }
@@ -563,7 +570,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           nonOwnerRun: nonOwner,
           isNativeGroupChat: isNativeGroupChatRun(run),
         });
-      if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun) {
+      if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun && !subagentPolicy) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
         const defaultOptOutComputerUse =
           (run.request.executor.kind === 'bot' || trustedFlowOptOut) && !isComputerUseOptedOut(run.request.executor);
@@ -589,7 +596,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               annotations: item.tool.annotations,
               riskEscalated: item.tool.riskEscalated === true,
             })) &&
-          (!isReadOnlyRun || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
+          (!isReadOnlyRun || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)) &&
+          (!subagentPolicy ||
+            isSubagentToolAllowed({
+              policy: subagentPolicy,
+              toolName: item.tool.qualifiedName,
+              mcpTool: item.tool,
+            })),
       );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
       const readOnlySafeMcpToolNames: string[] = [];

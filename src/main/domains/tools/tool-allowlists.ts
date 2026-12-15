@@ -10,6 +10,7 @@ import {
 import { isComputerToolName } from '../../integrations/computer-use';
 import { isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import { MANAGE_GROUP_CHAT_SPEC } from '../bot-collab-tools';
+import { isRunSubagentPayloadReadOnly, RUN_SUBAGENT_SPEC } from '../subagents/schema';
 import { CHANNEL_LIST_TARGETS_SPEC, CHANNEL_OUTBOUND_TOOL_NAMES } from '../channel-outbound-tools';
 import { OFFICE_DOCS_TOOL_NAMES, OFFICE_DOCS_TOOL_SPECS } from '../office-docs-tools';
 import { VAULT_LIST_SPEC } from '../secret-handoff-tools';
@@ -130,6 +131,10 @@ export function isPlanModeReadOnlyTool(
     (toolName === SESSION_MANAGE_SPEC.name || toolName === MANAGE_GROUP_CHAT_SPEC.name) &&
     options?.input?.action === 'list';
   if (isReadOnlyManageAction) return true;
+
+  if (toolName === RUN_SUBAGENT_SPEC.name && isRunSubagentPayloadReadOnly(options?.input)) {
+    return true;
+  }
 
   const isReadOnlyBrowserAct =
     toolName === BROWSER_ACT_SPEC.name &&

@@ -12,6 +12,7 @@ import type { ImageAnnotationSummary } from './image-annotation';
 import type { OutputLimitDetails } from './models/output-limit';
 import type { OsPermissionErrorContext } from './system-permissions';
 import type { KnownStoreTable, StoreTableRecordMap } from './store-tables';
+import type { RunStepSubagentMeta } from './subagents';
 
 export type Data = Record<string, unknown>;
 export type Item = Data & { id: string; version?: number };
@@ -415,6 +416,7 @@ export type RunStep = {
   outputTruncated?: boolean;
   error?: string;
   errorDetail?: string;
+  subagent?: RunStepSubagentMeta;
 };
 
 export type RunStepNote = {

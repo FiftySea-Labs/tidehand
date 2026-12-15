@@ -12,6 +12,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { SubagentStepsGroup } from './SubagentStepsGroup';
 import {
   nextStepsOverrideOnToggle,
   resolveStepsOpenState,
@@ -33,14 +34,35 @@ export interface StepOutcomeRecord {
   error?: string;
 }
 
-type StepTimelineEntry = { kind: 'note'; id: string; text: string } | { kind: 'step'; id: string; step: RunStep };
+type StepTimelineEntry =
+  | { kind: 'note'; id: string; text: string }
+  | { kind: 'step'; id: string; step: RunStep }
+  | { kind: 'subagent_group'; id: string; steps: RunStep[] };
+
+function appendStepToTimeline(out: StepTimelineEntry[], step: RunStep): void {
+  const batchId = step.kind === 'child_run' ? step.subagent?.batchId : undefined;
+  if (batchId) {
+    const existing = out.find(
+      (entry): entry is Extract<StepTimelineEntry, { kind: 'subagent_group' }> =>
+        entry.kind === 'subagent_group' && entry.id === `subagent-group:${batchId}`,
+    );
+    if (existing) {
+      existing.steps.push(step);
+      return;
+    }
+    out.push({ kind: 'subagent_group', id: `subagent-group:${batchId}`, steps: [step] });
+    return;
+  }
+  out.push({ kind: 'step', id: `step:${step.id}`, step });
+}
 
 function buildStepTimeline(steps: readonly RunStep[], notes: readonly RunStepNote[]): StepTimelineEntry[] {
+  const out: StepTimelineEntry[] = [];
   if (notes.length === 0) {
-    return steps.map((step) => ({ kind: 'step', id: `step:${step.id}`, step }));
+    for (const step of steps) appendStepToTimeline(out, step);
+    return out;
   }
   const sortedNotes = [...notes].sort((a, b) => a.afterStepCount - b.afterStepCount || a.createdAt - b.createdAt);
-  const out: StepTimelineEntry[] = [];
   let noteIdx = 0;
   for (let i = 0; i < steps.length; i += 1) {
     while (noteIdx < sortedNotes.length && sortedNotes[noteIdx]!.afterStepCount <= i) {
@@ -48,8 +70,7 @@ function buildStepTimeline(steps: readonly RunStep[], notes: readonly RunStepNot
       const text = note.text.trim();
       if (text) out.push({ kind: 'note', id: `note:${note.id}`, text });
     }
-    const step = steps[i]!;
-    out.push({ kind: 'step', id: `step:${step.id}`, step });
+    appendStepToTimeline(out, steps[i]!);
   }
   while (noteIdx < sortedNotes.length) {
     const note = sortedNotes[noteIdx++]!;
@@ -365,43 +386,53 @@ export function MessageSteps(props: {
                 <For each={timeline()} keyed={(entry) => entry.id}>
                   {(entryAccessor) => (
                     <Show
-                      when={entryAccessor().kind === 'step'}
+                      when={entryAccessor().kind === 'subagent_group'}
                       fallback={
-                        <li class="step-note-row">
-                          <p class="step-note-text">
-                            {(() => {
-                              const e = entryAccessor();
-                              return e.kind === 'note' ? e.text : '';
-                            })()}
-                          </p>
-                        </li>
+                        <Show
+                          when={entryAccessor().kind === 'step'}
+                          fallback={
+                            <li class="step-note-row">
+                              <p class="step-note-text">
+                                {(() => {
+                                  const e = entryAccessor();
+                                  return e.kind === 'note' ? e.text : '';
+                                })()}
+                              </p>
+                            </li>
+                          }
+                        >
+                          {(() => {
+                            const e = entryAccessor();
+                            const step = e.kind === 'step' ? e.step : undefined;
+                            if (!step) return null;
+                            return (
+                              <li class={`step-row step-${step.status}`}>
+                                <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
+                                <span class="step-copy">
+                                  <span class="step-row-head">
+                                    <strong>{formatSemanticStepLabel(step, language())}</strong>
+                                    <Show when={step.startedAt && step.endedAt}>
+                                      <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
+                                    </Show>
+                                  </span>
+                                  <Show when={step.summary}>
+                                    <small class="muted">{step.summary}</small>
+                                  </Show>
+                                  <Show when={step.error && step.status !== 'confirmed'}>
+                                    <small class="step-error">
+                                      {formatSemanticStepError(step.error, step.errorDetail, language())}
+                                    </small>
+                                  </Show>
+                                </span>
+                              </li>
+                            );
+                          })()}
+                        </Show>
                       }
                     >
                       {(() => {
                         const e = entryAccessor();
-                        const step = e.kind === 'step' ? e.step : undefined;
-                        if (!step) return null;
-                        return (
-                          <li class={`step-row step-${step.status}`}>
-                            <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
-                            <span class="step-copy">
-                              <span class="step-row-head">
-                                <strong>{formatSemanticStepLabel(step, language())}</strong>
-                                <Show when={step.startedAt && step.endedAt}>
-                                  <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
-                                </Show>
-                              </span>
-                              <Show when={step.summary}>
-                                <small class="muted">{step.summary}</small>
-                              </Show>
-                              <Show when={step.error && step.status !== 'confirmed'}>
-                                <small class="step-error">
-                                  {formatSemanticStepError(step.error, step.errorDetail, language())}
-                                </small>
-                              </Show>
-                            </span>
-                          </li>
-                        );
+                        return e.kind === 'subagent_group' ? <SubagentStepsGroup steps={e.steps} /> : null;
                       })()}
                     </Show>
                   )}

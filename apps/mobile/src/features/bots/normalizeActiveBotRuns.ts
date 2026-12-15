@@ -1,4 +1,5 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
+import { extractMobileSubagentMeta, type MobileStepSubagentMeta } from './subagentStepMeta';
 import type { MobileHydratedActiveRun, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
 import { extractRunTriggerMetadata } from './run-event-reducer';
 
@@ -39,23 +40,37 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
           ? obj.sessionId.trim()
           : undefined;
     const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
-    const steps: Array<{ id: string; title: string; status: string; summary?: string }> = [];
+    const steps: Array<{
+      id: string;
+      name?: string;
+      title: string;
+      status: string;
+      summary?: string;
+      subagent?: MobileStepSubagentMeta;
+    }> = [];
     for (let i = 0; i < rawSteps.length; i += 1) {
       const s = rawSteps[i];
       if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
       const row = s as Record<string, unknown>;
       const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `step-${i}`;
+      const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : undefined;
       const title =
         typeof row.label === 'string' && row.label.trim()
           ? row.label.trim()
           : typeof row.title === 'string' && row.title.trim()
             ? row.title.trim()
-            : typeof row.name === 'string' && row.name.trim()
-              ? row.name.trim()
-              : 'Step';
+            : (name ?? 'Step');
       const stepStatus = typeof row.status === 'string' && row.status.trim() ? row.status.trim() : 'running';
       const summary = typeof row.summary === 'string' && row.summary.trim() ? row.summary : undefined;
-      steps.push({ id, title, status: stepStatus, ...(summary ? { summary } : {}) });
+      const subagent = extractMobileSubagentMeta(row.subagent);
+      steps.push({
+        id,
+        ...(name ? { name } : {}),
+        title,
+        status: stepStatus,
+        ...(summary ? { summary } : {}),
+        ...(subagent ? { subagent } : {}),
+      });
     }
     const rawStepNotes = Array.isArray(obj.stepNotes) ? obj.stepNotes : [];
     const stepNotes: MobileRunStepNote[] = [];

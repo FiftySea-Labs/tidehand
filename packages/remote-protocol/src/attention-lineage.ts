@@ -3,6 +3,7 @@ export interface AttentionDelegationHop {
   id: string;
   name: string;
   runId: string;
+  subagentRole?: string;
 }
 
 export interface AttentionLineageScope {
@@ -50,8 +51,9 @@ export function getAttentionDelegationChain(item: AttentionLineageLike): Attenti
     const id = asNonEmptyString(obj.id);
     const name = asNonEmptyString(obj.name);
     const runId = asNonEmptyString(obj.runId);
+    const subagentRole = asNonEmptyString(obj.subagentRole);
     if (kind && id && name && runId) {
-      out.push({ kind, id, name, runId });
+      out.push({ kind, id, name, runId, ...(subagentRole ? { subagentRole } : {}) });
     }
   }
   return out;

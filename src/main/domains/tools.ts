@@ -67,6 +67,7 @@ import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
 import { truncateUtf8Safe } from '../runtime/attention-presenter';
 import { START_BOT_TASK_SPEC, START_SIDE_TASK_SPEC } from './bot-collab-tools';
+import { isSubagentToolAllowed, readSubagentRuntimePolicy, RUN_SUBAGENT_SPEC, SubagentStepLimiter } from './subagents';
 import { digest, terminal } from './common';
 import { executeHttpRequest, HTTP_REQUEST_SPEC } from './http-request-tool';
 import type { createMcp } from './mcp';
@@ -219,6 +220,7 @@ export function createTools(
       store.emitScopeChange?.('terminals:changed', false);
     },
   });
+  const subagentStepLimiter = new SubagentStepLimiter();
   const buildExecutionContext = (execution: Execution): ToolExecutionContext => {
     const run = execution.run;
     const principalPolicy = resolveRunPolicy(run);
@@ -419,7 +421,8 @@ export function createTools(
           name !== INVOKE_BOT_SPEC.name &&
           name !== DELEGATE_TO_BOT_SPEC.name &&
           name !== START_BOT_TASK_SPEC.name &&
-          name !== START_SIDE_TASK_SPEC.name);
+          name !== START_SIDE_TASK_SPEC.name &&
+          name !== RUN_SUBAGENT_SPEC.name);
       if (!isReadOnlyAllowed) {
         throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
           toolName: name,
@@ -427,6 +430,24 @@ export function createTools(
             ? 'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.'
             : 'This run is restricted to read-only tools.',
         });
+      }
+    }
+
+    // Ephemeral dynamic subagent runtime tool policy & soft/hard step budget circuit breaker
+    const subagentPolicy = readSubagentRuntimePolicy(execution.run.request.origin);
+    if (subagentPolicy) {
+      const spec = getPreparedToolIndex(execution)?.byName.get(name);
+      const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
+      if (!isSubagentToolAllowed({ policy: subagentPolicy, toolName: name, spec, mcpTool: mcpFound?.tool })) {
+        throw new HostError('SUBAGENT_TOOL_FORBIDDEN', {
+          toolName: name,
+          toolProfile: subagentPolicy.toolProfile,
+        });
+      }
+      const stepLimitReply = subagentStepLimiter.checkBeforeTool(execution.run, name);
+      if (stepLimitReply) {
+        intent();
+        return stepLimitReply;
       }
     }
 
@@ -776,6 +797,7 @@ export function createTools(
       name,
       input,
       intent,
+      consumeSubagentStepLimitFlag: (childRunId) => subagentStepLimiter.consumeReachedFlag(childRunId),
     });
     if (domainResult.handled) {
       return domainResult.result;

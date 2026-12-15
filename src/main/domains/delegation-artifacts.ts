@@ -224,7 +224,15 @@ export function mirrorChildDeliverablesToCaller(params: {
   if (!attachments) return { artifacts: [], mirroredMetas: [] };
 
   const childMessage = store.get<Item & { attachments?: AttachmentMeta[] }>(STORE_TABLES.messages, `run:${childRunId}`);
-  const deliverables = Array.isArray(childMessage?.attachments) ? childMessage.attachments : [];
+  const childRunRecord = store.get<Item & { result?: { deliverableAttachments?: AttachmentMeta[] } }>(
+    STORE_TABLES.runs,
+    childRunId,
+  );
+  const deliverables = Array.isArray(childMessage?.attachments)
+    ? childMessage.attachments
+    : Array.isArray(childRunRecord?.result?.deliverableAttachments)
+      ? childRunRecord.result.deliverableAttachments
+      : [];
   if (deliverables.length === 0) return { artifacts: [], mirroredMetas: [] };
 
   const callerOwner = { kind: 'bot' as const, id: callerBotId };
