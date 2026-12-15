@@ -3,9 +3,7 @@ import {
   deriveTurnNavEntries,
   isAssistantMessageCollapsible,
   shouldAutoCollapseUserMessage,
-  type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { AttachmentMeta, Run, UiBlock } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
@@ -20,7 +18,7 @@ import {
 } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
-import { clearManualMarkUnreadSuppression, useForegroundAutoMarkRead } from '../../app/unread-suppression';
+import { useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
@@ -55,7 +53,7 @@ import {
   type A2uiUserAction,
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
-import { dispatchGroupA2uiAction } from './group-chat-actions';
+import { dispatchGroupA2uiAction, routingReasonLabel } from './group-chat-actions';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
@@ -69,6 +67,8 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { MentionInlineText } from '../bots/MentionInlineText';
 import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
+import { isOptimisticMessageId } from '../bots/page/optimistic-send';
+import { createGroupOptimisticSend } from './createGroupOptimisticSend';
 import {
   createDesktopGroupRunStreamHold,
   projectGroupTranscriptWithStreams,
@@ -83,29 +83,11 @@ import {
   type GroupChat,
   type GroupMessage,
   type GroupMessagePage,
-  type GroupRoutingReason,
   type GroupSession,
 } from './live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
-
-function routingReasonLabel(reason: GroupRoutingReason | undefined, t: DesktopTranslate): string | undefined {
-  switch (reason) {
-    case 'lead':
-      return t('desktop.nav.lead');
-    case 'mention_all':
-      return '@all';
-    case 'reply':
-      return t('desktop.bots.reply');
-    case 'auto':
-      return t('desktop.nav.autoRouted');
-    case 'handoff':
-      return t('desktop.nav.handoff');
-    default:
-      return undefined;
-  }
-}
 
 export function GroupChatPage(props: {
   groupChat: GroupChat;
@@ -184,7 +166,30 @@ export function GroupChatPage(props: {
   const memberBots = createMemo(() =>
     props.groupChat.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b)),
   );
-  const transcript = createMemo(() => messages.data()?.items ?? []);
+  const persistedTranscript = createMemo(() => messages.data()?.items ?? []);
+  const optimisticSend = createGroupOptimisticSend({
+    groupChatId: () => props.groupChat.id,
+    sessionId: selectedSessionId,
+    displayName: () => t('common.turnNav.you'),
+    language,
+    persistedTranscript,
+    surfaceBlocks: () => sessionA2uiBlocks(),
+    replyTo,
+    setReplyTo,
+    pinToBottom: () => scrollController.pinToBottom(),
+    onSessionResolved: (groupChatIdAtSend, resolvedSessionId) => {
+      if (resolvedSessionId !== props.sessionId) {
+        go(`groups/${groupChatIdAtSend}/${resolvedSessionId}`);
+      }
+    },
+  });
+  const transcript = optimisticSend.transcript;
+  createEffect(
+    () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
+    (_, prev) => {
+      if (prev !== undefined) optimisticSend.clearSendError();
+    },
+  );
   const navTurns = createMemo(() =>
     deriveTurnNavEntries(
       transcript().map((msg) => ({
@@ -436,31 +441,7 @@ export function GroupChatPage(props: {
     windowFocused,
   });
 
-  function sendMessage(wireText: string, contextRefs?: StructuredContextRef[]) {
-    const currentReply = replyTo();
-    setReplyTo(undefined);
-    scrollController.pinToBottom();
-    void action.execute(
-      () =>
-        invoke<{ groupSessionId: string }>('groupChats.send', {
-          groupChatId: props.groupChat.id,
-          groupSessionId: selectedSessionId(),
-          requestId: requestId(),
-          text: wireText,
-          ...(contextRefs?.length ? { contextRefs } : {}),
-          ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
-        }),
-      (res) => {
-        if (res.groupSessionId) {
-          clearManualMarkUnreadSuppression('group', props.groupChat.id, res.groupSessionId);
-        }
-        if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
-          go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
-        }
-        refreshHostViews();
-      },
-    );
-  }
+  const sendMessage = optimisticSend.sendMessage;
 
   async function handleA2uiAction(
     messageId: string,
@@ -621,14 +602,19 @@ export function GroupChatPage(props: {
       );
       const isExpanded = () => Boolean(expandedUserIds()[msg().id]);
       const isCollapsed = () => foldInfo().shouldCollapse && !isExpanded();
-      const canShareUser = () => Boolean(msg().text.trim() || msg().attachments?.length);
+      const isOptimisticUser = () => isOptimisticMessageId(msg().id);
+      const canShareUser = () => !isOptimisticUser() && Boolean(msg().text.trim() || msg().attachments?.length);
       const isShareSelecting = () => groupShare.selectMode() && canShareUser();
       const isShareSelected = () => groupShare.selectedSet().has(msg().id);
+      const mountedFresh = untrack(
+        () => !optimisticSend.isSettledOptimisticMessage(msg().id) && Date.now() - msg().createdAt < 6_000,
+      );
       return (
         <div
           class={[
             'message-user-row',
             {
+              'is-fresh': mountedFresh,
               'is-menu-open': shareMenuMsgId() === msg().id,
               'is-share-selecting': isShareSelecting(),
               'is-share-selected': isShareSelecting() && isShareSelected(),
@@ -715,7 +701,7 @@ export function GroupChatPage(props: {
                 >
                   <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
                 </button>
-                <Show when={!readOnly()}>
+                <Show when={!readOnly() && !isOptimisticUser()}>
                   <button
                     type="button"
                     class="msg-action-btn"
@@ -1102,6 +1088,7 @@ export function GroupChatPage(props: {
         <Show when={!groupShare.selectMode()} fallback={<DesktopShareSelectionBar controller={groupShare} />}>
           <GroupComposer
             groupChat={props.groupChat}
+            sessionId={selectedSessionId()}
             members={memberBots()}
             activeRuns={activeRuns()}
             replyTo={replyTo()}
@@ -1119,7 +1106,10 @@ export function GroupChatPage(props: {
     >
       <div class={['transcript', { 'is-virtualized': groupVirtualizer.isVirtualized() }]}>
         <Loading active={messages.loading() && transcript().length === 0} />
-        <ErrorNotice error={action.error() ?? messages.error()} onRetry={messages.refresh} />
+        <ErrorNotice
+          error={optimisticSend.sendError() ?? action.error() ?? messages.error()}
+          onRetry={messages.refresh}
+        />
 
         <Show
           when={unifiedTranscript().length > 0}

@@ -111,6 +111,7 @@ export interface BotTranscriptBodyProps {
   pinnedAtBottom?: boolean;
   navKeepMessageId?: string | null;
   hasActiveDecision?: boolean;
+  isSettledOptimisticMessage?: (messageId: string) => boolean;
   onVirtualizerReady?: (handle: BotTranscriptVirtualHandle | undefined) => void;
 }
 
@@ -316,6 +317,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       run={item().run}
       streaming={item().streaming}
       settledFromStream={item().settledFromStream}
+      settledFromOptimistic={
+        item().message.role === 'user' ? Boolean(props.isSettledOptimisticMessage?.(item().id)) : false
+      }
       botLiveState={props.botLiveState}
       isStepCommittedConnection={props.isStepCommittedConnection}
       turnChangeSet={

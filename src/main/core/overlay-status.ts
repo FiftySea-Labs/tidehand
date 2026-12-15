@@ -6,6 +6,12 @@ import {
 import type { Data, HostResponse, Item, Run, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary, OverlayRiskLevel } from '../../shared/overlay';
 import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  queryActiveRuns,
+  queryLatestRunForScope,
+  queryPendingAttentionRecords,
+  querySwitchOfferRuns,
+} from '../storage/indexed-queries';
 
 const DEFAULT_MAX_ACTIVE_RUNS = 6;
 const DEFAULT_MAX_ACTIONABLE = 8;
@@ -152,6 +158,32 @@ export function projectOverlayAttentionItem(att: StoredAttentionRow, run?: Run):
   };
 }
 
+function resolveOverlayRunScopeKey(run: Pick<StoredRunWithSteps, 'id' | 'request'>): string {
+  if (run.request?.trigger === 'group_message' && run.request?.target?.groupChatId) {
+    return `group:${run.request.target.groupChatId}:${run.request.target.groupSessionId ?? ''}`;
+  }
+  if (run.request?.executor?.kind === 'flow') {
+    return `flow:${run.request.executor.id}`;
+  }
+  if (run.request?.executor?.id) {
+    return `bot:${run.request.executor.id}:${run.request.target?.sessionId ?? ''}`;
+  }
+  return `run:${run.id}`;
+}
+
+function isDisplayableSwitchOfferRun(
+  run: Pick<StoredRunWithSteps, 'status' | 'switchOffer' | 'needsVerification'>,
+): boolean {
+  return (
+    Boolean(run.switchOffer && typeof run.switchOffer === 'object') &&
+    !run.needsVerification &&
+    (ACTIVE_RUN_STATUSES.has(run.status) ||
+      run.status === 'failed' ||
+      run.status === 'interrupted' ||
+      run.status === 'partial')
+  );
+}
+
 /**
  * Pure projection builder shared by local SQLite store snapshots and remote-host RPC payloads.
  */
@@ -179,14 +211,7 @@ export function projectOverlayStatusFromRecords(
     if (ACTIVE_RUN_STATUSES.has(run.status)) {
       activeRuns.push(run);
     }
-    const scopeKey =
-      run.request?.trigger === 'group_message' && run.request?.target?.groupChatId
-        ? `group:${run.request.target.groupChatId}:${run.request.target.groupSessionId ?? ''}`
-        : run.request?.executor?.kind === 'flow'
-          ? `flow:${run.request.executor.id}`
-          : run.request?.executor?.id
-            ? `bot:${run.request.executor.id}:${run.request.target?.sessionId ?? ''}`
-            : `run:${run.id}`;
+    const scopeKey = resolveOverlayRunScopeKey(run);
     const prev = latestRunByScope.get(scopeKey);
     const prevTs = prev ? (prev.createdAt ?? prev.startedAt ?? 0) : -1;
     const curTs = run.createdAt ?? run.startedAt ?? 0;
@@ -225,15 +250,7 @@ export function projectOverlayStatusFromRecords(
   }
 
   const switchOfferRuns = [...latestRunByScope.values()]
-    .filter(
-      (run) =>
-        Boolean(run.switchOffer && typeof run.switchOffer === 'object') &&
-        !run.needsVerification &&
-        (ACTIVE_RUN_STATUSES.has(run.status) ||
-          run.status === 'failed' ||
-          run.status === 'interrupted' ||
-          run.status === 'partial'),
-    )
+    .filter((run) => isDisplayableSwitchOfferRun(run))
     .sort((a, b) => (b.endedAt ?? b.createdAt ?? 0) - (a.endedAt ?? a.createdAt ?? 0));
 
   for (const run of switchOfferRuns) {
@@ -266,7 +283,7 @@ export function projectOverlayStatusFromRecords(
 
 /**
  * Builds lightweight bounded projections for the Top Status Island and Tray
- * directly from SQLite store state with zero extra polling.
+ * directly from indexed SQLite store queries with zero full-table `runs` scans.
  */
 export function buildOverlayStatusProjection(
   store: Store,
@@ -281,10 +298,38 @@ export function buildOverlayStatusProjection(
     flowNames.set(flow.id, clipText(flow.name, 48) ?? flow.id);
   }
 
-  const allRuns = store.list(STORE_TABLES.runs) as StoredRunWithSteps[];
-  const allAttentions = store.list(STORE_TABLES.attention_requests) as StoredAttentionRow[];
+  const pendingAttentions = queryPendingAttentionRecords<StoredAttentionRow & { status: string; createdAt: number }>(
+    store,
+  );
+  const runsById = new Map<string, StoredRunWithSteps>();
+  for (const run of queryActiveRuns(store)) {
+    runsById.set(run.id, run as StoredRunWithSteps);
+  }
+  const seenOfferScopes = new Set<string>();
+  for (const candidate of querySwitchOfferRuns(store)) {
+    const typed = candidate as StoredRunWithSteps;
+    if (!isDisplayableSwitchOfferRun(typed)) continue;
+    const scopeKey = resolveOverlayRunScopeKey(typed);
+    if (seenOfferScopes.has(scopeKey)) continue;
+    seenOfferScopes.add(scopeKey);
+    const latest = queryLatestRunForScope(store, candidate);
+    if (latest && latest.id !== candidate.id) {
+      if (!runsById.has(latest.id)) runsById.set(latest.id, latest as StoredRunWithSteps);
+      continue;
+    }
+    if (!runsById.has(candidate.id)) {
+      runsById.set(candidate.id, typed);
+    }
+  }
+  for (const att of pendingAttentions) {
+    if (typeof att.runId === 'string' && att.runId && !runsById.has(att.runId)) {
+      const linked = store.get<StoredRunWithSteps>(STORE_TABLES.runs, att.runId);
+      if (linked) runsById.set(linked.id, linked);
+    }
+  }
+
   const { activeRunSummaries, actionableItems } = projectOverlayStatusFromRecords(
-    { runs: allRuns, attentions: allAttentions, botNames, flowNames },
+    { runs: [...runsById.values()], attentions: pendingAttentions, botNames, flowNames },
     options,
   );
   return { activeRunSummaries, actionableItems };

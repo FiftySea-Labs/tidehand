@@ -353,7 +353,7 @@ export function createCoreHost(
     onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
     onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
     onSessionChanged: (botId, sid) => {
-      onChange();
+      onChange({ scopes: ['bot_sessions', 'messages'] });
       remoteHooks.sessionChanged?.(botId, sid);
     },
     onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),

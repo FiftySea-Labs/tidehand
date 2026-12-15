@@ -1,4 +1,4 @@
-import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
+import { deriveTurnNavEntries } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -8,8 +8,10 @@ import {
   createHostQuery,
   HostFailure,
   invoke,
+  refreshHostScopes,
   refreshHostViews,
 } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -32,6 +34,7 @@ import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { AttentionItem } from '../operations/live-types';
 import { hasScopedPendingAskUser, resolveSessionDisplayActiveRun } from './page/session-attention-state';
+import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createDesktopBotRunStreamHold, projectBotTranscriptWithStream } from './page/transcript-stream-projection';
 import type { ModelDirectory } from '../settings/model-types';
 import { BotComposer } from './BotComposer';
@@ -76,7 +79,8 @@ export function SecondarySessionPane(props: {
   onSideQuestion: (quote?: string) => void;
   onNotice: (text: string) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
+  const remote = useRemoteContext();
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
@@ -107,7 +111,30 @@ export function SecondarySessionPane(props: {
     true,
   );
 
-  const transcript = createMemo(() => [...(messages.data()?.items ?? [])].sort((a, b) => a.seq - b.seq));
+  const persistedTranscript = createMemo(() => [...(messages.data()?.items ?? [])].sort((a, b) => a.seq - b.seq));
+  const optimisticSend = createBotOptimisticSend({
+    botId: () => props.bot.id,
+    sessionId: () => props.sessionId,
+    isArchived: () => Boolean(props.bot.archived || session()?.archived),
+    isBurningAnnotations: burningAnnotations,
+    isRemote: () => remote.isRemote(),
+    language,
+    persistedTranscript,
+    authoritativeRuns: () => props.runs,
+    activeRun: () => activeRun(),
+    draft,
+    setDraft,
+    stagedAttachments,
+    setStagedAttachments,
+    stagedAnnotations,
+    setStagedAnnotations,
+    replyTo,
+    setReplyTo,
+    resolveAttachmentsWithBurnIn: resolveBurnIn,
+    onAnnotationBurnFailed: () => props.onNotice(t('desktop.bots.failedToRenderImageAnnotations')),
+    pinToBottom: () => scrollController.pinToBottom(),
+  });
+  const transcript = optimisticSend.transcript;
   const navTurns = createMemo(() =>
     deriveTurnNavEntries(
       transcript().map((message) => ({
@@ -133,7 +160,8 @@ export function SecondarySessionPane(props: {
     },
   });
   const sessionRuns = createMemo(() =>
-    props.runs
+    optimisticSend
+      .mergeRuns(props.runs)
       .filter(
         (r) =>
           !isInternalProactiveReflectionRun(r) &&
@@ -214,14 +242,15 @@ export function SecondarySessionPane(props: {
   );
 
   createEffect(
-    () => props.sessionId,
+    () => `${props.bot.id}:${props.sessionId}`,
     (_, prev) => {
-      if (prev !== undefined && prev !== props.sessionId) {
+      if (prev !== undefined && prev !== `${props.bot.id}:${props.sessionId}`) {
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
         setDismissedFailedRunId(null);
+        optimisticSend.clearSendError();
         compactAction.clearError();
       }
     },
@@ -360,42 +389,12 @@ export function SecondarySessionPane(props: {
     }, refreshHostViews);
   }
 
-  function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
-    if (
-      (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
-      props.bot.archived ||
-      session()?.archived ||
-      burningAnnotations()
-    )
-      return;
-    const replyId = replyTo()?.id;
-    void action.execute(
-      async () => {
-        const finalIds = await resolveBurnIn(attachmentIds);
-        return invoke('conversations.send', {
-          botId: props.bot.id,
-          sessionId: props.sessionId,
-          requestId: requestId(),
-          text: messageText,
-          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-          ...(contextRefs?.length ? { contextRefs } : {}),
-          ...(replyId ? { replyToMessageId: replyId } : {}),
-        });
-      },
-      () => {
-        setDraft('');
-        setStagedAttachments([]);
-        setStagedAnnotations({});
-        setReplyTo(undefined);
-        scrollController.pinToBottom();
-        refreshHostViews();
-      },
-    );
-  }
+  const send = optimisticSend.send;
 
-  function steer(messageText: string, attachmentIds: string[]) {
-    if (!messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(
+  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
+    if (!messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
+    let succeeded = false;
+    await action.execute(
       async () => {
         const finalIds = await resolveBurnIn(attachmentIds);
         return invoke<SteerDeliveryResult>('runs.steerActive', {
@@ -406,19 +405,22 @@ export function SecondarySessionPane(props: {
         });
       },
       (res) => {
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
         scrollController.pinToBottom();
-        refreshHostViews();
+        refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (res.delivery === 'steered') {
           props.onNotice(t('desktop.bots.steeredActiveTurn2'));
         } else if (res.delivery === 'queued') {
           props.onNotice(t('desktop.bots.queuedFirstForNextTurn'));
         }
       },
+      { refreshScopes: false },
     );
+    return succeeded;
   }
 
   const sessionA2uiBlocks = createMemo(() =>
@@ -523,6 +525,9 @@ export function SecondarySessionPane(props: {
                     run={item().run}
                     streaming={item().streaming}
                     settledFromStream={item().settledFromStream}
+                    settledFromOptimistic={
+                      item().message.role === 'user' ? optimisticSend.isSettledOptimisticMessage(item().id) : false
+                    }
                     isLatestAssistant={item().id === effectiveLastAssistantId()}
                     turnChangeSet={
                       !item().streaming && item().message.role === 'assistant' && item().message.runId
@@ -718,7 +723,7 @@ export function SecondarySessionPane(props: {
           inputEl = el;
         }}
         pending={action.pending() || burningAnnotations()}
-        error={action.error() ?? compactAction.error()}
+        error={optimisticSend.sendError() ?? action.error() ?? compactAction.error()}
       />
     </section>
   );

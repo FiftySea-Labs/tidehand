@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { Item, Run, Store } from '../../shared/host';
 import type { OverlayActionableItem } from '../../shared/overlay';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
+  buildOverlayStatusProjection,
   createOverlayHostBridge,
   projectOverlayAttentionItem,
   projectOverlayStatusFromRecords,
@@ -11,6 +15,7 @@ import {
   type StoredAttentionRow,
   type StoredRunWithSteps,
 } from '../core/overlay-status';
+import { openWorkspace } from '../storage/sqlite';
 import { PointerForwardingGate } from './pointer-forwarding-gate';
 import {
   computeMiniDockBounds,
@@ -749,4 +754,195 @@ test('T1-CR2-P1-7: createOverlayHostBridge schedules trailing refresh on rapid r
   assert.ok(clearedTimers >= 1);
 
   bridge.dispose();
+});
+
+test('buildOverlayStatusProjection uses SQLite indexed queries without scanning runs or attention_requests', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-overlay-idx-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realStore = openWorkspace(dir);
+  t.after(() => realStore.close());
+
+  realStore.put(STORE_TABLES.bots, { id: 'bot-a', name: 'Harbor', version: 1, archived: false, updatedAt: 1_000 });
+  realStore.put(STORE_TABLES.flows, { id: 'flow-a', name: 'Digest', version: 1, archived: false, updatedAt: 1_000 });
+
+  // Active BOT run
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-active',
+    status: 'running',
+    text: '',
+    lastSeq: 1,
+    createdAt: 5_000,
+    startedAt: 5_010,
+    request: {
+      requestId: 'r-active',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { sessionId: 'sess-active' },
+      input: {},
+    },
+  });
+  // Active switchOffer on latest run in sess-offer
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-offer-live',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 4_000,
+    endedAt: 4_100,
+    switchOffer: { candidate: { modelName: 'Pro Model' }, reason: 'Quota reached' },
+    request: {
+      requestId: 'r-offer-live',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { sessionId: 'sess-offer' },
+      input: {},
+    },
+  });
+  // Superseded switchOffer in sess-superseded (older than run-newer)
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-offer-stale',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 2_000,
+    endedAt: 2_100,
+    switchOffer: { candidate: { modelName: 'Old Model' }, reason: 'Old quota' },
+    request: {
+      requestId: 'r-offer-stale',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { sessionId: 'sess-superseded' },
+      input: {},
+    },
+  });
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-newer',
+    status: 'succeeded',
+    text: 'Done',
+    lastSeq: 1,
+    createdAt: 3_000,
+    endedAt: 3_100,
+    request: {
+      requestId: 'r-newer',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { sessionId: 'sess-superseded' },
+      input: {},
+    },
+  });
+  // Sessionless BOT switchOffer (e.g. schedule/proactive run with no sessionId) must NOT be suppressed
+  // by a newer chat-session run for the same BOT.
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-nosess-offer',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 2_500,
+    endedAt: 2_600,
+    switchOffer: { candidate: { modelName: 'Fallback Model' }, reason: 'Schedule quota reached' },
+    request: {
+      requestId: 'r-nosess-offer',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: {},
+      input: {},
+    },
+  });
+  // Group chat switchOffer (latest in group:grp-1:gsess-1)
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-group-offer',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 4_500,
+    endedAt: 4_600,
+    switchOffer: { candidate: { modelName: 'Group Model' }, reason: 'Group quota reached' },
+    request: {
+      requestId: 'r-group-offer',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { groupChatId: 'grp-1', groupSessionId: 'gsess-1' },
+      input: {},
+    },
+  });
+  // Pending attention linked to run-active
+  realStore.put(STORE_TABLES.attention_requests, {
+    id: 'att-pending-1',
+    version: 1,
+    runId: 'run-active',
+    kind: 'approval',
+    status: 'pending',
+    createdAt: 5_050,
+    details: { riskLevel: 'low', title: 'Read workspace file' },
+  });
+
+  // Wrap store to fail immediately if `store.list('runs')` or `store.list('attention_requests')` is ever called.
+  const guardedStore: Store = Object.assign(Object.create(Object.getPrototypeOf(realStore)), realStore, {
+    list<T extends Item>(scope: string): T[] {
+      if (scope === STORE_TABLES.runs || scope === STORE_TABLES.attention_requests) {
+        throw new Error(`Unexpected full-table scan via store.list('${scope}')`);
+      }
+      return realStore.list<T>(scope);
+    },
+  });
+
+  const projected = buildOverlayStatusProjection(guardedStore, { nowMs: 6_000 });
+  assert.equal(projected.activeRunSummaries.length, 1);
+  assert.equal(projected.activeRunSummaries[0]?.runId, 'run-active');
+  assert.equal(projected.activeRunSummaries[0]?.executorName, 'Harbor');
+
+  const ids = projected.actionableItems.map((item) => item.id);
+  assert.ok(ids.includes('att:att-pending-1'), 'pending attention must be included');
+  assert.ok(ids.includes('switch:run-offer-live'), 'latest-in-scope switchOffer must be included');
+  assert.ok(ids.includes('switch:run-nosess-offer'), 'sessionless switchOffer must NOT be swallowed by chat runs');
+  assert.ok(ids.includes('switch:run-group-offer'), 'group switchOffer must be included');
+  assert.ok(!ids.includes('switch:run-offer-stale'), 'superseded switchOffer must be excluded');
+
+  // Verify SQLite query planner hits partial expression indexes (zero primary-key full scan / TEMP B-TREE).
+  assert.ok(realStore.db, 'SQLite store must expose db handle');
+  const switchPlan = (
+    realStore.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT body FROM records
+         WHERE scope = 'runs' AND json_type(body, '$.switchOffer') = 'object'
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all() as Array<{ detail: string }>
+  )
+    .map((row) => row.detail)
+    .join(' | ');
+  assert.match(switchPlan, /USING INDEX idx_records_runs_switch_offer/);
+
+  const groupPlan = (
+    realStore.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.trigger') = 'group_message'
+           AND json_extract(body, '$.request.target.groupChatId') = ?
+           AND json_extract(body, '$.request.target.groupSessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT 5`,
+      )
+      .all('grp-1', 'gsess-1') as Array<{ detail: string }>
+  )
+    .map((row) => row.detail)
+    .join(' | ');
+  assert.match(groupPlan, /USING INDEX idx_records_runs_group_created/);
+  assert.doesNotMatch(groupPlan, /TEMP B-TREE/);
+
+  const botSessionPlan = (
+    realStore.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT body FROM records
+         WHERE scope = 'runs' AND json_extract(body, '$.request.target.sessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT 5`,
+      )
+      .all('sess-offer') as Array<{ detail: string }>
+  )
+    .map((row) => row.detail)
+    .join(' | ');
+  assert.match(botSessionPlan, /USING INDEX idx_records_runs_session_created/);
+  assert.doesNotMatch(botSessionPlan, /TEMP B-TREE/);
 });

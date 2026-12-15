@@ -68,6 +68,7 @@ import {
 } from './composer/ComposerShortcutTriggers';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
+import type { BotComposerSendControl } from './page/createBotOptimisticSend';
 import { resolveBotComposerPrimaryMode } from './page/session-attention-state';
 
 const LONG_PASTE_CHARS = 4_000;
@@ -102,6 +103,7 @@ export function BotComposer(props: {
     attachmentIds: string[],
     contextRefs?: StructuredContextRef[],
     sessionModelOverride?: ModelSelection,
+    composerControl?: BotComposerSendControl,
   ) => ComposerSubmitResult;
   onSteer?: (text: string, attachmentIds: string[]) => ComposerSubmitResult;
   onStop: () => void;
@@ -626,13 +628,11 @@ export function BotComposer(props: {
         props.setDraft('');
         setCaretPos(0);
         setSelEndPos(0);
-        finalizeSubmit(
-          props.onSend(
-            textToSend,
-            payload.attachmentIds,
-            payload.contextRefs.length > 0 ? payload.contextRefs : undefined,
-            pendingOverride,
-          ),
+        dispatchSend(
+          textToSend,
+          payload.attachmentIds,
+          payload.contextRefs.length > 0 ? payload.contextRefs : undefined,
+          pendingOverride,
         );
       } else {
         lastDraftSeen = base;
@@ -706,7 +706,56 @@ export function BotComposer(props: {
     };
   }
 
-  function finalizeSubmit(result: ComposerSubmitResult) {
+  function dispatchSend(
+    text: string,
+    attachmentIds: string[],
+    contextRefs?: StructuredContextRef[],
+    sessionModelOverride?: ModelSelection,
+  ) {
+    const sessionKeyAtSubmit = `${props.bot.id}:${props.session?.id ?? ''}`;
+    const snapshotPastes = pastes();
+    const snapshotTracked = trackedMentions();
+    const snapshotTray = trayContextRefs();
+    let clearedByHandler = false;
+
+    const clearExtras = () => {
+      clearedByHandler = true;
+      setPastes([]);
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
+      setSyntheticSlashOpen(false);
+      setPaletteDismissedFor(undefined);
+      setHistoryIndex(-1);
+    };
+
+    const composerControl: BotComposerSendControl = {
+      isExtrasClean: () => pastes().length === 0 && trackedMentions().length === 0 && trayContextRefs().length === 0,
+      clearExtras,
+      restoreExtras: () => {
+        if (`${props.bot.id}:${props.session?.id ?? ''}` !== sessionKeyAtSubmit) return;
+        if (snapshotPastes.length > 0) setPastes(snapshotPastes);
+        if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
+        if (snapshotTray.length > 0) setTrayContextRefs(snapshotTray);
+      },
+    };
+
+    const result = props.onSend(text, attachmentIds, contextRefs, sessionModelOverride, composerControl);
+    // Preserve compatibility with direct test stubs or handlers that don't invoke `composerControl.clearExtras()`.
+    if (!clearedByHandler && result !== false) {
+      if (result && typeof result === 'object' && typeof result.then === 'function') {
+        void result
+          .then((ok) => {
+            if (ok !== false && !clearedByHandler) clearExtras();
+          })
+          .catch(() => {});
+      } else {
+        clearExtras();
+      }
+    }
+  }
+
+  function finalizeSteerSubmit(result: ComposerSubmitResult) {
+    if (result === false) return;
     const clear = () => {
       setPastes([]);
       setTrackedMentions([]);
@@ -715,12 +764,15 @@ export function BotComposer(props: {
       setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);
     };
-    if (result === false) return;
     if (result && typeof result === 'object' && typeof result.then === 'function') {
-      void result.then((ok) => ok !== false && clear()).catch(() => undefined);
-      return;
+      void result
+        .then((ok) => {
+          if (ok !== false) clear();
+        })
+        .catch(() => {});
+    } else {
+      clear();
     }
-    clear();
   }
 
   function submit(event?: Event) {
@@ -760,22 +812,18 @@ export function BotComposer(props: {
         const stripped = removeTriggerRange(props.draft, trackedMentions(), { start: 0, end: parsedSkill.prefixEnd });
         const { combined, attachmentIds, contextRefs } = buildPayload(stripped.text, stripped.tracked, nextTray);
         const fallback = `Use the "${parsedSkill.skill.name}" skill for this request.`;
-        finalizeSubmit(
-          props.onSend(
-            combined || fallback,
-            attachmentIds,
-            contextRefs,
-            props.session ? undefined : draftModelOverride(),
-          ),
+        dispatchSend(
+          combined || fallback,
+          attachmentIds,
+          contextRefs,
+          props.session ? undefined : draftModelOverride(),
         );
         return;
       }
     }
     const { combined, attachmentIds, contextRefs } = buildPayload();
     const fallback = contextRefs.length ? 'Please inspect the referenced context.' : '';
-    finalizeSubmit(
-      props.onSend(combined || fallback, attachmentIds, contextRefs, props.session ? undefined : draftModelOverride()),
-    );
+    dispatchSend(combined || fallback, attachmentIds, contextRefs, props.session ? undefined : draftModelOverride());
   }
 
   function submitSteer() {
@@ -784,11 +832,11 @@ export function BotComposer(props: {
     if (!combined && contextRefs.length === 0) return;
     // Mid-turn steer does not carry structured contextRefs; queue via onSend when contextRefs are present.
     const fallback = combined || 'Please inspect the referenced context.';
-    finalizeSubmit(
-      props.onSteer && contextRefs.length === 0
-        ? props.onSteer(combined, attachmentIds)
-        : props.onSend(fallback, attachmentIds, contextRefs),
-    );
+    if (props.onSteer && contextRefs.length === 0) {
+      finalizeSteerSubmit(props.onSteer(combined, attachmentIds));
+    } else {
+      dispatchSend(fallback, attachmentIds, contextRefs);
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent) {

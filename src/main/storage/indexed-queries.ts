@@ -710,3 +710,180 @@ export function listScheduleTrialRuns(store: Store, scheduleId?: string): Run[] 
     orderBy: [{ path: 'createdAt', dir: 'DESC' }],
   });
 }
+
+/**
+ * Queries runs carrying a `switchOffer` payload via `idx_records_runs_switch_offer`
+ * (O(log N + K) instead of full-table `store.list('runs')` JSON parsing).
+ */
+export function querySwitchOfferRuns(store: Store): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs' AND json_type(body, '$.switchOffer') = 'object'
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all() as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>(STORE_TABLES.runs)
+    .filter((run) => Boolean(run.switchOffer && typeof run.switchOffer === 'object'))
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}
+
+function pickLatestRun(candidates: readonly Run[]): Run | undefined {
+  let latest: Run | undefined;
+  for (const candidate of candidates) {
+    if (
+      !latest ||
+      (candidate.createdAt ?? 0) > (latest.createdAt ?? 0) ||
+      ((candidate.createdAt ?? 0) === (latest.createdAt ?? 0) && candidate.id > latest.id)
+    ) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Queries the single latest run for an executor (`bot` or `flow`) using
+ * `idx_records_runs_executor_created` with deterministic `(createdAt DESC, id DESC)` tie-breaking.
+ * Keeping SQL `ORDER BY` strictly on `createdAt DESC` preserves SQLite index-order scan without
+ * `TEMP B-TREE` fallback; same-millisecond ties are resolved in JS across the top 5 rows.
+ */
+export function queryLatestRunForExecutor(
+  store: Store,
+  executorKind: 'bot' | 'flow',
+  executorId: string,
+): Run | undefined {
+  const rows = executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where: [
+      { op: 'eq', path: 'request.executor.kind', value: executorKind, sqlLiteral: true },
+      { op: 'eq', path: 'request.executor.id', value: executorId },
+    ],
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    limit: 5,
+  });
+  return pickLatestRun(rows);
+}
+
+/**
+ * Resolves the latest run sharing the same execution scope as `run`
+ * (`group:<groupChatId>:<groupSessionId>`, `flow:<flowId>`, or `bot:<botId>:<sessionId>`)
+ * using indexed lookups so overlay switch-offer checks avoid full-table `runs` scans
+ * and never let runs in one session supersede sessionless runs (or vice versa).
+ */
+export function queryLatestRunForScope(store: Store, run: Run): Run | undefined {
+  const db = getDb(store);
+  if (run.request?.trigger === 'group_message' && run.request?.target?.groupChatId) {
+    const groupChatId = run.request.target.groupChatId;
+    const groupSessionId = run.request.target.groupSessionId ?? '';
+    if (db) {
+      const rows = (
+        groupSessionId
+          ? db
+              .prepare(
+                `SELECT body FROM records
+                 WHERE scope = 'runs'
+                   AND json_extract(body, '$.request.trigger') = 'group_message'
+                   AND json_extract(body, '$.request.target.groupChatId') = ?
+                   AND json_extract(body, '$.request.target.groupSessionId') = ?
+                 ORDER BY json_extract(body, '$.createdAt') DESC
+                 LIMIT 5`,
+              )
+              .all(groupChatId, groupSessionId)
+          : db
+              .prepare(
+                `SELECT body FROM records
+                 WHERE scope = 'runs'
+                   AND json_extract(body, '$.request.trigger') = 'group_message'
+                   AND json_extract(body, '$.request.target.groupChatId') = ?
+                   AND (json_extract(body, '$.request.target.groupSessionId') IS NULL
+                        OR json_extract(body, '$.request.target.groupSessionId') = '')
+                 ORDER BY json_extract(body, '$.createdAt') DESC
+                 LIMIT 5`,
+              )
+              .all(groupChatId)
+      ) as Array<{ body: string }>;
+      return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
+    }
+    return pickLatestRun(
+      store
+        .list<Run>(STORE_TABLES.runs)
+        .filter(
+          (candidate) =>
+            candidate.request?.trigger === 'group_message' &&
+            candidate.request?.target?.groupChatId === groupChatId &&
+            (candidate.request?.target?.groupSessionId ?? '') === groupSessionId,
+        ),
+    );
+  }
+  if (run.request?.executor?.kind === 'flow' && run.request.executor.id) {
+    return queryLatestRunForExecutor(store, 'flow', run.request.executor.id);
+  }
+  if (run.request?.executor?.kind === 'bot' && run.request.executor.id) {
+    const botId = run.request.executor.id;
+    const sessionId = run.request.target?.sessionId ?? '';
+    if (sessionId) {
+      // Query strictly by `request.target.sessionId` so SQLite picks `idx_records_runs_session_created`
+      // (scoped to this single session) rather than scanning all runs for the BOT.
+      const sessionRows = executeIndexedQuery<Run>(store, {
+        scope: STORE_TABLES.runs,
+        where: [{ op: 'eq', path: 'request.target.sessionId', value: sessionId }],
+        orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+        limit: 5,
+      }).filter(
+        (candidate) => candidate.request?.executor?.kind === 'bot' && candidate.request?.executor?.id === botId,
+      );
+      if (sessionRows.length > 0) return pickLatestRun(sessionRows);
+      return pickLatestRun(
+        executeIndexedQuery<Run>(store, {
+          scope: STORE_TABLES.runs,
+          where: [
+            { op: 'eq', path: 'request.target.sessionId', value: sessionId },
+            { op: 'eq', path: 'request.executor.kind', value: 'bot', sqlLiteral: true },
+            { op: 'eq', path: 'request.executor.id', value: botId },
+          ],
+          orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+          limit: 5,
+        }),
+      );
+    }
+    // Sessionless BOT runs (`bot:<botId>:`) must only compare against other non-group sessionless runs of that BOT,
+    // never letting a newer chat-session or group-chat run suppress an active sessionless switchOffer.
+    if (db) {
+      const rows = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'runs'
+             AND json_extract(body, '$.request.executor.kind') = 'bot'
+             AND json_extract(body, '$.request.executor.id') = ?
+             AND (json_extract(body, '$.request.target.sessionId') IS NULL
+                  OR json_extract(body, '$.request.target.sessionId') = '')
+             AND NOT (
+               json_extract(body, '$.request.trigger') = 'group_message'
+               AND json_extract(body, '$.request.target.groupChatId') IS NOT NULL
+             )
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT 5`,
+        )
+        .all(botId) as Array<{ body: string }>;
+      return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
+    }
+    return pickLatestRun(
+      store
+        .list<Run>(STORE_TABLES.runs)
+        .filter(
+          (candidate) =>
+            candidate.request?.executor?.kind === 'bot' &&
+            candidate.request?.executor?.id === botId &&
+            !(candidate.request?.target?.sessionId ?? '') &&
+            !(candidate.request?.trigger === 'group_message' && candidate.request?.target?.groupChatId),
+        ),
+    );
+  }
+  return run;
+}

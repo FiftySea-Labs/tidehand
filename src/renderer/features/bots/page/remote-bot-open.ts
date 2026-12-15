@@ -52,7 +52,11 @@ export function createRemoteBotOpenHydrator(options: RemoteBotOpenOptions) {
     setSettledKey(cancelledKey);
   };
 
-  const unsubInvalidation = subscribeHostInvalidation(cancelInFlightHydration);
+  const unsubInvalidation = subscribeHostInvalidation((scopes) => {
+    if (!scopes || scopes.length === 0 || shouldRefreshForScopes(OPEN_BOT_INVALIDATION_SCOPES, { scopes })) {
+      cancelInFlightHydration();
+    }
+  });
   const unsubBridge = desktopBridge()?.subscribe((event) => {
     if (shouldRefreshForScopes(OPEN_BOT_INVALIDATION_SCOPES, event)) {
       cancelInFlightHydration();

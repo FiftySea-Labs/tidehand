@@ -1,14 +1,14 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
-import type { ModelSelection, Run } from '../../../shared/host';
+import type { Run } from '../../../shared/host';
 import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
   HostFailure,
   invoke,
+  refreshHostScopes,
   refreshHostViews,
   requestId,
 } from '../../app/host';
@@ -16,11 +16,7 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
-import {
-  clearManualMarkUnreadSuppression,
-  resolveSessionUnreadFlag,
-  useForegroundAutoMarkRead,
-} from '../../app/unread-suppression';
+import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -86,6 +82,7 @@ import {
   isUncertainSteerError,
   observeHostWidth,
 } from './page/older-pages-reclaim';
+import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
@@ -220,6 +217,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     () => [props.bot.id, selected()] as const,
     () => {
       compactAction.clearError();
+      optimisticSend.clearSendError();
     },
   );
 
@@ -268,10 +266,42 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   });
 
   const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
-  const transcript = createMemo(() => {
+  const persistedTranscript = createMemo(() => {
     const all = [...older(), ...(messages.data()?.items ?? [])];
     return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
   });
+  const optimisticSend = createBotOptimisticSend({
+    botId: () => props.bot.id,
+    sessionId: selected,
+    isArchived: () => Boolean(props.bot.archived || session()?.archived),
+    isBurningAnnotations: burningAnnotations,
+    isRemote: () => remote.isRemote(),
+    language,
+    persistedTranscript,
+    authoritativeRuns: () => runs.data(),
+    activeRun: () => activeRun(),
+    draft,
+    setDraft,
+    stagedAttachments,
+    setStagedAttachments,
+    stagedAnnotations,
+    setStagedAnnotations,
+    replyTo,
+    setReplyTo,
+    resolveAttachmentsWithBurnIn,
+    onAnnotationBurnFailed: () => {
+      setStarterSending(false);
+      showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
+    },
+    onBeforeSendClear: () => setStarterSending(false),
+    pinToBottom: () => scrollController.pinToBottom(),
+    onSessionResolved: (botIdAtSend, resolvedSessionId) => {
+      if (resolvedSessionId !== selected() || !props.sessionId) {
+        go(`bots/${botIdAtSend}/${resolvedSessionId}`);
+      }
+    },
+  });
+  const transcript = optimisticSend.transcript;
 
   const navTurns = createMemo(() => deriveBotTranscriptNavTurns(transcript()));
   const navGuide = createConversationNavGuide({
@@ -305,7 +335,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     const id = selected();
     if (!id) return [] as Run[];
     const liveOverlay = remoteLiveByRun();
-    return (runs.data() ?? [])
+    const mergedSource = optimisticSend.mergeRuns(runs.data() ?? []);
+    return mergedSource
       .filter(
         (item) =>
           !isInternalProactiveReflectionRun(item) &&
@@ -645,59 +676,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     );
   }
 
-  async function send(
-    messageText: string,
-    attachmentIds: string[],
-    contextRefs?: StructuredContextRef[],
-    sessionModelOverride?: ModelSelection,
-  ): Promise<boolean> {
-    if (
-      (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
-      props.bot.archived ||
-      session()?.archived ||
-      burningAnnotations()
-    )
-      return false;
-    const replyId = replyTo()?.id;
-    let succeeded = false;
-    await action.execute(
-      async () => {
-        let finalIds = attachmentIds;
-        try {
-          finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
-        } catch {
-          setStarterSending(false);
-          showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
-          throw new Error('ANNOTATION_BURN_FAILED');
-        }
-        return invoke<{ sessionId: string; runId: string }>('conversations.send', {
-          botId: props.bot.id,
-          sessionId: selected(),
-          requestId: requestId(),
-          text: messageText,
-          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-          ...(contextRefs?.length ? { contextRefs } : {}),
-          ...(replyId ? { replyToMessageId: replyId } : {}),
-          ...(!selected() && sessionModelOverride ? { sessionModelOverride } : {}),
-        });
-      },
-      (result) => {
-        succeeded = true;
-        if (result.sessionId) {
-          clearManualMarkUnreadSuppression('bot', props.bot.id, result.sessionId);
-        }
-        setDraft('');
-        setStagedAttachments([]);
-        setStagedAnnotations({});
-        setReplyTo(undefined);
-        setStarterSending(false);
-        scrollController.pinToBottom();
-        if (result.sessionId !== selected() || !props.sessionId) go(`bots/${props.bot.id}/${result.sessionId}`);
-        refreshHostViews();
-      },
-    );
-    return succeeded;
-  }
+  const send = optimisticSend.send;
 
   const steerOutbox = new Map<string, string>();
   async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
@@ -737,7 +716,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
-        refreshHostViews();
+        refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (result.delivery === 'steered') {
           showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
         } else if (result.delivery === 'queued' && result.reason === 'STEER_UNSUPPORTED') {
@@ -746,6 +725,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           showNotice(t('desktop.bots.queuedFirstForNextTurn'));
         }
       },
+      { refreshScopes: false },
     );
     return succeeded;
   }
@@ -1019,7 +999,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           input = el;
         }}
         pending={action.pending() || burningAnnotations()}
-        error={action.error() ?? compactAction.error()}
+        error={optimisticSend.sendError() ?? action.error() ?? compactAction.error()}
       />
       <WorkspaceTerminalPane
         botId={props.bot.id}
@@ -1126,6 +1106,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         pinnedAtBottom={pinnedAtBottom()}
         navKeepMessageId={navKeepMessageId()}
         hasActiveDecision={hasPendingAskUser()}
+        isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
         onVirtualizerReady={(handle) => {
           virtualHandle = handle;
         }}

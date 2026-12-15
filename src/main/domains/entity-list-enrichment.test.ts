@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { openWorkspace } from '../storage/sqlite';
 import { buildPresetPrincipalPolicy, OWNER_PRINCIPAL_ID, REMOTE_PRINCIPALS_TABLE } from '../remote/acl';
 import { createRemoteGateway } from '../remote/gateway';
 import {
@@ -401,5 +405,77 @@ describe('entity-list-enrichment & group/flow inbox failures', () => {
     });
     const bots = enrichBotsList(store, [{ id: 'bot-1', updatedAt: 1_000 }], OWNER_PRINCIPAL_ID);
     assert.equal(bots[0]?.unreadCount, 0);
+  });
+
+  it('enrichFlowsList uses indexed SQLite queries without scanning all runs', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'tidehand-enrich-flows-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const realStore = openWorkspace(dir);
+    t.after(() => realStore.close());
+
+    realStore.put(STORE_TABLES.runs, {
+      id: 'run-flow-old',
+      status: 'succeeded',
+      text: 'Old',
+      lastSeq: 1,
+      createdAt: 1_000,
+      endedAt: 1_100,
+      request: {
+        requestId: 'rf-old',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-1' },
+        target: {},
+      },
+    });
+    realStore.put(STORE_TABLES.runs, {
+      id: 'run-flow-latest',
+      status: 'failed',
+      text: '',
+      lastSeq: 1,
+      createdAt: 2_000,
+      endedAt: 2_200,
+      request: {
+        requestId: 'rf-latest',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-1' },
+        target: {},
+      },
+    });
+    realStore.put(STORE_TABLES.runs, {
+      id: 'run-flow-active',
+      status: 'running',
+      text: '',
+      lastSeq: 1,
+      createdAt: 3_000,
+      result: { stepResults: { s1: { status: 'succeeded' }, s2: { status: 'running' } } },
+      request: {
+        requestId: 'rf-active',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-2' },
+        target: {},
+      },
+    });
+
+    const guardedStore: Store = Object.assign(Object.create(Object.getPrototypeOf(realStore)), realStore, {
+      list<T extends Item>(scope: string): T[] {
+        if (scope === STORE_TABLES.runs) {
+          throw new Error("Unexpected full-table scan via store.list('runs')");
+        }
+        return realStore.list<T>(scope);
+      },
+    });
+
+    const enriched = enrichFlowsList(guardedStore, [
+      { id: 'flow-1', steps: [{}] },
+      { id: 'flow-2', steps: [{}, {}, {}] },
+      { id: 'flow-3', steps: [] },
+    ]);
+    assert.equal(enriched[0]?.latestRunId, 'run-flow-latest');
+    assert.equal(enriched[0]?.latestRunStatus, 'failed');
+    assert.equal(enriched[0]?.activeRunStatus, undefined);
+    assert.equal(enriched[1]?.latestRunId, 'run-flow-active');
+    assert.equal(enriched[1]?.activeRunStatus, 'running');
+    assert.equal(enriched[1]?.activeStepProgress, '2/3');
+    assert.equal(enriched[2]?.latestRunId, undefined);
   });
 });

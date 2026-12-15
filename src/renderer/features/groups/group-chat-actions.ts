@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import {
   ensureCardActionMeta,
   formatCardActionDisplayText,
@@ -5,6 +6,24 @@ import {
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
 import type { HostInvoker } from '../bots/page/bot-page-actions';
+import type { GroupRoutingReason } from './live-types';
+
+export function routingReasonLabel(reason: GroupRoutingReason | undefined, t: DesktopTranslate): string | undefined {
+  switch (reason) {
+    case 'lead':
+      return t('desktop.nav.lead');
+    case 'mention_all':
+      return '@all';
+    case 'reply':
+      return t('desktop.bots.reply');
+    case 'auto':
+      return t('desktop.nav.autoRouted');
+    case 'handoff':
+      return t('desktop.nav.handoff');
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Dispatches an A2UI user action inside a Group Chat conversation and persists

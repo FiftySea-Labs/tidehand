@@ -380,6 +380,17 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_run_usage_receipts_unsettled
     ON run_usage_receipts(settled, run_id);`,
+  // Migration 15: Partial expression indexes for O(log N) switch-offer & group-chat run lookups without scanning `runs`.
+  `CREATE INDEX IF NOT EXISTS idx_records_runs_switch_offer
+    ON records(json_type(body, '$.switchOffer'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'runs';
+  CREATE INDEX IF NOT EXISTS idx_records_runs_group_created
+    ON records(
+      json_extract(body, '$.request.trigger'),
+      json_extract(body, '$.request.target.groupChatId'),
+      json_extract(body, '$.createdAt')
+    )
+    WHERE scope = 'runs';`,
 ];
 
 export function openWorkspace(

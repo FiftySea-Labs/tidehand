@@ -62,6 +62,7 @@ import {
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
 import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from './live-types';
+import { isOptimisticMessageId } from './page/optimistic-send';
 
 /**
  * Renders a single transcript item (user message, assistant message, or compaction boundary)
@@ -80,6 +81,7 @@ export function MessageItem(props: {
   isLatestAssistant?: boolean;
   streaming?: boolean;
   settledFromStream?: boolean;
+  settledFromOptimistic?: boolean;
   botLiveState?: AvatarLiveState;
   isStepCommittedConnection?: boolean;
   busy?: boolean;
@@ -293,8 +295,11 @@ export function MessageItem(props: {
       const url = buildSafeMapsUrl(action, 'web');
       window.open(url, '_blank', 'noopener,noreferrer');
     };
-    const canShareUser = () => Boolean(props.message.text.trim() || props.message.attachments?.length);
+    const isOptimisticUser = () => isOptimisticMessageId(props.message.id);
+    const canShareUser = () =>
+      !isOptimisticUser() && Boolean(props.message.text.trim() || props.message.attachments?.length);
     const hasUserOverflow = () =>
+      !isOptimisticUser() &&
       Boolean(
         props.onSideQuestion ||
           !props.archived ||
@@ -306,7 +311,9 @@ export function MessageItem(props: {
         ? { shouldCollapse: false, estimatedLines: 1, clampLines: 6, threshold: 8 }
         : shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
     );
-    const mountedFresh = untrack(() => Date.now() - (props.message.createdAt ?? 0) < 6_000);
+    const mountedFresh = untrack(
+      () => !props.settledFromOptimistic && Date.now() - (props.message.createdAt ?? 0) < 6_000,
+    );
     const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
     const isUserShareSelecting = () => Boolean(props.shareSelectMode && canShareUser());
     return (
@@ -458,15 +465,17 @@ export function MessageItem(props: {
                     >
                       <Icon name={copied() ? 'check' : 'copy'} size="md" />
                     </button>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      title={t('desktop.bots.reply')}
-                      onClick={() => props.onReply(props.message)}
-                    >
-                      <Icon name="reply" size="md" />
-                    </button>
-                    <Show when={!props.busy && !props.archived}>
+                    <Show when={!isOptimisticUser()}>
+                      <button
+                        type="button"
+                        class="msg-action-btn"
+                        title={t('desktop.bots.reply')}
+                        onClick={() => props.onReply(props.message)}
+                      >
+                        <Icon name="reply" size="md" />
+                      </button>
+                    </Show>
+                    <Show when={!isOptimisticUser() && !props.busy && !props.archived}>
                       <button
                         type="button"
                         class="msg-action-btn"

@@ -50,6 +50,7 @@ import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './l
  */
 export function GroupComposer(props: {
   groupChat: GroupChat;
+  sessionId?: string;
   members: readonly Bot[];
   activeRuns: readonly Run[];
   replyTo?: GroupMessage;
@@ -57,7 +58,7 @@ export function GroupComposer(props: {
   readOnly?: boolean;
   sending?: boolean;
   onClearReply: () => void;
-  onSend: (wireText: string, contextRefs?: StructuredContextRef[]) => void;
+  onSend: (wireText: string, contextRefs?: StructuredContextRef[]) => void | boolean | Promise<boolean | void>;
   onNewConversation?: () => void;
   onNotice?: (text: string) => void;
   onCancelMemberRun: (runId: string) => void;
@@ -382,6 +383,11 @@ export function GroupComposer(props: {
     const wire = serialized.wireText.trim();
     const refs = serialized.contextRefs;
     if (!wire && refs.length === 0) return;
+    const groupIdAtSubmit = props.groupChat.id;
+    const sessionIdAtSubmit = props.sessionId;
+    const snapshotDraft = draft();
+    const snapshotTracked = trackedMentions();
+    const snapshotTray = trayContextRefs();
     setDraft('');
     setTrackedMentions([]);
     setTrayContextRefs([]);
@@ -389,7 +395,26 @@ export function GroupComposer(props: {
     setDismissedTriggerKey(undefined);
     setCaretPos(0);
     setSelEndPos(0);
-    props.onSend(wire, refs.length ? refs : undefined);
+    const result = props.onSend(wire, refs.length ? refs : undefined);
+    const restoreIfClean = () => {
+      if (props.groupChat.id !== groupIdAtSubmit || props.sessionId !== sessionIdAtSubmit) return;
+      if (draft().trim().length > 0 || trackedMentions().length > 0 || trayContextRefs().length > 0) return;
+      setDraft(snapshotDraft);
+      if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
+      if (snapshotTray.length > 0) setTrayContextRefs(snapshotTray);
+      focusAt(snapshotDraft.length);
+    };
+    if (result === false) {
+      restoreIfClean();
+    } else if (result && typeof result === 'object' && typeof result.then === 'function') {
+      void result
+        .then((ok) => {
+          if (ok === false) restoreIfClean();
+        })
+        .catch(() => {
+          restoreIfClean();
+        });
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent) {
