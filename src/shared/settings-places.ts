@@ -293,6 +293,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.launchAtLogin',
     'general.remoteChatContent',
     'general.statusIsland',
+    'general.statusIslandQuiet',
   ],
   appearance: [
     'appearance.mode',
