@@ -31,6 +31,7 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_usage_ledger_principal',
   'idx_run_usage_receipts_unsettled',
   'idx_records_runs_switch_offer',
+  'idx_records_runs_group_created',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {

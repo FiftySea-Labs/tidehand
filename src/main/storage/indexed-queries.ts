@@ -773,45 +773,117 @@ export function queryLatestRunForExecutor(
 /**
  * Resolves the latest run sharing the same execution scope as `run`
  * (`group:<groupChatId>:<groupSessionId>`, `flow:<flowId>`, or `bot:<botId>:<sessionId>`)
- * using indexed lookups so overlay switch-offer checks avoid full-table `runs` scans.
+ * using indexed lookups so overlay switch-offer checks avoid full-table `runs` scans
+ * and never let runs in one session supersede sessionless runs (or vice versa).
  */
 export function queryLatestRunForScope(store: Store, run: Run): Run | undefined {
+  const db = getDb(store);
   if (run.request?.trigger === 'group_message' && run.request?.target?.groupChatId) {
-    const where: QueryPredicate[] = [
-      { op: 'eq', path: 'request.trigger', value: 'group_message', sqlLiteral: true },
-      { op: 'eq', path: 'request.target.groupChatId', value: run.request.target.groupChatId },
-    ];
-    if (run.request.target.groupSessionId) {
-      where.push({ op: 'eq', path: 'request.target.groupSessionId', value: run.request.target.groupSessionId });
+    const groupChatId = run.request.target.groupChatId;
+    const groupSessionId = run.request.target.groupSessionId ?? '';
+    if (db) {
+      const rows = (
+        groupSessionId
+          ? db
+              .prepare(
+                `SELECT body FROM records
+                 WHERE scope = 'runs'
+                   AND json_extract(body, '$.request.trigger') = 'group_message'
+                   AND json_extract(body, '$.request.target.groupChatId') = ?
+                   AND json_extract(body, '$.request.target.groupSessionId') = ?
+                 ORDER BY json_extract(body, '$.createdAt') DESC
+                 LIMIT 5`,
+              )
+              .all(groupChatId, groupSessionId)
+          : db
+              .prepare(
+                `SELECT body FROM records
+                 WHERE scope = 'runs'
+                   AND json_extract(body, '$.request.trigger') = 'group_message'
+                   AND json_extract(body, '$.request.target.groupChatId') = ?
+                   AND (json_extract(body, '$.request.target.groupSessionId') IS NULL
+                        OR json_extract(body, '$.request.target.groupSessionId') = '')
+                 ORDER BY json_extract(body, '$.createdAt') DESC
+                 LIMIT 5`,
+              )
+              .all(groupChatId)
+      ) as Array<{ body: string }>;
+      return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
     }
     return pickLatestRun(
-      executeIndexedQuery<Run>(store, {
-        scope: STORE_TABLES.runs,
-        where,
-        orderBy: [{ path: 'createdAt', dir: 'DESC' }],
-        limit: 5,
-      }),
+      store
+        .list<Run>(STORE_TABLES.runs)
+        .filter(
+          (candidate) =>
+            candidate.request?.trigger === 'group_message' &&
+            candidate.request?.target?.groupChatId === groupChatId &&
+            (candidate.request?.target?.groupSessionId ?? '') === groupSessionId,
+        ),
     );
   }
   if (run.request?.executor?.kind === 'flow' && run.request.executor.id) {
     return queryLatestRunForExecutor(store, 'flow', run.request.executor.id);
   }
   if (run.request?.executor?.kind === 'bot' && run.request.executor.id) {
-    if (run.request.target?.sessionId) {
+    const botId = run.request.executor.id;
+    const sessionId = run.request.target?.sessionId ?? '';
+    if (sessionId) {
+      // Query strictly by `request.target.sessionId` so SQLite picks `idx_records_runs_session_created`
+      // (scoped to this single session) rather than scanning all runs for the BOT.
+      const sessionRows = executeIndexedQuery<Run>(store, {
+        scope: STORE_TABLES.runs,
+        where: [{ op: 'eq', path: 'request.target.sessionId', value: sessionId }],
+        orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+        limit: 5,
+      }).filter(
+        (candidate) => candidate.request?.executor?.kind === 'bot' && candidate.request?.executor?.id === botId,
+      );
+      if (sessionRows.length > 0) return pickLatestRun(sessionRows);
       return pickLatestRun(
         executeIndexedQuery<Run>(store, {
           scope: STORE_TABLES.runs,
           where: [
-            { op: 'eq', path: 'request.target.sessionId', value: run.request.target.sessionId },
+            { op: 'eq', path: 'request.target.sessionId', value: sessionId },
             { op: 'eq', path: 'request.executor.kind', value: 'bot', sqlLiteral: true },
-            { op: 'eq', path: 'request.executor.id', value: run.request.executor.id },
+            { op: 'eq', path: 'request.executor.id', value: botId },
           ],
           orderBy: [{ path: 'createdAt', dir: 'DESC' }],
           limit: 5,
         }),
       );
     }
-    return queryLatestRunForExecutor(store, 'bot', run.request.executor.id);
+    // Sessionless BOT runs (`bot:<botId>:`) must only compare against other non-group sessionless runs of that BOT,
+    // never letting a newer chat-session or group-chat run suppress an active sessionless switchOffer.
+    if (db) {
+      const rows = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'runs'
+             AND json_extract(body, '$.request.executor.kind') = 'bot'
+             AND json_extract(body, '$.request.executor.id') = ?
+             AND (json_extract(body, '$.request.target.sessionId') IS NULL
+                  OR json_extract(body, '$.request.target.sessionId') = '')
+             AND NOT (
+               json_extract(body, '$.request.trigger') = 'group_message'
+               AND json_extract(body, '$.request.target.groupChatId') IS NOT NULL
+             )
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT 5`,
+        )
+        .all(botId) as Array<{ body: string }>;
+      return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
+    }
+    return pickLatestRun(
+      store
+        .list<Run>(STORE_TABLES.runs)
+        .filter(
+          (candidate) =>
+            candidate.request?.executor?.kind === 'bot' &&
+            candidate.request?.executor?.id === botId &&
+            !(candidate.request?.target?.sessionId ?? '') &&
+            !(candidate.request?.trigger === 'group_message' && candidate.request?.target?.groupChatId),
+        ),
+    );
   }
   return run;
 }

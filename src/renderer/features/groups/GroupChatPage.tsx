@@ -184,6 +184,12 @@ export function GroupChatPage(props: {
     },
   });
   const transcript = optimisticSend.transcript;
+  createEffect(
+    () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
+    (_, prev) => {
+      if (prev !== undefined) optimisticSend.clearSendError();
+    },
+  );
   const navTurns = createMemo(() =>
     deriveTurnNavEntries(
       transcript().map((msg) => ({
@@ -1082,6 +1088,7 @@ export function GroupChatPage(props: {
         <Show when={!groupShare.selectMode()} fallback={<DesktopShareSelectionBar controller={groupShare} />}>
           <GroupComposer
             groupChat={props.groupChat}
+            sessionId={selectedSessionId()}
             members={memberBots()}
             activeRuns={activeRuns()}
             replyTo={replyTo()}

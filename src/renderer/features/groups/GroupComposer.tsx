@@ -50,6 +50,7 @@ import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './l
  */
 export function GroupComposer(props: {
   groupChat: GroupChat;
+  sessionId?: string;
   members: readonly Bot[];
   activeRuns: readonly Run[];
   replyTo?: GroupMessage;
@@ -383,6 +384,7 @@ export function GroupComposer(props: {
     const refs = serialized.contextRefs;
     if (!wire && refs.length === 0) return;
     const groupIdAtSubmit = props.groupChat.id;
+    const sessionIdAtSubmit = props.sessionId;
     const snapshotDraft = draft();
     const snapshotTracked = trackedMentions();
     const snapshotTray = trayContextRefs();
@@ -395,8 +397,8 @@ export function GroupComposer(props: {
     setSelEndPos(0);
     const result = props.onSend(wire, refs.length ? refs : undefined);
     const restoreIfClean = () => {
-      if (props.groupChat.id !== groupIdAtSubmit) return;
-      if (draft().trim().length > 0 || trayContextRefs().length > 0) return;
+      if (props.groupChat.id !== groupIdAtSubmit || props.sessionId !== sessionIdAtSubmit) return;
+      if (draft().trim().length > 0 || trackedMentions().length > 0 || trayContextRefs().length > 0) return;
       setDraft(snapshotDraft);
       if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
       if (snapshotTray.length > 0) setTrayContextRefs(snapshotTray);

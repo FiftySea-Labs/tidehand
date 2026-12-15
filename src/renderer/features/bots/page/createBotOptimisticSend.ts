@@ -1,5 +1,5 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ModelSelection, Run } from '../../../../shared/host';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { invoke, refreshHostScopes, requestId } from '../../../app/host';
@@ -7,6 +7,8 @@ import { clearManualMarkUnreadSuppression } from '../../../app/unread-suppressio
 import { collectA2uiBlocksFromMessages } from '../../../shared/execution/a2ui';
 import type { AttachmentMeta, ConversationMessage } from '../live-types';
 import {
+  OPTIMISTIC_ACK_TTL_MS,
+  OPTIMISTIC_RUN_TTL_MS,
   type OptimisticBotMessageEntry,
   type OptimisticRunStub,
   buildOptimisticBotRunStub,
@@ -19,6 +21,12 @@ import {
 } from './optimistic-send';
 
 export const BOT_SEND_REFRESH_SCOPES = ['messages', 'bot_sessions', 'runs'] as const;
+
+export interface BotComposerSendControl {
+  isExtrasClean: () => boolean;
+  clearExtras: () => void;
+  restoreExtras: () => void;
+}
 
 export interface CreateBotOptimisticSendOptions {
   botId: () => string;
@@ -50,6 +58,23 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
   const [optimisticRuns, setOptimisticRuns] = createSignal<OptimisticRunStub[]>([]);
   const [sendError, setSendError] = createSignal<unknown>();
   const reconciledIds = createReconciledOptimisticIdTracker();
+  const pendingNewSessionByBot = new Map<string, Promise<string | undefined>>();
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+    for (const timer of activeTimers) clearTimeout(timer);
+    activeTimers.clear();
+  });
+
+  function scheduleCleanup(delayMs: number, fn: () => void) {
+    const timer = setTimeout(() => {
+      activeTimers.delete(timer);
+      if (!disposed) fn();
+    }, delayMs);
+    activeTimers.add(timer);
+  }
 
   const transcript = createMemo(() =>
     mergeOptimisticBotMessages({
@@ -100,6 +125,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     attachmentIds: string[],
     contextRefs?: StructuredContextRef[],
     sessionModelOverride?: ModelSelection,
+    composerControl?: BotComposerSendControl,
   ): Promise<boolean> {
     if (
       (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
@@ -140,14 +166,40 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       surfaceBlocks: surfaceBlocksSnapshot,
     });
 
-    // Append user bubble and clear the composer on frame 0 so Relay RTT never freezes UI.
+    // Append user bubble and clear the composer atomically on frame 0 so Relay RTT never freezes UI.
     setOptimisticMessages((prev) => [...prev, optimisticEntry]);
     options.setDraft('');
     options.setStagedAttachments([]);
     options.setStagedAnnotations({});
     options.setReplyTo(undefined);
+    composerControl?.clearExtras();
     options.onBeforeSendClear?.();
     options.pinToBottom();
+
+    // Serialize concurrent sends in a brand-new session (`sessionId === undefined`) so fast follow-up
+    // messages share the first send's newly created session rather than splitting into two sessions.
+    let effectiveSessionId = sessionIdAtSend;
+    let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
+    let ownNewSessionPromise: Promise<string | undefined> | undefined;
+    if (!effectiveSessionId) {
+      const inflight = pendingNewSessionByBot.get(botIdAtSend);
+      if (inflight) {
+        effectiveSessionId = await inflight;
+        if (effectiveSessionId) {
+          setOptimisticMessages((prev) =>
+            prev.map((entry) =>
+              entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
+            ),
+          );
+        }
+      }
+      if (!effectiveSessionId) {
+        ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
+          resolveOwnNewSession = resolve;
+        });
+        pendingNewSessionByBot.set(botIdAtSend, ownNewSessionPromise);
+      }
+    }
 
     try {
       const result = await invoke<{
@@ -157,52 +209,78 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         resolvedAttentionId?: string;
       }>('conversations.send', {
         botId: botIdAtSend,
-        sessionId: sessionIdAtSend,
+        sessionId: effectiveSessionId,
         requestId: clientReqId,
         text: messageText,
         ...(finalIds.length ? { attachmentIds: finalIds } : {}),
         ...(contextRefs?.length ? { contextRefs } : {}),
         ...(replyId ? { replyToMessageId: replyId } : {}),
-        ...(!sessionIdAtSend && sessionModelOverride ? { sessionModelOverride } : {}),
+        ...(!effectiveSessionId && sessionModelOverride ? { sessionModelOverride } : {}),
       });
 
-      const resolvedSessionId = result.sessionId || sessionIdAtSend;
+      const resolvedSessionId = result.sessionId || effectiveSessionId;
+      resolveOwnNewSession?.(resolvedSessionId);
+      if (disposed) {
+        refreshHostScopes(
+          result.resolvedAttentionId
+            ? [...BOT_SEND_REFRESH_SCOPES, 'attention_requests', 'attention_responses']
+            : BOT_SEND_REFRESH_SCOPES,
+        );
+        return true;
+      }
+
       if (result.messageId) {
         reconciledIds.mark(result.messageId);
       }
+      const persistedNow = untrack(options.persistedTranscript);
       setOptimisticMessages((prev) =>
-        prev.map((entry) =>
-          entry.localId === optimisticEntry.localId
-            ? {
-                ...entry,
-                status: 'accepted',
-                acceptedAt: Date.now(),
-                ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
-                ...(result.messageId ? { serverMessageId: result.messageId } : {}),
-                ...(result.runId ? { serverRunId: result.runId } : {}),
-              }
-            : entry,
-        ),
+        prev
+          .map((entry) =>
+            entry.localId === optimisticEntry.localId
+              ? {
+                  ...entry,
+                  status: 'accepted' as const,
+                  acceptedAt: Date.now(),
+                  ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+                  ...(result.messageId ? { serverMessageId: result.messageId } : {}),
+                  ...(result.runId ? { serverRunId: result.runId } : {}),
+                }
+              : entry,
+          )
+          .filter((entry) => !isOptimisticBotEntryPersisted(entry, persistedNow)),
       );
+      scheduleCleanup(OPTIMISTIC_ACK_TTL_MS + 50, () => {
+        setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
+      });
+
       if (result.runId && !result.resolvedAttentionId && resolvedSessionId && options.isRemote()) {
-        const currentActive = options.activeRun();
-        const hasOtherActive = Boolean(currentActive && currentActive.id !== result.runId);
-        const stub = buildOptimisticBotRunStub({
-          botId: botIdAtSend,
-          sessionId: resolvedSessionId,
-          runId: result.runId,
-          requestId: clientReqId,
-          text: messageText,
-          queued: hasOtherActive,
-        });
-        setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== stub.run.id), stub]);
+        const authoritativeRunsNow = untrack(options.authoritativeRuns) ?? [];
+        if (!authoritativeRunsNow.some((r) => r.id === result.runId)) {
+          const currentActive = options.activeRun();
+          const hasOtherActive = Boolean(currentActive && currentActive.id !== result.runId);
+          const stub = buildOptimisticBotRunStub({
+            botId: botIdAtSend,
+            sessionId: resolvedSessionId,
+            runId: result.runId,
+            requestId: clientReqId,
+            text: messageText,
+            queued: hasOtherActive,
+          });
+          setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== stub.run.id), stub]);
+          scheduleCleanup(OPTIMISTIC_RUN_TTL_MS + 50, () => {
+            setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== stub.run.id));
+          });
+        }
       }
       if (resolvedSessionId) {
         clearManualMarkUnreadSuppression('bot', botIdAtSend, resolvedSessionId);
       }
-      options.pinToBottom();
-      if (resolvedSessionId) {
-        options.onSessionResolved?.(botIdAtSend, resolvedSessionId);
+      const stillInOriginalView = options.botId() === botIdAtSend && options.sessionId() === sessionIdAtSend;
+      if (stillInOriginalView) {
+        options.pinToBottom();
+        if (resolvedSessionId) {
+          options.onSessionResolved?.(botIdAtSend, resolvedSessionId);
+        }
       }
       refreshHostScopes(
         result.resolvedAttentionId
@@ -211,6 +289,8 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       );
       return true;
     } catch (failure) {
+      resolveOwnNewSession?.(undefined);
+      if (disposed) return false;
       setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
       setSendError(failure);
       if (
@@ -219,14 +299,20 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
           currentSessionKey: `${options.botId()}:${options.sessionId() ?? ''}`,
           currentDraft: options.draft(),
           currentAttachmentCount: options.stagedAttachments().length,
+          currentTrayRefCount: composerControl && !composerControl.isExtrasClean() ? 1 : 0,
         })
       ) {
         options.setDraft(draftSnapshot);
         if (attachmentsSnapshot.length > 0) options.setStagedAttachments(attachmentsSnapshot);
         if (Object.keys(annotationsSnapshot).length > 0) options.setStagedAnnotations(annotationsSnapshot);
         if (replySnapshot) options.setReplyTo(replySnapshot);
+        composerControl?.restoreExtras();
       }
       return false;
+    } finally {
+      if (ownNewSessionPromise && pendingNewSessionByBot.get(botIdAtSend) === ownNewSessionPromise) {
+        pendingNewSessionByBot.delete(botIdAtSend);
+      }
     }
   }
 

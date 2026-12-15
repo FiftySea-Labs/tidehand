@@ -1,9 +1,10 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { invoke, refreshHostScopes, requestId } from '../../app/host';
 import { clearManualMarkUnreadSuppression } from '../../app/unread-suppression';
 import type { A2uiSurfaceLookupBlock } from '../../shared/execution/a2ui';
 import {
+  OPTIMISTIC_ACK_TTL_MS,
   type OptimisticGroupMessageEntry,
   createOptimisticGroupMessageEntry,
   createReconciledOptimisticIdTracker,
@@ -31,6 +32,23 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
   const [optimisticMessages, setOptimisticMessages] = createSignal<OptimisticGroupMessageEntry[]>([]);
   const [sendError, setSendError] = createSignal<unknown>();
   const reconciledIds = createReconciledOptimisticIdTracker();
+  const pendingNewSessionByGroup = new Map<string, Promise<string | undefined>>();
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+    for (const timer of activeTimers) clearTimeout(timer);
+    activeTimers.clear();
+  });
+
+  function scheduleCleanup(delayMs: number, fn: () => void) {
+    const timer = setTimeout(() => {
+      activeTimers.delete(timer);
+      if (!disposed) fn();
+    }, delayMs);
+    activeTimers.add(timer);
+  }
 
   const transcript = createMemo(() =>
     mergeOptimisticGroupMessages({
@@ -76,6 +94,30 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     setOptimisticMessages((prev) => [...prev, optimisticEntry]);
     options.pinToBottom();
 
+    // Serialize rapid consecutive sends on a brand-new group session so they share the created session.
+    let effectiveSessionId = sessionIdAtSend;
+    let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
+    let ownNewSessionPromise: Promise<string | undefined> | undefined;
+    if (!effectiveSessionId) {
+      const inflight = pendingNewSessionByGroup.get(groupChatIdAtSend);
+      if (inflight) {
+        effectiveSessionId = await inflight;
+        if (effectiveSessionId) {
+          setOptimisticMessages((prev) =>
+            prev.map((entry) =>
+              entry.localId === optimisticEntry.localId ? { ...entry, groupSessionId: effectiveSessionId } : entry,
+            ),
+          );
+        }
+      }
+      if (!effectiveSessionId) {
+        ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
+          resolveOwnNewSession = resolve;
+        });
+        pendingNewSessionByGroup.set(groupChatIdAtSend, ownNewSessionPromise);
+      }
+    }
+
     try {
       const res = await invoke<{
         groupSessionId: string;
@@ -84,37 +126,58 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         runIds?: string[];
       }>('groupChats.send', {
         groupChatId: groupChatIdAtSend,
-        groupSessionId: sessionIdAtSend,
+        groupSessionId: effectiveSessionId,
         requestId: clientReqId,
         text: wireText,
         ...(contextRefs?.length ? { contextRefs } : {}),
         ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
       });
-      const resolvedSessionId = res.groupSessionId || sessionIdAtSend;
+      const resolvedSessionId = res.groupSessionId || effectiveSessionId;
+      resolveOwnNewSession?.(resolvedSessionId);
+      if (disposed) {
+        refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);
+        return true;
+      }
+
       if (res.messageId) {
         reconciledIds.mark(res.messageId);
       }
+      const persistedNow = untrack(options.persistedTranscript);
       setOptimisticMessages((prev) =>
-        prev.map((entry) =>
-          entry.localId === optimisticEntry.localId
-            ? {
-                ...entry,
-                status: 'accepted',
-                acceptedAt: Date.now(),
-                ...(resolvedSessionId ? { groupSessionId: resolvedSessionId } : {}),
-                ...(res.messageId ? { serverMessageId: res.messageId } : {}),
-                ...(Array.isArray(res.runIds) ? { serverRunIds: res.runIds } : {}),
-              }
-            : entry,
-        ),
+        prev
+          .map((entry) =>
+            entry.localId === optimisticEntry.localId
+              ? {
+                  ...entry,
+                  status: 'accepted' as const,
+                  acceptedAt: Date.now(),
+                  ...(resolvedSessionId ? { groupSessionId: resolvedSessionId } : {}),
+                  ...(res.messageId ? { serverMessageId: res.messageId } : {}),
+                  ...(Array.isArray(res.runIds) ? { serverRunIds: res.runIds } : {}),
+                }
+              : entry,
+          )
+          .filter((entry) => !isOptimisticGroupEntryPersisted(entry, persistedNow)),
       );
+      scheduleCleanup(OPTIMISTIC_ACK_TTL_MS + 50, () => {
+        setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
+      });
       if (resolvedSessionId) {
         clearManualMarkUnreadSuppression('group', groupChatIdAtSend, resolvedSessionId);
-        options.onSessionResolved(groupChatIdAtSend, resolvedSessionId);
+      }
+      const stillInOriginalView =
+        options.groupChatId() === groupChatIdAtSend && options.sessionId() === sessionIdAtSend;
+      if (stillInOriginalView) {
+        options.pinToBottom();
+        if (resolvedSessionId) {
+          options.onSessionResolved(groupChatIdAtSend, resolvedSessionId);
+        }
       }
       refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);
       return true;
     } catch (failure) {
+      resolveOwnNewSession?.(undefined);
+      if (disposed) return false;
       setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
       setSendError(failure);
       if (
@@ -126,6 +189,10 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         options.setReplyTo(currentReply);
       }
       return false;
+    } finally {
+      if (ownNewSessionPromise && pendingNewSessionByGroup.get(groupChatIdAtSend) === ownNewSessionPromise) {
+        pendingNewSessionByGroup.delete(groupChatIdAtSend);
+      }
     }
   }
 

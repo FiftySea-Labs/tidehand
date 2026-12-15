@@ -11,6 +11,7 @@ import {
   refreshHostScopes,
   refreshHostViews,
 } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -79,6 +80,7 @@ export function SecondarySessionPane(props: {
   onNotice: (text: string) => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
@@ -115,7 +117,7 @@ export function SecondarySessionPane(props: {
     sessionId: () => props.sessionId,
     isArchived: () => Boolean(props.bot.archived || session()?.archived),
     isBurningAnnotations: burningAnnotations,
-    isRemote: () => false,
+    isRemote: () => remote.isRemote(),
     language,
     persistedTranscript,
     authoritativeRuns: () => props.runs,
@@ -129,7 +131,7 @@ export function SecondarySessionPane(props: {
     replyTo,
     setReplyTo,
     resolveAttachmentsWithBurnIn: resolveBurnIn,
-    onAnnotationBurnFailed: () => {},
+    onAnnotationBurnFailed: () => props.onNotice(t('desktop.bots.failedToRenderImageAnnotations')),
     pinToBottom: () => scrollController.pinToBottom(),
   });
   const transcript = optimisticSend.transcript;
@@ -158,7 +160,8 @@ export function SecondarySessionPane(props: {
     },
   });
   const sessionRuns = createMemo(() =>
-    props.runs
+    optimisticSend
+      .mergeRuns(props.runs)
       .filter(
         (r) =>
           !isInternalProactiveReflectionRun(r) &&
@@ -239,14 +242,15 @@ export function SecondarySessionPane(props: {
   );
 
   createEffect(
-    () => props.sessionId,
+    () => `${props.bot.id}:${props.sessionId}`,
     (_, prev) => {
-      if (prev !== undefined && prev !== props.sessionId) {
+      if (prev !== undefined && prev !== `${props.bot.id}:${props.sessionId}`) {
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
         setDismissedFailedRunId(null);
+        optimisticSend.clearSendError();
         compactAction.clearError();
       }
     },
@@ -387,9 +391,10 @@ export function SecondarySessionPane(props: {
 
   const send = optimisticSend.send;
 
-  function steer(messageText: string, attachmentIds: string[]) {
-    if (!messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(
+  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
+    if (!messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
+    let succeeded = false;
+    await action.execute(
       async () => {
         const finalIds = await resolveBurnIn(attachmentIds);
         return invoke<SteerDeliveryResult>('runs.steerActive', {
@@ -400,6 +405,7 @@ export function SecondarySessionPane(props: {
         });
       },
       (res) => {
+        succeeded = true;
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
@@ -414,6 +420,7 @@ export function SecondarySessionPane(props: {
       },
       { refreshScopes: false },
     );
+    return succeeded;
   }
 
   const sessionA2uiBlocks = createMemo(() =>

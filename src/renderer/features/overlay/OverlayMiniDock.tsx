@@ -1,10 +1,11 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import type { OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { OPTIMISTIC_ACK_TTL_MS } from '../bots/page/optimistic-send';
 import './overlay.css';
 
 interface MiniDockBot {
@@ -25,6 +26,17 @@ interface MiniDockMessage {
   text?: string;
   runId?: string;
   createdAt?: number;
+}
+
+interface MiniDockOptimisticMessage {
+  localId: string;
+  botId: string;
+  sessionId?: string;
+  serverMessageId?: string;
+  serverRunId?: string;
+  text: string;
+  createdAt: number;
+  acceptedAt?: number;
 }
 
 interface StagedPasteAttachment {
@@ -79,7 +91,8 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   const [bots, setBots] = createSignal<MiniDockBot[]>([]);
   const [selectedBotId, setSelectedBotId] = createSignal<string>(readRememberedBotId());
   const [sessionId, setSessionId] = createSignal<string>('');
-  const [messages, setMessages] = createSignal<MiniDockMessage[]>([]);
+  const [persistedMessages, setPersistedMessages] = createSignal<MiniDockMessage[]>([]);
+  const [optimisticMessages, setOptimisticMessages] = createSignal<MiniDockOptimisticMessage[]>([]);
   const [draft, setDraft] = createSignal('');
   const [attachments, setAttachments] = createSignal<StagedPasteAttachment[]>([]);
   const [sending, setSending] = createSignal(false);
@@ -89,6 +102,57 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   let transcriptRef: HTMLDivElement | undefined;
   let botsLoadSeq = 0;
   let conversationLoadSeq = 0;
+  let disposed = false;
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  onCleanup(() => {
+    disposed = true;
+    for (const timer of activeTimers) clearTimeout(timer);
+    activeTimers.clear();
+  });
+
+  function isMiniDockOptimisticPersisted(
+    entry: MiniDockOptimisticMessage,
+    persisted: readonly MiniDockMessage[],
+  ): boolean {
+    if (entry.serverMessageId && persisted.some((msg) => msg.id === entry.serverMessageId)) return true;
+    if (entry.serverRunId && persisted.some((msg) => msg.role === 'user' && msg.runId === entry.serverRunId)) {
+      return true;
+    }
+    return false;
+  }
+
+  const messages = createMemo<MiniDockMessage[]>(() => {
+    const persisted = persistedMessages();
+    const botId = selectedBotId();
+    const sid = sessionId();
+    const now = Date.now();
+    const pending: MiniDockMessage[] = [];
+    for (const entry of optimisticMessages()) {
+      if (entry.botId !== botId) continue;
+      if (entry.sessionId && sid && entry.sessionId !== sid) continue;
+      if (entry.acceptedAt !== undefined && now - entry.acceptedAt > OPTIMISTIC_ACK_TTL_MS) continue;
+      if (isMiniDockOptimisticPersisted(entry, persisted)) continue;
+      pending.push({
+        id: entry.localId,
+        role: 'user',
+        text: entry.text,
+        createdAt: entry.createdAt,
+      });
+    }
+    if (pending.length === 0) return persisted;
+    return [...persisted, ...pending].slice(-MAX_VISIBLE_MESSAGES);
+  });
+
+  createEffect(
+    () => persistedMessages(),
+    (persisted) => {
+      const current = untrack(optimisticMessages);
+      if (current.length === 0) return;
+      const next = current.filter((entry) => !isMiniDockOptimisticPersisted(entry, persisted));
+      if (next.length !== current.length) setOptimisticMessages(next);
+    },
+  );
 
   const selectedBot = createMemo(() => bots().find((b) => b.id === selectedBotId()) ?? bots()[0]);
 
@@ -117,16 +181,16 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     const seq = ++conversationLoadSeq;
     if (!botId) {
       setSessionId('');
-      setMessages([]);
+      setPersistedMessages([]);
       return;
     }
     try {
       const sessions = await invoke<MiniDockSession[]>('conversations.list', { botId });
-      if (seq !== conversationLoadSeq) return;
+      if (seq !== conversationLoadSeq || disposed) return;
       const activeSession = Array.isArray(sessions) && sessions.length > 0 ? sessions[0] : undefined;
       if (!activeSession) {
         setSessionId('');
-        setMessages([]);
+        setPersistedMessages([]);
         return;
       }
       setSessionId(activeSession.id);
@@ -138,7 +202,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         }),
         invoke<Run[]>('runs.list', { botId, limit: 20 }).catch(() => [] as Run[]),
       ]);
-      if (seq !== conversationLoadSeq) return;
+      if (seq !== conversationLoadSeq || disposed) return;
       const baseItems = Array.isArray(page?.items) ? page.items : [];
       const existingAssistantRunIds = new Set(
         baseItems
@@ -165,13 +229,13 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           createdAt: run.createdAt,
         }));
       const merged = [...baseItems, ...streamingEntries].slice(-MAX_VISIBLE_MESSAGES);
-      setMessages(merged);
+      setPersistedMessages(merged);
       queueMicrotask(() => {
         if (transcriptRef) transcriptRef.scrollTop = transcriptRef.scrollHeight;
       });
     } catch {
-      if (seq !== conversationLoadSeq) return;
-      setMessages([]);
+      if (seq !== conversationLoadSeq || disposed) return;
+      setPersistedMessages([]);
     }
   }
 
@@ -230,7 +294,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         void loadConversation(botId);
       } else {
         setSessionId('');
-        setMessages([]);
+        setPersistedMessages([]);
       }
     },
   );
@@ -264,43 +328,85 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     const optimisticId = `optimistic:${reqId}`;
     const displayText = text || t('desktop.overlay.pasteAttachment');
 
+    const botIdAtSend = bot.id;
+    const sessionIdAtSend = sessionId() || undefined;
+    const optimisticEntry: MiniDockOptimisticMessage = {
+      localId: optimisticId,
+      botId: botIdAtSend,
+      sessionId: sessionIdAtSend,
+      text: displayText,
+      createdAt: Date.now(),
+    };
+
     setSending(true);
     setErrorText('');
     setDraft('');
     setAttachments([]);
-    setMessages((prev) => [
-      ...prev.slice(-(MAX_VISIBLE_MESSAGES - 1)),
-      { id: optimisticId, role: 'user', text: displayText, createdAt: Date.now() },
-    ]);
+    setOptimisticMessages((prev) => [...prev, optimisticEntry]);
     queueMicrotask(() => {
       if (transcriptRef) transcriptRef.scrollTop = transcriptRef.scrollHeight;
     });
 
     try {
-      let targetSessionId = sessionId();
+      let targetSessionId = sessionIdAtSend ?? '';
       if (!targetSessionId) {
-        const created = await invoke<{ id: string }>('conversations.create', { botId: bot.id });
+        const created = await invoke<{ id: string }>('conversations.create', { botId: botIdAtSend });
         targetSessionId = created.id;
-        setSessionId(targetSessionId);
+        setOptimisticMessages((prev) =>
+          prev.map((entry) => (entry.localId === optimisticId ? { ...entry, sessionId: targetSessionId } : entry)),
+        );
+        if (!disposed && selectedBotId() === botIdAtSend) {
+          setSessionId(targetSessionId);
+        }
       }
-      await invoke('conversations.send', {
-        botId: bot.id,
+      const res = await invoke<{ sessionId?: string; messageId?: string; runId?: string }>('conversations.send', {
+        botId: botIdAtSend,
         sessionId: targetSessionId,
         requestId: reqId,
         text: displayText,
         ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
       });
-      await loadConversation(bot.id);
-    } catch (err) {
-      setMessages((prev) => prev.filter((item) => item.id !== optimisticId));
-      if (selectedBot()?.id === bot.id && !draft().trim() && attachments().length === 0) {
-        setDraft(rawDraft);
-        if (staged.length > 0) setAttachments(staged);
+      if (!disposed) {
+        const resolvedSid = res?.sessionId || targetSessionId;
+        const persistedNow = untrack(persistedMessages);
+        setOptimisticMessages((prev) =>
+          prev
+            .map((entry) =>
+              entry.localId === optimisticId
+                ? {
+                    ...entry,
+                    sessionId: resolvedSid,
+                    acceptedAt: Date.now(),
+                    ...(res?.messageId ? { serverMessageId: res.messageId } : {}),
+                    ...(res?.runId ? { serverRunId: res.runId } : {}),
+                  }
+                : entry,
+            )
+            .filter((entry) => !isMiniDockOptimisticPersisted(entry, persistedNow)),
+        );
+        const timer = setTimeout(() => {
+          activeTimers.delete(timer);
+          if (!disposed) setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticId));
+        }, OPTIMISTIC_ACK_TTL_MS + 50);
+        activeTimers.add(timer);
+        if (selectedBotId() === botIdAtSend) {
+          await loadConversation(botIdAtSend);
+        }
       }
-      setErrorText(err instanceof Error ? err.message : 'Send failed');
+    } catch (err) {
+      if (!disposed) {
+        setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticId));
+        if (selectedBot()?.id === botIdAtSend && !draft().trim() && attachments().length === 0) {
+          setDraft(rawDraft);
+          if (staged.length > 0) setAttachments(staged);
+        }
+        setErrorText(err instanceof Error ? err.message : 'Send failed');
+      }
     } finally {
-      setSending(false);
-      inputRef?.focus();
+      if (!disposed) {
+        setSending(false);
+        inputRef?.focus();
+      }
     }
   }
 

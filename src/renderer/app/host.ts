@@ -404,7 +404,7 @@ export interface HostActionExecuteOptions {
   /**
    * Controls automatic view invalidation after `work()` resolves:
    * - `undefined` (default): unscoped `refreshHostViews()` (backward compatible).
-   * - `readonly string[]`: scoped `refreshHostViews(scopes)`.
+   * - `readonly string[]`: scoped `refreshHostScopes(scopes)`.
    * - `false`: skip automatic refresh (caller performs its own targeted refresh).
    */
   refreshScopes?: readonly string[] | false;

@@ -830,6 +830,41 @@ test('buildOverlayStatusProjection uses SQLite indexed queries without scanning 
       input: {},
     },
   });
+  // Sessionless BOT switchOffer (e.g. schedule/proactive run with no sessionId) must NOT be suppressed
+  // by a newer chat-session run for the same BOT.
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-nosess-offer',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 2_500,
+    endedAt: 2_600,
+    switchOffer: { candidate: { modelName: 'Fallback Model' }, reason: 'Schedule quota reached' },
+    request: {
+      requestId: 'r-nosess-offer',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: {},
+      input: {},
+    },
+  });
+  // Group chat switchOffer (latest in group:grp-1:gsess-1)
+  realStore.put(STORE_TABLES.runs, {
+    id: 'run-group-offer',
+    status: 'failed',
+    text: '',
+    lastSeq: 1,
+    createdAt: 4_500,
+    endedAt: 4_600,
+    switchOffer: { candidate: { modelName: 'Group Model' }, reason: 'Group quota reached' },
+    request: {
+      requestId: 'r-group-offer',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { groupChatId: 'grp-1', groupSessionId: 'gsess-1' },
+      input: {},
+    },
+  });
   // Pending attention linked to run-active
   realStore.put(STORE_TABLES.attention_requests, {
     id: 'att-pending-1',
@@ -859,9 +894,11 @@ test('buildOverlayStatusProjection uses SQLite indexed queries without scanning 
   const ids = projected.actionableItems.map((item) => item.id);
   assert.ok(ids.includes('att:att-pending-1'), 'pending attention must be included');
   assert.ok(ids.includes('switch:run-offer-live'), 'latest-in-scope switchOffer must be included');
+  assert.ok(ids.includes('switch:run-nosess-offer'), 'sessionless switchOffer must NOT be swallowed by chat runs');
+  assert.ok(ids.includes('switch:run-group-offer'), 'group switchOffer must be included');
   assert.ok(!ids.includes('switch:run-offer-stale'), 'superseded switchOffer must be excluded');
 
-  // Verify SQLite query planner uses `idx_records_runs_switch_offer` (zero primary-key full scan / TEMP B-TREE).
+  // Verify SQLite query planner hits partial expression indexes (zero primary-key full scan / TEMP B-TREE).
   assert.ok(realStore.db, 'SQLite store must expose db handle');
   const switchPlan = (
     realStore.db
@@ -875,4 +912,37 @@ test('buildOverlayStatusProjection uses SQLite indexed queries without scanning 
     .map((row) => row.detail)
     .join(' | ');
   assert.match(switchPlan, /USING INDEX idx_records_runs_switch_offer/);
+
+  const groupPlan = (
+    realStore.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.trigger') = 'group_message'
+           AND json_extract(body, '$.request.target.groupChatId') = ?
+           AND json_extract(body, '$.request.target.groupSessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT 5`,
+      )
+      .all('grp-1', 'gsess-1') as Array<{ detail: string }>
+  )
+    .map((row) => row.detail)
+    .join(' | ');
+  assert.match(groupPlan, /USING INDEX idx_records_runs_group_created/);
+  assert.doesNotMatch(groupPlan, /TEMP B-TREE/);
+
+  const botSessionPlan = (
+    realStore.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT body FROM records
+         WHERE scope = 'runs' AND json_extract(body, '$.request.target.sessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT 5`,
+      )
+      .all('sess-offer') as Array<{ detail: string }>
+  )
+    .map((row) => row.detail)
+    .join(' | ');
+  assert.match(botSessionPlan, /USING INDEX idx_records_runs_session_created/);
+  assert.doesNotMatch(botSessionPlan, /TEMP B-TREE/);
 });

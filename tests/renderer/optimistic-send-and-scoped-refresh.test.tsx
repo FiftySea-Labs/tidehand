@@ -1,8 +1,10 @@
+import { createSignal, Show } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostQuery, refreshHostScopes, refreshHostViews } from '../../src/renderer/app/host';
 import { clearAllQueryCache } from '../../src/renderer/app/query-cache';
 import { BotPage } from '../../src/renderer/features/bots/BotPage';
 import { GroupChatPage } from '../../src/renderer/features/groups/GroupChatPage';
+import { OverlayMiniDock } from '../../src/renderer/features/overlay/OverlayMiniDock';
 import type { Bot } from '../../src/renderer/features/bots/live-types';
 import type { GroupChat } from '../../src/renderer/features/groups/live-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
@@ -40,7 +42,7 @@ const sampleGroup: GroupChat = {
   lastActivityAt: 1_000,
 };
 
-describe('Desktop scoped refreshHostViews and optimistic message delivery', () => {
+describe('Desktop scoped refreshHostScopes and optimistic message delivery', () => {
   let view: RenderedView | undefined;
 
   afterEach(() => {
@@ -49,7 +51,7 @@ describe('Desktop scoped refreshHostViews and optimistic message delivery', () =
     clearAllQueryCache();
   });
 
-  it('refreshHostViews(scopes) only refreshes queries matching those scopes while unscoped refreshes all', async () => {
+  it('refreshHostScopes(scopes) only refreshes queries matching those scopes while unscoped refreshes all', async () => {
     const counts: Record<string, number> = {};
     view = renderWithProviders(
       () => {
@@ -311,5 +313,247 @@ describe('Desktop scoped refreshHostViews and optimistic message delivery', () =
     await flushUi(6);
     expect(view.container.querySelectorAll('.message-user-row').length).toBe(1);
     expect(editor.textContent).toContain('Group send fail draft');
+  });
+
+  it('serializes rapid back-to-back sends in a brand-new session onto one sessionId and never hijacks route after unmount', async () => {
+    const send1 = createDeferred<{ sessionId: string; messageId: string; runId: string }>();
+    const send2 = createDeferred<{ sessionId: string; messageId: string; runId: string }>();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const [mounted, setMounted] = createSignal(true);
+
+    view = renderWithProviders(
+      () => (
+        <Show when={mounted()}>
+          <BotPage
+            bot={sampleBot}
+            panel={{ open: false, overlay: false, toggle: () => {}, width: 320, setWidth: () => {} }}
+          />
+        </Show>
+      ),
+      {
+        handlers: {
+          'conversations.list': () => [],
+          'conversations.page': () => ({ items: [], hasMore: false }),
+          'runs.list': () => [],
+          'botTasks.list': () => [],
+          'models.list': () => ({
+            connections: [{ id: 'c1', name: 'Demo', provider: 'openai', enabled: true }],
+            models: [],
+            routes: [],
+          }),
+          'bots.list': () => [sampleBot],
+          'botGroups.list': () => [],
+          'attention.list': () => [],
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'runs.steerCapability': () => ({ mode: 'unsupported' }),
+          'skills.listForExecutor': () => ({ items: [] }),
+          'dictation.getState': () => ({ config: { enabled: false } }),
+          'conversations.context': () => ({ usedTokens: 0, maxTokens: 128000 }),
+          'conversations.markRead': () => ({ ok: true }),
+          'terminals.listBackground': () => [],
+          'conversations.send': (input) => {
+            sentPayloads.push(input as Record<string, unknown>);
+            return sentPayloads.length === 1 ? send1.promise : send2.promise;
+          },
+        },
+      },
+    );
+
+    await flushUi(6);
+    const editor = view.container.querySelector('[role="textbox"]') as HTMLElement;
+    const form = view.container.querySelector('form.composer') as HTMLFormElement;
+
+    // Fire two rapid messages while no session exists yet.
+    editor.textContent = 'First new-session message';
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'First new-session message' }),
+    );
+    await flushUi(2);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+
+    editor.textContent = 'Second rapid message';
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Second rapid message' }),
+    );
+    await flushUi(2);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+
+    // Both optimistic bubbles appear immediately, while only the 1st RPC has gone out awaiting session creation.
+    expect(view.container.querySelectorAll('.message-user-row').length).toBe(2);
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0]?.sessionId).toBeUndefined();
+
+    // Navigate away & unmount BotPage (keeping app bridge active) before RPC 1 settles -> route must NOT be hijacked!
+    window.location.hash = '#/bots/bot-other/sess-other';
+    setMounted(false);
+    await flushUi(2);
+
+    send1.resolve({ sessionId: 'sess-created-1', messageId: 'msg-1', runId: 'run-1' });
+    await flushUi(6);
+
+    // 2nd send reused `sess-created-1` instead of creating a duplicate session, and route stayed untouched.
+    expect(sentPayloads.length).toBe(2);
+    expect(sentPayloads[1]?.sessionId).toBe('sess-created-1');
+    expect(window.location.hash).toBe('#/bots/bot-other/sess-other');
+    send2.resolve({ sessionId: 'sess-created-1', messageId: 'msg-2', runId: 'run-2' });
+    await flushUi(4);
+    expect(window.location.hash).toBe('#/bots/bot-other/sess-other');
+  });
+
+  it('does not pollute a newly typed draft with collapsed paste chips when an earlier send fails', async () => {
+    const send1 = createDeferred<{ sessionId: string; messageId: string; runId: string }>();
+    view = renderWithProviders(
+      () => (
+        <BotPage
+          bot={sampleBot}
+          sessionId="sess-1"
+          panel={{ open: false, overlay: false, toggle: () => {}, width: 320, setWidth: () => {} }}
+        />
+      ),
+      {
+        handlers: {
+          'conversations.list': () => [
+            {
+              id: 'sess-1',
+              version: 1,
+              botId: sampleBot.id,
+              title: 'Chat',
+              purpose: 'chat',
+              archived: false,
+              updatedAt: 1_000,
+            },
+          ],
+          'conversations.page': () => ({ items: [], hasMore: false }),
+          'runs.list': () => [],
+          'botTasks.list': () => [],
+          'models.list': () => ({
+            connections: [{ id: 'c1', name: 'Demo', provider: 'openai', enabled: true }],
+            models: [],
+            routes: [],
+          }),
+          'bots.list': () => [sampleBot],
+          'botGroups.list': () => [],
+          'attention.list': () => [],
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'runs.steerCapability': () => ({ mode: 'unsupported' }),
+          'skills.listForExecutor': () => ({ items: [] }),
+          'dictation.getState': () => ({ config: { enabled: false } }),
+          'conversations.context': () => ({ usedTokens: 0, maxTokens: 128000 }),
+          'conversations.markRead': () => ({ ok: true }),
+          'terminals.listBackground': () => [],
+          'conversations.send': () => send1.promise,
+        },
+      },
+    );
+
+    await flushUi(6);
+    const editor = view.container.querySelector('[role="textbox"]') as HTMLElement;
+    const form = view.container.querySelector('form.composer') as HTMLFormElement;
+
+    // Paste >4,000 chars to create a collapsed paste chip, then submit message #1.
+    const longPaste = `${'line of pasted content\n'.repeat(200)}END`;
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === 'text/plain' ? longPaste : ''),
+      },
+    });
+    editor.dispatchEvent(pasteEvent);
+    await flushUi(2);
+    expect(view.container.querySelectorAll('.staged-chip-main').length).toBeGreaterThan(0);
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+    expect(view.container.querySelectorAll('.staged-chip-main').length).toBe(0);
+
+    // User immediately starts typing an unrelated message #2 while message #1 is still in flight.
+    editor.textContent = 'Completely unrelated message 2';
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Completely unrelated message 2' }),
+    );
+    await flushUi(2);
+
+    // Message #1 fails -> MUST NOT inject old paste chip into message #2!
+    send1.reject(new Error('NETWORK_TIMEOUT'));
+    await flushUi(6);
+    expect(editor.textContent).toBe('Completely unrelated message 2');
+    expect(view.container.querySelectorAll('.staged-chip-main').length).toBe(0);
+  });
+
+  it('OverlayMiniDock preserves optimistic user bubble across conversations.create bot_sessions broadcasts', async () => {
+    const createDeferredRpc = createDeferred<{ id: string }>();
+    const sendDeferredRpc = createDeferred<{ sessionId: string; messageId: string; runId: string }>();
+    let createdSession = false;
+    const serverMessages: Array<{ id: string; role: string; text: string; createdAt: number }> = [];
+
+    view = renderWithProviders(
+      () => (
+        <OverlayMiniDock
+          state={{
+            statusIslandEnabled: true,
+            islandPinned: false,
+            islandExpanded: false,
+            miniDockOpen: true,
+            activeHostId: 'local',
+            activeHostName: 'This Mac',
+            activeRunCount: 0,
+            actionableCount: 0,
+            activeRunSummaries: [],
+            actionableItems: [],
+            updatedAt: 1_000,
+          }}
+        />
+      ),
+      {
+        handlers: {
+          'bots.list': () => [{ id: 'bot-mini-1', name: 'Harbor', archived: false }],
+          'conversations.list': () => (createdSession ? [{ id: 'sess-mini-1', title: 'New', updatedAt: 2_000 }] : []),
+          'conversations.page': () => ({ items: [...serverMessages], hasMore: false }),
+          'runs.list': () => [],
+          'conversations.create': () => createDeferredRpc.promise,
+          'conversations.send': () => sendDeferredRpc.promise,
+        },
+      },
+    );
+
+    await flushUi(6);
+    const textarea = view.container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).toBeTruthy();
+    textarea.value = 'Mini dock optimistic hello';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(2);
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi(2);
+
+    // Optimistic bubble appears immediately.
+    expect(view.container.textContent).toContain('Mini dock optimistic hello');
+
+    // `conversations.create` resolves and Host immediately broadcasts `bot_sessions` while `conversations.send` is still in flight.
+    createdSession = true;
+    createDeferredRpc.resolve({ id: 'sess-mini-1' });
+    await flushUi(2);
+    view.bridge.emit({ scopes: ['bot_sessions'] });
+    await flushUi(6);
+
+    // Optimistic bubble MUST survive the empty `conversations.page` reload!
+    expect(view.container.textContent).toContain('Mini dock optimistic hello');
+
+    // Once `conversations.send` resolves with the authoritative message, it reconciles cleanly without duplicates.
+    serverMessages.push({
+      id: 'msg-mini-1',
+      role: 'user',
+      text: 'Mini dock optimistic hello',
+      createdAt: Date.now(),
+    });
+    sendDeferredRpc.resolve({ sessionId: 'sess-mini-1', messageId: 'msg-mini-1', runId: 'run-mini-1' });
+    await flushUi(6);
+    const matches = view.container.textContent?.match(/Mini dock optimistic hello/g) ?? [];
+    expect(matches.length).toBe(1);
   });
 });

@@ -23,18 +23,19 @@ End-to-end tracing across the Desktop renderer, IPC router, Relay transport, and
 
 ### Layer 1: Eliminate Host Synchronous Blocking & Full-Table `runs` Scans
 
-1. **SQLite partial expression index for `switchOffer` runs (`src/main/storage/sqlite.ts`, Migration 15)**:
+1. **SQLite partial expression indexes for `switchOffer` & group-chat runs (`src/main/storage/sqlite.ts`, Migration 15)**:
    - Add `idx_records_runs_switch_offer` on `records(json_type(body, '$.switchOffer'), json_extract(body, '$.createdAt')) WHERE scope = 'runs'`, matching SQLite's partial-index equality-seek planner rules (`WHERE scope = 'runs' AND json_type(body, '$.switchOffer') = 'object' ORDER BY json_extract(body, '$.createdAt') DESC`).
+   - Add `idx_records_runs_group_created` on `records(json_extract(body, '$.request.trigger'), json_extract(body, '$.request.target.groupChatId'), json_extract(body, '$.createdAt')) WHERE scope = 'runs'` so group-chat `switchOffer` latest-in-scope verification never falls back to a full `runs` scan or `TEMP B-TREE`.
 2. **Indexed query helpers (`src/main/storage/indexed-queries.ts`)**:
    - Add `querySwitchOfferRuns(store)` using `idx_records_runs_switch_offer` (with in-memory fallback when `store.db` is unavailable).
    - Add `queryLatestRunForExecutor(store, executorKind, executorId)` using `idx_records_runs_executor_created` (`ORDER BY createdAt DESC LIMIT 5`, resolving same-millisecond ties deterministically by `id DESC` in JS so SQLite stays on the index scan without `TEMP B-TREE`).
-   - Add `queryLatestRunForScope(store, run)` to verify whether a candidate `switchOffer` run is still the latest run in its scope (`bot:botId:sessionId`, `flow:flowId`, or `group:groupChatId:groupSessionId`) via indexed lookups instead of scanning all runs.
+   - Add `queryLatestRunForScope(store, run)` to verify whether a candidate `switchOffer` run is still the latest run in its exact scope (`bot:botId:sessionId`, `bot:botId:` for sessionless runs excluding chat/group runs, `flow:flowId`, or `group:groupChatId:groupSessionId`) via `idx_records_runs_session_created`, `idx_records_runs_executor_created`, and `idx_records_runs_group_created`.
 3. **Zero full-table scans in `buildOverlayStatusProjection` & `enrichFlowsList`**:
-   - Update `buildOverlayStatusProjection(store)` (`src/main/core/overlay-status.ts`) to read only `queryActiveRuns(store)`, `querySwitchOfferRuns(store)` (filtered to runs still latest in their scope via indexed checks), `queryPendingAttentionRecords(store)`, and targeted `store.get('runs', att.runId)` lookups for pending attentions whose run is not already loaded.
+   - Update `buildOverlayStatusProjection(store)` (`src/main/core/overlay-status.ts`) to read only `queryActiveRuns(store)`, `querySwitchOfferRuns(store)` (pre-filtered to displayable statuses and deduplicated by `scopeKey` before indexed latest-in-scope checks), `queryPendingAttentionRecords(store)`, and targeted `store.get('runs', att.runId)` lookups for pending attentions whose run is not already loaded.
    - Update `enrichFlowsList(store, flows)` (`src/main/domains/entity-list-enrichment.ts`) to use `queryActiveRuns(store)` (filtered to `executor.kind === 'flow'`) and per-flow `queryLatestRunForExecutor(store, 'flow', flow.id)` instead of `store.list('runs')`.
-4. **Scoped `onSessionChanged` & Coalesced Tray/Overlay Sync**:
+4. **Scoped `onSessionChanged` & Remote-Only Topic Isolation**:
    - Change `onSessionChanged` in `src/main/core/host.ts` to emit `onChange({ scopes: ['bot_sessions', 'messages'] })` instead of unscoped `onChange()`, so `conversations.send` never synchronously triggers tray/overlay projection rebuilds or full-app renderer invalidation before returning its RPC result.
-   - In `src/main/index.ts`, distinguish remote-only topic notifications (`remoteOnly: true`) from local host state mutations so remote `runs` events never trigger local `syncTrayState(false)` against the client's local Host store, and share a bounded snapshot/coalesced sync path between tray and overlay updates.
+   - In `src/main/index.ts`, distinguish remote-only topic notifications (`remoteOnly: true`) from local host state mutations so remote `runs` events never trigger local `syncTrayState(false)` against the client's local Host store.
 
 ### Layer 2: Desktop Optimistic Message Rendering, Deduplication & Safe Rollback
 
@@ -47,8 +48,11 @@ End-to-end tracing across the Desktop renderer, IPC router, Relay transport, and
      - Reconcile optimistic entries against authoritative transcript pages: drop any optimistic entry once `transcript` contains `msg.id === entry.serverMessageId` (or a persisted user message matching `entry.serverRunId`), and expire unconfirmed acknowledged entries safely after a bounded TTL (`15s`) so rewound/deleted sessions never leak ghost rows.
      - Preserve stable DOM presentation across optimistic → authoritative replacement by suppressing `.is-fresh` entrance animation replay on persisted user rows that replace an already-rendered optimistic message (`settledFromOptimistic`).
      - In remote mode, seed an optimistic `preparing` / `queued` run stub for the returned `runId` (cleared as soon as authoritative `runs.list` includes `runId` or after a bounded grace window) so the assistant thinking wave appears immediately after send ack without waiting for a `runs.list` round-trip.
+   - **New-session serialization & view-switch safety**:
+     - When multiple messages are submitted back-to-back in an uncreated session (`sessionId === undefined`), all bubbles render on frame 0 while subsequent sends await the first send's newly created `sessionId` before invoking `conversations.send` / `groupChats.send`, preventing duplicate sessions.
+     - Track component disposal (`onCleanup`) and original `(entityId, sessionId)` so late RPC acks never hijack navigation (`go(...)`) when the user has already switched to another BOT, session, or page.
    - **Failure rollback**:
-     - On deterministic or network failure, remove the failed optimistic message immediately, surface the error via the unified Toast system, and restore the captured draft, attachments, annotations, tracked mentions, tray refs, and reply quote — strictly guarded so rollback never overwrites a newly typed draft or a different session if the user navigated away.
+     - On deterministic or network failure, remove the failed optimistic message immediately, surface the error via the existing in-page `<ErrorNotice>`, and atomically restore the captured draft, attachments, annotations, collapsed pastes, tracked mentions, tray refs, and reply quote — strictly guarded on session match AND complete composer cleanliness (`draft`, `stagedAttachments`, `pastes`, `trackedMentions`, `trayContextRefs`) so rollback never contaminates a newly typed draft or a different session.
 2. **Surface coverage**:
    - Wire optimistic send + rollback + deduplication into `BotPage.tsx` (primary 1:1 BOT pane), `SecondarySessionPane.tsx` (split-pane 1:1 BOT), `GroupChatPage.tsx` (with `GroupComposer.tsx` rollback support), and `OverlayMiniDock.tsx`.
 
@@ -70,7 +74,7 @@ End-to-end tracing across the Desktop renderer, IPC router, Relay transport, and
    - `enrichFlowsList(store, flows)` produces identical `latestRunStatus` / `activeRunStatus` / `activeStepProgress` without calling `store.list('runs')` when backed by SQLite.
    - `conversations.send` emits scoped `onChange({ scopes: ['bot_sessions', 'messages'] })` rather than unscoped `onChange()`.
 2. **Scoped invalidation unit tests**:
-   - `refreshHostScopes(['messages', 'bot_sessions', 'runs'])` refreshes matching queries and skips unrelated queries (`flows.list`, `bots.list`, `inbox.snapshot`, `models.list`).
+   - `refreshHostScopes(['messages', 'bot_sessions', 'runs'])` refreshes matching queries (including `conversations.page`, `conversations.list`, `runs.list`, and sidebar/inbox queries watching `bot_sessions`/`runs`) and skips unrelated queries (`flows.list`, `models.list`, `skills.*`, `schedules.list`).
    - `refreshHostViews()` with no arguments preserves existing full-refresh behavior.
 3. **Desktop optimistic UI & rollback tests**:
    - Unit tests for `optimistic-send.ts`: immediate optimistic projection, new-session binding, deduplication by `messageId` and `runId`, TTL expiry, and guarded rollback (restores when untouched; skips when user typed a new draft or switched sessions).
