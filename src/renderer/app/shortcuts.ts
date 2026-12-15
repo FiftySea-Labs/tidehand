@@ -8,7 +8,8 @@ export type AppShortcutId =
   | 'toggleInspector'
   | 'newItem'
   | 'findInChat'
-  | 'switchHost';
+  | 'switchHost'
+  | 'toggleTerminal';
 export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
@@ -25,6 +26,7 @@ export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'newItem', labelKey: 'desktop.nav.shortcut.newItem', defaultChord: 'Mod+N' },
   { id: 'findInChat', labelKey: 'desktop.nav.shortcut.findInChat', defaultChord: 'Mod+F' },
   { id: 'switchHost', labelKey: 'desktop.nav.shortcut.switchHost', defaultChord: 'Mod+Shift+H' },
+  { id: 'toggleTerminal', labelKey: 'desktop.nav.shortcut.toggleTerminal', defaultChord: 'Mod+`' },
 ];
 
 const STORAGE_KEY = 'tidehand:shortcuts';

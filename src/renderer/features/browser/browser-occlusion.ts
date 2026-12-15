@@ -1,0 +1,218 @@
+import type { BrowserDockBounds } from '../../../shared/browser';
+
+export interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function rectsIntersect(a: RectLike, b: RectLike): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+export function domRectToDockBounds(rect: RectLike): BrowserDockBounds {
+  return {
+    x: Math.max(0, rect.left),
+    y: Math.max(0, rect.top),
+    width: Math.max(0, rect.width),
+    height: Math.max(0, rect.height),
+  };
+}
+
+const FULLSCREEN_OCCLUDER_SELECTORS = [
+  'dialog[open]',
+  '.unified-search-modal',
+  '[data-modal-open="true"]',
+  '[role="dialog"][aria-modal="true"]',
+  '.inspector-scrim',
+  '.nav-scrim',
+];
+
+const INTERSECTING_POPOVER_SELECTORS = [
+  '[data-popover-open]',
+  '.context-menu',
+  '.inspector-policy-menu',
+  '.bg-cmd-popover',
+  '.session-popover-panel',
+  '.entity-action-menu',
+  '.toast-host',
+];
+
+function isVisibleElement(el: Element): boolean {
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.hidden) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(htmlEl);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  const rect = htmlEl.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+/**
+ * Determines whether any open modal dialog, Command Palette, overlay scrim,
+ * or intersecting popover/menu overlaps the native browser surface rect.
+ */
+export function detectBrowserOcclusion(
+  doc: Document,
+  surfaceRect: RectLike | null,
+  ignoreRoot?: Element | null,
+): boolean {
+  for (const selector of FULLSCREEN_OCCLUDER_SELECTORS) {
+    const nodes = doc.querySelectorAll(selector);
+    for (const node of nodes) {
+      if (ignoreRoot?.contains(node)) continue;
+      if (isVisibleElement(node)) return true;
+    }
+  }
+
+  if (!surfaceRect || surfaceRect.width <= 0 || surfaceRect.height <= 0) return false;
+
+  // Check CSS Popover API (`:popover-open`) safely in environments where selector is supported.
+  try {
+    const nativePopovers = doc.querySelectorAll(':popover-open');
+    for (const node of nativePopovers) {
+      if (ignoreRoot?.contains(node)) continue;
+      if (isVisibleElement(node) && rectsIntersect(node.getBoundingClientRect(), surfaceRect)) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore unsupported `:popover-open` selector in jsdom or older engines.
+  }
+
+  for (const selector of INTERSECTING_POPOVER_SELECTORS) {
+    const nodes = doc.querySelectorAll(selector);
+    for (const node of nodes) {
+      if (ignoreRoot?.contains(node)) continue;
+      if (isVisibleElement(node) && rectsIntersect(node.getBoundingClientRect(), surfaceRect)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export async function waitForElementAnimations(element: Element | null): Promise<void> {
+  if (!element || typeof element.getAnimations !== 'function') return;
+  try {
+    const running = element.getAnimations();
+    if (running.length === 0) return;
+    await Promise.allSettled(running.map((anim) => anim.finished));
+  } catch {
+    // Ignore animation inspection errors in non-browser environments.
+  }
+}
+
+export interface BrowserOcclusionGuardOptions {
+  doc?: Document;
+  getSurfaceElement: () => HTMLElement | null;
+  getDockRootElement?: () => HTMLElement | null;
+  captureSnapshot: () => Promise<string | null>;
+  setNativeVisible: (visible: boolean) => Promise<void> | void;
+  syncBounds: () => Promise<void> | void;
+  onSnapshotChange: (dataUrl: string | null) => void;
+  onOccludedChange?: (occluded: boolean) => void;
+}
+
+/**
+ * Watches the DOM for modal dialogs, Command Palettes, overlay scrims, and
+ * intersecting popovers so the native Electron `WebContentsView` is swapped
+ * cleanly with a live captured JPEG snapshot and never covers modals or flashes white.
+ */
+export function createBrowserOcclusionGuard(options: BrowserOcclusionGuardOptions) {
+  const doc = options.doc ?? document;
+  let occluded = false;
+  let disposed = false;
+  let transitionEpoch = 0;
+  let cachedSnapshot: string | null = null;
+  let scheduled = false;
+
+  async function applyTransition(nextOccluded: boolean) {
+    const epoch = ++transitionEpoch;
+    occluded = nextOccluded;
+    options.onOccludedChange?.(nextOccluded);
+
+    if (nextOccluded) {
+      let snap = cachedSnapshot;
+      try {
+        const fresh = await options.captureSnapshot();
+        if (fresh) {
+          snap = fresh;
+          cachedSnapshot = fresh;
+        }
+      } catch {
+        // Keep last cached snapshot if capture fails.
+      }
+      if (disposed || epoch !== transitionEpoch) return;
+      options.onSnapshotChange(snap);
+      await options.setNativeVisible(false);
+      return;
+    }
+
+    const root = options.getDockRootElement?.() ?? options.getSurfaceElement();
+    await waitForElementAnimations(root);
+    if (disposed || epoch !== transitionEpoch) return;
+    await options.syncBounds();
+    if (disposed || epoch !== transitionEpoch) return;
+    await options.setNativeVisible(true);
+    if (disposed || epoch !== transitionEpoch) return;
+    options.onSnapshotChange(null);
+  }
+
+  function evaluateNow() {
+    if (disposed) return;
+    const surface = options.getSurfaceElement();
+    const surfaceRect = surface ? surface.getBoundingClientRect() : null;
+    const next = detectBrowserOcclusion(doc, surfaceRect, options.getDockRootElement?.());
+    if (next !== occluded) {
+      void applyTransition(next);
+    }
+  }
+
+  function scheduleEvaluate() {
+    if (disposed || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      evaluateNow();
+    });
+  }
+
+  const observer =
+    typeof MutationObserver !== 'undefined' && doc.body ? new MutationObserver(() => scheduleEvaluate()) : undefined;
+  observer?.observe(doc.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['open', 'data-popover-open', 'data-modal-open', 'class', 'style', 'hidden'],
+  });
+
+  const onToggle = () => scheduleEvaluate();
+  const onResize = () => scheduleEvaluate();
+  doc.addEventListener('toggle', onToggle, true);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onResize);
+  }
+
+  evaluateNow();
+
+  return {
+    isOccluded: () => occluded,
+    evaluateNow,
+    dispose() {
+      disposed = true;
+      transitionEpoch += 1;
+      observer?.disconnect();
+      doc.removeEventListener('toggle', onToggle, true);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', onResize);
+      }
+    },
+  };
+}

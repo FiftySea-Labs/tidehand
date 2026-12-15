@@ -3,12 +3,12 @@ import { randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../shared/terminals';
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
-import { assessShellCommand, type ShellSegment } from '../policy/shell-guard';
-import { unwrapCommand } from '../policy/shell-guard/parser';
+import { assessShellCommand } from '../policy/shell-guard';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import {
   assertShellAccessAndWorkspace,
@@ -18,12 +18,26 @@ import {
   redactShellOutput,
   type ShellApprovalRequest,
 } from './shell-tool';
+import { detectInteractiveShellOrRepl } from './terminal-interactive-guard';
+import {
+  buildSecretNeedles,
+  computeTrailingPrefixHoldLen,
+  extractLocalServiceUrls,
+  extractTailLines,
+  isTerminalStalled,
+  sliceUtf8Tail,
+  splitUtf8Chunks,
+  TERMINAL_STALL_MS,
+} from './terminal-service-urls';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
 import type { Vault } from './vault';
 import type { RedactableVaultSecret } from './vault-redactor';
 
+export { detectInteractiveShellOrRepl, extractLocalServiceUrls, isTerminalStalled, TERMINAL_STALL_MS };
+
 export const MAX_ACTIVE_TERMINALS_PER_RUN = 4;
+export const MAX_ACTIVE_SERVICES_PER_SESSION = 4;
 export const MAX_TERMINAL_TTL_MS = 30 * 60_000;
 export const MAX_RING_BYTES = 256 * 1024;
 export const MAX_RING_CHUNKS = 256;
@@ -36,229 +50,7 @@ export const STOP_SIGKILL_GRACE_MS = 1_500;
 const MAX_RETAINED_EXITED_PER_RUN = 32;
 const MAX_STOP_TAIL_BYTES = 8 * 1024;
 const OUTPUT_SETTLE_MS = 15;
-const MAX_REDACTION_CARRY_CHARS = 4_096;
 const MAX_STDIN_LINE_BUFFER_CHARS = 4_096;
-
-const toSet = (words: string) => new Set(words.split(' '));
-const POSIX_SHELL_BINS = toSet('sh bash zsh dash fish ksh csh tcsh ash');
-const WINDOWS_SHELL_BINS = toSet('cmd cmd.exe');
-const POWERSHELL_BINS = toSet('powershell powershell.exe pwsh pwsh.exe');
-const ALWAYS_REPL_BINS = toSet('irb pry iex ghci');
-const POSIX_VALUE_FLAGS = toSet('-o +o --rcfile --init-file');
-const PS_EXEC_FLAGS = toSet('-c -command -f -file -e -enc -encodedcommand');
-
-type ReplSpec = {
-  interactive: ReadonlySet<string>;
-  exec: ReadonlySet<string>;
-  valueFlags: ReadonlySet<string>;
-  shortInteractive?: string;
-  checkModule?: boolean;
-};
-const REPL_SPECS: Readonly<Record<string, ReplSpec>> = {
-  node: {
-    interactive: toSet('-i --interactive'),
-    exec: toSet('-e --eval -p --print -v --version -h --help'),
-    valueFlags: toSet(
-      '-r --require --import --loader --experimental-loader --env-file --env-file-if-exists -C --conditions --input-type -e --eval -p --print',
-    ),
-  },
-  python: {
-    interactive: toSet('-i'),
-    exec: toSet('-c -V --version -h --help'),
-    valueFlags: toSet('-c -m -W -X --check-hash-based-pycs'),
-    shortInteractive: 'i',
-    checkModule: true,
-  },
-  ruby: {
-    interactive: new Set(),
-    exec: toSet('-e -v --version -h --help'),
-    valueFlags: toSet('-e -I -r -C -E -F -K --encoding'),
-  },
-  perl: {
-    interactive: new Set(),
-    exec: toSet('-e -E -v -V --version -h --help'),
-    valueFlags: toSet('-e -E -I -M -m -C -x'),
-  },
-  php: {
-    interactive: toSet('-a --interactive'),
-    exec: toSet('-r -f -v --version -h --help'),
-    valueFlags: toSet('-r -f -d -c -B -R -F -E'),
-  },
-};
-
-function findPositionalOperand(args: readonly string[], valueFlags: ReadonlySet<string>): string | undefined {
-  let raw = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (raw) return arg;
-    if (arg === '--') {
-      raw = true;
-      continue;
-    }
-    if (arg === '-') return '-';
-    if (valueFlags.has(arg)) {
-      i += 1;
-      continue;
-    }
-    if (!arg.startsWith('-') && !arg.startsWith('+')) return arg;
-  }
-  return undefined;
-}
-
-/**
- * Detects bare interactive shells and REPLs (including `-i`, `--login` alone,
- * stdin `-`/`-s` modes, and nested `exec`/`-c` wrappers) so `terminal_start`
- * never auto-allows an unconstrained interactive interpreter without approval.
- */
-function detectInteractiveSegment(bin: string, args: readonly string[], depth: number): string | undefined {
-  const lower = bin.toLowerCase();
-  if (lower === 'exec') {
-    let idx = 0;
-    while (idx < args.length && args[idx]!.startsWith('-') && args[idx]!.length > 1) {
-      if (args[idx] === '--') {
-        idx += 1;
-        break;
-      }
-      idx += args[idx] === '-a' ? 2 : 1;
-    }
-    const inner = unwrapCommand(args.slice(idx));
-    return inner.bin && depth < 3 ? detectInteractiveSegment(inner.bin, inner.args, depth + 1) : undefined;
-  }
-  if (POSIX_SHELL_BINS.has(lower)) {
-    for (let i = 0; i < args.length; i += 1) {
-      const arg = args[i]!;
-      if (arg === '--') break;
-      if (arg === '-i' || arg === '--interactive' || arg === '-s' || (/^-[A-Za-z]+$/.test(arg) && /[is]/.test(arg)))
-        return lower;
-      if (arg === '-c' || (/^-[A-Za-z]+$/.test(arg) && arg.includes('c'))) {
-        let nextIdx = i + 1;
-        while (nextIdx < args.length && (args[nextIdx] === '--' || args[nextIdx] === '-')) nextIdx += 1;
-        const inner = args[nextIdx]?.trim();
-        return !inner || depth >= 3
-          ? lower
-          : detectInteractiveShellOrRepl(inner, assessShellCommand(inner).segments, depth + 1);
-      }
-      if (POSIX_VALUE_FLAGS.has(arg)) i += 1;
-    }
-    const op = findPositionalOperand(args, POSIX_VALUE_FLAGS);
-    return !op || op === '-' ? lower : undefined;
-  }
-  if (WINDOWS_SHELL_BINS.has(lower)) {
-    for (let i = 0; i < args.length; i += 1) {
-      const flag = args[i]!.toLowerCase();
-      if (flag === '/k') return lower;
-      if (flag === '/c') {
-        const inner = args
-          .slice(i + 1)
-          .join(' ')
-          .trim();
-        return !inner || depth >= 3
-          ? lower
-          : detectInteractiveShellOrRepl(inner, assessShellCommand(inner).segments, depth + 1);
-      }
-    }
-    return lower;
-  }
-  if (POWERSHELL_BINS.has(lower)) {
-    let hasExec = false;
-    for (let i = 0; i < args.length; i += 1) {
-      const flag = args[i]!.toLowerCase();
-      if (flag === '-noexit') return lower;
-      if (PS_EXEC_FLAGS.has(flag)) {
-        const next = args[i + 1];
-        if (!next || next === '-') return lower;
-        hasExec = true;
-        if ((flag === '-c' || flag === '-command') && depth < 3) {
-          const nested = detectInteractiveShellOrRepl(next, assessShellCommand(next).segments, depth + 1);
-          if (nested) return nested;
-        }
-        i += 1;
-      }
-    }
-    const op = hasExec ? 'ok' : findPositionalOperand(args, new Set());
-    return !op || op === '-' ? lower : undefined;
-  }
-  if (ALWAYS_REPL_BINS.has(lower)) return lower;
-  const base = lower.replace(/\.exe$/, '');
-  const replKey = base === 'nodejs' ? 'node' : (/^(python|ruby|perl|php)\d*(?:\.\d+)*$/.exec(base)?.[1] ?? base);
-  const spec = REPL_SPECS[replKey];
-  if (!spec) return undefined;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (arg === '--') break;
-    if (
-      spec.interactive.has(arg) ||
-      (spec.shortInteractive && /^-[A-Za-z]+$/.test(arg) && arg.includes(spec.shortInteractive))
-    )
-      return lower;
-    if (spec.checkModule && arg === '-m') {
-      const mod = args[i + 1]?.trim().toLowerCase();
-      return !mod || mod === 'code' ? lower : undefined;
-    }
-    if (spec.exec.has(arg)) return undefined;
-    if (spec.valueFlags.has(arg)) i += 1;
-  }
-  const op = findPositionalOperand(args, spec.valueFlags);
-  return !op || op === '-' ? lower : undefined;
-}
-
-export function detectInteractiveShellOrRepl(
-  _command: string,
-  segments: readonly ShellSegment[],
-  depth = 0,
-): string | undefined {
-  for (const seg of segments) {
-    const matched = seg.bin ? detectInteractiveSegment(seg.bin, seg.args, depth) : undefined;
-    if (matched) return matched;
-  }
-  return undefined;
-}
-
-function buildSecretNeedles(secrets: readonly RedactableVaultSecret[]): string[] {
-  const seen = new Set<string>();
-  for (const { value } of secrets) {
-    if (!value) continue;
-    const trimmed = value.trim();
-    if (value.length >= 4) seen.add(value);
-    if (trimmed.length >= 4) seen.add(trimmed);
-    if (trimmed.length >= 6) {
-      try {
-        const enc = encodeURIComponent(trimmed);
-        if (enc.length >= 6) seen.add(enc);
-      } catch {
-        // Ignore malformed surrogate sequences.
-      }
-      const b64 = Buffer.from(trimmed, 'utf8').toString('base64');
-      if (b64.length >= 8) seen.add(b64);
-    }
-  }
-  return [...seen];
-}
-
-function computeTrailingPrefixHoldLen(text: string, needles: readonly string[]): number {
-  let hold = 0;
-  const len = text.length;
-  for (const needle of needles) {
-    const maxK = Math.min(len, needle.length - 1, MAX_REDACTION_CARRY_CHARS);
-    if (maxK <= hold) continue;
-    const first = needle.charCodeAt(0);
-    for (let k = maxK; k > hold; k -= 1) {
-      if (text.charCodeAt(len - k) === first && text.endsWith(needle.slice(0, k))) {
-        hold = k;
-        break;
-      }
-    }
-  }
-  if (
-    hold > 0 &&
-    hold < len &&
-    text.charCodeAt(len - hold - 1) >= 0xd800 &&
-    text.charCodeAt(len - hold - 1) <= 0xdbff
-  ) {
-    hold += 1;
-  }
-  return hold;
-}
 
 export const terminalStartSchema = z.strictObject({
   command: z.string().trim().min(1).max(4000).describe('Shell command.'),
@@ -269,6 +61,11 @@ export const terminalStartSchema = z.strictObject({
     .optional()
     .describe('Vault env keys or { ENV_VAR: vaultKey } map.'),
   waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Initial wait ms (0-10000, default 500).'),
+  keepAliveAfterRun: z
+    .boolean()
+    .optional()
+    .describe('Keep background service alive after this turn ends until explicitly stopped or session closes.'),
+  backgroundService: z.boolean().optional().describe('Alias for keepAliveAfterRun for long-lived local dev servers.'),
 });
 
 export const terminalReadSchema = z.strictObject({
@@ -387,13 +184,23 @@ export interface TerminalExecuteContext extends TerminalStartContext {
   name: string;
 }
 
+export interface TerminalChangeEvent {
+  terminalId: string;
+  botId?: string;
+  sessionId?: string;
+  reason: 'started' | 'output' | 'exited' | 'stopped';
+}
+
 export interface TerminalManagerOptions {
   maxActivePerRun?: number;
+  maxActiveServicesPerSession?: number;
   maxTtlMs?: number;
   maxRingBytes?: number;
   maxRingChunks?: number;
   maxReadBytes?: number;
   sigkillGraceMs?: number;
+  now?: () => number;
+  onChanged?: (event: TerminalChangeEvent) => void;
 }
 
 export interface TerminalManager {
@@ -402,7 +209,17 @@ export interface TerminalManager {
   write: (ctx: TerminalBaseContext) => Promise<Data>;
   stop: (ctx: TerminalBaseContext) => Promise<Data>;
   execute: (ctx: TerminalExecuteContext) => Promise<Data>;
-  disposeForRun: (runId: string) => void;
+  listForUi: (filter?: { botId?: string; sessionId?: string }) => BackgroundTerminalSummary[];
+  readTailForUi: (terminalId: string, maxLines?: number) => BackgroundTerminalTail;
+  stopForUi: (terminalId: string) => Promise<{
+    terminalId: string;
+    stopped: boolean;
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+  }>;
+  disposeForRun: (runId: string, options?: { force?: boolean }) => void;
+  disposeForSession: (sessionId: string) => void;
+  disposeForBot: (botId: string) => void;
   closeAll: () => void;
   activeCount: (runId?: string) => number;
 }
@@ -417,6 +234,9 @@ interface OutputChunk {
 interface TerminalSession {
   id: string;
   runId: string;
+  botId?: string;
+  sessionId?: string;
+  keepAliveAfterRun: boolean;
   command: string;
   cwd: string;
   realWorkspace: string;
@@ -430,6 +250,8 @@ interface TerminalSession {
   requiresWriteApproval: boolean;
   stdinLineBuffer: string;
   startedAt: number;
+  lastOutputAt: number;
+  serviceUrls: string[];
   child: ChildProcess;
   running: boolean;
   exitCode: number | null;
@@ -452,59 +274,38 @@ interface TerminalSession {
   killTimer?: NodeJS.Timeout;
 }
 
-/**
- * Splits a UTF-8 string into pieces each at most `maxBytes` bytes without breaking surrogate pairs.
- */
-function splitUtf8Chunks(text: string, maxBytes: number): string[] {
-  if (!text) return [];
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
-  const parts: string[] = [];
-  let start = 0;
-  let bytes = 0;
-  for (let i = 0; i < text.length; ) {
-    const code = text.charCodeAt(i);
-    const isSurrogate =
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      i + 1 < text.length &&
-      text.charCodeAt(i + 1) >= 0xdc00 &&
-      text.charCodeAt(i + 1) <= 0xdfff;
-    const step = isSurrogate ? 2 : 1;
-    const charBytes = isSurrogate ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
-    if (bytes + charBytes > maxBytes && i > start) {
-      parts.push(text.slice(start, i));
-      start = i;
-      bytes = 0;
-    }
-    bytes += charBytes;
-    i += step;
-  }
-  if (start < text.length) parts.push(text.slice(start));
-  return parts;
-}
-
-function sliceUtf8Tail(text: string, maxBytes: number): string {
-  if (!text || Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  const buf = Buffer.from(text, 'utf8');
-  let offset = buf.length - maxBytes;
-  // Advance past UTF-8 continuation bytes (10xxxxxx) to land on a clean character boundary.
-  while (offset < buf.length && (buf[offset]! & 0xc0) === 0x80) {
-    offset += 1;
-  }
-  return buf.subarray(offset).toString('utf8');
-}
-
 export function createTerminalManager(options: TerminalManagerOptions = {}): TerminalManager {
   const maxActivePerRun = options.maxActivePerRun ?? MAX_ACTIVE_TERMINALS_PER_RUN;
+  const maxActiveServicesPerSession = options.maxActiveServicesPerSession ?? MAX_ACTIVE_SERVICES_PER_SESSION;
   const maxTtlMs = options.maxTtlMs ?? MAX_TERMINAL_TTL_MS;
   const maxRingBytes = options.maxRingBytes ?? MAX_RING_BYTES;
   const maxRingChunks = options.maxRingChunks ?? MAX_RING_CHUNKS;
   const maxReadBytes = options.maxReadBytes ?? MAX_READ_BYTES;
   const sigkillGraceMs = options.sigkillGraceMs ?? STOP_SIGKILL_GRACE_MS;
+  const now = options.now ?? (() => Date.now());
   const maxChunkBytes = Math.max(256, Math.min(16 * 1024, Math.floor(maxRingBytes / 4), maxReadBytes));
 
   const sessions = new Map<string, TerminalSession>();
   const runAbortHooks = new Map<string, Array<{ signal: AbortSignal; listener: () => void }>>();
+
+  function emitChange(session: TerminalSession, reason: TerminalChangeEvent['reason']): void {
+    options.onChanged?.({
+      terminalId: session.id,
+      botId: session.botId,
+      sessionId: session.sessionId,
+      reason,
+    });
+  }
+
+  function refreshServiceUrls(session: TerminalSession): boolean {
+    const joined = session.chunks.map((c) => c.text).join('');
+    const next = extractLocalServiceUrls(joined);
+    if (next.length === session.serviceUrls.length && next.every((url, idx) => url === session.serviceUrls[idx])) {
+      return false;
+    }
+    session.serviceUrls = next;
+    return true;
+  }
 
   function assertOwnerNotExternalGroup(
     execution: Execution,
@@ -556,7 +357,10 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         session.everDropped = true;
       }
     }
+    session.lastOutputAt = now();
+    const urlsChanged = refreshServiceUrls(session);
     notifyWaiters(session);
+    if (urlsChanged) emitChange(session, 'output');
   }
 
   function scrubBufferedChunks(session: TerminalSession): void {
@@ -624,7 +428,9 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     // Wipe retained secret references only AFTER flushing and full-buffer redaction.
     session.secrets.length = 0;
     session.secretNeedles = [];
+    refreshServiceUrls(session);
     notifyWaiters(session);
+    emitChange(session, session.stopped ? 'stopped' : 'exited');
     pruneExitedForRun(session.runId);
   }
 
@@ -768,13 +574,26 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     });
   }
 
-  function assertActiveCap(runId: string): void {
+  function assertActiveCap(runId: string, sessionId?: string, keepAliveAfterRun = false): void {
     if (activeCount(runId) >= maxActivePerRun) {
       throw new HostError('RATE_LIMITED', {
         field: 'terminal',
         limit: maxActivePerRun,
         reason: `At most ${maxActivePerRun} active background terminals are allowed per run.`,
       });
+    }
+    if (keepAliveAfterRun && sessionId) {
+      let serviceCount = 0;
+      for (const s of sessions.values()) {
+        if (s.running && s.keepAliveAfterRun && s.sessionId === sessionId) serviceCount += 1;
+      }
+      if (serviceCount >= maxActiveServicesPerSession) {
+        throw new HostError('RATE_LIMITED', {
+          field: 'terminal',
+          limit: maxActiveServicesPerSession,
+          reason: `At most ${maxActiveServicesPerSession} active background services are allowed per session.`,
+        });
+      }
     }
   }
 
@@ -788,7 +607,10 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       TERMINAL_START_SPEC.inputSchema,
     );
     const runId = execution.run.id;
-    assertActiveCap(runId);
+    const botId = execution.run.request.executor.kind === 'bot' ? execution.run.request.executor.id : undefined;
+    const sessionId = execution.run.request.target.sessionId ?? execution.run.request.target.groupSessionId;
+    const keepAliveAfterRun = Boolean((parsed.keepAliveAfterRun || parsed.backgroundService) && sessionId);
+    assertActiveCap(runId, sessionId, keepAliveAfterRun);
 
     const computerUseEnabled =
       startOpts?.computerUseEnabled ?? execution.prepared.metadata?.computerUseEnabled === true;
@@ -848,7 +670,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     if (activeCount(runId) >= maxActivePerRun) {
       scrubInjectedEnv();
       resolvedVaultSecrets.length = 0;
-      assertActiveCap(runId);
+      assertActiveCap(runId, sessionId, keepAliveAfterRun);
     }
 
     intent();
@@ -878,9 +700,13 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     });
 
     const terminalId = `term_${randomBytes(6).toString('hex')}`;
+    const startedAt = now();
     const session: TerminalSession = {
       id: terminalId,
       runId,
+      botId,
+      sessionId,
+      keepAliveAfterRun,
       command: preparation.command,
       cwd: preparation.displayCwd,
       realWorkspace: preparation.realWorkspace,
@@ -893,7 +719,9 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       computerUseEnabled,
       requiresWriteApproval: isInteractiveShell,
       stdinLineBuffer: '',
-      startedAt: Date.now(),
+      startedAt,
+      lastOutputAt: startedAt,
+      serviceUrls: [],
       child,
       running: true,
       exitCode: null,
@@ -915,6 +743,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
 
     sessions.set(terminalId, session);
     attachRunAbortHook(runId, effectiveRunSignal);
+    emitChange(session, 'started');
 
     const ttlTimer = setTimeout(() => {
       session.timedOut = true;
@@ -940,7 +769,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     await waitForOutputOrExit(session, 0, parsed.waitMs ?? DEFAULT_START_WAIT_MS, execution.signal, OUTPUT_SETTLE_MS);
 
     if (effectiveRunSignal.aborted) {
-      disposeForRun(runId);
+      disposeForRun(runId, { force: true });
       throw new HostError('RUN_CANCELLED');
     }
     if (execution.signal.aborted) throw new HostError('RUN_CANCELLED');
@@ -953,6 +782,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     return {
       terminalId: session.id,
       running: session.running,
+      keepAliveAfterRun: session.keepAliveAfterRun,
+      serviceUrls: [...session.serviceUrls],
       exitCode: session.exitCode,
       signal: session.signal,
       output: initial.output,
@@ -1162,28 +993,127 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: ctx.name });
   }
 
-  function disposeForRun(runId: string): void {
+  function teardownSession(id: string, session: TerminalSession): void {
+    session.stopped = true;
+    if (session.ttlTimer) {
+      clearTimeout(session.ttlTimer);
+      session.ttlTimer = undefined;
+    }
+    if (session.running) terminateSessionProcess(session);
+    else clearSessionTimers(session);
+    session.secrets.length = 0;
+    session.secretNeedles = [];
+    notifyWaiters(session);
+    sessions.delete(id);
+    emitChange(session, 'stopped');
+  }
+
+  function listForUi(filter?: { botId?: string; sessionId?: string }): BackgroundTerminalSummary[] {
+    const current = now();
+    const items: BackgroundTerminalSummary[] = [];
+    for (const s of sessions.values()) {
+      if (filter?.botId && s.botId !== filter.botId) continue;
+      if (filter?.sessionId && s.sessionId !== filter.sessionId) continue;
+      items.push({
+        terminalId: s.id,
+        runId: s.runId,
+        ...(s.botId ? { botId: s.botId } : {}),
+        ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+        command: s.command,
+        cwd: s.cwd,
+        running: s.running,
+        keepAliveAfterRun: s.keepAliveAfterRun,
+        stalled: isTerminalStalled(s.running, s.lastOutputAt, current),
+        exitCode: s.exitCode,
+        signal: s.signal,
+        startedAt: s.startedAt,
+        lastOutputAt: s.lastOutputAt,
+        serviceUrls: [...s.serviceUrls],
+      });
+    }
+    return items.sort((a, b) => Number(b.running) - Number(a.running) || b.startedAt - a.startedAt);
+  }
+
+  function readTailForUi(terminalId: string, maxLines = 8): BackgroundTerminalTail {
+    const session = sessions.get(terminalId);
+    if (!session) throw new HostError('NOT_FOUND', { resource: 'terminal', terminalId });
+    const tail = collectTail(session);
+    const lines = extractTailLines(tail, maxLines);
+    return {
+      terminalId: session.id,
+      command: session.command,
+      cwd: session.cwd,
+      running: session.running,
+      stalled: isTerminalStalled(session.running, session.lastOutputAt, now()),
+      exitCode: session.exitCode,
+      signal: session.signal,
+      startedAt: session.startedAt,
+      lastOutputAt: session.lastOutputAt,
+      serviceUrls: [...session.serviceUrls],
+      tail,
+      lines,
+    };
+  }
+
+  async function stopForUi(terminalId: string) {
+    const session = sessions.get(terminalId);
+    if (!session) throw new HostError('NOT_FOUND', { resource: 'terminal', terminalId });
+    session.stopped = true;
+    if (session.running) {
+      terminateSessionProcess(session);
+      await waitForSessionExit(session, sigkillGraceMs + 500);
+    }
+    scrubBufferedChunks(session);
+    session.secrets.length = 0;
+    session.secretNeedles = [];
+    emitChange(session, 'stopped');
+    return {
+      terminalId: session.id,
+      stopped: true,
+      exitCode: session.exitCode,
+      signal: session.signal,
+    };
+  }
+
+  function disposeForRun(runId: string, disposeOpts?: { force?: boolean }): void {
     detachRunAbortHooks(runId);
     for (const [id, session] of [...sessions.entries()]) {
       if (session.runId !== runId) continue;
-      session.stopped = true;
-      if (session.ttlTimer) {
-        clearTimeout(session.ttlTimer);
-        session.ttlTimer = undefined;
-      }
-      if (session.running) terminateSessionProcess(session);
-      else clearSessionTimers(session);
-      session.secrets.length = 0;
-      session.secretNeedles = [];
-      notifyWaiters(session);
-      sessions.delete(id);
+      if (!disposeOpts?.force && session.keepAliveAfterRun && session.running) continue;
+      teardownSession(id, session);
+    }
+  }
+
+  function disposeForSession(sessionId: string): void {
+    for (const [id, session] of [...sessions.entries()]) {
+      if (session.sessionId === sessionId) teardownSession(id, session);
+    }
+  }
+
+  function disposeForBot(botId: string): void {
+    for (const [id, session] of [...sessions.entries()]) {
+      if (session.botId === botId) teardownSession(id, session);
     }
   }
 
   function closeAll(): void {
-    const runIds = new Set<string>([...runAbortHooks.keys(), ...[...sessions.values()].map((s) => s.runId)]);
-    for (const runId of runIds) disposeForRun(runId);
+    for (const runId of [...runAbortHooks.keys()]) detachRunAbortHooks(runId);
+    for (const [id, session] of [...sessions.entries()]) teardownSession(id, session);
   }
 
-  return { start, read, write, stop, execute, disposeForRun, closeAll, activeCount };
+  return {
+    start,
+    read,
+    write,
+    stop,
+    execute,
+    listForUi,
+    readTailForUi,
+    stopForUi,
+    disposeForRun,
+    disposeForSession,
+    disposeForBot,
+    closeAll,
+    activeCount,
+  };
 }

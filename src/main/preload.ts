@@ -1,13 +1,17 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Data, TideHandBridge } from '../shared/host';
+import type { PtyPushEvent } from '../shared/terminals';
 
 type ChangeEvent = Parameters<Parameters<TideHandBridge['subscribe']>[0]>[0];
 type ChangeListener = (event: ChangeEvent) => void;
+type PtyListener = (event: PtyPushEvent) => void;
 
 // Multiplex all renderer subscriptions over a single `ipcRenderer.on` channel
 // to avoid MaxListeners warnings and redundant IPC event fan-out.
 const listeners = new Set<ChangeListener>();
 let ipcAttached = false;
+const ptyListeners = new Set<PtyListener>();
+let ptyIpcAttached = false;
 
 function onHostChanged(_event: Electron.IpcRendererEvent, detail: ChangeEvent) {
   for (const listener of listeners) {
@@ -15,6 +19,16 @@ function onHostChanged(_event: Electron.IpcRendererEvent, detail: ChangeEvent) {
       listener(detail);
     } catch {
       // Isolate individual listener errors.
+    }
+  }
+}
+
+function onPtyData(_event: Electron.IpcRendererEvent, detail: PtyPushEvent) {
+  for (const listener of ptyListeners) {
+    try {
+      listener(detail);
+    } catch {
+      // Isolate individual PTY listener errors.
     }
   }
 }
@@ -32,6 +46,20 @@ const bridge: TideHandBridge = {
     ipcRenderer.invoke('tidehand:invoke', action, input)) as TideHandBridge['invoke'],
   logBatch: (entries) => ipcRenderer.send('tidehand:log', entries),
   notifyNetworkChange: (online) => ipcRenderer.send('tidehand:network-change', online),
+  subscribePty(listener) {
+    ptyListeners.add(listener);
+    if (!ptyIpcAttached) {
+      ipcRenderer.on('tidehand:pty-data', onPtyData);
+      ptyIpcAttached = true;
+    }
+    return () => {
+      ptyListeners.delete(listener);
+      if (ptyListeners.size === 0 && ptyIpcAttached) {
+        ipcRenderer.removeListener('tidehand:pty-data', onPtyData);
+        ptyIpcAttached = false;
+      }
+    };
+  },
   subscribe(listener) {
     listeners.add(listener);
     if (!ipcAttached) {

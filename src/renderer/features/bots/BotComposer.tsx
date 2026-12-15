@@ -37,6 +37,7 @@ import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import type { ModelDirectory } from '../settings/model-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { ContextGauge } from './ContextGauge';
+import { BackgroundCommandsCollar } from './composer/BackgroundCommandsCollar';
 import {
   getCachedMentionCatalog,
   type MentionCatalogResponse,
@@ -976,53 +977,58 @@ export function BotComposer(props: {
   const speechCollarEnabled = () => props.showSpeechCollar !== false;
   const speechActive = () =>
     speechCollarEnabled() && speechState().status !== 'idle' && Boolean(speechState().messageId);
+  const [bgCmdCount, setBgCmdCount] = createSignal(0);
   createEffect(speechCollarEnabled, (enabled) => {
     if (!enabled) return;
     return registerInlineSpeechHost();
   });
-  const hasDockedCollar = () => speechActive() || props.queuedRuns.length > 0 || Boolean(props.replyTo);
+  const hasDockedCollar = () =>
+    speechActive() || bgCmdCount() > 0 || props.queuedRuns.length > 0 || Boolean(props.replyTo);
 
   return (
     <div ref={useToastBottomAnchor('bot-composer')} class="composer-wrap">
       <div ref={composerAnchorRef} class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
-        <Show when={hasDockedCollar()}>
-          <div class="composer-collar-stack">
-            <Show when={speechCollarEnabled()}>
-              <SpeechTtsBar variant="collar" />
-            </Show>
-            <ComposerQueueCollar
-              botId={props.bot.id}
-              sessionId={props.session?.id}
-              queuedRuns={props.queuedRuns}
-              inProgress={inProgress()}
-              nativeSteer={nativeSteer()}
-              editingRunId={editingQueued()?.runId}
-              onStartEdit={startEditQueued}
-              onNotice={props.onNotice}
-              onError={setQueueError}
-            />
+        <div class="composer-collar-stack" style={hasDockedCollar() ? undefined : { display: 'none' }}>
+          <Show when={speechCollarEnabled()}>
+            <SpeechTtsBar variant="collar" />
+          </Show>
+          <BackgroundCommandsCollar
+            botId={props.bot.id}
+            sessionId={props.session?.id}
+            onActiveCountChange={setBgCmdCount}
+          />
+          <ComposerQueueCollar
+            botId={props.bot.id}
+            sessionId={props.session?.id}
+            queuedRuns={props.queuedRuns}
+            inProgress={inProgress()}
+            nativeSteer={nativeSteer()}
+            editingRunId={editingQueued()?.runId}
+            onStartEdit={startEditQueued}
+            onNotice={props.onNotice}
+            onError={setQueueError}
+          />
 
-            <Show when={props.replyTo}>
-              {(reply) => (
-                <div class="reply-quote-bar">
-                  <Icon name="reply" size="sm" />
-                  <span class="reply-quote-text">
-                    <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
-                    {(renderMentionDisplayText(reply().text).trim() || reply().location?.label || '').slice(0, 140)}
-                  </span>
-                  <button
-                    type="button"
-                    class="mini-icon-btn"
-                    aria-label={t('desktop.base.close')}
-                    onClick={props.onClearReply}
-                  >
-                    <Icon name="close" />
-                  </button>
-                </div>
-              )}
-            </Show>
-          </div>
-        </Show>
+          <Show when={props.replyTo}>
+            {(reply) => (
+              <div class="reply-quote-bar">
+                <Icon name="reply" size="sm" />
+                <span class="reply-quote-text">
+                  <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
+                  {(renderMentionDisplayText(reply().text).trim() || reply().location?.label || '').slice(0, 140)}
+                </span>
+                <button
+                  type="button"
+                  class="mini-icon-btn"
+                  aria-label={t('desktop.base.close')}
+                  onClick={props.onClearReply}
+                >
+                  <Icon name="close" />
+                </button>
+              </div>
+            )}
+          </Show>
+        </div>
         <Show when={trigger()}>
           {(active) => (
             <UnifiedMentionPalette

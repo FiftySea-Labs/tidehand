@@ -1,0 +1,272 @@
+/* Embedded Browser Main-Window Split Dock */
+.workspace-dock-split {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.workspace-dock-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.browser-dock-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-width: 360px;
+  max-width: 60%;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  overflow: hidden;
+  animation: browserDockEnter var(--motion-enter) var(--ease-out);
+}
+
+.browser-dock-pane.is-resizing {
+  user-select: none;
+  animation: none;
+}
+
+@keyframes browserDockEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.browser-dock-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  z-index: 6;
+  cursor: col-resize;
+  -webkit-app-region: no-drag;
+}
+
+.browser-dock-resizer::after {
+  content: "";
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 3px;
+  width: 2px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.browser-dock-resizer:hover::after,
+.browser-dock-resizer:focus-visible::after,
+.browser-dock-pane.is-resizing .browser-dock-resizer::after {
+  background: var(--accent-outline);
+}
+
+/* Solid 44px DOM header strip strictly ABOVE native WebContentsView surface */
+.browser-dock-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+  flex: none;
+}
+
+.browser-dock-nav,
+.browser-dock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.browser-dock-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+
+.browser-dock-icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.browser-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 180px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+}
+
+.browser-dock-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.browser-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color var(--motion-instant) var(--ease-out),
+    color var(--motion-instant) var(--ease-out);
+}
+
+.browser-dock-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.browser-dock-tab.is-active {
+  background: var(--surface-l2);
+  border-color: var(--line);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.browser-dock-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-dock-tab-close {
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.65;
+  padding: 0 1px;
+}
+
+.browser-dock-tab-close:hover {
+  opacity: 1;
+}
+
+.browser-dock-url-form {
+  flex: 1 1 0;
+  min-width: 80px;
+  display: flex;
+}
+
+.browser-dock-url-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--field-line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  transition: border-color var(--motion-fast) var(--ease-out);
+}
+
+.browser-dock-url-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.browser-dock-takeover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.browser-dock-takeover-btn:hover {
+  background: var(--hover);
+}
+
+.browser-dock-takeover-btn.is-active {
+  background: var(--cta-neutral);
+  border-color: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+}
+
+.browser-dock-takeover-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.browser-dock-takeover-dot.is-active {
+  background: var(--accent);
+}
+
+.browser-dock-surface {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.browser-dock-snapshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  pointer-events: none;
+  user-select: none;
+}
+
+.browser-dock-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}

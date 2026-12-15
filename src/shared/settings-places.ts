@@ -45,6 +45,7 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'newItem',
   'findInChat',
   'switchHost',
+  'toggleTerminal',
 ]);
 
 export type SettingsPlaceId =
@@ -314,6 +315,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'shortcuts.item.newItem',
     'shortcuts.item.findInChat',
     'shortcuts.item.switchHost',
+    'shortcuts.item.toggleTerminal',
   ],
   models: ['models.providers', 'models.defaultModel'],
   routes: ['routes.defaultModels', 'routes.subagentAuxiliary'],

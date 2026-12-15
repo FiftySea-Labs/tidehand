@@ -62,6 +62,34 @@ export interface BrowserTakeoverState {
   since?: number;
 }
 
+export type BrowserDockHostMode = 'parked' | 'docked' | 'detached';
+
+export interface BrowserDockBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BrowserDockState {
+  open: boolean;
+  visible: boolean;
+  hostMode: BrowserDockHostMode;
+  profileKey: string | null;
+  profileName: string;
+  profileColor: BrowserProfileColor;
+  activeTabId: string | null;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  takeover: BrowserTakeoverState;
+  tabs: BrowserTabSummary[];
+  detachedWindowOpen: boolean;
+  available: boolean;
+}
+
 export interface BrowserSettingsState {
   id: string;
   version: number;

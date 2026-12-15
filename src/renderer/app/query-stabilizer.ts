@@ -257,7 +257,10 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     ];
   }
   if (action.startsWith('browser.')) {
-    return ['browser_profiles', 'browser_settings'];
+    return ['browser_profiles', 'browser_settings', 'browser', 'browser:dock'];
+  }
+  if (action.startsWith('terminals.')) {
+    return ['terminals', 'terminals:changed'];
   }
   if (action.startsWith('webSearch.')) {
     return ['web_search_settings', 'model_connections'];

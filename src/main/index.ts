@@ -44,7 +44,6 @@ import {
 } from './remote-client';
 import { resolveDesktopAppIdentity } from './desktop/keychain-identity';
 import { createLoginItemService } from './desktop/login-item';
-import { detectPlatformCapabilities } from './desktop/platform-capabilities';
 import { handleMcpAppRequest, MCP_APP_SCHEME } from './desktop/mcp-sandbox';
 import { openStartupRecoveryWindow } from './desktop/recovery-window';
 import { readSystemReducedMotion } from './desktop/reduced-motion';
@@ -61,6 +60,7 @@ import {
 import type { UpdateSystemIdleState } from './desktop/update-readiness';
 import { bindWakePowerMonitor, createDesktopWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
+import { createDesktopWorkbenchBridges } from './desktop/workbench-bridges';
 import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
@@ -187,6 +187,14 @@ let pendingNavigation: string | undefined;
 let pendingPairUri: string | undefined;
 const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
 const boundsStore = createWindowBoundsStore(join(app.getPath('userData'), 'window-bounds-v1.json'));
+const workbench = createDesktopWorkbenchBridges({
+  getHost: () => host,
+  getRemoteClients: () => remoteClients,
+  getWindows: () => windows,
+  getMainWindow: () => mainWindow,
+  openNewWindow: (initialRoute) => createWindow({ initialRoute }),
+  sanitizeRoute: sanitizeWindowRoute,
+});
 
 function readSystemAppearanceState(): SystemAppearanceState {
   return {
@@ -542,7 +550,10 @@ function createWindow(options: { initialRoute?: string } = {}) {
   });
 
   windows.add(window);
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = window;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = window;
+    workbench.syncDockHostWindow(mainWindow);
+  }
   appIconController?.applyToWindow(window);
   window.webContents.setWindowOpenHandler(({ url }) => {
     try {
@@ -628,6 +639,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
     windows.delete(window);
     if (mainWindow === window) {
       mainWindow = windows.values().next().value ?? null;
+      workbench.syncDockHostWindow(mainWindow);
     }
   });
 
@@ -654,30 +666,8 @@ ipcMain.on('presentation:set', (event, language: unknown, theme: unknown) => {
 
 ipcMain.handle('tidehand:invoke', async (event, action, input) => {
   if (!allowedSender(event)) return { ok: false, error: { code: 'IPC_DENIED' } };
-  if (action === 'window.openNew') {
-    const route = input && typeof input === 'object' ? (input as { route?: unknown }).route : undefined;
-    createWindow({ initialRoute: sanitizeWindowRoute(route) });
-    return { ok: true, value: { ok: true, windowCount: windows.size } };
-  }
-  if (action === 'window.control') {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
-    if (!win || win.isDestroyed()) return { ok: false, error: { code: 'WINDOW_UNAVAILABLE' } };
-    const op = input && typeof input === 'object' ? (input as { op?: unknown }).op : undefined;
-    if (op === 'minimize') win.minimize();
-    else if (op === 'toggleMaximize') {
-      if (win.isMaximized()) win.unmaximize();
-      else win.maximize();
-    } else if (op === 'close') win.close();
-    return { ok: true, value: { maximized: !win.isDestroyed() && win.isMaximized() } };
-  }
-  if (action === 'desktop.platformCapabilities') {
-    return {
-      ok: true,
-      value: detectPlatformCapabilities({
-        safeStorageAvailable: safeStorage.isEncryptionAvailable(),
-      }),
-    };
-  }
+  const localRes = await workbench.tryInvokeAction(event.sender, action, input);
+  if (localRes) return localRes;
   if (hostRouter) return hostRouter.invoke(action, input);
   if (!host) return { ok: false, error: { code: 'STORAGE_UNAVAILABLE' } };
   return host.invoke(action, input);
@@ -850,6 +840,7 @@ async function startDesktopApp() {
                 idleUpdateTimer = undefined;
               }
               tray?.destroy();
+              workbench.dispose();
               appearance?.close();
               remoteClients?.stop();
               if (host) {
@@ -1015,7 +1006,10 @@ async function startDesktopApp() {
       const choice = await dialog.showSaveDialog({ defaultPath: defaultName });
       return choice.canceled ? undefined : choice.filePath;
     },
-    onContextChanged: () => notifyRenderer({ hostContextChanged: true }),
+    onContextChanged: () => {
+      workbench.onHostContextChanged();
+      notifyRenderer({ hostContextChanged: true });
+    },
   });
   remoteClients.start();
 
@@ -1144,6 +1138,7 @@ app.on('before-quit', (event) => {
   startAttempts?.markQuitting();
   wakeCoordinator?.dispose();
   tray?.destroy();
+  workbench.dispose();
   appearance?.close();
   remoteClients?.stop();
   if (mainWindow && !mainWindow.isDestroyed()) {

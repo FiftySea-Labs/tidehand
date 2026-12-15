@@ -3,9 +3,17 @@ import { pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { BrowserTabSummary, BrowserTakeoverState, BrowserWindowController, ResolvedBrowserProfile } from './types';
+import type {
+  BrowserDockHostMode,
+  BrowserTabSummary,
+  BrowserTakeoverState,
+  BrowserWindowController,
+  ResolvedBrowserProfile,
+} from './types';
 import { throttleIdleLiveViewEntry } from './background-input';
 import type { NormalizedImportCookie } from './cookie-import';
+import { buildBrowserChromeHtml, CHROME_ACTION_SCHEME, CHROME_TOOLBAR_HEIGHT } from './electron-chrome-html';
+import { createElectronDockController } from './electron-dock';
 import {
   BrowserHintRequests,
   buildBrowserRequestHeaders,
@@ -40,12 +48,10 @@ export {
 };
 
 const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const CHROME_TOOLBAR_HEIGHT = 50;
 const MAX_TABS_PER_PROFILE = 8;
 const MAX_LIVE_VIEWS = 6;
 const IDLE_THROTTLE_MS = 2 * 60_000;
 const IDLE_EVICT_MS = 15 * 60_000;
-const CHROME_ACTION_SCHEME = 'tidehand-browser-chrome:';
 
 type ElectronModule = typeof import('electron');
 
@@ -53,6 +59,7 @@ interface LiveViewEntry {
   tabId: string;
   profileKey: string;
   partition: string;
+  hostMode: BrowserDockHostMode;
   openerTabId?: string;
   pageClosing?: boolean;
   view: Electron.WebContentsView;
@@ -112,184 +119,13 @@ function loadElectronRuntime(): ElectronModule | null {
   }
 }
 
-function buildBrowserChromeHtml(): string {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  :root {
-    --bg: #f5f3f0;
-    --surface: #ffffff;
-    --border: rgba(24, 24, 24, 0.1);
-    --text: #181818;
-    --muted: #6a6a6a;
-    --accent: #e35a42;
-    --accent-fg: #ffffff;
-    --hover: rgba(24, 24, 24, 0.06);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #1c1b1a;
-      --surface: #252422;
-      --border: rgba(255, 255, 255, 0.12);
-      --text: #f5f3f0;
-      --muted: #a3a09a;
-      --hover: rgba(255, 255, 255, 0.08);
-    }
-  }
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0; height: 100%; overflow: hidden;
-    background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
-    font-size: 13px; -webkit-user-select: none;
-  }
-  .bar {
-    height: ${CHROME_TOOLBAR_HEIGHT}px;
-    display: flex; align-items: center; gap: 8px;
-    padding: 0 12px 0 80px;
-    border-bottom: 1px solid var(--border);
-    -webkit-app-region: drag;
-  }
-  .nodrag { -webkit-app-region: no-drag; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 999px;
-    background: var(--surface); border: 1px solid var(--border);
-    font-weight: 500; font-size: 12px; white-space: nowrap;
-  }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
-  .dot.slate { background: #64748b; }
-  .dot.sage { background: #4d7c6f; }
-  .dot.amber { background: #d97706; }
-  .dot.ink { background: #3f3f46; }
-  .btn {
-    border: none; background: transparent; color: var(--text);
-    width: 28px; height: 28px; border-radius: 8px; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center;
-    font-size: 14px;
-  }
-  .btn:hover:not(:disabled) { background: var(--hover); }
-  .btn:disabled { opacity: 0.35; cursor: default; }
-  .tabs {
-    display: flex; align-items: center; gap: 4px; max-width: 340px; overflow-x: auto;
-  }
-  .tab {
-    display: inline-flex; align-items: center; gap: 6px; max-width: 150px;
-    padding: 4px 8px; border-radius: 8px; border: 1px solid transparent;
-    background: transparent; color: var(--muted); cursor: pointer; font-size: 12px;
-  }
-  .tab.active {
-    background: var(--surface); border-color: var(--border); color: var(--text); font-weight: 500;
-  }
-  .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tab-close { font-size: 12px; opacity: 0.6; padding: 0 2px; }
-  .tab-close:hover { opacity: 1; }
-  .url-form { flex: 1; display: flex; min-width: 140px; }
-  .url-input {
-    width: 100%; height: 30px; padding: 0 12px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--surface); color: var(--text);
-    font-size: 12.5px; outline: none;
-  }
-  .url-input:focus { border-color: var(--accent); }
-  .cta {
-    height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--text); cursor: pointer;
-    font-size: 12px; font-weight: 500; white-space: nowrap;
-  }
-  .cta.primary {
-    background: var(--accent); color: var(--accent-fg); border-color: var(--accent);
-  }
-</style>
-</head>
-<body>
-  <div class="bar">
-    <span class="pill nodrag" id="profile-pill"><span class="dot" id="profile-dot"></span><span id="profile-name">Default</span></span>
-    <button class="btn nodrag" id="btn-back" title="Back">&#8592;</button>
-    <button class="btn nodrag" id="btn-fwd" title="Forward">&#8594;</button>
-    <button class="btn nodrag" id="btn-reload" title="Reload">&#8635;</button>
-    <div class="tabs nodrag" id="tabs"></div>
-    <button class="btn nodrag" id="btn-new" title="New tab">+</button>
-    <form class="url-form nodrag" id="url-form"><input class="url-input" id="url-input" placeholder="https://..." /></form>
-    <button class="cta nodrag" id="btn-takeover">Take over</button>
-  </div>
-<script>
-  function send(action, payload) {
-    const q = new URLSearchParams({ action, ...(payload || {}) });
-    window.location.href = '${CHROME_ACTION_SCHEME}//' + action + '?' + q.toString();
-  }
-  document.getElementById('btn-back').onclick = () => send('back');
-  document.getElementById('btn-fwd').onclick = () => send('forward');
-  document.getElementById('btn-reload').onclick = () => send('reload');
-  document.getElementById('btn-new').onclick = () => send('newTab');
-  document.getElementById('url-form').onsubmit = (e) => {
-    e.preventDefault();
-    const val = document.getElementById('url-input').value.trim();
-    if (val) send('navigate', { url: val });
-  };
-  let currentTakeover = false;
-  document.getElementById('btn-takeover').onclick = () => {
-    send(currentTakeover ? 'releaseTakeover' : 'takeover');
-  };
-  window.__thUpdateChrome = function(state) {
-    document.getElementById('profile-name').textContent = state.profileName || 'Default';
-    const dot = document.getElementById('profile-dot');
-    dot.className = 'dot ' + (state.profileColor || 'coral');
-    const back = document.getElementById('btn-back');
-    const fwd = document.getElementById('btn-fwd');
-    back.disabled = !state.canGoBack;
-    fwd.disabled = !state.canGoForward;
-    const urlInput = document.getElementById('url-input');
-    if (document.activeElement !== urlInput) {
-      urlInput.value = state.url && state.url !== 'about:blank' ? state.url : '';
-    }
-    currentTakeover = Boolean(state.takeover && state.takeover.active);
-    const btn = document.getElementById('btn-takeover');
-    if (currentTakeover) {
-      btn.className = 'cta primary nodrag';
-      btn.textContent = state.takeover.by === 'bot' ? 'Done, resume BOT' : 'Resume automation';
-    } else {
-      btn.className = 'cta nodrag';
-      btn.textContent = 'Take over';
-    }
-    const tabsEl = document.getElementById('tabs');
-    tabsEl.innerHTML = '';
-    for (const tab of (state.tabs || [])) {
-      const el = document.createElement('div');
-      el.className = 'tab' + (tab.active ? ' active' : '');
-      const title = document.createElement('span');
-      title.className = 'tab-title';
-      title.textContent = tab.title || (tab.url && tab.url !== 'about:blank' ? tab.url.replace(/^https?:\\/\\//, '') : 'New Tab');
-      el.appendChild(title);
-      el.onclick = () => send('selectTab', { tabId: tab.tabId });
-      if ((state.tabs || []).length > 1) {
-        const close = document.createElement('span');
-        close.className = 'tab-close';
-        close.textContent = '×';
-        close.onclick = (ev) => { ev.stopPropagation(); send('closeTab', { tabId: tab.tabId }); };
-        el.appendChild(close);
-      }
-      tabsEl.appendChild(el);
-    }
-  };
-</script>
-</body>
-</html>`;
-}
-
-/**
- * Manages Electron `WebContentsView` tabs grouped by isolated browser Profile,
- * exposes a per-profile loopback CDP WebSocket relay for `playwright-core`,
- * keeps background tabs alive in a hidden parking window, and opens a calm
- * native built-in browser window on demand for manual login or live observation.
- */
 export function createElectronBrowserController(options?: {
   onTakeoverToggle?: (profileKey: string, active: boolean) => void;
   onStateChanged?: () => void;
   pagePreloadPath?: string;
+  electronRuntime?: ElectronModule;
 }): BrowserWindowController | null {
-  const electron = loadElectronRuntime();
+  const electron = options?.electronRuntime ?? loadElectronRuntime();
   if (!electron || !electron.WebContentsView || !electron.BrowserWindow || !electron.session) return null;
 
   const { app, BrowserWindow, WebContentsView, session: electronSession } = electron;
@@ -523,27 +359,74 @@ export function createElectronBrowserController(options?: {
     }
   }
 
+  function removeViewFromAllHosts(entry: LiveViewEntry) {
+    dock.removeFromDockHost(entry);
+    for (const hostWin of [visibleWindow, parkingWindow]) {
+      if (!hostWin || hostWin.isDestroyed()) continue;
+      try {
+        hostWin.contentView.removeChildView(entry.view);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function parkEntry(entry: LiveViewEntry) {
+    if (entry.hostMode === 'docked') dock.removeFromDockHost(entry);
+    if (entry.hostMode === 'detached' && visibleWindow && !visibleWindow.isDestroyed()) {
+      try {
+        visibleWindow.contentView.removeChildView(entry.view);
+      } catch {
+        /* ignore */
+      }
+    }
+    const park = ensureParkingWindow();
+    if (entry.hostMode !== 'parked') {
+      try {
+        park.contentView.addChildView(entry.view);
+      } catch {
+        /* ignore */
+      }
+      entry.hostMode = 'parked';
+    }
+    entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    entry.view.setVisible(false);
+    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.setAudioMuted(true);
+  }
+
+  function closeDetachedWindowKeepingTabs() {
+    if (!visibleWindow || visibleWindow.isDestroyed()) return;
+    const win = visibleWindow;
+    for (const entry of views.values()) {
+      if (entry.hostMode === 'detached') parkEntry(entry);
+    }
+    visibleProfileKey = null;
+    visibleWindow = null;
+    try {
+      win.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+
   function syncVisibleWindowLayout() {
     if (!visibleWindow || visibleWindow.isDestroyed() || !visibleProfileKey) return;
     const [width, height] = visibleWindow.getContentSize();
     const activeTabId = activeTabByProfile.get(visibleProfileKey);
     const pViews = profileViews(visibleProfileKey);
     const activeEntry = pViews.find((v) => v.tabId === activeTabId) ?? pViews[0];
-    if (activeEntry) {
-      activeTabByProfile.set(visibleProfileKey, activeEntry.tabId);
-    }
+    if (activeEntry) activeTabByProfile.set(visibleProfileKey, activeEntry.tabId);
     for (const entry of views.values()) {
       const isVisibleHere = entry === activeEntry;
       if (isVisibleHere) {
-        try {
-          parkingWindow?.contentView.removeChildView(entry.view);
-        } catch {
-          /* ignore */
-        }
-        try {
-          visibleWindow.contentView.addChildView(entry.view);
-        } catch {
-          /* ignore */
+        if (entry.hostMode !== 'detached') {
+          removeViewFromAllHosts(entry);
+          try {
+            visibleWindow.contentView.addChildView(entry.view);
+          } catch {
+            /* ignore */
+          }
+          entry.hostMode = 'detached';
         }
         entry.view.setBounds({
           x: 0,
@@ -554,25 +437,42 @@ export function createElectronBrowserController(options?: {
         entry.view.setVisible(true);
         entry.view.webContents.setAudioMuted(false);
         touch(entry);
-      } else {
-        try {
-          visibleWindow.contentView.removeChildView(entry.view);
-        } catch {
-          /* ignore */
-        }
-        const park = ensureParkingWindow();
-        try {
-          park.contentView.addChildView(entry.view);
-        } catch {
-          /* ignore */
-        }
-        entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-        entry.view.setVisible(false);
-        entry.view.webContents.setAudioMuted(true);
+      } else if (entry.hostMode !== 'docked') {
+        parkEntry(entry);
       }
     }
     pushChromeState();
   }
+
+  const dock = createElectronDockController<LiveViewEntry>({
+    getViews: () => views.values(),
+    getViewById: (id) => views.get(id),
+    getProfileViews: profileViews,
+    getActiveTabId: (profileKey) => activeTabByProfile.get(profileKey),
+    setActiveTabId: (profileKey, tabId) => activeTabByProfile.set(profileKey, tabId),
+    getProfile: (profileKey) => profilesByKey.get(profileKey),
+    setProfile: (profile) => profilesByKey.set(profile.key, profile),
+    getTakeover: (profileKey) => takeovers.get(profileKey),
+    setTakeover: (profileKey, state) => takeovers.set(profileKey, state),
+    listTabs,
+    configurePartition,
+    createTab: (profile, url, activate) => createTab(profile, url, activate),
+    restoreDormantTab: (tabId, profile) => {
+      const d = dormant.get(tabId);
+      if (!d || d.profileKey !== profile.key) return false;
+      dormant.delete(tabId);
+      createTab(profile, d.url, true);
+      return true;
+    },
+    closeTab,
+    touch,
+    removeFromAllHosts: removeViewFromAllHosts,
+    parkEntry,
+    getDetachedWindow: () => ({ window: visibleWindow, profileKey: visibleProfileKey }),
+    closeDetachedWindowKeepingTabs,
+    openDetachedWindow: (profile, opts) => openDetachedWindow(profile, opts),
+    onStateChanged: () => options?.onStateChanged?.(),
+  });
 
   function pushChromeState() {
     if (!visibleWindow || visibleWindow.isDestroyed() || !visibleProfileKey) return;
@@ -599,7 +499,7 @@ export function createElectronBrowserController(options?: {
   }
 
   const isProfileWindowWatched = (profileKey: string): boolean =>
-    isBrowserWindowWatched(visibleWindow, visibleProfileKey, profileKey);
+    isBrowserWindowWatched(visibleWindow, visibleProfileKey, profileKey) || dock.isProfileWatched(profileKey);
 
   const profileCapGuard = createProfileTabCapGuard({
     maxTabs: MAX_TABS_PER_PROFILE,
@@ -634,6 +534,7 @@ export function createElectronBrowserController(options?: {
       tabId,
       profileKey: profile.key,
       partition: profile.partition,
+      hostMode: 'parked',
       openerTabId: popup?.webContents?.opener ? popup.openerTabId : undefined,
       view,
       fallbackUrl: url,
@@ -661,13 +562,23 @@ export function createElectronBrowserController(options?: {
       pushChromeState();
       options?.onStateChanged?.();
     });
-    wc.on('did-navigate-in-page', () => pushChromeState());
+    wc.on('did-navigate-in-page', () => {
+      pushChromeState();
+      if (dock.isAttached() && dock.getProfileKey() === profile.key) options?.onStateChanged?.();
+    });
     wc.on('page-title-updated', () => {
       entry.fallbackTitle = wc.getTitle();
       pushChromeState();
+      if (dock.isAttached() && dock.getProfileKey() === profile.key) options?.onStateChanged?.();
     });
-    wc.on('did-start-loading', () => pushChromeState());
-    wc.on('did-stop-loading', () => pushChromeState());
+    wc.on('did-start-loading', () => {
+      pushChromeState();
+      if (dock.isAttached() && dock.getProfileKey() === profile.key) options?.onStateChanged?.();
+    });
+    wc.on('did-stop-loading', () => {
+      pushChromeState();
+      if (dock.isAttached() && dock.getProfileKey() === profile.key) options?.onStateChanged?.();
+    });
     wc.on('will-navigate', (event, target) => {
       if (!isAllowedBrowserViewUrl(target)) event.preventDefault();
     });
@@ -762,6 +673,7 @@ export function createElectronBrowserController(options?: {
     if (profileTabCount(profile.key) > MAX_TABS_PER_PROFILE) void profileCapGuard.evictExcess(profile.key, tabId);
     void evictOverflow(tabId);
     if (visibleProfileKey === profile.key) syncVisibleWindowLayout();
+    if (dock.isAttached() && dock.getProfileKey() === profile.key) dock.syncDockLayout();
     options?.onStateChanged?.();
     return entry;
   }
@@ -787,16 +699,8 @@ export function createElectronBrowserController(options?: {
     entry.sessions.clear();
     entry.sessionMaps.clear();
     releaseDebugger(entry);
-    try {
-      visibleWindow?.contentView.removeChildView(entry.view);
-    } catch {
-      /* ignore */
-    }
-    try {
-      parkingWindow?.contentView.removeChildView(entry.view);
-    } catch {
-      /* ignore */
-    }
+    dock.restoreDockHostFocusIfNeeded(entry);
+    removeViewFromAllHosts(entry);
     if (!entry.pageClosing && !entry.view.webContents.isDestroyed()) {
       entry.pageClosing = true;
       entry.view.webContents.close({ waitForBeforeUnload: false });
@@ -808,6 +712,7 @@ export function createElectronBrowserController(options?: {
       else activeTabByProfile.delete(entry.profileKey);
     }
     if (visibleProfileKey === entry.profileKey) syncVisibleWindowLayout();
+    if (dock.isAttached() && dock.getProfileKey() === entry.profileKey) dock.syncDockLayout();
     options?.onStateChanged?.();
   }
 
@@ -831,7 +736,9 @@ export function createElectronBrowserController(options?: {
   }
 
   function isActiveVisibleEntry(entry: LiveViewEntry): boolean {
-    return visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId;
+    const activeId = activeTabByProfile.get(entry.profileKey);
+    if (activeId !== entry.tabId) return false;
+    return visibleProfileKey === entry.profileKey || dock.isActiveDockedEntry(entry);
   }
 
   async function evictEntryToDormant(entry: LiveViewEntry): Promise<boolean> {
@@ -1018,6 +925,7 @@ export function createElectronBrowserController(options?: {
               activeTabByProfile.set(profileKey, entry.tabId);
               touch(entry);
               if (visibleProfileKey === profileKey) syncVisibleWindowLayout();
+              if (dock.isAttached() && dock.getProfileKey() === profileKey) dock.syncDockLayout();
             }
             reply({});
             return;
@@ -1181,6 +1089,73 @@ export function createElectronBrowserController(options?: {
     return [...live, ...sleeping];
   }
 
+  async function openDetachedWindow(
+    profile: ResolvedBrowserProfile,
+    opts?: { url?: string; focus?: boolean; takeover?: BrowserTakeoverState },
+  ) {
+    profilesByKey.set(profile.key, profile);
+    await configurePartition(profile);
+    if (opts?.takeover) takeovers.set(profile.key, opts.takeover);
+    if (dock.isAttached() && dock.getProfileKey() === profile.key) {
+      dock.reParkDockedViews(false);
+    }
+
+    if (profileViews(profile.key).length === 0) {
+      createTab(profile, opts?.url ?? 'about:blank', true);
+    } else if (opts?.url) {
+      const activeId = activeTabByProfile.get(profile.key);
+      const active = activeId ? views.get(activeId) : profileViews(profile.key)[0];
+      if (active && isAllowedBrowserViewUrl(opts.url)) {
+        void active.view.webContents.loadURL(opts.url).catch(() => {
+          // Ignore interrupted navigation when opening detached window.
+        });
+      }
+    }
+
+    visibleProfileKey = profile.key;
+    if (!visibleWindow || visibleWindow.isDestroyed()) {
+      visibleWindow = new BrowserWindow({
+        width: 1200,
+        height: 820,
+        minWidth: 680,
+        minHeight: 480,
+        title: `TideHand Browser — ${escapeHtml(profile.name)}`,
+        titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+        trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 17 } : undefined,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      visibleWindow.webContents.on('will-navigate', (event, target) => {
+        if (target.startsWith(CHROME_ACTION_SCHEME)) {
+          event.preventDefault();
+          handleChromeAction(target);
+        }
+      });
+      visibleWindow.on('resize', () => syncVisibleWindowLayout());
+      visibleWindow.on('close', () => {
+        // Move detached views back to hidden parking window so cookies and tabs stay alive.
+        for (const entry of views.values()) {
+          if (entry.hostMode === 'detached') parkEntry(entry);
+        }
+        visibleProfileKey = null;
+        visibleWindow = null;
+        options?.onStateChanged?.();
+      });
+      await visibleWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildBrowserChromeHtml())}`);
+    } else {
+      visibleWindow.setTitle(`TideHand Browser — ${profile.name}`);
+    }
+
+    syncVisibleWindowLayout();
+    if (visibleWindow.isMinimized()) visibleWindow.restore();
+    visibleWindow.show();
+    if (opts?.focus !== false) visibleWindow.focus();
+    options?.onStateChanged?.();
+  }
+
   return {
     kind: 'electron',
     async getCdpEndpoint(profile) {
@@ -1204,77 +1179,18 @@ export function createElectronBrowserController(options?: {
       return `ws://127.0.0.1:${listenPort}/devtools/browser/${token}`;
     },
 
-    async openWindow(profile, opts) {
-      profilesByKey.set(profile.key, profile);
-      await configurePartition(profile);
-      if (opts?.takeover) takeovers.set(profile.key, opts.takeover);
-
-      if (profileViews(profile.key).length === 0) {
-        createTab(profile, opts?.url ?? 'about:blank', true);
-      } else if (opts?.url) {
-        const activeId = activeTabByProfile.get(profile.key);
-        const active = activeId ? views.get(activeId) : profileViews(profile.key)[0];
-        if (active && isAllowedBrowserViewUrl(opts.url)) {
-          void active.view.webContents.loadURL(opts.url).catch(() => {});
-        }
-      }
-
-      visibleProfileKey = profile.key;
-      if (!visibleWindow || visibleWindow.isDestroyed()) {
-        visibleWindow = new BrowserWindow({
-          width: 1200,
-          height: 820,
-          minWidth: 680,
-          minHeight: 480,
-          title: `TideHand Browser — ${escapeHtml(profile.name)}`,
-          titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-          trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 17 } : undefined,
-          webPreferences: {
-            sandbox: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-          },
-        });
-        visibleWindow.webContents.on('will-navigate', (event, target) => {
-          if (target.startsWith(CHROME_ACTION_SCHEME)) {
-            event.preventDefault();
-            handleChromeAction(target);
-          }
-        });
-        visibleWindow.on('resize', () => syncVisibleWindowLayout());
-        visibleWindow.on('close', () => {
-          // Move all child views back to hidden parking window so cookies and tabs stay alive.
-          const park = ensureParkingWindow();
-          for (const entry of views.values()) {
-            try {
-              visibleWindow?.contentView.removeChildView(entry.view);
-            } catch {
-              /* ignore */
-            }
-            try {
-              park.contentView.addChildView(entry.view);
-            } catch {
-              /* ignore */
-            }
-            entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-            entry.view.setVisible(false);
-            entry.view.webContents.setAudioMuted(true);
-          }
-          visibleProfileKey = null;
-          visibleWindow = null;
-          options?.onStateChanged?.();
-        });
-        await visibleWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildBrowserChromeHtml())}`);
-      } else {
-        visibleWindow.setTitle(`TideHand Browser — ${profile.name}`);
-      }
-
-      syncVisibleWindowLayout();
-      if (visibleWindow.isMinimized()) visibleWindow.restore();
-      visibleWindow.show();
-      if (opts?.focus !== false) visibleWindow.focus();
-      options?.onStateChanged?.();
-    },
+    openWindow: openDetachedWindow,
+    setDockHostWindow: dock.setDockHostWindow,
+    attachDock: dock.attachDock,
+    updateDockBounds: dock.updateDockBounds,
+    setDockVisible: dock.setDockVisible,
+    detachDock: dock.detachDock,
+    closeDock: dock.closeDock,
+    captureDockSnapshot: dock.captureDockSnapshot,
+    getDockState: dock.getDockState,
+    dockNavigate: dock.dockNavigate,
+    dockSelectTab: dock.dockSelectTab,
+    dockCloseTab: dock.dockCloseTab,
 
     notifyTakeoverState(profileKey, state) {
       if (profileKey === '*') {
@@ -1299,6 +1215,7 @@ export function createElectronBrowserController(options?: {
     },
 
     activeWindowProfileKey() {
+      if (dock.isAttached() && dock.getProfileKey()) return dock.getProfileKey();
       return visibleWindow && !visibleWindow.isDestroyed() ? visibleProfileKey : null;
     },
 
@@ -1371,6 +1288,9 @@ export function createElectronBrowserController(options?: {
       for (const [tok, key] of [...tokens]) {
         if (key === profileKey) tokens.delete(tok);
       }
+      if (dock.isAttached() && dock.getProfileKey() === profileKey) {
+        dock.closeDock();
+      }
       if (visibleProfileKey === profileKey && visibleWindow && !visibleWindow.isDestroyed()) {
         visibleWindow.close();
       }
@@ -1379,6 +1299,7 @@ export function createElectronBrowserController(options?: {
     async close() {
       disposed = true;
       clearInterval(idleTimer);
+      dock.dispose();
       for (const entry of [...views.values()]) closeTab(entry.tabId);
       dormant.clear();
       for (const set of clientsByProfile.values()) {

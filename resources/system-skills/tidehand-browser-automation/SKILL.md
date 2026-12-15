@@ -21,7 +21,7 @@ Use this Skill for dynamic web apps, SPAs, authenticated websites, or multi-step
 2. **Zero-plaintext authentication**:
    - Never ask the user to paste passwords or 2FA codes into chat.
    - For saved Vault credentials, call `browser_fill_secret`.
-   - For login walls, CAPTCHAs, OAuth prompts, or payment pages in an interactive BOT session or manual Flow run, call `browser_handoff` so the user signs in directly in the managed browser window.
+   - For login walls, CAPTCHAs, OAuth prompts, or payment pages in an interactive BOT session or manual Flow run, call `browser_handoff` so the user signs in directly in the managed browser split dock (or detached window) and resumes the BOT without switching apps.
 3. **Unattended Flow / Schedule runs**:
    - Interactive `browser_handoff` is unavailable during scheduled/unattended, group, or non-owner runs. If a site returns a login wall or CAPTCHA, stop retrying and clearly report the target domain and browser profile name so the owner can sign in.
 4. **If Built-in Browser is disabled**:

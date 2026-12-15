@@ -291,6 +291,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.BROWSER_STALE_REF': 'The page changed since the last snapshot. Take a fresh snapshot and retry.',
   'errors.host.BROWSER_LANE_BUSY': 'This browser profile is busy with another task. Retry shortly.',
   'errors.host.BROWSER_WINDOW_UNAVAILABLE': 'Opening the built-in browser window requires the TideHand desktop app.',
+  'errors.host.TERMINAL_PTY_UNAVAILABLE': 'Interactive PTY terminal is unavailable in this runtime.',
   'errors.host.BROWSER_HANDOFF_CANCELLED': 'Browser handoff was cancelled before resuming.',
   'errors.host.BROWSER_SCRIPT_TIMEOUT': 'The browser automation script timed out before finishing.',
   'errors.host.BROWSER_SCRIPT_STEP_LIMIT': 'The browser automation script reached its maximum step limit.',

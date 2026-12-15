@@ -58,6 +58,7 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.nav.shortcut.newItem': '新建助手或流程',
   'desktop.nav.shortcut.findInChat': '对话内查找',
   'desktop.nav.shortcut.switchHost': '切换远程电脑',
+  'desktop.nav.shortcut.toggleTerminal': '展开/收起工作区终端',
   'desktop.nav.resizeInspector': '拖动调整右侧栏宽度（双击恢复默认）',
   'desktop.nav.dragToResizeInspector': '拖动调整右侧栏宽度（双击恢复默认）',
   'desktop.nav.runtime': '运行参数',

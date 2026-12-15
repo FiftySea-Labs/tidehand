@@ -12,6 +12,8 @@ import type { Flow, FlowGroup } from '../features/flows/live-types';
 import { statusLabel } from '../ui/live';
 import { SpeechTtsBar } from '../features/bots/SpeechTtsBar';
 import { stopSpeechTts } from '../features/bots/useSpeechTts';
+import { BrowserDockPane } from '../features/browser/BrowserDockPane';
+import { closeBrowserDock, useBrowserDockOpen } from '../features/browser/browser-dock-store';
 import { exampleBots } from '../features/bots/examples';
 import { exampleRuns, exampleSchedules } from '../features/operations/examples';
 import { OnboardingParkCollar } from '../features/onboarding/OnboardingParkCollar';
@@ -325,6 +327,7 @@ export function App() {
 
   async function selectActiveHost(hostId: string | 'local') {
     stopSpeechTts();
+    if (hostId !== 'local') void closeBrowserDock();
     if (!desktop) {
       setPreviewRemoteState((prev) => ({ ...prev, activeHostId: hostId }));
       return;
@@ -340,12 +343,22 @@ export function App() {
   }
   const [dialog, setDialog] = createSignal<AppDialogKind>();
   const panels = useWorkspacePanels();
+  const browserDockOpen = useBrowserDockOpen();
+  const [narrowForBrowserDock, setNarrowForBrowserDock] = createSignal(
+    typeof window !== 'undefined' ? window.innerWidth < 1280 : false,
+  );
+  if (typeof window !== 'undefined') {
+    const onWinResize = () => setNarrowForBrowserDock(window.innerWidth < 1280);
+    window.addEventListener('resize', onWinResize);
+    onCleanup(() => window.removeEventListener('resize', onWinResize));
+  }
+  let workspaceDockSplitEl: HTMLDivElement | undefined;
   const panel = {
     get open() {
       return panels.inspectorOpen();
     },
     get overlay() {
-      return !panels.wide();
+      return !panels.wide() || (browserDockOpen() && activeHostId() === 'local' && narrowForBrowserDock());
     },
     get width() {
       return panels.inspectorWidth();
@@ -922,27 +935,32 @@ export function App() {
             <Show
               when={!desktop}
               fallback={
-                <DesktopContent
-                  page={page()}
-                  parts={parts()}
-                  bots={liveBots.data() ?? []}
-                  groupChats={liveGroupChats.data() ?? []}
-                  botGroups={liveBotGroups.data() ?? []}
-                  flows={liveFlows.data() ?? []}
-                  loadingBots={liveBots.loading()}
-                  loadingFlows={liveFlows.loading()}
-                  botsError={liveBots.error()}
-                  flowsError={liveFlows.error()}
-                  refreshBots={liveBots.refresh}
-                  refreshFlows={liveFlows.refresh}
-                  panel={panel}
-                  onNew={setDialog}
-                  onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-                  onCloseInbox={() => go(lastNonInboxRoute)}
-                  remoteActive={Boolean(activeRemoteHost())}
-                  canManage={canCreateInActiveHost()}
-                  setting={setting()}
-                />
+                <div ref={workspaceDockSplitEl} class="workspace-dock-split">
+                  <div class="workspace-dock-main">
+                    <DesktopContent
+                      page={page()}
+                      parts={parts()}
+                      bots={liveBots.data() ?? []}
+                      groupChats={liveGroupChats.data() ?? []}
+                      botGroups={liveBotGroups.data() ?? []}
+                      flows={liveFlows.data() ?? []}
+                      loadingBots={liveBots.loading()}
+                      loadingFlows={liveFlows.loading()}
+                      botsError={liveBots.error()}
+                      flowsError={liveFlows.error()}
+                      refreshBots={liveBots.refresh}
+                      refreshFlows={liveFlows.refresh}
+                      panel={panel}
+                      onNew={setDialog}
+                      onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                      onCloseInbox={() => go(lastNonInboxRoute)}
+                      remoteActive={Boolean(activeRemoteHost())}
+                      canManage={canCreateInActiveHost()}
+                      setting={setting()}
+                    />
+                  </div>
+                  <BrowserDockPane activeHostId={activeHostId()} containerRef={() => workspaceDockSplitEl} />
+                </div>
               }
             >
               <AppPreviewContent

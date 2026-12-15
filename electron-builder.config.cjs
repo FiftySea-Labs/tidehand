@@ -31,6 +31,7 @@ module.exports = {
     },
   ],
   asar: true,
+  asarUnpack: ['node_modules/@lydell/node-pty*/**/*'],
   artifactName: '${productName}-${version}-${os}-${arch}.${ext}',
   electronUpdaterCompatibility: '>=2.16',
   directories: {

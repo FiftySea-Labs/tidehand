@@ -84,7 +84,12 @@ import {
   applySessionPlanMode,
   normalizeSessionModelOverride,
 } from './bots/session-model-override';
-import { deleteBotCascade, previewBotDeletion, purgeDeletedSessionStoreRows } from './bots/bot-deletion';
+import {
+  deleteBotCascade,
+  previewBotDeletion,
+  purgeDeletedSessionStoreRows,
+  redactDeletedSessionRuns,
+} from './bots/bot-deletion';
 import {
   assertPreparedBotSessionValid,
   bumpSessionHistoryEpoch,
@@ -150,6 +155,7 @@ export function createBots(
     onSessionBoundary?: (botId: string) => void;
     onProactiveSettle?: OnProactiveSettle;
     onBotDeleted?: (botId: string) => void;
+    onSessionDeleted?: (sessionId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     now?: () => number;
   },
@@ -643,7 +649,10 @@ export function createBots(
       autoCompactor.forgetBot(id);
       extras?.onBotDeleted?.(id);
     },
-    onSessionDeleted: (sessionId: string) => turnContextSessions.delete(sessionId),
+    onSessionDeleted: (sessionId: string) => {
+      turnContextSessions.delete(sessionId);
+      extras?.onSessionDeleted?.(sessionId);
+    },
     onScheduleChanged: extras?.onScheduleChanged,
   };
   const resetSessionRuntimeState = (botId: string, sessionId: string) => {
@@ -1021,18 +1030,7 @@ export function createBots(
         attachments?.removeSessionAttachments(botId, row.id);
         extras?.turnChanges?.removeForSession(botId, row.id);
         for (const message of sessionMessages(botId, row.id)) store.remove('messages', message.id);
-        for (const run of relatedRuns) {
-          store.put<Run>('runs', {
-            ...run,
-            request: { ...run.request, input: undefined, inputRefs: undefined },
-            text: '',
-            reasoning: undefined,
-            steps: undefined,
-            stepNotes: undefined,
-            result: undefined,
-          });
-          (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
-        }
+        redactDeletedSessionRuns(store, relatedRuns);
         for (const item of store.list('schedule_open_items')) {
           if (item.sessionId === row.id || item.id.startsWith(row.id + ':'))
             store.remove('schedule_open_items', item.id);
@@ -1040,6 +1038,7 @@ export function createBots(
         removeSessionMemorySnapshots(store, row.id);
         store.remove('bot_sessions', row.id);
         turnContextSessions.delete(row.id);
+        extras?.onSessionDeleted?.(row.id);
         autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
         return purgeDeletedSessionStoreRows(store, botId, row.id);
       });
