@@ -27,6 +27,7 @@ import {
   type SkillLearningSuggestionRecord,
   type SkillLearningSynthesizer,
 } from '../../domains/skill-learning-suggestions';
+import { isSubstantiveSopToolName } from '../../domains/skill-learning-trigger';
 import { isSystemSkillId } from '../../domains/system-skills';
 
 const log = createLogger('host:skill-learning-synthesizer');
@@ -78,6 +79,10 @@ function clipAndRedact(value: string, maxChars: number): string {
   const redacted = redactInlineSecrets(value, '[REDACTED]').trim();
   if (redacted.length <= maxChars) return redacted;
   return `${redacted.slice(0, maxChars)}\n…(truncated)`;
+}
+
+function escapePromptXmlTags(value: string): string {
+  return value.replace(/<(\/?)(work_steps|session_transcript|dismissed_suggestions|current_skill)\b/giu, '&lt;$1$2');
 }
 
 function extractJsonObject(raw: string): unknown {
@@ -135,7 +140,10 @@ export function createHostSkillLearningSynthesizer(deps: {
       if (messages.length === 0) return null;
 
       const transcriptLines = messages
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${clipAndRedact(m.text ?? '', MAX_MESSAGE_CHARS)}`)
+        .map(
+          (m) =>
+            `${m.role === 'user' ? 'User' : 'Assistant'}: ${escapePromptXmlTags(clipAndRedact(m.text ?? '', MAX_MESSAGE_CHARS))}`,
+        )
         .join('\n\n');
 
       const sessionRuns = store
@@ -148,27 +156,35 @@ export function createHostSkillLearningSynthesizer(deps: {
         )
         .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
       const failureSummaries: string[] = [];
-      const workStepLines: string[] = [];
-      let workStepsChars = 0;
+      const candidateStepLines: string[] = [];
       for (const run of sessionRuns) {
         const steps = Array.isArray(run.steps) ? run.steps : [];
         for (const step of steps) {
           if (step.status === 'failed' || step.error) {
             failureSummaries.push(
-              `- Tool "${step.name}" failed: ${clipAndRedact(step.error ?? step.summary ?? 'error', 200)}`,
+              `- Tool "${escapePromptXmlTags(step.name)}" failed: ${escapePromptXmlTags(clipAndRedact(step.error ?? step.summary ?? 'error', 200))}`,
             );
-          } else if (step.status === 'confirmed' && workStepLines.length < MAX_WORK_STEPS_IN_PROMPT) {
+          } else if (step.status === 'confirmed' && isSubstantiveSopToolName(step.name)) {
             const label = clipAndRedact(step.label || step.name, 100);
             const summary = step.summary ? clipAndRedact(step.summary, 180) : '';
             const line = summary ? `- [${step.name}] ${label} — ${summary}` : `- [${step.name}] ${label}`;
-            if (workStepLines.length > 0 && workStepsChars + line.length > MAX_WORK_STEPS_TOTAL_CHARS) {
-              continue;
-            }
-            workStepLines.push(line);
-            workStepsChars += line.length + 1;
+            candidateStepLines.push(escapePromptXmlTags(line));
           }
         }
       }
+      // Keep the latest substantive tool steps aligned with the recent transcript window.
+      const recentStepCandidates = candidateStepLines.slice(-MAX_WORK_STEPS_IN_PROMPT);
+      const workStepLines: string[] = [];
+      let workStepsChars = 0;
+      for (let i = recentStepCandidates.length - 1; i >= 0; i -= 1) {
+        const line = recentStepCandidates[i]!;
+        if (workStepLines.length > 0 && workStepsChars + line.length > MAX_WORK_STEPS_TOTAL_CHARS) {
+          break;
+        }
+        workStepLines.push(line);
+        workStepsChars += line.length + 1;
+      }
+      workStepLines.reverse();
 
       const nowMs = clock();
       const dismissedLines = store
@@ -181,7 +197,10 @@ export function createHostSkillLearningSynthesizer(deps: {
         )
         .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
         .slice(0, MAX_DISMISSED_SUGGESTIONS_IN_PROMPT)
-        .map((row) => `- ${clipAndRedact(row.targetSkillName, 80)}: ${clipAndRedact(row.summary, 160)}`);
+        .map(
+          (row) =>
+            `- ${escapePromptXmlTags(clipAndRedact(row.targetSkillName, 80))}: ${escapePromptXmlTags(clipAndRedact(row.summary, 160))}`,
+        );
 
       const activeSkillsSection: string[] = [];
       const readRevisions = new Map<string, number>();
@@ -204,7 +223,7 @@ export function createHostSkillLearningSynthesizer(deps: {
           log.debug('Skipped near-cap skill for auto synthesis', { skillId: skill.id, bytes: rawBytes });
           continue;
         }
-        const redactedContent = redactInlineSecrets(rawContent, '[REDACTED]').trim();
+        const redactedContent = escapePromptXmlTags(redactInlineSecrets(rawContent, '[REDACTED]').trim());
         if (
           activeSkillsSection.length > 0 &&
           totalSkillPromptChars + redactedContent.length > MAX_SYNTHESIS_TOTAL_SKILL_CHARS

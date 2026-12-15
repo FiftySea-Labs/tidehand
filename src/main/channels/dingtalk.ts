@@ -3,6 +3,7 @@ import { extname } from 'node:path';
 import { DWClient, type DWClientDownStream, TOPIC_ROBOT } from 'dingtalk-stream';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
+import { readJsonBodySafe } from './http-retry';
 import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
@@ -216,6 +217,10 @@ export class DingTalkChannelDriver implements ChannelDriver {
   private dwClient?: DingTalkStreamClientLike;
   private callbacks?: ChannelDriverCallbacks;
   private readonly sessionWebhooks = new Map<string, CachedSessionWebhook>();
+  private readonly pendingInboundMeta = new Map<
+    string,
+    { chatId: string; robotCode?: string; webhook?: CachedSessionWebhook }
+  >();
   private readonly fetchImpl: FetchFn;
   private readonly apiBase: string;
   private readonly oapiBase: string;
@@ -249,6 +254,20 @@ export class DingTalkChannelDriver implements ChannelDriver {
     return origins;
   }
 
+  private attachStreamListener(client: DingTalkStreamClientLike): void {
+    client.registerCallbackListener(TOPIC_ROBOT, (res: DWClientDownStream) => {
+      // Immediately acknowledge callback to prevent DingTalk 60s retries.
+      try {
+        client.socketCallBackResponse(res.headers.messageId, { success: true });
+      } catch {
+        // Best-effort callback ACK.
+      }
+      void this.handleStreamRobotMessage(res).catch(() => {
+        // Best-effort inbound DingTalk robot message dispatch.
+      });
+    });
+  }
+
   async start(
     credentials: Record<string, string>,
     _config: { feishuDomain?: FeishuDomainKind },
@@ -267,22 +286,20 @@ export class DingTalkChannelDriver implements ChannelDriver {
       this.robotCode = clientId;
       callbacks.onStatus('connecting');
 
+      // Validate credentials via OAuth2 before connecting because DWClient.connect() can swallow auth errors.
+      try {
+        await this.getAccessToken();
+      } catch (err) {
+        const code = err instanceof HostError ? err.code : 'CHANNEL_AUTH_FAILED';
+        callbacks.onStatus('error', code);
+        throw err instanceof HostError ? err : new HostError(code);
+      }
+
       const client: DingTalkStreamClientLike = this.dwClientFactory
         ? this.dwClientFactory({ clientId, clientSecret })
         : new DWClient({ clientId, clientSecret, keepAlive: true, debug: false });
       this.dwClient = client;
-
-      client.registerCallbackListener(TOPIC_ROBOT, (res: DWClientDownStream) => {
-        // Immediately acknowledge callback to prevent DingTalk 60s retries.
-        try {
-          client.socketCallBackResponse(res.headers.messageId, { success: true });
-        } catch {
-          // Best-effort callback ACK.
-        }
-        void this.handleStreamRobotMessage(res).catch(() => {
-          // Best-effort inbound DingTalk robot message dispatch.
-        });
-      });
+      this.attachStreamListener(client);
 
       await client.connect();
       callbacks.onStatus('connected');
@@ -305,6 +322,57 @@ export class DingTalkChannelDriver implements ChannelDriver {
     return { botIdentity: { id: 'dingtalk-robot', name: 'DingTalk Robot' } };
   }
 
+  triggerReconnect(): void {
+    if (this.mode !== 'stream' || !this.clientId || !this.clientSecret || !this.callbacks) return;
+    const prev = this.dwClient;
+    if (prev) {
+      try {
+        prev.disconnect();
+      } catch {
+        // Ignore disconnect errors on stale DingTalk Stream client.
+      }
+    }
+    this.callbacks.onStatus('connecting');
+    const client: DingTalkStreamClientLike = this.dwClientFactory
+      ? this.dwClientFactory({ clientId: this.clientId, clientSecret: this.clientSecret })
+      : new DWClient({ clientId: this.clientId, clientSecret: this.clientSecret, keepAlive: true, debug: false });
+    this.dwClient = client;
+    this.attachStreamListener(client);
+    void client
+      .connect()
+      .then(() => {
+        if (this.dwClient !== client) return;
+        this.callbacks?.onStatus('connected');
+      })
+      .catch(() => {
+        if (this.dwClient !== client) return;
+        this.callbacks?.onStatus('error', 'CHANNEL_NETWORK_ERROR');
+      });
+  }
+
+  /**
+   * Commits inbound `robotCode` and `sessionWebhook` metadata ONLY after the
+   * orchestrator verifies sender authorization.
+   */
+  onAuthorizedInbound(chatId: string, _contextToken?: string, messageId?: string): void {
+    if (!messageId) return;
+    const pending = this.pendingInboundMeta.get(messageId);
+    if (!pending) return;
+    this.pendingInboundMeta.delete(messageId);
+    if (pending.robotCode) {
+      this.robotCode = pending.robotCode;
+    }
+    if (pending.webhook) {
+      const targetChatId = chatId || pending.chatId;
+      this.sessionWebhooks.delete(targetChatId);
+      if (this.sessionWebhooks.size >= 500) {
+        const oldest = this.sessionWebhooks.keys().next().value;
+        if (oldest) this.sessionWebhooks.delete(oldest);
+      }
+      this.sessionWebhooks.set(targetChatId, pending.webhook);
+    }
+  }
+
   private async handleStreamRobotMessage(res: DWClientDownStream): Promise<void> {
     let data: DingTalkRobotInbound;
     try {
@@ -320,25 +388,17 @@ export class DingTalkChannelDriver implements ChannelDriver {
     const chatId = isGroup ? (data.conversationId ?? '') : senderId;
     if (!chatId) return;
 
-    if (data.robotCode) {
-      this.robotCode = data.robotCode;
-    }
-    if (
+    const stagedWebhook: CachedSessionWebhook | undefined =
       data.sessionWebhook &&
       isAllowedDingTalkWebhookUrl(data.sessionWebhook, this.allowedOrigins()) &&
       typeof data.sessionWebhookExpiredTime === 'number'
-    ) {
-      if (this.sessionWebhooks.size >= 500) {
-        const oldest = this.sessionWebhooks.keys().next().value;
-        if (oldest) this.sessionWebhooks.delete(oldest);
-      }
-      this.sessionWebhooks.set(chatId, {
-        url: data.sessionWebhook.trim(),
-        expiredAt: data.sessionWebhookExpiredTime,
-        chatType: isGroup ? 'group' : 'dm',
-        conversationId: data.conversationId,
-      });
-    }
+        ? {
+            url: data.sessionWebhook.trim(),
+            expiredAt: data.sessionWebhookExpiredTime,
+            chatType: isGroup ? 'group' : 'dm',
+            conversationId: data.conversationId,
+          }
+        : undefined;
 
     let text = '';
     const mediaRefs: InboundChannelMediaRef[] = [];
@@ -398,19 +458,32 @@ export class DingTalkChannelDriver implements ChannelDriver {
 
     if (!text && mediaRefs.length === 0 && unsupportedMediaKinds.length === 0) return;
 
-    await this.callbacks?.onMessage({
-      channelId: this.channelId,
-      platform: 'dingtalk',
-      messageId: msgId,
+    if (this.pendingInboundMeta.size >= 128) {
+      const oldest = this.pendingInboundMeta.keys().next().value;
+      if (oldest) this.pendingInboundMeta.delete(oldest);
+    }
+    this.pendingInboundMeta.set(msgId, {
       chatId,
-      chatType: isGroup ? 'group' : 'dm',
-      senderId,
-      senderName: data.senderNick,
-      text,
-      mentionedBot: true,
-      ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
-      ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
+      robotCode: data.robotCode,
+      webhook: stagedWebhook,
     });
+    try {
+      await this.callbacks?.onMessage({
+        channelId: this.channelId,
+        platform: 'dingtalk',
+        messageId: msgId,
+        chatId,
+        chatType: isGroup ? 'group' : 'dm',
+        senderId,
+        senderName: data.senderNick,
+        text,
+        mentionedBot: true,
+        ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
+        ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
+      });
+    } finally {
+      this.pendingInboundMeta.delete(msgId);
+    }
   }
 
   private async getAccessToken(): Promise<string> {
@@ -425,9 +498,10 @@ export class DingTalkChannelDriver implements ChannelDriver {
         appSecret: this.clientSecret,
       }),
     });
-    const data = (await res.json()) as { accessToken?: string; expireIn?: number; message?: string };
-    if (!res.ok || !data.accessToken) {
-      throw new HostError('CHANNEL_AUTH_FAILED', { detail: data.message ?? `http_${res.status}` });
+    const data = await readJsonBodySafe<{ accessToken?: string; expireIn?: number; message?: string }>(res);
+    if (!res.ok || !data?.accessToken) {
+      const code = res.status === 401 || res.status === 403 ? 'CHANNEL_INVALID_TOKEN' : 'CHANNEL_AUTH_FAILED';
+      throw new HostError(code, { detail: data?.message ?? `http_${res.status}` });
     }
     this.accessToken = data.accessToken;
     this.accessTokenExpiresAt = Date.now() + Number(data.expireIn ?? 7200) * 1000;
@@ -492,6 +566,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
     this.accessToken = '';
     this.accessTokenExpiresAt = 0;
     this.sessionWebhooks.clear();
+    this.pendingInboundMeta.clear();
   }
 
   async sendText(chatId: string, text: string): Promise<{ messageId?: string }> {
@@ -501,9 +576,9 @@ export class DingTalkChannelDriver implements ChannelDriver {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ msgtype: 'markdown', markdown: { title: 'TideHand', text } }),
       });
-      const data = (await res.json()) as { errcode?: number; errmsg?: string };
-      if (!res.ok || (data.errcode !== undefined && data.errcode !== 0)) {
-        throw new Error(data.errmsg ?? `DingTalk send failed (${res.status})`);
+      const data = await readJsonBodySafe<{ errcode?: number; errmsg?: string }>(res);
+      if (!res.ok || (data?.errcode !== undefined && data.errcode !== 0)) {
+        throw new Error(data?.errmsg ?? `DingTalk send failed (${res.status})`);
       }
       return {};
     }
@@ -518,14 +593,18 @@ export class DingTalkChannelDriver implements ChannelDriver {
 
     for (const chunk of chunks) {
       if (hasValidSessionWebhook && cached) {
-        const res = await this.fetchImpl(cached.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ msgtype: 'markdown', markdown: { title: 'TideHand', text: chunk } }),
-        });
-        const data = (await res.json()) as { errcode?: number; errmsg?: string };
-        if (res.ok && (data.errcode === undefined || data.errcode === 0)) {
-          continue;
+        try {
+          const res = await this.fetchImpl(cached.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ msgtype: 'markdown', markdown: { title: 'TideHand', text: chunk } }),
+          });
+          const data = await readJsonBodySafe<{ errcode?: number; errmsg?: string }>(res);
+          if (res.ok && data !== null && (data.errcode === undefined || data.errcode === 0)) {
+            continue;
+          }
+        } catch {
+          // Fall through to OpenAPI OAuth2 on network or non-JSON gateway error.
         }
         // Fall through to OpenAPI OAuth2 if sessionWebhook expired or failed.
       }

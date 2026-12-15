@@ -557,8 +557,12 @@ function ChannelEditorModal(props: {
             ? wecomMode() === 'ws'
               ? Boolean(wecomBotId().trim() && wecomSecret().trim())
               : Boolean(webhookUrl().trim())
-            : Boolean(botToken().trim());
-  const canSubmit = () => Boolean(name().trim()) && (Boolean(props.channel) || hasCredentialsInput());
+            : platform() === 'slack'
+              ? Boolean(botToken().trim() || (props.channel && slackAppToken().trim()))
+              : Boolean(botToken().trim());
+  const canSubmit = () =>
+    Boolean(name().trim()) &&
+    (Boolean(props.channel) || (platform() === 'slack' ? Boolean(botToken().trim()) : hasCredentialsInput()));
 
   return (
     <Modal
@@ -585,7 +589,7 @@ function ChannelEditorModal(props: {
                     : { webhookUrl: webhookUrl().trim() }
                   : platform() === 'slack'
                     ? {
-                        botToken: botToken().trim(),
+                        ...(botToken().trim() ? { botToken: botToken().trim() } : {}),
                         ...(slackAppToken().trim() ? { appToken: slackAppToken().trim() } : {}),
                       }
                     : { botToken: botToken().trim() }

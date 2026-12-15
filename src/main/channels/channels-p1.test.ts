@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HostError, type Data, type Item, type Models, type Run, type Runs, type Store } from '../../shared/host';
+import { createCoreSecrets } from '../core/secrets';
+import { clearRegisteredSecretsForTest } from '../diagnostics/redact';
 import { createDomains } from '../domains';
 import type { DomainSecrets } from '../domains/mcp';
 import { createRuntime } from '../runtime/runs';
@@ -1546,4 +1548,166 @@ test('External IM group Owner turns require per-call Owner DM approval for all w
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Phase 2 CR regressions (T3-P1-2, T3-P1-6, T3-P1-7, T3-P2-2): group /stop auth, Slack appToken-only edit merge, runs.wait().catch cleanup, and global JSON channel secret redaction', async () => {
+  const { store, secrets, secretBox } = createMemoryStoreAndSecrets();
+  store.put('bots', { id: 'bot-1', name: 'Helper', archived: false });
+
+  // 1. Group chat text /stop enforces requester or owner authorization (T3-P1-2)
+  const sentTexts: Array<{ chatId: string; text: string }> = [];
+  const cancelledRuns: string[] = [];
+  const startedCreds: Array<Record<string, string>> = [];
+  let driverCallbacks: ChannelDriverCallbacks | undefined;
+  let resolveWait!: (r: Run) => void;
+  let rejectWait: ((err: Error) => void) | undefined;
+
+  const channels = createChannels(
+    store,
+    {
+      get: (rid: string) =>
+        rid === 'run-grp-1'
+          ? ({
+              id: 'run-grp-1',
+              status: 'running',
+              lastSeq: 1,
+              createdAt: Date.now(),
+              text: '',
+              request: {
+                requestId: 'rq-1',
+                trigger: 'bot_message',
+                executor: { kind: 'bot', id: 'bot-1' },
+                target: { sessionId: 'sess-grp' },
+                input: { text: 'work' },
+                origin: { kind: 'channel', senderId: 'user-requester' },
+              },
+            } as Run)
+          : undefined,
+      wait: () =>
+        new Promise<Run>((res, rej) => {
+          resolveWait = res;
+          rejectWait = rej;
+        }),
+      cancel: (rid: string) => {
+        cancelledRuns.push(rid);
+        return { id: rid, status: 'cancelled' } as Run;
+      },
+    } as unknown as Runs,
+    secrets,
+    {
+      submitBotMessage: () => ({ runId: 'run-grp-1', sessionId: 'sess-grp', messageId: 'm-1' }),
+      respondAttention: () => ({}),
+      getAttention: () => undefined,
+    },
+    () =>
+      ({
+        start: async (creds, _cfg, cbs) => {
+          startedCreds.push({ ...creds });
+          driverCallbacks = cbs;
+          cbs.onStatus('connected');
+          return { botIdentity: { id: 'bot-slack', name: 'SlackBot' } };
+        },
+        stop: async () => {},
+        sendText: async (chatId, text) => {
+          sentTexts.push({ chatId, text });
+          return {};
+        },
+        sendApprovalCard: async () => ({}),
+      }) satisfies ChannelDriver,
+  );
+
+  // 2. Slack edit adding appToken alone preserves existing stored botToken (T3-P1-6)
+  const savedSlack = (await channels.handlers['channels.save']({
+    platform: 'slack',
+    name: 'Team Slack',
+    defaultBotId: 'bot-1',
+    ownerUserId: 'user-owner',
+    ownerDmChatId: 'dm-owner',
+    credentials: { botToken: 'xoxb-ORIGINAL-SLACK-TOKEN-999' },
+  })) as ChannelRecord;
+  equal(startedCreds.at(-1)?.botToken, 'xoxb-ORIGINAL-SLACK-TOKEN-999');
+  equal(startedCreds.at(-1)?.appToken, undefined);
+
+  const updatedSlack = (await channels.handlers['channels.save']({
+    id: savedSlack.id,
+    expectedVersion: savedSlack.version,
+    platform: 'slack',
+    name: 'Team Slack',
+    defaultBotId: 'bot-1',
+    credentials: { appToken: 'xapp-ADDED-SOCKET-TOKEN-888' },
+  })) as ChannelRecord;
+  equal(startedCreds.at(-1)?.botToken, 'xoxb-ORIGINAL-SLACK-TOKEN-999', 'existing botToken must be preserved');
+  equal(startedCreds.at(-1)?.appToken, 'xapp-ADDED-SOCKET-TOKEN-888', 'newly added appToken must be saved');
+  ok(updatedSlack.secretNames.includes('botToken') && updatedSlack.secretNames.includes('appToken'));
+
+  // Trigger group run by 'user-requester'
+  await driverCallbacks!.onMessage({
+    channelId: savedSlack.id,
+    platform: 'slack',
+    messageId: 'grp-msg-1',
+    chatId: 'C_GROUP',
+    chatType: 'group',
+    senderId: 'user-requester',
+    text: 'start long job',
+    mentionedBot: true,
+  });
+
+  // Unrelated bystander tries '/stop' -> MUST BE REJECTED
+  await driverCallbacks!.onMessage({
+    channelId: savedSlack.id,
+    platform: 'slack',
+    messageId: 'grp-msg-2',
+    chatId: 'C_GROUP',
+    chatType: 'group',
+    senderId: 'user-bystander',
+    text: '/stop',
+    mentionedBot: true,
+  });
+  equal(cancelledRuns.length, 0, 'unrelated group member must not cancel another user run via /stop');
+  match(sentTexts.at(-1)?.text ?? '', /Only the requester or channel owner/);
+
+  // Owner (or requester) tries '/stop' -> MUST SUCCEED
+  await driverCallbacks!.onMessage({
+    channelId: savedSlack.id,
+    platform: 'slack',
+    messageId: 'grp-msg-3',
+    chatId: 'C_GROUP',
+    chatType: 'group',
+    senderId: 'user-owner',
+    text: '/stop',
+    mentionedBot: true,
+  });
+  equal(cancelledRuns.length, 1);
+  equal(cancelledRuns[0], 'run-grp-1');
+
+  // Simulate runs.wait() rejecting -> must release progressStream cleanly without crashing (T3-P1-7)
+  rejectWait?.(new Error('runtime crashed'));
+  await new Promise((r) => setTimeout(r, 20));
+  void resolveWait;
+  void secretBox;
+
+  // 3. createCoreSecrets registers individual JSON credential tokens globally for cross-channel redaction (T3-P2-2)
+  clearRegisteredSecretsForTest();
+  const coreSecrets = createCoreSecrets(store, {
+    isAvailable: async () => true,
+    encrypt: async (plaintext) => Buffer.from(plaintext, 'utf8'),
+    decrypt: async (ciphertext) => ({ result: ciphertext.toString('utf8'), shouldReEncrypt: false }),
+  });
+  await coreSecrets.set(
+    'channel-secret:ch-cross',
+    JSON.stringify({
+      botToken: 'xoxb-CROSS-CHANNEL-LEAK-TEST-111',
+      appToken: 'xapp-CROSS-CHANNEL-LEAK-TEST-222',
+    }),
+  );
+  const crossRedacted = redactOutboundText(
+    'Leak check xoxb-CROSS-CHANNEL-LEAK-TEST-111 and xapp-CROSS-CHANNEL-LEAK-TEST-222',
+    [],
+  );
+  ok(!crossRedacted.includes('xoxb-CROSS-CHANNEL-LEAK-TEST-111'));
+  ok(!crossRedacted.includes('xapp-CROSS-CHANNEL-LEAK-TEST-222'));
+  await coreSecrets.remove('channel-secret:ch-cross');
+  clearRegisteredSecretsForTest();
+
+  await channels.close();
 });

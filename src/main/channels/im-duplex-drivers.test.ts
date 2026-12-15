@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import type { DWClientDownStream } from 'dingtalk-stream';
@@ -6,11 +7,28 @@ import { DingTalkChannelDriver, type DingTalkStreamClientLike, isAllowedDingTalk
 import { DiscordChannelDriver, type DiscordSocketLike } from './discord';
 import { SlackChannelDriver, type SlackSocketLike } from './slack';
 import type { ChannelDriverCallbacks, InboundChannelAction, InboundChannelMessage, InboundStopAction } from './types';
-import { WeComChannelDriver, type WeComWsClientLike } from './wecom';
+import {
+  decryptWeComMedia,
+  isAllowedWeComMediaUrl,
+  WECOM_MEDIA_MAX_BYTES,
+  WeComChannelDriver,
+  type WeComWsClientLike,
+} from './wecom';
+
+function encryptWeComTestPayload(plaintext: Buffer, aesKeyBase64: string): Buffer {
+  const key = Buffer.from(aesKeyBase64, 'base64');
+  const iv = key.subarray(0, 16);
+  const padLen = 32 - (plaintext.byteLength % 32);
+  const padded = Buffer.concat([plaintext, Buffer.alloc(padLen, padLen)]);
+  const cipher = createCipheriv('aes-256-cbc', key, iv);
+  cipher.setAutoPadding(false);
+  return Buffer.concat([cipher.update(padded), cipher.final()]);
+}
 
 class MockWebSocket extends EventEmitter implements SlackSocketLike, DiscordSocketLike {
   readonly sent: string[] = [];
   closed = false;
+  terminated = false;
   closeCode?: number;
 
   send(data: string): void {
@@ -21,6 +39,12 @@ class MockWebSocket extends EventEmitter implements SlackSocketLike, DiscordSock
     this.closed = true;
     this.closeCode = code;
     this.emit('close', code ?? 1000, Buffer.alloc(0));
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    this.closed = true;
+    this.emit('close', 1006, Buffer.alloc(0));
   }
 
   emitOpen(): void {
@@ -488,6 +512,11 @@ test('DingTalkChannelDriver supports Stream mode (ACK, sessionWebhook guard, Ope
     fetchImpl: mockFetch,
     dwClientFactory: () => fakeDwClient,
   });
+  const baseOnMessage = callbacks.onMessage;
+  callbacks.onMessage = async (msg) => {
+    streamDriver.onAuthorizedInbound(msg.chatId, undefined, msg.messageId);
+    await baseOnMessage(msg);
+  };
 
   await streamDriver.start({ clientId: 'ding-app-key', clientSecret: 'ding-secret' }, {}, callbacks);
   assert.equal(streamDriver.supportsMedia, true);
@@ -618,11 +647,23 @@ test('WeComChannelDriver supports AI Bot WS (replyStream 165s safe cutoff, templ
 
   let fakeNow = 1_000_000;
   const { callbacks, messages, actions, stops } = makeCallbacks();
+  const testAesKey = randomBytes(32).toString('base64');
+  const testCiphertext = encryptWeComTestPayload(Buffer.from([1, 2, 3]), testAesKey);
   const wsDriver = new WeComChannelDriver('ch-wc-ws', {
+    fetchImpl: async () =>
+      new Response(new Uint8Array(testCiphertext), {
+        status: 200,
+        headers: { 'content-disposition': 'attachment; filename="doc.pdf"' },
+      }),
     wsClientFactory: () => fakeWsClient,
     streamSafeTimeoutMs: 165_000,
     now: () => fakeNow,
   });
+  const baseWeComOnMessage = callbacks.onMessage;
+  callbacks.onMessage = async (msg) => {
+    wsDriver.onAuthorizedInbound(msg.chatId, undefined, msg.messageId);
+    await baseWeComOnMessage(msg);
+  };
 
   await wsDriver.start({ botId: 'aibot-1', secret: 'wecom-secret' }, {}, callbacks);
   assert.equal(wsDriver.supportsStreamingEdit, true);
@@ -708,9 +749,13 @@ test('WeComChannelDriver supports AI Bot WS (replyStream 165s safe cutoff, templ
 
   // Encrypted media download & upload
   const dl = await wsDriver.downloadInboundMedia([
-    { kind: 'file', downloadUrl: 'https://qyapi.weixin.qq.com/dl/1', aesKeyBase64: 'aeskey123' },
+    { kind: 'file', downloadUrl: 'https://qyapi.weixin.qq.com/dl/1', aesKeyBase64: testAesKey },
   ]);
   assert.equal(dl[0]?.ok, true);
+  if (dl[0]?.ok) {
+    assert.deepEqual(dl[0].bytes, Buffer.from([1, 2, 3]));
+    assert.equal(dl[0].fileName, 'doc.pdf');
+  }
   const sentMedia = await wsDriver.sendMedia('user_alice', {
     bytes: Buffer.from('pdf'),
     fileName: 'out.pdf',
@@ -736,4 +781,507 @@ test('WeComChannelDriver supports AI Bot WS (replyStream 165s safe cutoff, templ
   await legacyDriver.sendText('grp', 'Legacy WeCom');
   assert.ok(legacyUrl.includes('key=legacy'));
   await legacyDriver.stop();
+});
+
+test('WeComChannelDriver CR regressions (T3-P0-3, T3-P1-3, T3-P1-4, T3-P2-3): SSRF/redirect/cap/AES-CBC, no 165s duplicate, post-auth frames, group Stop broadcast, reconnect', async () => {
+  // 1. SSRF URL allowlist
+  assert.equal(isAllowedWeComMediaUrl('https://qyapi.weixin.qq.com/cgi-bin/media/get?id=1'), true);
+  assert.equal(isAllowedWeComMediaUrl('https://wework.qpic.cn/wwpic3az/img.png'), true);
+  assert.equal(
+    isAllowedWeComMediaUrl('https://ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com/a/b?sign=1'),
+    true,
+  );
+  assert.equal(isAllowedWeComMediaUrl('http://qyapi.weixin.qq.com/plain'), false);
+  assert.equal(isAllowedWeComMediaUrl('https://127.0.0.1/secret'), false);
+  assert.equal(isAllowedWeComMediaUrl('https://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isAllowedWeComMediaUrl('https://evil.example.com/file.bin'), false);
+  assert.equal(isAllowedWeComMediaUrl('https://attacker-123.cos.ap-guangzhou.myqcloud.com/file.bin'), false);
+  assert.equal(isAllowedWeComMediaUrl('https://qyapi.weixin.qq.com:8443/badport'), false);
+
+  const aesKey = randomBytes(32).toString('base64');
+  const plain = Buffer.from('hello-wecom-secret-file');
+  const encrypted = encryptWeComTestPayload(plain, aesKey);
+  assert.deepEqual(decryptWeComMedia(encrypted, aesKey), plain);
+
+  let streamCancelCalled = false;
+  const fetchCalls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+  const emitter = new EventEmitter();
+  let wsInstances = 0;
+  let disconnectCount = 0;
+  const streamCalls: Array<{ reqId?: string; content: string; finish?: boolean }> = [];
+  const activeMessages: Array<{ chatid: string; body: unknown }> = [];
+  const cardUpdates: Array<{ userids?: string[] }> = [];
+  let failReplyStream = false;
+
+  const makeWsClient = (): WeComWsClientLike => {
+    wsInstances += 1;
+    const client: WeComWsClientLike = {
+      connect: () => {
+        emitter.emit('authenticated');
+        return client;
+      },
+      disconnect: () => {
+        disconnectCount += 1;
+      },
+      on: (ev, listener) => emitter.on(ev, listener),
+      replyStream: async (frame, _sid, content, finish) => {
+        if (failReplyStream) throw new Error('stream expired');
+        streamCalls.push({ reqId: frame.headers.req_id, content, finish });
+      },
+      replyStreamWithCard: async (frame, _sid, content, finish) => {
+        streamCalls.push({ reqId: frame.headers.req_id, content, finish });
+      },
+      updateTemplateCard: async (_frame, _card, userids) => {
+        cardUpdates.push({ userids });
+      },
+      sendMessage: async (chatid, body) => {
+        activeMessages.push({ chatid, body });
+      },
+      uploadMedia: async () => ({ media_id: 'M1' }),
+      sendMediaMessage: async () => {},
+      downloadFile: async () => {
+        throw new Error('wsClient.downloadFile must NOT be used');
+      },
+    };
+    return client;
+  };
+
+  let fakeNow = 2_000_000;
+  const { callbacks } = makeCallbacks();
+  callbacks.onStopAction = async (action) => {
+    await action.respondEphemeral?.('Stopping task…');
+  };
+  const driver = new WeComChannelDriver('ch-wc-cr', {
+    wsClientFactory: makeWsClient,
+    now: () => fakeNow,
+    streamSafeTimeoutMs: 165_000,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      fetchCalls.push({ url, redirect: init?.redirect });
+      if (url.includes('redirect-test')) {
+        throw new TypeError('redirect error');
+      }
+      if (url.includes('oversized-stream')) {
+        let pulled = 0;
+        const chunk = new Uint8Array(4 * 1024 * 1024);
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1;
+            if (pulled <= 8) controller.enqueue(chunk);
+            else controller.close();
+          },
+          cancel() {
+            streamCancelCalled = true;
+          },
+        });
+        return new Response(body, { status: 200 });
+      }
+      return new Response(new Uint8Array(encrypted), {
+        status: 200,
+        headers: { 'content-disposition': "attachment; filename*=UTF-8''report%20final.txt" },
+      });
+    },
+  });
+
+  await driver.start({ botId: 'bot-cr', secret: 'sec-cr' }, {}, callbacks);
+
+  // 2. SSRF host rejected without invoking fetchImpl
+  const ssrfRes = await driver.downloadInboundMedia([
+    { kind: 'file', downloadUrl: 'http://127.0.0.1:8080/internal', fileName: 'x.txt' },
+    { kind: 'file', downloadUrl: 'https://qyapi.weixin.qq.com/redirect-test', fileName: 'r.txt' },
+    { kind: 'file', downloadUrl: 'https://qyapi.weixin.qq.com/oversized-stream', fileName: 'big.bin' },
+    {
+      kind: 'file',
+      downloadUrl: 'https://ww-aibot-file-1258476243.cos.ap-guangzhou.myqcloud.com/ok',
+      aesKeyBase64: aesKey,
+    },
+  ]);
+  assert.equal(ssrfRes[0]?.ok, false);
+  if (!ssrfRes[0]?.ok) assert.equal(ssrfRes[0].errorCode, 'WECOM_MEDIA_INVALID_URL');
+  assert.equal(
+    fetchCalls.some((c) => c.url.includes('127.0.0.1')),
+    false,
+  );
+  assert.equal(
+    fetchCalls.every((c) => c.redirect === 'error'),
+    true,
+  );
+  assert.equal(ssrfRes[1]?.ok, false);
+  assert.equal(ssrfRes[2]?.ok, false);
+  if (!ssrfRes[2]?.ok) assert.equal(ssrfRes[2].errorCode, 'WECOM_MEDIA_TOO_LARGE');
+  assert.equal(streamCancelCalled, true, 'oversized stream must be cancelled during streaming');
+  assert.equal(ssrfRes[3]?.ok, true);
+  if (ssrfRes[3]?.ok) {
+    assert.deepEqual(ssrfRes[3].bytes, plain);
+    assert.equal(ssrfRes[3].fileName, 'report final.txt');
+  }
+  assert.equal(WECOM_MEDIA_MAX_BYTES, 20 * 1024 * 1024);
+
+  // 3. Unauthorized DM frame must NOT populate frame cache; authorized concurrent DMs bind to exact inboundMessageId
+  emitter.emit('message', {
+    headers: { req_id: 'req-unauth' },
+    body: {
+      msgid: 'm-unauth',
+      chattype: 'single',
+      from: { userid: 'stranger' },
+      msgtype: 'text',
+      text: { content: 'hi' },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  const noHandle = await driver.createProgressPost('stranger', 'Working…', { inboundMessageId: 'm-unauth' });
+  assert.equal(noHandle.streamId, undefined);
+
+  const authCallback = callbacks.onMessage;
+  callbacks.onMessage = async (msg) => {
+    driver.onAuthorizedInbound(msg.chatId, undefined, msg.messageId);
+    await authCallback(msg);
+  };
+  emitter.emit('message', {
+    headers: { req_id: 'req-dm-1' },
+    body: {
+      msgid: 'm-dm-1',
+      chattype: 'single',
+      from: { userid: 'alice' },
+      msgtype: 'text',
+      text: { content: 'first' },
+    },
+  });
+  emitter.emit('message', {
+    headers: { req_id: 'req-dm-2' },
+    body: {
+      msgid: 'm-dm-2',
+      chattype: 'single',
+      from: { userid: 'alice' },
+      msgtype: 'text',
+      text: { content: 'second' },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  const h1 = await driver.createProgressPost('alice', 'Working 1', { inboundMessageId: 'm-dm-1' });
+  assert.ok(h1.streamId);
+  assert.equal(
+    streamCalls.at(-1)?.reqId,
+    'req-dm-1',
+    'must bind to exact inboundMessageId frame, not overwritten latest',
+  );
+
+  // 4. 165s–180s final update: when passive replyStream(..., true) succeeds, do NOT duplicate via sendMessage!
+  fakeNow += 170_000;
+  await driver.updateProgressPost('alice', h1, 'Single final answer', { final: true });
+  assert.equal(streamCalls.at(-1)?.finish, true);
+  assert.equal(
+    activeMessages.length,
+    0,
+    'must NOT duplicate final reply via active sendMessage when passive close succeeded',
+  );
+
+  // When passive close fails at 170s, fall back to active sendMessage
+  fakeNow = 2_000_000;
+  const h2 = await driver.createProgressPost('alice', 'Working 2', { inboundMessageId: 'm-dm-2' });
+  fakeNow += 170_000;
+  failReplyStream = true;
+  await driver.updateProgressPost('alice', h2, 'Fallback active answer', { final: true });
+  assert.equal(activeMessages.length, 1);
+  failReplyStream = false;
+
+  // 5. Authorized group Stop updates template_card without restricting userids
+  emitter.emit('event.template_card_event', {
+    headers: { req_id: 'req-grp-stop' },
+    body: {
+      msgid: 'ev-grp-1',
+      chattype: 'group',
+      chatid: 'grp-1',
+      from: { userid: 'alice' },
+      msgtype: 'event',
+      event: { eventtype: 'template_card_event', event_key: 'tidehand:stop:tok_1234567890' },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(cardUpdates.length, 1);
+  assert.equal(
+    cardUpdates[0]?.userids,
+    undefined,
+    'group Stop card update must omit userids so all group members see it',
+  );
+
+  // 6. triggerReconnect disconnects stale client and reconnects
+  driver.triggerReconnect();
+  assert.equal(disconnectCount, 1);
+  assert.equal(wsInstances, 2);
+
+  await driver.stop();
+});
+
+test('Discord & Slack CR regressions (T3-P0-4, T3-P1-5): thread edits/approvals, fatal codes 4010-4013, zombie terminate(), HTTP 429 Retry-After & 502 HTML handling', async () => {
+  // 1. Discord thread progress update, approval update, HTTP 429 retry, and 502 HTML safe error
+  const discordRequests: Array<{ method: string; url: string }> = [];
+  let patch429Count = 0;
+  const sockets: MockWebSocket[] = [];
+  const sleepCalls: number[] = [];
+
+  const discordFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    discordRequests.push({ method, url });
+    if (url.endsWith('/users/@me')) {
+      return new Response(JSON.stringify({ id: 'bot-d', username: 'TideBot' }));
+    }
+    if (url.endsWith('/gateway/bot')) {
+      return new Response(JSON.stringify({ url: 'wss://gw.discord.test' }));
+    }
+    if (method === 'PATCH' && url.includes('/channels/thread-99/messages/m-prog')) {
+      patch429Count += 1;
+      if (patch429Count === 1) {
+        return new Response(JSON.stringify({ retry_after: 0.25 }), {
+          status: 429,
+          headers: { 'retry-after': '0.25' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'm-prog' }), { status: 200 });
+    }
+    if (url.includes('/channels/bad-502/messages')) {
+      return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+    }
+    return new Response(JSON.stringify({ id: url.includes('thread-99') ? 'm-prog' : 'm-ok' }), { status: 200 });
+  };
+
+  const { callbacks, statuses } = makeCallbacks();
+  const discord = new DiscordChannelDriver('ch-disc-cr', {
+    apiBase: 'https://discord.test/api/v10',
+    fetchImpl: discordFetch,
+    wsFactory: () => {
+      const ws = new MockWebSocket();
+      sockets.push(ws);
+      return ws;
+    },
+    heartbeatJitterFactor: 0.2,
+    retryBaseMs: 5,
+    retryMaxMs: 10,
+    rateLimitSleepImpl: async (ms) => {
+      sleepCalls.push(ms);
+    },
+  });
+
+  await discord.start({ botToken: 'disc-tok' }, {}, callbacks);
+
+  // Thread progress post & edit hit /channels/thread-99/messages/... and retry HTTP 429
+  const handle = await discord.createProgressPost('parent-1', 'Working…', {
+    threadId: 'thread-99',
+    stopToken: 'stop_tok_123456',
+  });
+  assert.equal(handle.threadId, 'thread-99');
+  await discord.updateProgressPost('parent-1', handle, 'Updated in thread', { final: true });
+  assert.equal(patch429Count, 2, 'must retry HTTP 429 once');
+  assert.deepEqual(sleepCalls, [250]);
+  assert.ok(
+    discordRequests.some((r) => r.method === 'PATCH' && r.url.endsWith('/channels/thread-99/messages/m-prog')),
+    'Discord thread progress edit must target thread channel ID',
+  );
+
+  // Thread approval card update hits /channels/thread-99/messages/...
+  await discord.updateApprovalResult('parent-1', 'm-appr', 'approved', { threadId: 'thread-99' });
+  assert.ok(
+    discordRequests.some((r) => r.method === 'PATCH' && r.url.endsWith('/channels/thread-99/messages/m-appr')),
+    'Discord thread approval update must target thread channel ID',
+  );
+
+  // Non-JSON 502 HTML produces clean Error, NOT SyntaxError
+  await assert.rejects(
+    () => discord.sendText('bad-502', 'hi'),
+    (err: unknown) => err instanceof Error && !(err instanceof SyntaxError) && err.message.includes('502'),
+  );
+
+  // Heartbeat zombie calls ws.terminate()
+  const ws0 = sockets[0]!;
+  ws0.emitJson({ op: 10, d: { heartbeat_interval: 40 } });
+  for (let i = 0; i < 20 && !ws0.terminated; i += 1) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(ws0.terminated, true, 'missed heartbeat ACK must call ws.terminate()');
+
+  // Fatal close codes 4010..4013 stop reconnecting
+  for (const fatalCode of [4010, 4011, 4012, 4013]) {
+    const subSockets: MockWebSocket[] = [];
+    const subCb = makeCallbacks();
+    const d2 = new DiscordChannelDriver(`ch-fatal-${fatalCode}`, {
+      apiBase: 'https://discord.test/api/v10',
+      fetchImpl: discordFetch,
+      wsFactory: () => {
+        const ws = new MockWebSocket();
+        subSockets.push(ws);
+        return ws;
+      },
+      retryBaseMs: 5,
+      retryMaxMs: 10,
+    });
+    await d2.start({ botToken: 'disc-tok' }, {}, subCb.callbacks);
+    subSockets[0]!.emitRemoteClose(fatalCode);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(subSockets.length, 1, `close code ${fatalCode} must not reconnect`);
+    assert.equal(subCb.statuses.at(-1)?.status, 'error');
+    await d2.stop();
+  }
+  await discord.stop();
+
+  // 2. Slack HTTP 429 Retry-After + 502 HTML safe error
+  let slackAttempts = 0;
+  const slackSleeps: number[] = [];
+  const slack = new SlackChannelDriver('ch-slack-cr', {
+    apiBase: 'https://slack.test/api',
+    rateLimitSleepImpl: async (ms) => {
+      slackSleeps.push(ms);
+    },
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth.test')) {
+        return new Response(JSON.stringify({ ok: true, user_id: 'U_BOT', bot_id: 'B1', user: 'TideBot' }));
+      }
+      if (url.endsWith('/chat.postMessage')) {
+        slackAttempts += 1;
+        if (slackAttempts === 1) {
+          return new Response('', { status: 429, headers: { 'retry-after': '1' } });
+        }
+        return new Response(JSON.stringify({ ok: true, ts: '1700.1' }));
+      }
+      return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+    },
+  });
+  await slack.start({ botToken: 'xoxb-ok' }, {}, makeCallbacks().callbacks);
+  const posted = await slack.sendText('C1', 'hello');
+  assert.equal(posted.messageId, '1700.1');
+  assert.equal(slackAttempts, 2);
+  assert.deepEqual(slackSleeps, [1000]);
+  await assert.rejects(
+    () => slack.updateProgressPost('C1', { messageId: '1700.1' }, 'x', { final: true }),
+    (err: unknown) => err instanceof Error && !(err instanceof SyntaxError) && err.message.includes('502'),
+  );
+  await slack.stop();
+  assert.ok(statuses.length > 0);
+});
+
+test('DingTalkChannelDriver CR regressions (T3-P1-4): startup OAuth validation, post-auth state commit, 502 HTML sessionWebhook fallback, triggerReconnect', async () => {
+  // 1. Invalid credentials fail start() clearly even if DWClient.connect() resolves
+  let connectCalled = false;
+  const badCallbacks = makeCallbacks();
+  const badDriver = new DingTalkChannelDriver('ch-dt-bad', {
+    fetchImpl: async () => new Response(JSON.stringify({ message: 'invalid appSecret' }), { status: 401 }),
+    dwClientFactory: () => ({
+      registerCallbackListener: () => {},
+      connect: async () => {
+        connectCalled = true;
+      },
+      disconnect: () => {},
+      socketCallBackResponse: () => {},
+    }),
+  });
+  await assert.rejects(() => badDriver.start({ clientId: 'bad', clientSecret: 'bad' }, {}, badCallbacks.callbacks));
+  assert.equal(connectCalled, false, 'invalid credentials must fail before connecting stream client');
+  assert.equal(badCallbacks.statuses.at(-1)?.status, 'error');
+
+  // 2. Unauthorized message does not overwrite robotCode/sessionWebhooks; 502 HTML sessionWebhook falls back to OpenAPI; triggerReconnect works
+  const openApiBodies: string[] = [];
+  let dwInstances = 0;
+  let dwDisconnects = 0;
+  let handler: ((msg: DWClientDownStream) => void) | undefined;
+  const driver = new DingTalkChannelDriver('ch-dt-cr', {
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'tok-1', expireIn: 7200 }));
+      }
+      if (url.includes('sendBySession')) {
+        return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+      }
+      if (url.endsWith('/v1.0/robot/oToMessages/batchSend')) {
+        openApiBodies.push(String(init?.body ?? ''));
+        return new Response(JSON.stringify({ processQueryKey: 'ok' }));
+      }
+      return new Response(JSON.stringify({ errcode: 0 }));
+    },
+    dwClientFactory: () => {
+      dwInstances += 1;
+      return {
+        registerCallbackListener: (_t, cb) => {
+          handler = cb;
+        },
+        connect: async () => {},
+        disconnect: () => {
+          dwDisconnects += 1;
+        },
+        socketCallBackResponse: () => {},
+      };
+    },
+  });
+
+  const cb = makeCallbacks();
+  cb.callbacks.onMessage = async (msg) => {
+    // Only authorize 'owner-staff', reject 'attacker-staff'
+    if (msg.senderId === 'owner-staff') {
+      driver.onAuthorizedInbound(msg.chatId, undefined, msg.messageId);
+    }
+  };
+  await driver.start({ clientId: 'real-robot-code', clientSecret: 'sec' }, {}, cb.callbacks);
+
+  // Unauthorized sender tries to poison robotCode & sessionWebhook
+  handler?.({
+    specVersion: '1.0',
+    type: 'CALLBACK',
+    headers: {
+      appId: 'a',
+      connectionId: 'c',
+      contentType: 'application/json',
+      messageId: 'm-atk',
+      time: '1',
+      topic: 't',
+    },
+    data: JSON.stringify({
+      msgId: 'm-atk',
+      conversationType: '1',
+      senderStaffId: 'attacker-staff',
+      robotCode: 'POISONED_CODE',
+      sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=atk',
+      sessionWebhookExpiredTime: Date.now() + 600_000,
+      msgtype: 'text',
+      text: { content: 'hack' },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Authorized owner with valid sessionWebhook that returns 502 HTML -> falls back to OpenAPI with original robotCode
+  handler?.({
+    specVersion: '1.0',
+    type: 'CALLBACK',
+    headers: {
+      appId: 'a',
+      connectionId: 'c',
+      contentType: 'application/json',
+      messageId: 'm-own',
+      time: '2',
+      topic: 't',
+    },
+    data: JSON.stringify({
+      msgId: 'm-own',
+      conversationType: '1',
+      senderStaffId: 'owner-staff',
+      sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=502test',
+      sessionWebhookExpiredTime: Date.now() + 600_000,
+      msgtype: 'text',
+      text: { content: 'hello' },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  await driver.sendText('owner-staff', 'Fallback reply');
+  assert.equal(openApiBodies.length, 1, '502 HTML sessionWebhook must fall back cleanly to OpenAPI');
+  assert.ok(
+    openApiBodies[0]!.includes('"robotCode":"real-robot-code"'),
+    'unauthorized sender must not overwrite robotCode',
+  );
+
+  driver.triggerReconnect();
+  assert.equal(dwDisconnects, 1);
+  assert.equal(dwInstances, 2);
+  await driver.stop();
 });

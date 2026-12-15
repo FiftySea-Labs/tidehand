@@ -138,6 +138,7 @@ export interface ApprovalCardBinding extends Item {
   attentionId: string;
   channelId: string;
   chatId: string;
+  threadId?: string;
   messageId?: string;
   runId: string;
   groupOrigin: boolean;
@@ -161,7 +162,11 @@ export interface ChannelDriverFactoryOptions {
  * Validates and normalizes platform-specific channel credentials while preserving
  * backward compatibility with legacy DingTalk/WeCom webhook configurations.
  */
-export function parseChannelCredentials(platform: ChannelPlatform, raw: unknown): Record<string, string> {
+export function parseChannelCredentials(
+  platform: ChannelPlatform,
+  raw: unknown,
+  existing?: Record<string, string>,
+): Record<string, string> {
   const creds = object(raw, 'credentials');
   const cleaned: Record<string, string> = {};
   if (platform === 'feishu') {
@@ -198,17 +203,102 @@ export function parseChannelCredentials(platform: ChannelPlatform, raw: unknown)
     const ilinkBotId = optionalText(creds.ilinkBotId, 'ilinkBotId', 200);
     if (ilinkBotId) cleaned.ilinkBotId = ilinkBotId.trim();
   } else if (platform === 'slack') {
-    cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
-    const appToken = optionalText(creds.appToken, 'appToken', 400);
-    if (appToken) cleaned.appToken = appToken.trim();
-    const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
-    if (signingSecret) cleaned.signingSecret = signingSecret.trim();
+    const incomingBotToken = optionalText(creds.botToken, 'botToken', 400)?.trim();
+    const effectiveBotToken = incomingBotToken || existing?.botToken?.trim();
+    if (!effectiveBotToken) {
+      throw new HostError('INVALID_FIELD', { field: 'botToken' });
+    }
+    cleaned.botToken = effectiveBotToken;
+    const incomingAppToken = creds.appToken === '' ? '' : optionalText(creds.appToken, 'appToken', 400)?.trim();
+    const effectiveAppToken = incomingAppToken !== undefined ? incomingAppToken : existing?.appToken?.trim();
+    if (effectiveAppToken) cleaned.appToken = effectiveAppToken;
+    const incomingSigningSecret =
+      creds.signingSecret === '' ? '' : optionalText(creds.signingSecret, 'signingSecret', 400)?.trim();
+    const effectiveSigningSecret =
+      incomingSigningSecret !== undefined ? incomingSigningSecret : existing?.signingSecret?.trim();
+    if (effectiveSigningSecret) cleaned.signingSecret = effectiveSigningSecret;
   } else {
     cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
     const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
     if (signingSecret) cleaned.signingSecret = signingSecret.trim();
   }
   return cleaned;
+}
+
+export async function loadExistingChannelCredentials(
+  secrets: { get(ref: string): Promise<string | undefined> } | undefined,
+  secretRef: string | undefined,
+): Promise<Record<string, string> | undefined> {
+  if (!secretRef || !secrets) return undefined;
+  const rawPrev = await secrets.get(secretRef).catch(() => undefined);
+  if (!rawPrev) return undefined;
+  try {
+    return JSON.parse(rawPrev) as Record<string, string>;
+  } catch {
+    return undefined;
+  }
+}
+
+export function filterAuthorizedTextStopRuns(params: {
+  runningIds: readonly string[];
+  senderId: string;
+  ownerUserId?: string;
+  runRequesters: ReadonlyMap<string, string>;
+  getRunOriginSenderId: (runId: string) => string | undefined;
+}): string[] {
+  const isOwner = Boolean(params.ownerUserId) && params.senderId === params.ownerUserId;
+  return params.runningIds.filter((runId) => {
+    if (isOwner) return true;
+    const requesterId = params.runRequesters.get(runId) ?? params.getRunOriginSenderId(runId);
+    return Boolean(requesterId) && requesterId === params.senderId;
+  });
+}
+
+export async function collectWeixinLocalTokens(
+  store: Store,
+  table: string,
+  secrets: { get(ref: string): Promise<string | undefined> } | undefined,
+): Promise<string[]> {
+  if (!secrets) return [];
+  const tokens: string[] = [];
+  for (const ch of store.list<ChannelRecord>(table)) {
+    if (ch.platform !== 'weixin' || !ch.secretRef) continue;
+    const raw = await secrets.get(ch.secretRef).catch(() => undefined);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { botToken?: string };
+      if (typeof parsed.botToken === 'string' && parsed.botToken.trim()) {
+        tokens.push(parsed.botToken.trim());
+      }
+    } catch {
+      // Ignore malformed legacy entries.
+    }
+  }
+  return tokens.slice(-10);
+}
+
+export function deleteChannelThreadRoots(store: Store, channelId: string): void {
+  for (const root of store.list<{ id: string; channelId?: string }>(STORE_TABLES.channel_thread_roots)) {
+    if (root.channelId === channelId || root.id.startsWith(`${channelId}:`)) {
+      store.remove(STORE_TABLES.channel_thread_roots, root.id);
+    }
+  }
+}
+
+export function buildInboundChannelOrigin(channel: ChannelRecord, message: InboundChannelMessage): Data {
+  return {
+    kind: 'channel',
+    channelId: channel.id,
+    platform: channel.platform,
+    chatType: message.chatType,
+    chatId: message.chatId,
+    senderId: message.senderId,
+    isOwner: message.senderId === channel.ownerUserId,
+    replyToMessageId: message.messageId,
+    ...(message.threadId ? { threadId: message.threadId } : {}),
+    ...(channel.bindingEpoch ? { bindingEpoch: channel.bindingEpoch } : {}),
+    externalChat: true,
+  };
 }
 
 export const SUPPORTED_CHANNEL_PLATFORMS = new Set<ChannelPlatform>([

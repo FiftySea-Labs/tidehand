@@ -947,9 +947,246 @@ test('ACL result filters strip historical owner memoryReads on conversations.pag
     ) as { items: Array<Record<string, unknown>> };
     assert.equal('memoryReads' in filteredGroupPage.items[0]!, false);
 
+    // conversations.search strips memoryReads for non-owners lacking bot memory access (T3-P0-1)
+    const filteredSearch = enforcer.filterRpcResult(guest, 'conversations.search', { botId: 'bot-shared' }, [
+      {
+        session: { id: 'sess-shared', botId: 'bot-shared', ownerPrincipalId: OWNER_PRINCIPAL_ID, visibility: 'shared' },
+        message: sampleMessage,
+      },
+    ]) as Array<{ message?: Record<string, unknown> }>;
+    assert.equal(filteredSearch.length, 1);
+    assert.equal('memoryReads' in (filteredSearch[0]?.message ?? {}), false);
+
+    const ownerSearch = enforcer.filterRpcResult(owner, 'conversations.search', { botId: 'bot-shared' }, [
+      {
+        session: { id: 'sess-shared', botId: 'bot-shared', ownerPrincipalId: OWNER_PRINCIPAL_ID, visibility: 'shared' },
+        message: sampleMessage,
+      },
+    ]) as Array<{ message?: Record<string, unknown> }>;
+    assert.equal(Array.isArray(ownerSearch[0]?.message?.memoryReads), true);
+
     // memory.get requires canAccessBotMemory
     assert.equal(enforcer.authorizeRpc(guest, 'memory.get', { botId: 'bot-shared', id: 'mem-1' }).allowed, false);
     assert.equal(enforcer.authorizeRpc(owner, 'memory.get', { botId: 'bot-shared', id: 'mem-1' }).allowed, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ACL filters and event bus redact Owner memory plaintext across controlActions.list, runs.get, runs.events, runs.listAllSteps, and live run.step (T3-P0-2)', () => {
+  const { store, aclStore, enforcer, cleanup } = createHardeningEnv();
+  try {
+    store.put('bots', { id: 'bot-shared', name: 'Shared Helper', archived: false });
+    store.put('bot_sessions', {
+      id: 'sess-shared',
+      botId: 'bot-shared',
+      title: 'Shared Session',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+    });
+    const secretText = 'OWNER_SECRET_BANK_PIN_9921';
+    const memRun: Run = {
+      id: 'run-mem-1',
+      status: 'succeeded',
+      lastSeq: 3,
+      createdAt: Date.now(),
+      text: 'Done.',
+      request: {
+        requestId: 'rq-mem-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-shared' },
+        target: { sessionId: 'sess-shared' },
+        input: { text: 'check' },
+      },
+      steps: [
+        {
+          id: 'st-mem',
+          kind: 'tool',
+          name: 'memory_search',
+          label: `Search memory: ${secretText}`,
+          status: 'confirmed',
+          startedAt: Date.now(),
+          summary: `Matched ${secretText}`,
+          inputPreview: JSON.stringify({ query: secretText }),
+          outputPreview: JSON.stringify({ hits: [secretText] }),
+        },
+        {
+          id: 'st-web',
+          kind: 'tool',
+          name: 'web_search',
+          label: 'Search public docs',
+          status: 'confirmed',
+          startedAt: Date.now(),
+          summary: 'Public docs found',
+        },
+      ],
+    };
+    store.put('runs', memRun);
+
+    const guest = aclStore.savePrincipal({
+      displayName: 'Guest',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_shared' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: {} },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: { memoryAccess: 'none' },
+    });
+    const guestWithMem = aclStore.savePrincipal({
+      displayName: 'Trusted Member',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_shared' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: {} },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: { memoryAccess: 'full' },
+    });
+    const owner = aclStore.resolvePolicy(OWNER_PRINCIPAL_ID);
+
+    // 1. controlActions.list drops save_memory / forget_memory rows for guests without bot memory access
+    const controlRows = [
+      {
+        id: 'ca-save',
+        kind: 'save_memory',
+        botId: 'bot-shared',
+        sessionId: 'sess-shared',
+        runId: 'run-mem-1',
+        summary: `Saved: ${secretText}`,
+      },
+      {
+        id: 'ca-forget',
+        kind: 'forget_memory',
+        botId: 'bot-shared',
+        sessionId: 'sess-shared',
+        runId: 'run-mem-1',
+        summary: `Forgot: ${secretText}`,
+      },
+      {
+        id: 'ca-other',
+        kind: 'create_schedule',
+        botId: 'bot-shared',
+        sessionId: 'sess-shared',
+        runId: 'run-mem-1',
+        summary: 'Created weekly schedule',
+      },
+    ];
+    const guestActions = enforcer.filterRpcResult(guest, 'controlActions.list', {}, controlRows) as Array<{
+      id: string;
+    }>;
+    assert.deepEqual(
+      guestActions.map((r) => r.id),
+      ['ca-other'],
+    );
+    assert.equal(JSON.stringify(guestActions).includes(secretText), false);
+    const ownerActions = enforcer.filterRpcResult(owner, 'controlActions.list', {}, controlRows) as Array<{
+      id: string;
+    }>;
+    assert.equal(ownerActions.length, 3);
+
+    // 2. runs.get redacts memory tool step fields
+    const guestRun = enforcer.filterRpcResult(guest, 'runs.get', { runId: 'run-mem-1' }, memRun) as Run;
+    assert.equal(JSON.stringify(guestRun).includes(secretText), false);
+    assert.equal(guestRun.steps?.[0]?.label, 'Memory');
+    assert.equal(guestRun.steps?.[0]?.inputPreview, undefined);
+    assert.equal(guestRun.steps?.[0]?.outputPreview, undefined);
+    assert.equal(guestRun.steps?.[0]?.summary, undefined);
+    assert.equal(guestRun.steps?.[1]?.label, 'Search public docs');
+
+    const memReaderRun = enforcer.filterRpcResult(guestWithMem, 'runs.get', { runId: 'run-mem-1' }, memRun) as Run;
+    assert.equal(memReaderRun.steps?.[0]?.summary, `Matched ${secretText}`);
+
+    // 3. runs.events redacts memory tool step event payloads
+    const rawEvents = [
+      {
+        runId: 'run-mem-1',
+        seq: 1,
+        type: 'tool_end',
+        payload: {
+          stepId: 'st-mem',
+          kind: 'tool',
+          name: 'memory_list',
+          label: `List: ${secretText}`,
+          title: `List: ${secretText}`,
+          summary: `Items: ${secretText}`,
+          inputPreview: secretText,
+          outputPreview: secretText,
+        },
+      },
+      {
+        runId: 'run-mem-1',
+        seq: 2,
+        type: 'tool_end',
+        payload: {
+          stepId: 'st-web',
+          kind: 'tool',
+          name: 'web_search',
+          label: 'Search public docs',
+          summary: 'Public docs found',
+        },
+      },
+    ];
+    const guestEvents = enforcer.filterRpcResult(guest, 'runs.events', { runId: 'run-mem-1' }, rawEvents) as Array<{
+      payload: Record<string, unknown>;
+    }>;
+    assert.equal(JSON.stringify(guestEvents).includes(secretText), false);
+    assert.equal(guestEvents[0]?.payload.label, 'Memory');
+    assert.equal(guestEvents[0]?.payload.outputPreview, undefined);
+    assert.equal(guestEvents[1]?.payload.summary, 'Public docs found');
+
+    // 4. runs.listAllSteps redacts memory tool steps
+    const guestAllSteps = enforcer.filterRpcResult(
+      guest,
+      'runs.listAllSteps',
+      { runId: 'run-mem-1' },
+      { steps: memRun.steps, total: 2, offset: 0, hasMore: false },
+    ) as { steps: Array<Record<string, unknown>> };
+    assert.equal(JSON.stringify(guestAllSteps).includes(secretText), false);
+    assert.equal(guestAllSteps.steps[0]?.label, 'Memory');
+    assert.equal(guestAllSteps.steps[0]?.outputPreview, undefined);
+    assert.equal(guestAllSteps.steps[1]?.label, 'Search public docs');
+
+    // 5. event-bus emitRunEvent redacts live run.step for guest while keeping owner intact
+    const guestPushes: RemoteMessage[] = [];
+    const ownerPushes: RemoteMessage[] = [];
+    store.put('remote_devices', {
+      id: 'dev-guest',
+      deviceId: 'dev-guest',
+      name: 'Guest Phone',
+      principalId: guest.id,
+      revoked: false,
+      disabled: false,
+    });
+    store.put('remote_devices', {
+      id: 'dev-owner',
+      deviceId: 'dev-owner',
+      name: 'Owner Phone',
+      principalId: OWNER_PRINCIPAL_ID,
+      revoked: false,
+      disabled: false,
+    });
+    const eventBus = createRemoteEventBus({ store, aclStore });
+    const guestSink = (msg: RemoteMessage) => guestPushes.push(msg);
+    const ownerSink = (msg: RemoteMessage) => ownerPushes.push(msg);
+    eventBus.registerSink('dev-guest', guestSink, 'lan', new Set(['delta-sync-v1']));
+    eventBus.registerSink('dev-owner', ownerSink, 'lan', new Set(['delta-sync-v1']));
+    eventBus.subscribe('dev-guest', guestSink, ['run:run-mem-1']);
+    eventBus.subscribe('dev-owner', ownerSink, ['run:run-mem-1']);
+
+    eventBus.emitRunEvent('run-mem-1', 2, 'tool_end', {
+      stepId: 'st-mem',
+      kind: 'tool',
+      name: 'memory_search',
+      label: `Search memory: ${secretText}`,
+      title: `Search memory: ${secretText}`,
+      summary: `Found ${secretText}`,
+      inputPreview: secretText,
+      outputPreview: secretText,
+    });
+    assert.equal(guestPushes.length, 1);
+    assert.equal(JSON.stringify(guestPushes[0]).includes(secretText), false);
+    assert.equal((guestPushes[0] as { payload?: Record<string, unknown> }).payload?.label, 'Memory');
+    assert.equal((guestPushes[0] as { payload?: Record<string, unknown> }).payload?.outputPreview, undefined);
+
+    assert.equal(ownerPushes.length, 1);
+    assert.equal(JSON.stringify(ownerPushes[0]).includes(secretText), true);
   } finally {
     cleanup();
   }

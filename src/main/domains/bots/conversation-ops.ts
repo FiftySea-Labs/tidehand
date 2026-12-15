@@ -12,6 +12,7 @@ import {
 import {
   canAccessBotMemory,
   canCallerMutateBotMemory,
+  isMemoryStepLike,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
@@ -269,6 +270,11 @@ export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: 
         })()
     : sanitizeMemberPromptDisplayName(aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) || 'User';
 
+  const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, aclStore);
+  const canIncludeMemorySteps = isNonOwnerCaller
+    ? Boolean(callerPolicy && canAccessBotMemory(callerPolicy, botId))
+    : session.visibility !== 'shared' || input.includeMemory === true;
+
   for (const msg of messages) {
     if (msg.kind === 'compaction') {
       lines.push(
@@ -291,7 +297,13 @@ export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: 
         lines.push('<details><summary>Reasoning</summary>', '', run.reasoning, '', '</details>', '');
       }
       if (run?.steps?.length) {
-        lines.push('**Steps**:', ...run.steps.map((s) => `- [${s.status}] ${s.label}`), '');
+        lines.push(
+          '**Steps**:',
+          ...run.steps.map(
+            (s) => `- [${s.status}] ${!canIncludeMemorySteps && isMemoryStepLike(s) ? 'Memory' : s.label}`,
+          ),
+          '',
+        );
       }
     }
     lines.push(renderMentionDisplayText(msg.text), '');

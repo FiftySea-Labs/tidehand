@@ -384,6 +384,9 @@ export class FeishuChannelDriver implements ChannelDriver {
   private readonly retry: ConnectionRetry;
   private readonly mediaDownloadTimeoutMs: number;
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
+  private readonly approvalCardChats = new Map<string, string>();
+  private readonly progressCardChats = new Map<string, string>();
+  private readonly stopTokenChats = new Map<string, string>();
   private readonly reactionIds = new Map<string, string>();
   private readonly threadRoots = new Map<string, string>();
   private readonly options: FeishuDriverOptions;
@@ -457,26 +460,39 @@ export class FeishuChannelDriver implements ChannelDriver {
         if (value.kind === 'tidehand_stop') {
           const stopToken = typeof value.stopToken === 'string' ? value.stopToken.trim() : '';
           if (!stopToken) return {};
+          const resolvedChatId =
+            (typeof event.context?.open_chat_id === 'string' && event.context.open_chat_id.trim()) ||
+            (event.context?.open_message_id ? this.progressCardChats.get(event.context.open_message_id) : undefined) ||
+            this.stopTokenChats.get(stopToken) ||
+            '';
           let toastContent = 'Stop requested';
           if (callbacks.onStopAction) {
-            await Promise.race([
-              Promise.resolve(
-                callbacks.onStopAction({
-                  channelId: this.channelId,
-                  platform: 'feishu',
-                  stopToken,
-                  operatorUserId: operatorId,
-                  chatId: event.context?.open_chat_id ?? '',
-                  messageId: event.context?.open_message_id,
-                  respondEphemeral: (msg) => {
-                    toastContent = msg;
-                  },
+            let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                Promise.resolve(
+                  callbacks.onStopAction({
+                    channelId: this.channelId,
+                    platform: 'feishu',
+                    stopToken,
+                    operatorUserId: operatorId,
+                    chatId: resolvedChatId,
+                    messageId: event.context?.open_message_id,
+                    respondEphemeral: (msg) => {
+                      toastContent = msg;
+                    },
+                  }),
+                ).catch(() => {
+                  // Best-effort card stop callback handling.
                 }),
-              ).catch(() => {
-                // Best-effort card stop callback handling.
-              }),
-              new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-            ]);
+                new Promise<void>((resolve) => {
+                  deadlineTimer = setTimeout(resolve, 1500);
+                  deadlineTimer.unref?.();
+                }),
+              ]);
+            } finally {
+              if (deadlineTimer) clearTimeout(deadlineTimer);
+            }
           }
           return { toast: { type: 'info', content: toastContent } };
         }
@@ -485,6 +501,10 @@ export class FeishuChannelDriver implements ChannelDriver {
         const decision = value.decision === 'allow' || value.decision === 'deny' ? value.decision : undefined;
         const rememberForSession = decision === 'allow' && value.rememberForSession === true;
         if (!attentionId || !decision) return {};
+        const approvalChatId =
+          (typeof event.context?.open_chat_id === 'string' && event.context.open_chat_id.trim()) ||
+          (event.context?.open_message_id ? this.approvalCardChats.get(event.context.open_message_id) : undefined) ||
+          '';
         setImmediate(() => {
           void callbacks.onAction({
             channelId: this.channelId,
@@ -493,7 +513,7 @@ export class FeishuChannelDriver implements ChannelDriver {
             decision,
             ...(rememberForSession ? { rememberForSession: true } : {}),
             operatorUserId: operatorId,
-            chatId: event.context?.open_chat_id ?? '',
+            chatId: approvalChatId,
             messageId: event.context?.open_message_id,
           });
         });
@@ -737,6 +757,10 @@ export class FeishuChannelDriver implements ChannelDriver {
     this.client = undefined;
     this.threadRoots.clear();
     this.reactionIds.clear();
+    this.cardSpecs.clear();
+    this.approvalCardChats.clear();
+    this.progressCardChats.clear();
+    this.stopTokenChats.clear();
   }
 
   private async sendFeishuMessage(
@@ -954,7 +978,14 @@ export class FeishuChannelDriver implements ChannelDriver {
       options?.threadId,
     );
     const messageId = sent.messageId;
-    if (messageId) this.cardSpecs.set(messageId, spec);
+    if (messageId) {
+      this.cardSpecs.set(messageId, spec);
+      if (this.approvalCardChats.size >= 500) {
+        const oldest = this.approvalCardChats.keys().next().value;
+        if (oldest) this.approvalCardChats.delete(oldest);
+      }
+      this.approvalCardChats.set(messageId, chatId);
+    }
     return { messageId };
   }
 
@@ -975,14 +1006,17 @@ export class FeishuChannelDriver implements ChannelDriver {
         path: { message_id: messageId },
         data: { content: buildFeishuApprovalCardJson(spec, resolved) },
       })
-      .catch(() => {});
+      .catch(() => {
+        // Best-effort Feishu approval card patch.
+      });
     this.cardSpecs.delete(messageId);
+    this.approvalCardChats.delete(messageId);
   }
 
   async createProgressPost(
     chatId: string,
     text: string,
-    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+    options?: { replyToMessageId?: string; inboundMessageId?: string; threadId?: string; stopToken?: string },
   ): Promise<ProgressPostHandle> {
     const sent = await this.sendFeishuMessage(
       chatId,
@@ -991,6 +1025,20 @@ export class FeishuChannelDriver implements ChannelDriver {
       options?.replyToMessageId,
       options?.threadId,
     );
+    if (sent.messageId) {
+      if (this.progressCardChats.size >= 500) {
+        const oldest = this.progressCardChats.keys().next().value;
+        if (oldest) this.progressCardChats.delete(oldest);
+      }
+      this.progressCardChats.set(sent.messageId, chatId);
+    }
+    if (options?.stopToken) {
+      if (this.stopTokenChats.size >= 500) {
+        const oldest = this.stopTokenChats.keys().next().value;
+        if (oldest) this.stopTokenChats.delete(oldest);
+      }
+      this.stopTokenChats.set(options.stopToken, chatId);
+    }
     return { messageId: sent.messageId };
   }
 
@@ -998,7 +1046,7 @@ export class FeishuChannelDriver implements ChannelDriver {
     _chatId: string,
     handle: ProgressPostHandle,
     text: string,
-    options?: { stopToken?: string; final?: boolean },
+    options?: { stopToken?: string; final?: boolean; threadId?: string },
   ): Promise<void> {
     if (!this.client || !handle.messageId) return;
     await this.client.im.v1.message.patch({
@@ -1007,6 +1055,10 @@ export class FeishuChannelDriver implements ChannelDriver {
         content: buildFeishuProgressCardJson(text, options?.final ? undefined : options?.stopToken),
       },
     });
+    if (options?.final) {
+      this.progressCardChats.delete(handle.messageId);
+      if (options.stopToken) this.stopTokenChats.delete(options.stopToken);
+    }
   }
 
   async addReaction(_chatId: string, messageId: string, kind: ChannelReactionKind): Promise<void> {

@@ -145,6 +145,7 @@ export type ChannelReactionKind = 'seen' | 'done' | 'stopped' | 'failed';
 export interface ProgressPostHandle {
   messageId?: string;
   streamId?: string;
+  threadId?: string;
 }
 
 export interface InboundChannelAction {
@@ -372,21 +373,26 @@ export interface ChannelDriver {
     spec: ApprovalCardSpec,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }>;
-  updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
+  updateApprovalResult?(
+    chatId: string,
+    messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+    options?: { threadId?: string },
+  ): Promise<void>;
   addReaction?(chatId: string, messageId: string, kind: ChannelReactionKind): Promise<void>;
   removeReaction?(chatId: string, messageId: string, kind: 'seen'): Promise<void>;
   createProgressPost?(
     chatId: string,
     text: string,
-    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+    options?: { replyToMessageId?: string; inboundMessageId?: string; threadId?: string; stopToken?: string },
   ): Promise<ProgressPostHandle>;
   updateProgressPost?(
     chatId: string,
     handle: ProgressPostHandle,
     text: string,
-    options?: { stopToken?: string; final?: boolean },
+    options?: { stopToken?: string; final?: boolean; threadId?: string },
   ): Promise<void>;
   sendTyping?(chatId: string, active: boolean): Promise<void>;
   triggerReconnect?(): void;
-  onAuthorizedInbound?(chatId: string, contextToken?: string): void;
+  onAuthorizedInbound?(chatId: string, contextToken?: string, messageId?: string): void;
 }
