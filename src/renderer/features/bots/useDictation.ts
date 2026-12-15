@@ -153,9 +153,11 @@ export function createDictationController(options: {
   let timer: ReturnType<typeof setInterval> | undefined;
   let startedAt = 0;
   let captureEpoch = 0;
+  let replaySeq = 0;
   let starting = false;
+  let disposed = false;
 
-  function stopReplay() {
+  function teardownReplayHandles() {
     if (replayAudio) {
       replayAudio.onended = null;
       replayAudio.onerror = null;
@@ -172,6 +174,11 @@ export function createDictationController(options: {
       replayBlobUrl = undefined;
     }
     setReplaying(false);
+  }
+
+  function stopReplay() {
+    replaySeq += 1;
+    teardownReplayHandles();
   }
 
   function ingestAudioFrame(input: Float32Array, sampleRate: number, epoch: number) {
@@ -238,6 +245,7 @@ export function createDictationController(options: {
   }
 
   onCleanup(() => {
+    disposed = true;
     captureEpoch += 1;
     starting = false;
     pcmChunks = [];
@@ -521,16 +529,29 @@ export function createDictationController(options: {
       stopReplay();
       return;
     }
-    if (!failedMeta()?.available || transcribing() || recording()) return;
+    if (disposed || starting || !failedMeta()?.available || transcribing() || recording()) return;
+    const epoch = captureEpoch;
+    const seq = ++replaySeq;
     stopSpeechTts();
     try {
       const wav = await invoke<DictationFailedAudioWavResult>('dictation.getLastFailedAudioWav');
+      if (
+        disposed ||
+        epoch !== captureEpoch ||
+        seq !== replaySeq ||
+        starting ||
+        recording() ||
+        transcribing() ||
+        !failedMeta()?.available
+      ) {
+        return;
+      }
       const bytes = base64ToUint8Array(wav.wavBase64);
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       const blob = new Blob([copy], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
-      stopReplay();
+      teardownReplayHandles();
       replayBlobUrl = url;
       const audio = new Audio(url);
       replayAudio = audio;
@@ -542,8 +563,13 @@ export function createDictationController(options: {
       };
       setReplaying(true);
       await audio.play();
+      if (disposed || epoch !== captureEpoch || seq !== replaySeq || starting || recording() || transcribing()) {
+        stopReplay();
+      }
     } catch {
-      stopReplay();
+      if (seq === replaySeq) {
+        stopReplay();
+      }
     }
   }
 

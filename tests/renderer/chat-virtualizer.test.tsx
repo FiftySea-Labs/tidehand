@@ -266,4 +266,84 @@ describe('Desktop long-conversation true virtualization (@tanstack/virtual-core)
       }),
     ).toBe(true);
   });
+
+  it('T1-P1-4 & P2-#3: releases unmounted row elements from elementsCache when stale keys leave viewport and stays stable across streaming updates', async () => {
+    const items = Array.from({ length: 140 }, (_, i) => ({
+      id: `msg-${i}`,
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      text: `Row ${i}`,
+    }));
+    const [keptIds, setKeptIds] = createSignal<string[]>(['msg-120']);
+    const [streamTick, setStreamTick] = createSignal(0);
+    let scrollerEl!: HTMLDivElement;
+    let virtualApi!: ReturnType<typeof createChatVirtualizer<HTMLDivElement, HTMLDivElement>>;
+    let latestInstance: { elementsCache: Map<unknown, HTMLElement> } | undefined;
+
+    view = renderWithProviders(() => {
+      const idxById = new Map(items.map((m, idx) => [m.id, idx]));
+      virtualApi = createChatVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: () => {
+          streamTick();
+          return items.length;
+        },
+        getScrollElement: () => scrollerEl ?? null,
+        estimateSize: () => 80,
+        getItemKey: (index) => items[index]!.id,
+        keptIndexes: () =>
+          keptIds()
+            .map((id) => idxById.get(id))
+            .filter((idx): idx is number => idx !== undefined),
+        onChange: (inst) => {
+          latestInstance = inst as unknown as { elementsCache: Map<unknown, HTMLElement> };
+        },
+      });
+
+      return (
+        <div
+          ref={(el) => {
+            scrollerEl = el;
+            Object.defineProperty(el, 'clientHeight', { value: 480, configurable: true });
+            Object.defineProperty(el, 'scrollHeight', { value: 14_000, configurable: true });
+          }}
+          style={{ height: '480px', overflow: 'auto' }}
+        >
+          <Show when={virtualApi.isVirtualized()}>
+            <div style={{ height: `${virtualApi.getTotalSize()}px` }}>
+              <For each={virtualApi.getVirtualItems()} keyed={(vi) => vi.key}>
+                {(vItem) => {
+                  const msg = () => items[vItem().index]!;
+                  return (
+                    <div
+                      class="transcript-virtual-row"
+                      data-index={vItem().index}
+                      data-message-id={msg().id}
+                      ref={(el) => virtualApi.measureElement(el)}
+                    >
+                      {msg().text}
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
+      );
+    });
+
+    await flushUi(4);
+    expect(view.container.querySelector('[data-message-id="msg-120"]')).not.toBeNull();
+    expect(latestInstance?.elementsCache.has('msg-120')).toBe(true);
+
+    // Streaming token updates with identical keys preserve mounted rows cleanly.
+    const rowBefore = view.container.querySelector('[data-message-id="msg-120"]');
+    setStreamTick((n) => n + 1);
+    await flushUi(3);
+    expect(view.container.querySelector('[data-message-id="msg-120"]')).toBe(rowBefore);
+
+    // Removing off-screen msg-120 from keptIds unmounts it; virtualizer.measureElement(null) must evict it from elementsCache.
+    setKeptIds([]);
+    await flushUi(5);
+    expect(view.container.querySelector('[data-message-id="msg-120"]')).toBeNull();
+    expect(latestInstance?.elementsCache.has('msg-120')).toBe(false);
+  });
 });

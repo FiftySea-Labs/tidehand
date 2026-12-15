@@ -339,11 +339,19 @@ export async function streamDownloadFile(
           });
         }
         const actualSha256 = hash.digest('hex');
-        if (expectedSha256 && expectedSha256.trim() && actualSha256 !== expectedSha256.trim().toLowerCase()) {
+        const normalizedExpectedSha = expectedSha256?.trim().toLowerCase() ?? '';
+        if (!normalizedExpectedSha && !allowCustomHosts) {
           throw new HostError('DICTATION_ASSET_CORRUPT', {
             stage,
             host: sourceHost,
-            expected: expectedSha256.trim().toLowerCase(),
+            detail: 'missing-expected-sha256',
+          });
+        }
+        if (normalizedExpectedSha && actualSha256 !== normalizedExpectedSha) {
+          throw new HostError('DICTATION_ASSET_CORRUPT', {
+            stage,
+            host: sourceHost,
+            expected: normalizedExpectedSha,
             actual: actualSha256,
           });
         }
@@ -437,6 +445,7 @@ export async function extractVerifiedTarBz2(params: {
   archivePath: string;
   destinationDir: string;
   asset: Pick<DictationRuntimeArchiveAsset, 'rootPrefix' | 'entryFile' | 'requiredFiles' | 'expandedLimit'>;
+  chmodEntry?: boolean;
   signal?: AbortSignal;
   log?: (entry: DictationLogEvent) => void;
 }): Promise<{ rootDir: string; entryPath: string }> {
@@ -552,7 +561,9 @@ export async function extractVerifiedTarBz2(params: {
       await chmod(join(libDir, file), 0o755).catch(() => {});
     }
   }
-  await chmod(entryPath, 0o755).catch(() => {});
+  if (params.chmodEntry !== false) {
+    await chmod(entryPath, 0o755).catch(() => {});
+  }
 
   // Best-effort clear macOS quarantine flag on freshly extracted executables in packaged apps.
   if (process.platform === 'darwin' && existsSync(MACOS_XATTR_BIN)) {

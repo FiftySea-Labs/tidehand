@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show, untrack } from 'solid-js';
 import type { BrowserDockState } from '../../../shared/browser';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -85,9 +85,11 @@ export function BrowserDockPane(props: { activeHostId: string; containerRef?: ()
   }
 
   // Attach native WebContentsView when pane opens or a new open request arrives.
+  // Occlusion changes are driven exclusively by BrowserOcclusionGuard (`browser.setDockVisible`)
+  // so opening/closing a modal or popover never re-invokes `browser.attachDock` or reloads the URL.
   createEffect(
-    () => ({ isOpen: visiblePane(), reqSeq: seq(), req: request(), isOccluded: occluded() }),
-    ({ isOpen, req, isOccluded }) => {
+    () => ({ isOpen: visiblePane(), reqSeq: seq(), req: request() }),
+    ({ isOpen, req }) => {
       if (!isOpen || !desktopBridge()) return;
       let cancelled = false;
       void (async () => {
@@ -100,7 +102,7 @@ export function BrowserDockPane(props: { activeHostId: string; containerRef?: ()
             ...(req?.executor ? { executor: req.executor } : {}),
             ...(req?.url ? { url: req.url } : {}),
             ...(bounds ? { bounds } : {}),
-            visible: !isOccluded,
+            visible: !untrack(occluded),
           });
           if (!cancelled) syncBrowserDockState(next);
         } catch {

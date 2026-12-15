@@ -77,6 +77,8 @@ export type SpeechSynthesizeResult = {
   engine: Exclude<SpeechEngineMode, 'system'>;
   model: string;
   durationMs: number;
+  /** Speed factor already baked into the synthesized audio waveform (1.0 when unmodified, e.g. ElevenLabs). */
+  synthesizedSpeed?: number;
 };
 
 export type SpeechVoiceOption = {
@@ -94,7 +96,7 @@ export const SPEECH_LOCAL_MODELS: readonly SpeechLocalModelDescriptor[] = [
   {
     id: 'kokoro-int8-multi-lang-v1_1',
     name: 'Kokoro v1.1 (int8)',
-    downloadBytes: 120_586_240,
+    downloadBytes: 147_052_523,
     sampleRate: 24_000,
     speakerCount: 103,
     recommended: true,
@@ -103,7 +105,7 @@ export const SPEECH_LOCAL_MODELS: readonly SpeechLocalModelDescriptor[] = [
   {
     id: 'matcha-icefall-zh-en',
     name: 'Matcha Icefall (ZH+EN)',
-    downloadBytes: 86_000_000,
+    downloadBytes: 79_033_838 + 53_882_848,
     sampleRate: 16_000,
     speakerCount: 1,
     languages: 'zh-en',

@@ -211,7 +211,9 @@ export function createChatVirtualizer<
   let keptSelectedRows: SelectedRows | undefined;
   let keptSelectedKeys: readonly [VirtualItem['key'], VirtualItem['key']] | undefined;
   let keptPageIndexes: readonly number[] = [];
-  let lastKeysSignature = '';
+  let lastKeys: Array<string | number> = [];
+  let keysVersion = 0;
+  let appliedKeysVersion = 0;
   let currentKeyExtractor = options.getItemKey;
   let refreshQueued = false;
   let disposed = false;
@@ -307,10 +309,17 @@ export function createChatVirtualizer<
       return stored;
     });
 
+    let removedStale = false;
     for (const key of stableItems.keys()) {
       if (!activeKeys.has(key)) {
         stableItems.delete(key);
+        removedStale = true;
       }
+    }
+    if (removedStale) {
+      // Trigger @tanstack/virtual-core's dropDisconnected() so unmounted DOM subtrees
+      // are released from elementsCache and ResizeObserver (SolidJS does not call ref(null)).
+      virtualizer.measureElement(null);
     }
 
     setVirtualItems((current) =>
@@ -392,14 +401,29 @@ export function createChatVirtualizer<
       const scrollMargin = readScrollMargin();
       const kept = options.keptIndexes?.() ?? [];
       const _tick = scrollElementTick();
-      const keys = Array.from({ length: count }, (_, index) => String(options.getItemKey(index))).join('\n');
-      return { count, isVirt, scrollMargin, kept, keys, _tick };
+      let keysChanged = count !== lastKeys.length;
+      if (!keysChanged) {
+        for (let index = 0; index < count; index += 1) {
+          if (options.getItemKey(index) !== lastKeys[index]) {
+            keysChanged = true;
+            break;
+          }
+        }
+      }
+      if (keysChanged) {
+        lastKeys = new Array<string | number>(count);
+        for (let index = 0; index < count; index += 1) {
+          lastKeys[index] = options.getItemKey(index);
+        }
+        keysVersion += 1;
+      }
+      return { count, isVirt, scrollMargin, kept, keysVersion, _tick };
     },
-    ({ count, isVirt, scrollMargin, kept, keys }) => {
+    ({ count, isVirt, scrollMargin, kept, keysVersion: nextKeysVersion }) => {
       untrack(() => {
         keptPageIndexes = kept;
-        if (keys !== lastKeysSignature) {
-          lastKeysSignature = keys;
+        if (nextKeysVersion !== appliedKeysVersion) {
+          appliedKeysVersion = nextKeysVersion;
           currentKeyExtractor = (index) => options.getItemKey(index);
         }
         if (keptSelectedKeys) {
@@ -501,10 +525,15 @@ export function createChatVirtualizer<
             virtualizer.itemSizeCache.delete(key);
           }
         }
+        let removedStale = false;
         for (const key of stableItems.keys()) {
           if (!validKeys.has(key)) {
             stableItems.delete(key);
+            removedStale = true;
           }
+        }
+        if (removedStale) {
+          virtualizer.measureElement(null);
         }
       }
       virtualizer._willUpdate();

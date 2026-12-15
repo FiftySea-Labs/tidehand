@@ -263,6 +263,7 @@ export function createSpeech(
         engine: 'local',
         model: modelId,
         durationMs: Math.max(1, Date.now() - startedAt),
+        synthesizedSpeed: speed,
       };
     }
 
@@ -299,6 +300,7 @@ export function createSpeech(
         engine: 'cloud',
         model: modelId,
         durationMs: Math.max(1, Date.now() - startedAt),
+        synthesizedSpeed: 1.0,
       };
     }
 
@@ -343,6 +345,7 @@ export function createSpeech(
       engine: 'cloud',
       model,
       durationMs: Math.max(1, Date.now() - startedAt),
+      synthesizedSpeed: speed,
     };
   }
 

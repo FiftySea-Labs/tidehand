@@ -138,7 +138,14 @@ let activeAudioSession: {
   decode: (result: SpeechSynthesizeResult) => Promise<AudioBuffer>;
   session: SpeechWebAudioSession;
 } | null = null;
-let prefetchCache = new Map<number, Promise<SpeechSynthesizeResult>>();
+let currentChunkSynthesizedSpeed = DEFAULT_SPEECH_SPEED;
+let prefetchCache = new Map<number, { promise: Promise<SpeechSynthesizeResult>; requestedSpeed: number }>();
+
+function computeRelativePlaybackRate(targetSpeed: number, synthesizedSpeed: number): number {
+  const base = Number.isFinite(synthesizedSpeed) && synthesizedSpeed > 0 ? synthesizedSpeed : 1.0;
+  const raw = targetSpeed / base;
+  return Math.max(0.25, Math.min(4.0, Math.round(raw * 1000) / 1000));
+}
 
 const [ttsState, setTtsState] = createSignal<SpeechTtsState>(IDLE_STATE);
 const [inlineHostCount, setInlineHostCount] = createSignal(0);
@@ -165,7 +172,7 @@ export function updateCachedSpeechTtsConfig(config: { mode?: SpeechEngineMode; s
   if (typeof config.speed === 'number') {
     cachedSpeed = clampSpeechSpeed(config.speed);
     activeSpeed = cachedSpeed;
-    activeAudioSession?.session.setPlaybackRate(cachedSpeed);
+    activeAudioSession?.session.setPlaybackRate(computeRelativePlaybackRate(cachedSpeed, currentChunkSynthesizedSpeed));
     setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, speed: cachedSpeed }));
   }
   cachedSettingsFetchedAt = runtime.now();
@@ -175,7 +182,7 @@ export function setSpeechTtsSpeed(nextSpeed: number): void {
   const clamped = clampSpeechSpeed(nextSpeed);
   cachedSpeed = clamped;
   activeSpeed = clamped;
-  activeAudioSession?.session.setPlaybackRate(clamped);
+  activeAudioSession?.session.setPlaybackRate(computeRelativePlaybackRate(clamped, currentChunkSynthesizedSpeed));
   setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, speed: clamped }));
   if (runtime === defaultRuntime) {
     void invoke('speech.updateSettings', { speed: clamped }).catch(() => {
@@ -213,6 +220,7 @@ function detachActiveUtterance(): void {
 
 function disposeActiveAudioSession(): void {
   prefetchCache.clear();
+  currentChunkSynthesizedSpeed = DEFAULT_SPEECH_SPEED;
   if (!activeAudioSession) return;
   activeAudioSession.session.dispose();
   activeAudioSession = null;
@@ -408,19 +416,21 @@ function fetchOrPrefetchChunk(
   seq: number,
   index: number,
   mode: Exclude<SpeechEngineMode, 'system'>,
-): Promise<SpeechSynthesizeResult> | null {
+): { promise: Promise<SpeechSynthesizeResult>; requestedSpeed: number } | null {
   if (seq !== playbackSeq || index < 0 || index >= pendingChunks.length) return null;
   const existing = prefetchCache.get(index);
   if (existing) return existing;
   const text = pendingChunks[index];
   if (!text) return null;
-  const promise = synthesizeChunkPromise(mode, text, activeLang, activeSpeed);
+  const requestedSpeed = activeSpeed;
+  const promise = synthesizeChunkPromise(mode, text, activeLang, requestedSpeed);
   // Prevent unhandled rejection warnings if a prefetched chunk fails before it is awaited.
   promise.catch(() => {
     // Handled when chunk playback consumes the promise.
   });
-  prefetchCache.set(index, promise);
-  return promise;
+  const entry = { promise, requestedSpeed };
+  prefetchCache.set(index, entry);
+  return entry;
 }
 
 function notifyFallbackToSystem(mode: Exclude<SpeechEngineMode, 'system'>, error: unknown): void {
@@ -461,12 +471,12 @@ async function playSynthesizedChunk(
   }
 
   try {
-    const chunkPromise = fetchOrPrefetchChunk(seq, index, mode);
-    if (!chunkPromise) {
+    const chunkEntry = fetchOrPrefetchChunk(seq, index, mode);
+    if (!chunkEntry) {
       resetToIdle();
       return;
     }
-    const result = await chunkPromise;
+    const result = await chunkEntry.promise;
     prefetchCache.delete(index);
     if (seq !== playbackSeq) return;
 
@@ -479,8 +489,15 @@ async function playSynthesizedChunk(
     }
     if (seq !== playbackSeq) return;
 
+    const synthesizedSpeed =
+      typeof result.synthesizedSpeed === 'number' && result.synthesizedSpeed > 0
+        ? result.synthesizedSpeed
+        : chunkEntry.requestedSpeed;
+    currentChunkSynthesizedSpeed = synthesizedSpeed;
+    const relativeRate = computeRelativePlaybackRate(activeSpeed, synthesizedSpeed);
+
     setTtsState((prev) => ({ ...prev, chunkIndex: index }));
-    audio.session.playBuffer(buffer, activeSpeed, () => {
+    audio.session.playBuffer(buffer, relativeRate, () => {
       if (seq !== playbackSeq) return;
       const current = ttsState();
       if (current.status !== 'speaking' && current.status !== 'paused') return;
@@ -526,8 +543,12 @@ export async function playSynthesizedAudioPreview(result: SpeechSynthesizeResult
   try {
     const buffer = await audio.decode(result);
     if (seq !== playbackSeq) return;
+    const synthesizedSpeed =
+      typeof result.synthesizedSpeed === 'number' && result.synthesizedSpeed > 0 ? result.synthesizedSpeed : 1.0;
+    currentChunkSynthesizedSpeed = synthesizedSpeed;
+    const relativeRate = computeRelativePlaybackRate(speed, synthesizedSpeed);
     await new Promise<void>((resolve) => {
-      audio.session.playBuffer(buffer, speed, () => {
+      audio.session.playBuffer(buffer, relativeRate, () => {
         if (seq === playbackSeq) disposeActiveAudioSession();
         resolve();
       });

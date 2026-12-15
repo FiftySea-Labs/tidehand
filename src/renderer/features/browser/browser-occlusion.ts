@@ -35,11 +35,16 @@ const FULLSCREEN_OCCLUDER_SELECTORS = [
 const INTERSECTING_POPOVER_SELECTORS = [
   '[data-popover-open]',
   '.context-menu',
+  '.sidebar-context-popover',
   '.inspector-policy-menu',
   '.bg-cmd-popover',
   '.session-popover-panel',
   '.entity-action-menu',
-  '.toast-host',
+  '.th-toast-region',
+  '.th-toast-pill',
+  '.th-toast',
+  '[role="menu"]',
+  '[role="listbox"]',
 ];
 
 function isVisibleElement(el: Element): boolean {

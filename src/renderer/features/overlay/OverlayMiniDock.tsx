@@ -1,4 +1,6 @@
+import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { Run } from '../../../shared/host';
 import type { OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -84,12 +86,16 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
 
   let inputRef: HTMLTextAreaElement | undefined;
   let transcriptRef: HTMLDivElement | undefined;
+  let botsLoadSeq = 0;
+  let conversationLoadSeq = 0;
 
   const selectedBot = createMemo(() => bots().find((b) => b.id === selectedBotId()) ?? bots()[0]);
 
   async function loadBots() {
+    const seq = ++botsLoadSeq;
     try {
       const list = await invoke<MiniDockBot[]>('bots.list', {});
+      if (seq !== botsLoadSeq) return;
       const active = (Array.isArray(list) ? list : []).filter((b) => !b.archived);
       setBots(active);
       const current = selectedBotId();
@@ -97,13 +103,17 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         const nextId = active[0]?.id ?? '';
         setSelectedBotId(nextId);
         if (nextId) rememberBotId(nextId);
+      } else if (current) {
+        void loadConversation(current);
       }
     } catch {
+      if (seq !== botsLoadSeq) return;
       setBots([]);
     }
   }
 
   async function loadConversation(botId: string) {
+    const seq = ++conversationLoadSeq;
     if (!botId) {
       setSessionId('');
       setMessages([]);
@@ -111,6 +121,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     }
     try {
       const sessions = await invoke<MiniDockSession[]>('conversations.list', { botId });
+      if (seq !== conversationLoadSeq) return;
       const activeSession = Array.isArray(sessions) && sessions.length > 0 ? sessions[0] : undefined;
       if (!activeSession) {
         setSessionId('');
@@ -118,17 +129,43 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         return;
       }
       setSessionId(activeSession.id);
-      const page = await invoke<{ items?: MiniDockMessage[] }>('conversations.page', {
-        botId,
-        sessionId: activeSession.id,
-        limit: MAX_VISIBLE_MESSAGES,
-      });
-      const items = Array.isArray(page?.items) ? page.items.slice(-MAX_VISIBLE_MESSAGES) : [];
-      setMessages(items);
+      const [page, liveRuns] = await Promise.all([
+        invoke<{ items?: MiniDockMessage[] }>('conversations.page', {
+          botId,
+          sessionId: activeSession.id,
+          limit: MAX_VISIBLE_MESSAGES,
+        }),
+        invoke<Run[]>('runs.list', { botId, limit: 20 }).catch(() => [] as Run[]),
+      ]);
+      if (seq !== conversationLoadSeq) return;
+      const baseItems = Array.isArray(page?.items) ? page.items : [];
+      const existingIds = new Set(baseItems.map((m) => m.id));
+      const streamingEntries: MiniDockMessage[] = (Array.isArray(liveRuns) ? liveRuns : [])
+        .filter(
+          (run) =>
+            run &&
+            ACTIVE_RUN_STATUSES.has(run.status) &&
+            run.request?.executor?.kind === 'bot' &&
+            run.request?.executor?.id === botId &&
+            run.request?.target?.sessionId === activeSession.id &&
+            typeof run.text === 'string' &&
+            run.text.trim().length > 0 &&
+            !(typeof run.resultMessageId === 'string' && existingIds.has(run.resultMessageId)),
+        )
+        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+        .map((run) => ({
+          id: `run:${run.id}`,
+          role: 'assistant',
+          text: run.text,
+          createdAt: run.createdAt,
+        }));
+      const merged = [...baseItems, ...streamingEntries].slice(-MAX_VISIBLE_MESSAGES);
+      setMessages(merged);
       queueMicrotask(() => {
         if (transcriptRef) transcriptRef.scrollTop = transcriptRef.scrollHeight;
       });
     } catch {
+      if (seq !== conversationLoadSeq) return;
       setMessages([]);
     }
   }
@@ -136,7 +173,6 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   createEffect(
     () => true,
     () => {
-      void loadBots();
       inputRef?.focus();
       const unsub = desktopBridge()?.subscribe((event) => {
         if (event.hostContextChanged) {
@@ -169,10 +205,22 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   );
 
   createEffect(
-    () => selectedBotId(),
-    (botId) => {
+    () => props.state.activeHostId,
+    () => {
+      setAttachments([]);
+      setErrorText('');
+      void loadBots();
+    },
+  );
+
+  createEffect(
+    () => ({ botId: selectedBotId(), hostId: props.state.activeHostId }),
+    ({ botId }) => {
       if (botId) {
         void loadConversation(botId);
+      } else {
+        setSessionId('');
+        setMessages([]);
       }
     },
   );
@@ -207,9 +255,14 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         targetSessionId = created.id;
         setSessionId(targetSessionId);
       }
+      const requestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `mini-dock-${crypto.randomUUID()}`
+          : `mini-dock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       await invoke('conversations.send', {
         botId: bot.id,
         sessionId: targetSessionId,
+        requestId,
         text: text || t('desktop.overlay.pasteAttachment'),
         ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
       });
@@ -241,12 +294,12 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     if (!bot) return;
     for (const file of imageFiles) {
       try {
-        const dataBase64 = await readBlobAsBase64(file);
+        const base64 = await readBlobAsBase64(file);
         const staged = await invoke<{ id: string; name?: string }>('attachments.stageFromData', {
           botId: bot.id,
           name: file.name || `pasted-${Date.now()}.png`,
           mimeType: file.type || 'image/png',
-          dataBase64,
+          base64,
         });
         if (staged?.id) {
           setAttachments((prev) => [
@@ -278,6 +331,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         approvalId: item.approvalId,
         expectedVersion: item.expectedVersion,
         decision,
+        hostId: props.state.activeHostId,
       });
     } catch {
       void invoke('overlay.focusMain', { route: item.route }).catch(() => {

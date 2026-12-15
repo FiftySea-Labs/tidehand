@@ -118,6 +118,14 @@
   color: var(--text);
 }
 
+.workspace-terminal-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
 .workspace-terminal-stage {
   flex: 1 1 0;
   min-height: 0;
@@ -143,4 +151,11 @@
   padding: 16px;
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.workspace-terminal-error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--surface-l2);
 }

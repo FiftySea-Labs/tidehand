@@ -81,7 +81,10 @@ export function buildSherpaTtsCliArgs(params: {
     }
   }
 
-  args.push(`--sid=${speakerId}`, `--num-threads=${threads}`, `--output-filename=${outputWavPath}`, text);
+  // Terminate option parsing with `--` and prefix leading `-` with a space so Kaldi ParseOptions
+  // never treats arbitrary spoken text (e.g. `--output-filename=...`) as a CLI flag.
+  const safeText = text.trimStart().startsWith('-') ? ` ${text}` : text;
+  args.push(`--sid=${speakerId}`, `--num-threads=${threads}`, `--output-filename=${outputWavPath}`, '--', safeText);
   return args;
 }
 

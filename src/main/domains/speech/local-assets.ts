@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readdir, rename, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { HostError } from '../../../shared/host';
+import { promisify } from 'node:util';
+import { HostError, type Data } from '../../../shared/host';
 import {
   SPEECH_LOCAL_MODELS,
   type SpeechDownloadProgress,
@@ -16,7 +18,6 @@ import {
   extractVerifiedTarBz2,
   streamDownloadFile,
   verifyExistingFile,
-  verifyRuntimeExecutable,
 } from '../dictation/downloader';
 import {
   resolveSpeechRuntimeArchiveAsset,
@@ -25,7 +26,64 @@ import {
   type SpeechRuntimeArchiveAsset,
 } from './manifest';
 
+const execFileAsync = promisify(execFile);
 const ESTIMATED_TTS_RUNTIME_BYTES = 28 * 1024 * 1024;
+
+function matchesTtsHelpOutput(combined: string): boolean {
+  const hasOutputFlag = combined.includes('--output-filename');
+  const hasTtsEngineFlag =
+    combined.includes('--sid') ||
+    combined.includes('--kokoro-') ||
+    combined.includes('--matcha-') ||
+    combined.includes('--vits-');
+  return hasOutputFlag && hasTtsEngineFlag;
+}
+
+/**
+ * Verifies that the extracted `sherpa-onnx-offline-tts` binary launches cleanly,
+ * resolves its `@rpath` dylibs, and exposes TTS CLI flags (`--output-filename` and
+ * `--sid` / `--kokoro-` / `--matcha-` / `--vits-`).
+ */
+export async function verifyTtsRuntimeExecutable(
+  runtimeBin: string,
+  runtimeLibDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!existsSync(runtimeBin)) {
+    throw new HostError('TTS_EXTRACT_FAILED', { stage: 'verifying', detail: 'binary-missing' });
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DYLD_LIBRARY_PATH: runtimeLibDir
+      ? [runtimeLibDir, process.env.DYLD_LIBRARY_PATH].filter(Boolean).join(':')
+      : process.env.DYLD_LIBRARY_PATH,
+  };
+  try {
+    const res = await execFileAsync(runtimeBin, ['--help'], {
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+      env,
+      signal,
+    });
+    const combined = `${res.stdout}\n${res.stderr}`;
+    if (!matchesTtsHelpOutput(combined)) {
+      throw new HostError('TTS_EXTRACT_FAILED', { stage: 'verifying', detail: 'unexpected-tts-help-output' });
+    }
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    // Some CLI builds print --help with non-zero exit code; accept when help output confirms dylib loading and TTS flags.
+    const stdout = typeof (error as Data)?.stdout === 'string' ? String((error as Data).stdout) : '';
+    const stderr = typeof (error as Data)?.stderr === 'string' ? String((error as Data).stderr) : '';
+    const combined = `${stdout}\n${stderr}`;
+    if (matchesTtsHelpOutput(combined)) {
+      return;
+    }
+    throw new HostError('TTS_EXTRACT_FAILED', {
+      stage: 'verifying',
+      detail: error instanceof Error ? error.message.slice(0, 200) : 'tts-smoke-check-failed',
+    });
+  }
+}
 
 export type LocalSpeechAssetPaths = {
   runtimeBin: string;
@@ -322,11 +380,16 @@ export function createLocalSpeechAssets(rootDir: string, options?: LocalSpeechAs
             true,
           );
 
+          const expectedRuntimeSha = (options?.expectedRuntimeSha256 ?? runtimeAsset.sha256).trim();
+          if (!allowCustomHosts && !expectedRuntimeSha) {
+            throw new HostError('TTS_ASSET_CORRUPT', { stage: 'runtime', detail: 'missing-expected-sha256' });
+          }
+
           const downloaded = await streamDownloadFile({
             urls: runtimeAsset.urls,
             destination: archivePath,
             expectedBytes: runtimeAsset.bytes,
-            expectedSha256: options?.expectedRuntimeSha256 ?? runtimeAsset.sha256,
+            expectedSha256: expectedRuntimeSha,
             stage: 'runtime',
             assetId: runtimeAsset.id,
             fileName: `sherpa-onnx-tts-${runtimeAsset.version}.tar.bz2`,
@@ -374,7 +437,7 @@ export function createLocalSpeechAssets(rootDir: string, options?: LocalSpeechAs
 
           currentStage = 'verifying';
           if (!opts.skipRuntimeSmokeCheck) {
-            await verifyRuntimeExecutable(entryPath, join(extractedRoot, 'lib'), signal);
+            await verifyTtsRuntimeExecutable(entryPath, join(extractedRoot, 'lib'), signal);
           }
 
           const marker: RuntimeMarker = {
@@ -427,11 +490,16 @@ export function createLocalSpeechAssets(rootDir: string, options?: LocalSpeechAs
             true,
           );
 
+          const expectedModelSha = (options?.expectedModelSha256 ?? manifest.sha256).trim();
+          if (!allowCustomHosts && !expectedModelSha) {
+            throw new HostError('TTS_ASSET_CORRUPT', { stage: 'model', detail: 'missing-expected-sha256' });
+          }
+
           const downloaded = await streamDownloadFile({
             urls: manifest.urls,
             destination: archivePath,
             expectedBytes: manifest.bytes,
-            expectedSha256: options?.expectedModelSha256 ?? manifest.sha256,
+            expectedSha256: expectedModelSha,
             stage: 'model',
             assetId: modelId,
             fileName: `${modelId}.tar.bz2`,
@@ -486,13 +554,25 @@ export function createLocalSpeechAssets(rootDir: string, options?: LocalSpeechAs
             archivePath,
             destinationDir: unpackDir,
             asset: syntheticArchiveAsset,
+            chmodEntry: false,
             signal,
             log,
           });
+          // Ensure non-executable model weight files do not carry execute bits.
+          for (const reqFile of manifest.requiredFiles) {
+            if (reqFile.endsWith('.onnx')) {
+              await chmod(join(extractedModelRoot, reqFile), 0o644).catch(() => {
+                // Best-effort permission normalization on extracted model weights.
+              });
+            }
+          }
 
           if (manifest.extraFiles?.length) {
             currentStage = 'model';
             for (const extra of manifest.extraFiles) {
+              if (!allowCustomHosts && !extra.sha256.trim()) {
+                throw new HostError('TTS_ASSET_CORRUPT', { stage: 'model', detail: 'missing-expected-sha256' });
+              }
               const extraDest = join(extractedModelRoot, extra.name);
               const alreadyValid = await verifyExistingFile(extraDest, extra.bytes, extra.sha256);
               if (!alreadyValid) {
@@ -508,6 +588,11 @@ export function createLocalSpeechAssets(rootDir: string, options?: LocalSpeechAs
                   signal,
                   allowCustomHosts,
                   log,
+                });
+              }
+              if (extra.name.endsWith('.onnx')) {
+                await chmod(extraDest, 0o644).catch(() => {
+                  // Best-effort permission normalization on downloaded model weights.
                 });
               }
             }

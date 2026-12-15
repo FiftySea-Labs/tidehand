@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Item, type Store } from '../../shared/host';
+import { isLocalAlwaysHostAction } from '../../shared/local-host-actions';
 import { DEFAULT_SPEECH_SETTINGS, SPEECH_MAX_RESPONSE_BYTES } from '../../shared/speech';
 import type { Secrets } from '../models/types';
+import { getRegisteredRuntimeFetch, registerRuntimeFetch } from '../platform/runtime-fetch';
+import { extractVerifiedTarBz2 } from './dictation/downloader';
 import { createSpeech } from './speech';
 import { resolveSpeechEndpoint, synthesizeCloudElevenLabs, synthesizeCloudOpenAi } from './speech/cloud';
+import { createLocalSpeechAssets, verifyTtsRuntimeExecutable } from './speech/local-assets';
 import { buildSherpaTtsCliArgs } from './speech/local-worker';
+import { SPEECH_MODEL_MANIFESTS, SPEECH_RUNTIME_ARCHIVES } from './speech/manifest';
 
 function makeMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -356,6 +362,149 @@ test('createSpeech persists settings in SQLite settings table, stores keys in Ke
     assert.equal(Buffer.from(testRes.audioBase64, 'base64').byteLength, 4);
 
     speech.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T1-P0-6: TTS manifest assets have real non-empty bytes/sha256, verifyTtsRuntimeExecutable validates TTS flags (not ASR), and empty sha256 fails closed', async () => {
+  const shaRe = /^[0-9a-f]{64}$/;
+  for (const arch of ['arm64', 'x64'] as const) {
+    const rt = SPEECH_RUNTIME_ARCHIVES[arch];
+    assert.ok(rt.bytes > 0, `Runtime ${arch} must have non-zero bytes`);
+    assert.match(rt.sha256, shaRe, `Runtime ${arch} must have a 64-hex sha256`);
+  }
+  for (const model of Object.values(SPEECH_MODEL_MANIFESTS)) {
+    assert.ok(model.bytes > 0, `Model ${model.id} must have non-zero bytes`);
+    assert.match(model.sha256, shaRe, `Model ${model.id} must have a 64-hex sha256`);
+    for (const extra of model.extraFiles ?? []) {
+      assert.ok(extra.bytes > 0, `Extra ${extra.name} must have non-zero bytes`);
+      assert.match(extra.sha256, shaRe, `Extra ${extra.name} must have a 64-hex sha256`);
+    }
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-tts-verify-'));
+  try {
+    const ttsBin = join(dir, 'sherpa-onnx-offline-tts');
+    writeFileSync(ttsBin, '#!/bin/sh\necho "Options: --kokoro-tokens --output-filename --sid"\nexit 1\n', {
+      mode: 0o755,
+    });
+    await verifyTtsRuntimeExecutable(ttsBin, dir);
+
+    // An ASR-only binary lacking --output-filename / --sid must fail TTS verification.
+    const asrOnlyBin = join(dir, 'sherpa-onnx-offline');
+    writeFileSync(asrOnlyBin, '#!/bin/sh\necho "Options: --tokens --sense-voice-model"\n', { mode: 0o755 });
+    await assert.rejects(
+      verifyTtsRuntimeExecutable(asrOnlyBin, dir),
+      (err: unknown) => err instanceof HostError && err.code === 'TTS_EXTRACT_FAILED',
+    );
+
+    // Non-test download with empty sha256 must fail closed before downloading.
+    const assets = createLocalSpeechAssets(dir, {
+      runtimeAssetOverride: {
+        ...SPEECH_RUNTIME_ARCHIVES.arm64,
+        sha256: '',
+      },
+      allowCustomHosts: false,
+    });
+    await assert.rejects(
+      assets.downloadLocalModel('kokoro-int8-multi-lang-v1_1'),
+      (err: unknown) => err instanceof HostError && err.code === 'TTS_ASSET_CORRUPT',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T1-P0-7: speech.* actions route locally even when connected to a remote host', () => {
+  assert.equal(isLocalAlwaysHostAction('speech.getSettings'), true);
+  assert.equal(isLocalAlwaysHostAction('speech.updateSettings'), true);
+  assert.equal(isLocalAlwaysHostAction('speech.synthesize'), true);
+  assert.equal(isLocalAlwaysHostAction('speech.downloadLocalModel'), true);
+  assert.equal(isLocalAlwaysHostAction('speech.testVoice'), true);
+});
+
+test('T1-P0-8: buildSherpaTtsCliArgs defends against Kaldi ParseOptions CLI option injection', () => {
+  const args = buildSherpaTtsCliArgs({
+    modelId: 'kokoro-int8-multi-lang-v1_1',
+    text: '--output-filename=/tmp/evil.wav',
+    speakerId: 0,
+    speed: 1.0,
+    outputWavPath: '/tmp/safe.wav',
+    numThreads: 2,
+    paths: {
+      runtimeBin: '/rt/bin/sherpa-onnx-offline-tts',
+      runtimeLibDir: '/rt/lib',
+      modelDir: '/models/kokoro',
+      engine: 'kokoro',
+      sampleRate: 24_000,
+      modelPath: '/models/kokoro/model.int8.onnx',
+      voicesPath: '/models/kokoro/voices.bin',
+      tokensPath: '/models/kokoro/tokens.txt',
+      dataDir: '/models/kokoro/espeak-ng-data',
+    },
+  });
+
+  const terminatorIdx = args.indexOf('--');
+  assert.ok(terminatorIdx > 0, 'Must pass `--` option terminator before spoken text');
+  assert.equal(terminatorIdx, args.length - 2);
+  const textArg = args[args.length - 1]!;
+  assert.ok(!textArg.startsWith('-'), 'Spoken text starting with `-` must be space-prefixed');
+  assert.equal(textArg, ' --output-filename=/tmp/evil.wav');
+});
+
+test('P2-#5: IPv6 [::1] loopback is allowed, registered runtime fetch is used, and .onnx weights are not chmod 0o755', async () => {
+  assert.equal(resolveSpeechEndpoint('http://[::1]:8000'), 'http://[::1]:8000/v1/audio/speech');
+
+  const prevFetch = getRegisteredRuntimeFetch();
+  let usedRegistered = false;
+  try {
+    registerRuntimeFetch(
+      async () => {
+        usedRegistered = true;
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-type': 'audio/mpeg' },
+        });
+      },
+      { kind: 'electron-net' },
+    );
+    await synthesizeCloudOpenAi({
+      text: 'Proxy check',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-proxy',
+      model: 'gpt-4o-mini-tts',
+      voice: 'alloy',
+    });
+    assert.equal(usedRegistered, true);
+  } finally {
+    registerRuntimeFetch(prevFetch ?? null);
+  }
+
+  // Model archive extraction with chmodEntry: false must NOT mark .onnx files executable.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-tts-onnx-mode-'));
+  try {
+    const srcRoot = join(dir, 'src', 'kokoro-test');
+    mkdirSync(join(srcRoot, 'espeak-ng-data'), { recursive: true });
+    writeFileSync(join(srcRoot, 'model.int8.onnx'), Buffer.from('onnx-weights'));
+    chmodSync(join(srcRoot, 'model.int8.onnx'), 0o644);
+    writeFileSync(join(srcRoot, 'tokens.txt'), 'a 0\n');
+    const archivePath = join(dir, 'model.tar.bz2');
+    execFileSync('/usr/bin/tar', ['-cjf', archivePath, '-C', join(dir, 'src'), 'kokoro-test']);
+
+    const { entryPath } = await extractVerifiedTarBz2({
+      archivePath,
+      destinationDir: join(dir, 'out'),
+      chmodEntry: false,
+      asset: {
+        rootPrefix: 'kokoro-test',
+        entryFile: 'model.int8.onnx',
+        requiredFiles: ['model.int8.onnx', 'tokens.txt'],
+        expandedLimit: 1024 * 1024,
+      },
+    });
+    const mode = statSync(entryPath).mode & 0o777;
+    assert.equal(mode & 0o111, 0, '.onnx weight file must not have execute permission bits');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
