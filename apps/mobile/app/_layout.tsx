@@ -17,12 +17,14 @@ import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { MobileSpeechTtsBar } from '../src/components/MobileSpeechTtsBar';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
 import { MobileToastHost } from '../src/components/toast';
+import { MermaidRendererHost } from '../src/components/rich-content/MermaidRendererHost';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { notifyForegroundInteraction } from '../src/context/remote-app/appForegroundState';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
+import { KATEX_FONT_ASSETS } from '../src/features/media/katexFonts';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import {
   hydrateMobileTelemetry,
@@ -49,11 +51,12 @@ enableFreeze(false);
 const APP_BOOT_STARTED_AT = Date.now();
 let startupHealthRecorded = false;
 
-const GEIST_FONTS = {
+const APP_FONTS = {
   'Geist-Regular': require('../assets/fonts/Geist-Regular.ttf'),
   'Geist-Medium': require('../assets/fonts/Geist-Medium.ttf'),
   'Geist-SemiBold': require('../assets/fonts/Geist-SemiBold.ttf'),
   'Geist-Bold': require('../assets/fonts/Geist-Bold.ttf'),
+  ...KATEX_FONT_ASSETS,
 };
 
 function RootNavigator() {
@@ -109,14 +112,15 @@ function RootNavigator() {
         </ForcedUpdateGate>
         {/* Mounted outside ForcedUpdateGate so update verification/permission toasts stay visible on the forced-update screen. */}
         <MobileToastHost language={language} />
+        <MermaidRendererHost />
       </View>
     </MobileErrorBoundary>
   );
 }
 
 export default function RootLayout() {
-  // Load bundled Geist font weights asynchronously without blocking cold launch.
-  useFonts(GEIST_FONTS);
+  // Load bundled Geist and core KaTeX font weights asynchronously without blocking cold launch.
+  useFonts(APP_FONTS);
   useEffect(() => {
     registerConnectTelemetryReporter((outcome) => {
       recordMobileRemoteConnect(outcome);

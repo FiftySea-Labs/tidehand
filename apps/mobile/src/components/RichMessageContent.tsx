@@ -18,7 +18,8 @@ import {
   type InlineMarkdownSpan,
   type RichListItem,
 } from '../features/bots/botChatStore';
-import { formatMathExpression, tableToCsv } from '../features/bots/codeHighlight';
+import { tableToCsv } from '../features/bots/codeHighlight';
+import { parseKatexNative } from '../features/media/mobileKatexNative';
 import { formatMobileExternalLinkLogTarget, openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
@@ -37,6 +38,7 @@ import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
 import { MobileHtmlArtifactCard } from './rich-content/MobileHtmlArtifactCard';
 import { MobileInlineChartBlock } from './rich-content/MobileInlineChartBlock';
 import { MobileMarkdownImage, type MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
+import { MobileKatexMath } from './rich-content/MobileKatexMath';
 import { MobileMathBlock } from './rich-content/MobileMathBlock';
 import { MobileMermaidBlock } from './rich-content/MobileMermaidBlock';
 import { MobileSvgArtifactCard } from './rich-content/MobileSvgArtifactCard';
@@ -164,18 +166,21 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           );
         }
         if (span.kind === 'math') {
-          return (
-            <Text
-              key={idx}
-              style={{
-                fontFamily: theme.typography.fontMono,
-                fontSize: Math.max(12.5, props.fontSize - 0.5),
-                color: theme.colors.text,
-              }}
-            >
-              {formatMathExpression(span.text)}
-            </Text>
-          );
+          const parsed = parseKatexNative(span.text, false);
+          if (parsed.supported) {
+            return (
+              <MobileKatexMath
+                key={idx}
+                tree={parsed.tree}
+                tex={span.text}
+                displayMode={false}
+                fontSize={props.fontSize}
+                color={props.color}
+              />
+            );
+          }
+          // Invalid LaTeX or rare unsupported inline construct degrades cleanly to raw text.
+          return <React.Fragment key={idx}>{span.text}</React.Fragment>;
         }
         if (span.kind === 'code') {
           return (
