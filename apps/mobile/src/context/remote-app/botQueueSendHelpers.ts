@@ -47,3 +47,31 @@ export function removeQueuedSessionRun(
   if (!existing?.some((q) => q.runId === runId)) return prev;
   return { ...prev, [sessionId]: existing.filter((q) => q.runId !== runId) };
 }
+
+/**
+ * Decides whether a `steerOrQueue` fallback result (`delivery: 'queued'`) should be
+ * tracked inside `queuedBySession` vs projected immediately as an active turn (e.g.,
+ * when the previous run settled mid-RTT so the Host immediately started the new run).
+ */
+export function shouldTreatSteerFallbackAsQueued(
+  res: { delivery: string; runId?: string; queued?: boolean },
+  activeStream: MobileActiveRunStream | undefined,
+): boolean {
+  if (res.delivery !== 'queued' || !res.runId) return false;
+  if (typeof res.queued === 'boolean') return res.queued;
+  return shouldQueueBotSendOptimistically(activeStream);
+}
+
+/**
+ * Extracts a `Map<attachmentId, localUri>` from staged mobile attachment previews.
+ */
+export function buildAttachmentLocalUriMap(
+  previews?: readonly MobileChatAttachment[],
+): Map<string, string> | undefined {
+  if (!previews?.length) return undefined;
+  const map = new Map<string, string>();
+  for (const att of previews) {
+    if (att.id && att.localUri) map.set(att.id, att.localUri);
+  }
+  return map.size > 0 ? map : undefined;
+}

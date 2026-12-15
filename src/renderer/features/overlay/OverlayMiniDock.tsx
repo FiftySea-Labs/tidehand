@@ -97,6 +97,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   const [attachments, setAttachments] = createSignal<StagedPasteAttachment[]>([]);
   const [sending, setSending] = createSignal(false);
   const [errorText, setErrorText] = createSignal('');
+  const [queuedNotice, setQueuedNotice] = createSignal('');
 
   let inputRef: HTMLTextAreaElement | undefined;
   let transcriptRef: HTMLDivElement | undefined;
@@ -340,6 +341,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
 
     setSending(true);
     setErrorText('');
+    setQueuedNotice('');
     setDraft('');
     setAttachments([]);
     setOptimisticMessages((prev) => [...prev, optimisticEntry]);
@@ -359,14 +361,30 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           setSessionId(targetSessionId);
         }
       }
-      const res = await invoke<{ sessionId?: string; messageId?: string; runId?: string }>('conversations.send', {
-        botId: botIdAtSend,
-        sessionId: targetSessionId,
-        requestId: reqId,
-        text: displayText,
-        ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
-      });
+      const res = await invoke<{ sessionId?: string; messageId?: string; runId?: string; queued?: boolean }>(
+        'conversations.send',
+        {
+          botId: botIdAtSend,
+          sessionId: targetSessionId,
+          requestId: reqId,
+          text: displayText,
+          ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
+        },
+      );
       if (!disposed) {
+        if (res?.queued === true) {
+          setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticId));
+          setQueuedNotice(t('desktop.bots.queuedFirstForNextTurn'));
+          const noticeTimer = setTimeout(() => {
+            activeTimers.delete(noticeTimer);
+            if (!disposed) setQueuedNotice('');
+          }, 3500);
+          activeTimers.add(noticeTimer);
+          if (selectedBotId() === botIdAtSend) {
+            await loadConversation(botIdAtSend);
+          }
+          return;
+        }
         const resolvedSid = res?.sessionId || targetSessionId;
         const persistedNow = untrack(persistedMessages);
         setOptimisticMessages((prev) =>
@@ -598,6 +616,11 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           <Show when={errorText()}>
             <div class="mini-dock-error" role="alert">
               {errorText()}
+            </div>
+          </Show>
+          <Show when={!errorText() && queuedNotice()}>
+            <div class="mini-dock-notice" role="status">
+              {queuedNotice()}
             </div>
           </Show>
           <div class="mini-dock-input-row">

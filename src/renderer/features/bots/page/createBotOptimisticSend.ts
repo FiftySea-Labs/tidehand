@@ -167,11 +167,16 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       language: options.language(),
       surfaceBlocks: surfaceBlocksSnapshot,
     });
+    const activeRunAtSend = options.activeRun();
     const isDirectAskUserCandidate = Boolean(
       options.hasPendingAskUser?.() && !replySnapshot && finalIds.length === 0 && !(contextRefs?.length ?? 0),
     );
-    const willQueueOptimistically = Boolean(sessionIdAtSend && options.activeRun() && !isDirectAskUserCandidate);
+    const willQueueOptimistically = Boolean(sessionIdAtSend && activeRunAtSend && !isDirectAskUserCandidate);
     const optimisticQueuedRunId = willQueueOptimistically ? makeOptimisticRunId(clientReqId) : undefined;
+    const directReplyOptimisticEntry =
+      isDirectAskUserCandidate && activeRunAtSend
+        ? { ...optimisticEntry, message: { ...optimisticEntry.message, runId: activeRunAtSend.id } }
+        : optimisticEntry;
 
     // Append immediately on Frame 0 so Relay RTT never freezes the UI:
     // - While a turn is actively running, project the follow-up into `ComposerQueueCollar`
@@ -188,7 +193,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       });
       setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== queuedStub.run.id), queuedStub]);
     } else {
-      setOptimisticMessages((prev) => [...prev, optimisticEntry]);
+      setOptimisticMessages((prev) => [...prev, directReplyOptimisticEntry]);
     }
     options.setDraft('');
     options.setStagedAttachments([]);

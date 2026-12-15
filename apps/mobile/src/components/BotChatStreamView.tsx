@@ -61,6 +61,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   editableScheduleIds?: ReadonlySet<string>;
   language: MobileLanguage;
   isStreaming: boolean;
+  activeRunId?: string;
   inlineAttentions: readonly MobileAttentionItem[];
   inlineAttentionOmitThroughRunIds?: ReadonlySet<string> | readonly string[];
   onRespondAttention: (
@@ -96,7 +97,11 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const { theme } = useMobileTheme();
   const rosterBots = useRosterStore((s) => s.bots);
   const failedRun = useSessionFailedRun(props.sessionId);
-  const queuedItems = useSessionQueued(props.sessionId);
+  const rawQueuedItems = useSessionQueued(props.sessionId);
+  const queuedItems = useMemo(
+    () => (props.activeRunId ? rawQueuedItems.filter((q) => q.runId !== props.activeRunId) : rawQueuedItems),
+    [props.activeRunId, rawQueuedItems],
+  );
   const lastNotifiedFailedRunRef = useRef<string | null>(null);
   const [editingQueuedRunId, setEditingQueuedRunId] = useState<string | null>(null);
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
@@ -658,6 +663,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           editableScheduleIds={editableScheduleIds}
           language={props.language}
           isStreaming={props.isStreaming}
+          activeRunId={liveRowIdentity?.runId}
           inlineAttentions={props.inlineAttentions}
           inlineAttentionOmitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
           onRespondAttention={props.onRespondAttention}
@@ -686,6 +692,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       centeredColumnStyle,
       editableScheduleIds,
       lastMessage,
+      liveRowIdentity?.runId,
       props.botId,
       props.inlineAttentions,
       props.inlineAttentionOmitThroughRunIds,

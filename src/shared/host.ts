@@ -190,6 +190,7 @@ export type SteerDeliveryResult =
       runId: string;
       messageId?: string;
       reason: SteerFallbackReason;
+      queued?: boolean;
     };
 
 export type TurnChangeIncompleteReason =
@@ -832,6 +833,7 @@ export interface Domains {
     text: string,
     attachmentIds?: string[],
     messageId?: string,
+    meta?: { replyToMessageId?: string; replyPreview?: string; location?: unknown },
   ): Item;
   resolveSteerContext?(run: Run, text: string): Promise<string | undefined> | string | undefined;
   tick?(now: number): void;

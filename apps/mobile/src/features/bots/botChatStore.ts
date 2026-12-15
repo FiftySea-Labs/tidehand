@@ -1366,6 +1366,7 @@ export function createBotChatController(
                 messageId?: string;
                 resolvedAttentionId?: string;
                 reason?: SteerFallbackReason | string;
+                queued?: boolean;
               }
             | undefined
           >('runs.steerActive', {
@@ -1399,6 +1400,7 @@ export function createBotChatController(
         delivery: 'queued',
         runId: sent.runId,
         resolvedAttentionId: sent.resolvedAttentionId,
+        ...(typeof sent.queued === 'boolean' ? { queued: sent.queued } : {}),
       });
       return typeof sent.messageId === 'string' ? { ...normalized, messageId: sent.messageId } : normalized;
     },

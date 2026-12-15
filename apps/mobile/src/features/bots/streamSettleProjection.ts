@@ -215,9 +215,13 @@ export function orderMobileBotMessagesByTurnAnchor(
 
   const byId = new Map<string, { msg: MobileChatMessage; pos: number }>();
   const primaryUserByRunId = new Map<string, { msg: MobileChatMessage; pos: number }>();
+  const resolvedPos: number[] = new Array(messages.length);
+  let runningPos = 0;
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i]!;
-    const pos = typeof msg.seq === 'number' ? msg.seq : i + 1;
+    const pos = typeof msg.seq === 'number' ? msg.seq : runningPos + 1;
+    runningPos = Math.max(runningPos, pos);
+    resolvedPos[i] = pos;
     byId.set(msg.id, { msg, pos });
     if (msg.role === 'user' && msg.runId && !msg.steered && !primaryUserByRunId.has(msg.runId)) {
       primaryUserByRunId.set(msg.runId, { msg, pos });
@@ -238,7 +242,7 @@ export function orderMobileBotMessagesByTurnAnchor(
   let prevPos = -Infinity;
 
   const entries = messages.map((msg, index) => {
-    const pos = typeof msg.seq === 'number' ? msg.seq : index + 1;
+    const pos = resolvedPos[index]!;
     let anchorPos = pos;
     let groupOrder = 0;
 

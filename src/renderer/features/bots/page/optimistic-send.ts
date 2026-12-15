@@ -196,7 +196,10 @@ export function isOptimisticBotEntryPersisted(
   if (!entry.serverMessageId && !entry.serverRunId) return false;
   for (let i = persisted.length - 1; i >= 0; i -= 1) {
     const msg = persisted[i]!;
-    if (entry.serverMessageId && msg.id === entry.serverMessageId) return true;
+    if (entry.serverMessageId) {
+      if (msg.id === entry.serverMessageId) return true;
+      continue;
+    }
     if (entry.serverRunId && msg.role === 'user' && msg.runId === entry.serverRunId) return true;
   }
   return false;

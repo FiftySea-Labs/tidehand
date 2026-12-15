@@ -45,9 +45,11 @@ import {
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import {
+  buildAttachmentLocalUriMap,
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
   shouldQueueBotSendOptimistically,
+  shouldTreatSteerFallbackAsQueued,
   upsertQueuedSessionRun,
 } from './botQueueSendHelpers';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
@@ -677,19 +679,16 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           });
           // Skip run registration / refresh if the entry was cancelled or host cleared mid-flight.
           if (durableOutbox.getEntry(entry.id)) {
-            const localUriById = new Map(
-              (entry.attachmentPreviews ?? [])
-                .filter((a) => Boolean(a.id && a.localUri))
-                .map((a) => [a.id, a.localUri!]),
-            );
-            registerSentRunAndRefresh(
-              activeCtrl,
-              hostId,
-              entry.botId,
-              entry.sessionId,
-              ack,
-              localUriById.size > 0 ? localUriById : undefined,
-            );
+            if (ack.queued === true && ack.runId && !ack.resolvedAttentionId) {
+              registerRunTarget(ack.runId, { kind: 'bot', botId: entry.botId, sessionId: entry.sessionId });
+              const label = resolveQueuedSendLabel(entry.text.trim(), entry.attachmentPreviews, entry.location);
+              setQueuedBySession((prev) =>
+                upsertQueuedSessionRun(prev, entry.sessionId, { runId: ack.runId!, text: label }),
+              );
+            } else {
+              const localUris = buildAttachmentLocalUriMap(entry.attachmentPreviews);
+              registerSentRunAndRefresh(activeCtrl, hostId, entry.botId, entry.sessionId, ack, localUris);
+            }
           }
           return ack;
         },
@@ -708,7 +707,9 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       durableOutbox,
       getActiveRpc,
       languageRef,
+      registerRunTarget,
       registerSentRunAndRefresh,
+      setQueuedBySession,
       syncSessionOutboxMessages,
     ],
   );
@@ -782,9 +783,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         ...(location ? { location } : {}),
         ...(cardAction ? { cardAction } : {}),
       };
-      const localUriById = new Map(
-        (attachmentPreviews ?? []).filter((a) => Boolean(a.id && a.localUri)).map((a) => [a.id, a.localUri!]),
-      );
+      const localUriById = buildAttachmentLocalUriMap(attachmentPreviews);
       if (optimisticQueueId) {
         setQueuedBySession((prev) =>
           upsertQueuedSessionRun(prev, sessionId, { runId: optimisticQueueId, text: queueLabel }),
@@ -1017,8 +1016,16 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         return res;
       }
       if (res.delivery === 'queued' && res.runId) {
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-        setQueuedBySession((prev) => upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: trimmed }));
+        const currentActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
+        if (shouldTreatSteerFallbackAsQueued(res, currentActive)) {
+          registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
+          setQueuedBySession((prev) => upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: trimmed }));
+        } else {
+          projectDeliveredUserTurn(res.runId, res.messageId);
+          if (hostId) {
+            registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, { runId: res.runId });
+          }
+        }
       }
       return res;
     },

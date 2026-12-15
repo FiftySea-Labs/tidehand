@@ -242,10 +242,7 @@ export function projectBotTranscriptWithStream(params: {
     };
   });
 
-  let nextSeq =
-    orderedTranscript.length > 0
-      ? (orderedTranscript[orderedTranscript.length - 1]!.seq ?? orderedTranscript.length)
-      : 0;
+  let nextSeq = 0;
   for (const msg of orderedTranscript) {
     if (msg.seq > nextSeq) nextSeq = msg.seq;
   }

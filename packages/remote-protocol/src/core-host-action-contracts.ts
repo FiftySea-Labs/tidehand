@@ -748,6 +748,7 @@ export interface CoreHostActionSchemaMap {
       runId?: string;
       messageId?: string;
       reason?: string;
+      queued?: boolean;
       resolvedAttentionId?: string;
     };
   };

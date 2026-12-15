@@ -435,3 +435,219 @@ test('restorePaused queued run does not block new immediate sends and materializ
     await cleanup();
   }
 });
+
+test('promoteQueuedToSteer preserves reply/location metadata, quotes replyPreview, and rejects cardAction', async () => {
+  const firstStarted = createDeferred();
+  const releaseFirst = createDeferred();
+  const steeredPrompts: string[] = [];
+
+  const { runtime, invoke, cleanup } = setupHarness({
+    async execute(execution) {
+      const prompt = execution.prepared.messages.at(-1)?.content ?? '';
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (prompt === 'Turn one') {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      execution.delta('OK');
+      return { text: 'OK' };
+    },
+    async steer(_runId, message) {
+      steeredPrompts.push(String(message.content ?? ''));
+      return 'steered';
+    },
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'SteerMetaBot', role: 'Helper' });
+    const r1 = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'sm-1',
+      text: 'Turn one',
+    });
+    await firstStarted.promise;
+
+    // Queued message with cardAction must NOT be promoted into plain-text steer.
+    const cardQueued = await invoke<{ runId: string; messageId: string; queued?: boolean }>('conversations.send', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'sm-card',
+      text: 'Confirm action',
+      cardAction: {
+        version: 1,
+        kind: 'a2ui',
+        surfaceId: 'surf-steer',
+        sourceComponentId: 'btn-1',
+        actionName: 'confirm',
+        actionLabel: 'Confirm action',
+      },
+    });
+    assert.equal(cardQueued.queued, true);
+    const cardPromote = await invoke<{ delivery: string; reason?: string }>('runs.promoteQueuedToSteer', {
+      runId: cardQueued.runId,
+    });
+    assert.equal(cardPromote.delivery, 'queued');
+    assert.equal(cardPromote.reason, 'STEER_UNSUPPORTED');
+    await invoke('runs.cancel', { runId: cardQueued.runId });
+
+    // Queued message with replyToMessageId + private mobile location must preserve all metadata on promote.
+    const metaQueued = await invoke<{ runId: string; messageId: string; queued?: boolean }>('conversations.send', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'sm-meta',
+      text: 'Please adjust this',
+      replyToMessageId: r1.messageId,
+      origin: { kind: 'remote_mobile' },
+      clientContext: {
+        source: 'mobile',
+        platform: 'ios',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        location: {
+          precision: 'city',
+          label: 'Shanghai',
+          capturedAt: new Date().toISOString(),
+        },
+      },
+    });
+    assert.equal(metaQueued.queued, true);
+    const promoted = await invoke<{ delivery: string; runId: string }>('runs.promoteQueuedToSteer', {
+      runId: metaQueued.runId,
+    });
+    assert.equal(promoted.delivery, 'steered');
+    assert.equal(promoted.runId, r1.runId);
+    assert.equal(steeredPrompts.length, 1);
+    assert.ok(
+      steeredPrompts[0]?.includes('Replying to earlier message: "Turn one"'),
+      'steered prompt must include reply quote context',
+    );
+
+    releaseFirst.resolve();
+    await runtime.runs.wait(r1.runId);
+
+    const page = await invoke<{ items: Message[] }>('conversations.page', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+    });
+    const steeredMsg = page.items.find((m) => m.id === metaQueued.messageId);
+    assert.ok(steeredMsg, 'promoted steered message must exist in transcript');
+    assert.equal(steeredMsg.steered, true);
+    assert.equal(steeredMsg.replyToMessageId, r1.messageId);
+    assert.equal(steeredMsg.replyPreview, 'Turn one');
+    assert.equal(steeredMsg.location?.label, 'Shanghai');
+
+    // Once R1 is settled, runs.steerActive fallback starts immediately with queued: false.
+    const afterSettle = await invoke<{ delivery: string; runId: string; queued?: boolean }>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'sm-after-settle',
+      text: 'Fresh turn after settle',
+    });
+    assert.equal(afterSettle.delivery, 'queued');
+    assert.equal(afterSettle.queued, false);
+    await runtime.runs.wait(afterSettle.runId);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('materializeDeferredUserMessageIfNeeded skips cancelling/cancelled runs and retry recovers unmaterialized failed deferred runs', async () => {
+  const { store, runtime, invoke, cleanup } = setupHarness({
+    async execute(execution) {
+      const prompt = execution.prepared.messages.at(-1)?.content ?? '';
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      execution.delta(`RECOVERED:${prompt}`);
+      return { text: `RECOVERED:${prompt}` };
+    },
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'RetryDeferredBot', role: 'Helper' });
+    const session = await invoke<{ id: string }>('conversations.create', { botId: bot.id, title: 'Retry' });
+
+    // Seed a deferred run that already failed before prepare() could materialize its user message.
+    const failedDeferredRun: Run = {
+      id: 'run-deferred-failed',
+      status: 'failed',
+      error: 'RESOURCE_CONFLICT',
+      lastSeq: 1,
+      createdAt: 1_000,
+      endedAt: 1_100,
+      text: '',
+      request: {
+        requestId: `conversation:${bot.id}:failed-deferred`,
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id },
+        input: {
+          text: 'Retry my deferred turn',
+          messageId: 'msg-deferred-failed',
+          deferredUserMessage: true,
+          location: {
+            precision: 'city',
+            label: 'Hangzhou',
+            capturedAt: new Date().toISOString(),
+          },
+        },
+      },
+    };
+    store.put('runs', failedDeferredRun);
+
+    // Direct call to materializeDeferredUserMessageIfNeeded on a cancelling/failed run must be a no-op.
+    const { materializeDeferredUserMessageIfNeeded } = await import('./bots/deferred-user-message');
+    const cancellingRun: Run = { ...failedDeferredRun, id: 'run-cancelling', status: 'cancelling' };
+    store.put('runs', cancellingRun);
+    let wroteMessage = false;
+    const didMaterialize = materializeDeferredUserMessageIfNeeded(
+      {
+        store,
+        getSession: () => {
+          throw new Error('must not be called');
+        },
+        writeMessage: () => {
+          wroteMessage = true;
+          throw new Error('must not be called');
+        },
+      },
+      bot.id,
+      session.id,
+      { ...cancellingRun, status: 'preparing' },
+    );
+    assert.equal(didMaterialize, false);
+    assert.equal(wroteMessage, false);
+
+    // Mark the synthetic cancelling run as cancelled so the session is idle before testing retry.
+    store.put('runs', { ...cancellingRun, status: 'cancelled', endedAt: 1_200 });
+
+    // Retrying the failed unmaterialized deferred run must NOT throw MESSAGE_NOT_FOUND, and must materialize U2 cleanly.
+    const retried = await invoke<{ runId: string; messageId: string; queued?: boolean }>('conversations.retry', {
+      botId: bot.id,
+      runId: failedDeferredRun.id,
+      requestId: 'retry-failed-deferred-1',
+    });
+    assert.equal(retried.messageId, 'msg-deferred-failed');
+    assert.equal(retried.queued, undefined);
+    await runtime.runs.wait(retried.runId);
+
+    const page = await invoke<{ items: Message[] }>('conversations.page', {
+      botId: bot.id,
+      sessionId: session.id,
+    });
+    assert.equal(page.items.length, 2);
+    assert.equal(page.items[0]?.seq, 1);
+    assert.equal(page.items[0]?.role, 'user');
+    assert.equal(page.items[0]?.id, 'msg-deferred-failed');
+    assert.equal(page.items[0]?.text, 'Retry my deferred turn');
+    assert.equal(page.items[0]?.location?.label, 'Hangzhou');
+    assert.equal(page.items[1]?.seq, 2);
+    assert.equal(page.items[1]?.role, 'assistant');
+    assert.ok(page.items[1]?.text.includes('label="Hangzhou"'), 'retried turn must inject persisted location context');
+    assert.ok(page.items[1]?.text.includes('Retry my deferred turn'));
+  } finally {
+    await cleanup();
+  }
+});

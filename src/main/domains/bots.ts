@@ -76,7 +76,7 @@ import {
   tryResolvePendingAskUserByMessage,
 } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
-import { rebindRetriedUserMessages } from './bots/deferred-user-message';
+import { appendSteeredBotMessage, startAndPersistBotSubmittedRun } from './bots/deferred-user-message';
 import {
   applySessionMarkRead,
   applySessionMarkUnread,
@@ -390,6 +390,7 @@ export function createBots(
             },
           );
       const oldMessageId = retry?.request.input?.messageId;
+      const existingSessionMsgs = retry ? sessionMessages(botId, session.id) : [];
       const { effectiveClientContext, persistedLocation } = messageLocation.finalizeSessionMobileLocation({
         clientContext,
         session,
@@ -397,8 +398,9 @@ export function createBots(
         hasAttachments: rawAttachments.length > 0,
         hasContextRefs: contextRefs.length > 0,
         retryMessageId: oldMessageId,
+        retryDeferredInput: retry?.request.input,
         isRetry: Boolean(retry),
-        existingMessages: () => sessionMessages(botId, session.id),
+        existingMessages: () => existingSessionMsgs,
       });
       const directReplyResult = tryHandleDirectReplyInSend(store, {
         requestedSession,
@@ -452,42 +454,38 @@ export function createBots(
       const runOrigin: Data | undefined = retry
         ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
         : explicitOrigin;
-      // Defer user message persistence when another non-paused run already owns this session so
-      // `U2` is materialized when `R2` actually starts (after `A1` settles), preventing `U1 -> U2 -> A1` seq inversion.
-      const deferUserMessage = !retry && hasBlockingRunForBotSession(store, botId, session.id);
-      const run = runs.start({
-        requestId: 'conversation:' + botId + ':' + key,
-        trigger: 'bot_message',
-        executor: { kind: 'bot', id: botId },
-        target: { sessionId: session.id },
-        input: {
-          text: messageText,
-          messageId,
-          ...(deferUserMessage ? { deferredUserMessage: true } : {}),
-          ...(deferUserMessage && persistedLocation ? { location: persistedLocation } : {}),
-          ...(contextRefs.length ? { contextRefs } : {}),
-          ...(cardAction ? { cardAction } : {}),
-          ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
-        },
-        ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
-        ...(modelOverride ? { modelOverride } : {}),
-        origin: runOrigin,
+      const retriedMessageExists = Boolean(
+        retry &&
+          typeof oldMessageId === 'string' &&
+          existingSessionMsgs.some((msg) => msg.id === oldMessageId && msg.role === 'user'),
+      );
+      const needsUserMessageWrite = !retry || !retriedMessageExists;
+      const deferUserMessage = needsUserMessageWrite && hasBlockingRunForBotSession(store, botId, session.id);
+      const run = startAndPersistBotSubmittedRun({
+        store,
+        runsStart: (req) => runs.start(req as Parameters<typeof runs.start>[0]),
+        session,
+        botId,
+        requestKey: key,
+        writeMessage,
+        existingSessionMsgs,
+        needsUserMessageWrite,
+        deferUserMessage,
+        messageId,
+        messageText,
+        boundAttachments,
+        contextRefs,
+        persistedLocation,
+        cardAction,
+        replyToMessageId: effectiveReplyToMessageId,
+        replyPreview,
+        modelOverride,
+        runOrigin,
+        retryRunId: retry?.id,
+        onRunCreated: effectiveClientContext
+          ? (runId) => setEphemeralRunClientContext(runId, effectiveClientContext)
+          : undefined,
       });
-      if (effectiveClientContext) setEphemeralRunClientContext(run.id, effectiveClientContext);
-      if (!retry) {
-        if (!deferUserMessage) {
-          writeMessage(session, 'user', messageText, {
-            id: messageId,
-            runId: run.id,
-            ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-            ...(persistedLocation ? { location: persistedLocation } : {}),
-            ...(cardAction ? { cardAction } : {}),
-            ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
-          });
-        }
-      } else {
-        rebindRetriedUserMessages(store, sessionMessages(botId, session.id), messageId, retry.id, run.id);
-      }
       const result = { sessionId: session.id, messageId, runId: run.id, ...(deferUserMessage ? { queued: true } : {}) };
       store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
       return result;
@@ -543,6 +541,7 @@ export function createBots(
           sessionId: previous.sessionId,
           messageId: previous.messageId,
           runId: previous.runId,
+          ...(previous.queued ? { queued: true } : {}),
           ...(previous.resolvedAttentionId ? { resolvedAttentionId: previous.resolvedAttentionId } : {}),
           deduped: true,
         };
@@ -1224,23 +1223,20 @@ export function createBots(
     body: string,
     attachmentIds?: string[],
     messageId?: string,
+    meta?: { replyToMessageId?: string; replyPreview?: string; location?: unknown },
   ) {
-    const written = store.transaction(() => {
-      active(botId);
-      const session = getSession(botId, sessionId, true);
-      const boundAttachments =
-        attachmentIds?.length && attachments ? attachments.bindToSession(botId, sessionId, attachmentIds) : [];
-      return writeMessage(session, 'user', body, {
-        ...(messageId ? { id: messageId } : {}),
-        runId,
-        steered: true,
-        ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-      });
-    });
-    const notify = () => extras?.onSessionChanged?.(botId, sessionId);
-    if (typeof store.afterCommit === 'function') store.afterCommit(notify);
-    else notify();
-    return written;
+    const bind = attachments
+      ? (b: string, s: string, ids: string[]) => attachments.bindToSession(b, s, ids)
+      : undefined;
+    const deps = {
+      store,
+      active,
+      getSession,
+      writeMessage,
+      bindAttachments: bind,
+      onSessionChanged: extras?.onSessionChanged,
+    };
+    return appendSteeredBotMessage(deps, botId, sessionId, runId, body, attachmentIds, messageId, meta);
   }
 
   /**
