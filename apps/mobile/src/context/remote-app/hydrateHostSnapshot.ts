@@ -105,6 +105,45 @@ export function getSubscribedBotSessionsSnapshot(): Map<string, string | undefin
   return snapshot;
 }
 
+const activeGroupViewStacks = new Map<string, Array<{ token: symbol; sessionId: string | undefined }>>();
+
+/**
+ * Tracks actively mounted mobile Group Chat screens with per-group reference stacks
+ * so reconnect and foreground catch-up restore `group:<id>:sessions` subscriptions
+ * and reload only viewed group sessions.
+ */
+export function registerActiveGroupViewSession(groupChatId: string, sessionId?: string): () => void {
+  if (!groupChatId) return () => {};
+  const token = Symbol(groupChatId);
+  const stack = activeGroupViewStacks.get(groupChatId) ?? [];
+  stack.push({ token, sessionId });
+  activeGroupViewStacks.set(groupChatId, stack);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current = activeGroupViewStacks.get(groupChatId);
+    if (!current) return;
+    const idx = current.findIndex((entry) => entry.token === token);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    }
+    if (current.length === 0) {
+      activeGroupViewStacks.delete(groupChatId);
+    }
+  };
+}
+
+export function getSubscribedGroupSessionsSnapshot(): Map<string, string | undefined> {
+  const snapshot = new Map<string, string | undefined>();
+  for (const [groupChatId, stack] of activeGroupViewStacks.entries()) {
+    if (stack.length > 0) {
+      snapshot.set(groupChatId, stack[stack.length - 1]!.sessionId);
+    }
+  }
+  return snapshot;
+}
+
 /**
  * Selects which BOT conversation snapshots to fetch after a host snapshot commit:
  * - On reconnect (`isReconnect: true`), skips sessions no longer subscribed by any active view

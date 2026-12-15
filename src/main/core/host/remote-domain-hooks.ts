@@ -1,4 +1,43 @@
+import type { Run } from '../../../shared/host';
+import { isInternalProactiveReflectionRun } from '../../domains/bots/run-lifecycle';
 import type { RemoteEventBus } from '../../remote/event-bus';
+
+const BOT_SESSION_BROADCAST_RUN_EVENTS = new Set([
+  'queued',
+  'preparing',
+  'started',
+  'resumed',
+  'steer_injected',
+  'settled',
+]);
+
+/**
+ * Returns true when a 1:1 BOT runtime event should emit a coalesced `sessions.changed`
+ * invalidation to remote clients so cross-device sends, resumes, steers, and settlements
+ * appear in real time while group-chat member runs and silent internal proactive
+ * reflection runs stay excluded.
+ */
+export function shouldEmitBotSessionsChangedForRunEvent(run: Pick<Run, 'request'>, eventType: string): boolean {
+  return (
+    run.request.executor.kind === 'bot' &&
+    run.request.trigger !== 'group_message' &&
+    !run.request.target.groupChatId &&
+    !isInternalProactiveReflectionRun(run) &&
+    BOT_SESSION_BROADCAST_RUN_EVENTS.has(eventType)
+  );
+}
+
+/**
+ * Returns true when a group-chat member BOT runtime event should emit a coalesced
+ * `group.sessions.changed` invalidation on `group:<groupChatId>:sessions`.
+ */
+export function shouldEmitGroupSessionsChangedForRunEvent(run: Pick<Run, 'request'>, eventType: string): boolean {
+  return (
+    run.request.trigger === 'group_message' &&
+    Boolean(run.request.target.groupChatId) &&
+    BOT_SESSION_BROADCAST_RUN_EVENTS.has(eventType)
+  );
+}
 
 export interface RemoteDomainHooks {
   botGroupsChanged?: () => void;

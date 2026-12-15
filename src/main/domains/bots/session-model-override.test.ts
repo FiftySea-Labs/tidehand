@@ -674,6 +674,7 @@ test('P0-3 & P1-5: clearing temporary override back to automaticDefaultSelection
     const tempOverrideConnId = autoDefaultConnId === connAuto.id ? connTemp.id : connAuto.id;
 
     // Set temporary override to the other connection -> emits onSessionChanged
+    changedSessions.length = 0;
     domains.handlers['conversations.setModelOverride']!({
       botId: bot.id,
       sessionId: sess.id,
@@ -688,12 +689,13 @@ test('P0-3 & P1-5: clearing temporary override back to automaticDefaultSelection
     assert.ok(receivedPrompts.at(-1)?.messages.some((m) => m.content.includes('TOPIC_ALPHA_123')));
 
     // Clear temporary override back to automatic default -> emits onSessionChanged again
+    changedSessions.length = 0;
     domains.handlers['conversations.setModelOverride']!({
       botId: bot.id,
       sessionId: sess.id,
       selection: null,
     });
-    assert.equal(changedSessions.length, 2);
+    assert.deepEqual(changedSessions, [{ botId: bot.id, sessionId: sess.id }]);
 
     // Turn 3: Back to automatic default -> MUST mark explicitModelSwitch, 0 approvals, preserve history!
     receivedPrompts.length = 0;

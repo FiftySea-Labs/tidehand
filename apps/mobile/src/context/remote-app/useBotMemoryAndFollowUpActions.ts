@@ -19,6 +19,8 @@ import type {
   MobileSessionContextSnapshot,
   MobileSideQuestionResult,
 } from '../../features/bots/controlAndInsightsStore';
+import { useRunStreamStore } from '../../stores/remoteStores';
+import { seedOptimisticActiveRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
 import type { RunTarget } from './types';
 
 export interface BotMemoryAndFollowUpDeps {
@@ -30,13 +32,21 @@ export interface BotMemoryAndFollowUpDeps {
     options?: { loadOlder?: boolean },
   ) => Promise<string | undefined>;
   registerRunTarget: (runId: string, target: RunTarget) => void;
+  refreshBotSessionPage?: (botId: string, sessionId: string) => Promise<void>;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
 }
 
 export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
-  const { getActiveRpc, refreshWorkspace, loadBotConversation, registerRunTarget, setConversationsByBot, chatCtrlRef } =
-    deps;
+  const {
+    getActiveRpc,
+    refreshWorkspace,
+    loadBotConversation,
+    registerRunTarget,
+    refreshBotSessionPage,
+    setConversationsByBot,
+    chatCtrlRef,
+  } = deps;
 
   const getBotMemory = useCallback(
     async (
@@ -334,19 +344,29 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       const rpc = getActiveRpc();
       if (!rpc) return;
       const reqId = `mob_fu_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const res = await rpc.invoke<{ runId?: string }>('followUps.respond', {
+      const res = await rpc.invoke<{ runId?: string; sessionId?: string }>('followUps.respond', {
         botId,
         id: followUp.id,
         expectedVersion: followUp.version,
         requestId: reqId,
         text,
       });
+      const targetSessionId =
+        typeof res?.sessionId === 'string' && res.sessionId.trim() ? res.sessionId.trim() : followUp.sessionId;
       if (res?.runId) {
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId: followUp.sessionId });
-        void rpc.subscribe([`run:${res.runId}`]).catch(() => {});
+        trackTriggeredBotRun({
+          rpc,
+          botId,
+          sessionId: targetSessionId,
+          runId: res.runId,
+          registerRunTarget,
+          clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
+          seedActiveRun: (rid, snap) => seedOptimisticActiveRun(chatCtrlRef.current, rid, snap),
+          refreshSessionPage: refreshBotSessionPage,
+        });
       }
     },
-    [getActiveRpc, registerRunTarget],
+    [chatCtrlRef, getActiveRpc, refreshBotSessionPage, registerRunTarget],
   );
 
   const ignoreFollowUp = useCallback(

@@ -184,16 +184,6 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     if (state) state.capabilities = capabilities;
   }
 
-  function subscribe(deviceId: string, sink: RemoteEventSink, topics: readonly RemoteTopic[]): RemoteTopic[] {
-    const state = getOrCreate(deviceId, sink);
-    const nextSize = new Set([...state.topics, ...topics]).size;
-    if (nextSize > MAX_TOPICS_PER_DEVICE) {
-      throw new RemoteProtocolError('SUBSCRIPTION_LIMIT_EXCEEDED', { max: MAX_TOPICS_PER_DEVICE });
-    }
-    for (const topic of topics) state.topics.add(topic);
-    return [...state.topics];
-  }
-
   function isRunTopicTerminal(topic: RemoteTopic): boolean {
     if (!topic.startsWith('run:')) return false;
     if (options?.isTopicTerminal) return options.isTopicTerminal(topic);
@@ -202,24 +192,76 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return !run || isTerminalRunStatus(run.status);
   }
 
+  function isEvictableSessionTopic(topic: RemoteTopic): boolean {
+    return (topic.startsWith('bot:') || topic.startsWith('group:')) && topic.endsWith(':sessions');
+  }
+
+  /**
+   * Lists topics eligible for eviction in priority order: oldest terminal `run:*`
+   * topics first, then oldest idle `bot:*:sessions` / `group:*:sessions` topics.
+   * Active `run:*` topics, core global topics, and any topic in `protectedTopics`
+   * are never returned.
+   */
+  function collectEvictableTopics(
+    state: DeviceSubscriptionState,
+    protectedTopics: ReadonlySet<RemoteTopic>,
+  ): RemoteTopic[] {
+    const terminalRuns: RemoteTopic[] = [];
+    const idleSessions: RemoteTopic[] = [];
+    for (const existing of state.topics) {
+      if (protectedTopics.has(existing)) continue;
+      if (existing.startsWith('run:') && isRunTopicTerminal(existing)) {
+        terminalRuns.push(existing);
+      } else if (isEvictableSessionTopic(existing)) {
+        idleSessions.push(existing);
+      }
+    }
+    return [...terminalRuns, ...idleSessions];
+  }
+
+  function subscribe(deviceId: string, sink: RemoteEventSink, topics: readonly RemoteTopic[]): RemoteTopic[] {
+    const state = getOrCreate(deviceId, sink);
+    const incomingSet = new Set(topics);
+    if (incomingSet.size > MAX_TOPICS_PER_DEVICE) {
+      throw new RemoteProtocolError('SUBSCRIPTION_LIMIT_EXCEEDED', { max: MAX_TOPICS_PER_DEVICE });
+    }
+    let newTopicCount = 0;
+    for (const topic of incomingSet) {
+      if (!state.topics.has(topic)) newTopicCount += 1;
+    }
+    const overflow = state.topics.size + newTopicCount - MAX_TOPICS_PER_DEVICE;
+    if (overflow > 0) {
+      const evictable = collectEvictableTopics(state, incomingSet);
+      if (evictable.length < overflow) {
+        throw new RemoteProtocolError('SUBSCRIPTION_LIMIT_EXCEEDED', { max: MAX_TOPICS_PER_DEVICE });
+      }
+      unsubscribe(deviceId, evictable.slice(0, overflow));
+    }
+    for (const topic of topics) {
+      if (state.topics.has(topic)) state.topics.delete(topic);
+      state.topics.add(topic);
+    }
+    return [...state.topics];
+  }
+
   /**
    * Best-effort host-side implicit subscription (e.g. auto-subscribing `run:<runId>`
    * after `conversations.send`). When at cap, evicts the oldest terminal `run:*` topic
-   * before dropping the subscription with a warning.
+   * first, then the oldest idle `bot:*:sessions` / `group:*:sessions` topic before
+   * dropping the subscription with a warning (never evicting active `run:*` or core topics).
    */
   function subscribeIfRoom(deviceId: string, topics: readonly RemoteTopic[]): RemoteTopic[] {
     const state = devices.get(deviceId);
     if (!state) return [];
+    const incomingSet = new Set(topics);
     for (const topic of topics) {
-      if (state.topics.has(topic)) continue;
+      if (state.topics.has(topic)) {
+        state.topics.delete(topic);
+        state.topics.add(topic);
+        continue;
+      }
       if (state.topics.size >= MAX_TOPICS_PER_DEVICE) {
-        let evicted: RemoteTopic | undefined;
-        for (const existing of state.topics) {
-          if (existing.startsWith('run:') && isRunTopicTerminal(existing)) {
-            evicted = existing;
-            break;
-          }
-        }
+        const evicted = collectEvictableTopics(state, incomingSet)[0];
         if (evicted) {
           unsubscribe(deviceId, [evicted]);
         } else {
@@ -586,8 +628,10 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (policy && !isOwnerPolicy(policy)) {
         const botMode = getBotGrantMode(policy, botId);
         if (!isBotReadable(botMode)) continue;
-        const sess = getSession();
-        if (sess && !canAccessSession(policy, botMode, sess)) continue;
+        if (sessionId && options?.store) {
+          const sess = getSession();
+          if (!sess || !canAccessSession(policy, botMode, sess)) continue;
+        }
       }
       let bucket = state.sessionCoalesce.get(topic);
       if (!bucket) {

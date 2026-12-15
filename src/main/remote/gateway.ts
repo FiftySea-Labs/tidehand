@@ -652,10 +652,75 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'memory.curateNow' ||
             action === 'proactive.runCheckNow' ||
             action === 'proactive.bootstrapNow' ||
+            action === 'proactive.feedbackAction' ||
+            action === 'attention.respond' ||
             action === 'remote.switchOfferRespond' ||
             action === 'inbox.batchAction')
         ) {
           const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
+          if (action === 'proactive.feedbackAction' || action === 'followUps.respond') {
+            const valBotId =
+              response.value && typeof response.value === 'object'
+                ? (response.value as { botId?: unknown }).botId
+                : undefined;
+            const targetBotId =
+              typeof valBotId === 'string' && valBotId.trim()
+                ? valBotId.trim()
+                : typeof sanitizedInput.botId === 'string' && sanitizedInput.botId.trim()
+                  ? sanitizedInput.botId.trim()
+                  : undefined;
+            if (targetBotId) {
+              autoTopics.push(`bot:${targetBotId}:sessions`);
+            }
+          }
+          if (action === 'remote.switchOfferRespond' && response.value && typeof response.value === 'object') {
+            const val = response.value as { botId?: unknown; runId?: unknown };
+            let targetBotId = typeof val.botId === 'string' && val.botId.trim() ? val.botId.trim() : undefined;
+            if (!targetBotId && typeof val.runId === 'string' && val.runId.trim()) {
+              const spawnedRun = deps.store.get<Run>(STORE_TABLES.runs, val.runId.trim());
+              if (spawnedRun?.request.executor.kind === 'bot' && spawnedRun.request.executor.id) {
+                targetBotId = spawnedRun.request.executor.id;
+              }
+            }
+            if (targetBotId) {
+              autoTopics.push(`bot:${targetBotId}:sessions`);
+            }
+          }
+          if (action === 'attention.respond') {
+            const attId =
+              typeof sanitizedInput.attentionId === 'string' && sanitizedInput.attentionId.trim()
+                ? sanitizedInput.attentionId.trim()
+                : undefined;
+            const attRecord = attId
+              ? deps.store.get<Item & { runId?: string; kind?: string; details?: Record<string, unknown> }>(
+                  STORE_TABLES.attention_requests,
+                  attId,
+                )
+              : undefined;
+            const runRecord =
+              typeof attRecord?.runId === 'string' && attRecord.runId.trim()
+                ? deps.store.get<Run>(STORE_TABLES.runs, attRecord.runId.trim())
+                : undefined;
+            const isNonBlockingInput = attRecord?.kind === 'input' && attRecord.details?.nonBlocking === true;
+            if (runRecord && (isOwnerPolicy(policy) || resolveRunAccess(deps.store, policy, runRecord).readable)) {
+              if (!isNonBlockingInput) {
+                autoTopics.push(`run:${runRecord.id}`);
+              }
+              if (runRecord.request.trigger === 'group_message' && runRecord.request.target.groupChatId) {
+                autoTopics.push(`group:${runRecord.request.target.groupChatId}:sessions`);
+              } else {
+                const effectiveBotId =
+                  runRecord.request.executor.kind === 'bot' && runRecord.request.executor.id
+                    ? runRecord.request.executor.id
+                    : typeof attRecord?.details?.rootBotId === 'string' && attRecord.details.rootBotId.trim()
+                      ? attRecord.details.rootBotId.trim()
+                      : undefined;
+                if (effectiveBotId) {
+                  autoTopics.push(`bot:${effectiveBotId}:sessions`);
+                }
+              }
+            }
+          }
           if (
             (action === 'flows.handoffToBot' || action === 'flows.retrospective.handoffToBot') &&
             response.value &&
@@ -668,8 +733,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
               autoTopics.push(`bot:${val.botId.trim()}:sessions`);
             }
           }
-          if (autoTopics.length > 0) {
-            eventBus.subscribeIfRoom(device.deviceId, autoTopics);
+          const authorizedAutoTopics = autoTopics.filter((topic) => {
+            if (topic.startsWith('run:') && !deps.store.get<Run>(STORE_TABLES.runs, topic.slice(4))) {
+              // Newly spawned run returned by this already-authorized RPC may not be persisted in stubbed
+              // or deferred stores; eventBus.emitRunEvent still enforces per-device resolveRunAccess.
+              return true;
+            }
+            return aclEnforcer.authorizeTopic(policy, topic);
+          });
+          if (authorizedAutoTopics.length > 0) {
+            eventBus.subscribeIfRoom(device.deviceId, authorizedAutoTopics);
           }
         }
       }

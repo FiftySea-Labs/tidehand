@@ -354,6 +354,7 @@ export function createDomains(
       watchersRef?.handlers['watchers.setEnabled']({ id: watcherId, enabled });
     },
     onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
+    onSessionChanged: options.onSessionChanged,
     ...(options.now ? { now: options.now } : {}),
   });
   const waits = createWaitsDomain(store, runs, bots, options.now);

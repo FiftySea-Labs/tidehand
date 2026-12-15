@@ -92,8 +92,8 @@ import {
 } from './bots/bot-deletion';
 import {
   assertPreparedBotSessionValid,
-  bumpSessionHistoryEpoch,
   commitBotConversationRewind,
+  deleteBotConversationMessage,
   editAndResendBotConversation,
   ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
@@ -355,10 +355,12 @@ export function createBots(
       replyToMessageId,
     });
 
-    return store.transaction(() => {
+    let replayed = false;
+    const committed = store.transaction(() => {
       const previous = store.get<ConversationRequest>('conversation_requests', botId + ':' + key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+        replayed = true;
         return {
           sessionId: previous.sessionId,
           messageId: previous.messageId,
@@ -491,6 +493,10 @@ export function createBots(
       store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
       return result;
     });
+    if (!replayed) {
+      extras?.onSessionChanged?.(botId, committed.sessionId);
+    }
+    return committed;
   }
 
   function submitChannelMessage(params: {
@@ -510,7 +516,8 @@ export function createBots(
     const rawText = optionalText(params.text, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
     if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
     const messageText = rawText ?? 'Please inspect the attached files.';
-    return store.transaction(() => {
+    let replayed = false;
+    const committed = store.transaction(() => {
       active(params.botId);
       const explicitSession = params.sessionId ? store.get<Session>('bot_sessions', params.sessionId) : undefined;
       const existing =
@@ -532,6 +539,7 @@ export function createBots(
       const previous = store.get<ConversationRequest>('conversation_requests', key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+        replayed = true;
         return {
           sessionId: previous.sessionId,
           messageId: previous.messageId,
@@ -609,6 +617,10 @@ export function createBots(
       store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
       return { ...result, deduped: false };
     });
+    if (!replayed) {
+      extras?.onSessionChanged?.(params.botId, committed.sessionId);
+    }
+    return committed;
   }
 
   function changeBot(input: Data, archived: boolean) {
@@ -685,6 +697,7 @@ export function createBots(
         removeSessionMemorySnapshots(store, sessionId);
       }
     },
+    onSessionChanged: extras?.onSessionChanged,
     now: nowMs,
   };
 
@@ -1059,27 +1072,7 @@ export function createBots(
         },
         input,
       ),
-    'conversations.deleteMessage': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        const messageId = text(input.messageId, 'messageId', 200);
-        active(botId);
-        const session = getSession(botId, sessionId, true);
-        ensureNoActiveRunForSession(sessionId);
-        const target = store.get<Message>('messages', messageId);
-        if (!target || target.botId !== botId || target.sessionId !== sessionId)
-          throw new HostError('MESSAGE_NOT_FOUND');
-        const { policy: delMsgPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
-        if (canCallerMutateBotMemory(delMsgPolicy, botId)) {
-          invalidateSources(botId, [messageId]);
-        }
-        invalidateCompactions(store, botId, [messageId]);
-        store.remove('messages', messageId);
-        bumpSessionHistoryEpoch(store, session, nowMs());
-        resetSessionRuntimeState(botId, sessionId);
-        return { messageId };
-      }),
+    'conversations.deleteMessage': (input) => deleteBotConversationMessage(conversationOpsDeps, input),
     'conversations.editAndResend': (input) => editAndResendBotConversation(conversationOpsDeps, input),
     'conversations.context': (input) => {
       const botId = text(input.botId, 'botId', 200);

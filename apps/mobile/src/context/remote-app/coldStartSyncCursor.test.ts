@@ -247,3 +247,22 @@ test('registerActiveBotViewSession uses per-bot stack so popping an overlay rest
     [{ botId: 'bot-1', sessionId: undefined }],
   );
 });
+
+test('registerActiveGroupViewSession maintains per-group LIFO view stacks for reconnect and foreground sync', async () => {
+  const { registerActiveGroupViewSession, getSubscribedGroupSessionsSnapshot } = await import('./hydrateHostSnapshot');
+
+  const releaseA = registerActiveGroupViewSession('grp-sync', 'gsess-a');
+  assert.equal(getSubscribedGroupSessionsSnapshot().get('grp-sync'), 'gsess-a');
+
+  const releaseB = registerActiveGroupViewSession('grp-sync', 'gsess-b');
+  assert.equal(getSubscribedGroupSessionsSnapshot().get('grp-sync'), 'gsess-b');
+
+  releaseB();
+  assert.equal(getSubscribedGroupSessionsSnapshot().get('grp-sync'), 'gsess-a');
+
+  releaseB();
+  assert.equal(getSubscribedGroupSessionsSnapshot().get('grp-sync'), 'gsess-a');
+
+  releaseA();
+  assert.equal(getSubscribedGroupSessionsSnapshot().has('grp-sync'), false);
+});

@@ -13,6 +13,7 @@ import type {
   MobileBotSummary,
   MobileChatMessage,
   MobileConversationItem,
+  MobileHydratedActiveRun,
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import { deriveLiveFailedRunTriggerFields } from '../../features/bots/failedTurnRecovery';
@@ -49,6 +50,7 @@ import {
   useRunStreamStore,
 } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { catchUpAndReconcileRun } from './activeRunSyncHelpers';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
@@ -60,14 +62,24 @@ export interface HostTopicEventContext {
   attCtrl: ReturnType<typeof createAttentionController> | undefined;
   activeHostRef: { current: PairedHostCredential | null };
   poolRef: { current: ReturnType<typeof createMultiHostPool> | null };
+  activeBotSessionRef?: { current: Map<string, string> };
   activeGroupSessionRef: { current: Map<string, string> };
   pageEtagBySessionRef: { current: Map<string, string> };
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
   workspaceCache: WorkspaceFrameCache;
   hostAccessRevisions?: HostAccessRevisionTracker;
   modelCatalogCache?: HostAccessRevisionCache<MobileModelCatalog>;
+  hydrateBotActiveRuns?: (
+    botId: string,
+    activeRuns: readonly MobileHydratedActiveRun[] | undefined,
+    fallbackSessionId?: string,
+    rpcOverride?: RemoteRpcClient | null,
+  ) => void;
+  deleteBatchedRun?: (runId: string) => void;
+  reconcileCaughtTerminalRun?: (runId: string, caught: MobileActiveRunStream) => void;
   setEffectiveAcl: (v: EffectiveAclView | null) => void;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
+  setProjectedBotConversations?: (botId: string, incoming: MobileConversationItem[]) => void;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
   setFlows: (v: MobileFlowSummary[]) => void;
   setSchedules: (v: MobileScheduleSummary[]) => void;
@@ -182,6 +194,109 @@ export function handleInboxChangedTopicEvent(
       .catch(() => {});
   }
   return true;
+}
+
+export function handleBotSessionsChangedTopicEvent(
+  ctx: HostTopicEventContext,
+  ev: { topic: string; type: string; payload: Record<string, unknown> },
+): void {
+  const payloadBotId =
+    typeof ev.payload.botId === 'string' && ev.payload.botId ? ev.payload.botId : (ev.topic.split(':')[1] ?? '');
+  if (!payloadBotId) return;
+  const payloadSessionIds = Array.isArray(ev.payload.sessionIds)
+    ? ev.payload.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
+    : [];
+  const trackedSid = ctx.activeBotSessionRef?.current.get(payloadBotId);
+  const sessionIdsToReload = new Set<string>(payloadSessionIds);
+  if (trackedSid) sessionIdsToReload.add(trackedSid);
+
+  void ctx.rpc
+    .invoke<MobileConversationItem[]>('conversations.list', { botId: payloadBotId })
+    .then((nextSessions) => {
+      if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+      const list = Array.isArray(nextSessions) ? nextSessions : [];
+      ctx.setProjectedBotConversations?.(payloadBotId, list);
+      const anySessionRunning = list.some(
+        (s) => s.runtimeSummary?.state === 'running' || s.runtimeSummary?.state === 'awaiting',
+      );
+      if (!anySessionRunning) {
+        useRunStreamStore.getState().removeActiveEntityRunByEntity('bot', payloadBotId);
+      }
+      if (sessionIdsToReload.size === 0 && list[0]) {
+        sessionIdsToReload.add(list[0].id);
+      }
+      const activeBySession = useRunStreamStore.getState().activeRunsBySession;
+      for (const sid of sessionIdsToReload) {
+        const sessionMeta = list.find((s) => s.id === sid);
+        const runtimeState = sessionMeta?.runtimeSummary?.state;
+        const looksRunning = runtimeState === 'running' || runtimeState === 'awaiting';
+        if (looksRunning && !isRunStatusActive(activeBySession[sid]?.status)) {
+          void ctx.chatCtrl
+            .openBot(payloadBotId, sid)
+            .then((opened) => {
+              if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+              if (opened.activeRuns) {
+                ctx.hydrateBotActiveRuns?.(payloadBotId, opened.activeRuns, sid, ctx.rpc);
+              }
+              if (opened.latestFailedRun !== undefined) {
+                useRunStreamStore.getState().setSessionFailedRun(sid, opened.latestFailedRun);
+              }
+              if (opened.page) {
+                if (opened.page.etag) ctx.pageEtagBySessionRef.current.set(sid, opened.page.etag);
+                ctx.nextBeforeSeqRef.current[sid] = opened.page.nextBeforeSeq;
+                ctx.setHasMoreBySession((prev) => ({ ...prev, [sid]: opened.page!.hasMore }));
+                ctx.setProjectedSessionMessages(sid, opened.page.messages);
+                ctx.runPageCacheWrite(ctx.hostId, () =>
+                  ctx.workspaceCache.saveSessionSnapshot(ctx.hostId, {
+                    botId: payloadBotId,
+                    sessionId: sid,
+                    title: sessionMeta?.title,
+                    lastSeq: opened.page!.messages.at(-1)?.seq ?? 0,
+                    updatedAt: Date.now(),
+                    messages: toCacheableMessages(opened.page!.messages),
+                  }),
+                );
+              }
+            })
+            .catch(() => {});
+          continue;
+        }
+        const localActiveRun = activeBySession[sid];
+        if (sessionMeta && !looksRunning && localActiveRun && isRunStatusActive(localActiveRun.status)) {
+          void catchUpAndReconcileRun({
+            runId: localActiveRun.runId,
+            hostId: ctx.hostId,
+            chatCtrl: ctx.chatCtrl,
+            getCurrentHostId: () => ctx.activeHostRef.current?.hostId,
+            deleteBatchedRun: ctx.deleteBatchedRun,
+            reconcileCaughtTerminalRun: ctx.reconcileCaughtTerminalRun,
+          }).catch(() => {});
+        }
+        const prevEtag = ctx.pageEtagBySessionRef.current.get(sid);
+        void ctx.chatCtrl
+          .loadPage(payloadBotId, sid, undefined, 30, prevEtag)
+          .then((page) => {
+            if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+            if (page.etag) ctx.pageEtagBySessionRef.current.set(sid, page.etag);
+            if (page.unchanged) return;
+            ctx.nextBeforeSeqRef.current[sid] = page.nextBeforeSeq;
+            ctx.setHasMoreBySession((prev) => ({ ...prev, [sid]: page.hasMore }));
+            ctx.setProjectedSessionMessages(sid, page.messages);
+            ctx.runPageCacheWrite(ctx.hostId, () =>
+              ctx.workspaceCache.saveSessionSnapshot(ctx.hostId, {
+                botId: payloadBotId,
+                sessionId: sid,
+                title: sessionMeta?.title,
+                lastSeq: page.messages.at(-1)?.seq ?? 0,
+                updatedAt: Date.now(),
+                messages: toCacheableMessages(page.messages),
+              }),
+            );
+          })
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
 }
 
 export function handleGroupSessionsChangedTopicEvent(
