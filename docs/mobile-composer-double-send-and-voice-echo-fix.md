@@ -2,12 +2,12 @@
 
 ## Background
 
-A real-world iOS incident on TideHand Mobile (2026-12-15, BOT `阿斗`, iPhone over Relay) produced two consecutive assistant replies after the user asked a single news question. Forensic inspection of `workspace.sqlite` and host logs revealed that the mobile client submitted two distinct `conversations.send` requests **145 ms apart**:
+A real-world iOS incident on TideHand Mobile (2026-12-15, iPhone over Relay) produced two consecutive assistant replies after the user asked a single news question. Forensic inspection of `workspace.sqlite` and host logs revealed that the mobile client submitted two distinct `conversations.send` requests **145 ms apart**:
 
-1. `14:30:48.995` (`req-mxobotcz-dwgzwozt`): `"帮我看看最新"` (6 chars, incomplete prefix)
-2. `14:30:49.140` (`req-mxoboth0-qby6jqic`): `"帮我看看最新的新闻"` (9 chars, exact prefix + 3 trailing chars)
+1. `t0` (`req-<t0>-<rand1>`): `"帮我看看最新"` (6 chars, incomplete prefix)
+2. `t0 + 145ms` (`req-<t0+145ms>-<rand2>`): `"帮我看看最新的新闻"` (9 chars, exact prefix + 3 trailing chars)
 
-Because the first `conversations.send` RPC took 569 ms on the host (`isStreaming` remained `false` on mobile during that window), the second submission bypassed `steerOrQueue` and created a second independent queued Run (`ff2c9907`), executing two full agent runs back-to-back (3m 38s wall time, ~683k tokens total) and leaving two consecutive assistant responses in the transcript.
+Because the first `conversations.send` RPC took 569 ms on the host (`isStreaming` remained `false` on mobile during that window), the second submission bypassed `steerOrQueue` and created a second independent queued Run, executing two full agent runs back-to-back and leaving two consecutive assistant responses in the transcript.
 
 Source-code verification identified three compounding defects across Mobile 1:1 BOT and Group Chat composers:
 

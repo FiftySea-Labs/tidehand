@@ -226,3 +226,69 @@ test('createVoiceDictationController stops active session on Send, drops late tr
   assert.equal(pendingCtrl.isListening(), false);
   assert.deepEqual(transcripts, ['帮我看看最新']);
 });
+
+test('createVoiceDictationController handles synchronous start error and prevents stale gen1 permission from stopping gen2', async () => {
+  const { createVoiceDictationController, startSystemVoiceDictation } = await import('./voiceInput');
+
+  // 1. Synchronous native error during start() must not stick controller in listening=true.
+  const listeningStates: boolean[] = [];
+  const errors: string[] = [];
+  const syncErrCtrl = createVoiceDictationController({
+    onListeningChange: (next) => listeningStates.push(next),
+    startDictation: async (opts) => {
+      opts.onEnd?.();
+      opts.onError?.({ error: 'audio-capture', message: 'Audio session busy' });
+      return { mode: 'native', stop() {} };
+    },
+  });
+  await syncErrCtrl.toggle({
+    language: 'zh-CN',
+    onTranscript: () => {},
+    onError: (err) => errors.push(err instanceof Error ? err.message : (err.error ?? '')),
+  });
+  assert.equal(syncErrCtrl.isListening(), false);
+  assert.deepEqual(listeningStates, []);
+  assert.deepEqual(errors, ['audio-capture']);
+
+  // 2. toggle -> stop -> toggle: stale gen1 permission resolving late must abort via shouldAbort
+  // without calling global nativeMod.start() or nativeMod.stop() on active gen2.
+  const permResolvers: Array<(perm: { granted: boolean }) => void> = [];
+  const nativeCalls: string[] = [];
+  activeMockSpeechModule = {
+    isRecognitionAvailable: () => true,
+    requestPermissionsAsync: () =>
+      new Promise((resolve) => {
+        permResolvers.push(resolve);
+      }),
+    start: () => {
+      nativeCalls.push('start');
+    },
+    stop: () => {
+      nativeCalls.push('stop');
+    },
+    addListener: () => ({ remove: () => {} }),
+  };
+
+  const crossGenCtrl = createVoiceDictationController({
+    onListeningChange: () => {},
+    startDictation: startSystemVoiceDictation,
+  });
+
+  const gen1Promise = crossGenCtrl.toggle({ language: 'zh-CN', onTranscript: () => {} });
+  await Promise.resolve();
+  crossGenCtrl.stop();
+  const gen2Promise = crossGenCtrl.toggle({ language: 'zh-CN', onTranscript: () => {} });
+  await Promise.resolve();
+
+  // Gen 2 permission resolves first and starts listening.
+  permResolvers[1]!({ granted: true });
+  await gen2Promise;
+  assert.equal(crossGenCtrl.isListening(), true);
+  assert.deepEqual(nativeCalls, ['start']);
+
+  // Gen 1 permission resolves late: MUST abort cleanly without touching nativeMod.
+  permResolvers[0]!({ granted: true });
+  await gen1Promise;
+  assert.equal(crossGenCtrl.isListening(), true);
+  assert.deepEqual(nativeCalls, ['start']);
+});

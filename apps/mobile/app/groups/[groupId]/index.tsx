@@ -201,12 +201,6 @@ export default function GroupChatScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    voiceCtrlRef.current?.stop();
-    sendGateRef.current?.reset();
-    postSendGuardRef.current?.disarm();
-  }, [decodedId, sessionId]);
-
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const memberBots = useMemo(
     () =>
@@ -252,6 +246,18 @@ export default function GroupChatScreen() {
   );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const prevScopeRef = useRef({ groupId: decodedId, sessionId: activeSessionId });
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { groupId: decodedId, sessionId: activeSessionId };
+    if (prev.groupId === decodedId && prev.sessionId === activeSessionId) return;
+    // Initial binding from undefined -> loaded/default session for the same group must NOT
+    // clear freshly armed send guards or interrupt active voice dictation.
+    if (prev.groupId === decodedId && !prev.sessionId && activeSessionId) return;
+    voiceCtrlRef.current?.stop();
+    sendGateRef.current?.reset();
+    postSendGuardRef.current?.disarm();
+  }, [decodedId, activeSessionId]);
   const draftKey = useMemo(
     () => (decodedId ? makeGroupDraftKey(decodedId, activeSessionId) : ''),
     [decodedId, activeSessionId],
@@ -303,6 +309,7 @@ export default function GroupChatScreen() {
   function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';
     if (cmd.id === 'new') {
+      voiceCtrlRef.current?.stop();
       setDraft('');
       composerKit.clearComposerState();
       if (decodedId) {
@@ -439,8 +446,6 @@ export default function GroupChatScreen() {
           getCurrentDraft: () => draftRef.current,
           getCurrentTrayRefCount: () => trayContextRefsCountRef.current,
           restoreComposer: (snap) => {
-            sendGate.rollback(gateDecision.token);
-            postSendGuardRef.current?.disarm();
             draftRef.current = snap.draft;
             trayContextRefsCountRef.current = snap.trayContextRefs.length;
             composerKit.restoreComposerState(snap.draft, snap.trackedMentions, snap.trayContextRefs);
@@ -459,8 +464,9 @@ export default function GroupChatScreen() {
             );
           },
           onError: (err) => {
-            sendGate.rollback(gateDecision.token);
-            postSendGuardRef.current?.disarm();
+            if (sendGate.rollback(gateDecision.token)) {
+              postSendGuardRef.current?.disarm();
+            }
             flashNotice(formatRemoteErrorMessage(err, language));
           },
         });

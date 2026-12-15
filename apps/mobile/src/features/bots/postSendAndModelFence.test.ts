@@ -151,9 +151,13 @@ test('createPostSendClearGuard suppresses CJK dictation/Pinyin tail flushes whil
   nowMs = 20_260;
   assert.equal(guard.shouldSuppressChange('帮我看看最新的新闻报道和解读'), true);
 
-  // Trailing unconfirmed ASCII Pinyin marked text committed on Send ("帮我看看zuixin" -> "帮我看看最新").
+  // Trailing unconfirmed ASCII Pinyin marked text committed on Send (including iOS spaced syllables).
   assert.equal(isLikelyPostSendEcho('帮我看看zuixin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看 zui xin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看zui xin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看最新 de xin wen', '帮我看看最新的新闻'), true);
   assert.equal(isLikelyPostSendEcho('帮我看看zuixin', '完全不同的新问题'), false);
+  assert.equal(isLikelyPostSendEcho('帮我看看 zui xin', '完全不同的新问题'), false);
 
   // 1-character message safety: "好" followed immediately by "好的，谢谢" must NOT be suppressed.
   nowMs = 22_000;
@@ -197,13 +201,23 @@ test('createSendSubmissionGate blocks re-entrancy, 145ms bounce, and post-send e
   assert.equal(distinct.allowed, true);
   gate.finishCommit();
 
-  // 5. Failed send rollback clears cooldown immediately so manual retry succeeds at 0ms elapsed.
+  // 5. Failed send rollback clears cooldown immediately and returns true only for the latest token.
   if (distinct.allowed) {
-    gate.rollback(distinct.token);
+    assert.equal(gate.rollback(first.allowed ? first.token : -1), false);
+    assert.equal(gate.rollback(distinct.token), true);
   }
   assert.equal(gate.beginCommit(), true);
   const retried = gate.commitPayload({ text: '顺便查下今天的天气' });
   assert.equal(retried.allowed, true);
+  gate.finishCommit();
+
+  // Stale rollback from an earlier token must NOT clear cooldown for the newer committed send.
+  if (distinct.allowed) {
+    assert.equal(gate.rollback(distinct.token), false);
+  }
+  nowMs = 30_650;
+  assert.equal(gate.beginCommit(), true);
+  assert.deepEqual(gate.commitPayload({ text: '紧随其后' }), { allowed: false, reason: 'cooldown' });
   gate.finishCommit();
 
   // 6. Extras (attachment/location) after 350ms cooldown bypass text-echo rejection.

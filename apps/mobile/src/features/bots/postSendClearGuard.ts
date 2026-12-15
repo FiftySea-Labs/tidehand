@@ -5,7 +5,10 @@ export interface PostSendClearGuard {
 }
 
 const MAX_POST_SEND_PREFIX_TAIL_CHARS = 16;
-const CJK_PREFIX_WITH_ASCII_TAIL_RE = /^([\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af][^\n]*?)[a-z']+$/i;
+// Matches a CJK prefix followed by 1..6 unconfirmed ASCII Pinyin syllables (with optional
+// spaces/apostrophes inserted by iOS Chinese keyboards, e.g. "帮我看看 zui xin").
+const CJK_PREFIX_WITH_ASCII_TAIL_RE =
+  /^([\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af][^\n]*?[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af\u3000-\u303f\uff00-\uffef])\s*([a-z']+(?:\s+[a-z']+){0,5})$/i;
 
 function normalizeWords(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -133,8 +136,12 @@ export interface SendSubmissionGate {
   }): { allowed: true; token: number } | { allowed: false; reason: SendSubmissionBlockReason };
   /** Releases the synchronous commit lock once composer clearing and dispatch handoff start. */
   finishCommit(): void;
-  /** Clears cooldown & echo memory if the committed send fails and rolls back into the composer. */
-  rollback(token: number): void;
+  /**
+   * Clears cooldown & echo memory if the committed send fails and rolls back into the composer.
+   * Returns `true` only when `token` matches the latest committed send so stale async failures
+   * never disarm a newer send's guards.
+   */
+  rollback(token: number): boolean;
   /** Resets all state (used when switching BOT/Group/Session). */
   reset(): void;
 }
@@ -190,12 +197,14 @@ export function createSendSubmissionGate(options?: {
       committing = false;
     },
 
-    rollback(token: number): void {
+    rollback(token: number): boolean {
       if (token > 0 && token === lastCommittedToken) {
         lastCommittedToken = 0;
         lastCommittedAt = 0;
         lastCommittedText = '';
+        return true;
       }
+      return false;
     },
 
     reset(): void {

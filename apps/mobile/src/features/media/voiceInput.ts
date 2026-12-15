@@ -33,6 +33,8 @@ export async function startSystemVoiceDictation(options: {
   onTranscript: (text: string) => void;
   onEnd?: () => void;
   onError?: (err: VoiceDictationErrorEvent) => void;
+  /** Optional cancellation probe checked after async permission prompt before touching the global native recognizer. */
+  shouldAbort?: () => boolean;
 }): Promise<VoiceDictationSession> {
   const nativeMod = requireOptionalNativeModule<SpeechRecognitionNativeModule>('ExpoSpeechRecognition');
   if (!nativeMod || typeof nativeMod.start !== 'function') {
@@ -59,9 +61,22 @@ export async function startSystemVoiceDictation(options: {
 
   if (typeof nativeMod.requestPermissionsAsync === 'function') {
     const perm = await nativeMod.requestPermissionsAsync();
+    if (options.shouldAbort?.()) {
+      return {
+        mode: 'native',
+        stop() {},
+      };
+    }
     if (!perm?.granted) {
       throw new Error('MICROPHONE_PERMISSION_DENIED');
     }
+  }
+
+  if (options.shouldAbort?.()) {
+    return {
+      mode: 'native',
+      stop() {},
+    };
   }
 
   let finished = false;
@@ -204,20 +219,24 @@ export function createVoiceDictationController(options: {
       options.onBeforeStart?.();
       starting = true;
       const myGen = ++generation;
+      let settled = false;
       try {
         const session = await startDictation({
           language: params.language,
+          shouldAbort: () => disposed || generation !== myGen,
           onTranscript: (text) => {
             if (disposed || generation !== myGen) return;
             params.onTranscript(text);
           },
           onEnd: () => {
             if (generation !== myGen) return;
+            settled = true;
             activeSession = null;
             setListeningState(false);
           },
           onError: (err) => {
             if (generation !== myGen) return;
+            settled = true;
             activeSession = null;
             setListeningState(false);
             params.onError?.(err);
@@ -225,6 +244,9 @@ export function createVoiceDictationController(options: {
         });
         if (disposed || generation !== myGen) {
           session.stop();
+          return;
+        }
+        if (settled) {
           return;
         }
         if (session.mode === 'keyboard_fallback') {

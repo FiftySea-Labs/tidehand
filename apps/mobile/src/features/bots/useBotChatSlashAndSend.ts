@@ -133,10 +133,18 @@ export function useBotChatSlashAndSend(params: {
     sendGateRef.current = createSendSubmissionGate();
   }
 
+  const prevScopeRef = useRef({ botId, sessionId: resolvedSessionId });
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { botId, sessionId: resolvedSessionId };
+    if (prev.botId === botId && prev.sessionId === resolvedSessionId) return;
+    // Initial binding from undefined -> newly created/loaded session for the same BOT must NOT
+    // clear freshly armed send guards or interrupt active voice dictation.
+    if (prev.botId === botId && !prev.sessionId && resolvedSessionId) return;
+    stopVoiceDictation?.();
     sendGateRef.current?.reset();
     postSendGuard.disarm();
-  }, [botId, resolvedSessionId, postSendGuard]);
+  }, [botId, resolvedSessionId, postSendGuard, stopVoiceDictation]);
 
   async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
     if (!botId) return;
@@ -145,11 +153,13 @@ export function useBotChatSlashAndSend(params: {
       if (keepDraft) {
         composerKit.dismissPalette();
       } else {
+        stopVoiceDictation?.();
         setDraft('');
         composerKit.clearComposerState();
       }
     };
     if (cmdId === 'new') {
+      stopVoiceDictation?.();
       setDraft('');
       composerKit.clearComposerState();
       const created = await createBotConversation(botId).catch(() => undefined);
@@ -259,12 +269,18 @@ export function useBotChatSlashAndSend(params: {
     };
 
     try {
-      // Synchronously stop active voice dictation so late native interim/final transcripts
-      // cannot repopulate the cleared composer after Send.
+      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
+      const isExecutableSlash = Boolean(slashInvocation && readyAttachmentIds.length === 0);
+      if (!canSend && !isExecutableSlash) {
+        releaseCommit();
+        return;
+      }
+
+      // Synchronously stop active voice dictation only once a real send or slash command
+      // is confirmed, so tapping an empty Send button never interrupts ongoing dictation.
       stopVoiceDictation?.();
 
-      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
-      if (slashInvocation && readyAttachmentIds.length === 0) {
+      if (isExecutableSlash && slashInvocation) {
         releaseCommit();
         await executeSlashCommand(slashInvocation.id, slashInvocation.arg);
         return;
@@ -279,10 +295,6 @@ export function useBotChatSlashAndSend(params: {
       if (isStreaming && !canSend && activeStreamRunId) {
         releaseCommit();
         await cancelRun(activeStreamRunId);
-        return;
-      }
-      if (!canSend) {
-        releaseCommit();
         return;
       }
 
@@ -402,8 +414,9 @@ export function useBotChatSlashAndSend(params: {
           }
         }
       } catch (sendErr) {
-        sendGate.rollback(gateDecision.token);
-        postSendGuard?.disarm();
+        if (sendGate.rollback(gateDecision.token)) {
+          postSendGuard?.disarm();
+        }
         if (committedDraftText) {
           setSendCommitState((prev) => ({ seq: prev.seq + 1, text: '' }));
         }
