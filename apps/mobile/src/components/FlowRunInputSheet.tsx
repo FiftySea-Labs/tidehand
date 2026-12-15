@@ -9,7 +9,7 @@ import {
   type MobileFlowInputField,
   type MobileFlowSummary,
 } from '../features/flows/flowStore';
-import { readPickedFileBytes, selectDocumentFile, selectPhotoFromLibrary } from '../features/media/pickerClient';
+import { pickAndUploadFlowInputFile } from '../features/media/pickAndUploadFlowInput';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -93,20 +93,19 @@ export function FlowRunInputSheet(props: {
     if (!flow || uploadingFieldName) return;
     setSubmitError(null);
     try {
-      const picked = field.type === 'image' ? await selectPhotoFromLibrary() : await selectDocumentFile();
-      if (!picked) return;
-      setUploadingFieldName(field.name);
-      const bytes = await readPickedFileBytes(picked.uri);
-      const uploaded = await props.onUploadAttachment(
-        { kind: 'flow', id: flow.id },
-        { name: picked.name, mimeType: picked.mimeType, bytes },
-      );
+      const uploaded = await pickAndUploadFlowInputFile({
+        field,
+        flowId: flow.id,
+        onUploadStart: () => setUploadingFieldName(field.name),
+        uploadAttachment: props.onUploadAttachment,
+      });
+      if (!uploaded) return;
       if (field.multiple) {
-        const nextList = [...(uploadedNamesByField[field.name] ?? []), { id: uploaded.id, name: uploaded.name }];
+        const nextList = [...(uploadedNamesByField[field.name] ?? []), uploaded];
         setUploadedNamesByField((prev) => ({ ...prev, [field.name]: nextList }));
         setFormValues((prev) => ({ ...prev, [field.name]: nextList.map((item) => item.id) }));
       } else {
-        setUploadedNamesByField((prev) => ({ ...prev, [field.name]: [{ id: uploaded.id, name: uploaded.name }] }));
+        setUploadedNamesByField((prev) => ({ ...prev, [field.name]: [uploaded] }));
         setFormValues((prev) => ({ ...prev, [field.name]: uploaded.id }));
       }
       setFieldErrors((prev) => {

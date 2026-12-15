@@ -38,6 +38,8 @@ function InlineAttachmentImageTile(props: {
   const payload = createHostQuery<AttachmentReadPayload>('attachments.read', () => ({
     owner: props.owner,
     attachmentId: props.attachment.id,
+    variant: 'preview',
+    maxEdge: props.single ? 1024 : 512,
   }));
 
   createKeyedEffect(

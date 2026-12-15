@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import type { VideoViewProps } from 'expo-video';
+import { isIosUnsupportedVideoFormat } from '../../features/media/nativeFileIo';
 import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
@@ -39,8 +40,9 @@ function NativeExpoVideoStage(props: {
   compact?: boolean;
   onShare: () => void;
 }) {
-  const { expoVideo, uri, name, language, compact = false, onShare } = props;
+  const { expoVideo, uri, name, mimeType, language, compact = false, onShare } = props;
   const { theme } = useMobileTheme();
+  const isIosUnsupported = Platform.OS === 'ios' && isIosUnsupportedVideoFormat(name || uri, mimeType);
   const [status, setStatus] = useState<'idle' | 'loading' | 'readyToPlay' | 'error'>('loading');
   const [showBuffering, setShowBuffering] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -60,7 +62,11 @@ function NativeExpoVideoStage(props: {
     const sub = player.addListener('statusChange', (payload) => {
       setStatus(payload.status);
       if (payload.status === 'error') {
-        setErrorMessage(payload.error?.message || tMobile(language, 'mobile.media.videoLoadFailed'));
+        setErrorMessage(
+          isIosUnsupported
+            ? tMobile(language, 'mobile.media.videoUnsupportedFormatIos')
+            : payload.error?.message || tMobile(language, 'mobile.media.videoLoadFailed'),
+        );
       } else {
         setErrorMessage(null);
       }
@@ -69,7 +75,11 @@ function NativeExpoVideoStage(props: {
     if (player.status) {
       setStatus(player.status);
       if (player.status === 'error') {
-        setErrorMessage(tMobile(language, 'mobile.media.videoLoadFailed'));
+        setErrorMessage(
+          isIosUnsupported
+            ? tMobile(language, 'mobile.media.videoUnsupportedFormatIos')
+            : tMobile(language, 'mobile.media.videoLoadFailed'),
+        );
       } else {
         setErrorMessage(null);
       }

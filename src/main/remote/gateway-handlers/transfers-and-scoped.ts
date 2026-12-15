@@ -1,4 +1,6 @@
-import { HostError, type Data, type Item } from '../../../shared/host';
+import { VIDEO_PREVIEW_CAPABILITY } from '@tidehand/remote-protocol';
+import { HostError, type AttachmentMeta, type Data, type Item, type ObjectRef } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { getBotGrantMode, getFlowGrantMode, isOwnerPolicy } from '../acl';
 import { defaultReadUsageFromStore } from '../acl/store';
 import { localDayKey } from '../acl/types';
@@ -66,8 +68,8 @@ const handleUsageScopedAction: GatewayNativeActionHandler = async (ctx, input, _
 
 export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativeActionHandler>> = {
   'remote.transferInit': async (ctx, input, device, policy) => {
+    const caps = device.capabilities ?? ctx.negotiatedCapabilities(device.deviceId);
     if (input.direction === 'download' && input.kind === 'attachment') {
-      const caps = device.capabilities ?? ctx.negotiatedCapabilities(device.deviceId);
       if (!caps.has('attachment-download-v1')) {
         return {
           ok: false,
@@ -78,7 +80,10 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
     try {
       return {
         ok: true,
-        value: ctx.transferManager.initTransfer(device.deviceId, input, { principalId: policy.id }),
+        value: await ctx.transferManager.initTransferAsync(device.deviceId, input, {
+          principalId: policy.id,
+          allowVideoVariant: caps.has(VIDEO_PREVIEW_CAPABILITY),
+        }),
       };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
@@ -109,6 +114,68 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
   'remote.transferPullChunk': async (ctx, input, device) => {
     try {
       return { ok: true, value: ctx.transferManager.pullDownloadChunk(device.deviceId, input) };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+    }
+  },
+
+  'remote.attachmentPreview': async (ctx, input) => {
+    try {
+      const kind = typeof input.kind === 'string' ? input.kind.trim() : '';
+      if (kind !== 'attachment' && kind !== 'artifact') {
+        return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'kind' } } };
+      }
+      const maxEdge = typeof input.maxEdge === 'number' ? input.maxEdge : undefined;
+      if (kind === 'artifact') {
+        const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+        const artifactId = typeof input.artifactId === 'string' ? input.artifactId.trim() : '';
+        if (!runId || !artifactId) return { ok: false, error: { code: 'INVALID_INPUT' } };
+        if (!ctx.readArtifactBytes) return { ok: false, error: { code: 'ARTIFACT_UNAVAILABLE' } };
+        const loaded = ctx.readArtifactBytes(runId, artifactId);
+        const value = await ctx.attachmentPreview.buildPreviewForSource(
+          {
+            name: loaded.name,
+            mimeType: loaded.mimeType,
+            bytes: loaded.bytes,
+          },
+          maxEdge,
+        );
+        return { ok: true, value };
+      }
+
+      const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
+      if (!attachmentId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'attachmentId' } } };
+      if (!ctx.readAttachmentBytes) return { ok: false, error: { code: 'ATTACHMENT_UNAVAILABLE' } };
+
+      let owner: ObjectRef | undefined;
+      if (input.owner !== undefined) {
+        if (!input.owner || typeof input.owner !== 'object' || Array.isArray(input.owner)) {
+          return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'owner' } } };
+        }
+        const rawOwner = input.owner as Record<string, unknown>;
+        if (
+          (rawOwner.kind !== 'bot' && rawOwner.kind !== 'flow') ||
+          typeof rawOwner.id !== 'string' ||
+          !rawOwner.id.trim()
+        ) {
+          return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'owner' } } };
+        }
+        owner = { kind: rawOwner.kind, id: rawOwner.id.trim() };
+      }
+
+      const loaded = ctx.readAttachmentBytes(attachmentId, owner);
+      const storedMeta = ctx.store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
+      const value = await ctx.attachmentPreview.buildPreviewForSource(
+        {
+          name: loaded.name,
+          mimeType: loaded.mimeType,
+          bytes: loaded.bytes,
+          sha256: storedMeta?.sha256,
+        },
+        maxEdge,
+      );
+      return { ok: true, value };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
       return { ok: false, error: { code: 'APPLICATION_ERROR' } };

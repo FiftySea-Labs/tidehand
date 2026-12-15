@@ -191,6 +191,7 @@ export default function BotChatScreen() {
     listRunArtifacts,
     downloadArtifact,
     downloadAttachment,
+    downloadAttachmentPreview,
   } = useRemoteActions();
 
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionParam);
@@ -683,6 +684,7 @@ export default function BotChatScreen() {
     readWorkspaceFile,
     readWorkspaceImage,
     downloadAttachment,
+    downloadAttachmentPreview,
     listTurnChanges,
     listControlActions,
     undoControlAction,

@@ -3,6 +3,7 @@ import type { PrincipalAclPolicy, PrincipalUsageReader, RemoteAclEnforcer, Remot
 import type { RemoteClientKind } from '../devices';
 import type { RemoteEventBus } from '../event-bus';
 import type { RemotePushService } from '../push';
+import type { AttachmentPreviewService } from '../attachment-preview';
 import type { RemoteTransferManager } from '../transfer';
 
 export interface RemoteDeviceContext {
@@ -23,6 +24,12 @@ export interface GatewayNativeActionContext {
   aclEnforcer: RemoteAclEnforcer;
   eventBus: RemoteEventBus;
   transferManager: RemoteTransferManager;
+  attachmentPreview: AttachmentPreviewService;
+  readArtifactBytes?: (runId: string, artifactId: string) => { name: string; mimeType?: string; bytes: Buffer };
+  readAttachmentBytes?: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+  ) => { name: string; mimeType: string; bytes: Buffer; owner: { kind: 'bot' | 'flow'; id: string } };
   pushService?: RemotePushService;
   readPrincipalUsage?: PrincipalUsageReader;
   now: () => number;

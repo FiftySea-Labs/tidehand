@@ -14,6 +14,12 @@ export const WORKSPACE_SKILL_TRUST_CAPABILITY = 'workspace-skill-trust-v1';
 /** Capability advertised when host & client support authenticated E2EE relay endpoint migration. */
 export const RELAY_MIGRATE_CAPABILITY = 'relay-migrate-v1';
 
+/** Capability advertised when host & client support on-demand lossy attachment/artifact image previews (`remote.attachmentPreview`). */
+export const ATTACHMENT_PREVIEW_CAPABILITY = 'attachment-preview-v1';
+
+/** Capability advertised when host & client support on-demand video poster thumbnails and H.264 MP4 transcoding (`variant: 'playable_mp4'`). */
+export const VIDEO_PREVIEW_CAPABILITY = 'video-preview-v1';
+
 export type RelayEndpointMode = 'default' | 'custom' | 'lan_only';
 
 /**

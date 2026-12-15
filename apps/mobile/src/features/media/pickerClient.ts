@@ -1,12 +1,19 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
+import { getUploadFullQualityEnabled } from './uploadImagePreferences';
+import { isImageManipulatorAvailable } from './uploadImagePreprocess';
 
 export interface PickedMobileAssetMeta {
   name: string;
   mimeType: string;
   uri: string;
   isImage: boolean;
+  width?: number;
+  height?: number;
+  fileSize?: number;
+  /** When true (e.g. explicit Document Picker), bypass uplink image compression. */
+  skipUploadPreprocess?: boolean;
 }
 
 export interface PickedMobileFile extends PickedMobileAssetMeta {
@@ -64,9 +71,10 @@ export async function selectPhotoFromCamera(): Promise<PickedMobileAssetMeta | n
   if (!perm.granted) {
     throw new Error('CAMERA_PERMISSION_DENIED');
   }
+  const useLosslessPick = getUploadFullQualityEnabled() || (await isImageManipulatorAvailable());
   const res = await ImagePicker.launchCameraAsync({
     mediaTypes: ['images'],
-    quality: 0.72,
+    quality: useLosslessPick ? 1 : 0.72,
     allowsEditing: false,
   });
   if (res.canceled || !res.assets?.[0]) return null;
@@ -76,19 +84,23 @@ export async function selectPhotoFromCamera(): Promise<PickedMobileAssetMeta | n
     mimeType: asset.mimeType || 'image/jpeg',
     uri: asset.uri,
     isImage: true,
+    ...(typeof asset.width === 'number' ? { width: asset.width } : {}),
+    ...(typeof asset.height === 'number' ? { height: asset.height } : {}),
+    ...(typeof asset.fileSize === 'number' ? { fileSize: asset.fileSize } : {}),
   };
 }
 
-/** Picks up to `maxSelection` compressed photos from the library (P1-3). */
+/** Picks up to `maxSelection` photos from the library (P1-3). */
 export async function selectPhotosFromLibrary(maxSelection = 4): Promise<PickedMobileAssetMeta[]> {
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) {
     throw new Error('PHOTO_PERMISSION_DENIED');
   }
   const boundedLimit = Math.max(1, Math.min(4, Math.floor(maxSelection)));
+  const useLosslessPick = getUploadFullQualityEnabled() || (await isImageManipulatorAvailable());
   const res = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
-    quality: 0.78,
+    quality: useLosslessPick ? 1 : 0.78,
     allowsMultipleSelection: boundedLimit > 1,
     selectionLimit: boundedLimit,
   });
@@ -98,6 +110,9 @@ export async function selectPhotosFromLibrary(maxSelection = 4): Promise<PickedM
     mimeType: asset.mimeType || 'image/jpeg',
     uri: asset.uri,
     isImage: true,
+    ...(typeof asset.width === 'number' ? { width: asset.width } : {}),
+    ...(typeof asset.height === 'number' ? { height: asset.height } : {}),
+    ...(typeof asset.fileSize === 'number' ? { fileSize: asset.fileSize } : {}),
   }));
 }
 
@@ -121,6 +136,8 @@ export async function selectDocumentFile(): Promise<PickedMobileAssetMeta | null
     mimeType: mime,
     uri: asset.uri,
     isImage: mime.startsWith('image/'),
+    ...(typeof asset.size === 'number' ? { fileSize: asset.size } : {}),
+    skipUploadPreprocess: true,
   };
 }
 

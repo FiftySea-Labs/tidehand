@@ -27,7 +27,7 @@ import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandb
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { parseTideHandDeepLink } from './desktop/deep-link';
 import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
-import { registerElectronImageEncoder } from './desktop/electron-image-encoder';
+import { disposeElectronMediaCodecs, registerElectronMediaCodecs } from './desktop/media-codecs';
 import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdog';
 import { createDesktopHost } from './desktop/host';
 import { createHostRouter, type HostRouter } from './desktop/host-router';
@@ -87,7 +87,7 @@ if (systemCaResult.applied) {
 // instead of rejecting with `Error: Redirect was cancelled`.
 const electronRuntimeFetch = createElectronRuntimeFetch(net as unknown as ElectronNetLike);
 registerRuntimeFetch(electronRuntimeFetch, { kind: 'electron-net' });
-registerElectronImageEncoder();
+registerElectronMediaCodecs();
 const modelTransport = registerDefaultModelTransport(
   electronRuntimeFetch,
   (url) => session.defaultSession.resolveProxy(url),
@@ -1151,6 +1151,7 @@ app.on('before-quit', (event) => {
   }
   startAttempts?.markQuitting();
   wakeCoordinator?.dispose();
+  disposeElectronMediaCodecs();
   tray?.destroy();
   workbench.dispose();
   appearance?.close();

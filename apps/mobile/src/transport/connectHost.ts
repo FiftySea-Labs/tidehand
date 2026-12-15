@@ -1,4 +1,5 @@
 import {
+  ATTACHMENT_PREVIEW_CAPABILITY,
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
@@ -6,6 +7,7 @@ import {
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   SETTINGS_OVERVIEW_CAPABILITY,
+  VIDEO_PREVIEW_CAPABILITY,
   WORKSPACE_SKILL_TRUST_CAPABILITY,
   type MobileNetworkKind,
 } from '@tidehand/remote-protocol';
@@ -40,6 +42,8 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'group-chat-v1',
   'mobile-manage-v1',
   'attachment-download-v1',
+  ATTACHMENT_PREVIEW_CAPABILITY,
+  VIDEO_PREVIEW_CAPABILITY,
   'search-v1',
   'usage-v1',
   'capabilities-manage-v1',

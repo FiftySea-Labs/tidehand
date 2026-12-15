@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { Image as ExpoImage } from 'expo-image';
+import { ATTACHMENT_PREVIEW_CAPABILITY, VIDEO_PREVIEW_CAPABILITY } from '@tidehand/remote-protocol';
 import type { MobileChatAttachment } from '../features/bots/botChatStore';
 import { isVideoMedia } from '../features/media/binaryUtils';
 import { getHostArtifactsDir } from '../features/media/hostMediaCache';
@@ -23,8 +24,14 @@ function formatAttachmentBytes(bytes?: number): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export interface CachedAttachmentUriEntry {
+  uri: string;
+  isPreview: boolean;
+  originalBytes?: number;
+}
+
 /** Module-level host-scoped cache mapping `(hostId, attachmentId)` -> verified local file URI. */
-const thumbnailUriCache = new Map<string, string>();
+const thumbnailUriCache = new Map<string, CachedAttachmentUriEntry>();
 const inflightDownloads = new Map<string, Promise<string | undefined>>();
 
 function thumbnailCacheKey(attachmentId: string, hostId?: string | null): string {
@@ -33,18 +40,40 @@ function thumbnailCacheKey(attachmentId: string, hostId?: string | null): string
 
 export function isImageAttachment(att: Pick<MobileChatAttachment, 'kind' | 'mimeType' | 'name'>): boolean {
   if (att.kind === 'image') return true;
-  if (att.mimeType && att.mimeType.toLowerCase().startsWith('image/')) return true;
+  if (att.mimeType?.toLowerCase().startsWith('image/')) return true;
   return IMAGE_EXT_RE.test(att.name ?? '');
 }
 
-export function cacheAttachmentThumbnailUri(attachmentId: string, localUri: string, hostId?: string | null) {
-  if (attachmentId && localUri) {
-    thumbnailUriCache.set(thumbnailCacheKey(attachmentId, hostId), localUri);
+export function cacheAttachmentThumbnailUri(
+  attachmentId: string,
+  localUri: string,
+  hostId?: string | null,
+  options?: { isPreview?: boolean; originalBytes?: number },
+) {
+  if (!attachmentId || !localUri) return;
+  const key = thumbnailCacheKey(attachmentId, hostId);
+  const existing = thumbnailUriCache.get(key);
+  const nextIsPreview = options?.isPreview === true;
+  // Never downgrade an already-cached original URI back to a lossy preview.
+  if (existing && !existing.isPreview && nextIsPreview) {
+    return;
   }
+  thumbnailUriCache.set(key, {
+    uri: localUri,
+    isPreview: nextIsPreview,
+    ...(typeof options?.originalBytes === 'number' ? { originalBytes: options.originalBytes } : {}),
+  });
+}
+
+export function getCachedAttachmentEntry(
+  attachmentId: string,
+  hostId?: string | null,
+): CachedAttachmentUriEntry | undefined {
+  return thumbnailUriCache.get(thumbnailCacheKey(attachmentId, hostId));
 }
 
 export function getCachedAttachmentThumbnailUri(attachmentId: string, hostId?: string | null): string | undefined {
-  return thumbnailUriCache.get(thumbnailCacheKey(attachmentId, hostId));
+  return thumbnailUriCache.get(thumbnailCacheKey(attachmentId, hostId))?.uri;
 }
 
 export function clearAttachmentThumbnailCache(hostId?: string | null) {
@@ -69,12 +98,22 @@ async function resolveDiskCachedUri(
 ): Promise<string | undefined> {
   const dir = getHostArtifactsDir(hostId);
   if (!dir) return undefined;
+  const safeId = attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_');
   const safeName = (name || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'attachment';
-  const candidate = `${dir}att-${attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_')}-${safeName}`;
-  const info = await FileSystem.getInfoAsync(candidate).catch(() => null);
-  if (info?.exists && !info.isDirectory) {
-    thumbnailUriCache.set(thumbnailCacheKey(attachmentId, hostId), candidate);
-    return candidate;
+  // Prefer byte-exact original file on disk whenever already present.
+  const originalCandidate = `${dir}att-${safeId}-${safeName}`;
+  const origInfo = await FileSystem.getInfoAsync(originalCandidate).catch(() => null);
+  if (origInfo?.exists && !origInfo.isDirectory) {
+    cacheAttachmentThumbnailUri(attachmentId, originalCandidate, hostId, { isPreview: false });
+    return originalCandidate;
+  }
+  for (const ext of ['jpg', 'png'] as const) {
+    const previewCandidate = `${dir}att-prev-1024-${safeId}.${ext}`;
+    const prevInfo = await FileSystem.getInfoAsync(previewCandidate).catch(() => null);
+    if (prevInfo?.exists && !prevInfo.isDirectory) {
+      cacheAttachmentThumbnailUri(attachmentId, previewCandidate, hostId, { isPreview: true });
+      return previewCandidate;
+    }
   }
   return undefined;
 }
@@ -90,7 +129,7 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
 }) {
   const { theme } = useMobileTheme();
   const cacheKey = thumbnailCacheKey(props.attachment.id, props.hostId);
-  const initialUri = props.attachment.localUri ?? thumbnailUriCache.get(cacheKey);
+  const initialUri = props.attachment.localUri ?? thumbnailUriCache.get(cacheKey)?.uri;
   const [uri, setUri] = useState<string | undefined>(initialUri);
   const [loading, setLoading] = useState(!initialUri && props.canDownload);
   const [failed, setFailed] = useState(false);
@@ -98,13 +137,13 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
 
   useEffect(() => {
     if (props.attachment.localUri) {
-      thumbnailUriCache.set(cacheKey, props.attachment.localUri);
+      cacheAttachmentThumbnailUri(props.attachment.id, props.attachment.localUri, props.hostId, { isPreview: false });
       setUri(props.attachment.localUri);
       setLoading(false);
       setFailed(false);
       return;
     }
-    const cached = thumbnailUriCache.get(cacheKey);
+    const cached = thumbnailUriCache.get(cacheKey)?.uri;
     if (cached) {
       setUri(cached);
       setLoading(false);
@@ -131,7 +170,9 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
         inflightDownloads.set(cacheKey, pending);
       }
       const fetched = await pending;
-      if (fetched) thumbnailUriCache.set(cacheKey, fetched);
+      if (fetched && !thumbnailUriCache.has(cacheKey)) {
+        cacheAttachmentThumbnailUri(props.attachment.id, fetched, props.hostId, { isPreview: false });
+      }
       return fetched;
     };
 
@@ -249,6 +290,138 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
   );
 });
 
+const VideoAttachmentTile = React.memo(function VideoAttachmentTile(props: {
+  attachment: MobileChatAttachment;
+  hostId?: string;
+  canDownload: boolean;
+  supportsPoster: boolean;
+  onResolvePosterUri: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onOpen: (att: MobileChatAttachment, resolvedUri?: string) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const posterKey = thumbnailCacheKey(`vidposter:${props.attachment.id}`, props.hostId);
+  const [posterUri, setPosterUri] = useState<string | undefined>(() => thumbnailUriCache.get(posterKey)?.uri);
+  const resolveRef = useRef(props.onResolvePosterUri);
+  resolveRef.current = props.onResolvePosterUri;
+  const lastTapAtRef = useRef(0);
+
+  useEffect(() => {
+    const cached = thumbnailUriCache.get(posterKey)?.uri;
+    if (cached) {
+      setPosterUri(cached);
+      return;
+    }
+    if (!props.canDownload || !props.supportsPoster) return;
+    let cancelled = false;
+    const run = async (): Promise<string | undefined> => {
+      const dir = getHostArtifactsDir(props.hostId);
+      if (dir) {
+        const safeId = props.attachment.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const diskPoster = `${dir}att-prev-512-${safeId}.jpg`;
+        const info = await FileSystem.getInfoAsync(diskPoster).catch(() => null);
+        if (info?.exists && !info.isDirectory) {
+          thumbnailUriCache.set(posterKey, { uri: diskPoster, isPreview: true });
+          return diskPoster;
+        }
+      }
+      let pending = inflightDownloads.get(posterKey);
+      if (!pending) {
+        pending = resolveRef.current(props.attachment).finally(() => {
+          inflightDownloads.delete(posterKey);
+        });
+        inflightDownloads.set(posterKey, pending);
+      }
+      const fetched = await pending;
+      if (fetched) {
+        thumbnailUriCache.set(posterKey, { uri: fetched, isPreview: true });
+      }
+      return fetched;
+    };
+
+    void run()
+      .then((nextUri) => {
+        if (!cancelled && nextUri) setPosterUri(nextUri);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [posterKey, props.attachment, props.canDownload, props.hostId, props.supportsPoster]);
+
+  const sizeText = formatAttachmentBytes(props.attachment.bytes);
+
+  return (
+    <Pressable
+      disabled={!props.canDownload && !props.attachment.localUri}
+      onPress={() => {
+        const now = Date.now();
+        if (now - lastTapAtRef.current < 450) return;
+        lastTapAtRef.current = now;
+        props.onOpen(props.attachment, props.attachment.localUri);
+      }}
+      accessibilityLabel={props.attachment.name}
+      style={[
+        styles.videoCard,
+        {
+          backgroundColor: theme.colors.surfaceL2,
+          borderColor: theme.colors.border,
+        },
+      ]}
+    >
+      {posterUri ? (
+        <ExpoImage
+          source={{ uri: posterUri }}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          recyclingKey={`vidposter:${props.attachment.id}`}
+          transition={120}
+          onError={() => {
+            thumbnailUriCache.delete(posterKey);
+            setPosterUri(undefined);
+          }}
+        />
+      ) : null}
+      <View style={styles.videoPlayBadge}>
+        <Reicon name="play" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} boxSize={22} />
+      </View>
+      <View
+        style={[styles.videoMetaBar, posterUri ? { backgroundColor: MOBILE_OVERLAY_COLORS.cameraOverlayStrong } : null]}
+      >
+        <Reicon
+          name="film"
+          color={posterUri ? MOBILE_OVERLAY_COLORS.onCameraOverlay : theme.colors.muted}
+          size={12}
+          boxSize={14}
+        />
+        <Text
+          style={{
+            color: posterUri ? MOBILE_OVERLAY_COLORS.onCameraOverlay : theme.colors.text,
+            fontSize: 11.5,
+            fontWeight: '500',
+            flex: 1,
+          }}
+          numberOfLines={1}
+        >
+          {props.attachment.name}
+        </Text>
+        {sizeText ? (
+          <Text
+            style={{
+              color: posterUri ? MOBILE_OVERLAY_COLORS.onCameraOverlay : theme.colors.muted,
+              fontSize: 10.5,
+              fontVariant: ['tabular-nums'],
+            }}
+          >
+            {sizeText}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+});
+
 /**
  * Renders image attachments as crisp rounded thumbnails (with local caching & tap-to-preview)
  * and non-image attachments as compact file pills inside chat bubbles.
@@ -267,6 +440,9 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
 }) {
   const { theme } = useMobileTheme();
   const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
+  const supportsVideoPoster = useHostSessionStore(
+    (s) => s.hostCapabilities.has(ATTACHMENT_PREVIEW_CAPABILITY) && s.hostCapabilities.has(VIDEO_PREVIEW_CAPABILITY),
+  );
   const effectiveHostId = props.hostId ?? activeHostId;
   const images = useMemo(() => props.attachments.filter((att) => isImageAttachment(att)), [props.attachments]);
   const videos = useMemo(
@@ -299,42 +475,17 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
 
       {videos.length > 0 ? (
         <View style={styles.imageRow}>
-          {videos.map((att) => {
-            const sizeText = formatAttachmentBytes(att.bytes);
-            return (
-              <Pressable
-                key={att.id}
-                disabled={!props.canDownload && !att.localUri}
-                onPress={() => props.onOpenAttachment(att, att.localUri)}
-                accessibilityLabel={att.name}
-                style={[
-                  styles.videoCard,
-                  {
-                    backgroundColor: theme.colors.surfaceL2,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <View style={styles.videoPlayBadge}>
-                  <Reicon name="play" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} boxSize={22} />
-                </View>
-                <View style={styles.videoMetaBar}>
-                  <Reicon name="film" color={theme.colors.muted} size={12} boxSize={14} />
-                  <Text
-                    style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '500', flex: 1 }}
-                    numberOfLines={1}
-                  >
-                    {att.name}
-                  </Text>
-                  {sizeText ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontVariant: ['tabular-nums'] }}>
-                      {sizeText}
-                    </Text>
-                  ) : null}
-                </View>
-              </Pressable>
-            );
-          })}
+          {videos.map((att) => (
+            <VideoAttachmentTile
+              key={att.id}
+              attachment={att}
+              hostId={effectiveHostId}
+              canDownload={props.canDownload}
+              supportsPoster={supportsVideoPoster}
+              onResolvePosterUri={props.onResolveImageUri}
+              onOpen={(opened, resolvedUri) => props.onOpenAttachment(opened, resolvedUri)}
+            />
+          ))}
         </View>
       ) : null}
 

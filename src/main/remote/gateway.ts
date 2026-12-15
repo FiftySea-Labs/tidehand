@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import {
+  ATTACHMENT_PREVIEW_CAPABILITY,
   computeAllowlistHash,
   DEVICE_LOCATION_REQUEST_TYPE,
   evaluateHandshakeCompatibility,
@@ -14,6 +16,7 @@ import {
   normalizeMobileClientContext,
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   REMOTE_PROTOCOL_VERSION,
+  VIDEO_PREVIEW_CAPABILITY,
   WORKSPACE_SKILL_TRUST_CAPABILITY,
   RemoteProtocolError,
   resolveRemoteActionContract,
@@ -39,6 +42,8 @@ import {
   type RemoteAclStore,
 } from './acl';
 import type { RemoteAuditStore } from './audit';
+import { createAttachmentPreviewService } from './attachment-preview';
+import { createVideoPreviewService } from './video-preview';
 import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
 import { createRemoteEventBus, type RemoteEventBus } from './event-bus';
 import {
@@ -123,6 +128,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     now,
   });
   const eventBus = deps.eventBus ?? createRemoteEventBus({ store: deps.store, aclStore });
+  const videoPreview = createVideoPreviewService({
+    cacheDir: deps.stagingRoot ? join(deps.stagingRoot, 'cache', 'video-previews') : undefined,
+    now,
+  });
   const transferManager: RemoteTransferManager = createRemoteTransferManager({
     store: deps.store,
     stagingRoot: deps.stagingRoot,
@@ -130,6 +139,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     stageBuffer: deps.stageAttachmentBuffer,
     readArtifactBytes: deps.readArtifactBytes,
     readAttachmentBytes: deps.readAttachmentBytes,
+    preparePlayableVideo: (videoInput) => videoPreview.preparePlayableMp4(videoInput),
+    now,
+  });
+  const attachmentPreview = createAttachmentPreviewService({
+    dataRoot: deps.stagingRoot,
     now,
   });
   const baseCapabilities = [
@@ -144,6 +158,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'group-chat-v1',
     'mobile-manage-v1',
     'attachment-download-v1',
+    ATTACHMENT_PREVIEW_CAPABILITY,
     'search-v1',
     'usage-v1',
     'capabilities-manage-v1',
@@ -165,7 +180,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     WORKSPACE_SKILL_TRUST_CAPABILITY,
     RELAY_MIGRATE_CAPABILITY,
   ];
-  const defaultCapabilities = deps.pushService ? [...baseCapabilities, 'push-seal-v1'] : baseCapabilities;
+  const withVideoCap = videoPreview.isAvailable() ? [...baseCapabilities, VIDEO_PREVIEW_CAPABILITY] : baseCapabilities;
+  const defaultCapabilities = deps.pushService ? [...withVideoCap, 'push-seal-v1'] : withVideoCap;
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
   const activeSessionTokens = new Map<string, symbol>();
@@ -305,6 +321,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     aclEnforcer,
     eventBus,
     transferManager,
+    attachmentPreview,
+    readArtifactBytes: deps.readArtifactBytes,
+    readAttachmentBytes: deps.readAttachmentBytes,
     pushService: deps.pushService,
     readPrincipalUsage: deps.readPrincipalUsage,
     now,

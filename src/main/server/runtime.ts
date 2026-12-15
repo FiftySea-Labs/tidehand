@@ -13,6 +13,8 @@ import { createModels, type DispatchConnectionAvailability } from '../models';
 import { createModelOutboundTransport } from '../models/outbound-transport';
 import { registerModelNetworkFetch } from '../models/proxy-env';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
+import { registerFfmpegVideoTranscoderIfAvailable } from '../platform/ffmpeg-video-transcoder';
+import { getActiveVideoTranscoder } from '../platform/video-transcoder';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
 import { createFileSecretBackend } from './file-secrets';
@@ -155,6 +157,10 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
     override: options.gitCommit,
     isPackaged: isPackagedBuild,
   });
+
+  if (!getActiveVideoTranscoder()) {
+    registerFfmpegVideoTranscoderIfAvailable();
+  }
 
   const coreHost = createCoreHost(
     workspaceDir,

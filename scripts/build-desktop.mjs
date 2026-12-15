@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +142,60 @@ export async function buildMainAndPreload(mode = 'production') {
       },
     },
   });
+
+  await build({
+    root,
+    mode,
+    configFile: false,
+    logLevel: 'warn',
+    define,
+    build: {
+      ...commonBuild,
+      outDir: 'out/main',
+      lib: {
+        entry: { 'video-worker-preload': resolve(root, 'src/main/desktop/video-worker-preload.ts') },
+        formats: ['cjs'],
+      },
+    },
+  });
+
+  // Sandboxed browser-context bundle for WebCodecs/mediabunny video transcoding & poster extraction.
+  await build({
+    root,
+    mode,
+    configFile: false,
+    logLevel: 'warn',
+    build: {
+      outDir: 'out/main',
+      emptyOutDir: false,
+      sourcemap: false,
+      minify: mode === 'production',
+      target: 'chrome134',
+      lib: {
+        entry: resolve(root, 'src/main/desktop/video-worker.ts'),
+        name: 'TideHandVideoWorker',
+        formats: ['iife'],
+        fileName: () => 'video-worker.js',
+      },
+    },
+  });
+
+  writeFileSync(
+    resolve(root, 'out/main/video-worker.html'),
+    `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; worker-src 'self' blob:;" />
+  <title>TideHand Video Worker</title>
+</head>
+<body>
+  <script src="./video-worker.js"></script>
+</body>
+</html>
+`,
+    'utf8',
+  );
 
   // Ship standalone `.mjs` runtime shims alongside `out/main/index.cjs` so
   // isolated Node workers run identically in dev and packaged Electron builds.

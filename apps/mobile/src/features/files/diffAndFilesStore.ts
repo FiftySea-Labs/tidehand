@@ -1,6 +1,6 @@
 import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
-import { mobileCryptoProvider } from '../../transport/mobileCrypto';
-import { resolveMobileTransferConcurrency } from '../media/transferClient';
+import { computeMobileSha256Hex } from '../media/nativeFileIo';
+import { resolveMobileDownloadConcurrency } from '../media/transferClient';
 
 export interface UnifiedDiffLine {
   kind: 'context' | 'add' | 'del' | 'hunk';
@@ -58,12 +58,6 @@ export function parseUnifiedDiff(raw: string): UnifiedDiffFile[] {
   return files;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += bytes[i]!.toString(16).padStart(2, '0');
-  return out;
-}
-
 function base64ToBytes(b64: string): Uint8Array {
   if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'));
   const bin = atob(b64);
@@ -72,25 +66,61 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+export interface ChunkedDownloadResult {
+  name: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  sha256: string;
+  originalBytes?: number;
+  transcoded?: boolean;
+}
+
+export interface ChunkedDownloadProgress {
+  percent: number;
+  receivedChunks: number;
+  totalChunks: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+function throwIfAborted(signal?: AbortSignal, onCancel?: () => void): void {
+  if (signal?.aborted) {
+    onCancel?.();
+    throw new RemoteProtocolError('TRANSFER_CANCELLED');
+  }
+}
+
 /**
  * Chunked encrypted artifact downloader replacing desktop's 15 MB single-frame
- * `artifacts.read` (M12 §2 / `AC-M12-1`). Verifies per-chunk and whole-file SHA-256.
+ * `artifacts.read` (M12 §2 / `AC-M12-1`). Verifies per-chunk and whole-file SHA-256
+ * via native crypto primitives with AbortSignal cancellation.
  */
 export async function downloadArtifactChunked(
   client: RemoteRpcClient,
   params: {
     runId: string;
     artifactId: string;
+    variant?: 'original' | 'playable_mp4';
     chunkSize?: number;
     transport?: TransportMode | string;
-    onProgress?: (percent: number, receivedChunks: number, totalChunks: number) => void;
+    signal?: AbortSignal;
+    onInit?: (info: { totalBytes: number; totalChunks: number; transcoded?: boolean }) => void;
+    onProgress?: (
+      percent: number,
+      receivedChunks: number,
+      totalChunks: number,
+      details?: ChunkedDownloadProgress,
+    ) => void;
   },
-): Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }> {
+): Promise<ChunkedDownloadResult> {
+  throwIfAborted(params.signal);
   const init = await client.invoke<{
     transferId: string;
     name: string;
     mimeType: string;
     bytes: number;
+    originalBytes?: number;
+    transcoded?: boolean;
     sha256: string;
     chunkSize: number;
     totalChunks: number;
@@ -99,17 +129,32 @@ export async function downloadArtifactChunked(
     kind: 'artifact',
     runId: params.runId,
     artifactId: params.artifactId,
+    ...(params.variant ? { variant: params.variant } : {}),
     ...(params.chunkSize ? { chunkSize: params.chunkSize } : {}),
+  });
+  let hostCancelSent = false;
+  const cancelOnHost = () => {
+    if (hostCancelSent) return;
+    hostCancelSent = true;
+    void client.invoke('remote.transferCancel', { transferId: init.transferId }).catch(() => {});
+  };
+  throwIfAborted(params.signal, cancelOnHost);
+
+  params.onInit?.({
+    totalBytes: init.bytes,
+    totalChunks: init.totalChunks,
+    transcoded: init.transcoded,
   });
 
   const chunks: Array<Uint8Array | undefined> = new Array(init.totalChunks);
   let totalLen = 0;
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = Math.min(resolveMobileTransferConcurrency(params.transport), Math.max(1, init.totalChunks));
+  const concurrency = Math.min(resolveMobileDownloadConcurrency(params.transport), Math.max(1, init.totalChunks));
 
   const worker = async () => {
     while (nextIdx < init.totalChunks) {
+      throwIfAborted(params.signal, cancelOnHost);
       const i = nextIdx++;
       const part = await client.invoke<{
         transferId: string;
@@ -118,20 +163,30 @@ export async function downloadArtifactChunked(
         dataB64: string;
         sha256: string;
       }>('remote.transferPullChunk', { transferId: init.transferId, index: i });
+      throwIfAborted(params.signal, cancelOnHost);
 
       const data = base64ToBytes(part.dataB64);
-      const actualChunkHash = bytesToHex(mobileCryptoProvider.sha256(data));
+      const actualChunkHash = await computeMobileSha256Hex(data);
+      throwIfAborted(params.signal, cancelOnHost);
       if (actualChunkHash !== part.sha256.toLowerCase()) {
         throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: i });
       }
       chunks[i] = data;
       totalLen += data.byteLength;
       completed++;
-      params.onProgress?.(Math.round((completed / init.totalChunks) * 100), completed, init.totalChunks);
+      const percent = Math.round((completed / init.totalChunks) * 100);
+      params.onProgress?.(percent, completed, init.totalChunks, {
+        percent,
+        receivedChunks: completed,
+        totalChunks: init.totalChunks,
+        downloadedBytes: totalLen,
+        totalBytes: init.bytes,
+      });
     }
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  throwIfAborted(params.signal, cancelOnHost);
 
   const combined = new Uint8Array(totalLen);
   let offset = 0;
@@ -141,7 +196,7 @@ export async function downloadArtifactChunked(
     offset += chunk.byteLength;
   }
 
-  const fullHash = bytesToHex(mobileCryptoProvider.sha256(combined));
+  const fullHash = await computeMobileSha256Hex(combined);
   if (fullHash !== init.sha256.toLowerCase()) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }
@@ -151,28 +206,42 @@ export async function downloadArtifactChunked(
     mimeType: init.mimeType,
     bytes: combined,
     sha256: fullHash,
+    ...(typeof init.originalBytes === 'number' ? { originalBytes: init.originalBytes } : {}),
+    ...(typeof init.transcoded === 'boolean' ? { transcoded: init.transcoded } : {}),
   };
 }
 
 /**
- * Downloads a BOT/Flow attachment (including Codex generated images and historical
- * image attachments) via E2EE chunked pull with SHA-256 verification (`attachment-download-v1`).
+ * Downloads a BOT/Flow attachment (including Codex generated images, historical
+ * image attachments, and on-demand transcoded MP4 videos) via E2EE chunked pull
+ * with native SHA-256 verification (`attachment-download-v1` / `video-preview-v1`).
  */
 export async function downloadAttachmentChunked(
   client: RemoteRpcClient,
   params: {
     attachmentId: string;
     owner?: { kind: 'bot' | 'flow'; id: string };
+    variant?: 'original' | 'playable_mp4';
     chunkSize?: number;
     transport?: TransportMode | string;
-    onProgress?: (percent: number, receivedChunks: number, totalChunks: number) => void;
+    signal?: AbortSignal;
+    onInit?: (info: { totalBytes: number; totalChunks: number; transcoded?: boolean }) => void;
+    onProgress?: (
+      percent: number,
+      receivedChunks: number,
+      totalChunks: number,
+      details?: ChunkedDownloadProgress,
+    ) => void;
   },
-): Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }> {
+): Promise<ChunkedDownloadResult> {
+  throwIfAborted(params.signal);
   const init = await client.invoke<{
     transferId: string;
     name: string;
     mimeType: string;
     bytes: number;
+    originalBytes?: number;
+    transcoded?: boolean;
     sha256: string;
     chunkSize: number;
     totalChunks: number;
@@ -181,17 +250,32 @@ export async function downloadAttachmentChunked(
     kind: 'attachment',
     attachmentId: params.attachmentId,
     ...(params.owner ? { owner: params.owner } : {}),
+    ...(params.variant ? { variant: params.variant } : {}),
     ...(params.chunkSize ? { chunkSize: params.chunkSize } : {}),
+  });
+  let hostCancelSent = false;
+  const cancelOnHost = () => {
+    if (hostCancelSent) return;
+    hostCancelSent = true;
+    void client.invoke('remote.transferCancel', { transferId: init.transferId }).catch(() => {});
+  };
+  throwIfAborted(params.signal, cancelOnHost);
+
+  params.onInit?.({
+    totalBytes: init.bytes,
+    totalChunks: init.totalChunks,
+    transcoded: init.transcoded,
   });
 
   const chunks: Array<Uint8Array | undefined> = new Array(init.totalChunks);
   let totalLen = 0;
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = Math.min(resolveMobileTransferConcurrency(params.transport), Math.max(1, init.totalChunks));
+  const concurrency = Math.min(resolveMobileDownloadConcurrency(params.transport), Math.max(1, init.totalChunks));
 
   const worker = async () => {
     while (nextIdx < init.totalChunks) {
+      throwIfAborted(params.signal, cancelOnHost);
       const i = nextIdx++;
       const part = await client.invoke<{
         transferId: string;
@@ -200,20 +284,30 @@ export async function downloadAttachmentChunked(
         dataB64: string;
         sha256: string;
       }>('remote.transferPullChunk', { transferId: init.transferId, index: i });
+      throwIfAborted(params.signal, cancelOnHost);
 
       const data = base64ToBytes(part.dataB64);
-      const actualChunkHash = bytesToHex(mobileCryptoProvider.sha256(data));
+      const actualChunkHash = await computeMobileSha256Hex(data);
+      throwIfAborted(params.signal, cancelOnHost);
       if (actualChunkHash !== part.sha256.toLowerCase()) {
         throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: i });
       }
       chunks[i] = data;
       totalLen += data.byteLength;
       completed++;
-      params.onProgress?.(Math.round((completed / init.totalChunks) * 100), completed, init.totalChunks);
+      const percent = Math.round((completed / init.totalChunks) * 100);
+      params.onProgress?.(percent, completed, init.totalChunks, {
+        percent,
+        receivedChunks: completed,
+        totalChunks: init.totalChunks,
+        downloadedBytes: totalLen,
+        totalBytes: init.bytes,
+      });
     }
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  throwIfAborted(params.signal, cancelOnHost);
 
   const combined = new Uint8Array(totalLen);
   let offset = 0;
@@ -223,7 +317,7 @@ export async function downloadAttachmentChunked(
     offset += chunk.byteLength;
   }
 
-  const fullHash = bytesToHex(mobileCryptoProvider.sha256(combined));
+  const fullHash = await computeMobileSha256Hex(combined);
   if (fullHash !== init.sha256.toLowerCase()) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }
@@ -233,7 +327,49 @@ export async function downloadAttachmentChunked(
     mimeType: init.mimeType,
     bytes: combined,
     sha256: fullHash,
+    ...(typeof init.originalBytes === 'number' ? { originalBytes: init.originalBytes } : {}),
+    ...(typeof init.transcoded === 'boolean' ? { transcoded: init.transcoded } : {}),
   };
+}
+
+export interface RemoteAttachmentPreviewResponse {
+  name: string;
+  mimeType: string;
+  bytes: number;
+  originalBytes: number;
+  width?: number;
+  height?: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  preview: boolean;
+  fullAvailable: boolean;
+  base64?: string;
+  reason?: 'TRANSFER_REQUIRED' | 'UNSUPPORTED_FORMAT' | 'ENCODER_UNAVAILABLE' | 'SOURCE_TOO_LARGE';
+}
+
+/**
+ * Fetches an on-demand bounded (`<= 450 KiB`) inline image preview for an attachment
+ * or run artifact (`attachment-preview-v1`).
+ */
+export async function fetchAttachmentPreview(
+  client: RemoteRpcClient,
+  params: {
+    kind?: 'attachment' | 'artifact';
+    attachmentId?: string;
+    owner?: { kind: 'bot' | 'flow'; id: string };
+    runId?: string;
+    artifactId?: string;
+    maxEdge?: number;
+  },
+): Promise<RemoteAttachmentPreviewResponse> {
+  return client.invoke<RemoteAttachmentPreviewResponse>('remote.attachmentPreview', {
+    ...(params.kind ? { kind: params.kind } : {}),
+    ...(params.attachmentId ? { attachmentId: params.attachmentId } : {}),
+    ...(params.owner ? { owner: params.owner } : {}),
+    ...(params.runId ? { runId: params.runId } : {}),
+    ...(params.artifactId ? { artifactId: params.artifactId } : {}),
+    ...(typeof params.maxEdge === 'number' ? { maxEdge: params.maxEdge } : {}),
+  });
 }
 
 export async function readRemoteWorkspaceFile(

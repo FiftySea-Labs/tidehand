@@ -29,67 +29,57 @@ function readRunId(input: Data): string {
   return typeof input.runId === 'string' ? input.runId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
 }
 
-export const evalTransferInitPolicy: RpcAclEvaluator = (ctx, policy, input) => {
-  if (input.direction === 'download') {
-    if (!policy.capabilities.artifactDownload) {
-      return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'artifactDownload' } };
-    }
-    if (input.kind === 'attachment') {
-      const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
-      const meta = attachmentId
-        ? ctx.store.get<
-            Item & {
-              botId?: string;
-              groupChatId?: string;
-              sessionId?: string;
-              runId?: string;
-              owner?: { kind?: string; id?: string };
-              uploadedByPrincipalId?: string;
-            }
-          >(STORE_TABLES.attachments, attachmentId)
-        : undefined;
-      if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-      if (meta.runId) {
-        const run = ctx.store.get<Run>(STORE_TABLES.runs, meta.runId);
-        if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
-      }
-      if (meta.owner?.kind === 'flow' && meta.owner.id) {
-        if (getFlowGrantMode(policy, meta.owner.id) === 'none') {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
-      }
-      if (meta.groupChatId || meta.owner?.kind === 'group') {
-        const groupChatId = meta.groupChatId || meta.owner?.id || '';
-        const groupReadable = ctx.checkGroupChatReadable(policy, groupChatId);
-        if (!groupReadable.allowed) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        if (meta.sessionId) {
-          const groupMode = getGroupGrantMode(policy, groupChatId);
-          const gSess = ctx.store.get<
-            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-          >(STORE_TABLES.group_sessions, meta.sessionId);
-          if (!gSess || gSess.groupChatId !== groupChatId || !canAccessGroupSession(policy, groupMode, gSess)) {
-            return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+function evalDownloadResourceAccess(
+  ctx: Parameters<RpcAclEvaluator>[0],
+  policy: Parameters<RpcAclEvaluator>[1],
+  input: Data,
+  defaultKind?: 'attachment' | 'artifact',
+): ReturnType<RpcAclEvaluator> {
+  if (!policy.capabilities.artifactDownload) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'artifactDownload' } };
+  }
+  const kind = input.kind ?? defaultKind;
+  if (kind !== 'attachment' && kind !== 'artifact') {
+    return { allowed: false, code: 'INVALID_INPUT', details: { field: 'kind' } };
+  }
+  if (kind === 'attachment') {
+    const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
+    const meta = attachmentId
+      ? ctx.store.get<
+          Item & {
+            botId?: string;
+            groupChatId?: string;
+            sessionId?: string;
+            runId?: string;
+            owner?: { kind?: string; id?: string };
+            uploadedByPrincipalId?: string;
           }
-          return { allowed: true };
-        }
-        if (resolveAttachmentUploaderPrincipalId(meta) !== policy.id) {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
+        >(STORE_TABLES.attachments, attachmentId)
+      : undefined;
+    if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+    if (meta.runId) {
+      const run = ctx.store.get<Run>(STORE_TABLES.runs, meta.runId);
+      if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       }
-      const botId = meta.owner?.kind === 'bot' && meta.owner.id ? meta.owner.id : (meta.botId ?? '');
-      const botMode = getBotGrantMode(policy, botId);
-      if (!botId || !isBotReadable(botMode)) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      return { allowed: true };
+    }
+    if (meta.owner?.kind === 'flow' && meta.owner.id) {
+      if (getFlowGrantMode(policy, meta.owner.id) === 'none') {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      }
+      return { allowed: true };
+    }
+    if (meta.groupChatId || meta.owner?.kind === 'group') {
+      const groupChatId = meta.groupChatId || meta.owner?.id || '';
+      const groupReadable = ctx.checkGroupChatReadable(policy, groupChatId);
+      if (!groupReadable.allowed) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       if (meta.sessionId) {
-        const session = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          STORE_TABLES.bot_sessions,
-          meta.sessionId,
-        );
-        if (!session || !canAccessSession(policy, botMode, session)) {
+        const groupMode = getGroupGrantMode(policy, groupChatId);
+        const gSess = ctx.store.get<
+          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >(STORE_TABLES.group_sessions, meta.sessionId);
+        if (!gSess || gSess.groupChatId !== groupChatId || !canAccessGroupSession(policy, groupMode, gSess)) {
           return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
         }
         return { allowed: true };
@@ -99,12 +89,43 @@ export const evalTransferInitPolicy: RpcAclEvaluator = (ctx, policy, input) => {
       }
       return { allowed: true };
     }
-    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-    const run = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
-    if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    const botId = meta.owner?.kind === 'bot' && meta.owner.id ? meta.owner.id : (meta.botId ?? '');
+    const botMode = getBotGrantMode(policy, botId);
+    if (!botId || !isBotReadable(botMode)) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+    if (meta.sessionId) {
+      const session = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+        STORE_TABLES.bot_sessions,
+        meta.sessionId,
+      );
+      if (!session || !canAccessSession(policy, botMode, session)) {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      }
+      return { allowed: true };
+    }
+    if (resolveAttachmentUploaderPrincipalId(meta) !== policy.id) {
+      return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
     }
     return { allowed: true };
+  }
+  const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+  const run = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+  if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
+    return { allowed: false, code: 'RUN_NOT_FOUND' };
+  }
+  return { allowed: true };
+}
+
+export const evalAttachmentPreviewPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const kind = typeof input.kind === 'string' ? input.kind.trim() : '';
+  if (kind !== 'attachment' && kind !== 'artifact') {
+    return { allowed: false, code: 'INVALID_INPUT', details: { field: 'kind' } };
+  }
+  return evalDownloadResourceAccess(ctx, policy, { ...input, kind });
+};
+
+export const evalTransferInitPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  if (input.direction === 'download') {
+    return evalDownloadResourceAccess(ctx, policy, input);
   }
   if (!policy.capabilities.attachmentUpload) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'attachmentUpload' } };
