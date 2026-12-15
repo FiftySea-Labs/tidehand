@@ -350,4 +350,11 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.speechElevenLabsVoiceId': '音色 ID',
   'desktop.settingsGeneral.speechSaveCloudSettings': '保存云端朗读设置',
   'desktop.settingsGeneral.speechTestSample': '你好，这是搭把手语音朗读测试。',
+  'desktop.settingsGeneral.statusIsland': '顶部状态岛',
+  'desktop.settingsGeneral.statusIslandDesc': '在有活跃任务或待审批事项时，于屏幕顶部显示轻柔状态胶囊。',
+  'desktop.settingsGeneral.shortcutGlobalBadge': '全局',
+  'desktop.settingsGeneral.shortcutGlobalConflict': '已被其他应用占用',
+  'desktop.settingsGeneral.shortcutReservedError': '该快捷键为系统保留快捷键，无法绑定。',
+  'desktop.settingsGeneral.shortcutMissingModifierError': '全局快捷键至少需要包含一个修饰键（⌘ / Ctrl / Alt）。',
+  'desktop.settingsGeneral.shortcutWaylandUnsupported': '当前 Linux Wayland 会话暂不支持系统级全局快捷键。',
 });

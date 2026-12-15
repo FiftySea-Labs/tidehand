@@ -189,11 +189,17 @@ const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
 const boundsStore = createWindowBoundsStore(join(app.getPath('userData'), 'window-bounds-v1.json'));
 const workbench = createDesktopWorkbenchBridges({
   getHost: () => host,
+  getHostRouter: () => hostRouter,
   getRemoteClients: () => remoteClients,
   getWindows: () => windows,
   getMainWindow: () => mainWindow,
   openNewWindow: (initialRoute) => createWindow({ initialRoute }),
+  focusMainRoute: (route) => (route ? openPath(route) : ensureAndFocusMainWindow()),
   sanitizeRoute: sanitizeWindowRoute,
+  rendererFile,
+  devServerUrl: RENDERER_DEV_SERVER_URL,
+  preloadPath: join(__dirname, 'preload.cjs'),
+  isQuitting: () => quitting,
 });
 
 function readSystemAppearanceState(): SystemAppearanceState {
@@ -235,6 +241,9 @@ function broadcastToWindows(payload: Record<string, unknown>, target?: BrowserWi
     const contents = win.isDestroyed() ? undefined : win.webContents;
     if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
     contents.send('tidehand:changed', payload);
+  }
+  if (!target && ('appearance' in payload || 'language' in payload)) {
+    workbench.broadcastToAuxiliaryWindows(payload);
   }
 }
 
@@ -294,6 +303,7 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
     extra?.hostContextChanged || !scopes || scopes.length === 0 || scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
   if (shouldSyncTray) {
     syncTrayState(false);
+    workbench.syncOverlayStatus();
   }
   const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   const navPayload = {
@@ -357,8 +367,9 @@ function openPath(path: string) {
 
 function allowedSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   if (!event.senderFrame) return false;
-  let matched = false;
+  let matched = workbench.isAuxiliaryWebContents(event.sender) && event.senderFrame === event.sender.mainFrame;
   for (const win of windows) {
+    if (matched) break;
     if (win.isDestroyed()) continue;
     const contents = win.webContents;
     if (event.sender === contents && event.senderFrame === contents.mainFrame) {
@@ -567,18 +578,14 @@ function createWindow(options: { initialRoute?: string } = {}) {
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event) => event.preventDefault());
-  window.on('resize', () => {
+  const onMainBoundsChange = () => {
     if (window === mainWindow) captureWindowBounds(window);
-  });
-  window.on('move', () => {
-    if (window === mainWindow) captureWindowBounds(window);
-  });
-  window.on('maximize', () => {
-    if (window === mainWindow) captureWindowBounds(window);
-  });
-  window.on('unmaximize', () => {
-    if (window === mainWindow) captureWindowBounds(window);
-  });
+  };
+  window
+    .on('resize', onMainBoundsChange)
+    .on('move', onMainBoundsChange)
+    .on('maximize', onMainBoundsChange)
+    .on('unmaximize', onMainBoundsChange);
   window.on('close', () => {
     if (window === mainWindow && !window.isDestroyed()) {
       const normal = window.getNormalBounds();
@@ -641,6 +648,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
       mainWindow = windows.values().next().value ?? null;
       workbench.syncDockHostWindow(mainWindow);
     }
+    if (windows.size === 0) workbench.onAllPrimaryWindowsClosed();
   });
 
   loadWindowContent(route);
@@ -879,6 +887,8 @@ async function startDesktopApp() {
             syncTrayState();
             broadcastToWindows({ behavior, scopes: ['settings'] });
           },
+          onShortcutsChange: (shortcuts) => workbench.onShortcutsChange(shortcuts),
+          onStatusIslandChange: (enabled) => workbench.onStatusIslandChange(enabled),
           onLanguageChange: (language) => {
             setMenu(language);
             syncTrayState();
@@ -1079,6 +1089,7 @@ async function startDesktopApp() {
   });
 
   createWindow();
+  workbench.startOverlays();
   startAttempts.markFinished();
   const desktopReadyMs = Date.now() - startupStartedAt;
   host.diagnostics.trace.record({

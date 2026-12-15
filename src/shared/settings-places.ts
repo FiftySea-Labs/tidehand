@@ -12,6 +12,7 @@ export type DesktopBehavior = {
   preventSleepDuringRuns: boolean;
   remoteChatContentEnabled?: boolean;
   sshEnabled?: boolean;
+  statusIslandEnabled?: boolean;
 };
 export type DesktopNotificationPreferences = {
   approval: boolean;
@@ -35,6 +36,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   preventSleepDuringRuns: true,
   remoteChatContentEnabled: false,
   sshEnabled: true,
+  statusIslandEnabled: true,
 };
 
 export const ALLOWED_SHORTCUT_IDS = new Set([
@@ -46,6 +48,8 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'findInChat',
   'switchHost',
   'toggleTerminal',
+  'summonQuickDock',
+  'toggleStatusIsland',
 ]);
 
 export type SettingsPlaceId =
@@ -286,6 +290,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.preventSleepDuringRuns',
     'general.launchAtLogin',
     'general.remoteChatContent',
+    'general.statusIsland',
   ],
   appearance: [
     'appearance.mode',
@@ -316,6 +321,8 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'shortcuts.item.findInChat',
     'shortcuts.item.switchHost',
     'shortcuts.item.toggleTerminal',
+    'shortcuts.item.summonQuickDock',
+    'shortcuts.item.toggleStatusIsland',
   ],
   models: ['models.providers', 'models.defaultModel'],
   routes: ['routes.defaultModels', 'routes.subagentAuxiliary'],

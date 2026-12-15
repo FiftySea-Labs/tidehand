@@ -83,7 +83,8 @@ import { createHostSettingsBridge } from './host/settings-bridge';
 import { createHostSettingsOverviewBridge } from './host/settings-overview-bridge';
 import { createHostSystemPermissionsBridge } from './host/system-permissions-bridge';
 import { createCoreSecrets, type SecretBackend } from './secrets';
-import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
+import { buildOverlayStatusProjection } from './overlay-status';
+import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior, type ShortcutOverrides } from './settings';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
@@ -153,6 +154,8 @@ export type CoreHostAdapters = {
   loginItem?: LoginItemService;
   isWindowFocused?: () => boolean;
   onBehaviorChange?: (behavior: DesktopBehavior) => void;
+  onShortcutsChange?: (shortcuts: ShortcutOverrides) => void;
+  onStatusIslandChange?: (enabled: boolean) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
   updateBackend?: UpdateBackend;
   updateHooks?: {
@@ -916,6 +919,8 @@ export function createCoreHost(
       adapters.onBehaviorChange?.(behavior);
     },
     onLanguageChange: (language) => adapters.onLanguageChange?.(language),
+    onShortcutsChange: (shortcuts) => adapters.onShortcutsChange?.(shortcuts),
+    onStatusIslandChange: (enabled) => adapters.onStatusIslandChange?.(enabled),
     ...platform.settingsHooks,
   });
   getLanguageForTelemetry = () => settings.getLanguage();
@@ -1149,21 +1154,21 @@ export function createCoreHost(
     updates,
     remote: { identity: remoteIdentity, gateway: remoteGateway, service: remoteService, push: remotePush },
     getBehavior: () => settings.getBehavior(),
+    getShortcuts: () => settings.get().shortcuts ?? {},
     getTrayStatus: () => {
       const connected = new Set<string>([
         ...(remoteService.lanServer?.activeDeviceIds() ?? []),
         ...(remoteService.relayClient?.activeDeviceIds() ?? []),
       ]);
-      const usageSummary = usage.getTraySummary();
+      const { todayTokens, todayApiCostUsd, lowestQuotaRemainingPercent } = usage.getTraySummary();
       return {
         activeRunCount: countActiveRuns(),
         scheduleRunning: awake,
         remoteConnectedCount: connected.size,
-        todayTokens: usageSummary.todayTokens,
-        todayApiCostUsd: usageSummary.todayApiCostUsd,
-        ...(usageSummary.lowestQuotaRemainingPercent !== undefined
-          ? { lowestQuotaRemainingPercent: usageSummary.lowestQuotaRemainingPercent }
-          : {}),
+        todayTokens,
+        todayApiCostUsd,
+        ...(lowestQuotaRemainingPercent !== undefined ? { lowestQuotaRemainingPercent } : {}),
+        ...buildOverlayStatusProjection(store),
       };
     },
     isAwake: () => awake,

@@ -366,4 +366,14 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.speechElevenLabsVoiceId': 'Voice ID',
   'desktop.settingsGeneral.speechSaveCloudSettings': 'Save cloud TTS settings',
   'desktop.settingsGeneral.speechTestSample': 'Hello, this is a TideHand read aloud voice check.',
+  'desktop.settingsGeneral.statusIsland': 'Top Status Island',
+  'desktop.settingsGeneral.statusIslandDesc':
+    'Show a quiet floating status pill at the top of the screen during active runs or pending approvals.',
+  'desktop.settingsGeneral.shortcutGlobalBadge': 'Global',
+  'desktop.settingsGeneral.shortcutGlobalConflict': 'Already in use by another app',
+  'desktop.settingsGeneral.shortcutReservedError': 'This shortcut is reserved by the operating system.',
+  'desktop.settingsGeneral.shortcutMissingModifierError':
+    'Global shortcuts require at least one modifier key (⌘ / Ctrl / Alt).',
+  'desktop.settingsGeneral.shortcutWaylandUnsupported':
+    'Global shortcuts are unavailable in this Linux Wayland session.',
 });

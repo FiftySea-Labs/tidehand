@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { type GlobalShortcutsStatus, isGlobalShortcutId, validateGlobalShortcutChord } from '../../../shared/overlay';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import {
   APP_SHORTCUT_DEFINITIONS,
@@ -18,11 +19,25 @@ import type { DesktopSettingsData } from './DesktopPreferences';
 export function ShortcutsSettings(props: { desktop?: boolean }) {
   const { t } = usePreferences();
   const data = createHostQuery<DesktopSettingsData>('settings.get', () => (props.desktop ? {} : undefined), true);
+  const globalStatus = createHostQuery<GlobalShortcutsStatus>(
+    'shortcuts.getGlobalStatus',
+    () => (props.desktop ? {} : undefined),
+    false,
+  );
   const action = createHostAction();
   const [recordingId, setRecordingId] = createSignal<AppShortcutId | null>(null);
   const [conflictNotice, setConflictNotice] = createSignal('');
 
   let activeCleanup: (() => void) | null = null;
+  let recordingActiveOnHost = false;
+
+  function notifyHostRecording(active: boolean) {
+    if (!props.desktop || recordingActiveOnHost === active) return;
+    recordingActiveOnHost = active;
+    void invoke('shortcuts.setRecording', { active }).catch(() => {
+      // Ignore recording sync errors in degraded/test environments.
+    });
+  }
 
   function stopRecording() {
     const cleanup = activeCleanup;
@@ -30,6 +45,7 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
     cleanup?.();
     setRecordingId(null);
     delete document.body.dataset.shortcutRecording;
+    notifyHostRecording(false);
   }
 
   onCleanup(() => {
@@ -43,6 +59,7 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
       (saved) => {
         syncShortcutOverrides(saved?.shortcuts ?? next);
         data.refresh();
+        globalStatus.refresh();
       },
     );
   }
@@ -56,6 +73,7 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
     setConflictNotice('');
     setRecordingId(id);
     document.body.dataset.shortcutRecording = 'true';
+    notifyHostRecording(true);
 
     const onKey = (event: KeyboardEvent) => {
       event.preventDefault();
@@ -66,6 +84,18 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
       }
       const chord = eventToShortcutChord(event);
       if (!chord) return;
+      if (isGlobalShortcutId(id)) {
+        const validation = validateGlobalShortcutChord(chord);
+        if (!validation.valid) {
+          stopRecording();
+          setConflictNotice(
+            validation.reason === 'os_reserved'
+              ? t('desktop.settingsGeneral.shortcutReservedError')
+              : t('desktop.settingsGeneral.shortcutMissingModifierError'),
+          );
+          return;
+        }
+      }
       const current = { ...(data.data()?.shortcuts ?? {}) };
       const conflict = findShortcutConflict(id, chord, current);
       stopRecording();
@@ -83,12 +113,20 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
     };
   }
 
+  const failedGlobalSet = () => new Set<string>(globalStatus.data()?.failed ?? []);
+  const platformUnsupported = () => globalStatus.data()?.platformSupported === false;
+
   return (
     <>
       <h2>{t('desktop.base.shortcuts')}</h2>
       <Show when={props.desktop} fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}>
         <Loading active={data.loading()} />
         <ErrorNotice error={data.error() ?? action.error()} onRetry={data.refresh} />
+        <Show when={platformUnsupported()}>
+          <p class="muted" role="status" data-shortcut-platform-notice="true">
+            {t('desktop.settingsGeneral.shortcutWaylandUnsupported')}
+          </p>
+        </Show>
         <Show when={conflictNotice()}>
           {(msg) => (
             <p class="danger-link" role="alert">
@@ -104,9 +142,23 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
                   const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
                   const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
                   const isDisabled = () => currentChord() === null;
+                  const isGlobal = () => def.scope === 'global';
+                  const hasGlobalFailure = () => isGlobal() && failedGlobalSet().has(def.id);
                   return (
                     <div class="setting-row" data-setting-target={`shortcuts.item.${def.id}`}>
-                      <span>{t(def.labelKey)}</span>
+                      <div class="setting-label">
+                        <span>
+                          {t(def.labelKey)}
+                          <Show when={isGlobal()}>
+                            <span class="muted"> · {t('desktop.settingsGeneral.shortcutGlobalBadge')}</span>
+                          </Show>
+                        </span>
+                        <Show when={hasGlobalFailure()}>
+                          <small class="danger-link" role="status" data-shortcut-global-failure={def.id}>
+                            {t('desktop.settingsGeneral.shortcutGlobalConflict')}
+                          </small>
+                        </Show>
+                      </div>
                       <div class="live-actions setting-inline-control">
                         <span class="shortcut-key-pill">
                           {recordingId() === def.id

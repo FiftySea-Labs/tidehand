@@ -273,6 +273,28 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '4. Clicking @ or / again toggles the palette closed and cleans up any bare sigil; the palette header also provides a quick @ / mode switch.',
     ].join('\n'),
   },
+  {
+    key: 'global-shortcuts-and-overlay',
+    title: 'Global Shortcuts, Top Status Island & Floating Mini Dock',
+    summary:
+      'Summon a floating Mini Dock from any app, monitor active runs on the Top Status Island, and customize system-wide hotkeys in Settings.',
+    aliases: [
+      'global shortcut',
+      'mini dock',
+      'quick dock',
+      'status island',
+      'floating window',
+      '全局快捷键',
+      '悬浮窗',
+      '状态岛',
+      '快速唤起',
+    ],
+    content: [
+      '1. Press Mod+Shift+Space (customizable or disableable in Settings -> Shortcuts under Summon Quick Mini Dock) from any foreground app to toggle the floating Mini Dock on the current display, switch BOTs, send text or pasted images, inspect the latest 20 messages, jump to the main window, or press Esc to dismiss and return focus to your previous app.',
+      '2. Top Status Island (enabled by default; toggle in Settings -> General or optionally bind Toggle Top Status Island in Settings -> Shortcuts) appears gently at the top-center of the screen during active runs or pending decisions, stays click-through when idle, expands on hover or click to approve or deny low/medium-risk approvals inline (while high-risk approvals always route to the main window), and auto-hides 3 seconds after returning idle.',
+      '3. While recording a shortcut in Settings -> Shortcuts, TideHand temporarily suspends active global shortcuts so existing hotkeys never misfire during capture, rejects OS-reserved or modifier-less global shortcuts, and flags hotkeys already occupied by another app.',
+    ].join('\n'),
+  },
 ];
 
 export function findProductCapability(key: string): ProductCapabilityEntry | undefined {

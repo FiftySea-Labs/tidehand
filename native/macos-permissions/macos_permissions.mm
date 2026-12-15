@@ -525,6 +525,45 @@ napi_value PromptAccessibilityAccess(napi_env env, napi_callback_info /*info*/) 
   }
 }
 
+napi_value GetDisplayNotchMetrics(napi_env env, napi_callback_info /*info*/) {
+  @autoreleasepool {
+    double topInset = 0.0;
+    double leftInset = 0.0;
+    double rightInset = 0.0;
+    @try {
+      if (@available(macOS 12.0, *)) {
+        NSScreen* primary = [NSScreen mainScreen];
+        if (primary == nil) {
+          NSArray<NSScreen*>* screens = [NSScreen screens];
+          if (screens.count > 0) primary = screens[0];
+        }
+        if (primary != nil) {
+          NSEdgeInsets insets = primary.safeAreaInsets;
+          topInset = insets.top > 0 ? insets.top : 0.0;
+          leftInset = insets.left > 0 ? insets.left : 0.0;
+          rightInset = insets.right > 0 ? insets.right : 0.0;
+        }
+      }
+    } @catch (NSException* /*e*/) {
+      topInset = 0.0;
+      leftInset = 0.0;
+      rightInset = 0.0;
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    napi_value topVal = nullptr;
+    napi_value leftVal = nullptr;
+    napi_value rightVal = nullptr;
+    napi_create_double(env, topInset, &topVal);
+    napi_create_double(env, leftInset, &leftVal);
+    napi_create_double(env, rightInset, &rightVal);
+    napi_set_named_property(env, obj, "topInset", topVal);
+    napi_set_named_property(env, obj, "leftInset", leftVal);
+    napi_set_named_property(env, obj, "rightInset", rightVal);
+    return obj;
+  }
+}
+
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"getNotificationStatus", nullptr, GetNotificationStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -543,6 +582,7 @@ napi_value Init(napi_env env, napi_value exports) {
       {"getAccessibilityStatus", nullptr, GetAccessibilityStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"promptAccessibilityAccess", nullptr, PromptAccessibilityAccess, nullptr, nullptr, nullptr, napi_default,
        nullptr},
+      {"getDisplayNotchMetrics", nullptr, GetDisplayNotchMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
   return exports;

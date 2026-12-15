@@ -1,0 +1,304 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
+import type { OverlayStateSnapshot } from '../../src/shared/overlay';
+import { OverlayMiniDock } from '../../src/renderer/features/overlay/OverlayMiniDock';
+import { OverlayStatusIsland } from '../../src/renderer/features/overlay/OverlayStatusIsland';
+import { ShortcutsSettings } from '../../src/renderer/features/settings/ShortcutsSettings';
+import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
+
+function makeOverlayState(overrides: Partial<OverlayStateSnapshot> = {}): OverlayStateSnapshot {
+  return {
+    statusIslandEnabled: true,
+    islandPinned: false,
+    miniDockOpen: false,
+    activeHostId: 'local',
+    activeRunCount: 1,
+    actionableCount: 0,
+    activeRunSummaries: [
+      {
+        runId: 'run-1',
+        executorKind: 'bot',
+        executorId: 'bot-1',
+        executorName: 'Researcher',
+        sessionId: 'sess-1',
+        stepSummary: 'Searching docs',
+        startedAt: 1_700_000_000_000,
+      },
+    ],
+    actionableItems: [],
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+let mounted: RenderedView | undefined;
+
+afterEach(() => {
+  mounted?.unmount();
+  mounted = undefined;
+  vi.useRealTimers();
+  delete document.documentElement.dataset.reduceMotion;
+});
+
+describe('OverlayStatusIsland', () => {
+  it('renders collapsed pill, expands on click, supports L2 quick approve, and routes high-risk items to main window', async () => {
+    const state = makeOverlayState({
+      activeRunCount: 1,
+      actionableCount: 2,
+      actionableItems: [
+        {
+          id: 'att:low-1',
+          kind: 'attention_approval',
+          title: 'Run read-only search',
+          subtitle: 'workspace/docs',
+          riskLevel: 'low',
+          botId: 'bot-1',
+          sessionId: 'sess-1',
+          approvalId: 'low-1',
+          expectedVersion: 1,
+          route: 'bots/bot-1/sess-1',
+        },
+        {
+          id: 'att:high-1',
+          kind: 'attention_approval',
+          title: 'Delete production files',
+          subtitle: 'rm -rf /tmp/prod',
+          riskLevel: 'high',
+          botId: 'bot-1',
+          sessionId: 'sess-1',
+          approvalId: 'high-1',
+          expectedVersion: 2,
+          route: 'bots/bot-1/sess-1',
+        },
+      ],
+    });
+
+    mounted = renderWithProviders(() => <OverlayStatusIsland state={state} />, {
+      handlers: {
+        'overlay.setInteractive': () => ({ ok: true }),
+        'overlay.quickDecide': () => ({ ok: true }),
+        'overlay.focusMain': () => ({ ok: true }),
+      },
+    });
+    await flushUi();
+
+    const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
+    expect(shell.dataset.islandVisible).toBe('true');
+    expect(shell.dataset.islandExpanded).toBe('false');
+    expect(mounted.container.textContent).toContain('2 waiting');
+
+    const trigger = mounted.container.querySelector('.island-pill-trigger') as HTMLButtonElement;
+    trigger.click();
+    await flushUi();
+
+    expect(shell.dataset.islandExpanded).toBe('true');
+    expect(
+      mounted.bridge.calls.some(
+        (c) => c.action === 'overlay.setInteractive' && c.input?.kind === 'island' && c.input?.interactive === true,
+      ),
+    ).toBe(true);
+
+    // Low-risk row has inline Approve / Deny buttons.
+    const lowRow = mounted.container.querySelector('[data-island-actionable-id="att:low-1"]') as HTMLElement;
+    expect(lowRow).toBeTruthy();
+    const approveBtn = Array.from(lowRow.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Approve'),
+    ) as HTMLButtonElement;
+    expect(approveBtn).toBeTruthy();
+    approveBtn.click();
+    await flushUi();
+
+    expect(
+      mounted.bridge.calls.some(
+        (c) => c.action === 'overlay.quickDecide' && c.input?.approvalId === 'low-1' && c.input?.decision === 'allow',
+      ),
+    ).toBe(true);
+
+    // High-risk row MUST NOT expose inline Approve; only Review in TideHand.
+    const highRow = mounted.container.querySelector('[data-island-actionable-id="att:high-1"]') as HTMLElement;
+    expect(highRow).toBeTruthy();
+    expect(highRow.textContent).not.toContain('Approve');
+    const reviewBtn = Array.from(highRow.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Review in TideHand'),
+    ) as HTMLButtonElement;
+    expect(reviewBtn).toBeTruthy();
+    reviewBtn.click();
+    await flushUi();
+
+    expect(
+      mounted.bridge.calls.some((c) => c.action === 'overlay.focusMain' && c.input?.route === 'bots/bot-1/sess-1'),
+    ).toBe(true);
+  });
+
+  it('auto-hides 3 seconds after returning idle and respects Reduce Motion attribute', async () => {
+    vi.useFakeTimers();
+    document.documentElement.dataset.reduceMotion = 'true';
+    const [state, setState] = createSignal(makeOverlayState({ activeRunCount: 1 }));
+
+    mounted = renderWithProviders(() => <OverlayStatusIsland state={state()} idleHideDelayMs={3_000} />, {
+      handlers: { 'overlay.setInteractive': () => ({ ok: true }) },
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
+    expect(shell.dataset.islandVisible).toBe('true');
+
+    setState(makeOverlayState({ activeRunCount: 0, actionableCount: 0, activeRunSummaries: [] }));
+    await vi.advanceTimersByTimeAsync(10);
+    // Still visible before 3s elapses.
+    expect(shell.dataset.islandVisible).toBe('true');
+
+    await vi.advanceTimersByTimeAsync(3_050);
+    expect(shell.dataset.islandVisible).toBe('false');
+  });
+});
+
+describe('OverlayMiniDock', () => {
+  it('switches BOTs, displays latest 20 messages, sends prompts, opens main window, and dismisses on Esc', async () => {
+    const sentMessages: Array<{ botId: string; sessionId: string; text: string }> = [];
+    const twentyFiveMessages = Array.from({ length: 25 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      text: `Message ${i + 1}`,
+    }));
+
+    mounted = renderWithProviders(() => <OverlayMiniDock state={makeOverlayState({ miniDockOpen: true })} />, {
+      handlers: {
+        'bots.list': () => [
+          { id: 'bot-a', name: 'Alpha BOT' },
+          { id: 'bot-b', name: 'Beta BOT' },
+        ],
+        'conversations.list': (input) => [
+          { id: `sess-${String(input?.botId ?? 'a')}`, title: 'Main chat', updatedAt: 100 },
+        ],
+        'conversations.page': (input) => ({
+          items:
+            input?.botId === 'bot-a' ? twentyFiveMessages : [{ id: 'mb-1', role: 'assistant', text: 'Hi from Beta' }],
+        }),
+        'conversations.send': (input) => {
+          sentMessages.push({
+            botId: String(input?.botId),
+            sessionId: String(input?.sessionId),
+            text: String(input?.text),
+          });
+          return { ok: true };
+        },
+        'overlay.focusMain': () => ({ ok: true }),
+        'overlay.dismiss': () => ({ ok: true }),
+      },
+    });
+    await flushUi();
+
+    // Displays at most the last 20 messages.
+    const msgNodes = mounted.container.querySelectorAll('[data-mini-dock-message-id]');
+    expect(msgNodes.length).toBe(20);
+    expect(msgNodes[0]?.textContent).toBe('Message 6');
+    expect(msgNodes[19]?.textContent).toBe('Message 25');
+
+    // Switch BOT to Beta BOT via SelectMenu.
+    const pickerTrigger = mounted.container.querySelector('.mini-dock-bot-select') as HTMLButtonElement;
+    pickerTrigger.click();
+    await flushUi();
+    const betaOption = Array.from(document.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes('Beta BOT'),
+    ) as HTMLButtonElement;
+    expect(betaOption).toBeTruthy();
+    betaOption.click();
+    await flushUi();
+
+    expect(mounted.container.textContent).toContain('Hi from Beta');
+
+    // Send a prompt via Enter key.
+    const textarea = mounted.container.querySelector('.mini-dock-textarea') as HTMLTextAreaElement;
+    textarea.value = 'Summarize today';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+
+    expect(sentMessages).toEqual([{ botId: 'bot-b', sessionId: 'sess-bot-b', text: 'Summarize today' }]);
+
+    // Click "Open in main window".
+    const openBtn = Array.from(mounted.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Open in main window'),
+    ) as HTMLButtonElement;
+    expect(openBtn).toBeTruthy();
+    openBtn.click();
+    await flushUi();
+    expect(
+      mounted.bridge.calls.some((c) => c.action === 'overlay.focusMain' && c.input?.route === 'bots/bot-b/sess-bot-b'),
+    ).toBe(true);
+
+    // Press Esc to dismiss.
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushUi();
+    expect(mounted.bridge.calls.some((c) => c.action === 'overlay.dismiss' && c.input?.kind === 'mini-dock')).toBe(
+      true,
+    );
+  });
+});
+
+describe('ShortcutsSettings global shortcuts & recording suspension', () => {
+  it('calls shortcuts.setRecording around capture and displays OS-occupied conflict badge', async () => {
+    mounted = renderWithProviders(() => <ShortcutsSettings desktop />, {
+      handlers: {
+        'settings.get': () => ({
+          version: 1,
+          dataPath: '/tmp/th',
+          notifications: { approval: true, completion: false, failure: true },
+          shortcuts: {},
+          scheduleRunning: true,
+        }),
+        'shortcuts.getGlobalStatus': () => ({
+          registered: [],
+          failed: ['summonQuickDock'],
+          platformSupported: true,
+          recording: false,
+        }),
+        'shortcuts.setRecording': () => ({
+          registered: [],
+          failed: ['summonQuickDock'],
+          platformSupported: true,
+          recording: true,
+        }),
+        'settings.updateShortcuts': (input) => ({
+          version: 2,
+          dataPath: '/tmp/th',
+          notifications: { approval: true, completion: false, failure: true },
+          shortcuts: input?.shortcuts ?? {},
+          scheduleRunning: true,
+        }),
+      },
+    });
+    await flushUi();
+
+    // Displays OS conflict notice for failed global shortcut.
+    const failureBadge = mounted.container.querySelector(
+      '[data-shortcut-global-failure="summonQuickDock"]',
+    ) as HTMLElement;
+    expect(failureBadge).toBeTruthy();
+    expect(failureBadge.textContent).toContain('Already in use by another app');
+
+    // Click Record on Summon Quick Mini Dock row -> invokes shortcuts.setRecording(true).
+    const row = mounted.container.querySelector(
+      '[data-setting-target="shortcuts.item.summonQuickDock"]',
+    ) as HTMLElement;
+    const recordBtn = Array.from(row.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Record'),
+    ) as HTMLButtonElement;
+    recordBtn.click();
+    await flushUi();
+
+    expect(mounted.bridge.calls.some((c) => c.action === 'shortcuts.setRecording' && c.input?.active === true)).toBe(
+      true,
+    );
+
+    // Pressing Escape stops recording -> invokes shortcuts.setRecording(false).
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushUi();
+
+    expect(mounted.bridge.calls.some((c) => c.action === 'shortcuts.setRecording' && c.input?.active === false)).toBe(
+      true,
+    );
+  });
+});
