@@ -38,53 +38,15 @@ import type { createCalls } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { extractPreservedParentOrigin, formatDelegationSessionTitle, isExternalGroupChannel } from './trusted-policy';
+import type { AsyncBotTaskRecord, PendingSideFollowUp } from './bot-collab-types';
+import { countActiveEphemeralChildren } from './subagents/store';
+
+export type { AsyncBotTaskRecord, PendingSideFollowUp };
 import { isNonOwnerChannelOrigin, isNonOwnerRun, isUnattendedFailClosedRun } from './trusted-policy';
 import { resolveDelegationScope, resolveDelegationSessionRef, resolveNonOwnerAclPolicy } from './trusted-policy';
 import type { DelegationScope } from './trusted-policy';
 
 const ASYNC_TASKS_TABLE = STORE_TABLES.async_bot_tasks;
-
-export type PendingSideFollowUp = {
-  text: string;
-  createdAt: number;
-  requestId: string;
-  parentRunId: string;
-  wakeupDepth: number;
-  parentOrigin?: Data;
-};
-
-export type AsyncBotTaskRecord = Item & {
-  id: string;
-  parentBotId: string;
-  parentSessionId?: string;
-  parentRunId: string;
-  ownerPrincipalId?: string;
-  callerScopeKey?: string;
-  targetBotId: string;
-  targetBotName: string;
-  childRunId: string;
-  requestSummary: string;
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-  endedAt?: number;
-  durationMs?: number;
-  resultExcerpt?: string;
-  artifacts?: DelegationArtifactSummary[];
-  error?: string;
-  errorDetail?: RunErrorDetail;
-  needsVerification?: boolean;
-  reportedToSession?: boolean;
-  notifyOnComplete?: boolean;
-  wakeupRunId?: string;
-  wakeupDepth?: number;
-  parentOrigin?: Data;
-  isSideTask?: boolean;
-  childSessionId?: string;
-  readOnly?: boolean;
-  maxOutputChars?: number;
-  pendingFollowUps?: PendingSideFollowUp[];
-};
 
 function deriveLegacyTaskScopeKey(task: AsyncBotTaskRecord, runs: Runs): string {
   const parentRun = runs.get(task.parentRunId);
@@ -125,15 +87,7 @@ function buildSideTaskPrompt(body: string, readOnly: boolean, maxOutputChars?: n
 }
 
 function assertSideThreadCapacity(store: Store, runs: Runs, parentBotId: string, parentSessionId?: string): void {
-  const active = store
-    .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-    .filter(
-      (r) =>
-        r.isSideTask === true &&
-        r.parentBotId === parentBotId &&
-        (!parentSessionId || r.parentSessionId === parentSessionId) &&
-        !terminal.has(runs.get(r.childRunId)?.status ?? r.status),
-    ).length;
+  const active = countActiveEphemeralChildren(store, runs, parentBotId, parentSessionId);
   if (active >= MAX_ACTIVE_SIDE_THREADS) {
     throw new HostError('SIDE_THREAD_LIMIT_EXCEEDED', { limit: MAX_ACTIVE_SIDE_THREADS, active });
   }
@@ -619,7 +573,10 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const selfBot = bots().active(callerBotId);
     intent();
     const { wakeupDepth, preservedParentOrigin } = extractParentTaskContext(run);
-    const readOnly = parsed.readOnly === true || preservedParentOrigin.readOnlyOnly === true;
+    const readOnly =
+      parsed.readOnly === true ||
+      preservedParentOrigin.readOnlyOnly === true ||
+      execution.prepared.metadata?.planMode === true;
     const maxOutputChars = parsed.maxOutputChars ?? (readOnly ? READ_ONLY_SIDE_DEFAULT_MAX_CHARS : undefined);
     const sideSessionId = bots().ensureSession(
       selfBot.id,
@@ -646,6 +603,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       notifyOnComplete: parsed.notifyOnComplete !== false,
       wakeupDepth,
       isSideTask: true,
+      taskKind: 'side_task',
       ...(Object.keys(preservedParentOrigin).length ? { parentOrigin: preservedParentOrigin } : {}),
     });
     return {
@@ -1164,9 +1122,14 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
               ? liveRun.text.trim().slice(0, 600)
               : task.resultExcerpt;
           const fail = optionalFailureFields(live.error, live.errorDetail, live.needsVerification);
+          const stepObj = !live.isTerminal ? buildRunCurrentStepSummary(liveRun) : undefined;
+          const currentStepSummary = stepObj?.label || stepObj?.name;
+          const taskKind = task.taskKind ?? (task.isSideTask ? 'side_task' : 'bot_delegation');
           return {
             ...task,
+            taskKind,
             status: live.status,
+            ...(currentStepSummary ? { currentStepSummary } : {}),
             ...(endedAt !== undefined ? { endedAt } : {}),
             ...(live.durationMs !== undefined ? { durationMs: live.durationMs } : {}),
             ...(excerpt ? { resultExcerpt: excerpt } : {}),

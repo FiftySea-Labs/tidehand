@@ -240,6 +240,32 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     ].join('\n'),
   },
   {
+    key: 'dynamic-subagents',
+    title: 'Ephemeral Dynamic Subagents, Side Threads & Cross-BOT Delegation',
+    summary:
+      'Spawn temporary specialist subagents with custom roles and narrowed tools without creating persistent BOTs, run resumable background side threads, or delegate to dedicated workspace BOTs.',
+    aliases: [
+      'subagent',
+      'run_subagent',
+      'dynamic subagent',
+      'side task',
+      'delegate_to_bot',
+      'start_bot_task',
+      'subagent model',
+      '子代理',
+      '动态子代理',
+      '临时子代理',
+      '并行支线',
+      '多助手协作',
+    ],
+    content: [
+      '1. Dynamic Subagents (run_subagent): spawn 1 to 6 ephemeral specialist runs with built-in presets (researcher, reviewer, planner, worker) or ad-hoc role + instructions + toolProfile (none, web_only, workspace_read, research, workspace_write, inherit) and optional allowedTools/disallowedTools. Subagents run in isolated context without creating persistent BOTs or chat sessions, enforce monotonic least-privilege (never escalating beyond parent permissions or Plan Mode, non-nested depth 1), enforce soft maxSteps wrap-up and batch output budgets, and bubble synchronous approvals directly to the parent conversation.',
+      '2. Background Side Threads (start_side_task / message_side_task): launch up to 4 concurrent resumable background copies of the same BOT (sharing concurrency slots with run_subagent) with full BOT persona and multi-turn steer/queue/resume follow-ups.',
+      '3. Persistent Specialist BOTs (delegate_to_bot / start_bot_task / create_bot / manage_group_chat): use persistent BOTs when a role needs long-term memory, its own workspace folder, schedules, or external IM channels.',
+      '4. Model Routing: configure the Subagent and Auxiliary slots in Settings -> Models -> Defaults to route subagent_default and fast tiers independently from the primary conversation model while preserving reasoning effort.',
+    ].join('\n'),
+  },
+  {
     key: 'conversation-model-override',
     title: 'Temporary Per-Conversation Model Switching',
     summary:

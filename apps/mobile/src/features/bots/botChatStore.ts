@@ -18,6 +18,8 @@ import {
 } from '@tidehand/remote-protocol';
 import { normalizeOpenBotResponse, type RawOpenBotPayload } from './bot-chat-helpers';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
+import type { MobileAsyncBotTask, MobileStepSubagentMeta } from './subagentStepMeta';
+export type { MobileAsyncBotTask };
 import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
 import {
   applyRunEventToStream as reduceRunEventToStream,
@@ -96,26 +98,6 @@ export interface MobileDelegationResultMeta {
   requestSummary: string;
   resultExcerpt?: string;
   durationMs?: number;
-  error?: string;
-  errorDetail?: MobileRunErrorDetail;
-  needsVerification?: boolean;
-}
-
-export interface MobileAsyncBotTask {
-  id: string;
-  parentBotId: string;
-  parentSessionId?: string;
-  parentRunId: string;
-  targetBotId: string;
-  targetBotName: string;
-  childRunId: string;
-  requestSummary: string;
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-  endedAt?: number;
-  durationMs?: number;
-  resultExcerpt?: string;
   error?: string;
   errorDetail?: MobileRunErrorDetail;
   needsVerification?: boolean;
@@ -356,6 +338,7 @@ export interface MobileActiveRunStream {
     summary?: string;
     error?: string;
     errorDetail?: string;
+    subagent?: MobileStepSubagentMeta;
   }>;
   stepNotes?: MobileRunStepNote[];
   stepResults?: Record<string, FlowStepExecutionState>;

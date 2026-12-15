@@ -26,7 +26,7 @@ import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
-import { listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
+import { buildRunStepEventPayload, listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
 import { createAttention } from './attention';
 import { createLiveRunUsageTracker } from './live-run-usage';
@@ -818,11 +818,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         archiveInterimText,
         resetStreamText: () => clearStreamText(false),
         recordStep(step) {
-          if (step.status === 'running') clearStreamText(true, undefined, { toolName: step.name });
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
           const index = existing.findIndex((item) => item.id === step.id);
+          // Skip redundant stream text clearing for in-place progress ticks on an already-running step.
+          if (step.status === 'running' && (index < 0 || existing[index]?.status !== 'running')) {
+            clearStreamText(true, undefined, { toolName: step.name });
+          }
           const prevTotal = current.totalStepCount ?? existing.length;
           const totalStepCount = index >= 0 ? prevTotal : prevTotal + 1;
           const steps =
@@ -831,22 +834,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             run.id,
             step.status === 'running' ? 'tool_start' : 'tool_end',
             { steps, totalStepCount },
-            {
-              stepId: step.id,
-              id: step.id,
-              kind: step.kind,
-              name: step.name,
-              label: step.label,
-              title: step.label,
-              status: step.status,
-              startedAt: step.startedAt,
-              ...(step.endedAt !== undefined ? { endedAt: step.endedAt } : {}),
-              ...(step.summary ? { summary: step.summary } : {}),
-              ...(step.error ? { error: step.error, ...(!step.summary ? { summary: step.error } : {}) } : {}),
-              ...(step.errorDetail ? { errorDetail: step.errorDetail } : {}),
-              ...(step.outputBytes !== undefined ? { outputBytes: step.outputBytes } : {}),
-              ...(step.outputTruncated ? { outputTruncated: true } : {}),
-            },
+            buildRunStepEventPayload(step),
           );
           if (step.status === 'failed' || step.status === 'unknown') {
             const { id: stepId, label, error, errorDetail } = step;

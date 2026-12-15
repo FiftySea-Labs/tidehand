@@ -140,6 +140,31 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['invoke_flow', () => 'Run Flow'],
   ['invoke_bot', () => 'Call BOT'],
   ['delegate_to_bot', () => 'Delegate to BOT'],
+  ['start_side_task', () => 'Start side task'],
+  ['message_side_task', () => 'Follow up on side task'],
+  [
+    'run_subagent',
+    (input) => {
+      if (Array.isArray(input.tasks) && input.tasks.length > 0) {
+        const roles = input.tasks
+          .map((item) =>
+            item && typeof item === 'object'
+              ? typeof (item as Record<string, unknown>).role === 'string'
+                ? ((item as Record<string, unknown>).role as string).trim()
+                : typeof (item as Record<string, unknown>).preset === 'string'
+                  ? ((item as Record<string, unknown>).preset as string).trim()
+                  : ''
+              : '',
+          )
+          .filter(Boolean)
+          .slice(0, 3);
+        return roles.length > 0 ? `Run subagents (${roles.join(', ')})` : `Run ${input.tasks.length} subagents`;
+      }
+      const role = typeof input.role === 'string' && input.role.trim() ? input.role.trim() : '';
+      const preset = typeof input.preset === 'string' && input.preset.trim() ? input.preset.trim() : '';
+      return role || preset ? `Run subagent · ${role || preset}` : 'Run subagent';
+    },
+  ],
   ['list_flows', () => 'List Flows'],
   ['get_flow', () => 'Inspect Flow'],
   ['list_bots', () => 'List BOTs'],

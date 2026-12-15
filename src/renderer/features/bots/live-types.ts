@@ -109,6 +109,10 @@ export interface AsyncBotTaskItem {
   childRunId: string;
   requestSummary: string;
   status: string;
+  taskKind?: 'bot_delegation' | 'side_task' | 'subagent';
+  subagentRole?: string;
+  toolProfile?: string;
+  currentStepSummary?: string;
   createdAt: number;
   updatedAt: number;
   endedAt?: number;

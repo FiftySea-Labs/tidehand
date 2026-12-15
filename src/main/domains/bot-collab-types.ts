@@ -1,0 +1,50 @@
+import type { Data, Item, RunErrorDetail } from '../../shared/host';
+import type { AsyncTaskKind, SubagentPreset, SubagentToolProfile } from '../../shared/subagents';
+import type { DelegationArtifactSummary } from './delegation-artifacts';
+
+export type PendingSideFollowUp = {
+  text: string;
+  createdAt: number;
+  requestId: string;
+  parentRunId: string;
+  wakeupDepth: number;
+  parentOrigin?: Data;
+};
+
+export type AsyncBotTaskRecord = Item & {
+  id: string;
+  parentBotId: string;
+  parentSessionId?: string;
+  parentRunId: string;
+  ownerPrincipalId?: string;
+  callerScopeKey?: string;
+  targetBotId: string;
+  targetBotName: string;
+  childRunId: string;
+  requestSummary: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  resultExcerpt?: string;
+  artifacts?: DelegationArtifactSummary[];
+  error?: string;
+  errorDetail?: RunErrorDetail;
+  needsVerification?: boolean;
+  reportedToSession?: boolean;
+  notifyOnComplete?: boolean;
+  wakeupRunId?: string;
+  wakeupDepth?: number;
+  parentOrigin?: Data;
+  isSideTask?: boolean;
+  taskKind?: AsyncTaskKind;
+  batchId?: string;
+  subagentRole?: string;
+  subagentPreset?: SubagentPreset;
+  toolProfile?: SubagentToolProfile;
+  childSessionId?: string;
+  readOnly?: boolean;
+  maxOutputChars?: number;
+  pendingFollowUps?: PendingSideFollowUp[];
+};

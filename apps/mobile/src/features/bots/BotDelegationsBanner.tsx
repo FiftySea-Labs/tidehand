@@ -88,7 +88,12 @@ export function BotDelegationsBanner(props: BotDelegationsBannerProps) {
                 style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                  {task.targetBotName} · {task.requestSummary}
+                  {task.taskKind === 'subagent'
+                    ? tMobile(props.language, 'mobile.bots.taskKind.subagent')
+                    : task.taskKind === 'side_task'
+                      ? tMobile(props.language, 'mobile.bots.taskKind.sideTask')
+                      : tMobile(props.language, 'mobile.bots.taskKind.delegation')}{' '}
+                  · {task.subagentRole || task.targetBotName} · {task.currentStepSummary || task.requestSummary}
                 </Text>
                 {task.childRunId ? (
                   <Reicon name="chevronRight" color={theme.colors.muted} size={12} boxSize={14} />

@@ -100,6 +100,12 @@ export function resolveExecutorWorkspace(
     return { workspacePath: undefined, policy: 'ask', allowWorkspaceWrite: false };
   }
 
+  // Fail-closed: ephemeral subagents that explicitly opt out of mounting the parent workspace
+  // (e.g. `web_only` / `none`) must never resolve or read the host workspace via any tool.
+  if (run.request.origin?.ephemeralSubagent === true && run.request.origin?.mountWorkspace === false) {
+    return { workspacePath: undefined, policy: 'ask', allowWorkspaceWrite: false };
+  }
+
   // External IM group Owner turns may mount the bound workspace strictly read-only
   // under `policy: 'ask'` (never `workspace_auto` or `trusted`), and every workspace
   // read tool requires explicit per-call Owner DM approval.

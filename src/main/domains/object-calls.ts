@@ -11,7 +11,6 @@ import {
   type ToolDefinition,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { redactOutboundText } from '../diagnostics/redact';
 import {
   recordRunBrowserAuthRequired,
   recordRunMcpAuthRequired,
@@ -50,6 +49,7 @@ import { digest, object, optionalText, text, terminal } from './common';
 import type { Bot, Bots } from './bots';
 import { recordFlowStep, type Flow, type Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { listUnifiedChildRuns } from './subagents/children-projection';
 import {
   extractPreservedParentOrigin,
   formatDelegationSessionTitle,
@@ -1109,38 +1109,7 @@ export function createCalls(
       'runs.children': (input: Data) => {
         const runId = text(input.runId, 'runId', 200);
         if (!runs.get(runId)) throw new HostError('RUN_NOT_FOUND');
-        return store
-          .list<Call>(table)
-          .filter((row) => row.parentRunId === runId)
-          .map((row) => {
-            const childRun = runs.get(row.childRunId);
-            const targetRecord = store.get<Item & { name?: string }>(
-              row.target.kind === 'bot' ? 'bots' : 'flows',
-              row.target.id,
-            );
-            const targetName =
-              typeof targetRecord?.name === 'string' && targetRecord.name.trim() ? targetRecord.name.trim() : undefined;
-            const durationMs =
-              childRun?.timing?.durationMs ??
-              (childRun?.endedAt
-                ? Math.max(0, childRun.endedAt - (childRun.startedAt ?? childRun.createdAt))
-                : undefined);
-            const trimmedText = childRun?.text?.trim();
-            const resultExcerpt = trimmedText
-              ? redactOutboundText(trimmedText.replace(/\s+/g, ' ').slice(0, 480)).slice(0, 240)
-              : undefined;
-            const redactedError = childRun?.error ? redactOutboundText(childRun.error) : undefined;
-            return {
-              ...row,
-              status: childRun?.status ?? row.status,
-              ...(targetName ? { targetName } : {}),
-              ...(durationMs !== undefined ? { durationMs } : {}),
-              ...(resultExcerpt ? { resultExcerpt } : {}),
-              ...(redactedError ? { error: redactedError } : {}),
-              ...(childRun?.errorDetail ? { errorDetail: childRun.errorDetail } : {}),
-              ...(childRun?.needsVerification ? { needsVerification: true } : {}),
-            };
-          });
+        return listUnifiedChildRuns(store, runs, runId, table);
       },
     },
   };

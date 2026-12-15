@@ -996,7 +996,11 @@ export function createDomains(
         groupChats.settle(settledRun, prepared);
       } else if (run.request.executor.kind === 'bot') {
         turnChanges.finalizeTurn(run);
-        patch = bots.settle(run, prepared);
+        const runForSettle =
+          run.request.origin?.ephemeralSubagent === true && tools.consumeSubagentStepLimitFlag(run.id)
+            ? { ...run, result: { ...(run.result ?? {}), subagentStepLimitReached: true } }
+            : run;
+        patch = bots.settle(runForSettle, prepared);
         settledRun = commit(patch);
       } else {
         patch = flows.settle(run, prepared);

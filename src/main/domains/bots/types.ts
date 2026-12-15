@@ -255,6 +255,26 @@ export function redactSecretTokens(raw: string): string {
   return redactInlineSecrets(raw, '[REDACTED]');
 }
 
+export function isInternalProactiveReflectionRun(run: Pick<Run, 'request'>): boolean {
+  return (
+    run.request.trigger === 'proactive' &&
+    (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
+  );
+}
+
+export function resolveBotRunSessionId(run: Pick<Run, 'request'>): string | undefined {
+  if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()) {
+    return run.request.target.sessionId.trim();
+  }
+  if (isInternalProactiveReflectionRun(run)) {
+    const inputSessionId = run.request.input?.sessionId;
+    if (typeof inputSessionId === 'string' && inputSessionId.trim()) return inputSessionId.trim();
+    const originSessionId = run.request.origin?.sourceSessionId;
+    if (typeof originSessionId === 'string' && originSessionId.trim()) return originSessionId.trim();
+  }
+  return undefined;
+}
+
 /**
  * Single source of truth for BOT `contextFingerprint` used by both turn preparation
  * (`run-lifecycle.ts`) and native in-place compaction (`auto-compaction.ts`).

@@ -210,6 +210,7 @@ export interface StoreTableRecordMap {
   skill_optouts: Item & { skillId?: string; executor?: { kind: string; id: string } };
   skills: Item & { slug?: string; name?: string; enabled?: boolean };
   ssh_hosts: Item & { alias?: string; host?: string };
+  subagent_executions: Item & { parentRunId?: string; childRunId?: string; role?: string; status?: string };
   tool_receipts: StoredToolReceiptRecord;
   turn_change_sets: TurnChangeSetSummary;
   turn_context_states: Item & { delivered?: Record<string, string>; updatedAt?: number };
@@ -310,6 +311,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'skill_optouts',
   'skills',
   'ssh_hosts',
+  'subagent_executions',
   'tool_receipts',
   'turn_change_sets',
   'turn_context_states',

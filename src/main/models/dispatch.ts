@@ -58,7 +58,7 @@ import {
 } from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
-import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, roleRoute } from './role-routing';
+import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, resolveHostedRoleSelection } from './role-routing';
 import { modelRoutes } from './provider-pools';
 import {
   candidateIdentity,
@@ -66,7 +66,6 @@ import {
   canonicalModelFamily,
   destination,
   modelSupportsTools,
-  parseSelection,
   resolve,
   writeQuota,
   TABLE,
@@ -134,9 +133,7 @@ export async function dispatch(
   const configured =
     run.request.modelOverride ?? prepared.selection ?? defaultSelection(store, run.request.executor.kind);
   if (!configured) throw new HostError('MODEL_SELECTION_REQUIRED');
-  const baseSelection = parseSelection(configured);
-  const hostedRole = roleRoute(store, baseSelection, execution);
-  const selection = hostedRole ? { kind: 'modelRoute' as const, routeId: hostedRole.id } : baseSelection;
+  const { hostedRole, selection } = resolveHostedRoleSelection(store, configured, execution);
   const nonOwnerOrigin =
     (typeof run.request.origin?.principalId === 'string' &&
       run.request.origin.principalId.trim().length > 0 &&

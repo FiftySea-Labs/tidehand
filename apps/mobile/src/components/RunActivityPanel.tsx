@@ -15,6 +15,8 @@ import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { StreamingIndicator } from './StreamingIndicator';
+import type { MobileStepSubagentMeta, MobileSubagentSheetItem } from '../features/bots/subagentStepMeta';
+import { SubagentStepsList, SubagentStepsSheet } from './SubagentStepsSheet';
 
 export interface RunActivityStep {
   id: string;
@@ -24,6 +26,7 @@ export interface RunActivityStep {
   summary?: string;
   error?: string;
   errorDetail?: string;
+  subagent?: MobileStepSubagentMeta;
 }
 
 export interface RunActivityStepNote {
@@ -81,9 +84,13 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   active?: boolean;
   hasFinalText?: boolean;
   runId?: string;
+  /** Render subagent detail rows inline instead of opening a nested SafeModal sheet (prevents iOS double-Modal stacking). */
+  inModal?: boolean;
 }) {
   const { theme } = useMobileTheme();
   const [userOverride, setUserOverride] = useState<'auto' | 'expanded' | 'collapsed'>('auto');
+  const [subagentSheetOpen, setSubagentSheetOpen] = useState(false);
+  const [subagentInlineOpen, setSubagentInlineOpen] = useState(false);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [hasOverflow, setHasOverflow] = useState(false);
   const scrollRef = useRef<ScrollView | null>(null);
@@ -105,6 +112,14 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const [tickerText, setTickerText] = useState('');
   const lastSwapRef = useRef(0);
 
+  const subagentItems = useMemo<MobileSubagentSheetItem[]>(
+    () => props.steps.filter((s): s is RunActivityStep & { subagent: MobileStepSubagentMeta } => Boolean(s.subagent)),
+    [props.steps],
+  );
+  const subagentRunningCount = useMemo(
+    () => subagentItems.filter((s) => s.status === 'running').length,
+    [subagentItems],
+  );
   const runningStep = useMemo(() => props.steps.find((s) => s.status === 'running'), [props.steps]);
   const rawTicker = useMemo(() => {
     if (!props.active) return '';
@@ -271,6 +286,48 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
             </View>
           ) : null}
 
+          {subagentItems.length > 0 ? (
+            <>
+              <Pressable
+                onPress={() => {
+                  if (props.inModal) {
+                    setSubagentInlineOpen((v) => !v);
+                  } else {
+                    setSubagentSheetOpen(true);
+                  }
+                }}
+                style={styles.subagentRow}
+                accessibilityRole="button"
+              >
+                <Reicon name="sparkles" color={theme.colors.muted} size={13} boxSize={16} />
+                <Text
+                  style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', flex: 1 }}
+                  numberOfLines={1}
+                >
+                  {subagentRunningCount > 0
+                    ? subagentItems.length > subagentRunningCount
+                      ? tMobile(props.language, 'mobile.bots.subagent.runningOfTotal', {
+                          running: subagentRunningCount,
+                          total: subagentItems.length,
+                        })
+                      : tMobile(props.language, 'mobile.bots.subagent.running', { count: subagentRunningCount })
+                    : tMobile(props.language, 'mobile.bots.subagent.completed', { count: subagentItems.length })}
+                </Text>
+                <Reicon
+                  name={props.inModal && subagentInlineOpen ? 'chevronDown' : 'chevronRight'}
+                  color={theme.colors.muted}
+                  size={12}
+                  boxSize={14}
+                />
+              </Pressable>
+              {props.inModal && subagentInlineOpen ? (
+                <View style={{ paddingLeft: 12 }}>
+                  <SubagentStepsList language={props.language} items={subagentItems} />
+                </View>
+              ) : null}
+            </>
+          ) : null}
+
           {timeline.map((entry) => {
             if (entry.kind === 'note') {
               return (
@@ -280,6 +337,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
               );
             }
             const step = entry.step;
+            if (step.subagent) return null;
             const done = step.status === 'succeeded' || step.status === 'completed' || step.status === 'confirmed';
             const failed = step.status === 'failed' || step.status === 'error';
             return (
@@ -311,6 +369,14 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
             );
           })}
         </View>
+      ) : null}
+      {!props.inModal ? (
+        <SubagentStepsSheet
+          visible={subagentSheetOpen && subagentItems.length > 0}
+          language={props.language}
+          items={subagentItems}
+          onClose={() => setSubagentSheetOpen(false)}
+        />
       ) : null}
     </View>
   );
@@ -366,6 +432,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
+  },
+  subagentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 3,
   },
   dot: {
     width: 6,

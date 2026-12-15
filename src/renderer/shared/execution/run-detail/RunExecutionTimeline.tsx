@@ -837,6 +837,9 @@ export function RunExecutionTimeline(props: {
                                 <span class="run-step-head-left">
                                   <Icon name={child().target.kind === 'flow' ? 'checklist' : 'sparkles'} />
                                   <span class="run-step-title">{targetName()}</span>
+                                  <Show when={child().childKind === 'subagent' && child().toolProfile}>
+                                    <span class="muted">· {child().toolProfile}</span>
+                                  </Show>
                                   <Status value={childStatus()} />
                                   <Show when={!child().required}>
                                     <span class="run-step-badge">{t('common.state.optional')}</span>

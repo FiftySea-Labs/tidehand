@@ -11,6 +11,26 @@ export interface RunStepsPage {
 const DEFAULT_STEPS_PAGE_LIMIT = 120;
 const MAX_STEPS_PAGE_LIMIT = 500;
 
+export function buildRunStepEventPayload(step: RunStep): Data {
+  return {
+    stepId: step.id,
+    id: step.id,
+    kind: step.kind,
+    name: step.name,
+    label: step.label,
+    title: step.label,
+    status: step.status,
+    startedAt: step.startedAt,
+    ...(step.endedAt !== undefined ? { endedAt: step.endedAt } : {}),
+    ...(step.summary ? { summary: step.summary } : {}),
+    ...(step.error ? { error: step.error, ...(!step.summary ? { summary: step.error } : {}) } : {}),
+    ...(step.errorDetail ? { errorDetail: step.errorDetail } : {}),
+    ...(step.outputBytes !== undefined ? { outputBytes: step.outputBytes } : {}),
+    ...(step.outputTruncated ? { outputTruncated: true } : {}),
+    ...(step.subagent ? { subagent: step.subagent } : {}),
+  };
+}
+
 export function parseListAllRunStepsArgs(input: Data): { offset: number; limit: number } {
   const offset = input.offset ?? 0;
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
@@ -122,6 +142,10 @@ export function listAllRunSteps(
           : typeof extraRecord?.targetBotName === 'string'
             ? extraRecord.targetBotName
             : undefined;
+      const subagent =
+        payload.subagent && typeof payload.subagent === 'object' && !Array.isArray(payload.subagent)
+          ? (payload.subagent as RunStep['subagent'])
+          : prev?.subagent;
       reconstructed.set(id, {
         ...(prev ?? {}),
         id,
@@ -139,6 +163,7 @@ export function listAllRunSteps(
         ...(childRunId ? { childRunId } : {}),
         ...(targetBotId ? { targetBotId } : {}),
         ...(targetBotName ? { targetBotName } : {}),
+        ...(subagent ? { subagent } : {}),
       } as RunStep);
     }
   }

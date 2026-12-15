@@ -6,6 +6,7 @@ import {
   type FlowStepExecutionState,
   type MessageTriggerMeta,
 } from '@tidehand/remote-protocol';
+import { extractMobileSubagentMeta } from './subagentStepMeta';
 import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
 
 /**
@@ -185,6 +186,7 @@ export function applyRunEventToStream(
       !isSucceededStatus && typeof payload.errorDetail === 'string' && payload.errorDetail.trim()
         ? payload.errorDetail.trim()
         : undefined;
+    const subagent = extractMobileSubagentMeta(payload.subagent);
     const idx = current.steps.findIndex((s) => s.id === stepId);
     const prev = idx >= 0 ? current.steps[idx] : undefined;
     const nextStep = {
@@ -199,6 +201,7 @@ export function applyRunEventToStream(
         : !isSucceededStatus && prev?.errorDetail
           ? { errorDetail: prev.errorDetail }
           : {}),
+      ...(subagent ? { subagent } : prev?.subagent ? { subagent: prev.subagent } : {}),
     };
     if (idx >= 0) current.steps[idx] = nextStep;
     else current.steps.push(nextStep);

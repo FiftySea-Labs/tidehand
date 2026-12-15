@@ -9,6 +9,7 @@ import {
   START_BOT_TASK_SPEC,
   START_SIDE_TASK_SPEC,
 } from '../bot-collab-tools';
+import { RUN_SUBAGENT_SPEC } from '../subagents';
 import {
   ARCHIVE_BOT_SPEC,
   CREATE_BOT_SPEC,
@@ -145,6 +146,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     CANCEL_BOT_TASK_SPEC,
     START_SIDE_TASK_SPEC,
     MESSAGE_SIDE_TASK_SPEC,
+    RUN_SUBAGENT_SPEC,
     ...SESSION_LIFECYCLE_TOOL_SPECS,
     // Skills
     READ_SKILL_SPEC,

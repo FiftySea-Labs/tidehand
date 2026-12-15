@@ -2,6 +2,7 @@ import { isTerminalRunStatus, isValidRunStatus } from '@tidehand/remote-protocol
 import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from 'solid-js';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
 import type { Run } from '../../../../shared/host';
+import type { RunStepSubagentMeta, SubagentPreset, SubagentToolProfile } from '../../../../shared/subagents';
 import { activeRunStatuses, desktopBridge, invoke, refreshHostViews } from '../../../app/host';
 
 type RunStep = NonNullable<Run['steps']>[number];
@@ -159,7 +160,15 @@ function upsertRunStep(existing: RunStep[], incoming: RunStep): RunStep[] {
   if (index >= 0) {
     return existing.map((item, i) => {
       if (i !== index) return item;
-      const merged: RunStep = { ...item, ...incoming };
+      const merged: RunStep = {
+        ...item,
+        ...incoming,
+        ...(incoming.subagent
+          ? { subagent: { ...(item.subagent ?? {}), ...incoming.subagent } }
+          : item.subagent
+            ? { subagent: item.subagent }
+            : {}),
+      };
       if (incoming.status === 'confirmed' && !incoming.error) {
         delete merged.error;
         delete merged.errorDetail;
@@ -220,6 +229,42 @@ function mergeSteeredInputs(base: Run['steeredInputs'], overlay: RunSteeredInput
   return merged;
 }
 
+function parseOverlaySubagentMeta(raw: unknown): RunStepSubagentMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const subagentId = typeof rec.subagentId === 'string' && rec.subagentId.trim() ? rec.subagentId.trim() : '';
+  const childRunId = typeof rec.childRunId === 'string' && rec.childRunId.trim() ? rec.childRunId.trim() : '';
+  const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : '';
+  if (!subagentId || !childRunId || !role) return undefined;
+  const batchId = typeof rec.batchId === 'string' && rec.batchId.trim() ? rec.batchId.trim() : subagentId;
+  const toolProfile = (
+    typeof rec.toolProfile === 'string' && rec.toolProfile.trim() ? rec.toolProfile.trim() : 'research'
+  ) as SubagentToolProfile;
+  const mode = rec.mode === 'async' ? 'async' : 'sync';
+  const preset =
+    rec.preset === 'researcher' || rec.preset === 'reviewer' || rec.preset === 'planner' || rec.preset === 'worker'
+      ? (rec.preset as SubagentPreset)
+      : undefined;
+  return {
+    subagentId,
+    batchId,
+    childRunId,
+    role,
+    ...(preset ? { preset } : {}),
+    toolProfile,
+    mode,
+    readOnly: rec.readOnly === true,
+    ...(typeof rec.maxSteps === 'number' ? { maxSteps: rec.maxSteps } : {}),
+    ...(typeof rec.stepsCount === 'number' ? { stepsCount: rec.stepsCount } : {}),
+    ...(typeof rec.modelId === 'string' && rec.modelId.trim() ? { modelId: rec.modelId.trim() } : {}),
+    ...(typeof rec.latestActivity === 'string' && rec.latestActivity.trim()
+      ? { latestActivity: rec.latestActivity.trim() }
+      : {}),
+    ...(rec.stepLimitReached === true ? { stepLimitReached: true } : {}),
+    ...(rec.timedOut === true ? { timedOut: true } : {}),
+  };
+}
+
 function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunStep | undefined {
   const rawId =
     typeof payload.stepId === 'string' && payload.stepId.trim()
@@ -251,6 +296,7 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
   const error = typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : undefined;
   const errorDetail =
     typeof payload.errorDetail === 'string' && payload.errorDetail.trim() ? payload.errorDetail.trim() : undefined;
+  const subagent = parseOverlaySubagentMeta(payload.subagent);
   return {
     id: rawId,
     kind,
@@ -262,6 +308,7 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
     ...(summary ? { summary } : {}),
     ...(error ? { error } : {}),
     ...(errorDetail ? { errorDetail } : {}),
+    ...(subagent ? { subagent } : {}),
   };
 }
 
