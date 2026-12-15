@@ -707,6 +707,11 @@ export function BotComposer(props: {
   }
 
   function finalizeSubmit(result: ComposerSubmitResult) {
+    if (result === false) return;
+    const sessionKeyAtSubmit = `${props.bot.id}:${props.session?.id ?? ''}`;
+    const snapshotPastes = pastes();
+    const snapshotTracked = trackedMentions();
+    const snapshotTray = trayContextRefs();
     const clear = () => {
       setPastes([]);
       setTrackedMentions([]);
@@ -715,12 +720,22 @@ export function BotComposer(props: {
       setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);
     };
-    if (result === false) return;
-    if (result && typeof result === 'object' && typeof result.then === 'function') {
-      void result.then((ok) => ok !== false && clear()).catch(() => undefined);
-      return;
-    }
+    const restoreIfClean = () => {
+      if (`${props.bot.id}:${props.session?.id ?? ''}` !== sessionKeyAtSubmit) return;
+      if (pastes().length === 0 && snapshotPastes.length > 0) setPastes(snapshotPastes);
+      if (trackedMentions().length === 0 && snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
+      if (trayContextRefs().length === 0 && snapshotTray.length > 0) setTrayContextRefs(snapshotTray);
+    };
     clear();
+    if (result && typeof result === 'object' && typeof result.then === 'function') {
+      void result
+        .then((ok) => {
+          if (ok === false) restoreIfClean();
+        })
+        .catch(() => {
+          restoreIfClean();
+        });
+    }
   }
 
   function submit(event?: Event) {

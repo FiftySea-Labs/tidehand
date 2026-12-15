@@ -252,12 +252,30 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
 
   async function handleSend() {
     const bot = selectedBot();
-    const text = draft().trim();
+    const rawDraft = draft();
+    const text = rawDraft.trim();
     const staged = attachments();
     if (!bot || (!text && staged.length === 0) || sending()) return;
 
+    const reqId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `mini-dock-${crypto.randomUUID()}`
+        : `mini-dock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const optimisticId = `optimistic:${reqId}`;
+    const displayText = text || t('desktop.overlay.pasteAttachment');
+
     setSending(true);
     setErrorText('');
+    setDraft('');
+    setAttachments([]);
+    setMessages((prev) => [
+      ...prev.slice(-(MAX_VISIBLE_MESSAGES - 1)),
+      { id: optimisticId, role: 'user', text: displayText, createdAt: Date.now() },
+    ]);
+    queueMicrotask(() => {
+      if (transcriptRef) transcriptRef.scrollTop = transcriptRef.scrollHeight;
+    });
+
     try {
       let targetSessionId = sessionId();
       if (!targetSessionId) {
@@ -265,21 +283,20 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         targetSessionId = created.id;
         setSessionId(targetSessionId);
       }
-      const requestId =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? `mini-dock-${crypto.randomUUID()}`
-          : `mini-dock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       await invoke('conversations.send', {
         botId: bot.id,
         sessionId: targetSessionId,
-        requestId,
-        text: text || t('desktop.overlay.pasteAttachment'),
+        requestId: reqId,
+        text: displayText,
         ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
       });
-      setDraft('');
-      setAttachments([]);
       await loadConversation(bot.id);
     } catch (err) {
+      setMessages((prev) => prev.filter((item) => item.id !== optimisticId));
+      if (selectedBot()?.id === bot.id && !draft().trim() && attachments().length === 0) {
+        setDraft(rawDraft);
+        if (staged.length > 0) setAttachments(staged);
+      }
       setErrorText(err instanceof Error ? err.message : 'Send failed');
     } finally {
       setSending(false);

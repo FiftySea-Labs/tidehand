@@ -6,6 +6,12 @@ import {
 import type { Data, HostResponse, Item, Run, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary, OverlayRiskLevel } from '../../shared/overlay';
 import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  queryActiveRuns,
+  queryLatestRunForScope,
+  queryPendingAttentionRecords,
+  querySwitchOfferRuns,
+} from '../storage/indexed-queries';
 
 const DEFAULT_MAX_ACTIVE_RUNS = 6;
 const DEFAULT_MAX_ACTIONABLE = 8;
@@ -266,7 +272,7 @@ export function projectOverlayStatusFromRecords(
 
 /**
  * Builds lightweight bounded projections for the Top Status Island and Tray
- * directly from SQLite store state with zero extra polling.
+ * directly from indexed SQLite store queries with zero full-table `runs` scans.
  */
 export function buildOverlayStatusProjection(
   store: Store,
@@ -281,10 +287,32 @@ export function buildOverlayStatusProjection(
     flowNames.set(flow.id, clipText(flow.name, 48) ?? flow.id);
   }
 
-  const allRuns = store.list(STORE_TABLES.runs) as StoredRunWithSteps[];
-  const allAttentions = store.list(STORE_TABLES.attention_requests) as StoredAttentionRow[];
+  const pendingAttentions = queryPendingAttentionRecords<StoredAttentionRow & { status: string; createdAt: number }>(
+    store,
+  );
+  const runsById = new Map<string, StoredRunWithSteps>();
+  for (const run of queryActiveRuns(store)) {
+    runsById.set(run.id, run as StoredRunWithSteps);
+  }
+  for (const candidate of querySwitchOfferRuns(store)) {
+    const latest = queryLatestRunForScope(store, candidate);
+    if (latest && latest.id !== candidate.id) {
+      if (!runsById.has(latest.id)) runsById.set(latest.id, latest as StoredRunWithSteps);
+      continue;
+    }
+    if (!runsById.has(candidate.id)) {
+      runsById.set(candidate.id, candidate as StoredRunWithSteps);
+    }
+  }
+  for (const att of pendingAttentions) {
+    if (typeof att.runId === 'string' && att.runId && !runsById.has(att.runId)) {
+      const linked = store.get<StoredRunWithSteps>(STORE_TABLES.runs, att.runId);
+      if (linked) runsById.set(linked.id, linked);
+    }
+  }
+
   const { activeRunSummaries, actionableItems } = projectOverlayStatusFromRecords(
-    { runs: allRuns, attentions: allAttentions, botNames, flowNames },
+    { runs: [...runsById.values()], attentions: pendingAttentions, botNames, flowNames },
     options,
   );
   return { activeRunSummaries, actionableItems };

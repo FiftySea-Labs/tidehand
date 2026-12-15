@@ -30,6 +30,7 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_records_artifacts_run',
   'idx_usage_ledger_principal',
   'idx_run_usage_receipts_unsettled',
+  'idx_records_runs_switch_offer',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {
@@ -42,7 +43,7 @@ function getUserVersion(db: DatabaseSync): number {
   return row.user_version;
 }
 
-test('replays all 14 SQLite migrations losslessly from a legacy v1 database and stays idempotent on reopen', (t) => {
+test('replays all 15 SQLite migrations losslessly from a legacy v1 database and stays idempotent on reopen', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-mig-v1-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -111,12 +112,12 @@ test('replays all 14 SQLite migrations losslessly from a legacy v1 database and 
     raw.close();
   }
 
-  // 2. Open with production `openWorkspace` to replay migrations 2..14.
+  // 2. Open with production `openWorkspace` to replay migrations 2..15.
   let backupCountAfterUpgrade = 0;
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
-    assert.equal(getUserVersion(store.db), 14);
+    assert.equal(getUserVersion(store.db), 15);
 
     // Pre-migration backup snapshot must have been taken once.
     const backupEntries = readdirSync(join(dir, 'backups'));
@@ -190,7 +191,7 @@ test('replays all 14 SQLite migrations losslessly from a legacy v1 database and 
   // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(reopened.db!), 14);
+    assert.equal(getUserVersion(reopened.db!), 15);
     assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
@@ -199,7 +200,7 @@ test('replays all 14 SQLite migrations losslessly from a legacy v1 database and 
   }
 });
 
-test('upgrades a legacy v3 usage_ledger without principal_id cleanly through migration 14', (t) => {
+test('upgrades a legacy v3 usage_ledger without principal_id cleanly through migration 15', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-mig-v3-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -296,7 +297,7 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const store = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(store.db!), 14);
+    assert.equal(getUserVersion(store.db!), 15);
     const row = store
       .db!.prepare('SELECT principal_id, executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get('run-v3-1') as

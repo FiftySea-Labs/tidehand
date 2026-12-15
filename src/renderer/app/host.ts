@@ -36,10 +36,14 @@ const CACHE_PURGE_ERROR_CODES = new Set([
   'GROUP_NOT_FOUND',
 ]);
 
-export function subscribeHostInvalidation(listener: () => void): () => void {
-  invalidation.addEventListener('refresh', listener);
+export function subscribeHostInvalidation(listener: (scopes?: readonly string[]) => void): () => void {
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<{ scopes?: readonly string[] }>).detail;
+    listener(detail?.scopes);
+  };
+  invalidation.addEventListener('refresh', handler);
   return () => {
-    invalidation.removeEventListener('refresh', listener);
+    invalidation.removeEventListener('refresh', handler);
   };
 }
 
@@ -95,8 +99,20 @@ function invokeCoalesced<T>(action: string, input: Data, key: string): Promise<I
   return promise;
 }
 
-export function refreshHostViews() {
+export function refreshHostViews(): void {
   invalidation.dispatchEvent(new Event('refresh'));
+}
+
+/**
+ * Triggers a scoped refresh so only `createHostQuery` hooks watching one of `scopes`
+ * re-fetch, avoiding app-wide Relay RPC storms on hot-path mutations such as sending a message.
+ */
+export function refreshHostScopes(scopes: readonly string[]): void {
+  if (scopes.length === 0) {
+    refreshHostViews();
+    return;
+  }
+  invalidation.dispatchEvent(new CustomEvent('refresh', { detail: { scopes } }));
 }
 
 export interface HostQueryOptions {
@@ -219,14 +235,21 @@ export function createHostQuery<T>(
         }, debounceMs);
       })
     : undefined;
-  invalidation.addEventListener('refresh', refresh);
+  const onRefreshEvent = (event: Event) => {
+    const scopes = (event as CustomEvent<{ scopes?: readonly string[] }>).detail?.scopes;
+    if (scopes && scopes.length > 0 && !shouldRefreshForScopes(watchedScopes, { scopes })) {
+      return;
+    }
+    refresh();
+  };
+  invalidation.addEventListener('refresh', onRefreshEvent);
   let lastVersion = 0;
   let lastScopedKey: string | undefined;
   let lastGeneration = 0;
   let unsubKey: (() => void) | undefined;
   onCleanup(() => {
     ++lastVersion;
-    invalidation.removeEventListener('refresh', refresh);
+    invalidation.removeEventListener('refresh', onRefreshEvent);
     unsubscribe?.();
     unsubScope?.();
     unsubKey?.();
@@ -377,16 +400,36 @@ export function createHostQuery<T>(
   };
 }
 
+export interface HostActionExecuteOptions {
+  /**
+   * Controls automatic view invalidation after `work()` resolves:
+   * - `undefined` (default): unscoped `refreshHostViews()` (backward compatible).
+   * - `readonly string[]`: scoped `refreshHostViews(scopes)`.
+   * - `false`: skip automatic refresh (caller performs its own targeted refresh).
+   */
+  refreshScopes?: readonly string[] | false;
+}
+
 export function createHostAction() {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
-  async function execute<T>(work: () => Promise<T>, onSuccess?: (result: T) => void) {
+  async function execute<T>(
+    work: () => Promise<T>,
+    onSuccess?: (result: T) => void,
+    options?: HostActionExecuteOptions,
+  ) {
     if (pending()) return;
     setPending(true);
     setError(undefined);
     try {
       const result = await work();
-      refreshHostViews();
+      if (options?.refreshScopes === false) {
+        // Caller handles targeted refresh inside `onSuccess`.
+      } else if (options?.refreshScopes) {
+        refreshHostScopes(options.refreshScopes);
+      } else {
+        refreshHostViews();
+      }
       onSuccess?.(result);
     } catch (failure) {
       setError(failure);

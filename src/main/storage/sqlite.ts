@@ -380,6 +380,10 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_run_usage_receipts_unsettled
     ON run_usage_receipts(settled, run_id);`,
+  // Migration 15: Partial expression index for O(log N) switch-offer overlay & inbox lookups without scanning `runs`.
+  `CREATE INDEX IF NOT EXISTS idx_records_runs_switch_offer
+    ON records(json_type(body, '$.switchOffer'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'runs';`,
 ];
 
 export function openWorkspace(

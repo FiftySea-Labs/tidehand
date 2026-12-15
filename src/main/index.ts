@@ -297,12 +297,15 @@ function syncTrayState(immediate = true) {
 
 const TRAY_RELEVANT_SCOPES = new Set(['runs', 'schedules', 'settings', 'connections', 'attention_requests']);
 
-function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[] }) {
+function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[]; remoteOnly?: boolean }) {
   const scopes = extra?.scopes;
   const shouldSyncTray =
     extra?.hostContextChanged || !scopes || scopes.length === 0 || scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
   if (shouldSyncTray) {
-    syncTrayState(false);
+    // Remote topic events only affect the active remote host overlay, never the local host tray.
+    if (!extra?.remoteOnly) {
+      syncTrayState(false);
+    }
     workbench.syncOverlayStatus();
   }
   const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
@@ -989,7 +992,7 @@ async function startDesktopApp() {
         broadcastToWindows({ runtime: dispatch.runtime });
       }
       if (dispatch.scopes && dispatch.scopes.length > 0) {
-        notifyRenderer({ scopes: dispatch.scopes });
+        notifyRenderer({ scopes: dispatch.scopes, remoteOnly: true });
       }
     },
     onHostRevoked: () => notifyRenderer({ hostContextChanged: true }),

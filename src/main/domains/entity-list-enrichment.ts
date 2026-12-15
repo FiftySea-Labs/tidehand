@@ -9,7 +9,6 @@
 import {
   type ActiveEntityRunSummary,
   formatCardActionSingleLineSummary,
-  isActiveRunStatus,
   normalizeMessageCardActionMeta,
   stripMarkdownPreview,
 } from '@tidehand/remote-protocol';
@@ -30,6 +29,7 @@ import {
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
 } from '../remote/acl';
+import { queryActiveRuns, queryLatestRunForExecutor } from '../storage/indexed-queries';
 
 export interface EnrichedBotFields {
   unreadCount: number;
@@ -459,7 +459,9 @@ export { type ActiveEntityRunInput, collectActiveEntityRunsFromList };
 
 /**
  * Enriches Flow list items with authoritative `latestRunStatus`, `latestRunAt`,
- * `latestRunId`, `activeRunStatus`, and `activeStepProgress` in a single scan over `runs`.
+ * `latestRunId`, `activeRunStatus`, and `activeStepProgress` using indexed queries
+ * (`idx_records_runs_status_created` and `idx_records_runs_executor_created`) instead
+ * of a full-table scan over `runs`.
  */
 export function enrichFlowsList<T extends { id: string; steps?: readonly unknown[] }>(
   store: Store,
@@ -468,34 +470,21 @@ export function enrichFlowsList<T extends { id: string; steps?: readonly unknown
   if (flows.length === 0) return [];
 
   const flowIds = new Set(flows.map((f) => f.id));
-  const latestByFlow = new Map<string, Run>();
   const activeByFlow = new Map<string, Run>();
 
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
+  for (const run of queryActiveRuns(store)) {
     if (run.request?.executor?.kind !== 'flow') continue;
     const flowId = run.request.executor.id;
     if (!flowIds.has(flowId)) continue;
-
-    const prevLatest = latestByFlow.get(flowId);
-    if (
-      !prevLatest ||
-      run.createdAt > prevLatest.createdAt ||
-      (run.createdAt === prevLatest.createdAt && run.id > prevLatest.id)
-    ) {
-      latestByFlow.set(flowId, run);
-    }
-
-    if (isActiveRunStatus(run.status)) {
-      const prevActive = activeByFlow.get(flowId);
-      if (!prevActive || run.createdAt >= prevActive.createdAt) {
-        activeByFlow.set(flowId, run);
-      }
+    const prevActive = activeByFlow.get(flowId);
+    if (!prevActive || run.createdAt >= prevActive.createdAt) {
+      activeByFlow.set(flowId, run);
     }
   }
 
   return flows.map((flow) => {
     const activeRun = activeByFlow.get(flow.id);
-    const latestRun = activeRun ?? latestByFlow.get(flow.id);
+    const latestRun = activeRun ?? queryLatestRunForExecutor(store, 'flow', flow.id);
     if (!latestRun) return { ...flow };
     const latestRunAt = typeof latestRun.endedAt === 'number' ? latestRun.endedAt : latestRun.createdAt;
     const stepCount = Array.isArray(flow.steps) ? flow.steps.length : 0;

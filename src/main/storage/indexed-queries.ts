@@ -710,3 +710,108 @@ export function listScheduleTrialRuns(store: Store, scheduleId?: string): Run[] 
     orderBy: [{ path: 'createdAt', dir: 'DESC' }],
   });
 }
+
+/**
+ * Queries runs carrying a `switchOffer` payload via `idx_records_runs_switch_offer`
+ * (O(log N + K) instead of full-table `store.list('runs')` JSON parsing).
+ */
+export function querySwitchOfferRuns(store: Store): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs' AND json_type(body, '$.switchOffer') = 'object'
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all() as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>(STORE_TABLES.runs)
+    .filter((run) => Boolean(run.switchOffer && typeof run.switchOffer === 'object'))
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}
+
+function pickLatestRun(candidates: readonly Run[]): Run | undefined {
+  let latest: Run | undefined;
+  for (const candidate of candidates) {
+    if (
+      !latest ||
+      (candidate.createdAt ?? 0) > (latest.createdAt ?? 0) ||
+      ((candidate.createdAt ?? 0) === (latest.createdAt ?? 0) && candidate.id > latest.id)
+    ) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Queries the single latest run for an executor (`bot` or `flow`) using
+ * `idx_records_runs_executor_created` with deterministic `(createdAt DESC, id DESC)` tie-breaking.
+ * Keeping SQL `ORDER BY` strictly on `createdAt DESC` preserves SQLite index-order scan without
+ * `TEMP B-TREE` fallback; same-millisecond ties are resolved in JS across the top 5 rows.
+ */
+export function queryLatestRunForExecutor(
+  store: Store,
+  executorKind: 'bot' | 'flow',
+  executorId: string,
+): Run | undefined {
+  const rows = executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where: [
+      { op: 'eq', path: 'request.executor.kind', value: executorKind, sqlLiteral: true },
+      { op: 'eq', path: 'request.executor.id', value: executorId },
+    ],
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    limit: 5,
+  });
+  return pickLatestRun(rows);
+}
+
+/**
+ * Resolves the latest run sharing the same execution scope as `run`
+ * (`group:<groupChatId>:<groupSessionId>`, `flow:<flowId>`, or `bot:<botId>:<sessionId>`)
+ * using indexed lookups so overlay switch-offer checks avoid full-table `runs` scans.
+ */
+export function queryLatestRunForScope(store: Store, run: Run): Run | undefined {
+  if (run.request?.trigger === 'group_message' && run.request?.target?.groupChatId) {
+    const where: QueryPredicate[] = [
+      { op: 'eq', path: 'request.trigger', value: 'group_message', sqlLiteral: true },
+      { op: 'eq', path: 'request.target.groupChatId', value: run.request.target.groupChatId },
+    ];
+    if (run.request.target.groupSessionId) {
+      where.push({ op: 'eq', path: 'request.target.groupSessionId', value: run.request.target.groupSessionId });
+    }
+    return pickLatestRun(
+      executeIndexedQuery<Run>(store, {
+        scope: STORE_TABLES.runs,
+        where,
+        orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+        limit: 5,
+      }),
+    );
+  }
+  if (run.request?.executor?.kind === 'flow' && run.request.executor.id) {
+    return queryLatestRunForExecutor(store, 'flow', run.request.executor.id);
+  }
+  if (run.request?.executor?.kind === 'bot' && run.request.executor.id) {
+    if (run.request.target?.sessionId) {
+      return pickLatestRun(
+        executeIndexedQuery<Run>(store, {
+          scope: STORE_TABLES.runs,
+          where: [
+            { op: 'eq', path: 'request.target.sessionId', value: run.request.target.sessionId },
+            { op: 'eq', path: 'request.executor.kind', value: 'bot', sqlLiteral: true },
+            { op: 'eq', path: 'request.executor.id', value: run.request.executor.id },
+          ],
+          orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+          limit: 5,
+        }),
+      );
+    }
+    return queryLatestRunForExecutor(store, 'bot', run.request.executor.id);
+  }
+  return run;
+}
