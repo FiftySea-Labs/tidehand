@@ -1,6 +1,11 @@
-import React, { type ReactNode } from 'react';
+import React, { useSyncExternalStore, type ReactNode } from 'react';
 import { ScrollView, Text, View, type ColorValue, type ViewStyle } from 'react-native';
-import { KATEX_FONT_METRICS, type KatexFontFamily } from '../../features/media/katexFonts';
+import {
+  getKatexFontsLoaded,
+  KATEX_FONT_METRICS,
+  subscribeKatexFontsLoaded,
+  type KatexFontFamily,
+} from '../../features/media/katexFonts';
 import {
   LARGE_OPERATORS,
   mathLength,
@@ -747,6 +752,8 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
   fontSize: number;
   color: ColorValue;
 }) {
+  const fontsLoaded = useSyncExternalStore(subscribeKatexFontsLoaded, getKatexFontsLoaded, getKatexFontsLoaded);
+  const fontEpochKey = fontsLoaded ? 'katex-loaded' : 'katex-pending';
   const scale = props.displayMode ? DISPLAY_MATH_SCALE : INLINE_MATH_SCALE;
   const context: MathContext = {
     base: props.fontSize * scale,
@@ -774,7 +781,7 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
         accessible
         accessibilityLabel={props.tex}
       >
-        <MathRow nodes={props.tree.children} context={context} />
+        <MathRow key={fontEpochKey} nodes={props.tree.children} context={context} />
       </ScrollView>
     );
   }
@@ -791,7 +798,7 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
         paddingHorizontal: props.fontSize * 0.08,
       }}
     >
-      <MathRow nodes={props.tree.children} context={context} />
+      <MathRow key={fontEpochKey} nodes={props.tree.children} context={context} />
     </View>
   );
 });

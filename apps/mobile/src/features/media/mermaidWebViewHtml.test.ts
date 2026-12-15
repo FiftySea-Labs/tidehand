@@ -183,6 +183,12 @@ describe('mermaidWebViewHtml & tightened mermaidLite fast path', () => {
     assert.equal(repairResult.dataUrl, VALID_PNG_DATA_URL);
     assert.equal(initConfigs[0]?.securityLevel, 'strict');
     assert.equal(initConfigs[0]?.htmlLabels, false);
+    assert.equal(initConfigs[0]?.markdownAutoWrap, false);
+    assert.deepEqual(
+      { ...(initConfigs[0]?.state as Record<string, unknown>) },
+      { useMaxWidth: false, htmlLabels: false },
+    );
+    assert.deepEqual({ ...(initConfigs[0]?.er as Record<string, unknown>) }, { useMaxWidth: false, htmlLabels: false });
     assert.equal(initConfigs[0]?.theme, 'dark');
     assert.equal(fillStyles[0], '#1E1D1C');
     assert.deepEqual(parsedSources, ['flowchart TD\nA → B', 'flowchart TD\nA --> B']);
@@ -198,6 +204,154 @@ describe('mermaidWebViewHtml & tightened mermaidLite fast path', () => {
     const badResult = posted.find((m) => m.jobId === 'job-bad');
     assert.ok(badResult);
     assert.equal(badResult.ok, false);
+  });
+
+  it('replaces foreignObject nodes before SVG serialization and maps canvas SecurityError cleanly', async () => {
+    const html = buildMermaidOffscreenHostHtml({ js: '', version: '12.4.0' });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const workerScript = scripts[1]!;
+
+    const posted: Array<Record<string, unknown>> = [];
+    let replacedWithTag = '';
+    let replacedText = '';
+    let shouldThrowSecurityError = false;
+
+    const fakeParent = {
+      replaceChild(newNode: { tag: string; textContent: string }, _oldNode: unknown) {
+        replacedWithTag = newNode.tag;
+        replacedText = newNode.textContent;
+      },
+      removeChild() {},
+    };
+    const fakeForeignObject = {
+      parentNode: fakeParent,
+      textContent: '  State  Label  ',
+      getAttribute(k: string) {
+        return k === 'width' ? '100' : k === 'height' ? '40' : '10';
+      },
+    };
+    const mockSvg = {
+      viewBox: { baseVal: { width: 320, height: 180 } },
+      attributes: new Map<string, string>(),
+      getAttribute(k: string) {
+        return this.attributes.get(k) ?? null;
+      },
+      setAttribute(k: string, v: string) {
+        this.attributes.set(k, v);
+      },
+      querySelectorAll(sel: string) {
+        return sel === 'foreignObject' ? [fakeForeignObject] : [];
+      },
+      cloneNode() {
+        return this;
+      },
+    };
+    const mockStage = {
+      _html: '',
+      get innerHTML() {
+        return this._html;
+      },
+      set innerHTML(v: string) {
+        this._html = v;
+      },
+      querySelector(sel: string) {
+        return sel === 'svg' && this._html.includes('<svg') ? mockSvg : null;
+      },
+    };
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    const mockWindow: Record<string, unknown> = {
+      ReactNativeWebView: {
+        postMessage: (raw: string) => {
+          posted.push(JSON.parse(raw) as Record<string, unknown>);
+        },
+      },
+      mermaid: {
+        initialize: () => {},
+        parse: async () => {},
+        render: async () => ({ svg: '<svg><foreignObject>State Label</foreignObject></svg>' }),
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => (id === 'stage' ? mockStage : null),
+      createElementNS: (_ns: string, tag: string) => ({
+        tag,
+        textContent: '',
+        setAttribute: () => {},
+      }),
+      createElement: (tag: string) => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              fillStyle: '',
+              fillRect: () => {},
+              drawImage: () => {},
+            }),
+            toDataURL: () => {
+              if (shouldThrowSecurityError) {
+                const err = new Error('The operation is insecure.');
+                err.name = 'SecurityError';
+                throw err;
+              }
+              return VALID_PNG_DATA_URL;
+            },
+          };
+        }
+        return {};
+      },
+    };
+
+    vm.runInNewContext(workerScript, {
+      window: mockWindow,
+      document: mockDocument,
+      Image: MockImage,
+      XMLSerializer: class {
+        serializeToString() {
+          return '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"></svg>';
+        }
+      },
+      Promise,
+      Math,
+      Number,
+      String,
+      Boolean,
+      JSON,
+      Error,
+      encodeURIComponent,
+      isFinite,
+      parseFloat,
+    });
+
+    const renderFn = mockWindow.__tidehandRenderMermaid as (job: Record<string, unknown>) => Promise<void>;
+    await renderFn({
+      jobId: 'job-fo',
+      source: 'stateDiagram-v2\n[*] --> Idle',
+      repairedSource: '',
+      themeMode: 'light',
+      backgroundColor: '#F5F3F0',
+    });
+    assert.equal(replacedWithTag, 'text');
+    assert.equal(replacedText, 'State Label');
+    assert.equal(posted.find((m) => m.jobId === 'job-fo')?.ok, true);
+
+    shouldThrowSecurityError = true;
+    await renderFn({
+      jobId: 'job-tainted',
+      source: 'stateDiagram-v2\n[*] --> Active',
+      repairedSource: '',
+      themeMode: 'light',
+      backgroundColor: '#F5F3F0',
+    });
+    const tainted = posted.find((m) => m.jobId === 'job-tainted');
+    assert.equal(tainted?.ok, false);
+    assert.equal(tainted?.error, 'SVG_CANVAS_TAINTED');
   });
 
   it('enforces raster pixel budget (4M px) and max edge (4096px) caps', () => {

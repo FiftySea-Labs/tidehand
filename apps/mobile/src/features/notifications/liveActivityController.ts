@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import type { ConnectionState, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import {
   addLiveActivityDismissListener,
   endNativeLiveActivity,
@@ -21,6 +21,7 @@ import { isRunStatusActive, type RemoteCrossHostAttentionItem, type RemoteRunTar
 
 export const LIVE_ACTIVITY_ENABLED_STORAGE_KEY = 'tidehand.mobile.liveActivity.enabled.v1';
 export const LIVE_ACTIVITY_TERMINAL_HOLD_MS = 20_000;
+export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 250;
 const MAX_ENTITY_NAME_CHARS = 48;
 const MAX_DETAIL_CHARS = 80;
 
@@ -124,8 +125,20 @@ export interface LiveActivityInputSnapshot {
   allPendingAttentions: readonly RemoteCrossHostAttentionItem[];
   unifiedInbox: UnifiedInboxSnapshot | null;
   activeHostId: string | null;
+  connectionState?: ConnectionState;
   language: MobileLanguage;
   nowMs?: number;
+  fallbackStartedAtMs?: number;
+}
+
+export function isDisconnectedForLiveActivity(connectionState?: ConnectionState): boolean {
+  if (!connectionState) return false;
+  return (
+    connectionState.kind === 'unpaired' ||
+    connectionState.kind === 'host_offline' ||
+    connectionState.kind === 'network_offline' ||
+    connectionState.kind === 'revoked'
+  );
 }
 
 export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
@@ -310,7 +323,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
         ? resolveRunDeepLink(waitingRun.target, input.activeHostId)
         : 'tidehand://inbox';
 
-    const startedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? nowMs;
+    const startedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? input.fallbackStartedAtMs ?? nowMs;
     const stepProgress = waitingRun
       ? extractStepProgress(waitingRun.stream)
       : { stepCompleted: 0, stepTotal: 0, detail: '' };
@@ -351,7 +364,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
         })
       : tMobile(lang, 'mobile.settings.liveActivityRunningDefault');
   const detail = sanitizeLiveActivityText(progress.detail || fallbackDetail, MAX_DETAIL_CHARS);
-  const startedMs = primary.stream.startedAt ?? nowMs;
+  const startedMs = primary.stream.startedAt ?? input.fallbackStartedAtMs ?? nowMs;
 
   return {
     status: 'running',
@@ -461,10 +474,12 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   let enabled = options.isEnabled ? options.isEnabled() : getLiveActivityEnabled();
   let cycleSeq = 0;
   let activeCycleId: string | null = null;
+  let cycleStartedAtMs: number | null = null;
   let dismissedCycleId: string | null = null;
   let lastActivePayload: LiveActivityPayload | null = null;
   let lastSentKey: string | null = null;
   let lastStatus: LiveActivityStatus | 'idle' = 'idle';
+  let orphanSweepDone = false;
   let terminalTimer: ReturnType<typeof setTimeout> | null = null;
   const cycleRunIds = new Set<string>();
   const baselineFailedRunIds = new Set<string>();
@@ -494,6 +509,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     clearTerminalTimer();
     const shouldEndNative = endNativeImmediate && (activeCycleId !== null || lastStatus !== 'idle');
     activeCycleId = null;
+    cycleStartedAtMs = null;
     lastActivePayload = null;
     lastSentKey = null;
     lastStatus = 'idle';
@@ -502,6 +518,12 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     if (shouldEndNative) {
       void adapter.end({ immediate: true }).catch(() => {});
     }
+  }
+
+  function sweepOrphanOnceIfNeeded(): void {
+    if (orphanSweepDone) return;
+    orphanSweepDone = true;
+    void adapter.end({ immediate: true }).catch(() => {});
   }
 
   function setEnabled(next: boolean): void {
@@ -516,21 +538,41 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   function reconcile(input: LiveActivityInputSnapshot): void {
     if (!enabled) {
       if (activeCycleId !== null || lastStatus !== 'idle') {
+        orphanSweepDone = true;
         resetToIdle(true);
+      } else {
+        sweepOrphanOnceIfNeeded();
+      }
+      return;
+    }
+
+    // Never emit a misleading 20s "Completed" summary when the host disconnects or is unpaired.
+    if (isDisconnectedForLiveActivity(input.connectionState)) {
+      if (activeCycleId !== null || lastStatus !== 'idle') {
+        orphanSweepDone = true;
+        resetToIdle(true);
+      } else {
+        sweepOrphanOnceIfNeeded();
       }
       return;
     }
 
     const currentNow = input.nowMs ?? now();
-    const computed = computeLiveActivitySnapshot({ ...input, nowMs: currentNow });
+    const fallbackStartedAtMs =
+      activeCycleId && lastStatus !== 'completed' && lastStatus !== 'failed' && cycleStartedAtMs !== null
+        ? cycleStartedAtMs
+        : currentNow;
+    const computed = computeLiveActivitySnapshot({ ...input, nowMs: currentNow, fallbackStartedAtMs });
 
     if (computed !== null) {
+      orphanSweepDone = true;
       clearTerminalTimer();
 
       // Start a brand-new cycle when transitioning from idle or from a terminal hold.
       if (!activeCycleId || lastStatus === 'completed' || lastStatus === 'failed') {
         cycleSeq += 1;
         activeCycleId = `cycle-${currentNow}-${cycleSeq}`;
+        cycleStartedAtMs = currentNow;
         // A new run cycle clears prior-cycle manual-dismiss suppression.
         dismissedCycleId = null;
         lastSentKey = null;
@@ -567,6 +609,12 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
       }
       lastSentKey = nextKey;
       void adapter.startOrUpdate(payload).catch(() => {});
+      return;
+    }
+
+    // Cold-start orphan sweep: clear any leftover Live Activity / Android notification from a killed process.
+    if (!orphanSweepDone && !activeCycleId && lastStatus === 'idle') {
+      sweepOrphanOnceIfNeeded();
       return;
     }
 
@@ -630,5 +678,83 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
       lastStatus,
     }),
     dispose,
+  };
+}
+
+export interface LiveActivitySyncSchedulerOptions {
+  throttleMs?: number;
+  now?: () => number;
+  scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  cancelTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+  onFlush: () => void;
+}
+
+export interface LiveActivitySyncScheduler {
+  /** Triggers a reconcile immediately (for attention, terminal, disconnect, or preference transitions). */
+  flushNow: () => void;
+  /** Coalesces high-frequency routine `running` stream updates with a leading + trailing throttle. */
+  scheduleRunning: () => void;
+  dispose: () => void;
+}
+
+/**
+ * Leading + trailing throttle helper for `LiveActivitySyncBridge` so rapid streaming
+ * token ticks coalesce into at most one reconcile per `throttleMs` (250ms) while
+ * keeping attention, terminal, and disconnect transitions zero-latency.
+ */
+export function createLiveActivitySyncScheduler(options: LiveActivitySyncSchedulerOptions): LiveActivitySyncScheduler {
+  const throttleMs = Math.max(0, options.throttleMs ?? LIVE_ACTIVITY_RUNNING_THROTTLE_MS);
+  const now = options.now ?? Date.now;
+  const scheduleTimer = options.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const cancelTimer = options.cancelTimer ?? ((handle) => clearTimeout(handle));
+
+  let lastFlushedAt = -Infinity;
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const clearPending = () => {
+    if (pendingTimer !== null) {
+      cancelTimer(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const flushNow = () => {
+    if (disposed) return;
+    clearPending();
+    lastFlushedAt = now();
+    options.onFlush();
+  };
+
+  const scheduleRunning = () => {
+    if (disposed) return;
+    if (throttleMs === 0) {
+      flushNow();
+      return;
+    }
+    const elapsed = now() - lastFlushedAt;
+    if (elapsed >= throttleMs) {
+      flushNow();
+      return;
+    }
+    if (pendingTimer !== null) {
+      return;
+    }
+    const remaining = Math.max(1, throttleMs - elapsed);
+    pendingTimer = scheduleTimer(() => {
+      pendingTimer = null;
+      if (disposed) return;
+      lastFlushedAt = now();
+      options.onFlush();
+    }, remaining);
+  };
+
+  return {
+    flushNow,
+    scheduleRunning,
+    dispose() {
+      disposed = true;
+      clearPending();
+    },
   };
 }

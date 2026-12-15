@@ -43,7 +43,7 @@ export function useOsAndPushLifecycle(params: {
   relayEnvRef: { current: RelayEnvironment };
   networkKindRef: { current: MobileNetworkKind };
   lanHintsByHostRef: { current: Map<string, string[]> };
-  tryUpgradeLanRef: { current: ((hostId: string) => void) | null };
+  tryUpgradeLanRef: { current: ((hostId: string, preferredEndpoint?: string) => void) | null };
   lanDiscoveryRef?: { current: LanDiscoveryCoordinator | null };
   languageRef: { current: MobileLanguage };
   setPushStatus: (status: PushRegistrationStatus | null) => void;
@@ -78,16 +78,16 @@ export function useOsAndPushLifecycle(params: {
     let mounted = true;
     const lanDiscovery = createLanDiscoveryCoordinator({
       getExistingHints: (hostId) => lanHintsByHostRef.current.get(hostId),
+      getVerifiedHint: (hostId) => credsByHostRef.current.get(hostId)?.lanHint,
       setHostHints: (hostId, hints) => {
+        // Store unauthenticated mDNS candidates in the probe list only; never overwrite
+        // the pool's primary `lanHint` until a pinned-key E2EE handshake succeeds.
         lanHintsByHostRef.current.set(hostId, hints);
-        if (hints[0]) {
-          poolRef.current?.updateHostLanHint(hostId, hints[0]);
-        }
       },
-      onCandidateDiscovered: (hostId) => {
+      onCandidateDiscovered: (hostId, endpoint) => {
         const currentConn = connectionsByHostRef.current.get(hostId);
         if (currentConn?.route === 'relay') {
-          tryUpgradeLanRef.current?.(hostId);
+          tryUpgradeLanRef.current?.(hostId, endpoint);
         } else if (!currentConn) {
           poolRef.current?.reconnectHostNow(hostId, 'mdns_lan_discovered');
         }

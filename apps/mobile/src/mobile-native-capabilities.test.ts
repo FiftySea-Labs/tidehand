@@ -444,6 +444,7 @@ test('Phase 2 native plugins & app.config declare Live Activities widget, Androi
   const patchedProps = androidPlugin.applyAndroidLiveUpdatesProperties([]);
   assert.equal(patchedProps.find((p) => p.key === 'android.compileSdkVersion')?.value, '36');
   assert.equal(patchedProps.find((p) => p.key === 'android.targetSdkVersion')?.value, '35');
+  assert.equal(patchedProps.find((p) => p.key === 'android.suppressUnsupportedCompileSdk')?.value, '36');
 
   const patchedManifest = androidPlugin.applyAndroidLiveUpdatesManifest({ manifest: {} });
   assert.equal(

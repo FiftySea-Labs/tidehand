@@ -5,6 +5,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 private let kDefaultMaxPasteBytes: Int64 = 20 * 1024 * 1024
+private let kMaxPasteItemsPerAction = 10
+private let kStalePasteTempMaxAgeSec: TimeInterval = 24 * 60 * 60
 private let kPreferredTypeIdentifiers: [String] = [
   UTType.jpeg.identifier,
   UTType.png.identifier,
@@ -149,8 +151,32 @@ public final class TideHandComposerPasteView: ExpoView {
   var isPasteEnabled: Bool = true
   var maxBytes: Int64 = kDefaultMaxPasteBytes
 
+  private static let staleTempPruned: Bool = {
+    DispatchQueue.global(qos: .utility).async {
+      let pasteRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("tidehand-paste", isDirectory: true)
+      guard let entries = try? FileManager.default.contentsOfDirectory(
+        at: pasteRoot,
+        includingPropertiesForKeys: [.contentModificationDateKey],
+        options: [.skipsHiddenFiles]
+      ) else {
+        return
+      }
+      let cutoff = Date().addingTimeInterval(-kStalePasteTempMaxAgeSec)
+      for entry in entries {
+        let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
+        let modified = values?.contentModificationDate ?? Date.distantPast
+        if modified < cutoff {
+          try? FileManager.default.removeItem(at: entry)
+        }
+      }
+    }
+    return true
+  }()
+
   public required init(appContext: AppContext? = nil) {
     ComposerPasteSwizzler.ensureInstalled()
+    _ = Self.staleTempPruned
     super.init(appContext: appContext)
   }
 
@@ -170,6 +196,9 @@ public final class TideHandComposerPasteView: ExpoView {
     let providers = UIPasteboard.general.itemProviders
     var matched: [(NSItemProvider, String)] = []
     for provider in providers {
+      if matched.count >= kMaxPasteItemsPerAction {
+        break
+      }
       if let typeId = pickBestTypeIdentifier(for: provider) {
         matched.append((provider, typeId))
       }
@@ -207,6 +236,18 @@ public final class TideHandComposerPasteView: ExpoView {
         // Copy synchronously inside the callback before iOS deletes the temporary source URL.
         do {
           let attrs = try FileManager.default.attributesOfItem(atPath: sourceUrl.path)
+          guard (attrs[.type] as? FileAttributeType) == .typeRegular else {
+            syncQueue.sync {
+              if firstError == nil {
+                firstError = [
+                  "code": "READ_FAILED",
+                  "message": "Pasted item is not a regular file.",
+                  "fileName": suggestedName,
+                ]
+              }
+            }
+            return
+          }
           let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
           if size > limitBytes {
             syncQueue.sync {

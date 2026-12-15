@@ -21,7 +21,9 @@ import expo.modules.kotlin.views.ExpoView
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TideHandComposerPasteModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -52,11 +54,14 @@ class TideHandComposerPasteView(
   private val onPasteFiles by EventDispatcher()
   private val onPasteError by EventDispatcher()
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val ioExecutor = Executors.newSingleThreadExecutor()
 
   private var pasteEnabled: Boolean = true
   private var maxBytes: Long = TideHandComposerPasteModule.DEFAULT_MAX_BYTES
   private var boundEditText: EditText? = null
+
+  init {
+    pruneStaleTempFilesOnce(context.applicationContext)
+  }
 
   private val contentListener = OnReceiveContentListener { _, payload ->
     if (!pasteEnabled) {
@@ -174,7 +179,7 @@ class TideHandComposerPasteView(
   }
 
   private fun copyUrisInBackground(uris: List<Uri>, limitBytes: Long) {
-    ioExecutor.execute {
+    sharedIoExecutor.execute {
       val resolver = context.contentResolver
       val copied = ArrayList<Map<String, Any>>()
       var firstError: Map<String, Any>? = null
@@ -268,5 +273,32 @@ class TideHandComposerPasteView(
 
   companion object {
     private val SUPPORTED_MIME_TYPES = arrayOf("image/*", "video/*", "audio/*", "application/*")
+    private const val STALE_TEMP_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+    private val stalePruneStarted = AtomicBoolean(false)
+
+    // Shared daemon executor avoids leaking a native thread per TideHandComposerPasteView instance.
+    private val sharedIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "tidehand-composer-paste-io").apply {
+        isDaemon = true
+      }
+    }
+
+    private fun pruneStaleTempFilesOnce(appContext: Context) {
+      if (!stalePruneStarted.compareAndSet(false, true)) return
+      sharedIoExecutor.execute {
+        try {
+          val pasteRoot = File(appContext.cacheDir, "tidehand-paste")
+          if (!pasteRoot.exists() || !pasteRoot.isDirectory) return@execute
+          val cutoff = System.currentTimeMillis() - STALE_TEMP_MAX_AGE_MS
+          pasteRoot.listFiles()?.forEach { child ->
+            if (child.lastModified() < cutoff) {
+              child.deleteRecursively()
+            }
+          }
+        } catch (_: Throwable) {
+          // Best-effort stale temp cleanup.
+        }
+      }
+    }
   }
 }

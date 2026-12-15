@@ -287,7 +287,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const overlayHintsByHostRef = useRef<Map<string, string[]>>(new Map());
   const lanUpgradeInFlightRef = useRef<Set<string>>(new Set());
   const overlayUpgradeInFlightRef = useRef<Set<string>>(new Set());
-  const tryUpgradeLanRef = useRef<((hostId: string) => void) | null>(null);
+  const tryUpgradeLanRef = useRef<((hostId: string, preferredEndpoint?: string) => void) | null>(null);
   const lanDiscoveryRef = useRef<LanDiscoveryCoordinator | null>(null);
   const connectionsByHostRef = useRef<Map<string, ConnectedHostSession>>(new Map());
   const attentionCtrlsByHostRef = useRef<Map<string, ReturnType<typeof createAttentionController>>>(new Map());

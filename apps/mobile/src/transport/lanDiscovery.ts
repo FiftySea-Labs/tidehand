@@ -19,6 +19,7 @@ import type { PairedHostCredential } from './secureStore';
 
 export const LAN_DISCOVERY_MAX_HINTS_PER_HOST = 4;
 export const LAN_DISCOVERY_PROBE_COOLDOWN_MS = 10_000;
+export const LAN_DISCOVERY_FAILURE_BACKOFF_MS = 60_000;
 
 const IPV4_STRICT_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const INSTANCE_FP_RE = /^th-([A-Za-z0-9_-]{12})$/;
@@ -142,26 +143,46 @@ export function mergeLanHintsForHost(
   existing: readonly string[] | undefined,
   discoveredEndpoints: readonly string[],
   maxHints = LAN_DISCOVERY_MAX_HINTS_PER_HOST,
+  verifiedHint?: string | null,
 ): string[] {
+  const limit = Math.max(1, maxHints);
+  const cleanVerified = verifiedHint?.trim() || '';
   const merged: string[] = [];
   const seen = new Set<string>();
-  for (const endpoint of discoveredEndpoints) {
-    const trimmed = endpoint.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
+  const add = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
     merged.push(trimmed);
-    if (merged.length >= maxHints) return merged;
+  };
+
+  for (const endpoint of discoveredEndpoints) {
+    add(endpoint);
   }
   if (existing) {
     for (const endpoint of existing) {
-      const trimmed = endpoint.trim();
-      if (!trimmed || seen.has(trimmed)) continue;
-      seen.add(trimmed);
-      merged.push(trimmed);
-      if (merged.length >= maxHints) return merged;
+      add(endpoint);
     }
   }
-  return merged;
+
+  if (merged.length <= limit) {
+    if (cleanVerified && !seen.has(cleanVerified)) {
+      if (merged.length < limit) {
+        merged.push(cleanVerified);
+      } else {
+        merged[limit - 1] = cleanVerified;
+      }
+    }
+    return merged;
+  }
+
+  const sliced = merged.slice(0, limit);
+  // Preserve at least 1 protected slot for the last E2EE-verified LAN endpoint so
+  // spoofed mDNS advertisements cannot evict the real host address.
+  if (cleanVerified && !sliced.includes(cleanVerified)) {
+    sliced[limit - 1] = cleanVerified;
+  }
+  return sliced;
 }
 
 export interface LanDiscoveryNativeAdapter {
@@ -183,8 +204,10 @@ export interface LanDiscoveryCoordinatorDeps {
   crypto?: RemoteCryptoProvider;
   now?: () => number;
   probeCooldownMs?: number;
+  failureBackoffMs?: number;
   clearLanFailureCache?: (hostId?: string) => void;
   getExistingHints: (hostId: string) => readonly string[] | undefined;
+  getVerifiedHint?: (hostId: string) => string | undefined;
   setHostHints: (hostId: string, hints: string[]) => void;
   onCandidateDiscovered: (hostId: string, endpoint: string) => void;
 }
@@ -193,6 +216,9 @@ export interface LanDiscoveryCoordinator {
   setPairedHosts: (creds: Iterable<Pick<PairedHostCredential, 'hostId' | 'hostPubKey'>>) => void;
   setEnvironment: (state: { appState?: MobileAppState; networkKind?: MobileNetworkKind }) => void;
   handleServiceResolved: (event: ResolvedLanServiceEvent) => ValidatedLanCandidate[];
+  markEndpointVerified: (hostId: string, endpoint: string) => void;
+  markEndpointFailed: (hostId: string, endpoint: string) => void;
+  isEndpointBackedOff: (hostId: string, endpoint: string) => boolean;
   isDiscovering: () => boolean;
   dispose: () => void;
 }
@@ -207,6 +233,7 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
   const crypto = deps.crypto ?? mobileCryptoProvider;
   const now = deps.now ?? Date.now;
   const probeCooldownMs = deps.probeCooldownMs ?? LAN_DISCOVERY_PROBE_COOLDOWN_MS;
+  const failureBackoffMs = deps.failureBackoffMs ?? LAN_DISCOVERY_FAILURE_BACKOFF_MS;
   const clearFailureCache = deps.clearLanFailureCache ?? clearLanFailureCache;
 
   let pairedByFingerprint = new Map<string, string>();
@@ -215,6 +242,8 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
   let discovering = false;
   let disposed = false;
   const lastProbedAtByCandidate = new Map<string, number>();
+  const failedBackoffUntilByCandidate = new Map<string, number>();
+  const verifiedHintByHost = new Map<string, string>();
 
   const reconcileDiscovery = () => {
     if (disposed) return;
@@ -227,6 +256,19 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
     }
   };
 
+  function isEndpointBackedOff(hostId: string, endpoint: string): boolean {
+    const trimmed = endpoint.trim();
+    if (!trimmed) return false;
+    const key = `${hostId}|${trimmed}`;
+    const until = failedBackoffUntilByCandidate.get(key);
+    if (until === undefined) return false;
+    if (now() >= until) {
+      failedBackoffUntilByCandidate.delete(key);
+      return false;
+    }
+    return true;
+  }
+
   function handleServiceResolved(event: ResolvedLanServiceEvent): ValidatedLanCandidate[] {
     if (disposed || appState !== 'active' || networkKind !== 'wifi') return [];
     const validated = validateResolvedLanService(event, pairedByFingerprint);
@@ -236,9 +278,16 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
     const accepted: ValidatedLanCandidate[] = [];
     const byHost = new Map<string, ValidatedLanCandidate[]>();
 
-    // Layer 4: 10s per-candidate probe cooldown.
+    // Layer 4: 60s failed-handshake negative backoff + 10s per-candidate probe cooldown.
     for (const candidate of validated) {
       const cooldownKey = `${candidate.hostId}|${candidate.endpoint}`;
+      const failedUntil = failedBackoffUntilByCandidate.get(cooldownKey);
+      if (failedUntil !== undefined) {
+        if (currentNow < failedUntil) {
+          continue;
+        }
+        failedBackoffUntilByCandidate.delete(cooldownKey);
+      }
       const lastAt = lastProbedAtByCandidate.get(cooldownKey);
       if (lastAt !== undefined && currentNow - lastAt < probeCooldownMs) {
         continue;
@@ -261,7 +310,13 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
 
     for (const [hostId, candidates] of byHost.entries()) {
       const endpoints = candidates.map((c) => c.endpoint);
-      const merged = mergeLanHintsForHost(deps.getExistingHints(hostId), endpoints);
+      const protectedVerified = verifiedHintByHost.get(hostId) ?? deps.getVerifiedHint?.(hostId);
+      const merged = mergeLanHintsForHost(
+        deps.getExistingHints(hostId),
+        endpoints,
+        LAN_DISCOVERY_MAX_HINTS_PER_HOST,
+        protectedVerified,
+      );
       deps.setHostHints(hostId, merged);
       clearFailureCache(hostId);
       deps.onCandidateDiscovered(hostId, candidates[0]!.endpoint);
@@ -288,6 +343,30 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
       reconcileDiscovery();
     },
     handleServiceResolved,
+    markEndpointVerified(hostId, endpoint) {
+      const trimmed = endpoint.trim();
+      if (!hostId || !trimmed) return;
+      verifiedHintByHost.set(hostId, trimmed);
+      failedBackoffUntilByCandidate.delete(`${hostId}|${trimmed}`);
+      const existing = deps.getExistingHints(hostId);
+      if (existing) {
+        deps.setHostHints(hostId, mergeLanHintsForHost(existing, [trimmed], LAN_DISCOVERY_MAX_HINTS_PER_HOST, trimmed));
+      }
+    },
+    markEndpointFailed(hostId, endpoint) {
+      const trimmed = endpoint.trim();
+      if (!hostId || !trimmed) return;
+      const currentNow = now();
+      failedBackoffUntilByCandidate.set(`${hostId}|${trimmed}`, currentNow + failureBackoffMs);
+      if (failedBackoffUntilByCandidate.size > 256) {
+        for (const [key, until] of failedBackoffUntilByCandidate.entries()) {
+          if (currentNow >= until) {
+            failedBackoffUntilByCandidate.delete(key);
+          }
+        }
+      }
+    },
+    isEndpointBackedOff,
     isDiscovering: () => discovering,
     dispose() {
       disposed = true;
@@ -298,6 +377,8 @@ export function createLanDiscoveryCoordinator(deps: LanDiscoveryCoordinatorDeps)
         adapter.stopDiscovery();
       }
       lastProbedAtByCandidate.clear();
+      failedBackoffUntilByCandidate.clear();
+      verifiedHintByHost.clear();
     },
   };
 }

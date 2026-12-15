@@ -3,6 +3,7 @@ package com.fiftysea.tidehand.mobile.landiscovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.net.Inet4Address
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Native Android DNS-SD (`_tidehand._tcp.`) discovery module using `NsdManager`.
@@ -26,6 +28,7 @@ class TideHandLanDiscoveryModule : Module() {
 
   private var nsdManager: NsdManager? = null
   private var discoveryListener: NsdManager.DiscoveryListener? = null
+  private var multicastLock: WifiManager.MulticastLock? = null
   private var discovering = false
 
   // Tracked discovered peers (capped at MAX_TRACKED_PEERS).
@@ -167,12 +170,15 @@ class TideHandLanDiscoveryModule : Module() {
     val next = legacyResolveQueue.removeFirstOrNull() ?: return
     legacyResolving = true
 
+    val done = AtomicBoolean(false)
     val finishAndContinue = {
-      synchronized(lock) {
-        legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        legacyResolveTimeoutRunnable = null
-        legacyResolving = false
-        drainLegacyResolveQueueLocked()
+      if (done.compareAndSet(false, true)) {
+        synchronized(lock) {
+          legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+          legacyResolveTimeoutRunnable = null
+          legacyResolving = false
+          drainLegacyResolveQueueLocked()
+        }
       }
     }
 
@@ -214,6 +220,35 @@ class TideHandLanDiscoveryModule : Module() {
     }
   }
 
+  private fun acquireMulticastLockLocked(context: Context) {
+    if (multicastLock?.isHeld == true) return
+    try {
+      val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+      val lockHandle = multicastLock ?: wifiManager.createMulticastLock(MULTICAST_LOCK_TAG).apply {
+        setReferenceCounted(false)
+      }
+      multicastLock = lockHandle
+      if (!lockHandle.isHeld) {
+        lockHandle.acquire()
+      }
+    } catch (_: Throwable) {
+      // Best-effort multicast lock acquisition; NsdManager still attempts discovery.
+    }
+  }
+
+  private fun releaseMulticastLockLocked() {
+    val lockHandle = multicastLock ?: return
+    try {
+      if (lockHandle.isHeld) {
+        lockHandle.release()
+      }
+    } catch (_: Throwable) {
+      // Ignore already-released lock errors.
+    } finally {
+      multicastLock = null
+    }
+  }
+
   private fun startDiscoveryInternal(): Boolean {
     val ctx = appContext.reactContext ?: return false
     val manager = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return false
@@ -222,6 +257,7 @@ class TideHandLanDiscoveryModule : Module() {
       stopDiscoveryLocked()
       nsdManager = manager
       discovering = true
+      acquireMulticastLockLocked(ctx)
 
       val listener = object : NsdManager.DiscoveryListener {
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -234,6 +270,7 @@ class TideHandLanDiscoveryModule : Module() {
           synchronized(lock) {
             discovering = false
             discoveryListener = null
+            releaseMulticastLockLocked()
           }
         }
 
@@ -244,6 +281,7 @@ class TideHandLanDiscoveryModule : Module() {
         override fun onDiscoveryStopped(serviceType: String) {
           synchronized(lock) {
             discovering = false
+            releaseMulticastLockLocked()
           }
         }
 
@@ -295,36 +333,40 @@ class TideHandLanDiscoveryModule : Module() {
   }
 
   private fun stopDiscoveryLocked() {
-    discovering = false
-    legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-    legacyResolveTimeoutRunnable = null
-    legacyResolveQueue.clear()
-    legacyResolving = false
-    trackedNames.clear()
+    try {
+      discovering = false
+      legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+      legacyResolveTimeoutRunnable = null
+      legacyResolveQueue.clear()
+      legacyResolving = false
+      trackedNames.clear()
 
-    val manager = nsdManager
-    val listener = discoveryListener
-    discoveryListener = null
+      val manager = nsdManager
+      val listener = discoveryListener
+      discoveryListener = null
 
-    if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      for (cb in modernCallbacks.values) {
-        if (cb is NsdManager.ServiceInfoCallback) {
-          try {
-            manager.unregisterServiceInfoCallback(cb)
-          } catch (_: Throwable) {
-            // Best-effort cleanup.
+      if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        for (cb in modernCallbacks.values) {
+          if (cb is NsdManager.ServiceInfoCallback) {
+            try {
+              manager.unregisterServiceInfoCallback(cb)
+            } catch (_: Throwable) {
+              // Best-effort cleanup.
+            }
           }
         }
       }
-    }
-    modernCallbacks.clear()
+      modernCallbacks.clear()
 
-    if (manager != null && listener != null) {
-      try {
-        manager.stopServiceDiscovery(listener)
-      } catch (_: Throwable) {
-        // Ignore already-stopped errors.
+      if (manager != null && listener != null) {
+        try {
+          manager.stopServiceDiscovery(listener)
+        } catch (_: Throwable) {
+          // Ignore already-stopped errors.
+        }
       }
+    } finally {
+      releaseMulticastLockLocked()
     }
   }
 
@@ -358,6 +400,7 @@ class TideHandLanDiscoveryModule : Module() {
 
   companion object {
     private const val SERVICE_TYPE = "_tidehand._tcp."
+    private const val MULTICAST_LOCK_TAG = "TideHandLanDiscovery"
     private const val MAX_TRACKED_PEERS = 128
     private const val MAX_TXT_BYTES = 2048
     private const val MAX_TXT_KEYS = 8

@@ -23,6 +23,8 @@ export interface SandboxedWebViewProps extends WebViewProps {
   language?: MobileLanguage;
   /** Optional callback invoked if recovery exhausts automatic remounts and falls back to placeholder. */
   onCrashFallback?: () => void;
+  /** Optional callback invoked when the Android slot pool releases this WebView (e.g., on app backgrounding). */
+  onSlotReleased?: () => void;
   /** Maximum automatic remount attempts after a renderer termination before showing fallback. Defaults to 1. */
   maxAutoRemounts?: number;
 }
@@ -56,6 +58,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
       slotPriority = 'inline',
       language: languageOverride,
       onCrashFallback,
+      onSlotReleased,
       maxAutoRemounts = 1,
       onLoadEnd,
       onRenderProcessGone,
@@ -83,6 +86,16 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     const [remountKey, setRemountKey] = useState(0);
     const [crashed, setCrashed] = useState(false);
     const [hasSlot, setHasSlot] = useState(() => !isAndroid);
+    const prevHasSlotRef = useRef(hasSlot);
+    const onSlotReleasedRef = useRef(onSlotReleased);
+    onSlotReleasedRef.current = onSlotReleased;
+
+    useEffect(() => {
+      if (prevHasSlotRef.current && !hasSlot) {
+        onSlotReleasedRef.current?.();
+      }
+      prevHasSlotRef.current = hasSlot;
+    }, [hasSlot]);
 
     useEffect(() => {
       if (!isAndroid) {

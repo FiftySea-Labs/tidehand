@@ -28,20 +28,23 @@ private final class LanDiscoveryBrowserDelegate: NSObject, NetServiceBrowserDele
 
   func start() -> Bool {
     if !Thread.isMainThread {
-      var ok = false
-      DispatchQueue.main.sync {
-        ok = self.start()
+      DispatchQueue.main.async { [weak self] in
+        self?.startInternal()
       }
-      return ok
+      return true
     }
-    guard !discovering else { return true }
+    startInternal()
+    return true
+  }
+
+  private func startInternal() {
+    guard !discovering else { return }
     stopInternal()
     let nextBrowser = NetServiceBrowser()
     nextBrowser.delegate = self
     browser = nextBrowser
     discovering = true
     nextBrowser.searchForServices(ofType: kServiceType, inDomain: kServiceDomain)
-    return true
   }
 
   func stop() -> Bool {
@@ -120,8 +123,12 @@ private final class LanDiscoveryBrowserDelegate: NSObject, NetServiceBrowserDele
   }
 
   func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
-    // Allow future mDNS announcements to retry resolution cleanly.
+    // Evict unresolved peers so invalid advertisements cannot exhaust kMaxTrackedPeers.
+    if trackedServices[sender.name] === sender {
+      trackedServices.removeValue(forKey: sender.name)
+    }
     sender.stop()
+    sender.delegate = nil
   }
 
   private func extractIpv4Addresses(from rawAddresses: [Data]) -> [String] {

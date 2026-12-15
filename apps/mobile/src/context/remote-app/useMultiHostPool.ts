@@ -80,7 +80,7 @@ export interface MultiHostPoolDeps {
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
   syncCursorByHostRef: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
-  tryUpgradeLanRef: React.MutableRefObject<((hostId: string) => void) | null>;
+  tryUpgradeLanRef: React.MutableRefObject<((hostId: string, preferredEndpoint?: string) => void) | null>;
   lanDiscoveryRef?: React.MutableRefObject<LanDiscoveryCoordinator | null>;
   setRelayEnvState: React.Dispatch<React.SetStateAction<RelayEnvironment>>;
   setActiveHost: React.Dispatch<React.SetStateAction<PairedHostCredential | null>>;
@@ -269,12 +269,19 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         const freshLanHints = (
           conn.ready.lanHints?.length ? conn.ready.lanHints : conn.ready.lanHint ? [conn.ready.lanHint] : []
         ).filter((h) => typeof h === 'string' && h.trim().length > 0);
+        const verifiedLanEndpoint =
+          conn.route === 'lan' && typeof conn.endpoint === 'string' && conn.endpoint.trim().length > 0
+            ? conn.endpoint.trim()
+            : freshLanHints[0];
         if (freshLanHints.length > 0) {
           lanHintsByHostRef.current.set(profile.hostId, freshLanHints);
-          poolInstance.updateHostLanHint(profile.hostId, freshLanHints[0]!);
-          if (cred && cred.lanHint !== freshLanHints[0]) {
+        }
+        if (verifiedLanEndpoint) {
+          lanDiscoveryRef?.current?.markEndpointVerified(profile.hostId, verifiedLanEndpoint);
+          poolInstance.updateHostLanHint(profile.hostId, verifiedLanEndpoint);
+          if (cred && cred.lanHint !== verifiedLanEndpoint) {
             void hostManager
-              .updateHostLanHint(cred.hostId, freshLanHints[0]!)
+              .updateHostLanHint(cred.hostId, verifiedLanEndpoint)
               .then(commitUpdatedCred)
               .catch(() => {});
           }
@@ -552,7 +559,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           });
       };
 
-      const tryUpgradeRelayToLan = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
+      const tryUpgradeRelayToLan = async (
+        poolInstance: ReturnType<typeof createMultiHostPool>,
+        hostId: string,
+        preferredEndpoint?: string,
+      ) => {
         if (poolRef.current !== poolInstance) return;
         if (networkKindRef.current !== 'wifi') return;
         if (lanUpgradeInFlightRef.current.has(hostId)) return;
@@ -563,7 +574,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
         const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
         if (!entry) return;
-        const primaryHint = dynamicLanHints?.[0] ?? entry.profile.dynamicLanHint ?? cred.lanHint;
+        const primaryHint =
+          preferredEndpoint?.trim() || dynamicLanHints?.[0] || entry.profile.dynamicLanHint || cred.lanHint;
         if (!primaryHint) return;
 
         lanUpgradeInFlightRef.current.add(hostId);
@@ -608,6 +620,15 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             lanConn.close(1000, lanClosedBeforeBind ? 'upgrade_closed_before_bind' : 'upgrade_superseded');
             return;
           }
+          const verifiedEndpoint =
+            (typeof lanConn.endpoint === 'string' && lanConn.endpoint.trim()) ||
+            lanConn.ready.lanHint?.trim() ||
+            lanConn.ready.lanHints?.[0]?.trim() ||
+            primaryHint;
+          if (verifiedEndpoint) {
+            poolInstance.updateHostLanHint(hostId, verifiedEndpoint);
+            lanDiscoveryRef?.current?.markEndpointVerified(hostId, verifiedEndpoint);
+          }
           const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
           let upgradedHandle: HostPoolConnectionHandle;
           try {
@@ -628,6 +649,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
+          // Record failed mDNS candidate in the 60s negative backoff cache so spoofed ads are throttled.
+          const failedCandidate = preferredEndpoint?.trim();
+          if (failedCandidate) {
+            lanDiscoveryRef?.current?.markEndpointFailed(hostId, failedCandidate);
+          }
           // LAN still unreachable (e.g. different subnet or iOS Local Network denied) — stay smoothly on relay.
         } finally {
           lanUpgradeInFlightRef.current.delete(hostId);
@@ -914,8 +940,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         );
       }
       poolRef.current = pool;
-      tryUpgradeLanRef.current = (hostId: string) => {
-        void tryUpgradeRelayToLan(pool, hostId);
+      tryUpgradeLanRef.current = (hostId: string, preferredEndpoint?: string) => {
+        void tryUpgradeRelayToLan(pool, hostId, preferredEndpoint);
       };
       pool.start(targetCred.hostId);
       syncPoolView();
