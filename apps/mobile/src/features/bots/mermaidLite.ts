@@ -213,6 +213,13 @@ function findTopLevelConnectors(line: string): ParsedConnector[] {
   return connectors;
 }
 
+export const MERMAID_LITE_MAX_NODES = 25;
+
+const FLOW_BAILOUT_LINE_RE = /^(?:subgraph|classDef|class|style|linkStyle|click|accTitle|accDescr)\b/i;
+const SEQUENCE_BAILOUT_LINE_RE =
+  /^(?:alt|else|opt|loop|par|and|critical|option|break|rect|note|box|autonumber|activate|deactivate|create|destroy|accTitle|accDescr)\b/i;
+const GLOBAL_BAILOUT_LINE_RE = /^(?:accTitle|accDescr)\b/i;
+
 function parseFlowchartOrState(lines: string[], isState: boolean): MermaidFlowLayout | null {
   const header = lines[0]!.trim();
   const dirMatch = /^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\b/i.exec(header);
@@ -243,17 +250,13 @@ function parseFlowchartOrState(lines: string[], isState: boolean): MermaidFlowLa
 
   for (let idx = 1; idx < lines.length; idx++) {
     const raw = lines[idx]!.trim().replace(/;+$/, '').trim();
-    if (
-      !raw ||
-      raw.startsWith('%%') ||
-      raw.startsWith('classDef ') ||
-      raw.startsWith('class ') ||
-      raw.startsWith('style ') ||
-      raw.startsWith('linkStyle ') ||
-      raw.startsWith('subgraph ') ||
-      raw === 'end' ||
-      raw.startsWith('direction ')
-    ) {
+    if (!raw || raw.startsWith('%%')) {
+      continue;
+    }
+    if (FLOW_BAILOUT_LINE_RE.test(raw) || raw === 'end') {
+      return null;
+    }
+    if (raw.startsWith('direction ')) {
       continue;
     }
 
@@ -307,7 +310,7 @@ function parseFlowchartOrState(lines: string[], isState: boolean): MermaidFlowLa
     ensureNode(raw, 'standalone');
   }
 
-  if (nodeMap.size === 0 || nodeMap.size > 36) return null;
+  if (nodeMap.size === 0 || nodeMap.size > MERMAID_LITE_MAX_NODES) return null;
 
   // Assign topological layers via BFS from sources (handles cycles safely).
   const inDegree = new Map<string, number>();
@@ -443,10 +446,15 @@ function parseSequenceDiagram(lines: string[]): MermaidSequenceLayout | null {
 
   for (let idx = 1; idx < lines.length; idx++) {
     const line = lines[idx]!.trim().replace(/;+$/, '').trim();
-    if (!line || line.startsWith('%%') || line.startsWith('Note ')) continue;
+    if (!line || line.startsWith('%%')) continue;
+    if (SEQUENCE_BAILOUT_LINE_RE.test(line) || line === 'end') return null;
     const pMatch = /^(?:participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i.exec(line);
     if (pMatch) {
-      ensureP(pMatch[1]!, pMatch[2]?.trim());
+      if (pMatch[2]?.trim()) {
+        // Escalate aliased participants (`participant A as ...`) to full Mermaid for rich label layout.
+        return null;
+      }
+      ensureP(pMatch[1]!);
       continue;
     }
     const mMatch =
@@ -527,14 +535,20 @@ function parsePieDiagram(lines: string[]): MermaidPieLayout | null {
   };
 }
 
-/** Parses common Mermaid diagram dialects into native renderable geometry. */
+/** Parses simple Mermaid diagram dialects into native renderable geometry; returns `null` to escalate complex diagrams to Tier 2. */
 export function parseMermaidLite(code: string): MermaidParsedDiagram | null {
+  if (/%%\{[\s\S]*?\}%%/.test(code)) {
+    return null;
+  }
   const lines = code
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((l) => l.trimEnd())
     .filter((l) => l.trim().length > 0 && !l.trim().startsWith('%%'));
   if (lines.length === 0) return null;
+  if (lines.some((line) => GLOBAL_BAILOUT_LINE_RE.test(line.trim()))) {
+    return null;
+  }
   const first = lines[0]!.trim();
   if (/^(?:flowchart|graph)\b/i.test(first)) {
     return parseFlowchartOrState(lines, false);

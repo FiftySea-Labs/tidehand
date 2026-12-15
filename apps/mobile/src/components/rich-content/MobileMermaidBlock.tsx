@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import { Image as ExpoImage } from 'expo-image';
 import Svg, { Circle, G, Line, Path, Polygon, Rect, Text as SvgText } from 'react-native-svg';
 import {
   measureVisualUnits,
@@ -7,15 +9,50 @@ import {
   truncateByVisualUnits,
   type MermaidFlowNode,
 } from '../../features/bots/mermaidLite';
+import {
+  buildMermaidCacheKey,
+  hashMermaidSource,
+  sharedMermaidDiagramStore,
+  type MermaidDiagramEntryState,
+} from '../../features/media/mermaidDiagramStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AdaptiveSheetModal } from '../AdaptiveSheetFrame';
 import { Reicon } from '../Reicon';
+import { MobileImageLightbox, type MobileGalleryImageItem } from './MobileImageLightbox';
+
+const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+
+async function materializeMermaidPngFileUri(dataUrl: string, cacheId: string): Promise<string> {
+  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX) || !FileSystem.cacheDirectory) {
+    return dataUrl;
+  }
+  try {
+    const dir = `${FileSystem.cacheDirectory}mermaid-preview/`;
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    const fileUri = `${dir}mermaid-${cacheId.slice(0, 16)}.png`;
+    const info = await FileSystem.getInfoAsync(fileUri);
+    if (!info.exists) {
+      await FileSystem.writeAsStringAsync(fileUri, dataUrl.slice(PNG_DATA_URL_PREFIX.length), {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+    }
+    return fileUri;
+  } catch {
+    // Fall back cleanly to the in-memory PNG data URL when cache writes fail.
+    return dataUrl;
+  }
+}
 
 /**
- * Native 60fps offline `react-native-svg` Mermaid renderer for Mobile
- * (`flowchart`, `graph`, `stateDiagram`, `sequenceDiagram`, `pie`).
- * Falls back cleanly to syntax-highlighted code for unsupported exotic dialects.
+ * Tiered offline Mermaid diagram renderer for Mobile:
+ * - Tier 1 (0ms native `react-native-svg`): handles simple `flowchart`/`graph`,
+ *   `stateDiagram`, `sequenceDiagram`, and `pie` diagrams directly without any WebView.
+ * - Tier 2 (single offscreen `mermaid.cgz` worker + `expo-image`): handles complex diagrams
+ *   (`erDiagram`, `classDiagram`, `gantt`, `mindmap`, `xychart-beta`, `subgraph`, styling,
+ *   sequence blocks) via cached 2× PNGs with 0 WebViews in the message list, tapping Expand
+ *   to open `MobileImageLightbox` for pinch-zoom + Share/Save.
+ * - Falls back gracefully to syntax-highlighted source code on unrecoverable syntax errors.
  */
 export const MobileMermaidBlock = React.memo(function MobileMermaidBlock(props: {
   blockKey: string;
@@ -30,6 +67,30 @@ export const MobileMermaidBlock = React.memo(function MobileMermaidBlock(props: 
   const [mode, setMode] = useState<'preview' | 'code'>('preview');
   const [expanded, setExpanded] = useState(false);
 
+  const themeMode = theme.scheme;
+  const surfaceBg = theme.colors.surfaceL2;
+  const cacheKey = useMemo(
+    () => (parsed ? '' : buildMermaidCacheKey(props.code, themeMode, surfaceBg)),
+    [parsed, props.code, surfaceBg, themeMode],
+  );
+  const [tier2State, setTier2State] = useState<MermaidDiagramEntryState>(() =>
+    parsed ? { status: 'idle' } : sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg),
+  );
+
+  useEffect(() => {
+    if (parsed) return;
+    const syncState = () => {
+      setTier2State(sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg));
+    };
+    syncState();
+    const unsubscribe = sharedMermaidDiagramStore.subscribeEntry(cacheKey, syncState);
+    const current = sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg);
+    if (current.status === 'idle') {
+      void sharedMermaidDiagramStore.requestRender(props.code, themeMode, surfaceBg);
+    }
+    return unsubscribe;
+  }, [cacheKey, parsed, props.code, surfaceBg, themeMode]);
+
   const piePalette = useMemo(
     () => [
       theme.colors.accent,
@@ -42,8 +103,112 @@ export const MobileMermaidBlock = React.memo(function MobileMermaidBlock(props: 
     [theme.colors],
   );
 
+  const resolveLightboxUri = useCallback(async (): Promise<string | undefined> => {
+    if (tier2State.status !== 'ready') return undefined;
+    const hash = hashMermaidSource(`${themeMode}:${props.code}`);
+    return materializeMermaidPngFileUri(tier2State.result.dataUrl, hash);
+  }, [props.code, themeMode, tier2State]);
+
+  const lightboxItems = useMemo<readonly MobileGalleryImageItem[]>(() => {
+    if (tier2State.status !== 'ready') return [];
+    return [
+      {
+        id: `mermaid-${cacheKey}`,
+        name: 'mermaid-diagram.png',
+        mimeType: 'image/png',
+        width: tier2State.result.width,
+        height: tier2State.result.height,
+        resolveUri: resolveLightboxUri,
+      },
+    ];
+  }, [cacheKey, resolveLightboxUri, tier2State]);
+
+  // Tier 2 path (complex Mermaid dialects rendered via the single offscreen worker).
   if (!parsed) {
-    return <>{props.renderCodeFallback(props.code)}</>;
+    if (tier2State.status === 'failed') {
+      return <>{props.renderCodeFallback(props.code)}</>;
+    }
+
+    const isReady = tier2State.status === 'ready';
+    const aspectRatio =
+      isReady && tier2State.result.width > 0 && tier2State.result.height > 0
+        ? Math.max(0.45, Math.min(3.2, tier2State.result.width / tier2State.result.height))
+        : 1.5;
+
+    return (
+      <>
+        <View style={[styles.card, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
+          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+              mermaid · diagram
+            </Text>
+            <View style={styles.actions}>
+              {isReady ? (
+                <Pressable onPress={() => setExpanded(true)} hitSlop={8}>
+                  <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.inbox.expand')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable onPress={() => setMode((m) => (m === 'preview' ? 'code' : 'preview'))} hitSlop={8}>
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                  {mode === 'preview'
+                    ? tMobile(props.language, 'mobile.inbox.source')
+                    : tMobile(props.language, 'mobile.inbox.preview')}
+                </Text>
+              </Pressable>
+              <Pressable onPress={() => props.onCopy(props.blockKey, props.code)} hitSlop={8}>
+                <Reicon
+                  name={props.isCopied ? 'check' : 'copy'}
+                  color={props.isCopied ? theme.colors.successFg : theme.colors.muted}
+                  size={13}
+                  boxSize={16}
+                />
+              </Pressable>
+            </View>
+          </View>
+
+          {mode === 'code' ? (
+            props.renderCodeFallback(props.code)
+          ) : isReady ? (
+            <Pressable onPress={() => setExpanded(true)} style={styles.rasterStage}>
+              <ExpoImage
+                source={{ uri: tier2State.result.dataUrl }}
+                contentFit="contain"
+                cachePolicy="memory"
+                style={[styles.rasterImage, { aspectRatio }]}
+              />
+            </Pressable>
+          ) : (
+            <View style={styles.skeletonWrap}>
+              <View style={styles.skeletonStatusRow}>
+                <ActivityIndicator size="small" color={theme.colors.muted} />
+                <Text
+                  style={{
+                    color: theme.colors.muted,
+                    fontSize: 12,
+                    fontFamily: theme.typography.fontMono,
+                    flex: 1,
+                  }}
+                  numberOfLines={2}
+                >
+                  {props.code.trim().split('\n').slice(0, 2).join('\n')}
+                </Text>
+              </View>
+            </View>
+          )}
+        </View>
+
+        {isReady ? (
+          <MobileImageLightbox
+            visible={expanded}
+            items={lightboxItems}
+            language={props.language}
+            onClose={() => setExpanded(false)}
+          />
+        ) : null}
+      </>
+    );
   }
 
   const renderDiagram = () => {
@@ -362,6 +527,24 @@ const styles = StyleSheet.create({
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   stagePad: { padding: 8 },
+  rasterStage: {
+    padding: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rasterImage: {
+    width: '100%',
+    maxHeight: 340,
+  },
+  skeletonWrap: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  skeletonStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
   pieWrap: { padding: 14 },
   pieRow: { flexDirection: 'row', alignItems: 'center', gap: 14, flexWrap: 'wrap' },
   pieLegend: { flex: 1, minWidth: 130, gap: 6 },
