@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  colorWithZeroAlpha,
   MOBILE_BRAND_COLORS,
   MOBILE_GLASS_COLORS,
   MOBILE_OVERLAY_COLORS,
@@ -36,4 +37,12 @@ test('resolveMobileTheme exposes dual-mode glass, syntax, and overlay semantic t
 
   assert.equal(MOBILE_BRAND_COLORS.coral, '#E35A42');
   assert.ok(MOBILE_OVERLAY_COLORS.scrim.startsWith('rgba('));
+});
+
+test('colorWithZeroAlpha preserves RGB channels for crisp Dark Mode fade-in', () => {
+  assert.equal(colorWithZeroAlpha('#F3EFEA'), 'rgba(243, 239, 234, 0)');
+  assert.equal(colorWithZeroAlpha('#abc'), 'rgba(170, 187, 204, 0)');
+  assert.equal(colorWithZeroAlpha('rgb(20, 30, 40)'), 'rgba(20, 30, 40, 0)');
+  assert.equal(colorWithZeroAlpha('rgba(20, 30, 40, 0.9)'), 'rgba(20, 30, 40, 0)');
+  assert.equal(colorWithZeroAlpha('currentColor'), 'transparent');
 });

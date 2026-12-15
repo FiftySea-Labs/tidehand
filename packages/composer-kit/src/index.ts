@@ -16,6 +16,7 @@ export * from './search';
 export * from './session-status';
 export * from './slash-commands';
 export * from './speech-text';
+export * from './streaming-reveal';
 export * from './svg-markup';
 export * from './trigger';
 export * from './web-brands';

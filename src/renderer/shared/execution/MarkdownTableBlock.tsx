@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -19,8 +19,13 @@ export function MarkdownTableBlock(props: {
   renderCellHtml: (text: string) => string;
   onProseClick: (event: MouseEvent) => void;
   onProseKeyDown: (event: KeyboardEvent) => void;
+  entering?: boolean;
+  isStreamingTail?: boolean;
 }) {
   const { t } = usePreferences();
+  const reducedMotion = typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce';
+  const [entering, setEntering] = createSignal(untrack(() => Boolean(props.entering) && !reducedMotion));
+  const initialRowCount = untrack(() => (props.entering || props.isStreamingTail ? 0 : props.rows.length));
   const [copiedKind, setCopiedKind] = createSignal<'csv' | 'md' | null>(null);
   const [expanded, setExpanded] = createSignal(false);
   const [fadeLeft, setFadeLeft] = createSignal(false);
@@ -101,8 +106,12 @@ export function MarkdownTableBlock(props: {
       </thead>
       <tbody>
         <For each={props.rows}>
-          {(row) => (
-            <tr>
+          {(row, rIdx) => (
+            <tr
+              class={{
+                'is-stream-row-entering': Boolean(props.isStreamingTail && !reducedMotion && rIdx() >= initialRowCount),
+              }}
+            >
               <For each={props.headers}>
                 {(_, cIdx) => (
                   <td
@@ -119,13 +128,21 @@ export function MarkdownTableBlock(props: {
   );
 
   return (
-    <div class="md-table-card">
+    <div
+      class={['md-table-card', { 'is-stream-entering': entering() }]}
+      onAnimationEnd={(e) => {
+        if (e.target === e.currentTarget && e.animationName === 'thStreamBlockIn') setEntering(false);
+      }}
+    >
       <div class="md-table-head">
         <span class="md-table-meta">
           {t('desktop.execution.tableSummary', {
             rows: props.rows.length,
             cols: props.headers.length,
           })}
+          <Show when={props.isStreamingTail}>
+            <span class="th-stream-tail-dot is-header-dot" aria-hidden="true" />
+          </Show>
         </span>
         <div class="md-table-actions">
           <button type="button" class="md-code-copy" onClick={() => void handleCopy('csv')}>

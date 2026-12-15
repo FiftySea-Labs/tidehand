@@ -33,8 +33,8 @@ import {
 import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
 import { projectRemoteResult } from './projector';
 
-const DELTA_FLUSH_MS = 60;
-const DELTA_FLUSH_MS_RELAY = 100;
+const DELTA_FLUSH_MS = 40;
+const DELTA_FLUSH_MS_RELAY = 65;
 const DELTA_FLUSH_CHARS = 2048;
 const SESSIONS_COALESCE_MS = 150;
 const FLOWS_COALESCE_MS = 250;

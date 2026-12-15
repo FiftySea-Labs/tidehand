@@ -21,6 +21,7 @@ import { buildBotMessageActions } from '../../features/bots/messageActionBarMode
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import type { MobileStreamingMode } from '../../features/bots/modelSelection';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
+import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
@@ -179,6 +180,14 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         : msg.text,
     [isLiveRow, language, msg, rawAssistantText],
   );
+  const revealed = useStreamingReveal(
+    msg.role === 'assistant' ? displayText : '',
+    Boolean(msg.role === 'assistant' && isLiveRow),
+    {
+      reduceMotion: theme.reduceMotion,
+    },
+  );
+  const effectiveLiveVisual = isLiveRow || revealed.draining;
 
   const hasBotAndSession = Boolean(props.botId && props.sessionId);
   const { primary: assistantPrimaryActions } = useMemo(
@@ -301,7 +310,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const showStreamingWait = shouldShowStreamingWait({
     streaming: isLiveRow,
     runStatus: liveStream?.status,
-    hasVisibleBodyText: Boolean(rawAssistantText.trim()),
+    hasVisibleBodyText: Boolean(revealed.text.trim()),
     hasBlockingUiBlock: effectiveUiBlocks.length > 0,
     hasInlineAttentions: Boolean(props.hasInlineAttentions),
     reasoning: activitySource?.reasoningText,
@@ -427,15 +436,16 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                 </Pressable>
               </View>
             ) : null}
-            {displayText.trim() ? (
+            {revealed.text.trim() ? (
               <RichMessageContent
-                text={displayText}
+                text={revealed.text}
                 language={language}
-                selectable={!isLiveRow && !isShareSelecting}
+                streaming={revealed.revealing}
+                selectable={!effectiveLiveVisual && !isShareSelecting}
                 onResolveLocalImage={props.onResolveLocalImage}
                 onSubmitA2ui={props.onSubmitA2ui}
-                onRootLayout={!isLiveRow && props.trackOutline ? handleContentRootLayout : undefined}
-                onHeadingLayout={!isLiveRow && props.trackOutline ? handleHeadingLayout : undefined}
+                onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
+                onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
               />
             ) : null}
           </>
@@ -502,7 +512,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         {!isLiveRow && msg.memoryReads && msg.memoryReads.length > 0 && props.onOpenMemoryReads ? (
           <MemoryReadsFooter reads={msg.memoryReads} language={language} onPress={props.onOpenMemoryReads} />
         ) : null}
-        {!isLiveRow && !assistantSummary && !isShareSelecting ? (
+        {!effectiveLiveVisual && !assistantSummary && !isShareSelecting ? (
           <MessageActionBar
             actions={assistantPrimaryActions}
             align="left"

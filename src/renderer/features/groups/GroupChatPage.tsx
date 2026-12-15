@@ -123,6 +123,7 @@ export function GroupChatPage(props: {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
         : undefined,
     true,
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,
@@ -425,12 +426,11 @@ export function GroupChatPage(props: {
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length + streaming.length,
+        streaming: streaming.length > 0,
         tailKey: `${last?.id ?? ''}:${items.length}:${streamSig}`,
       };
     },
-    (snapshot) => {
-      scrollController.update(snapshot);
-    },
+    (snapshot) => scrollController.update(snapshot),
   );
 
   const windowFocused = useDocumentVisibleFocused();

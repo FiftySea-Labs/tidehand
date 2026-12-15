@@ -347,10 +347,10 @@ export function shouldApplyRunSnapshot(prev: MobileActiveRunStream | undefined, 
 }
 
 /**
- * Coalesces high-frequency streaming deltas into bounded flush frames (default 36ms)
+ * Coalesces high-frequency streaming deltas into bounded flush frames (default 24ms)
  * while allowing immediate flushes on terminal events (`settled` / `error`).
  */
-export function createStreamBatcher<T>(onFlush: (batch: ReadonlyMap<string, T>) => void, intervalMs = 36) {
+export function createStreamBatcher<T>(onFlush: (batch: ReadonlyMap<string, T>) => void, intervalMs = 24) {
   let pending = new Map<string, T>();
   let timer: ReturnType<typeof setTimeout> | null = null;
 

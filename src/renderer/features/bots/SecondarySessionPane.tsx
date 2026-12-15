@@ -268,6 +268,7 @@ export function SecondarySessionPane(props: {
       return {
         sessionKey: `${props.bot.id}:${props.sessionId}`,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
+        streaming: Boolean(run || interimLen > 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,

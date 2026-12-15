@@ -4,6 +4,11 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEventLoopDelayMonitor } from './event-loop-monitor';
 import {
+  dispatchLocalRuntimeRunEvent,
+  forwardBotChannelRunActivity,
+  type LocalRuntimeRunEvent,
+} from './host/local-run-event';
+import {
   HostError,
   type Data,
   type Domains,
@@ -147,6 +152,7 @@ export type CoreHostAdapters = {
   onStatusIslandChange?: (enabled: boolean) => void;
   onBotDeleted?: (botId: string) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
+  onLocalRunEvent?: (event: LocalRuntimeRunEvent) => void;
   updateBackend?: UpdateBackend;
   updateHooks?: {
     beforeInstall?: (targetVersion: string) => Promise<void>;
@@ -734,23 +740,10 @@ export function createCoreHost(
 
   runtime.onUsageChange((runId) => remoteEventBus.emitRunUsage(runId));
   runtime.onEvent((event, run) => {
-    if (run.request.executor.kind === 'bot' && typeof run.request.target.sessionId === 'string') {
-      if (
-        (event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
-        run.request.origin?.kind === 'channel' &&
-        run.request.origin?.delegationWakeup === true
-      ) {
-        channels.trackWakeupRun(run.request.target.sessionId, run.id);
-      } else if (
-        ((event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
-          run.request.origin?.kind !== 'channel') ||
-        event.type === 'steer_injected'
-      ) {
-        channels.notifyNonImSessionActivity(run.request.target.sessionId);
-      }
-    }
+    forwardBotChannelRunActivity(event, run, channels);
     channels.onRunEvent(event, run);
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
+    dispatchLocalRuntimeRunEvent(event, run, adapters.onLocalRunEvent);
     if (run.request.trigger === 'group_message') {
       if (run.request.target.groupChatId && shouldEmitGroupSessionsChangedForRunEvent(run, event.type)) {
         remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);

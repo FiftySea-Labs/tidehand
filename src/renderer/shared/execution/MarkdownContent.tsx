@@ -1,5 +1,12 @@
-import { COLLAPSED_CODE_LINES, LONG_CODE_LINES, repairMermaidSource } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
+import {
+  COLLAPSED_CODE_LINES,
+  LONG_CODE_LINES,
+  pruneStreamingTrail,
+  repairMermaidSource,
+  STREAM_REVEAL_DEFAULTS,
+  type StreamingRevealChunk,
+} from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import 'katex/dist/katex.min.css';
 import remend from 'remend';
 import { highlightHTML } from '@speed-highlight/core';
@@ -18,6 +25,14 @@ import { A2uiCard } from './A2uiCard';
 import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { InlineChartBlock } from './InlineChartBlock';
 import { MarkdownTableBlock } from './MarkdownTableBlock';
+import { createStreamingReveal } from './createStreamingReveal';
+import {
+  annotateStreamingTailHtml,
+  extractHtmlVisibleUnits,
+  type ProseBlock,
+  reconcileProseBlocks,
+  splitProseBlocks,
+} from './markdown-blocks';
 import {
   type ContentSegment,
   createMarkdownParser,
@@ -138,12 +153,39 @@ function lookupCachedHighlight(lang: string, code: string): string | undefined {
   return lruGet(codeHighlightCache, `${mapped}\u0000${code}`);
 }
 
-function CodeBlockView(props: { lang: string; code: string; streaming?: boolean }) {
+function isDesktopReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce') {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function escapeCodeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+const STREAM_CODE_HIGHLIGHT_THROTTLE_MS = 120;
+
+function CodeBlockView(props: {
+  lang: string;
+  code: string;
+  streaming?: boolean;
+  isStreamingTail?: boolean;
+  entering?: boolean;
+}) {
   const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
+  const [entering, setEntering] = createSignal(untrack(() => Boolean(props.entering) && !isDesktopReducedMotion()));
   // Keep code blocks that finished streaming expanded so they never snap shut at turn end.
   const [expanded, setExpanded] = createSignal(untrack(() => Boolean(props.streaming)));
-  const [asyncHighlight, setAsyncHighlight] = createSignal<{ key: string; html: string }>();
+  const [asyncHighlight, setAsyncHighlight] = createSignal<{ lang: string; code: string; html: string }>();
 
   createEffect(
     () => Boolean(props.streaming),
@@ -159,40 +201,92 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
   const visibleCode = createMemo(() =>
     isCollapsed() ? codeLines().slice(0, COLLAPSED_CODE_LINES).join('\n') : props.code,
   );
-  const highlightKey = createMemo(() => {
-    const mapped = LANG_ALIASES[props.lang] ?? props.lang;
-    return mapped ? `${mapped}\u0000${visibleCode()}` : '';
-  });
+  const mappedLang = createMemo(() => LANG_ALIASES[props.lang] ?? props.lang);
   const highlighted = createMemo(() => {
-    const syncCached = lookupCachedHighlight(props.lang, visibleCode());
-    if (syncCached !== undefined) return syncCached;
+    const code = visibleCode();
+    const mapped = mappedLang();
+    if (!props.streaming) {
+      const syncCached = lookupCachedHighlight(props.lang, code);
+      if (syncCached !== undefined) return syncCached;
+    }
     const latest = asyncHighlight();
-    return latest && latest.key === highlightKey() ? latest.html : undefined;
+    if (!latest || latest.lang !== mapped) return undefined;
+    if (latest.code === code) return latest.html;
+    // During active streaming, preserve the last highlighted prefix and append newly arrived
+    // characters escaped so syntax colors never flash back to monochrome between throttled passes.
+    if (props.streaming && code.startsWith(latest.code)) {
+      return `${latest.html}${escapeCodeHtml(code.slice(latest.code.length))}`;
+    }
+    return undefined;
+  });
+
+  let streamHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastStreamHighlightAt = 0;
+  let highlightRunToken = 0;
+
+  onCleanup(() => {
+    highlightRunToken += 1;
+    if (streamHighlightTimer !== undefined) {
+      clearTimeout(streamHighlightTimer);
+      streamHighlightTimer = undefined;
+    }
   });
 
   createEffect(
-    () => ({ code: visibleCode(), lang: props.lang }),
-    ({ code, lang }) => {
+    () => ({ code: visibleCode(), lang: props.lang, streaming: Boolean(props.streaming) }),
+    ({ code, lang, streaming }) => {
       const mapped = LANG_ALIASES[lang] ?? lang;
       if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
         return;
       }
       const cacheKey = `${mapped}\u0000${code}`;
-      if (lruGet(codeHighlightCache, cacheKey) !== undefined) {
+      if (!streaming && lruGet(codeHighlightCache, cacheKey) !== undefined) {
         return;
       }
-      let cancelled = false;
-      void highlightHTML(code, mapped as ShjLanguage)
-        .then((html: string) => {
-          lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
-          if (!cancelled) setAsyncHighlight({ key: cacheKey, html });
-        })
-        .catch(() => {
-          // Plain unhighlighted fallback remains visible if syntax highlighting fails.
-        });
-      return () => {
-        cancelled = true;
+
+      const runHighlight = (persistToCache: boolean) => {
+        const token = ++highlightRunToken;
+        if (streaming) lastStreamHighlightAt = performance.now();
+        void highlightHTML(code, mapped as ShjLanguage)
+          .then((html: string) => {
+            if (persistToCache) {
+              lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
+            }
+            if (token === highlightRunToken) {
+              setAsyncHighlight({ lang: mapped, code, html });
+            }
+          })
+          .catch(() => {
+            // Plain unhighlighted fallback remains visible if syntax highlighting fails.
+          });
       };
+
+      if (!streaming) {
+        if (streamHighlightTimer !== undefined) {
+          clearTimeout(streamHighlightTimer);
+          streamHighlightTimer = undefined;
+        }
+        runHighlight(true);
+        return;
+      }
+
+      // Stream mode: throttle highlighting to ~120ms and avoid polluting the global LRU cache.
+      const elapsed = performance.now() - lastStreamHighlightAt;
+      if (lastStreamHighlightAt === 0 || elapsed >= STREAM_CODE_HIGHLIGHT_THROTTLE_MS) {
+        if (streamHighlightTimer !== undefined) {
+          clearTimeout(streamHighlightTimer);
+          streamHighlightTimer = undefined;
+        }
+        runHighlight(false);
+        return;
+      }
+      if (streamHighlightTimer !== undefined) {
+        clearTimeout(streamHighlightTimer);
+      }
+      streamHighlightTimer = setTimeout(() => {
+        streamHighlightTimer = undefined;
+        runHighlight(false);
+      }, STREAM_CODE_HIGHLIGHT_THROTTLE_MS - elapsed);
     },
   );
 
@@ -207,7 +301,12 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
   }
 
   return (
-    <div class={['md-code-block', { 'is-collapsed': isCollapsed() }]}>
+    <div
+      class={['md-code-block', { 'is-collapsed': isCollapsed(), 'is-stream-entering': entering() }]}
+      onAnimationEnd={(e) => {
+        if (e.target === e.currentTarget && e.animationName === 'thStreamBlockIn') setEntering(false);
+      }}
+    >
       <div class="md-code-head">
         <span class="md-code-lang">
           {props.lang || 'text'}
@@ -216,6 +315,9 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
               {' '}
               · {lineCount()} {t('desktop.execution.lines')}
             </span>
+          </Show>
+          <Show when={props.isStreamingTail}>
+            <span class="th-stream-tail-dot is-header-dot" aria-hidden="true" />
           </Show>
         </span>
         <button type="button" class="md-code-copy" onClick={() => void copyCode()}>
@@ -553,6 +655,165 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
   );
 }
 
+const STREAM_TAIL_FADE_MS = 220;
+const STREAM_DOT_EXIT_MS = 140;
+
+function MarkdownProseBlockItem(props: {
+  text: string;
+  isTailBlock: boolean;
+  revealing: boolean;
+  allowWordTrail: boolean;
+  dotState: 'live' | 'exiting' | 'hidden';
+  allowRemoteImages: boolean;
+  loadImageLabel: string;
+  animateEnter: boolean;
+}) {
+  const [entering, setEntering] = createSignal(untrack(() => props.animateEnter && !isDesktopReducedMotion()));
+  const [pruneTick, setPruneTick] = createSignal(0);
+  let prevVisibleUnits: string[] | null = null;
+  let visibleTrail: StreamingRevealChunk[] = [];
+  let nextVisChunkId = 1;
+  let visPruneTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearVisPruneTimer = () => {
+    if (visPruneTimer !== undefined) {
+      clearTimeout(visPruneTimer);
+      visPruneTimer = undefined;
+    }
+  };
+
+  const scheduleVisPrune = (now: number) => {
+    clearVisPruneTimer();
+    if (visibleTrail.length === 0) return;
+    const oldest = visibleTrail[0]!;
+    const remaining = Math.max(16, STREAM_TAIL_FADE_MS - (now - oldest.revealedAt) + 12);
+    visPruneTimer = setTimeout(() => {
+      visPruneTimer = undefined;
+      setPruneTick((v) => v + 1);
+    }, remaining);
+  };
+
+  onCleanup(() => clearVisPruneTimer());
+
+  const blockHtml = createMemo(() => {
+    pruneTick();
+    const isActiveTail = props.isTailBlock && (props.revealing || props.dotState !== 'hidden');
+    const source = props.isTailBlock && props.revealing ? remend(props.text, STREAMING_REMEND_OPTIONS) : props.text;
+    const baseHtml = renderProseHtml(source, props.allowRemoteImages, props.loadImageLabel);
+    if (!isActiveTail) {
+      prevVisibleUnits = null;
+      visibleTrail = [];
+      clearVisPruneTimer();
+      return baseHtml;
+    }
+
+    const now = performance.now();
+    visibleTrail = pruneStreamingTrail(visibleTrail, now, STREAM_TAIL_FADE_MS);
+
+    if (props.allowWordTrail && !isDesktopReducedMotion()) {
+      const nextUnits = extractHtmlVisibleUnits(baseHtml);
+      if (prevVisibleUnits === null) {
+        // First mount of this tail block: `.is-stream-entering` handles initial entrance if newly added,
+        // while switched-in long sessions stay settled with zero replay flash.
+        prevVisibleUnits = nextUnits;
+      } else {
+        let common = 0;
+        const minLen = Math.min(prevVisibleUnits.length, nextUnits.length);
+        while (common < minLen && prevVisibleUnits[common] === nextUnits[common]) {
+          common += 1;
+        }
+        if (nextUnits.length > prevVisibleUnits.length && common === prevVisibleUnits.length) {
+          const delta = nextUnits.length - prevVisibleUnits.length;
+          visibleTrail = pruneStreamingTrail(
+            [...visibleTrail, { id: nextVisChunkId++, length: delta, revealedAt: now }],
+            now,
+            STREAM_TAIL_FADE_MS,
+          );
+        } else if (nextUnits.length < prevVisibleUnits.length) {
+          visibleTrail = [];
+        } else if (nextUnits.length > common && common < prevVisibleUnits.length) {
+          // Only animate the genuinely newly appended delta past the previous length; never re-fade settled prefix.
+          const delta = Math.max(0, nextUnits.length - prevVisibleUnits.length);
+          if (delta > 0) {
+            visibleTrail = pruneStreamingTrail(
+              [...visibleTrail, { id: nextVisChunkId++, length: delta, revealedAt: now }],
+              now,
+              STREAM_TAIL_FADE_MS,
+            );
+          }
+        }
+        prevVisibleUnits = nextUnits;
+      }
+      if (visibleTrail.length > 0) {
+        scheduleVisPrune(now);
+      } else {
+        clearVisPruneTimer();
+      }
+    } else {
+      visibleTrail = [];
+      clearVisPruneTimer();
+    }
+
+    return annotateStreamingTailHtml(baseHtml, visibleTrail, now, {
+      fadeMs: STREAM_TAIL_FADE_MS,
+      dotState: props.dotState,
+    });
+  });
+
+  return (
+    <div
+      class={['md-prose-block', { 'is-stream-entering': entering() }]}
+      onAnimationEnd={(e) => {
+        if (e.target === e.currentTarget && e.animationName === 'thStreamReveal') setEntering(false);
+      }}
+      innerHTML={blockHtml()}
+    />
+  );
+}
+
+function MarkdownProseSegment(props: {
+  segKey: string;
+  text: string;
+  isTailSegment: boolean;
+  revealing: boolean;
+  allowWordTrail: boolean;
+  dotState: 'live' | 'exiting' | 'hidden';
+  allowRemoteImages: boolean;
+  loadImageLabel: string;
+  segmentEnteredLive: boolean;
+  onClick: (event: MouseEvent) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+}) {
+  const blocks = createMemo<ProseBlock[]>((prev) =>
+    reconcileProseBlocks(prev, splitProseBlocks(props.text, props.segKey)),
+  );
+  // Track initial block count on mount so historical messages never play block entrance animations.
+  const initialBlockCount = untrack(() => (props.segmentEnteredLive ? 0 : blocks().length));
+
+  return (
+    <div
+      class={['md-prose', { 'is-streaming-tail': props.isTailSegment && props.revealing }]}
+      onClick={props.onClick}
+      onKeyDown={props.onKeyDown}
+    >
+      <For each={blocks()} keyed={(block) => block.key}>
+        {(blockAccessor, blockIdx) => (
+          <MarkdownProseBlockItem
+            text={blockAccessor().text}
+            isTailBlock={props.isTailSegment && blockIdx() === blocks().length - 1}
+            revealing={props.revealing}
+            allowWordTrail={props.allowWordTrail && props.isTailSegment && blockIdx() === blocks().length - 1}
+            dotState={props.isTailSegment && blockIdx() === blocks().length - 1 ? props.dotState : 'hidden'}
+            allowRemoteImages={props.allowRemoteImages}
+            loadImageLabel={props.loadImageLabel}
+            animateEnter={Boolean(props.revealing && blockIdx() >= initialBlockCount)}
+          />
+        )}
+      </For>
+    </div>
+  );
+}
+
 /**
  * Streaming-safe rich Markdown renderer supporting GFM tables, CJK typography,
  * syntax-highlighted code blocks, currency-safe KaTeX math, and interactive Mermaid diagrams.
@@ -576,6 +837,41 @@ export function MarkdownContent(props: {
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
   const remote = useRemoteContext();
+  const reveal = createStreamingReveal({
+    text: () => props.text,
+    streaming: () => Boolean(props.streaming),
+    fadeMs: STREAM_TAIL_FADE_MS,
+  });
+  let currentDotState: 'live' | 'exiting' | 'hidden' = untrack(() => (props.streaming ? 'live' : 'hidden'));
+  const [tailDotState, setTailDotState] = createSignal<'live' | 'exiting' | 'hidden'>(currentDotState);
+  let dotExitTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    () => reveal.revealing(),
+    (isRevealing) => {
+      if (dotExitTimer !== undefined) {
+        clearTimeout(dotExitTimer);
+        dotExitTimer = undefined;
+      }
+      if (isRevealing) {
+        currentDotState = 'live';
+        setTailDotState('live');
+        return;
+      }
+      if (currentDotState === 'live') {
+        currentDotState = 'exiting';
+        setTailDotState('exiting');
+        dotExitTimer = setTimeout(() => {
+          dotExitTimer = undefined;
+          currentDotState = 'hidden';
+          setTailDotState('hidden');
+        }, STREAM_DOT_EXIT_MS);
+      }
+    },
+  );
+  onCleanup(() => {
+    if (dotExitTimer !== undefined) clearTimeout(dotExitTimer);
+  });
+
   // Auto-keep replies that were actively streamed expanded so crossing 20k chars never snaps shut on settle.
   const [expandedLong, setExpandedLong] = createSignal(untrack(() => Boolean(props.streaming)));
   createEffect(
@@ -585,11 +881,13 @@ export function MarkdownContent(props: {
     },
   );
   let rootRef: HTMLDivElement | undefined;
-  const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
-  const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
+  const isVeryLong = () => !reveal.revealing() && reveal.text().length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
+  const visibleText = () =>
+    isVeryLong() ? reveal.text().slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : reveal.text();
   const segments = createMemo<ContentSegment[]>((prev) =>
     reconcileSegments(prev, splitMarkdownSegments(visibleText())),
   );
+  const initialSegmentCount = untrack(() => (props.streaming && reveal.text().length <= 240 ? 0 : segments().length));
 
   // Hydrate workspace-relative Markdown image slots (`![alt](local.png)`) via `tidehand-preview://`.
   createEffect(
@@ -726,31 +1024,30 @@ export function MarkdownContent(props: {
   }
 
   return (
-    <div ref={rootRef} class={['md-content', { 'is-streaming': props.streaming }]}>
+    <div ref={rootRef} class={['md-content', { 'is-streaming': reveal.revealing() }]}>
       <For each={segments()} keyed={(seg) => seg.key}>
         {(segAccessor, segIndex) => (
           <Switch>
             <Match when={segAccessor().kind === 'markdown'}>
-              {(() => {
-                const proseHtml = createMemo(() => {
-                  const s = segAccessor();
-                  if (s.kind !== 'markdown') return '';
-                  const isTail = Boolean(props.streaming && segIndex() === segments().length - 1);
-                  const source = isTail ? remend(s.text, STREAMING_REMEND_OPTIONS) : s.text;
-                  return renderProseHtml(source, remoteChatContentEnabled(), t('desktop.execution.loadImage'));
-                });
-                return (
-                  <div
-                    class={[
-                      'md-prose',
-                      { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 },
-                    ]}
-                    onClick={handleProseClick}
-                    onKeyDown={handleProseKeyDown}
-                    innerHTML={proseHtml()}
-                  />
-                );
-              })()}
+              <MarkdownProseSegment
+                segKey={segAccessor().key}
+                text={
+                  segAccessor().kind === 'markdown'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'markdown' }>).text
+                    : ''
+                }
+                isTailSegment={segIndex() === segments().length - 1}
+                revealing={reveal.revealing()}
+                allowWordTrail={
+                  reveal.revealing() && reveal.text().length <= STREAM_REVEAL_DEFAULTS.wordFadeDisableLength
+                }
+                dotState={segIndex() === segments().length - 1 ? tailDotState() : 'hidden'}
+                allowRemoteImages={remoteChatContentEnabled()}
+                loadImageLabel={t('desktop.execution.loadImage')}
+                segmentEnteredLive={Boolean(reveal.revealing() && segIndex() >= initialSegmentCount)}
+                onClick={handleProseClick}
+                onKeyDown={handleProseKeyDown}
+              />
             </Match>
             <Match when={segAccessor().kind === 'table'}>
               <MarkdownTableBlock
@@ -779,6 +1076,8 @@ export function MarkdownContent(props: {
                 }
                 onProseClick={handleProseClick}
                 onProseKeyDown={handleProseKeyDown}
+                entering={Boolean(reveal.revealing() && segIndex() >= initialSegmentCount)}
+                isStreamingTail={Boolean(reveal.revealing() && segIndex() === segments().length - 1)}
               />
             </Match>
             <Match when={segAccessor().kind === 'mermaid'}>
@@ -862,7 +1161,9 @@ export function MarkdownContent(props: {
                 code={
                   segAccessor().kind === 'code' ? (segAccessor() as Extract<ContentSegment, { kind: 'code' }>).code : ''
                 }
-                streaming={props.streaming}
+                streaming={reveal.revealing()}
+                isStreamingTail={Boolean(reveal.revealing() && segIndex() === segments().length - 1)}
+                entering={Boolean(reveal.revealing() && segIndex() >= initialSegmentCount)}
               />
             </Match>
           </Switch>

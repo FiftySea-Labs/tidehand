@@ -209,6 +209,8 @@ export function createChatScrollController(options?: {
   let detachListeners: (() => void) | undefined;
   let virtualOffsetResolver: ((messageId: string) => number | undefined) | undefined;
   let lastNotifiedPinned = state.isPinned();
+  let streamingActiveUntil = 0;
+  let syncObservedContentChild: (() => void) | undefined;
 
   function notifyPinned() {
     const nextPinned = state.isPinned();
@@ -225,6 +227,20 @@ export function createChatScrollController(options?: {
     timerIds = [];
   }
 
+  function isReducedMotionPreferred(): boolean {
+    if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce') {
+      return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function scrollToBottomNow(target: HTMLElement) {
     programmaticDepth += 1;
     programmaticUntil = Date.now() + 90;
@@ -233,6 +249,43 @@ export function createChatScrollController(options?: {
     } finally {
       programmaticDepth = Math.max(0, programmaticDepth - 1);
     }
+  }
+
+  function smoothFollowBottom(target: HTMLElement, token: number) {
+    let lastAt = performance.now();
+    const step = () => {
+      if (token !== settleToken || element !== target || !state.isPinned()) return;
+      const maxTop = Math.max(0, target.scrollHeight - target.clientHeight);
+      const remaining = maxTop - target.scrollTop;
+      if (
+        remaining <= 1.5 ||
+        isReducedMotionPreferred() ||
+        (target.clientHeight > 0 && remaining > target.clientHeight * 1.2)
+      ) {
+        if (remaining > 0.5) scrollToBottomNow(target);
+        return;
+      }
+      const now = performance.now();
+      const dt = Math.min(48, Math.max(8, now - lastAt));
+      lastAt = now;
+      const delta = Math.max(1.5, remaining * Math.min(1, dt / 65));
+      const prevTop = target.scrollTop;
+      programmaticDepth += 1;
+      programmaticUntil = Date.now() + 90;
+      try {
+        target.scrollTop = Math.min(maxTop, prevTop + delta);
+      } finally {
+        programmaticDepth = Math.max(0, programmaticDepth - 1);
+      }
+      // Guard against high-DPI subpixel clamping where `scrollTop` stops advancing.
+      if (Math.abs(target.scrollTop - prevTop) < 0.25) {
+        return;
+      }
+      const nextId = requestAnimationFrame(step);
+      rafIds.push(nextId);
+    };
+    const id = requestAnimationFrame(step);
+    rafIds.push(id);
   }
 
   function findTurnPromptElement(target: HTMLElement, turnId?: string): HTMLElement | null {
@@ -282,7 +335,7 @@ export function createChatScrollController(options?: {
     return activeTurnHeight > target.clientHeight * 0.92;
   }
 
-  function runDecision(decision: ChatScrollDecision, turnId?: string) {
+  function runDecision(decision: ChatScrollDecision, turnId?: string, smoothFollow = false) {
     if (decision === 'none') return;
     if (!element) {
       pendingDecision =
@@ -308,11 +361,15 @@ export function createChatScrollController(options?: {
     }
 
     if (decision === 'follow-tail') {
-      const id = requestAnimationFrame(() => {
-        if (token !== settleToken || element !== target || !state.isPinned()) return;
-        scrollToBottomNow(target);
-      });
-      rafIds.push(id);
+      if (smoothFollow && !isReducedMotionPreferred()) {
+        smoothFollowBottom(target, token);
+      } else {
+        const id = requestAnimationFrame(() => {
+          if (token !== settleToken || element !== target || !state.isPinned()) return;
+          scrollToBottomNow(target);
+        });
+        rafIds.push(id);
+      }
       return;
     }
 
@@ -394,12 +451,39 @@ export function createChatScrollController(options?: {
       next.addEventListener('touchstart', onTouchStart, { passive: true });
       next.addEventListener('keydown', onKeyDown, { passive: true });
 
+      // Follow buffered reveal / 120ms end-drain height growth smoothly while pinned at bottom.
+      let resizeObserver: ResizeObserver | undefined;
+      let observedContentChild: Element | null = null;
+      const syncObservedChild = () => {
+        if (!resizeObserver) return;
+        const firstChild = next.firstElementChild;
+        if (firstChild && firstChild !== observedContentChild) {
+          if (observedContentChild) resizeObserver.unobserve(observedContentChild);
+          observedContentChild = firstChild;
+          resizeObserver.observe(firstChild);
+        }
+      };
+      if (typeof ResizeObserver === 'function') {
+        resizeObserver = new ResizeObserver(() => {
+          if (element !== next || !state.isPinned()) return;
+          if (Date.now() > streamingActiveUntil) return;
+          const remaining = Math.max(0, next.scrollHeight - next.clientHeight) - next.scrollTop;
+          if (remaining > 1.5) {
+            runDecision('follow-tail', undefined, true);
+          }
+        });
+        syncObservedContentChild = syncObservedChild;
+        syncObservedChild();
+      }
+
       detachListeners = () => {
         next.removeEventListener('scroll', onScroll);
         next.removeEventListener('wheel', onWheel);
         next.removeEventListener('pointerdown', onPointerDown);
         next.removeEventListener('touchstart', onTouchStart);
         next.removeEventListener('keydown', onKeyDown);
+        resizeObserver?.disconnect();
+        syncObservedContentChild = undefined;
       };
 
       if (pendingDecision !== 'none') {
@@ -408,6 +492,10 @@ export function createChatScrollController(options?: {
     },
 
     update(snapshot) {
+      if (snapshot.streaming) {
+        streamingActiveUntil = Date.now() + 500;
+        syncObservedContentChild?.();
+      }
       const enrichedSnapshot: ChatScrollSnapshot =
         snapshot.streaming && snapshot.replyExceedsViewport === undefined && element
           ? { ...snapshot, replyExceedsViewport: measureReplyExceedsViewport(element, snapshot.turnId) }
@@ -415,7 +503,7 @@ export function createChatScrollController(options?: {
       const decision = state.onUpdate(enrichedSnapshot);
       notifyPinned();
       if (decision !== 'none') {
-        runDecision(decision, enrichedSnapshot.turnId);
+        runDecision(decision, enrichedSnapshot.turnId, Boolean(enrichedSnapshot.streaming));
       }
     },
 
