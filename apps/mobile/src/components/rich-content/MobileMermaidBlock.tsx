@@ -22,6 +22,36 @@ import { Reicon } from '../Reicon';
 import { MobileImageLightbox, type MobileGalleryImageItem } from './MobileImageLightbox';
 
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+const MERMAID_PREVIEW_DISK_CACHE_LIMIT = 32;
+
+async function evictMermaidPreviewCache(dir: string, keepFileName: string): Promise<void> {
+  try {
+    const names = await FileSystem.readDirectoryAsync(dir);
+    if (names.length <= MERMAID_PREVIEW_DISK_CACHE_LIMIT) return;
+    const entries = await Promise.all(
+      names.map(async (name) => {
+        const uri = `${dir}${name}`;
+        const info = await FileSystem.getInfoAsync(uri);
+        const modTime =
+          info.exists && 'modificationTime' in info && typeof info.modificationTime === 'number'
+            ? info.modificationTime
+            : 0;
+        return { name, uri, modTime };
+      }),
+    );
+    entries.sort((a, b) => a.modTime - b.modTime);
+    const excess = entries.length - MERMAID_PREVIEW_DISK_CACHE_LIMIT;
+    let removed = 0;
+    for (const entry of entries) {
+      if (removed >= excess) break;
+      if (entry.name === keepFileName) continue;
+      await FileSystem.deleteAsync(entry.uri, { idempotent: true });
+      removed += 1;
+    }
+  } catch {
+    // Best-effort disk cache eviction.
+  }
+}
 
 async function materializeMermaidPngFileUri(dataUrl: string, cacheId: string): Promise<string> {
   if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX) || !FileSystem.cacheDirectory) {
@@ -30,12 +60,14 @@ async function materializeMermaidPngFileUri(dataUrl: string, cacheId: string): P
   try {
     const dir = `${FileSystem.cacheDirectory}mermaid-preview/`;
     await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-    const fileUri = `${dir}mermaid-${cacheId.slice(0, 16)}.png`;
+    const fileName = `mermaid-${cacheId.slice(0, 16)}.png`;
+    const fileUri = `${dir}${fileName}`;
     const info = await FileSystem.getInfoAsync(fileUri);
     if (!info.exists) {
       await FileSystem.writeAsStringAsync(fileUri, dataUrl.slice(PNG_DATA_URL_PREFIX.length), {
         encoding: FileSystem.EncodingType.Base64,
       });
+      void evictMermaidPreviewCache(dir, fileName);
     }
     return fileUri;
   } catch {
@@ -105,9 +137,9 @@ export const MobileMermaidBlock = React.memo(function MobileMermaidBlock(props: 
 
   const resolveLightboxUri = useCallback(async (): Promise<string | undefined> => {
     if (tier2State.status !== 'ready') return undefined;
-    const hash = hashMermaidSource(`${themeMode}:${props.code}`);
+    const hash = hashMermaidSource(`${themeMode}:${surfaceBg}:${props.code}`);
     return materializeMermaidPngFileUri(tier2State.result.dataUrl, hash);
-  }, [props.code, themeMode, tier2State]);
+  }, [props.code, surfaceBg, themeMode, tier2State]);
 
   const lightboxItems = useMemo<readonly MobileGalleryImageItem[]>(() => {
     if (tier2State.status !== 'ready') return [];

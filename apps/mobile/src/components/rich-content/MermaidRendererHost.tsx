@@ -60,7 +60,11 @@ export const MermaidRendererHost = React.memo(function MermaidRendererHost() {
   }, [snapshot.hostMounted]);
 
   useEffect(() => {
-    if (!snapshot.hostMounted || !snapshot.hostReady || !snapshot.activeJob || !webViewRef.current) {
+    if (!snapshot.hostMounted || !snapshot.hostReady) {
+      lastDispatchedKeyRef.current = null;
+      return;
+    }
+    if (!snapshot.activeJob || !webViewRef.current) {
       return;
     }
     const dispatchKey = `${snapshot.hostMountNonce}:${snapshot.activeJob.jobId}`;
@@ -106,6 +110,7 @@ export const MermaidRendererHost = React.memo(function MermaidRendererHost() {
         onMessage={handleMessage}
         onError={() => sharedMermaidDiagramStore.handleHostCrash()}
         onCrashFallback={() => sharedMermaidDiagramStore.handleHostCrash()}
+        onSlotReleased={() => sharedMermaidDiagramStore.handleHostDetached()}
         onShouldStartLoadWithRequest={(req) => isMermaidWebViewNavigationAllowed(req.url)}
         style={styles.webView}
       />

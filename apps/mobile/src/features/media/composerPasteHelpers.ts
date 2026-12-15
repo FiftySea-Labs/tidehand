@@ -2,6 +2,7 @@ import type { PastedNativeError, PastedNativeFile } from '../../../modules/tideh
 import type { PickedMobileAssetMeta } from './pickerClient';
 
 export const MAX_PASTED_FILE_BYTES = 20 * 1024 * 1024;
+export const PASTED_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const TEMP_PASTE_SEGMENT = '/tidehand-paste/';
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -154,6 +155,75 @@ export async function cleanupPastedTempUri(
     return true;
   } catch {
     return false;
+  }
+}
+
+export interface PastedTempPruneFsAdapter {
+  cacheDirectory: string | null | undefined;
+  readDirectory: (dirUri: string) => Promise<string[]>;
+  getModificationTimeMs: (entryUri: string) => Promise<number | null>;
+  deleteEntry: (entryUri: string) => Promise<void>;
+}
+
+/**
+ * Removes temporary `tidehand-paste/` entries older than `maxAgeMs` (default 24h)
+ * from the app cache directory so pasted images retained for in-session thumbnails
+ * do not accumulate unboundedly on disk across launches.
+ */
+export async function pruneStalePastedTempFiles(options?: {
+  maxAgeMs?: number;
+  nowMs?: number;
+  fsAdapter?: PastedTempPruneFsAdapter;
+}): Promise<number> {
+  const maxAgeMs = options?.maxAgeMs ?? PASTED_TEMP_MAX_AGE_MS;
+  const nowMs = options?.nowMs ?? Date.now();
+  const cutoffMs = nowMs - maxAgeMs;
+
+  try {
+    let adapter = options?.fsAdapter;
+    if (!adapter) {
+      const FileSystem = await import('expo-file-system');
+      adapter = {
+        cacheDirectory: FileSystem.cacheDirectory,
+        readDirectory: (dirUri) => FileSystem.readDirectoryAsync(dirUri),
+        getModificationTimeMs: async (entryUri) => {
+          const info = await FileSystem.getInfoAsync(entryUri);
+          if (!info.exists || !('modificationTime' in info) || typeof info.modificationTime !== 'number') {
+            return null;
+          }
+          // `expo-file-system` reports modificationTime in seconds since epoch.
+          return info.modificationTime < 1e12 ? info.modificationTime * 1000 : info.modificationTime;
+        },
+        deleteEntry: (entryUri) => FileSystem.deleteAsync(entryUri, { idempotent: true }),
+      };
+    }
+
+    if (!adapter.cacheDirectory) return 0;
+    const baseDir = adapter.cacheDirectory.endsWith('/') ? adapter.cacheDirectory : `${adapter.cacheDirectory}/`;
+    const pasteDir = `${baseDir}tidehand-paste/`;
+    let entries: string[];
+    try {
+      entries = await adapter.readDirectory(pasteDir);
+    } catch {
+      return 0;
+    }
+
+    let removed = 0;
+    for (const name of entries) {
+      const entryUri = `${pasteDir}${name}`;
+      try {
+        const modMs = await adapter.getModificationTimeMs(entryUri);
+        if (modMs !== null && modMs < cutoffMs) {
+          await adapter.deleteEntry(entryUri);
+          removed += 1;
+        }
+      } catch {
+        // Best-effort per-entry cleanup.
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
   }
 }
 

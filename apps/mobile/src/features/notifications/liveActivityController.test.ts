@@ -5,8 +5,10 @@ import {
   bindLiveActivityPrefsStorage,
   computeLiveActivitySnapshot,
   createLiveActivityController,
+  createLiveActivitySyncScheduler,
   getLiveActivityEnabled,
   LIVE_ACTIVITY_ENABLED_STORAGE_KEY,
+  LIVE_ACTIVITY_RUNNING_THROTTLE_MS,
   resetLiveActivityPreferenceForTests,
   setLiveActivityEnabled,
   type LiveActivityInputSnapshot,
@@ -399,4 +401,193 @@ test('Live Activity settings toggle persists in MMKV and immediately ends active
 
   ctrl.dispose();
   resetLiveActivityPreferenceForTests();
+});
+
+test('cold-start idle reconcile sweeps orphaned native Live Activity once and never repeats on subsequent idle ticks', () => {
+  const fake = createFakeAdapter();
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+  });
+
+  // Cold start with no active runs or attentions sweeps any orphaned Live Activity immediately once.
+  ctrl.reconcile(makeBaseInput());
+  assert.equal(fake.ended.length, 1);
+  assert.equal(fake.ended[0]!.immediate, true);
+
+  // Subsequent idle reconciles do not spam native end calls.
+  ctrl.reconcile(makeBaseInput());
+  ctrl.reconcile(makeBaseInput());
+  assert.equal(fake.ended.length, 1);
+  ctrl.dispose();
+});
+
+test('host disconnect or unpair immediately resets Live Activity to idle without emitting a 20s Completed card', () => {
+  const fake = createFakeAdapter();
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+
+  ctrl.reconcile(
+    makeBaseInput({
+      connectionState: { kind: 'online', route: 'lan', connectedAt: 1_760_000_000_000 },
+      activeRuns: {
+        'run-1': {
+          runId: 'run-1',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-1': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+    }),
+  );
+  assert.equal(fake.started.length, 1);
+
+  // Host transitions to host_offline -> immediate reset to idle (no "completed" terminal status).
+  ctrl.reconcile(makeBaseInput({ connectionState: { kind: 'host_offline', reason: 'offline' } }));
+  assert.equal(fake.ended.length, 1);
+  assert.equal(fake.ended[0]!.immediate, true);
+  assert.equal(fake.ended[0]!.status, undefined);
+  assert.equal(ctrl.getState().lastStatus, 'idle');
+
+  // Repeat with unpaired transition.
+  ctrl.reconcile(
+    makeBaseInput({
+      connectionState: { kind: 'online', route: 'relay', connectedAt: 1_760_000_010_000 },
+      activeRuns: {
+        'run-2': {
+          runId: 'run-2',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_010_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-2': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+    }),
+  );
+  assert.equal(fake.started.length, 2);
+  ctrl.reconcile(makeBaseInput({ connectionState: { kind: 'unpaired' } }));
+  assert.equal(fake.ended.length, 2);
+  assert.equal(fake.ended[1]!.immediate, true);
+  assert.equal(ctrl.getState().lastStatus, 'idle');
+  ctrl.dispose();
+});
+
+test('missing stream.startedAt pins cycleStartedAtMs across ticks so deduplication holds and timer never resets', () => {
+  const fake = createFakeAdapter();
+  let nowVal = 1_760_000_000_000;
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    now: () => nowVal,
+  });
+
+  const makeRunWithoutStartedAt = () =>
+    makeBaseInput({
+      nowMs: undefined,
+      activeRuns: {
+        'run-nostart': {
+          runId: 'run-nostart',
+          status: 'running',
+          text: 'streaming tokens',
+          reasoningText: '',
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-nostart': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+    });
+
+  ctrl.reconcile(makeRunWithoutStartedAt());
+  assert.equal(fake.started.length, 1);
+  const initialStartedEpoch = fake.started[0]!.startedAtEpochSec;
+  assert.equal(initialStartedEpoch, Math.floor(1_760_000_000_000 / 1000));
+
+  // Advance clock by 5 seconds without startedAt -> startedAtEpochSec remains pinned & deduplicated!
+  nowVal += 5_000;
+  ctrl.reconcile(makeRunWithoutStartedAt());
+  assert.equal(fake.started.length, 1);
+
+  // Even when a step changes later in the cycle, startedAtEpochSec stays anchored to cycle start.
+  nowVal += 5_000;
+  ctrl.reconcile(
+    makeBaseInput({
+      nowMs: undefined,
+      activeRuns: {
+        'run-nostart': {
+          runId: 'run-nostart',
+          status: 'running',
+          text: 'more tokens',
+          reasoningText: '',
+          steps: [{ id: 's1', title: 'Analyzing files', status: 'running' }],
+          lastSeq: 2,
+        },
+      },
+      runTargets: { 'run-nostart': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+    }),
+  );
+  assert.equal(fake.started.length, 2);
+  assert.equal(fake.started[1]!.startedAtEpochSec, initialStartedEpoch);
+  ctrl.dispose();
+});
+
+test('createLiveActivitySyncScheduler throttles bursty running updates to 250ms while keeping flushNow immediate', () => {
+  let nowVal = 10_000;
+  let flushCount = 0;
+  let pendingFn: (() => void) | null = null;
+  let pendingDelay = 0;
+
+  const scheduler = createLiveActivitySyncScheduler({
+    throttleMs: LIVE_ACTIVITY_RUNNING_THROTTLE_MS,
+    now: () => nowVal,
+    scheduleTimer: (fn, ms) => {
+      pendingFn = fn;
+      pendingDelay = ms;
+      return 1 as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancelTimer: () => {
+      pendingFn = null;
+    },
+    onFlush: () => {
+      flushCount += 1;
+    },
+  });
+
+  // Leading running update fires immediately.
+  scheduler.scheduleRunning();
+  assert.equal(flushCount, 1);
+  assert.equal(pendingFn, null);
+
+  // Burst of rapid token ticks within 250ms coalesces into a single trailing timer.
+  nowVal += 50;
+  scheduler.scheduleRunning();
+  nowVal += 50;
+  scheduler.scheduleRunning();
+  assert.equal(flushCount, 1);
+  assert.equal(pendingDelay, 200);
+  assert.ok(pendingFn);
+
+  // Trailing timer fires once.
+  nowVal += 200;
+  (pendingFn as () => void)();
+  assert.equal(flushCount, 2);
+
+  // Attention / terminal flushNow cancels any pending timer and executes immediately.
+  nowVal += 20;
+  scheduler.scheduleRunning();
+  assert.ok(pendingFn);
+  scheduler.flushNow();
+  assert.equal(flushCount, 3);
+  assert.equal(pendingFn, null);
+  scheduler.dispose();
 });

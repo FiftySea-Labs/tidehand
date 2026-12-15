@@ -12,6 +12,8 @@ import {
 
 export const MERMAID_LRU_CACHE_LIMIT = 32;
 export const MERMAID_MAX_CRASH_RETRIES_PER_JOB = 1;
+export const MERMAID_MAX_BOOT_CRASH_RETRIES = 1;
+export const MERMAID_BOOT_TIMEOUT_MS = 8_000;
 
 export interface MermaidCachedRender {
   dataUrl: string;
@@ -87,6 +89,7 @@ export interface MermaidDiagramStore {
   subscribeEntry(cacheKey: string, listener: () => void): () => void;
   handleHostMessage(message: MermaidHostInboundMessage): void;
   handleHostCrash(): void;
+  handleHostDetached(): void;
   handleRuntimeLoadError(error?: string): void;
   resetForTest(): void;
   getCacheSizeForTest(): number;
@@ -107,11 +110,13 @@ export interface MermaidDiagramStore {
 export function createMermaidDiagramStore(options?: {
   cacheLimit?: number;
   jobTimeoutMs?: number;
+  bootTimeoutMs?: number;
   idleUnmountMs?: number;
   clock?: MermaidStoreClock;
 }): MermaidDiagramStore {
   const cacheLimit = Math.max(1, options?.cacheLimit ?? MERMAID_LRU_CACHE_LIMIT);
   const jobTimeoutMs = Math.max(50, options?.jobTimeoutMs ?? MERMAID_JOB_TIMEOUT_MS);
+  const bootTimeoutMs = Math.max(50, options?.bootTimeoutMs ?? MERMAID_BOOT_TIMEOUT_MS);
   const idleUnmountMs = Math.max(50, options?.idleUnmountMs ?? MERMAID_IDLE_UNMOUNT_MS);
   const clock = options?.clock ?? DEFAULT_CLOCK;
 
@@ -126,8 +131,10 @@ export function createMermaidDiagramStore(options?: {
   let hostMountNonce = 0;
   let hostReady = false;
   let activeJob: QueuedJob | null = null;
+  let bootCrashRetries = 0;
   let jobSeq = 0;
   let jobTimer: ReturnType<typeof setTimeout> | null = null;
+  let bootTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let cachedHostSnapshot: MermaidHostSnapshot = {
     hostMounted: false,
@@ -165,11 +172,56 @@ export function createMermaidDiagramStore(options?: {
     }
   }
 
+  function clearBootTimer(): void {
+    if (bootTimer !== null) {
+      clock.clearTimeout(bootTimer);
+      bootTimer = null;
+    }
+  }
+
   function clearIdleTimer(): void {
     if (idleTimer !== null) {
       clock.clearTimeout(idleTimer);
       idleTimer = null;
     }
+  }
+
+  function failAllPendingWithRuntimeError(error: string): void {
+    clearJobTimer();
+    clearBootTimer();
+    clearIdleTimer();
+    bootCrashRetries = 0;
+    hostMounted = false;
+    hostReady = false;
+    hostMountNonce += 1;
+
+    const toFail: QueuedJob[] = [];
+    if (activeJob) {
+      toFail.push(activeJob);
+      activeJob = null;
+    }
+    while (queue.length > 0) {
+      toFail.push(queue.shift()!);
+    }
+    for (const job of toFail) {
+      inflightByKey.delete(job.cacheKey);
+      failedCache.set(job.cacheKey, error);
+      emitEntry(job.cacheKey);
+      for (const resolve of job.resolvers) {
+        resolve({ status: 'failed', error });
+      }
+    }
+    emitHost();
+  }
+
+  function startBootTimer(): void {
+    clearBootTimer();
+    if (!hostMounted || hostReady) return;
+    bootTimer = clock.setTimeout(() => {
+      bootTimer = null;
+      if (!hostMounted || hostReady) return;
+      failAllPendingWithRuntimeError('MERMAID_HOST_BOOT_TIMEOUT');
+    }, bootTimeoutMs);
   }
 
   function scheduleIdleUnmountIfEmpty(): void {
@@ -178,6 +230,8 @@ export function createMermaidDiagramStore(options?: {
     idleTimer = clock.setTimeout(() => {
       idleTimer = null;
       if (activeJob === null && queue.length === 0 && hostMounted) {
+        clearBootTimer();
+        bootCrashRetries = 0;
         hostMounted = false;
         hostReady = false;
         emitHost();
@@ -232,6 +286,17 @@ export function createMermaidDiagramStore(options?: {
       hostReady = false;
       hostMountNonce += 1;
       settleActiveJob({ status: 'failed', error: 'MERMAID_RENDER_TIMEOUT' });
+      if (hostMounted && !hostReady) {
+        if (queue.length > 0) {
+          startBootTimer();
+        } else {
+          clearIdleTimer();
+          clearBootTimer();
+          bootCrashRetries = 0;
+          hostMounted = false;
+          emitHost();
+        }
+      }
     }, jobTimeoutMs);
   }
 
@@ -247,6 +312,8 @@ export function createMermaidDiagramStore(options?: {
     if (!hostMounted) {
       hostMounted = true;
       hostReady = false;
+      bootCrashRetries = 0;
+      startBootTimer();
       emitHost();
       return;
     }
@@ -369,6 +436,8 @@ export function createMermaidDiagramStore(options?: {
     handleHostMessage(message: MermaidHostInboundMessage): void {
       if (message.type === 'mermaid-ready') {
         if (!hostMounted) return;
+        clearBootTimer();
+        bootCrashRetries = 0;
         hostReady = true;
         if (activeJob !== null) {
           // Active job is awaiting retry after a host remount; re-emit to dispatch it.
@@ -381,7 +450,7 @@ export function createMermaidDiagramStore(options?: {
       }
 
       if (message.type === 'mermaid-boot-error') {
-        this.handleRuntimeLoadError(message.error);
+        failAllPendingWithRuntimeError(message.error);
         return;
       }
 
@@ -405,6 +474,7 @@ export function createMermaidDiagramStore(options?: {
 
     handleHostCrash(): void {
       clearJobTimer();
+      clearBootTimer();
       hostReady = false;
 
       if (activeJob !== null) {
@@ -413,11 +483,21 @@ export function createMermaidDiagramStore(options?: {
           jobSeq += 1;
           activeJob.payload = { ...activeJob.payload, jobId: `mmd-${jobSeq}` };
           hostMountNonce += 1;
+          startBootTimer();
           emitHost();
           return;
         }
         settleActiveJob({ status: 'failed', error: 'WEBVIEW_RENDER_PROCESS_GONE' });
         if (queue.length > 0) {
+          hostMountNonce += 1;
+          startBootTimer();
+          emitHost();
+        } else {
+          // Always tear down a crashed host when the queue drains so the next request mounts fresh.
+          clearIdleTimer();
+          bootCrashRetries = 0;
+          hostMounted = false;
+          hostReady = false;
           hostMountNonce += 1;
           emitHost();
         }
@@ -425,41 +505,52 @@ export function createMermaidDiagramStore(options?: {
       }
 
       if (queue.length > 0) {
-        hostMountNonce += 1;
-        emitHost();
+        if (bootCrashRetries < MERMAID_MAX_BOOT_CRASH_RETRIES) {
+          bootCrashRetries += 1;
+          hostMountNonce += 1;
+          startBootTimer();
+          emitHost();
+        } else {
+          failAllPendingWithRuntimeError('WEBVIEW_BOOT_CRASH_LOOP');
+        }
       } else if (hostMounted) {
+        clearIdleTimer();
+        bootCrashRetries = 0;
         hostMounted = false;
+        hostReady = false;
+        hostMountNonce += 1;
         emitHost();
       }
     },
 
-    handleRuntimeLoadError(error = 'MERMAID_RUNTIME_UNAVAILABLE'): void {
+    handleHostDetached(): void {
       clearJobTimer();
-      clearIdleTimer();
-      hostMounted = false;
+      clearBootTimer();
       hostReady = false;
 
-      const toFail: QueuedJob[] = [];
-      if (activeJob) {
-        toFail.push(activeJob);
+      if (activeJob !== null) {
+        // Re-enqueue the interrupted job at the front so it executes cleanly once the slot returns.
+        jobSeq += 1;
+        activeJob.payload = { ...activeJob.payload, jobId: `mmd-${jobSeq}` };
+        queue.unshift(activeJob);
         activeJob = null;
       }
-      while (queue.length > 0) {
-        toFail.push(queue.shift()!);
-      }
-      for (const job of toFail) {
-        inflightByKey.delete(job.cacheKey);
-        failedCache.set(job.cacheKey, error);
-        emitEntry(job.cacheKey);
-        for (const resolve of job.resolvers) {
-          resolve({ status: 'failed', error });
-        }
+
+      if (queue.length === 0) {
+        clearIdleTimer();
+        bootCrashRetries = 0;
+        hostMounted = false;
       }
       emitHost();
     },
 
+    handleRuntimeLoadError(error = 'MERMAID_RUNTIME_UNAVAILABLE'): void {
+      failAllPendingWithRuntimeError(error);
+    },
+
     resetForTest(): void {
       clearJobTimer();
+      clearBootTimer();
       clearIdleTimer();
       lruCache.clear();
       failedCache.clear();
@@ -469,6 +560,7 @@ export function createMermaidDiagramStore(options?: {
       hostMountNonce = 0;
       hostReady = false;
       activeJob = null;
+      bootCrashRetries = 0;
       jobSeq = 0;
       emitHost();
     },

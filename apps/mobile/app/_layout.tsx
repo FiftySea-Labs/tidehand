@@ -25,7 +25,8 @@ import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { notifyForegroundInteraction } from '../src/context/remote-app/appForegroundState';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
-import { KATEX_FONT_ASSETS } from '../src/features/media/katexFonts';
+import { KATEX_FONT_ASSETS, markKatexFontsLoaded } from '../src/features/media/katexFonts';
+import { pruneStalePastedTempFiles } from '../src/features/media/composerPasteHelpers';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import { hydrateLiveActivityPreference } from '../src/features/notifications/liveActivityController';
 import {
@@ -123,7 +124,12 @@ function RootNavigator() {
 
 export default function RootLayout() {
   // Load bundled Geist and core KaTeX font weights asynchronously without blocking cold launch.
-  useFonts(APP_FONTS);
+  const [fontsLoaded] = useFonts(APP_FONTS);
+  useEffect(() => {
+    if (fontsLoaded) {
+      markKatexFontsLoaded(true);
+    }
+  }, [fontsLoaded]);
   useEffect(() => {
     registerConnectTelemetryReporter((outcome) => {
       recordMobileRemoteConnect(outcome);
@@ -148,6 +154,7 @@ export default function RootLayout() {
     void hydrateScreenshotQuickAttachPreference();
     void hydrateLiveActivityPreference();
     void ensureLocalReminderNotificationSetup();
+    void pruneStalePastedTempFiles();
   }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

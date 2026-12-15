@@ -10,6 +10,7 @@ import { useRemoteActions, type RemoteAppActionsValue } from '../../context/Remo
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
+import { cleanupPastedTempUri, isPastedTempUri } from '../media/composerPasteHelpers';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { buildQuotedMessagePrefix } from './bot-chat-helpers';
 import type {
@@ -306,6 +307,13 @@ export function useBotChatSlashAndSend(params: {
           locationToSend,
           contextRefs.length ? contextRefs : undefined,
         );
+        // Clean up any non-image pasted temp files right after send; pasted image URIs remain
+        // available for in-session thumbnail cache and are swept after 24h on startup.
+        for (const sentAtt of rollbackSnapshot.attachments) {
+          if (!sentAtt.isImage && isPastedTempUri(sentAtt.uri)) {
+            void cleanupPastedTempUri(sentAtt.uri);
+          }
+        }
       } catch (sendErr) {
         if (committedDraftText) {
           setSendCommitState((prev) => ({ seq: prev.seq + 1, text: '' }));

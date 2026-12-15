@@ -3,11 +3,12 @@ const { withAndroidManifest, withGradleProperties, withProjectBuildGradle } = re
 const COMPILE_SDK_VERSION = 36;
 const TARGET_SDK_VERSION = 35;
 const PROMOTED_NOTIFICATIONS_PERMISSION = 'android.permission.POST_PROMOTED_NOTIFICATIONS';
+const SUPPRESS_UNSUPPORTED_COMPILE_SDK_KEY = 'android.suppressUnsupportedCompileSdk';
 
 /**
  * Pure helper updating Android `build.gradle` so `compileSdkVersion` is 36
- * (required by `androidx.core:core-ktx:1.17.0` / Android 16 Live Updates) while
- * keeping `targetSdkVersion` pinned at 35.
+ * (required by Android 16 platform Live Updates APIs) while keeping
+ * `targetSdkVersion` pinned at 35.
  */
 function applyAndroidLiveUpdatesGradle(source) {
   let next = source;
@@ -35,6 +36,7 @@ function applyAndroidLiveUpdatesProperties(props) {
   };
   upsert('android.compileSdkVersion', COMPILE_SDK_VERSION);
   upsert('android.targetSdkVersion', TARGET_SDK_VERSION);
+  upsert(SUPPRESS_UNSUPPORTED_COMPILE_SDK_KEY, COMPILE_SDK_VERSION);
   return next;
 }
 

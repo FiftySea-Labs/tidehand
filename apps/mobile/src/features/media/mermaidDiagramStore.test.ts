@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   buildMermaidCacheKey,
   createMermaidDiagramStore,
+  MERMAID_BOOT_TIMEOUT_MS,
   MERMAID_LRU_CACHE_LIMIT,
   type MermaidStoreClock,
 } from './mermaidDiagramStore';
@@ -279,5 +280,107 @@ describe('mermaidDiagramStore (offscreen serial queue, LRU, crash retry, 60s idl
     assert.equal(store.getCacheSizeForTest(), MERMAID_LRU_CACHE_LIMIT);
     const firstKey = buildMermaidCacheKey(firstSource, 'light', '#F5F3F0');
     assert.equal(store.getCacheEntry(firstKey), undefined);
+  });
+
+  it('unmounts crashed host when queue drains after retry exhaustion so subsequent requests mount fresh without deadlocking', async () => {
+    const fake = createFakeClock();
+    const store = createMermaidDiagramStore({ clock: fake.clock });
+
+    const p1 = store.requestRender('erDiagram\nDEADLOCK ||--|| TEST : crash', 'light');
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const nonceBefore = store.getHostSnapshot().hostMountNonce;
+
+    // Crash #1 retries once.
+    store.handleHostCrash();
+    store.handleHostMessage({ type: 'mermaid-ready' });
+
+    // Crash #2 exhausts retries while queue is empty -> MUST unmount and bump nonce!
+    store.handleHostCrash();
+    assert.deepEqual(await p1, { status: 'failed', error: 'WEBVIEW_RENDER_PROCESS_GONE' });
+    const afterCrash = store.getHostSnapshot();
+    assert.equal(afterCrash.hostMounted, false);
+    assert.equal(afterCrash.hostReady, false);
+    assert.ok(afterCrash.hostMountNonce > nonceBefore);
+
+    // Subsequent request immediately mounts a fresh WebView and succeeds.
+    const p2 = store.requestRender('classDiagram\nFresh <|-- Recovery', 'light');
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    assert.equal(store.getHostSnapshot().hostReady, false);
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const job2 = store.getHostSnapshot().activeJob;
+    assert.ok(job2);
+    store.handleHostMessage({
+      type: 'mermaid-result',
+      jobId: job2.jobId,
+      ok: true,
+      dataUrl: VALID_PNG,
+      width: 400,
+      height: 240,
+      usedRepair: false,
+    });
+    assert.equal((await p2).status, 'ready');
+  });
+
+  it('caps boot crash loops (max 1 retry) and enforces 8000ms boot timeout when mermaid-ready never arrives', async () => {
+    const fake = createFakeClock();
+    const store = createMermaidDiagramStore({ clock: fake.clock });
+
+    // 1. Boot crash loop cap: first boot crash remounts once; second boot crash fails cleanly.
+    const pCrashLoop = store.requestRender('erDiagram\nBOOT ||--|| CRASH : loop', 'light');
+    const initialNonce = store.getHostSnapshot().hostMountNonce;
+    store.handleHostCrash();
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    assert.equal(store.getHostSnapshot().hostMountNonce, initialNonce + 1);
+
+    store.handleHostCrash();
+    assert.deepEqual(await pCrashLoop, { status: 'failed', error: 'WEBVIEW_BOOT_CRASH_LOOP' });
+    assert.equal(store.getHostSnapshot().hostMounted, false);
+
+    // 2. Boot timeout: hung WebView that never emits mermaid-ready fails after MERMAID_BOOT_TIMEOUT_MS.
+    const pBootTimeout = store.requestRender('erDiagram\nBOOT ||--|| HANG : timeout', 'light');
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    fake.advance(MERMAID_BOOT_TIMEOUT_MS - 10);
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    fake.advance(10);
+    assert.deepEqual(await pBootTimeout, { status: 'failed', error: 'MERMAID_HOST_BOOT_TIMEOUT' });
+    assert.equal(store.getHostSnapshot().hostMounted, false);
+  });
+
+  it('recovers cleanly after handleHostDetached (Android background slot release) without firing into an uninitialized WebView', async () => {
+    const fake = createFakeClock();
+    const store = createMermaidDiagramStore({ clock: fake.clock });
+
+    const p1 = store.requestRender('erDiagram\nBG ||--|| FG : slot', 'light');
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const jobBeforeDetach = store.getHostSnapshot().activeJob;
+    assert.ok(jobBeforeDetach);
+
+    // Android backgrounds app -> SandboxedWebView releases slot -> handleHostDetached().
+    store.handleHostDetached();
+    const detachedSnap = store.getHostSnapshot();
+    assert.equal(detachedSnap.hostReady, false);
+    assert.equal(detachedSnap.activeJob, null);
+    assert.equal(detachedSnap.pendingCount, 1);
+
+    // Returning to foreground remounts inner WebView and emits mermaid-ready -> job re-dispatches and succeeds.
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const jobAfterResume = store.getHostSnapshot().activeJob;
+    assert.ok(jobAfterResume);
+    assert.notEqual(jobAfterResume.jobId, jobBeforeDetach.jobId);
+    store.handleHostMessage({
+      type: 'mermaid-result',
+      jobId: jobAfterResume.jobId,
+      ok: true,
+      dataUrl: VALID_PNG,
+      width: 500,
+      height: 300,
+      usedRepair: false,
+    });
+    assert.equal((await p1).status, 'ready');
+
+    // Detaching while idle unmounts the host cleanly.
+    store.handleHostDetached();
+    assert.equal(store.getHostSnapshot().hostMounted, false);
+    assert.equal(store.getHostSnapshot().hostReady, false);
   });
 });

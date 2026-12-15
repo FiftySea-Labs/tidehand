@@ -50,6 +50,8 @@ const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba)\([0-9,.\s/]+\))$/;
 
 const DEFAULT_LIGHT_BG = MOBILE_PRESETS.stone.variants.light.quiet;
 const DEFAULT_DARK_BG = MOBILE_PRESETS.stone.variants.dark.quiet;
+const DEFAULT_LIGHT_TEXT = MOBILE_PRESETS.stone.variants.light.text;
+const DEFAULT_DARK_TEXT = MOBILE_PRESETS.stone.variants.dark.text;
 
 export function sanitizeMermaidBgColor(value: string | undefined, themeMode: MermaidThemeMode): string {
   const trimmed = value?.trim();
@@ -219,7 +221,40 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
     return { width: 800, height: 600 };
   }
 
-  function rasterizeSvgToPng(svgHtml, bgColor){
+  function stripForeignObjects(svgRoot, themeMode){
+    if (!svgRoot || typeof svgRoot.querySelectorAll !== "function") return;
+    var nodes = svgRoot.querySelectorAll("foreignObject");
+    if (!nodes || !nodes.length) return;
+    var textColor = themeMode === "dark" ? ${JSON.stringify(DEFAULT_DARK_TEXT)} : ${JSON.stringify(DEFAULT_LIGHT_TEXT)};
+    for (var i = nodes.length - 1; i >= 0; i -= 1) {
+      var fo = nodes[i];
+      var parent = fo && fo.parentNode;
+      if (!parent) continue;
+      var label = String(fo.textContent || "").replace(/\\s+/g, " ").trim();
+      if (label && typeof document.createElementNS === "function") {
+        var textEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        var x = parseFloat(fo.getAttribute && fo.getAttribute("x") || "0");
+        var y = parseFloat(fo.getAttribute && fo.getAttribute("y") || "0");
+        var w = parseFloat(fo.getAttribute && fo.getAttribute("width") || "0");
+        var h = parseFloat(fo.getAttribute && fo.getAttribute("height") || "0");
+        var cx = (isFinite(x) ? x : 0) + (isFinite(w) && w > 0 ? w / 2 : 0);
+        var cy = (isFinite(y) ? y : 0) + (isFinite(h) && h > 0 ? h / 2 : 0);
+        textEl.setAttribute("x", String(cx));
+        textEl.setAttribute("y", String(cy));
+        textEl.setAttribute("text-anchor", "middle");
+        textEl.setAttribute("dominant-baseline", "central");
+        textEl.setAttribute("font-size", "13");
+        textEl.setAttribute("font-family", "-apple-system, BlinkMacSystemFont, sans-serif");
+        textEl.setAttribute("fill", textColor);
+        textEl.textContent = label;
+        parent.replaceChild(textEl, fo);
+      } else {
+        parent.removeChild(fo);
+      }
+    }
+  }
+
+  function rasterizeSvgToPng(svgHtml, bgColor, themeMode){
     return new Promise(function(resolve, reject){
       stage.innerHTML = svgHtml;
       var svgEl = stage.querySelector("svg");
@@ -231,6 +266,7 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
       var metrics = extractSvgMetrics(svgEl);
       var dims = computeRasterDims(metrics.width, metrics.height);
       var cloned = svgEl.cloneNode(true);
+      stripForeignObjects(cloned, themeMode);
       cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       cloned.setAttribute("width", String(Math.ceil(metrics.width)));
       cloned.setAttribute("height", String(Math.ceil(metrics.height)));
@@ -242,8 +278,8 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
 
       var img = new Image();
       img.onload = function(){
+        var canvas = document.createElement("canvas");
         try {
-          var canvas = document.createElement("canvas");
           canvas.width = dims.width;
           canvas.height = dims.height;
           var ctx = canvas.getContext("2d");
@@ -254,12 +290,23 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
           ctx.fillStyle = bgColor || ${JSON.stringify(DEFAULT_LIGHT_BG)};
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          var dataUrl = canvas.toDataURL("image/png");
-          canvas.width = 1;
-          canvas.height = 1;
+          var dataUrl;
+          try {
+            dataUrl = canvas.toDataURL("image/png");
+          } catch (toUrlErr) {
+            var isSecurity = Boolean(
+              toUrlErr &&
+              (toUrlErr.name === "SecurityError" || /tainted|security/i.test(String(toUrlErr.message || "")))
+            );
+            reject(new Error(isSecurity ? "SVG_CANVAS_TAINTED" : ((toUrlErr && toUrlErr.message) ? String(toUrlErr.message) : "CANVAS_EXPORT_FAILED")));
+            return;
+          }
           resolve({ dataUrl: dataUrl, width: dims.width, height: dims.height });
         } catch (err) {
           reject(err);
+        } finally {
+          canvas.width = 1;
+          canvas.height = 1;
         }
       };
       img.onerror = function(){
@@ -298,14 +345,15 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
         startOnLoad: false,
         securityLevel: "strict",
         htmlLabels: false,
+        markdownAutoWrap: false,
         suppressErrorRendering: true,
         theme: themeMode === "dark" ? "dark" : "default",
         fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
         flowchart: { useMaxWidth: false, htmlLabels: false },
         sequence: { useMaxWidth: false },
         class: { useMaxWidth: false, htmlLabels: false },
-        state: { useMaxWidth: false },
-        er: { useMaxWidth: false },
+        state: { useMaxWidth: false, htmlLabels: false },
+        er: { useMaxWidth: false, htmlLabels: false },
         gantt: { useMaxWidth: false, useWidth: 760 },
         journey: { useMaxWidth: false },
         pie: { useMaxWidth: false }
@@ -324,7 +372,7 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
         }
       }
 
-      var raster = await rasterizeSvgToPng(svg, bgColor);
+      var raster = await rasterizeSvgToPng(svg, bgColor, themeMode);
       post({
         type: "mermaid-result",
         jobId: jobId,

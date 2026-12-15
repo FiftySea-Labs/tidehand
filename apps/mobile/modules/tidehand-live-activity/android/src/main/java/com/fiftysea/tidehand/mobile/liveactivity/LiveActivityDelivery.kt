@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 
 internal data class LiveActivityState(
@@ -31,8 +33,9 @@ internal data class LiveActivityState(
 
 /**
  * Renders TideHand Live Activity notifications on Android with zero GMS dependency:
- * - API 36+ with promoted permission: `NotificationCompat.ProgressStyle` + `setRequestPromotedOngoing(true)`
- *   + `setShortCriticalText(...)`
+ * - API 36+ with promoted permission: platform `android.app.Notification.ProgressStyle` +
+ *   `android.requestPromotedOngoing` extra + `setShortCriticalText(...)` (compatible with
+ *   `androidx.core:core-ktx:1.13.1` and AGP 8.8.2)
  * - API 26–35 (or without promotion permission): ongoing silent `CATEGORY_STATUS` progress notification
  *   with `VISIBILITY_PRIVATE` + generic `publicVersion`
  * - Uses dedicated channel `tidehand_live_activity` and fixed ID `7042`, isolated from push/keepalive channels.
@@ -225,6 +228,23 @@ internal object LiveActivityDelivery {
       state.entityName
     }
 
+    val hasDeterminateSteps = state.stepTotal > 0
+    val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
+
+    if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {
+      return buildPromotedApi36Notification(
+        context = context,
+        state = state,
+        title = title,
+        smallIconRes = smallIconRes,
+        publicNotification = publicNotification,
+        contentPendingIntent = contentPendingIntent,
+        dismissPendingIntent = dismissPendingIntent,
+        hasDeterminateSteps = hasDeterminateSteps,
+        clampedStep = clampedStep,
+      )
+    }
+
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
@@ -245,33 +265,68 @@ internal object LiveActivityDelivery {
       builder.setUsesChronometer(true)
     }
 
-    val hasDeterminateSteps = state.stepTotal > 0
-    val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
-
-    if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {
-      val progressStyle = NotificationCompat.ProgressStyle()
-      if (hasDeterminateSteps) {
-        val percent = ((clampedStep.toDouble() / state.stepTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
-        progressStyle.setProgress(percent)
-      } else {
-        progressStyle.setProgressIndeterminate(state.status == "running")
-      }
-      builder.setStyle(progressStyle)
-      builder.setRequestPromotedOngoing(true)
-      val chip = state.shortCriticalText.ifBlank {
-        when {
-          state.status == "attention" -> "Review"
-          hasDeterminateSteps -> "$clampedStep/${state.stepTotal}"
-          else -> "Active"
-        }
-      }.take(16)
-      builder.setShortCriticalText(chip)
-    } else if (isOngoing) {
+    if (isOngoing) {
       if (hasDeterminateSteps) {
         builder.setProgress(state.stepTotal, clampedStep, false)
       } else if (state.status == "running") {
         builder.setProgress(0, 0, true)
       }
+    }
+
+    return builder.build()
+  }
+
+  @RequiresApi(36)
+  private fun buildPromotedApi36Notification(
+    context: Context,
+    state: LiveActivityState,
+    title: String,
+    smallIconRes: Int,
+    publicNotification: Notification,
+    contentPendingIntent: PendingIntent,
+    dismissPendingIntent: PendingIntent,
+    hasDeterminateSteps: Boolean,
+    clampedStep: Int,
+  ): Notification {
+    val chip = state.shortCriticalText.ifBlank {
+      when {
+        state.status == "attention" -> "Review"
+        hasDeterminateSteps -> "$clampedStep/${state.stepTotal}"
+        else -> "Active"
+      }
+    }.take(16)
+
+    val extras = Bundle().apply {
+      putBoolean("android.requestPromotedOngoing", true)
+    }
+
+    val builder = Notification.Builder(context, CHANNEL_ID)
+      .setSmallIcon(smallIconRes)
+      .setContentTitle(title)
+      .setContentText(state.detail)
+      .setCategory(Notification.CATEGORY_STATUS)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setAutoCancel(false)
+      .setVisibility(Notification.VISIBILITY_PRIVATE)
+      .setPublicVersion(publicNotification)
+      .setContentIntent(contentPendingIntent)
+      .setDeleteIntent(dismissPendingIntent)
+      .setShortCriticalText(chip)
+      .addExtras(extras)
+
+    if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
+      builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())
+      builder.setShowWhen(true)
+      builder.setUsesChronometer(true)
+    }
+
+    // Omit empty 0% progress bar on attention items without step progress.
+    if (hasDeterminateSteps) {
+      val percent = ((clampedStep.toDouble() / state.stepTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+      builder.setStyle(Notification.ProgressStyle().setProgress(percent))
+    } else if (state.status == "running") {
+      builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
     }
 
     return builder.build()

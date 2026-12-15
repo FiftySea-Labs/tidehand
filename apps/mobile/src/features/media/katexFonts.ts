@@ -39,3 +39,35 @@ export const KATEX_FONT_METRICS: Record<KatexFontFamily, readonly [number, numbe
   'KaTeX_Size4-Regular': [2.38, 1.88, 0.09],
   'KaTeX_Typewriter-Regular': [0.694, 0.229, 0.09],
 };
+
+let katexFontsLoaded = false;
+const katexFontListeners = new Set<() => void>();
+
+/**
+ * Notifies mounted `MobileKatexMath` instances when `useFonts(APP_FONTS)` finishes
+ * loading bundled KaTeX `.ttf` assets so memoized offline initial-screen math
+ * re-renders with true KaTeX typography on Android.
+ */
+export function markKatexFontsLoaded(loaded: boolean): void {
+  const next = Boolean(loaded);
+  if (katexFontsLoaded === next) return;
+  katexFontsLoaded = next;
+  for (const listener of katexFontListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors.
+    }
+  }
+}
+
+export function getKatexFontsLoaded(): boolean {
+  return katexFontsLoaded;
+}
+
+export function subscribeKatexFontsLoaded(listener: () => void): () => void {
+  katexFontListeners.add(listener);
+  return () => {
+    katexFontListeners.delete(listener);
+  };
+}

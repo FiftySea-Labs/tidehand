@@ -156,6 +156,8 @@ export default {
             { scheme: 'tidehand', host: 'host' },
             { scheme: 'tidehand', host: 'bots' },
             { scheme: 'tidehand', host: 'flows' },
+            { scheme: 'tidehand', host: 'groups' },
+            { scheme: 'tidehand', host: 'attention' },
             { scheme: 'tidehand', host: 'tasks' },
             { scheme: 'tidehand', host: 'inbox' },
           ],

@@ -4,7 +4,7 @@ import Foundation
 import ActivityKit
 #endif
 
-private struct LiveActivityInput {
+private struct LiveActivityInput: Sendable {
   let cycleId: String
   let status: String
   let entityName: String
@@ -45,6 +45,7 @@ private actor LiveActivityCoordinator {
   private var dismissedCycleId: String?
   private var endedByAppIds: Set<String> = []
   private var observerTasks: [String: Task<Void, Never>] = [:]
+  private var operationQueueTail: Task<Void, Never>?
   private let onDismissed: @Sendable (String) -> Void
 
   init(onDismissed: @escaping @Sendable (String) -> Void) {
@@ -103,7 +104,29 @@ private actor LiveActivityCoordinator {
     }
   }
 
+  /// Serializes ActivityKit operations inside actor isolation across suspension points
+  /// so concurrent start/update/end calls cannot interleave.
+  private func runSerialized<T: Sendable>(
+    _ operation: @escaping @Sendable () async -> T
+  ) async -> T {
+    let previous = operationQueueTail
+    let task = Task<T, Never> {
+      await previous?.value
+      return await operation()
+    }
+    operationQueueTail = Task<Void, Never> {
+      _ = await task.value
+    }
+    return await task.value
+  }
+
   func startOrUpdate(input: LiveActivityInput) async -> Bool {
+    return await runSerialized {
+      await self.performStartOrUpdate(input: input)
+    }
+  }
+
+  private func performStartOrUpdate(input: LiveActivityInput) async -> Bool {
     guard ActivityAuthorizationInfo().areActivitiesEnabled else {
       return false
     }
@@ -157,6 +180,12 @@ private actor LiveActivityCoordinator {
   }
 
   func end(input: LiveActivityInput?, immediate: Bool) async -> Bool {
+    return await runSerialized {
+      await self.performEnd(input: input, immediate: immediate)
+    }
+  }
+
+  private func performEnd(input: LiveActivityInput?, immediate: Bool) async -> Bool {
     let existing = Activity<TideHandLiveActivityAttributes>.activities
     activeCycleId = nil
     guard !existing.isEmpty else {
@@ -178,17 +207,20 @@ private actor LiveActivityCoordinator {
       task.cancel()
     }
     observerTasks.removeAll()
+    operationQueueTail = nil
   }
 }
 #endif
 
 public final class TideHandLiveActivityModule: Module {
+  private let coordinatorLock = NSLock()
   private var coordinatorStorage: AnyObject?
-  private var serialQueueTask: Task<Void, Never>?
 
   #if canImport(ActivityKit)
   @available(iOS 16.2, *)
   private func getCoordinator() -> LiveActivityCoordinator {
+    coordinatorLock.lock()
+    defer { coordinatorLock.unlock() }
     if let existing = coordinatorStorage as? LiveActivityCoordinator {
       return existing
     }
@@ -201,19 +233,6 @@ public final class TideHandLiveActivityModule: Module {
     return created
   }
   #endif
-
-  /// Enqueues ActivityKit operations strictly serially to prevent concurrent state races.
-  private func enqueueSerial<T>(_ work: @escaping () async -> T) async -> T {
-    let previous = serialQueueTask
-    var resultBox: T!
-    let next = Task<Void, Never> {
-      await previous?.value
-      resultBox = await work()
-    }
-    serialQueueTask = next
-    await next.value
-    return resultBox
-  }
 
   public func definition() -> ModuleDefinition {
     Name("TideHandLiveActivity")
@@ -249,9 +268,7 @@ public final class TideHandLiveActivityModule: Module {
         }
         let coordinator = self.getCoordinator()
         Task {
-          let ok = await self.enqueueSerial {
-            await coordinator.startOrUpdate(input: input)
-          }
+          let ok = await coordinator.startOrUpdate(input: input)
           promise.resolve(ok)
         }
         return
@@ -267,9 +284,7 @@ public final class TideHandLiveActivityModule: Module {
         let input = payload.flatMap { LiveActivityInput(dict: $0) }
         let coordinator = self.getCoordinator()
         Task {
-          let ok = await self.enqueueSerial {
-            await coordinator.end(input: input, immediate: immediate)
-          }
+          let ok = await coordinator.end(input: input, immediate: immediate)
           promise.resolve(ok)
         }
         return

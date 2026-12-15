@@ -8,6 +8,8 @@ import {
   normalizePastedFileName,
   normalizePastedMimeType,
   normalizePastedNativeFiles,
+  PASTED_TEMP_MAX_AGE_MS,
+  pruneStalePastedTempFiles,
   resolvePastedTempCleanupTarget,
 } from './composerPasteHelpers';
 
@@ -91,4 +93,28 @@ test('cleanupPastedTempUri deletes isolated tidehand-paste UUID directories and 
 
   assert.equal(isOversizedPasteError({ code: 'FILE_TOO_LARGE' }), true);
   assert.equal(isOversizedPasteError({ code: 'READ_FAILED' }), false);
+});
+
+test('pruneStalePastedTempFiles deletes tidehand-paste entries older than 24h while keeping recent entries', async () => {
+  const nowMs = 1_760_000_000_000;
+  const modTimes: Record<string, number> = {
+    'file:///cache/tidehand-paste/old-uuid': nowMs - PASTED_TEMP_MAX_AGE_MS - 1_000,
+    'file:///cache/tidehand-paste/fresh-uuid': nowMs - 60_000,
+  };
+  const deleted: string[] = [];
+
+  const removed = await pruneStalePastedTempFiles({
+    nowMs,
+    fsAdapter: {
+      cacheDirectory: 'file:///cache/',
+      readDirectory: async () => ['old-uuid', 'fresh-uuid'],
+      getModificationTimeMs: async (uri) => modTimes[uri] ?? null,
+      deleteEntry: async (uri) => {
+        deleted.push(uri);
+      },
+    },
+  });
+
+  assert.equal(removed, 1);
+  assert.deepEqual(deleted, ['file:///cache/tidehand-paste/old-uuid']);
 });

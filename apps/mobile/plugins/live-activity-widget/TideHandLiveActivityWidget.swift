@@ -61,7 +61,6 @@ private struct TideHandLiveStyle {
   }
 }
 
-@available(iOS 16.2, *)
 private struct LockScreenLiveActivityView: View {
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
 
@@ -130,75 +129,27 @@ private struct LockScreenLiveActivityView: View {
   }
 }
 
-@available(iOS 16.2, *)
-struct TideHandLiveActivityWidget: Widget {
-  var body: some WidgetConfiguration {
-    let config = ActivityConfiguration(for: TideHandLiveActivityAttributes.self) { context in
-      LockScreenLiveActivityView(context: context)
-    } dynamicIsland: { context in
-      let state = context.state
-      let tint = TideHandLiveStyle.accentColor(for: state.status)
-      let startedAt = TideHandLiveStyle.startedDate(from: state.startedAtEpochSec)
+private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHandLiveActivityAttributes> {
+  ActivityConfiguration(for: TideHandLiveActivityAttributes.self) { context in
+    LockScreenLiveActivityView(context: context)
+  } dynamicIsland: { context in
+    let state = context.state
+    let tint = TideHandLiveStyle.accentColor(for: state.status)
+    let startedAt = TideHandLiveStyle.startedDate(from: state.startedAtEpochSec)
 
-      return DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) {
-          HStack(spacing: 6) {
-            Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
-              .font(.system(size: 14, weight: .semibold))
-              .foregroundStyle(tint)
-            Text("TideHand")
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(.secondary)
-          }
+    return DynamicIsland {
+      DynamicIslandExpandedRegion(.leading) {
+        HStack(spacing: 6) {
+          Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(tint)
+          Text("TideHand")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
         }
+      }
 
-        DynamicIslandExpandedRegion(.trailing) {
-          if state.status == "attention" && state.attentionCount > 0 {
-            Text("\(state.attentionCount)")
-              .font(.system(size: 12, weight: .bold))
-              .foregroundStyle(tint)
-              .monospacedDigit()
-          } else if state.stepTotal > 0 {
-            Text("\(min(state.stepCompleted, state.stepTotal))/\(state.stepTotal)")
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(.secondary)
-              .monospacedDigit()
-          } else if state.status == "running" && !context.isStale && !state.isStale {
-            Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(.secondary)
-              .monospacedDigit()
-              .multilineTextAlignment(.trailing)
-          }
-        }
-
-        DynamicIslandExpandedRegion(.bottom) {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(state.entityName)
-              .font(.system(size: 14, weight: .semibold))
-              .lineLimit(1)
-              .privacySensitive()
-
-            if !state.detail.isEmpty {
-              Text(state.detail)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .privacySensitive()
-            }
-
-            if state.stepTotal > 0 {
-              ProgressView(value: Double(min(state.stepCompleted, state.stepTotal)), total: Double(state.stepTotal))
-                .tint(tint)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      } compactLeading: {
-        Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(tint)
-      } compactTrailing: {
+      DynamicIslandExpandedRegion(.trailing) {
         if state.status == "attention" && state.attentionCount > 0 {
           Text("\(state.attentionCount)")
             .font(.system(size: 12, weight: .bold))
@@ -206,38 +157,96 @@ struct TideHandLiveActivityWidget: Widget {
             .monospacedDigit()
         } else if state.stepTotal > 0 {
           Text("\(min(state.stepCompleted, state.stepTotal))/\(state.stepTotal)")
-            .font(.system(size: 11, weight: .semibold))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
             .monospacedDigit()
         } else if state.status == "running" && !context.isStale && !state.isStale {
           Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
             .monospacedDigit()
-            .frame(maxWidth: 42)
-        } else {
-          Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(tint)
+            .multilineTextAlignment(.trailing)
         }
-      } minimal: {
+      }
+
+      DynamicIslandExpandedRegion(.bottom) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(state.entityName)
+            .font(.system(size: 14, weight: .semibold))
+            .lineLimit(1)
+            .privacySensitive()
+
+          if !state.detail.isEmpty {
+            Text(state.detail)
+              .font(.system(size: 12.5))
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+              .privacySensitive()
+          }
+
+          if state.stepTotal > 0 {
+            ProgressView(value: Double(min(state.stepCompleted, state.stepTotal)), total: Double(state.stepTotal))
+              .tint(tint)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    } compactLeading: {
+      Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(tint)
+    } compactTrailing: {
+      if state.status == "attention" && state.attentionCount > 0 {
+        Text("\(state.attentionCount)")
+          .font(.system(size: 12, weight: .bold))
+          .foregroundStyle(tint)
+          .monospacedDigit()
+      } else if state.stepTotal > 0 {
+        Text("\(min(state.stepCompleted, state.stepTotal))/\(state.stepTotal)")
+          .font(.system(size: 11, weight: .semibold))
+          .monospacedDigit()
+      } else if state.status == "running" && !context.isStale && !state.isStale {
+        Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+          .font(.system(size: 11, weight: .medium))
+          .monospacedDigit()
+          .frame(maxWidth: 42)
+      } else {
         Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
-          .font(.system(size: 12, weight: .semibold))
+          .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(tint)
       }
-      .widgetURL(TideHandLiveStyle.deepLinkUrl(for: state.deepLink))
+    } minimal: {
+      Image(systemName: TideHandLiveStyle.symbolName(for: state.status))
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(tint)
     }
+    .widgetURL(TideHandLiveStyle.deepLinkUrl(for: state.deepLink))
+  }
+}
 
-    if #available(iOS 18.0, *) {
-      return config.supplementalActivityFamilies([.small])
-    }
-    return config
+@available(iOSApplicationExtension 18.0, *)
+struct TideHandLiveActivityWidgetIOS18: Widget {
+  var body: some WidgetConfiguration {
+    makeTideHandActivityConfiguration()
+      .supplementalActivityFamilies([.small])
+  }
+}
+
+struct TideHandLiveActivityWidgetLegacy: Widget {
+  var body: some WidgetConfiguration {
+    makeTideHandActivityConfiguration()
   }
 }
 
 @main
 struct TideHandLiveActivityWidgetBundle: WidgetBundle {
+  @WidgetBundleBuilder
   var body: some Widget {
-    if #available(iOS 16.2, *) {
-      TideHandLiveActivityWidget()
+    if #available(iOSApplicationExtension 18.0, *) {
+      TideHandLiveActivityWidgetIOS18()
+    }
+    if #unavailable(iOSApplicationExtension 18.0) {
+      TideHandLiveActivityWidgetLegacy()
     }
   }
 }
