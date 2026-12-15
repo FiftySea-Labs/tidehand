@@ -10,9 +10,11 @@ import {
 import {
   buildAssistantFoldSummary,
   COLLAPSED_USER_LINES_MOBILE,
+  hasVisibleRunActivity,
   isAssistantMessageCollapsible,
   LONG_USER_LINES_MOBILE,
   shouldAutoCollapseUserMessage,
+  shouldShowStreamingWait,
 } from '@tidehand/composer-kit';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
@@ -306,9 +308,21 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const canShareBot = !isLiveRow && (effectiveText.trim().length > 0 || Boolean(msg.attachments?.length));
   const hasActivity = Boolean(
     activitySource &&
-      (activitySource.reasoningText || activitySource.steps.length > 0 || (activitySource.stepNotes?.length ?? 0) > 0),
+      hasVisibleRunActivity({
+        reasoning: activitySource.reasoningText,
+        steps: activitySource.steps,
+        stepNotes: activitySource.stepNotes,
+      }),
   );
-  const showStreamingWait = Boolean(isLiveRow && !effectiveText.trim() && !hasActivity && uiBlocks.length === 0);
+  const showStreamingWait = shouldShowStreamingWait({
+    streaming: isLiveRow,
+    runStatus: liveStream?.status,
+    hasVisibleBodyText: Boolean(effectiveText.trim()),
+    hasBlockingUiBlock: uiBlocks.length > 0,
+    reasoning: activitySource?.reasoningText,
+    steps: activitySource?.steps,
+    stepNotes: activitySource?.stepNotes,
+  });
 
   return (
     <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareBot}>
@@ -427,7 +441,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 <StreamingIndicator />
               </View>
             ) : null}
-            {effectiveText ? (
+            {effectiveText.trim() ? (
               <RichMessageContent
                 text={effectiveText}
                 language={language}

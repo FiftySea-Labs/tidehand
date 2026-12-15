@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import type { MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { isScheduleFailedTurn } from '../features/bots/failedTurnRecovery';
@@ -168,9 +169,11 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     return lines;
   }, [failedRun, formatted.message, language]);
 
-  const hasPriorActivity = Boolean(
-    failedRun.reasoningText?.trim() || (failedRun.steps?.length ?? 0) > 0 || (failedRun.stepNotes?.length ?? 0) > 0,
-  );
+  const hasPriorActivity = hasVisibleRunActivity({
+    reasoning: failedRun.reasoningText,
+    steps: failedRun.steps,
+    stepNotes: failedRun.stepNotes,
+  });
   const isRemoteRestricted =
     failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
   const canOfferRetry = Boolean(props.onRetry && !isRemoteRestricted && failedRun.retryable !== false);

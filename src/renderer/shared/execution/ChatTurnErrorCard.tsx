@@ -1,3 +1,4 @@
+import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
@@ -101,9 +102,11 @@ export function ChatTurnErrorCard(props: {
     props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
 
   const hasPriorActivity = () =>
-    Boolean(
-      props.run.reasoning?.trim() || (props.run.steps?.length ?? 0) > 0 || (props.run.stepNotes?.length ?? 0) > 0,
-    );
+    hasVisibleRunActivity({
+      reasoning: props.run.reasoning,
+      steps: props.run.steps,
+      stepNotes: props.run.stepNotes,
+    });
 
   const modelSummary = () => {
     const m = props.run.actualModel;
