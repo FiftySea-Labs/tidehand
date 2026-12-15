@@ -260,7 +260,7 @@ test('mergeLanHintsForHost deduplicates and prioritizes newly discovered hints u
   assert.deepEqual(merged, ['192.168.1.3:19412', '192.168.1.9:19412', '192.168.1.2:19412', '192.168.1.4:19412']);
 });
 
-test('mergeLanHintsForHost preserves a protected slot for the last verified LAN hint against 4 spoofed ads', () => {
+test('mergeLanHintsForHost places the last verified LAN hint at index 0 ahead of unverified mDNS ads', () => {
   const verified = '192.168.1.50:19412';
   const merged = mergeLanHintsForHost(
     [verified],
@@ -269,8 +269,8 @@ test('mergeLanHintsForHost preserves a protected slot for the last verified LAN 
     verified,
   );
   assert.equal(merged.length, 4);
-  assert.equal(merged.includes(verified), true);
-  assert.equal(merged[3], verified);
+  assert.equal(merged[0], verified);
+  assert.deepEqual(merged, [verified, '10.0.0.1:19412', '10.0.0.2:19412', '10.0.0.3:19412']);
 });
 
 test('createLanDiscoveryCoordinator protects verified LAN hints and enforces 60s negative backoff on failed handshake candidates', () => {
@@ -298,23 +298,22 @@ test('createLanDiscoveryCoordinator protects verified LAN hints and enforces 60s
   coordinator.setEnvironment({ appState: 'active', networkKind: 'wifi' });
   coordinator.markEndpointVerified('host-1', realMac);
 
-  // Attacker floods 4 distinct spoofed mDNS ads -> realMac MUST remain in hintsByHost.
-  for (let i = 1; i <= 4; i += 1) {
-    fake.emitResolved({
-      instanceName: `th-${fp}`,
-      addresses: [`10.0.0.${i}`],
-      port: 19412,
-      txt: { v: '1', hid: fp, p: '19412' },
-    });
-  }
+  // Attacker floods 4 distinct spoofed addresses in a single mDNS response -> realMac MUST stay at index 0.
+  fake.emitResolved({
+    instanceName: `th-${fp}`,
+    addresses: ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4'],
+    port: 19412,
+    txt: { v: '1', hid: fp, p: '19412' },
+  });
   const hintsAfterFlood = hintsByHost.get('host-1') ?? [];
   assert.equal(hintsAfterFlood.length, 4);
-  assert.equal(hintsAfterFlood.includes(realMac), true);
+  assert.equal(hintsAfterFlood[0], realMac);
 
   // Mark spoofed candidate as failed E2EE handshake -> suppressed for 60s even after 10s cooldown.
   const spoofed = '10.0.0.1:19412';
   coordinator.markEndpointFailed('host-1', spoofed);
   assert.equal(coordinator.isEndpointBackedOff('host-1', spoofed), true);
+  assert.equal(coordinator.isHostRateLimited('host-1'), true);
 
   const countBefore = discovered.length;
   nowVal += 15_000; // Past 10s probe cooldown, still within 60s failure backoff.
@@ -337,9 +336,88 @@ test('createLanDiscoveryCoordinator protects verified LAN hints and enforces 60s
   });
   assert.equal(discovered.length, countBefore + 1);
 
-  // Marking verified promotes endpoint back to index 0.
+  // Marking verified promotes endpoint back to index 0 and clears host rate limiting.
   coordinator.markEndpointVerified('host-1', realMac);
   assert.equal(hintsByHost.get('host-1')?.[0], realMac);
+  assert.equal(coordinator.isHostRateLimited('host-1'), false);
+
+  coordinator.dispose();
+});
+
+test('createLanDiscoveryCoordinator enforces per-hostId aggregate exponential backoff against rotating ip:port spoof storms', () => {
+  const fake = createFakeNativeAdapter();
+  const hostPubKey = makeFakePubKey(88);
+  const fp = computeHostFingerprint12(hostPubKey)!;
+  let nowVal = 9_000_000;
+  const realMac = '192.168.1.50:19412';
+  const hintsByHost = new Map<string, string[]>([['host-1', [realMac]]]);
+  const discovered: Array<{ hostId: string; endpoint: string }> = [];
+
+  const coordinator = createLanDiscoveryCoordinator({
+    adapter: fake.adapter,
+    now: () => nowVal,
+    probeCooldownMs: 10_000,
+    hostBackoffBaseMs: 10_000,
+    hostBackoffMaxMs: 300_000,
+    clearLanFailureCache: () => {},
+    getExistingHints: (hostId) => hintsByHost.get(hostId),
+    getVerifiedHint: (hostId) => (hostId === 'host-1' ? realMac : undefined),
+    setHostHints: (hostId, hints) => hintsByHost.set(hostId, hints),
+    onCandidateDiscovered: (hostId, endpoint) => discovered.push({ hostId, endpoint }),
+  });
+
+  coordinator.setPairedHosts([{ hostId: 'host-1', hostPubKey }]);
+  coordinator.setEnvironment({ appState: 'active', networkKind: 'wifi' });
+  coordinator.markEndpointVerified('host-1', realMac);
+
+  // Burst of 10 distinct rotating ports within 1s: ONLY the first triggers a probe.
+  for (let port = 20001; port <= 20010; port += 1) {
+    nowVal += 50;
+    fake.emitResolved({
+      instanceName: `th-${fp}`,
+      addresses: ['10.0.0.9'],
+      port,
+      txt: { v: '1', hid: fp, p: String(port) },
+    });
+  }
+  assert.equal(discovered.length, 1);
+  assert.equal(discovered[0]!.endpoint, '10.0.0.9:20001');
+  assert.equal(hintsByHost.get('host-1')?.[0], realMac);
+
+  // First failure escalates per-host aggregate backoff to 20s (base * 2^1).
+  coordinator.markEndpointFailed('host-1', '10.0.0.9:20001');
+  nowVal += 15_000; // Past 10s base cooldown, still inside 20s escalated host backoff.
+  fake.emitResolved({
+    instanceName: `th-${fp}`,
+    addresses: ['10.0.0.9'],
+    port: 20011,
+    txt: { v: '1', hid: fp, p: '20011' },
+  });
+  assert.equal(discovered.length, 1);
+
+  // Past 20s -> next probe allowed; failing it escalates host backoff further (80s).
+  nowVal += 6_000;
+  fake.emitResolved({
+    instanceName: `th-${fp}`,
+    addresses: ['10.0.0.9'],
+    port: 20012,
+    txt: { v: '1', hid: fp, p: '20012' },
+  });
+  assert.equal(discovered.length, 2);
+  coordinator.markEndpointFailed('host-1', '10.0.0.9:20012');
+
+  nowVal += 50_000;
+  fake.emitResolved({
+    instanceName: `th-${fp}`,
+    addresses: ['10.0.0.9'],
+    port: 20013,
+    txt: { v: '1', hid: fp, p: '20013' },
+  });
+  assert.equal(discovered.length, 2);
+
+  // Verified LAN connection resets aggregate backoff immediately.
+  coordinator.markEndpointVerified('host-1', realMac);
+  assert.equal(coordinator.isHostRateLimited('host-1'), false);
 
   coordinator.dispose();
 });

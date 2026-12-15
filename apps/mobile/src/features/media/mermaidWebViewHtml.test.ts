@@ -354,6 +354,154 @@ describe('mermaidWebViewHtml & tightened mermaidLite fast path', () => {
     assert.equal(tainted?.error, 'SVG_CANVAS_TAINTED');
   });
 
+  it('strips <style> and <script> descendants inside foreignObject before extracting fallback <text> labels', async () => {
+    const html = buildMermaidOffscreenHostHtml({ js: '', version: '12.4.0' });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const workerScript = scripts[1]!;
+
+    const posted: Array<Record<string, unknown>> = [];
+    let replacedText = '';
+
+    const children: Array<{ tag: string; text: string; parentNode?: unknown }> = [
+      { tag: 'style', text: '.label { color: red; font-size: 12px; }' },
+      { tag: 'script', text: 'alert(1)' },
+      { tag: 'span', text: '  Clean   Node  Label ' },
+    ];
+    const fakeParent = {
+      replaceChild(newNode: { textContent: string }) {
+        replacedText = newNode.textContent;
+      },
+      removeChild() {},
+    };
+    const fakeForeignObject = {
+      parentNode: fakeParent,
+      get textContent() {
+        return children.map((c) => c.text).join(' ');
+      },
+      querySelectorAll(sel: string) {
+        if (sel === 'style,script') {
+          return children.filter((c) => c.tag === 'style' || c.tag === 'script');
+        }
+        return [];
+      },
+      removeChild(node: { tag: string; text: string }) {
+        const idx = children.indexOf(node);
+        if (idx >= 0) children.splice(idx, 1);
+      },
+      getAttribute(k: string) {
+        return k === 'width' ? '120' : k === 'height' ? '40' : '0';
+      },
+    };
+    for (const child of children) {
+      child.parentNode = fakeForeignObject;
+    }
+
+    const mockSvg = {
+      viewBox: { baseVal: { width: 320, height: 180 } },
+      attributes: new Map<string, string>(),
+      getAttribute(k: string) {
+        return this.attributes.get(k) ?? null;
+      },
+      setAttribute(k: string, v: string) {
+        this.attributes.set(k, v);
+      },
+      querySelectorAll(sel: string) {
+        return sel === 'foreignObject' ? [fakeForeignObject] : [];
+      },
+      cloneNode() {
+        return this;
+      },
+    };
+    const mockStage = {
+      _html: '',
+      get innerHTML() {
+        return this._html;
+      },
+      set innerHTML(v: string) {
+        this._html = v;
+      },
+      querySelector(sel: string) {
+        return sel === 'svg' && this._html.includes('<svg') ? mockSvg : null;
+      },
+    };
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    const mockWindow: Record<string, unknown> = {
+      ReactNativeWebView: {
+        postMessage: (raw: string) => {
+          posted.push(JSON.parse(raw) as Record<string, unknown>);
+        },
+      },
+      mermaid: {
+        initialize: () => {},
+        parse: async () => {},
+        render: async () => ({
+          svg: '<svg><foreignObject><style>.label{}</style><span>Clean</span></foreignObject></svg>',
+        }),
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => (id === 'stage' ? mockStage : null),
+      createElementNS: (_ns: string, tag: string) => ({
+        tag,
+        textContent: '',
+        setAttribute: () => {},
+      }),
+      createElement: (tag: string) => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              fillStyle: '',
+              fillRect: () => {},
+              drawImage: () => {},
+            }),
+            toDataURL: () => VALID_PNG_DATA_URL,
+          };
+        }
+        return {};
+      },
+    };
+
+    vm.runInNewContext(workerScript, {
+      window: mockWindow,
+      document: mockDocument,
+      Image: MockImage,
+      XMLSerializer: class {
+        serializeToString() {
+          return '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"></svg>';
+        }
+      },
+      Promise,
+      Math,
+      Number,
+      String,
+      Boolean,
+      JSON,
+      Error,
+      encodeURIComponent,
+      isFinite,
+      parseFloat,
+    });
+
+    const renderFn = mockWindow.__tidehandRenderMermaid as (job: Record<string, unknown>) => Promise<void>;
+    await renderFn({
+      jobId: 'job-fo-style',
+      source: 'stateDiagram-v2\n[*] --> Styled',
+      repairedSource: '',
+      themeMode: 'light',
+      backgroundColor: '#F5F3F0',
+    });
+    assert.equal(posted.find((m) => m.jobId === 'job-fo-style')?.ok, true);
+    assert.equal(replacedText, 'Clean Node Label');
+  });
+
   it('enforces raster pixel budget (4M px) and max edge (4096px) caps', () => {
     const normal = computeMermaidRasterDimensions(600, 400, 2);
     assert.equal(normal.width, 1200);

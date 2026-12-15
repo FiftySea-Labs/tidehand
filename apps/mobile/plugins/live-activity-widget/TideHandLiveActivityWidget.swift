@@ -129,6 +129,7 @@ private struct LockScreenLiveActivityView: View {
   }
 }
 
+@MainActor
 private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHandLiveActivityAttributes> {
   ActivityConfiguration(for: TideHandLiveActivityAttributes.self) { context in
     LockScreenLiveActivityView(context: context)
@@ -224,29 +225,14 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
   }
 }
 
-@available(iOSApplicationExtension 18.0, *)
-struct TideHandLiveActivityWidgetIOS18: Widget {
-  var body: some WidgetConfiguration {
-    makeTideHandActivityConfiguration()
-      .supplementalActivityFamilies([.small])
-  }
-}
-
-struct TideHandLiveActivityWidgetLegacy: Widget {
-  var body: some WidgetConfiguration {
-    makeTideHandActivityConfiguration()
-  }
-}
-
 @main
-struct TideHandLiveActivityWidgetBundle: WidgetBundle {
-  @WidgetBundleBuilder
-  var body: some Widget {
+struct TideHandLiveActivityWidget: Widget {
+  var body: some WidgetConfiguration {
     if #available(iOSApplicationExtension 18.0, *) {
-      TideHandLiveActivityWidgetIOS18()
-    }
-    if #unavailable(iOSApplicationExtension 18.0) {
-      TideHandLiveActivityWidgetLegacy()
+      return makeTideHandActivityConfiguration()
+        .supplementalActivityFamilies([.small])
+    } else {
+      return makeTideHandActivityConfiguration()
     }
   }
 }

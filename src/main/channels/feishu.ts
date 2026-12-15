@@ -386,6 +386,7 @@ export class FeishuChannelDriver implements ChannelDriver {
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
   private readonly approvalCardChats = new Map<string, string>();
   private readonly progressCardChats = new Map<string, string>();
+  private readonly progressCardStopTokens = new Map<string, string>();
   private readonly stopTokenChats = new Map<string, string>();
   private readonly reactionIds = new Map<string, string>();
   private readonly threadRoots = new Map<string, string>();
@@ -760,6 +761,7 @@ export class FeishuChannelDriver implements ChannelDriver {
     this.cardSpecs.clear();
     this.approvalCardChats.clear();
     this.progressCardChats.clear();
+    this.progressCardStopTokens.clear();
     this.stopTokenChats.clear();
   }
 
@@ -1038,6 +1040,13 @@ export class FeishuChannelDriver implements ChannelDriver {
         if (oldest) this.stopTokenChats.delete(oldest);
       }
       this.stopTokenChats.set(options.stopToken, chatId);
+      if (sent.messageId) {
+        if (this.progressCardStopTokens.size >= 500) {
+          const oldest = this.progressCardStopTokens.keys().next().value;
+          if (oldest) this.progressCardStopTokens.delete(oldest);
+        }
+        this.progressCardStopTokens.set(sent.messageId, options.stopToken);
+      }
     }
     return { messageId: sent.messageId };
   }
@@ -1057,6 +1066,9 @@ export class FeishuChannelDriver implements ChannelDriver {
     });
     if (options?.final) {
       this.progressCardChats.delete(handle.messageId);
+      const trackedStopToken = this.progressCardStopTokens.get(handle.messageId);
+      this.progressCardStopTokens.delete(handle.messageId);
+      if (trackedStopToken) this.stopTokenChats.delete(trackedStopToken);
       if (options.stopToken) this.stopTokenChats.delete(options.stopToken);
     }
   }

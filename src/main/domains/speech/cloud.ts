@@ -27,6 +27,7 @@ export type OpenAiCloudSpeechInput = {
   voice: string;
   speed?: number;
   signal?: AbortSignal;
+  timeoutMs?: number;
   fetcher?: SpeechFetcher;
 };
 
@@ -38,6 +39,7 @@ export type ElevenLabsCloudSpeechInput = {
   language?: string;
   speed?: number;
   signal?: AbortSignal;
+  timeoutMs?: number;
   fetcher?: SpeechFetcher;
 };
 
@@ -82,15 +84,31 @@ export function resolveSpeechEndpoint(rawBaseUrl: string): string {
   return parsed.href;
 }
 
-async function readLimitedResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+async function readLimitedResponseBytes(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {
+      // Best-effort cancel when request signal is already aborted.
+    });
+    throw signal.reason ?? new Error('tts-aborted');
+  }
+
   const contentLength = response.headers.get('content-length');
   if (contentLength && /^\d+$/.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => {
+      // Best-effort cancel on oversized content-length header.
+    });
     throw new HostError('TTS_RESPONSE_TOO_LARGE', { maxBytes });
   }
 
   if (!response.body) {
     const ab = await response.arrayBuffer();
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('tts-aborted');
+    }
     if (ab.byteLength > maxBytes) {
       throw new HostError('TTS_RESPONSE_TOO_LARGE', { maxBytes });
     }
@@ -100,19 +118,34 @@ async function readLimitedResponseBytes(response: Response, maxBytes: number): P
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const onAbort = () => {
+    void reader.cancel(signal?.reason ?? new Error('tts-aborted')).catch(() => {
+      // Best-effort cancel when abort or timeout fires mid-stream.
+    });
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
+      if (signal?.aborted) {
+        throw signal.reason ?? new Error('tts-aborted');
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw signal.reason ?? new Error('tts-aborted');
+      }
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => {
+          // Best-effort cancel when streamed body exceeds maxBytes.
+        });
         throw new HostError('TTS_RESPONSE_TOO_LARGE', { maxBytes });
       }
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 
@@ -189,8 +222,11 @@ function parseProviderErrorStatusAndMessage(rawText: string): { statusCode?: str
   return { message: rawText };
 }
 
-async function mapCloudError(response: Response, apiKey?: string): Promise<HostError> {
-  const rawBytes = await readLimitedResponseBytes(response, ERROR_BODY_LIMIT).catch(() => new Uint8Array(0));
+async function mapCloudError(response: Response, apiKey?: string, signal?: AbortSignal): Promise<HostError> {
+  const rawBytes = await readLimitedResponseBytes(response, ERROR_BODY_LIMIT, signal).catch((err) => {
+    if (signal?.aborted) throw err;
+    return new Uint8Array(0);
+  });
   const rawText = new TextDecoder().decode(rawBytes);
   const { statusCode, message } = parseProviderErrorStatusAndMessage(rawText);
   const redacted = redactSpeechSecret(message, apiKey);
@@ -236,10 +272,10 @@ export async function synthesizeCloudOpenAi(input: OpenAiCloudSpeechInput): Prom
     headers.Authorization = `Bearer ${input.apiKey.trim()}`;
   }
 
-  const requestFormat = async (format: 'pcm' | 'mp3'): Promise<Response> => {
-    const timed = createTimedSignal(input.signal);
-    try {
-      return await fetcher(endpoint, {
+  const timed = createTimedSignal(input.signal, input.timeoutMs ?? SPEECH_TIMEOUT_MS);
+  try {
+    const requestFormat = (format: 'pcm' | 'mp3'): Promise<Response> =>
+      fetcher(endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -252,72 +288,76 @@ export async function synthesizeCloudOpenAi(input: OpenAiCloudSpeechInput): Prom
         redirect: 'error',
         signal: timed.signal,
       });
-    } catch (err) {
-      if (input.signal?.aborted) throw new HostError('TTS_ABORTED');
-      if (timed.wasTimedOut()) throw new HostError('TTS_TIMEOUT');
-      throw new HostError('TTS_NETWORK_FAILED', {
-        detail: redactSpeechSecret(err instanceof Error ? err.message : 'network-error', input.apiKey),
+
+    let chosenFormat: 'pcm' | 'mp3' = 'pcm';
+    let response = await requestFormat('pcm');
+
+    if (!response.ok) {
+      const rawBytes = await readLimitedResponseBytes(response, ERROR_BODY_LIMIT, timed.signal).catch((err) => {
+        if (timed.signal.aborted) throw err;
+        return new Uint8Array(0);
       });
-    } finally {
-      timed.dispose();
-    }
-  };
-
-  let chosenFormat: 'pcm' | 'mp3' = 'pcm';
-  let response = await requestFormat('pcm');
-
-  if (!response.ok) {
-    const rawBytes = await readLimitedResponseBytes(response, ERROR_BODY_LIMIT).catch(() => new Uint8Array(0));
-    const rawText = new TextDecoder().decode(rawBytes);
-    if (shouldFallbackFromPcmToMp3(response.status, rawText)) {
-      chosenFormat = 'mp3';
-      response = await requestFormat('mp3');
-      if (!response.ok) {
-        throw await mapCloudError(response, input.apiKey);
-      }
-    } else {
-      const { statusCode, message } = parseProviderErrorStatusAndMessage(rawText);
-      const redacted = redactSpeechSecret(message, input.apiKey);
-      if (statusCode === 'quota_exceeded' || statusCode === 'insufficient_quota') {
-        throw new HostError('TTS_QUOTA_EXCEEDED', {
+      const rawText = new TextDecoder().decode(rawBytes);
+      if (shouldFallbackFromPcmToMp3(response.status, rawText)) {
+        chosenFormat = 'mp3';
+        response = await requestFormat('mp3');
+        if (!response.ok) {
+          throw await mapCloudError(response, input.apiKey, timed.signal);
+        }
+      } else {
+        const { statusCode, message } = parseProviderErrorStatusAndMessage(rawText);
+        const redacted = redactSpeechSecret(message, input.apiKey);
+        if (statusCode === 'quota_exceeded' || statusCode === 'insufficient_quota') {
+          throw new HostError('TTS_QUOTA_EXCEEDED', {
+            status: response.status,
+            ...(redacted ? { detail: redacted } : {}),
+          });
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new HostError('TTS_AUTH_FAILED', { status: response.status });
+        }
+        if (response.status === 429) {
+          throw new HostError('TTS_RATE_LIMITED', { status: response.status });
+        }
+        throw new HostError('TTS_CLOUD_FAILED', {
           status: response.status,
           ...(redacted ? { detail: redacted } : {}),
         });
       }
-      if (response.status === 401 || response.status === 403) {
-        throw new HostError('TTS_AUTH_FAILED', { status: response.status });
-      }
-      if (response.status === 429) {
-        throw new HostError('TTS_RATE_LIMITED', { status: response.status });
-      }
-      throw new HostError('TTS_CLOUD_FAILED', {
-        status: response.status,
-        ...(redacted ? { detail: redacted } : {}),
-      });
     }
+
+    const body = await readLimitedResponseBytes(response, SPEECH_MAX_RESPONSE_BYTES, timed.signal);
+    if (body.byteLength < 2) {
+      throw new HostError('TTS_CLOUD_FAILED', { detail: 'empty-audio-response' });
+    }
+
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const actualFormat: SpeechAudioFormat =
+      contentType.includes('mpeg') || contentType.includes('mp3')
+        ? 'mp3'
+        : contentType.includes('wav')
+          ? 'wav'
+          : chosenFormat;
+
+    const audioBytes =
+      actualFormat === 'pcm' ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength & ~1) : body;
+
+    return {
+      audioBytes,
+      format: actualFormat,
+      sampleRate: CLOUD_PCM_SAMPLE_RATE,
+      channels: 1,
+    };
+  } catch (err) {
+    if (input.signal?.aborted) throw new HostError('TTS_ABORTED');
+    if (timed.wasTimedOut()) throw new HostError('TTS_TIMEOUT');
+    if (err instanceof HostError) throw err;
+    throw new HostError('TTS_NETWORK_FAILED', {
+      detail: redactSpeechSecret(err instanceof Error ? err.message : 'network-error', input.apiKey),
+    });
+  } finally {
+    timed.dispose();
   }
-
-  const body = await readLimitedResponseBytes(response, SPEECH_MAX_RESPONSE_BYTES);
-  if (body.byteLength < 2) {
-    throw new HostError('TTS_CLOUD_FAILED', { detail: 'empty-audio-response' });
-  }
-
-  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-  const actualFormat: SpeechAudioFormat =
-    contentType.includes('mpeg') || contentType.includes('mp3')
-      ? 'mp3'
-      : contentType.includes('wav')
-        ? 'wav'
-        : chosenFormat;
-
-  const audioBytes = actualFormat === 'pcm' ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength & ~1) : body;
-
-  return {
-    audioBytes,
-    format: actualFormat,
-    sampleRate: CLOUD_PCM_SAMPLE_RATE,
-    channels: 1,
-  };
 }
 
 /**
@@ -360,10 +400,9 @@ export async function synthesizeCloudElevenLabs(input: ElevenLabsCloudSpeechInpu
     payload.language_code = langCode;
   }
 
-  const timed = createTimedSignal(input.signal);
-  let response: Response;
+  const timed = createTimedSignal(input.signal, input.timeoutMs ?? SPEECH_TIMEOUT_MS);
   try {
-    response = await fetcher(url, {
+    const response = await fetcher(url, {
       method: 'POST',
       headers: {
         'xi-api-key': apiKey,
@@ -374,29 +413,30 @@ export async function synthesizeCloudElevenLabs(input: ElevenLabsCloudSpeechInpu
       redirect: 'error',
       signal: timed.signal,
     });
+
+    if (!response.ok) {
+      throw await mapCloudError(response, apiKey, timed.signal);
+    }
+
+    const body = await readLimitedResponseBytes(response, SPEECH_MAX_RESPONSE_BYTES, timed.signal);
+    if (body.byteLength < 2) {
+      throw new HostError('TTS_CLOUD_FAILED', { detail: 'empty-audio-response' });
+    }
+
+    return {
+      audioBytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength & ~1),
+      format: 'pcm',
+      sampleRate: CLOUD_PCM_SAMPLE_RATE,
+      channels: 1,
+    };
   } catch (err) {
     if (input.signal?.aborted) throw new HostError('TTS_ABORTED');
     if (timed.wasTimedOut()) throw new HostError('TTS_TIMEOUT');
+    if (err instanceof HostError) throw err;
     throw new HostError('TTS_NETWORK_FAILED', {
       detail: redactSpeechSecret(err instanceof Error ? err.message : 'network-error', apiKey),
     });
   } finally {
     timed.dispose();
   }
-
-  if (!response.ok) {
-    throw await mapCloudError(response, apiKey);
-  }
-
-  const body = await readLimitedResponseBytes(response, SPEECH_MAX_RESPONSE_BYTES);
-  if (body.byteLength < 2) {
-    throw new HostError('TTS_CLOUD_FAILED', { detail: 'empty-audio-response' });
-  }
-
-  return {
-    audioBytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength & ~1),
-    format: 'pcm',
-    sampleRate: CLOUD_PCM_SAMPLE_RATE,
-    channels: 1,
-  };
 }

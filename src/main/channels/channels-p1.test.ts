@@ -1711,3 +1711,119 @@ test('Phase 2 CR regressions (T3-P1-2, T3-P1-6, T3-P1-7, T3-P2-2): group /stop a
 
   await channels.close();
 });
+
+test('Track 3 CR2 (P1-1 & P1-4): scoped JSON secret redaction avoids metadata false-positives and startDriver stops partially started drivers on failure', async () => {
+  const { store } = createMemoryStoreAndSecrets();
+
+  // 1. P1-1: Metadata & env JSON values are NEVER globally redacted, while real channel/OAuth/host credentials ARE redacted
+  clearRegisteredSecretsForTest();
+  const coreSecrets = createCoreSecrets(store, {
+    isAvailable: async () => true,
+    encrypt: async (plaintext) => Buffer.from(plaintext, 'utf8'),
+    decrypt: async (ciphertext) => ({ result: ciphertext.toString('utf8'), shouldReEncrypt: false }),
+  });
+
+  await coreSecrets.set(
+    'connection-env:conn-1',
+    JSON.stringify({
+      NODE_ENV: 'production',
+      TZ: 'Asia/Shanghai',
+    }),
+  );
+  await coreSecrets.set(
+    'mcp-oauth-client:srv-notion',
+    JSON.stringify({
+      clientId: 'public-client-id-1234',
+      clientSecret: 'mcp-client-secret-9999',
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      issuer: 'https://mcp.notion.com',
+      redirectUri: 'https://app.tidehand.local/oauth/callback',
+    }),
+  );
+  await coreSecrets.set(
+    'remote-client-host-host1',
+    JSON.stringify({
+      hostId: 'host-identifier-1234',
+      relayUrl: 'https://relay.tidehand.app',
+      privateKey: 'ed25519-privkey-secret-8888',
+    }),
+  );
+  await coreSecrets.set(
+    'channel-secret:ch-all-tokens',
+    JSON.stringify({
+      appId: 'cli_public_app_id_1234',
+      botToken: 'xoxb-BOT-SECRET-111111',
+      appToken: 'xapp-APP-SECRET-222222',
+      signingSecret: 'sign-SECRET-333333',
+      clientSecret: 'dt-CLIENT-SECRET-444444',
+      aesKey: 'wecom-AES-KEY-555555',
+    }),
+  );
+
+  const safeProse =
+    'Deploying to production in Asia/Shanghai using client_secret_basic with https://mcp.notion.com on host-identifier-1234 via https://relay.tidehand.app and cli_public_app_id_1234.';
+  equal(
+    redactOutboundText(safeProse, []),
+    safeProse,
+    'Non-secret JSON metadata and env values must NEVER be false-redacted',
+  );
+
+  const leakyProse =
+    'Leaks: xoxb-BOT-SECRET-111111 xapp-APP-SECRET-222222 sign-SECRET-333333 dt-CLIENT-SECRET-444444 wecom-AES-KEY-555555 mcp-client-secret-9999 ed25519-privkey-secret-8888';
+  const masked = redactOutboundText(leakyProse, []);
+  for (const secret of [
+    'xoxb-BOT-SECRET-111111',
+    'xapp-APP-SECRET-222222',
+    'sign-SECRET-333333',
+    'dt-CLIENT-SECRET-444444',
+    'wecom-AES-KEY-555555',
+    'mcp-client-secret-9999',
+    'ed25519-privkey-secret-8888',
+  ]) {
+    ok(!masked.includes(secret), `Secret ${secret} must be globally redacted`);
+  }
+
+  await coreSecrets.remove('connection-env:conn-1');
+  await coreSecrets.remove('mcp-oauth-client:srv-notion');
+  await coreSecrets.remove('remote-client-host-host1');
+  await coreSecrets.remove('channel-secret:ch-all-tokens');
+  clearRegisteredSecretsForTest();
+
+  // 2. P1-4: startDriver catch block calls driver.stop() so partially started drivers never leak sockets
+  const { store: store2, secrets: secrets2 } = createMemoryStoreAndSecrets();
+  let stopCalledOnFailedStart = 0;
+  const fakeRuns = {
+    get: () => undefined,
+    wait: async () => ({ id: 'r', status: 'succeeded', text: '', request: { executor: { kind: 'bot', id: 'b' } } }),
+    cancel: () => {},
+  } as unknown as Runs;
+  const channels2 = createChannels(
+    store2,
+    fakeRuns,
+    secrets2,
+    {
+      submitBotMessage: () => ({ runId: 'r', sessionId: 's', messageId: 'm' }),
+      getAttention: () => undefined,
+      respondAttention: () => {},
+    },
+    () => ({
+      start: async () => {
+        throw new Error('partial ws connect failure');
+      },
+      stop: async () => {
+        stopCalledOnFailedStart += 1;
+      },
+      sendText: async () => ({}),
+      sendApprovalCard: async () => ({}),
+    }),
+  );
+
+  await channels2.handlers['channels.save']({
+    platform: 'discord',
+    name: 'Failing Discord',
+    enabled: true,
+    credentials: { botToken: 'disc-token-1234567890' },
+  });
+  equal(stopCalledOnFailedStart, 1, 'startDriver must call driver.stop() when driver.start() throws');
+  await channels2.close();
+});

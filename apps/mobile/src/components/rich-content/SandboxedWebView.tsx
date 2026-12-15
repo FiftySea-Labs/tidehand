@@ -25,6 +25,8 @@ export interface SandboxedWebViewProps extends WebViewProps {
   onCrashFallback?: () => void;
   /** Optional callback invoked when the Android slot pool releases this WebView (e.g., on app backgrounding). */
   onSlotReleased?: () => void;
+  /** Optional callback invoked whenever Android slot availability changes (including initial mount without a slot). */
+  onSlotAvailabilityChange?: (available: boolean) => void;
   /** Maximum automatic remount attempts after a renderer termination before showing fallback. Defaults to 1. */
   maxAutoRemounts?: number;
 }
@@ -59,6 +61,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
       language: languageOverride,
       onCrashFallback,
       onSlotReleased,
+      onSlotAvailabilityChange,
       maxAutoRemounts = 1,
       onLoadEnd,
       onRenderProcessGone,
@@ -89,6 +92,8 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     const prevHasSlotRef = useRef(hasSlot);
     const onSlotReleasedRef = useRef(onSlotReleased);
     onSlotReleasedRef.current = onSlotReleased;
+    const onSlotAvailabilityChangeRef = useRef(onSlotAvailabilityChange);
+    onSlotAvailabilityChangeRef.current = onSlotAvailabilityChange;
 
     useEffect(() => {
       if (prevHasSlotRef.current && !hasSlot) {
@@ -100,13 +105,18 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     useEffect(() => {
       if (!isAndroid) {
         setHasSlot(true);
+        onSlotAvailabilityChangeRef.current?.(true);
         return;
       }
       bindAndroidBackgroundLifecycle();
       const unregister = pool.register(instanceId, { priority: slotPriority });
-      setHasSlot(pool.hasSlot(instanceId));
+      const initialHasSlot = pool.hasSlot(instanceId);
+      setHasSlot(initialHasSlot);
+      onSlotAvailabilityChangeRef.current?.(initialHasSlot);
       const unsub = pool.subscribe(() => {
-        setHasSlot(pool.hasSlot(instanceId));
+        const nextHasSlot = pool.hasSlot(instanceId);
+        setHasSlot(nextHasSlot);
+        onSlotAvailabilityChangeRef.current?.(nextHasSlot);
       });
       return () => {
         unsub();

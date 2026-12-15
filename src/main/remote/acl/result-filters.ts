@@ -220,18 +220,25 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           filteredItems.push({ ...item, payload: safePayload });
           continue;
         }
-        if (
-          (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') &&
-          item.payload?.attention &&
-          typeof item.payload.attention === 'object'
-        ) {
-          const decorated = ctx.decorateAttentionForPolicy(policy, item.payload.attention as Record<string, unknown>);
-          if (!decorated) continue;
-          filteredItems.push({
-            ...item,
-            payload: { ...item.payload, attention: decorated },
-          });
-          continue;
+        if (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') {
+          if (item.payload?.attention && typeof item.payload.attention === 'object') {
+            const decorated = ctx.decorateAttentionForPolicy(policy, item.payload.attention as Record<string, unknown>);
+            if (!decorated) continue;
+            filteredItems.push({
+              ...item,
+              payload: { ...item.payload, attention: decorated },
+            });
+            continue;
+          }
+          if (typeof item.ref === 'string' && item.ref) {
+            const att = ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(
+              STORE_TABLES.attention_requests,
+              item.ref,
+            );
+            if (att && !ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
+              continue;
+            }
+          }
         }
         filteredItems.push(item);
       }
@@ -258,6 +265,21 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             (entry.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           return false;
+        }
+        if (
+          (entry.kind === 'attention_approval' ||
+            entry.kind === 'attention_input' ||
+            entry.kind === 'browser_handoff') &&
+          typeof entry.ref === 'string' &&
+          entry.ref
+        ) {
+          const att = ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(
+            STORE_TABLES.attention_requests,
+            entry.ref,
+          );
+          if (att && !ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
+            return false;
+          }
         }
         return isEntityVisible(entry.entity);
       });

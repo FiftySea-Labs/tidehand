@@ -346,4 +346,125 @@ describe('Desktop long-conversation true virtualization (@tanstack/virtual-core)
     expect(view.container.querySelector('[data-message-id="msg-120"]')).toBeNull();
     expect(latestInstance?.elementsCache.has('msg-120')).toBe(false);
   });
+
+  it('T1-CR2-P1-2: invokes measureElement(null) strictly AFTER SolidJS detaches stale DOM rows (including after reconcileAfterReclaim)', async () => {
+    let items = Array.from({ length: 140 }, (_, i) => ({
+      id: `msg-${i}`,
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      text: `Row ${i}`,
+    }));
+    const [count, setCount] = createSignal(items.length);
+    const [keptIds, setKeptIds] = createSignal<string[]>(['msg-120']);
+    let scrollerEl!: HTMLDivElement;
+    let virtualApi!: ReturnType<typeof createChatVirtualizer<HTMLDivElement, HTMLDivElement>>;
+    let latestInstance:
+      | {
+          elementsCache: Map<unknown, HTMLElement>;
+          measureElement: (el: HTMLDivElement | null) => void;
+        }
+      | undefined;
+
+    view = renderWithProviders(() => {
+      const idxById = () => new Map(items.map((m, idx) => [m.id, idx]));
+      virtualApi = createChatVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count,
+        getScrollElement: () => scrollerEl ?? null,
+        estimateSize: () => 80,
+        getItemKey: (index) => items[index]!.id,
+        keptIndexes: () => {
+          const map = idxById();
+          return keptIds()
+            .map((id) => map.get(id))
+            .filter((idx): idx is number => idx !== undefined);
+        },
+        onChange: (inst) => {
+          latestInstance = inst as unknown as {
+            elementsCache: Map<unknown, HTMLElement>;
+            measureElement: (el: HTMLDivElement | null) => void;
+          };
+        },
+      });
+
+      return (
+        <div
+          ref={(el) => {
+            scrollerEl = el;
+            Object.defineProperty(el, 'clientHeight', { value: 480, configurable: true });
+            Object.defineProperty(el, 'scrollHeight', { value: 14_000, configurable: true });
+          }}
+          style={{ height: '480px', overflow: 'auto' }}
+        >
+          <Show when={virtualApi.isVirtualized()}>
+            <div style={{ height: `${virtualApi.getTotalSize()}px` }}>
+              <For each={virtualApi.getVirtualItems()} keyed={(vi) => vi.key}>
+                {(vItem) => {
+                  const msg = () => items[vItem().index]!;
+                  return (
+                    <div
+                      class="transcript-virtual-row"
+                      data-index={vItem().index}
+                      data-message-id={msg().id}
+                      ref={(el) => virtualApi.measureElement(el)}
+                    >
+                      {msg().text}
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
+      );
+    });
+
+    await flushUi(4);
+    const pinnedNode = view.container.querySelector('[data-message-id="msg-120"]') as HTMLDivElement;
+    expect(pinnedNode).not.toBeNull();
+    expect(pinnedNode.isConnected).toBe(true);
+    expect(latestInstance).toBeTruthy();
+
+    // Spy on virtualizer.measureElement(null) to verify pinnedNode is ALREADY disconnected when dropDisconnected runs.
+    const nullCallConnectedStates: boolean[] = [];
+    const origMeasure = latestInstance!.measureElement.bind(latestInstance);
+    latestInstance!.measureElement = (el: HTMLDivElement | null) => {
+      if (el === null) {
+        nullCallConnectedStates.push(pinnedNode.isConnected);
+      }
+      origMeasure(el);
+    };
+
+    setKeptIds([]);
+    await flushUi(6);
+
+    expect(pinnedNode.isConnected).toBe(false);
+    expect(nullCallConnectedStates.length).toBeGreaterThanOrEqual(1);
+    expect(nullCallConnectedStates.every((connected) => connected === false)).toBe(true);
+    expect(latestInstance!.elementsCache.has('msg-120')).toBe(false);
+
+    // Reclaim path: pin msg-115, then remove it via reconcileAfterReclaim -> measureElement(null) runs AFTER DOM detach.
+    setKeptIds(['msg-115']);
+    await flushUi(4);
+    const reclaimNode = view.container.querySelector('[data-message-id="msg-115"]') as HTMLDivElement;
+    expect(reclaimNode).not.toBeNull();
+    expect(reclaimNode.isConnected).toBe(true);
+
+    const reclaimNullConnectedStates: boolean[] = [];
+    latestInstance!.measureElement = (el: HTMLDivElement | null) => {
+      if (el === null) {
+        reclaimNullConnectedStates.push(reclaimNode.isConnected);
+      }
+      origMeasure(el);
+    };
+
+    items = items.filter((item) => item.id !== 'msg-115');
+    setKeptIds([]);
+    setCount(items.length);
+    virtualApi.reconcileAfterReclaim(new Set(items.map((item) => item.id)));
+    await flushUi(6);
+
+    expect(reclaimNode.isConnected).toBe(false);
+    expect(reclaimNullConnectedStates.length).toBeGreaterThanOrEqual(1);
+    expect(reclaimNullConnectedStates.every((connected) => connected === false)).toBe(true);
+    expect(latestInstance!.elementsCache.has('msg-115')).toBe(false);
+  });
 });

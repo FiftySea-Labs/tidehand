@@ -6,14 +6,17 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import {
   createOverlayHostBridge,
   projectOverlayAttentionItem,
+  projectOverlayStatusFromRecords,
   resolveOverlayAttentionRiskLevel,
   type StoredAttentionRow,
+  type StoredRunWithSteps,
 } from '../core/overlay-status';
 import { PointerForwardingGate } from './pointer-forwarding-gate';
 import {
   computeMiniDockBounds,
   computeStatusIslandBounds,
   CrashRebuildLimiter,
+  OverlayWindowsController,
   resolveOverlayQuickDecideGuard,
   StatusIslandVisibilityController,
 } from './overlay-windows';
@@ -456,4 +459,294 @@ test('T1-P1-3: PointerForwardingGate resets interactive state before stop so nex
     false,
   );
   gate.dispose();
+});
+
+test('T1-CR2-P1-1: OverlayWindowsController exposes and syncs islandExpanded in OverlayStateSnapshot', () => {
+  const controller = new OverlayWindowsController({
+    rendererFile: '/tmp/index.html',
+    preloadPath: '/tmp/preload.js',
+    readStatus: () => ({
+      statusIslandEnabled: false,
+      activeHostId: 'local',
+      activeRunCount: 0,
+      activeRunSummaries: [],
+      actionableItems: [],
+    }),
+    invokeActiveHost: async () => ({ ok: true, value: {} }),
+    focusMainWindow: () => {},
+    hasFocusedPrimaryWindow: () => false,
+    sanitizeRoute: (raw) => (typeof raw === 'string' ? raw : undefined),
+    isQuitting: () => false,
+  });
+
+  assert.equal(controller.getState().islandExpanded, false);
+
+  controller.setInteractive('island', true, true);
+  assert.equal(controller.getState().islandExpanded, true);
+
+  controller.focusMain('inbox');
+  assert.equal(controller.getState().islandExpanded, false);
+
+  controller.setInteractive('island', true, true);
+  assert.equal(controller.getState().islandExpanded, true);
+
+  controller.dismiss('island');
+  assert.equal(controller.getState().islandExpanded, false);
+
+  controller.dispose();
+});
+
+test('T1-CR2-P2-4: resolveOverlayAttentionRiskLevel fails closed to high for approvals with missing or empty details', () => {
+  const missingDetails: StoredAttentionRow = {
+    id: 'att-missing',
+    kind: 'approval',
+    status: 'pending',
+  };
+  const emptyDetails: StoredAttentionRow = {
+    id: 'att-empty',
+    kind: 'approval',
+    status: 'pending',
+    details: {},
+  };
+  const inputEmpty: StoredAttentionRow = {
+    id: 'att-input-empty',
+    kind: 'input',
+    status: 'pending',
+    details: {},
+  };
+
+  assert.equal(resolveOverlayAttentionRiskLevel(missingDetails), 'high');
+  assert.equal(resolveOverlayAttentionRiskLevel(emptyDetails), 'high');
+  assert.equal(resolveOverlayAttentionRiskLevel(inputEmpty), 'medium');
+
+  assert.deepEqual(resolveOverlayQuickDecideGuard([projectOverlayAttentionItem(missingDetails)], 'att-missing'), {
+    allowed: false,
+    code: 'HIGH_RISK_REQUIRES_MAIN_WINDOW',
+    route: 'inbox',
+  });
+  assert.deepEqual(resolveOverlayQuickDecideGuard([projectOverlayAttentionItem(emptyDetails)], 'att-empty'), {
+    allowed: false,
+    code: 'HIGH_RISK_REQUIRES_MAIN_WINDOW',
+    route: 'inbox',
+  });
+});
+
+test('T1-CR2-P2-2: projectOverlayStatusFromRecords reads real run.switchOffer and ignores superseded or needsVerification runs', () => {
+  const failedWithOffer: StoredRunWithSteps = {
+    id: 'run-switch-1',
+    status: 'failed',
+    lastSeq: 3,
+    text: '',
+    request: {
+      requestId: 'req-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      origin: { kind: 'desktop' },
+    },
+    createdAt: 1_000,
+    endedAt: 1_100,
+    switchOffer: {
+      routeId: 'route-1',
+      routeName: 'Primary Route',
+      reason: 'Rate limit exceeded',
+      candidate: {
+        connectionId: 'conn-2',
+        connectionName: 'Backup',
+        modelId: 'fallback-pro',
+        modelName: 'Fallback Pro',
+        harness: 'openai',
+        selection: { kind: 'direct', connectionId: 'conn-2', modelId: 'fallback-pro' },
+        crossConnection: true,
+        requiresHandoff: false,
+      },
+    },
+  };
+  const supersededFailed: StoredRunWithSteps = {
+    ...failedWithOffer,
+    id: 'run-old',
+    request: { ...failedWithOffer.request, target: { sessionId: 'sess-2' } },
+    createdAt: 500,
+    endedAt: 600,
+  };
+  const newerSucceeded: StoredRunWithSteps = {
+    id: 'run-new',
+    status: 'succeeded',
+    lastSeq: 2,
+    text: 'Done',
+    request: { ...failedWithOffer.request, target: { sessionId: 'sess-2' } },
+    createdAt: 900,
+    endedAt: 950,
+  };
+  const unverifiedOffer: StoredRunWithSteps = {
+    ...failedWithOffer,
+    id: 'run-unverified',
+    request: { ...failedWithOffer.request, target: { sessionId: 'sess-3' } },
+    needsVerification: true,
+  };
+
+  const projected = projectOverlayStatusFromRecords({
+    runs: [failedWithOffer, supersededFailed, newerSucceeded, unverifiedOffer],
+    attentions: [],
+    botNames: new Map([['bot-1', 'Alpha']]),
+  });
+
+  assert.equal(projected.actionableItems.length, 1);
+  assert.deepEqual(projected.actionableItems[0], {
+    id: 'switch:run-switch-1',
+    kind: 'model_switch_offer',
+    title: 'Switch to Fallback Pro',
+    subtitle: 'Rate limit exceeded',
+    riskLevel: 'high',
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    runId: 'run-switch-1',
+    route: 'bots/bot-1/sess-1',
+  });
+});
+
+test('T1-CR2-P1-7: createOverlayHostBridge schedules trailing refresh on rapid runs -> attention_requests burst and re-runs when dirtied in-flight', async () => {
+  let clock = 1_000;
+  let activeHostId = 'remote-studio';
+  const pendingTimer: { current: { fn: () => void; ms: number } | null } = { current: null };
+  let timerId = 1;
+  let clearedTimers = 0;
+
+  let remoteAttentions: StoredAttentionRow[] = [];
+  let releaseFirstFetch: (() => void) | null = null;
+  let fetchCount = 0;
+  let updateNotifications = 0;
+
+  const emptyStore: Store = {
+    get: () => undefined,
+    list: () => [],
+    put: <T extends Item>(_t: string, item: T) => item,
+    remove: () => {},
+    search: () => [],
+    transaction: <T>(fn: () => T) => fn(),
+  };
+
+  const remoteRun: Run = {
+    id: 'remote-run-burst',
+    status: 'running',
+    lastSeq: 1,
+    text: 'Running...',
+    request: {
+      requestId: 'req-b',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'remote-bot-1' },
+      target: { sessionId: 'remote-sess-1' },
+      origin: { kind: 'desktop' },
+    },
+    createdAt: 1_000,
+  };
+
+  const bridge = createOverlayHostBridge({
+    now: () => clock,
+    minRefreshMs: 400,
+    setTimeoutFn: (fn, ms) => {
+      pendingTimer.current = { fn, ms };
+      return timerId++ as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimeoutFn: () => {
+      pendingTimer.current = null;
+      clearedTimers += 1;
+    },
+    getHost: () => ({
+      store: emptyStore,
+      invoke: async () => ({ ok: true, value: {} }),
+      getBehavior: () => ({ statusIslandEnabled: true }),
+      getTrayStatus: () => ({ activeRunCount: 0, activeRunSummaries: [], actionableItems: [] }),
+    }),
+    getHostRouter: () => ({
+      invoke: async (action) => {
+        if (action === 'runs.list') {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstFetch = resolve;
+            });
+          }
+          return { ok: true, value: [remoteRun] };
+        }
+        if (action === 'attention.list') {
+          return { ok: true, value: [...remoteAttentions] };
+        }
+        if (action === 'bots.list') return { ok: true, value: [{ id: 'remote-bot-1', name: 'Remote BOT' }] };
+        if (action === 'flows.list') return { ok: true, value: [] };
+        return { ok: true, value: {} };
+      },
+    }),
+    getRemoteClients: () => ({
+      activeHostId,
+      getPublicState: () => ({ hosts: [{ hostId: 'remote-studio', name: 'Studio' }] }),
+    }),
+    onRemoteProjectionUpdated: () => {
+      updateNotifications += 1;
+    },
+  });
+
+  // Case 1: Invalidation arrives while first refresh is in-flight -> marks dirty and re-runs once after completion.
+  const firstPromise = bridge.refreshRemoteStatus('remote-studio', false);
+  await Promise.resolve();
+  remoteAttentions = [
+    {
+      id: 'att-inflight',
+      runId: 'remote-run-burst',
+      kind: 'approval',
+      status: 'pending',
+      version: 1,
+      details: { riskLevel: 'low', title: 'Approve during in-flight' },
+    },
+  ];
+  bridge.onSyncRequested();
+  releaseFirstFetch!();
+  await firstPromise;
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(fetchCount, 2, 'dirty in-flight refresh must trigger one follow-up fetch');
+  assert.equal(bridge.readStatus().actionableItems[0]?.approvalId, 'att-inflight');
+
+  // Case 2: Rapid burst inside 400ms throttle window -> schedules single trailing timer, NOT dropped!
+  clock += 50;
+  remoteAttentions = [
+    {
+      id: 'att-trailing',
+      runId: 'remote-run-burst',
+      kind: 'approval',
+      status: 'pending',
+      version: 2,
+      details: { riskLevel: 'low', title: 'Trailing approval' },
+    },
+  ];
+  bridge.onSyncRequested();
+  assert.ok(pendingTimer.current, 'trailing timer must be scheduled within 400ms throttle window');
+  assert.equal(pendingTimer.current.ms, 350);
+
+  // Another rapid invalidation before timer fires keeps the single timer without double-fetching.
+  clock += 50;
+  bridge.onSyncRequested();
+  assert.equal(fetchCount, 2);
+
+  // Advance clock past 400ms and fire trailing timer -> surfaces att-trailing!
+  clock += 350;
+  const fire = pendingTimer.current.fn;
+  pendingTimer.current = null;
+  fire();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(fetchCount, 3);
+  assert.equal(bridge.readStatus().actionableItems[0]?.approvalId, 'att-trailing');
+  assert.ok(updateNotifications >= 3);
+
+  // Case 3: Host switch & dispose clear any pending trailing timer cleanly.
+  clock += 20;
+  bridge.onSyncRequested();
+  assert.ok(pendingTimer.current);
+  activeHostId = 'local';
+  bridge.onHostContextChanged();
+  assert.equal(pendingTimer.current, null);
+  assert.ok(clearedTimers >= 1);
+
+  bridge.dispose();
 });

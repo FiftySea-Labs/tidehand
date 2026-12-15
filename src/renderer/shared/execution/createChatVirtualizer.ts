@@ -216,6 +216,8 @@ export function createChatVirtualizer<
   let appliedKeysVersion = 0;
   let currentKeyExtractor = options.getItemKey;
   let refreshQueued = false;
+  let pendingDropDisconnected = false;
+  let dropDisconnectedQueued = false;
   let disposed = false;
 
   const unmeasuredRows = new Set<TItemElement>();
@@ -279,6 +281,18 @@ export function createChatVirtualizer<
     unmeasuredRows.clear();
   };
 
+  const scheduleDropDisconnected = (): void => {
+    if (dropDisconnectedQueued || disposed) return;
+    dropDisconnectedQueued = true;
+    // Defer dropDisconnected() to a post-flush microtask so SolidJS 2 commits DOM removals
+    // before @tanstack/virtual-core checks element.isConnected inside elementsCache.
+    queueMicrotask(() => {
+      dropDisconnectedQueued = false;
+      if (disposed) return;
+      virtualizer.measureElement(null);
+    });
+  };
+
   const refresh = (): void => {
     if (disposed) return;
     const count = untrack(options.count);
@@ -316,11 +330,8 @@ export function createChatVirtualizer<
         removedStale = true;
       }
     }
-    if (removedStale) {
-      // Trigger @tanstack/virtual-core's dropDisconnected() so unmounted DOM subtrees
-      // are released from elementsCache and ResizeObserver (SolidJS does not call ref(null)).
-      virtualizer.measureElement(null);
-    }
+    const shouldDropDisconnected = removedStale || pendingDropDisconnected;
+    pendingDropDisconnected = false;
 
     setVirtualItems((current) =>
       current.length === nextItems.length && current.every((item, idx) => item === nextItems[idx])
@@ -332,6 +343,12 @@ export function createChatVirtualizer<
     const fallbackTotal =
       items.length > 0 ? Math.max(0, items[items.length - 1]!.end - margin) : count * options.estimateSize(0);
     setTotalSize(measuredTotal > 0 ? measuredTotal : fallbackTotal);
+
+    if (shouldDropDisconnected) {
+      // Trigger @tanstack/virtual-core's dropDisconnected() AFTER setVirtualItems(...) so
+      // unmounted DOM subtrees are released from elementsCache and ResizeObserver.
+      scheduleDropDisconnected();
+    }
   };
 
   const scheduleRefresh = (): void => {
@@ -525,16 +542,14 @@ export function createChatVirtualizer<
             virtualizer.itemSizeCache.delete(key);
           }
         }
-        let removedStale = false;
         for (const key of stableItems.keys()) {
           if (!validKeys.has(key)) {
             stableItems.delete(key);
-            removedStale = true;
+            pendingDropDisconnected = true;
           }
         }
-        if (removedStale) {
-          virtualizer.measureElement(null);
-        }
+      } else {
+        pendingDropDisconnected = true;
       }
       virtualizer._willUpdate();
       scheduleRefresh();

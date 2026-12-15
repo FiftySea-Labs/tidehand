@@ -205,6 +205,7 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     },
     dispose() {
       globalShortcuts.dispose();
+      overlayHostBridge.dispose();
       overlayController.dispose();
       ptyManager.closeAll();
     },

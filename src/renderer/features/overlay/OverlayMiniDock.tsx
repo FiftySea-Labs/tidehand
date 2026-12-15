@@ -23,6 +23,7 @@ interface MiniDockMessage {
   id: string;
   role?: string;
   text?: string;
+  runId?: string;
   createdAt?: number;
 }
 
@@ -139,7 +140,11 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
       ]);
       if (seq !== conversationLoadSeq) return;
       const baseItems = Array.isArray(page?.items) ? page.items : [];
-      const existingIds = new Set(baseItems.map((m) => m.id));
+      const existingAssistantRunIds = new Set(
+        baseItems
+          .filter((m) => m.role === 'assistant' && typeof m.runId === 'string' && m.runId.length > 0)
+          .map((m) => m.runId!),
+      );
       const streamingEntries: MiniDockMessage[] = (Array.isArray(liveRuns) ? liveRuns : [])
         .filter(
           (run) =>
@@ -150,7 +155,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
             run.request?.target?.sessionId === activeSession.id &&
             typeof run.text === 'string' &&
             run.text.trim().length > 0 &&
-            !(typeof run.resultMessageId === 'string' && existingIds.has(run.resultMessageId)),
+            !existingAssistantRunIds.has(run.id),
         )
         .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
         .map((run) => ({
@@ -196,10 +201,15 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           dismiss();
         }
       };
+      const onWindowFocus = () => {
+        inputRef?.focus();
+      };
       window.addEventListener('keydown', onGlobalKey);
+      window.addEventListener('focus', onWindowFocus);
       return () => {
         unsub?.();
         window.removeEventListener('keydown', onGlobalKey);
+        window.removeEventListener('focus', onWindowFocus);
       };
     },
   );

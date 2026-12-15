@@ -188,3 +188,91 @@ test('createDesktopPtyManager batches output with monotonic seq, replays scrollb
   proc.emitExit(0);
   assert.equal(manager.activeCount(), 0);
 });
+
+test('T1-CR2-P1-5: deduplicates concurrent pty.open calls and aborts cleanly when close/closeAll arrives during loadNodePty', async () => {
+  // 1. Concurrent open() calls for the same botId spawn only ONE PTY process.
+  const spawned: FakePtyProcess[] = [];
+  let releaseLoad!: () => void;
+  const fakeMod: NodePtyModuleLike = {
+    spawn: () => {
+      const p = new FakePtyProcess();
+      spawned.push(p);
+      return p;
+    },
+  };
+
+  const manager = createDesktopPtyManager({
+    loadNodePty: async () => {
+      await new Promise<void>((resolve) => {
+        releaseLoad = resolve;
+      });
+      return fakeMod;
+    },
+    ensureSpawnHelper: () => {},
+    batchIntervalMs: 0,
+  });
+
+  const p1 = manager.open({ botId: 'bot-concurrent', cols: 80, rows: 24 });
+  const p2 = manager.open({ botId: 'bot-concurrent', cols: 110, rows: 32 });
+  await Promise.resolve();
+  releaseLoad();
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(spawned.length, 1, 'concurrent pty.open must spawn at most one shell');
+  assert.equal(manager.activeCount(), 1);
+  assert.equal(r1.terminalId, r2.terminalId);
+  assert.equal(r1.reused, false);
+  assert.equal(r2.reused, true);
+  assert.equal(r2.cols, 110);
+  assert.equal(r2.rows, 32);
+  manager.closeAll();
+
+  // 2. close({ botId }) arriving during await loadNodePty() prevents orphan spawn.
+  const spawnedAfterClose: FakePtyProcess[] = [];
+  let releaseLoad2!: () => void;
+  const manager2 = createDesktopPtyManager({
+    loadNodePty: async () => {
+      await new Promise<void>((resolve) => {
+        releaseLoad2 = resolve;
+      });
+      return {
+        spawn: () => {
+          const p = new FakePtyProcess();
+          spawnedAfterClose.push(p);
+          return p;
+        },
+      };
+    },
+    ensureSpawnHelper: () => {},
+  });
+
+  const openPromise = manager2.open({ botId: 'bot-closing' });
+  await Promise.resolve();
+  const closeRes = manager2.close({ botId: 'bot-closing' });
+  assert.equal(closeRes.closed, true);
+  releaseLoad2();
+
+  await assert.rejects(openPromise, /TERMINAL_PTY_CLOSED/);
+  assert.equal(spawnedAfterClose.length, 0);
+  assert.equal(manager2.activeCount(), 0);
+
+  // 3. closeAll() arriving synchronously inside spawn() immediately kills the newly spawned PTY.
+  const spawnedDuringCloseAll: FakePtyProcess[] = [];
+  let manager3!: ReturnType<typeof createDesktopPtyManager>;
+  manager3 = createDesktopPtyManager({
+    loadNodePty: async () => ({
+      spawn: () => {
+        const p = new FakePtyProcess();
+        spawnedDuringCloseAll.push(p);
+        manager3.closeAll();
+        return p;
+      },
+    }),
+    ensureSpawnHelper: () => {},
+  });
+
+  await assert.rejects(manager3.open({ botId: 'bot-closeall' }), /TERMINAL_PTY_CLOSED/);
+  assert.equal(spawnedDuringCloseAll.length, 1);
+  assert.deepEqual(spawnedDuringCloseAll[0]!.kills, ['SIGKILL']);
+  assert.equal(manager3.activeCount(), 0);
+});

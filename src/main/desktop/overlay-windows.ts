@@ -355,7 +355,14 @@ export class OverlayWindowsController {
       activeRunCount: next.activeRunCount,
       actionableCount: next.actionableCount,
     });
-    this.pushStateToOverlays(next);
+    if (this.lastState.islandExpanded !== this.islandExpanded) {
+      this.lastState = {
+        ...this.lastState,
+        islandExpanded: this.islandExpanded,
+        updatedAt: Date.now(),
+      };
+    }
+    this.pushStateToOverlays(this.lastState);
   }
 
   setInteractive(kind: OverlayKind, interactive: boolean, focusable = interactive): void {
@@ -516,6 +523,7 @@ export class OverlayWindowsController {
     return {
       statusIslandEnabled: src.statusIslandEnabled,
       islandPinned: this.islandPinned,
+      islandExpanded: this.islandExpanded,
       miniDockOpen: this.miniDockOpen,
       activeHostId: src.activeHostId,
       ...(src.activeHostName ? { activeHostName: src.activeHostName } : {}),
@@ -675,12 +683,21 @@ export class OverlayWindowsController {
       return;
     }
 
+    const wasExpanded = this.islandExpanded;
     this.islandExpanded = false;
     this.islandGate?.setInteractive(false, false);
     this.islandGate?.stop();
     this.stopWindowsTopmostHeal();
     if (this.islandWindow && !this.islandWindow.isDestroyed()) {
       this.islandWindow.hide();
+    }
+    if (wasExpanded || this.lastState.islandExpanded) {
+      this.lastState = {
+        ...this.lastState,
+        islandExpanded: false,
+        updatedAt: Date.now(),
+      };
+      this.pushStateToOverlays(this.lastState);
     }
   }
 
@@ -744,16 +761,6 @@ export class OverlayWindowsController {
     });
     win.webContents.on('render-process-gone', (_event, details) => {
       this.handleOverlayCrash('mini-dock', win, details.reason);
-    });
-    win.on('blur', () => {
-      if (this.islandExpanded) {
-        this.islandExpanded = false;
-        this.resizeIslandWindow(false);
-        this.islandGate?.setInteractive(false, false);
-        this.syncStatus();
-      } else if (this.islandGate?.getState().interactive) {
-        this.islandGate.setInteractive(false, false);
-      }
     });
     win.on('closed', () => {
       this.auxiliaryWindows.delete(win);
@@ -850,6 +857,7 @@ export class OverlayWindowsController {
     }
     if (kind === 'island') {
       this.islandWindow = null;
+      this.islandExpanded = false;
       this.islandGate?.dispose();
       this.islandGate = null;
       if (!this.islandLimiter.recordAndCanRebuild()) {

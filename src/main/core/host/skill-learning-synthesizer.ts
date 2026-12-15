@@ -82,7 +82,19 @@ function clipAndRedact(value: string, maxChars: number): string {
 }
 
 function escapePromptXmlTags(value: string): string {
-  return value.replace(/<(\/?)(work_steps|session_transcript|dismissed_suggestions|current_skill)\b/giu, '&lt;$1$2');
+  return value.replace(
+    /<(\/?)(work_steps|tool_failures|session_transcript|dismissed_suggestions|current_skill)\b/giu,
+    '&lt;$1$2',
+  );
+}
+
+function escapeXmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 function extractJsonObject(raw: string): unknown {
@@ -237,7 +249,7 @@ export function createHostSkillLearningSynthesizer(deps: {
         totalSkillPromptChars += redactedContent.length;
         readRevisions.set(skill.id, skill.version);
         activeSkillsSection.push(
-          `<current_skill id="${skill.id}" name="${skill.name}" bytes="${rawBytes}">\n${redactedContent}\n</current_skill>`,
+          `<current_skill id="${escapeXmlAttribute(skill.id)}" name="${escapeXmlAttribute(skill.name)}" bytes="${rawBytes}">\n${redactedContent}\n</current_skill>`,
         );
       }
 
@@ -259,7 +271,9 @@ export function createHostSkillLearningSynthesizer(deps: {
         userPromptParts.push(`<work_steps readonly="true">\n${workStepLines.join('\n')}\n</work_steps>`);
       }
       if (failureSummaries.length > 0) {
-        userPromptParts.push(`Tool failures observed in session:\n${failureSummaries.slice(0, 10).join('\n')}`);
+        userPromptParts.push(
+          `<tool_failures readonly="true">\n${failureSummaries.slice(-10).join('\n')}\n</tool_failures>`,
+        );
       }
       if (dismissedLines.length > 0) {
         userPromptParts.push(

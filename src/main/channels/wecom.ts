@@ -13,6 +13,7 @@ import {
 } from '@wecom/aibot-node-sdk';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
+import { readJsonBodySafe } from './http-retry';
 import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
@@ -270,11 +271,11 @@ export function verifyWeComSignature(params: {
   signature: string;
   encrypt?: string;
 }): boolean {
+  const provided = params.signature.trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(provided)) return false;
   const parts = [params.token, params.timestamp, params.nonce, ...(params.encrypt ? [params.encrypt] : [])].sort();
   const expected = createHash('sha1').update(parts.join(''), 'utf8').digest('hex');
-  const provided = params.signature.trim().toLowerCase();
-  if (provided.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(expected, 'utf8'));
+  return timingSafeEqual(Buffer.from(provided, 'hex'), Buffer.from(expected, 'hex'));
 }
 
 function sanitizeWeComFileName(raw: string | undefined, fallback: string): string {
@@ -739,9 +740,9 @@ export class WeComChannelDriver implements ChannelDriver {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ msgtype: 'markdown', markdown: { content: text.slice(0, 4096) } }),
       });
-      const data = (await res.json()) as { errcode?: number; errmsg?: string };
-      if (!res.ok || (data.errcode !== undefined && data.errcode !== 0)) {
-        throw new Error(data.errmsg ?? `WeCom send failed (${res.status})`);
+      const data = await readJsonBodySafe<{ errcode?: number; errmsg?: string }>(res);
+      if (!res.ok || (data?.errcode !== undefined && data.errcode !== 0)) {
+        throw new Error(data?.errmsg ?? `WeCom send failed (${res.status})`);
       }
       return {};
     }

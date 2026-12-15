@@ -12,7 +12,13 @@ import { createRuntime } from '../../runtime/runs';
 import { openWorkspace } from '../../storage/sqlite';
 import { createRemoteEventBus } from '../event-bus';
 import { createRemoteGateway } from '../gateway';
-import { createRemoteAclEnforcer, createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../acl';
+import {
+  createRemoteAclEnforcer,
+  createRemoteAclStore,
+  isMemoryToolName,
+  OWNER_PRINCIPAL_ID,
+  redactMemoryStepRecord,
+} from '../acl';
 
 function createHardeningEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-acl-hardening-'));
@@ -1187,6 +1193,291 @@ test('ACL filters and event bus redact Owner memory plaintext across controlActi
 
     assert.equal(ownerPushes.length, 1);
     assert.equal(JSON.stringify(ownerPushes[0]).includes(secretText), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Track 3 CR2 (P0-2 & P2-1): namespaced memory step redaction and fail-closed forget_memory attention ACL across list/inbox/payload/events/respond', () => {
+  const { store, aclStore, enforcer, owner, cleanup } = createHardeningEnv();
+  try {
+    // 1. P2-1: Namespace-prefixed memory tool names & secondary payload field scrubbing
+    assert.equal(isMemoryToolName('mcp__tidehand__memory_search'), true);
+    assert.equal(isMemoryToolName('mcp__custom_srv__forget_memory'), true);
+    assert.equal(isMemoryToolName('tidehand.propose_memory'), true);
+    assert.equal(isMemoryToolName('mcp__tidehand__read_file'), false);
+
+    const secretText = 'OWNER_SECRET_BANK_ROUTING_778899';
+    const redactedNamespaced = redactMemoryStepRecord({
+      id: 'st-mcp-mem',
+      kind: 'tool',
+      name: 'mcp__tidehand__memory_search',
+      label: `Search ${secretText}`,
+      title: `Title ${secretText}`,
+      status: 'confirmed',
+      summary: `Found ${secretText}`,
+      inputPreview: secretText,
+      outputPreview: secretText,
+      error: `Err ${secretText}`,
+      errorDetail: `ErrDetail ${secretText}`,
+      input: { query: secretText },
+      output: { hit: secretText },
+      args: { q: secretText },
+      result: secretText,
+      detail: secretText,
+    });
+    assert.equal(JSON.stringify(redactedNamespaced).includes(secretText), false);
+    assert.equal(redactedNamespaced.label, 'Memory');
+    assert.equal(redactedNamespaced.title, 'Memory');
+    for (const field of [
+      'summary',
+      'inputPreview',
+      'outputPreview',
+      'error',
+      'errorDetail',
+      'input',
+      'output',
+      'args',
+      'result',
+      'detail',
+    ] as const) {
+      assert.equal(redactedNamespaced[field], undefined, `redacted step must strip ${field}`);
+    }
+
+    // 2. P0-2: Guest with chat_shared + approvalAuthority:'owner_full' + memoryAccess:'none'
+    //    must NEVER see or approve Owner's forget_memory attention cards on ANY surface.
+    const guestNoMemFullApproval = aclStore.savePrincipal({
+      displayName: 'Guest High Approval No Mem',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' }, canCreateDedicatedBot: false },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: {
+        approvalAuthority: 'owner_full',
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        artifactDownload: false,
+        attachmentUpload: false,
+        canSelectBotModel: false,
+        memoryAccess: 'none',
+        allowHostMcpAndCua: false,
+      },
+    });
+    const guestWithMemFullApproval = aclStore.savePrincipal({
+      displayName: 'Guest High Approval Full Mem',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' }, canCreateDedicatedBot: false },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: {
+        approvalAuthority: 'owner_full',
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        artifactDownload: false,
+        attachmentUpload: false,
+        canSelectBotModel: false,
+        memoryAccess: 'full',
+        allowHostMcpAndCua: false,
+      },
+    });
+
+    const ownerRun: Run = {
+      id: 'run-owner-forget-1',
+      status: 'waiting_approval',
+      lastSeq: 1,
+      createdAt: Date.now(),
+      text: '',
+      request: {
+        requestId: 'req-forget-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-owner-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    };
+    store.put('runs', ownerRun);
+
+    // Card A: standard forget_memory card with requesterOnly + hostOwnedConfirmation
+    const flaggedCard = {
+      id: 'att-forget-flagged',
+      runId: ownerRun.id,
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        toolName: 'forget_memory',
+        requesterOnly: true,
+        hostOwnedConfirmation: true,
+        argumentSummary: JSON.stringify({ memoryId: 'mem-1', text: secretText }),
+      },
+    };
+    // Card B: defense-in-depth unflagged memory card (missing requesterOnly/hostOwnedConfirmation)
+    const unflaggedCard = {
+      id: 'att-forget-unflagged',
+      runId: ownerRun.id,
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        toolName: 'mcp__tidehand__forget_memory',
+        argumentSummary: JSON.stringify({ memoryId: 'mem-2', text: secretText }),
+      },
+    };
+    store.put('attention_requests', flaggedCard);
+    store.put('attention_requests', unflaggedCard);
+
+    // 2a. attention.list hides BOTH cards from memoryAccess:'none' guest; hides requesterOnly card even from memoryAccess:'full' guest; Owner sees both.
+    const guestAttList = enforcer.filterRpcResult(guestNoMemFullApproval, 'attention.list', {}, [
+      flaggedCard,
+      unflaggedCard,
+    ]) as unknown[];
+    assert.equal(guestAttList.length, 0);
+    assert.equal(JSON.stringify(guestAttList).includes(secretText), false);
+
+    const guestFullMemList = enforcer.filterRpcResult(guestWithMemFullApproval, 'attention.list', {}, [
+      flaggedCard,
+    ]) as unknown[];
+    assert.equal(guestFullMemList.length, 0, 'requesterOnly forget_memory card must be hidden from non-requesters');
+
+    const ownerAttList = enforcer.filterRpcResult(owner, 'attention.list', {}, [
+      flaggedCard,
+      unflaggedCard,
+    ]) as unknown[];
+    assert.equal(ownerAttList.length, 2);
+
+    // 2b. inbox.snapshot hides BOTH pending & resolved forget_memory items from memoryAccess:'none' guest
+    const nowTs = Date.now();
+    const rawSnapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 1,
+      generatedAt: nowTs,
+      counts: { totalPending: 2, decide: 2, fix: 0, suggest: 0, actionable: 2, unread: 0 },
+      items: [
+        {
+          id: 'attention_approval:att-forget-flagged',
+          kind: 'attention_approval',
+          group: 'decide',
+          ref: flaggedCard.id,
+          fingerprint: 'fp-1',
+          availability: 'all',
+          blocking: true,
+          batchActions: [],
+          title: `Forget ${secretText}`,
+          summary: secretText,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          entity: { kind: 'bot', id: 'bot-1', name: 'Main BOT', sessionId: 'sess-owner-shared' },
+          payload: { attention: flaggedCard },
+        },
+        {
+          id: 'attention_approval:att-forget-unflagged',
+          kind: 'attention_approval',
+          group: 'decide',
+          ref: unflaggedCard.id,
+          fingerprint: 'fp-2',
+          availability: 'all',
+          blocking: true,
+          batchActions: [],
+          title: `Forget unflagged ${secretText}`,
+          summary: secretText,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          entity: { kind: 'bot', id: 'bot-1', name: 'Main BOT', sessionId: 'sess-owner-shared' },
+          payload: { attention: unflaggedCard },
+        },
+      ],
+      unreadConversations: [],
+      resolved: [
+        {
+          id: 'attention_approval:att-forget-unflagged',
+          kind: 'attention_approval',
+          ref: unflaggedCard.id,
+          status: 'approved',
+          title: `Resolved ${secretText}`,
+          summary: secretText,
+          entity: { kind: 'bot', id: 'bot-1', name: 'Main BOT', sessionId: 'sess-owner-shared' },
+          resolvedAt: nowTs,
+          restorable: false,
+        },
+      ],
+    };
+    const guestSnap = enforcer.filterRpcResult(
+      guestNoMemFullApproval,
+      'inbox.snapshot',
+      {},
+      rawSnapshot,
+    ) as UnifiedInboxSnapshot;
+    assert.equal(guestSnap.items.length, 0);
+    assert.equal(guestSnap.resolved.length, 0);
+    assert.equal(JSON.stringify(guestSnap).includes(secretText), false);
+
+    // 2c. attention.getFullPayload returns ATTENTION_NOT_FOUND for memoryAccess:'none' guest on BOTH cards
+    for (const attId of [flaggedCard.id, unflaggedCard.id]) {
+      const payloadRes = enforcer.authorizeRpc(guestNoMemFullApproval, 'attention.getFullPayload', {
+        attentionId: attId,
+      });
+      assert.equal(payloadRes.allowed, false);
+      assert.equal(payloadRes.code, 'ATTENTION_NOT_FOUND');
+    }
+    assert.equal(
+      enforcer.authorizeRpc(owner, 'attention.getFullPayload', { attentionId: flaggedCard.id }).allowed,
+      true,
+    );
+
+    // 2d. attention.respond denies memoryAccess:'none' guest EVEN WITH approvalAuthority:'owner_full'
+    for (const attId of [flaggedCard.id, unflaggedCard.id]) {
+      const respondRes = enforcer.authorizeRpc(guestNoMemFullApproval, 'attention.respond', {
+        attentionId: attId,
+        decision: 'allow',
+      });
+      assert.equal(respondRes.allowed, false);
+      assert.equal(respondRes.code, 'ATTENTION_NOT_FOUND');
+    }
+    const fullMemRespondFlagged = enforcer.authorizeRpc(guestWithMemFullApproval, 'attention.respond', {
+      attentionId: flaggedCard.id,
+      decision: 'allow',
+    });
+    assert.equal(fullMemRespondFlagged.allowed, false);
+    assert.equal(fullMemRespondFlagged.code, 'ACL_FORBIDDEN');
+    assert.equal(
+      enforcer.authorizeRpc(owner, 'attention.respond', { attentionId: flaggedCard.id, decision: 'allow' }).allowed,
+      true,
+    );
+
+    // 2e. attention.created stream hides BOTH cards from memoryAccess:'none' guest while Owner receives them
+    const guestAttEvents: RemoteMessage[] = [];
+    const ownerAttEvents: RemoteMessage[] = [];
+    store.put('remote_devices', {
+      id: 'dev-guest-att',
+      deviceId: 'dev-guest-att',
+      name: 'Guest Phone',
+      principalId: guestNoMemFullApproval.id,
+      revoked: false,
+      disabled: false,
+    });
+    store.put('remote_devices', {
+      id: 'dev-owner-att',
+      deviceId: 'dev-owner-att',
+      name: 'Owner Phone',
+      principalId: OWNER_PRINCIPAL_ID,
+      revoked: false,
+      disabled: false,
+    });
+    const eventBus = createRemoteEventBus({ store, aclStore });
+    const guestSink = (msg: RemoteMessage) => guestAttEvents.push(msg);
+    const ownerSink = (msg: RemoteMessage) => ownerAttEvents.push(msg);
+    eventBus.registerSink('dev-guest-att', guestSink, 'lan', new Set(['delta-sync-v1']));
+    eventBus.registerSink('dev-owner-att', ownerSink, 'lan', new Set(['delta-sync-v1']));
+    eventBus.subscribe('dev-guest-att', guestSink, ['attention:inbox']);
+    eventBus.subscribe('dev-owner-att', ownerSink, ['attention:inbox']);
+
+    eventBus.emitAttention('attention.created', flaggedCard as unknown as Record<string, unknown>);
+    eventBus.emitAttention('attention.created', unflaggedCard as unknown as Record<string, unknown>);
+
+    assert.equal(
+      guestAttEvents.length,
+      0,
+      'memoryAccess:none guest must receive 0 forget_memory attention.created events',
+    );
+    assert.equal(ownerAttEvents.length, 2, 'Owner must receive both forget_memory attention.created events');
   } finally {
     cleanup();
   }

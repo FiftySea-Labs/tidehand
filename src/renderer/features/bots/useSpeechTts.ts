@@ -138,8 +138,15 @@ let activeAudioSession: {
   decode: (result: SpeechSynthesizeResult) => Promise<AudioBuffer>;
   session: SpeechWebAudioSession;
 } | null = null;
+let activePreviewResolve: (() => void) | null = null;
 let currentChunkSynthesizedSpeed = DEFAULT_SPEECH_SPEED;
 let prefetchCache = new Map<number, { promise: Promise<SpeechSynthesizeResult>; requestedSpeed: number }>();
+
+function resolveActivePreview(): void {
+  const resolve = activePreviewResolve;
+  activePreviewResolve = null;
+  resolve?.();
+}
 
 function computeRelativePlaybackRate(targetSpeed: number, synthesizedSpeed: number): number {
   const base = Number.isFinite(synthesizedSpeed) && synthesizedSpeed > 0 ? synthesizedSpeed : 1.0;
@@ -221,6 +228,7 @@ function detachActiveUtterance(): void {
 function disposeActiveAudioSession(): void {
   prefetchCache.clear();
   currentChunkSynthesizedSpeed = DEFAULT_SPEECH_SPEED;
+  resolveActivePreview();
   if (!activeAudioSession) return;
   activeAudioSession.session.dispose();
   activeAudioSession = null;
@@ -548,13 +556,23 @@ export async function playSynthesizedAudioPreview(result: SpeechSynthesizeResult
     currentChunkSynthesizedSpeed = synthesizedSpeed;
     const relativeRate = computeRelativePlaybackRate(speed, synthesizedSpeed);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (activePreviewResolve === done) activePreviewResolve = null;
+        resolve();
+      };
+      activePreviewResolve = done;
       audio.session.playBuffer(buffer, relativeRate, () => {
         if (seq === playbackSeq) disposeActiveAudioSession();
-        resolve();
+        done();
       });
     });
   } catch {
     if (seq === playbackSeq) disposeActiveAudioSession();
+  } finally {
+    if (seq === playbackSeq) resolveActivePreview();
   }
 }
 

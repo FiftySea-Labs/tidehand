@@ -3,7 +3,7 @@ import { extname } from 'node:path';
 import WebSocket from 'ws';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
-import { fetchJsonWithRateLimitRetry } from './http-retry';
+import { fetchJsonWithRateLimitRetry, readJsonBodySafe } from './http-retry';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -115,9 +115,11 @@ export function verifySlackSignature(params: {
 function isAllowedSlackMediaUrl(rawUrl: string, apiBase: string): boolean {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
     const apiOrigin = new URL(apiBase).origin;
     if (parsed.origin === apiOrigin) return true;
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     return host === 'files.slack.com' || host.endsWith('.slack.com') || host.endsWith('.slack-edge.com');
   } catch {
@@ -680,9 +682,11 @@ export class SlackChannelDriver implements ChannelDriver {
         length: String(media.bytes.byteLength),
       }).toString(),
     });
-    const urlData = (await urlRes.json()) as { ok?: boolean; upload_url?: string; file_id?: string; error?: string };
-    if (!urlRes.ok || !urlData.ok || !urlData.upload_url || !urlData.file_id) {
-      throw new Error(urlData.error ?? `Slack getUploadURLExternal failed (${urlRes.status})`);
+    const urlData = await readJsonBodySafe<{ ok?: boolean; upload_url?: string; file_id?: string; error?: string }>(
+      urlRes,
+    );
+    if (!urlRes.ok || !urlData?.ok || !urlData.upload_url || !urlData.file_id) {
+      throw new Error(urlData?.error ?? `Slack getUploadURLExternal failed (${urlRes.status})`);
     }
 
     // Upload raw bytes directly to Slack's signed external upload URL without sending bot Authorization headers.

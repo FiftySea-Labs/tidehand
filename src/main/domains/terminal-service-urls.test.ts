@@ -235,3 +235,54 @@ test('T1-P0-1 & T1-P1-6: real bots.ts conversations.send requires mini-dock requ
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T1-CR2-P2-6: terminal manager detects split-chunk service URLs and rescans on ring-buffer eviction', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-term-url-evict-'));
+  const store = makeTempStore(dir);
+  const manager = createTerminalManager({
+    maxRingBytes: 1024,
+    maxRingChunks: 8,
+  });
+
+  const waitUntil = async (predicate: () => boolean, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  try {
+    const exec = makeExecution('run-evict-1', 'sess-evict-1');
+    const started = await manager.start({
+      store,
+      execution: exec,
+      input: {
+        command: `node -e "process.stdout.write('ht'); setTimeout(() => process.stdout.write('tp://127.0.0.1:4321\\n'), 40); setTimeout(() => { for (let i = 0; i < 40; i++) process.stdout.write('padding-line-' + i + '-' + 'x'.repeat(60) + '\\n'); }, 220); setTimeout(() => {}, 5000);"`,
+        keepAliveAfterRun: true,
+        waitMs: 120,
+      },
+      intent: () => {},
+      approveShell: async () => {},
+    });
+
+    const terminalId = String(started.terminalId);
+    // Split-chunk URL across two writes must be detected.
+    await waitUntil(
+      () => (manager.listForUi({ botId: 'bot-1', sessionId: 'sess-evict-1' })[0]?.serviceUrls.length ?? 0) > 0,
+    );
+    const initial = manager.listForUi({ botId: 'bot-1', sessionId: 'sess-evict-1' });
+    assert.deepEqual(initial[0]!.serviceUrls, ['http://127.0.0.1:4321']);
+
+    // Wait for non-URL padding lines to evict the initial chunk from the 1 KiB ring buffer.
+    await waitUntil(
+      () => (manager.listForUi({ botId: 'bot-1', sessionId: 'sess-evict-1' })[0]?.serviceUrls.length ?? 0) === 0,
+    );
+    const afterEvict = manager.listForUi({ botId: 'bot-1', sessionId: 'sess-evict-1' });
+    assert.deepEqual(afterEvict[0]!.serviceUrls, [], 'evicted service URL must be cleared on ring-buffer eviction');
+
+    await manager.stopForUi(terminalId);
+  } finally {
+    manager.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -509,3 +509,69 @@ test('P2-#5: IPv6 [::1] loopback is allowed, registered runtime fetch is used, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T1-CR2-P1-4: cloud TTS keeps timed AbortSignal active across response body streaming for abort and timeout', async () => {
+  const makeStalledStreamResponse = (onCancel?: () => void) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2]));
+        },
+        cancel() {
+          onCancel?.();
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'audio/pcm' } },
+    );
+
+  // 1. OpenAI: user abort mid-stream cancels immediately with TTS_ABORTED.
+  let openAiCancelled = false;
+  const openAiController = new AbortController();
+  const openAiPromise = synthesizeCloudOpenAi({
+    text: 'Streaming abort test',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-test',
+    model: 'gpt-4o-mini-tts',
+    voice: 'alloy',
+    signal: openAiController.signal,
+    fetcher: async () =>
+      makeStalledStreamResponse(() => {
+        openAiCancelled = true;
+      }),
+  });
+  setTimeout(() => openAiController.abort(), 15);
+  await assert.rejects(openAiPromise, (err: unknown) => err instanceof HostError && err.code === 'TTS_ABORTED');
+  assert.equal(openAiCancelled, true);
+
+  // 2. ElevenLabs: user abort mid-stream cancels immediately with TTS_ABORTED.
+  let elevenCancelled = false;
+  const elevenController = new AbortController();
+  const elevenPromise = synthesizeCloudElevenLabs({
+    text: 'Eleven streaming abort test',
+    apiKey: 'xi-test',
+    modelId: 'eleven_multilingual_v2',
+    voiceId: 'EXAVITQu4vr4xnSDxMaL',
+    signal: elevenController.signal,
+    fetcher: async () =>
+      makeStalledStreamResponse(() => {
+        elevenCancelled = true;
+      }),
+  });
+  setTimeout(() => elevenController.abort(), 15);
+  await assert.rejects(elevenPromise, (err: unknown) => err instanceof HostError && err.code === 'TTS_ABORTED');
+  assert.equal(elevenCancelled, true);
+
+  // 3. Stalled response body times out cleanly with TTS_TIMEOUT.
+  await assert.rejects(
+    synthesizeCloudOpenAi({
+      text: 'Stalled body timeout test',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-4o-mini-tts',
+      voice: 'alloy',
+      timeoutMs: 30,
+      fetcher: async () => makeStalledStreamResponse(),
+    }),
+    (err: unknown) => err instanceof HostError && err.code === 'TTS_TIMEOUT',
+  );
+});

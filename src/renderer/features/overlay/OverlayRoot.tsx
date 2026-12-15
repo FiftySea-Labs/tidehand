@@ -7,6 +7,7 @@ import { OverlayStatusIsland } from './OverlayStatusIsland';
 const EMPTY_OVERLAY_STATE: OverlayStateSnapshot = {
   statusIslandEnabled: true,
   islandPinned: false,
+  islandExpanded: false,
   miniDockOpen: false,
   activeHostId: 'local',
   activeRunCount: 0,

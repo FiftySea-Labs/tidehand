@@ -25,6 +25,7 @@ import {
   KATEX_NATIVE_CACHE_LIMIT,
   mathText,
   parseKatexNative,
+  sanitizeKatexMathColor,
   type MathNode,
 } from './mobileKatexNative';
 
@@ -147,6 +148,30 @@ describe('mobileKatexNative (Tier 1) & katexWebViewHtml (Tier 2)', () => {
 
   it('decodes named and numeric HTML entities cleanly', () => {
     assert.equal(decodeHtmlEntities('a &lt; b &amp; c &minus; d &#x221e; &#65;'), 'a < b & c − d ∞ A');
+  });
+
+  it('validates mathcolor against safe CSS hex, named, and rgb(a) formats before passing to React Native', () => {
+    assert.equal(sanitizeKatexMathColor('#f0a'), '#f0a');
+    assert.equal(sanitizeKatexMathColor('#112233'), '#112233');
+    assert.equal(sanitizeKatexMathColor('#112233cc'), '#112233cc');
+    assert.equal(sanitizeKatexMathColor('Crimson'), 'crimson');
+    assert.equal(sanitizeKatexMathColor('  blue  '), 'blue');
+    assert.equal(sanitizeKatexMathColor('rgb(12, 34, 56)'), 'rgb(12, 34, 56)');
+    assert.equal(sanitizeKatexMathColor('rgba(12, 34, 56, 0.5)'), 'rgba(12, 34, 56, 0.5)');
+    assert.equal(sanitizeKatexMathColor('rgb(100%, 50%, 0%)'), 'rgb(100%, 50%, 0%)');
+
+    // Reject malformed, out-of-range, unrecognized, and injection values.
+    assert.equal(sanitizeKatexMathColor(undefined), undefined);
+    assert.equal(sanitizeKatexMathColor(''), undefined);
+    assert.equal(sanitizeKatexMathColor('notacolor'), undefined);
+    assert.equal(sanitizeKatexMathColor('#12'), undefined);
+    assert.equal(sanitizeKatexMathColor('#12345'), undefined);
+    assert.equal(sanitizeKatexMathColor('#gggggg'), undefined);
+    assert.equal(sanitizeKatexMathColor('rgb(256, 0, 0)'), undefined);
+    assert.equal(sanitizeKatexMathColor('rgb(10, 20, 30, 0.5)'), undefined);
+    assert.equal(sanitizeKatexMathColor('rgba(10, 20, 30)'), undefined);
+    assert.equal(sanitizeKatexMathColor('red; background: url(https://evil.example)'), undefined);
+    assert.equal(sanitizeKatexMathColor('url(javascript:alert(1))'), undefined);
   });
 
   it('preserves composer-kit currency and CJK prose guard against false-positive math parsing', () => {

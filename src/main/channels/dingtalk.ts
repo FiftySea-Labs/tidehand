@@ -87,8 +87,10 @@ export function isAllowedDingTalkWebhookUrl(
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   try {
     const parsed = new URL(rawUrl.trim());
+    if (parsed.username || parsed.password) return false;
     if (allowedOrigins.includes(parsed.origin)) return true;
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     return host === 'api.dingtalk.com' || host === 'oapi.dingtalk.com';
   } catch {
@@ -99,8 +101,10 @@ export function isAllowedDingTalkWebhookUrl(
 function isAllowedDingTalkMediaUrl(rawUrl: string, allowedOrigins: readonly string[]): boolean {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
     if (allowedOrigins.includes(parsed.origin)) return true;
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     return (
       host === 'api.dingtalk.com' ||
@@ -256,6 +260,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
 
   private attachStreamListener(client: DingTalkStreamClientLike): void {
     client.registerCallbackListener(TOPIC_ROBOT, (res: DWClientDownStream) => {
+      if (this.dwClient !== client) return;
       // Immediately acknowledge callback to prevent DingTalk 60s retries.
       try {
         client.socketCallBackResponse(res.headers.messageId, { success: true });
@@ -598,6 +603,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ msgtype: 'markdown', markdown: { title: 'TideHand', text: chunk } }),
+            redirect: 'error',
           });
           const data = await readJsonBodySafe<{ errcode?: number; errmsg?: string }>(res);
           if (res.ok && data !== null && (data.errcode === undefined || data.errcode === 0)) {
@@ -642,9 +648,9 @@ export class DingTalkChannelDriver implements ChannelDriver {
         body: form,
       },
     );
-    const uploadData = (await uploadRes.json()) as { errcode?: number; errmsg?: string; media_id?: string };
-    if (!uploadRes.ok || (uploadData.errcode && uploadData.errcode !== 0) || !uploadData.media_id) {
-      throw new Error(uploadData.errmsg ?? `DingTalk media upload failed (${uploadRes.status})`);
+    const uploadData = await readJsonBodySafe<{ errcode?: number; errmsg?: string; media_id?: string }>(uploadRes);
+    if (!uploadRes.ok || !uploadData || (uploadData.errcode && uploadData.errcode !== 0) || !uploadData.media_id) {
+      throw new Error(uploadData?.errmsg ?? `DingTalk media upload failed (${uploadRes.status})`);
     }
 
     if (isImage) {
@@ -690,10 +696,10 @@ export class DingTalkChannelDriver implements ChannelDriver {
           }),
           signal: controller.signal,
         });
-        const metaData = (await metaRes.json()) as { downloadUrl?: string };
+        const metaData = await readJsonBodySafe<{ downloadUrl?: string }>(metaRes);
         if (
           !metaRes.ok ||
-          !metaData.downloadUrl ||
+          !metaData?.downloadUrl ||
           !isAllowedDingTalkMediaUrl(metaData.downloadUrl, this.allowedOrigins())
         ) {
           results.push({ ok: false, errorCode: 'DINGTALK_MEDIA_INVALID_URL', fileName });

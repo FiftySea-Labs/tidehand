@@ -1,5 +1,6 @@
 import { HostError, type Data, type Handlers, type Run, type RunEvent, type Runs, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isRedactableCredentialKey } from '../core/secrets';
 import { removeSecretGroup, replaceSecretGroup } from '../diagnostics/redact';
 import { bool, digest, id, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
@@ -225,7 +226,9 @@ export function createChannels(
       throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
     }
     const credentials = JSON.parse(rawSecret) as Record<string, string>;
-    const credSecrets = Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8);
+    const credSecrets = Object.entries(credentials)
+      .filter(([key, val]) => isRedactableCredentialKey(key) && typeof val === 'string' && val.trim().length >= 8)
+      .map(([, val]) => val.trim());
     secretCache.set(channel.id, credSecrets);
     replaceSecretGroup(`channel:${channel.id}`, credSecrets);
 
@@ -265,7 +268,12 @@ export function createChannels(
       });
       return get(channel.id);
     } catch (error) {
-      liveDrivers.delete(channel.id);
+      if (liveDrivers.get(channel.id) === driver) {
+        liveDrivers.delete(channel.id);
+      }
+      await driver.stop().catch(() => {
+        /* Best-effort cleanup of partially started driver. */
+      });
       const code = error instanceof HostError ? error.code : 'CHANNEL_CONNECT_FAILED';
       const nextStatus: ChannelStatus = code === 'CHANNEL_CONFLICT' ? 'conflict' : 'error';
       updateStatus(channel.id, nextStatus, code);
