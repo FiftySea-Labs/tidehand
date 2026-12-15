@@ -240,6 +240,15 @@ export default {
           groupIdentifier: APP_GROUP_ID,
         },
       ],
+      [
+        './plugins/with-live-activity-widget',
+        {
+          targetName: 'TideHandLiveActivityWidget',
+          bundleIdentifier: `${BUNDLE_ID}.live-activity-widget`,
+          groupIdentifier: APP_GROUP_ID,
+        },
+      ],
+      './plugins/with-android-live-updates',
       './plugins/with-brand-assets',
       './plugins/with-ios-scene-lifecycle',
       './plugins/with-ios-rnscreens-fabric-fix',

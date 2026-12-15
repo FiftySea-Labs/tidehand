@@ -527,4 +527,6 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryTierSearchable': '按需检索',
   'mobile.bots.memoryPinLabel': '置顶为常驻记忆',
   'mobile.bots.memoryRetiredHint': '该记忆当前已归档停用，可在记忆面板中恢复。',
+  'mobile.bots.pastedFileTooLarge': '粘贴的文件超过 {maxMb} MB 上限。',
+  'mobile.bots.pasteReadFailed': '无法读取粘贴的图片或文件。',
 });

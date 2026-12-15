@@ -38,6 +38,7 @@ import { loadMobileTestRelayEnv, resolveMobileEffectiveRelayUrl } from '../../fe
 import { currentMobileI18n } from '../../i18n';
 import { useAttentionStore } from '../../stores/remoteStores';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
+import type { LanDiscoveryCoordinator } from '../../transport/lanDiscovery';
 import { isPinnedTransportAvailable } from '../../transport/pinnedTransport';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
@@ -80,6 +81,7 @@ export interface MultiHostPoolDeps {
   syncCursorByHostRef: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
   tryUpgradeLanRef: React.MutableRefObject<((hostId: string) => void) | null>;
+  lanDiscoveryRef?: React.MutableRefObject<LanDiscoveryCoordinator | null>;
   setRelayEnvState: React.Dispatch<React.SetStateAction<RelayEnvironment>>;
   setActiveHost: React.Dispatch<React.SetStateAction<PairedHostCredential | null>>;
   setBootReady: React.Dispatch<React.SetStateAction<boolean>>;
@@ -127,6 +129,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     syncCursorByHostRef,
     pendingAttentionIdsByHostRef,
     tryUpgradeLanRef,
+    lanDiscoveryRef,
     setRelayEnvState,
     setActiveHost,
     setBootReady,
@@ -188,6 +191,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       if (poolBuildEpochRef.current !== buildEpoch) return;
       credsByHostRef.current.clear();
       for (const h of hosts) credsByHostRef.current.set(h.hostId, h);
+      lanDiscoveryRef?.current?.setPairedHosts(credsByHostRef.current.values());
 
       // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts, outbox) left behind by hosts no longer paired,
       // including when the final paired host is removed (`validHostIds === []`).
@@ -231,6 +235,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       // Hydrate fast workspace metadata (groups, BOTs, Flows, pins, ACL, Inbox) before flipping `bootReady`.
       await Promise.all([hydrateOfflineSkeleton(targetCred.hostId, bootEpoch), networkReadyPromise]);
       if (poolBuildEpochRef.current !== buildEpoch) return;
+      lanDiscoveryRef?.current?.setEnvironment({ networkKind: networkKindRef.current });
       setBootReady(true);
       // Lazily restore heavier conversation & group message pages in the background without blocking first frame.
       void hydrateOfflinePagesLazy(targetCred.hostId, bootEpoch);
@@ -726,6 +731,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           attentionCtrlsByHostRef.current.get(revokedHostId)?.dispose();
           attentionCtrlsByHostRef.current.delete(revokedHostId);
           credsByHostRef.current.delete(revokedHostId);
+          lanDiscoveryRef?.current?.setPairedHosts(credsByHostRef.current.values());
           syncCursorByHostRef.current.delete(revokedHostId);
           pendingAttentionIdsByHostRef.current.delete(revokedHostId);
           useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
@@ -957,6 +963,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       syncPoolView,
       testEntryEnabled,
       tryUpgradeLanRef,
+      lanDiscoveryRef,
       workspaceCache,
     ],
   );

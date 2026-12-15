@@ -352,3 +352,121 @@ test('normalizeMobileChatMessage and durableOutbox preserve attached location sn
   assert.equal(plan.primary.includes('reply'), true);
   assert.equal(plan.primary.includes('edit'), true);
 });
+
+test('Phase 2 native plugins & app.config declare Live Activities widget, Android Live Updates (compileSdk 36 / targetSdk 35), and NSBonjourServices', async () => {
+  const path = await import('node:path');
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+
+  // Behavioral check on evaluated app.config.ts export and package.json dependencies.
+  const appConfigModule = (await import('../app.config')) as {
+    default: {
+      expo: {
+        ios: { infoPlist: { NSBonjourServices?: string[] } };
+        plugins: Array<string | [string, Record<string, unknown>]>;
+      };
+    };
+  };
+  const expoCfg = appConfigModule.default.expo;
+  assert.deepEqual(expoCfg.ios.infoPlist.NSBonjourServices, ['_tidehand._tcp']);
+  const pluginNames = expoCfg.plugins.map((entry) => (Array.isArray(entry) ? entry[0] : entry));
+  assert.equal(pluginNames.includes('./plugins/with-live-activity-widget'), true);
+  assert.equal(pluginNames.includes('./plugins/with-android-live-updates'), true);
+
+  const pkgJson = require(path.resolve(process.cwd(), 'package.json')) as {
+    dependencies: Record<string, string>;
+  };
+  assert.equal(pkgJson.dependencies['tidehand-live-activity'], 'file:./modules/tidehand-live-activity');
+  assert.equal(pkgJson.dependencies['tidehand-lan-discovery'], 'file:./modules/tidehand-lan-discovery');
+  assert.equal(pkgJson.dependencies['tidehand-composer-paste'], 'file:./modules/tidehand-composer-paste');
+
+  // Verify with-live-activity-widget pure helpers.
+  const widgetPlugin = require(path.resolve(process.cwd(), 'plugins/with-live-activity-widget.js')) as {
+    applyLiveActivitiesInfoPlist: (plist: Record<string, unknown>) => Record<string, unknown>;
+    buildWidgetInfoPlist: (opts: { targetName: string; groupIdentifier: string }) => string;
+    buildWidgetEntitlements: (groupIdentifier: string) => string;
+    withEasWidgetSigning: (
+      cfg: Record<string, unknown>,
+      opts: { targetName: string; bundleIdentifier: string; groupIdentifier: string },
+    ) => {
+      extra?: { eas?: { build?: { experimental?: { ios?: { appExtensions?: Array<Record<string, unknown>> } } } } };
+    };
+  };
+  const nextPlist = widgetPlugin.applyLiveActivitiesInfoPlist({});
+  assert.equal(nextPlist.NSSupportsLiveActivities, true);
+  const extPlist = widgetPlugin.buildWidgetInfoPlist({
+    targetName: 'TideHandLiveActivityWidget',
+    groupIdentifier: 'group.com.fiftysea.tidehand.mobile',
+  });
+  assert.match(extPlist, /com\.apple\.widgetkit-extension/);
+  const extEnt = widgetPlugin.buildWidgetEntitlements('group.com.fiftysea.tidehand.mobile');
+  assert.match(extEnt, /group\.com\.fiftysea\.tidehand\.mobile/);
+  assert.match(extEnt, /\$\(AppIdentifierPrefix\)group\.com\.fiftysea\.tidehand\.mobile/);
+  const easCfg = widgetPlugin.withEasWidgetSigning(
+    {},
+    {
+      targetName: 'TideHandLiveActivityWidget',
+      bundleIdentifier: 'com.fiftysea.tidehand.mobile.live-activity-widget',
+      groupIdentifier: 'group.com.fiftysea.tidehand.mobile',
+    },
+  );
+  const extensions = easCfg.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [];
+  assert.equal(extensions.length, 1);
+  assert.equal(extensions[0]!.targetName, 'TideHandLiveActivityWidget');
+
+  // Verify with-android-live-updates bumps compileSdkVersion to 36 while preserving targetSdkVersion = 35.
+  const androidPlugin = require(path.resolve(process.cwd(), 'plugins/with-android-live-updates.js')) as {
+    COMPILE_SDK_VERSION: number;
+    TARGET_SDK_VERSION: number;
+    PROMOTED_NOTIFICATIONS_PERMISSION: string;
+    applyAndroidLiveUpdatesGradle: (source: string) => string;
+    applyAndroidLiveUpdatesProperties: (props: Array<{ type: string; key: string; value: string }>) => Array<{
+      type: string;
+      key: string;
+      value: string;
+    }>;
+    applyAndroidLiveUpdatesManifest: (doc: { manifest: Record<string, unknown> }) => {
+      manifest: { 'uses-permission'?: Array<{ $: { 'android:name': string } }> };
+    };
+  };
+  assert.equal(androidPlugin.COMPILE_SDK_VERSION, 36);
+  assert.equal(androidPlugin.TARGET_SDK_VERSION, 35);
+  const sampleGradle = `
+    ext {
+      compileSdkVersion = Integer.parseInt(findProperty('android.compileSdkVersion') ?: '35')
+      targetSdkVersion = Integer.parseInt(findProperty('android.targetSdkVersion') ?: '35')
+    }
+  `;
+  const patchedGradle = androidPlugin.applyAndroidLiveUpdatesGradle(sampleGradle);
+  assert.match(patchedGradle, /android\.compileSdkVersion'\)\s*\?:\s*'36'/);
+  assert.match(patchedGradle, /android\.targetSdkVersion'\)\s*\?:\s*'35'/);
+
+  const patchedProps = androidPlugin.applyAndroidLiveUpdatesProperties([]);
+  assert.equal(patchedProps.find((p) => p.key === 'android.compileSdkVersion')?.value, '36');
+  assert.equal(patchedProps.find((p) => p.key === 'android.targetSdkVersion')?.value, '35');
+
+  const patchedManifest = androidPlugin.applyAndroidLiveUpdatesManifest({ manifest: {} });
+  assert.equal(
+    patchedManifest.manifest['uses-permission']?.some(
+      (p) => p.$['android:name'] === androidPlugin.PROMOTED_NOTIFICATIONS_PERMISSION,
+    ),
+    true,
+  );
+
+  // Verify fingerprint.config.cjs tracks all 3 new native modules and WidgetKit extension.
+  const fpCfg = require(path.resolve(process.cwd(), 'fingerprint.config.cjs')) as {
+    extraSources: Array<{ filePath: string }>;
+  };
+  const trackedPaths = new Set(fpCfg.extraSources.map((s) => s.filePath));
+  for (const expectedPath of [
+    'modules/tidehand-live-activity/ios',
+    'modules/tidehand-live-activity/android',
+    'modules/tidehand-lan-discovery/ios',
+    'modules/tidehand-lan-discovery/android',
+    'modules/tidehand-composer-paste/ios',
+    'modules/tidehand-composer-paste/android',
+    'plugins/live-activity-widget',
+  ]) {
+    assert.equal(trackedPaths.has(expectedPath), true, `fingerprint.config.cjs must track ${expectedPath}`);
+  }
+});

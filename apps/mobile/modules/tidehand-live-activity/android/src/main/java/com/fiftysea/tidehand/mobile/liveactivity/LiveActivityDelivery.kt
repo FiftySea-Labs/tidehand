@@ -1,0 +1,323 @@
+package com.fiftysea.tidehand.mobile.liveactivity
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+
+internal data class LiveActivityState(
+  val cycleId: String,
+  val status: String,
+  val entityName: String,
+  val detail: String,
+  val runningCount: Int,
+  val attentionCount: Int,
+  val stepCompleted: Int,
+  val stepTotal: Int,
+  val deepLink: String,
+  val startedAtEpochSec: Double,
+  val isStale: Boolean,
+  val publicTitle: String,
+  val publicBody: String,
+  val shortCriticalText: String,
+)
+
+/**
+ * Renders TideHand Live Activity notifications on Android with zero GMS dependency:
+ * - API 36+ with promoted permission: `NotificationCompat.ProgressStyle` + `setRequestPromotedOngoing(true)`
+ *   + `setShortCriticalText(...)`
+ * - API 26–35 (or without promotion permission): ongoing silent `CATEGORY_STATUS` progress notification
+ *   with `VISIBILITY_PRIVATE` + generic `publicVersion`
+ * - Uses dedicated channel `tidehand_live_activity` and fixed ID `7042`, isolated from push/keepalive channels.
+ */
+internal object LiveActivityDelivery {
+  const val CHANNEL_ID = "tidehand_live_activity"
+  const val NOTIFICATION_ID = 7042
+  private const val PREFS_NAME = "tidehand_live_activity_prefs"
+  private const val KEY_DISMISSED_CYCLE = "dismissed_cycle_id"
+  private const val EXPIRY_REQUEST_CODE = 7043
+  private const val DISMISS_REQUEST_CODE = 7044
+  private const val CONTENT_REQUEST_CODE = 7045
+
+  const val EXTRA_CYCLE_ID = "cycleId"
+  const val EXTRA_EXPIRY_MODE = "expiryMode"
+  const val EXTRA_ENTITY_NAME = "entityName"
+  const val EXTRA_DEEP_LINK = "deepLink"
+
+  const val EXPIRY_MODE_STALE = "stale"
+  const val EXPIRY_MODE_CANCEL = "cancel"
+
+  @Volatile
+  var onDismissedCallback: ((String) -> Unit)? = null
+
+  fun isPromotedSupported(): Boolean = Build.VERSION.SDK_INT >= 36
+
+  fun canPostPromoted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 36) return false
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    return try {
+      manager.canPostPromotedNotifications()
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  fun areNotificationsEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    return manager.areNotificationsEnabled()
+  }
+
+  fun getDismissedCycleId(context: Context): String? {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getString(KEY_DISMISSED_CYCLE, null)
+  }
+
+  fun markCycleDismissed(context: Context, cycleId: String) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit().putString(KEY_DISMISSED_CYCLE, cycleId).apply()
+    cancelExpiryAlarm(context)
+    onDismissedCallback?.invoke(cycleId)
+  }
+
+  fun clearDismissedCycleIfDifferent(context: Context, nextCycleId: String) {
+    val existing = getDismissedCycleId(context)
+    if (existing != null && existing != nextCycleId) {
+      val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit().remove(KEY_DISMISSED_CYCLE).apply()
+    }
+  }
+
+  fun ensureChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    val channel = NotificationChannel(
+      CHANNEL_ID,
+      "Live Activity Progress",
+      NotificationManager.IMPORTANCE_DEFAULT,
+    ).apply {
+      description = "Shows active BOT and Flow progress on the lock screen and status bar."
+      setSound(null, null)
+      enableVibration(false)
+      setShowBadge(false)
+      lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+    }
+    manager.createNotificationChannel(channel)
+  }
+
+  fun showOrUpdate(context: Context, state: LiveActivityState): Boolean {
+    if (!areNotificationsEnabled(context)) return false
+    if (getDismissedCycleId(context) == state.cycleId) return false
+    clearDismissedCycleIfDifferent(context, state.cycleId)
+    ensureChannel(context)
+
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    val notification = buildNotification(context, state)
+    manager.notify(NOTIFICATION_ID, notification)
+
+    val ttlMs = when (state.status) {
+      "attention" -> 60L * 60L * 1000L
+      "completed", "failed" -> 20L * 1000L
+      else -> 15L * 60L * 1000L
+    }
+    val mode = if (state.status == "completed" || state.status == "failed") EXPIRY_MODE_CANCEL else EXPIRY_MODE_STALE
+    scheduleExpiryAlarm(context, ttlMs, state, mode)
+    return true
+  }
+
+  fun end(context: Context, state: LiveActivityState?, immediate: Boolean): Boolean {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    if (immediate || state == null) {
+      cancelExpiryAlarm(context)
+      manager.cancel(NOTIFICATION_ID)
+      return true
+    }
+    if (getDismissedCycleId(context) == state.cycleId) {
+      cancelExpiryAlarm(context)
+      manager.cancel(NOTIFICATION_ID)
+      return true
+    }
+    ensureChannel(context)
+    val terminalNotification = buildNotification(context, state)
+    manager.notify(NOTIFICATION_ID, terminalNotification)
+    scheduleExpiryAlarm(context, 20L * 1000L, state, EXPIRY_MODE_CANCEL)
+    return true
+  }
+
+  fun markStale(context: Context, cycleId: String, entityName: String, deepLink: String) {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    if (getDismissedCycleId(context) == cycleId) {
+      manager.cancel(NOTIFICATION_ID)
+      return
+    }
+    val staleState = LiveActivityState(
+      cycleId = cycleId,
+      status = "running",
+      entityName = entityName.ifBlank { "TideHand" },
+      detail = "Status may be out of date",
+      runningCount = 0,
+      attentionCount = 0,
+      stepCompleted = 0,
+      stepTotal = 0,
+      deepLink = deepLink.ifBlank { "tidehand://inbox" },
+      startedAtEpochSec = 0.0,
+      isStale = true,
+      publicTitle = "TideHand",
+      publicBody = "Task status may be out of date",
+      shortCriticalText = "Stale",
+    )
+    ensureChannel(context)
+    manager.notify(NOTIFICATION_ID, buildNotification(context, staleState))
+    scheduleExpiryAlarm(context, 60L * 1000L, staleState, EXPIRY_MODE_CANCEL)
+  }
+
+  fun cancel(context: Context) {
+    cancelExpiryAlarm(context)
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    manager.cancel(NOTIFICATION_ID)
+  }
+
+  private fun buildNotification(context: Context, state: LiveActivityState): Notification {
+    val safeDeepLink = if (state.deepLink.startsWith("tidehand://")) state.deepLink else "tidehand://inbox"
+    val contentIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeDeepLink)).apply {
+      setPackage(context.packageName)
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val contentPendingIntent = PendingIntent.getActivity(
+      context,
+      CONTENT_REQUEST_CODE,
+      contentIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val dismissIntent = Intent(context, LiveActivityDismissReceiver::class.java).apply {
+      putExtra(EXTRA_CYCLE_ID, state.cycleId)
+    }
+    val dismissPendingIntent = PendingIntent.getBroadcast(
+      context,
+      DISMISS_REQUEST_CODE,
+      dismissIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val smallIconRes = context.resources
+      .getIdentifier("notification_icon", "drawable", context.packageName)
+      .takeIf { it != 0 } ?: context.applicationInfo.icon
+
+    val publicNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(smallIconRes)
+      .setContentTitle(state.publicTitle.ifBlank { "TideHand" })
+      .setContentText(state.publicBody.ifBlank { "TideHand is running a task" })
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setSilent(true)
+      .build()
+
+    val isOngoing = (state.status == "running" || state.status == "attention") && !state.isStale
+    val title = if (state.status == "running" && state.runningCount > 1) {
+      "${state.entityName} +${state.runningCount - 1}"
+    } else {
+      state.entityName
+    }
+
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(smallIconRes)
+      .setContentTitle(title)
+      .setContentText(state.detail)
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setOngoing(isOngoing)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setAutoCancel(!isOngoing)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(publicNotification)
+      .setContentIntent(contentPendingIntent)
+      .setDeleteIntent(dismissPendingIntent)
+
+    if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
+      builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())
+      builder.setShowWhen(true)
+      builder.setUsesChronometer(true)
+    }
+
+    val hasDeterminateSteps = state.stepTotal > 0
+    val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
+
+    if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {
+      val progressStyle = NotificationCompat.ProgressStyle()
+      if (hasDeterminateSteps) {
+        val percent = ((clampedStep.toDouble() / state.stepTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        progressStyle.setProgress(percent)
+      } else {
+        progressStyle.setProgressIndeterminate(state.status == "running")
+      }
+      builder.setStyle(progressStyle)
+      builder.setRequestPromotedOngoing(true)
+      val chip = state.shortCriticalText.ifBlank {
+        when {
+          state.status == "attention" -> "Review"
+          hasDeterminateSteps -> "$clampedStep/${state.stepTotal}"
+          else -> "Active"
+        }
+      }.take(16)
+      builder.setShortCriticalText(chip)
+    } else if (isOngoing) {
+      if (hasDeterminateSteps) {
+        builder.setProgress(state.stepTotal, clampedStep, false)
+      } else if (state.status == "running") {
+        builder.setProgress(0, 0, true)
+      }
+    }
+
+    return builder.build()
+  }
+
+  private fun scheduleExpiryAlarm(
+    context: Context,
+    delayMs: Long,
+    state: LiveActivityState,
+    mode: String,
+  ) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    val intent = Intent(context, LiveActivityExpiryReceiver::class.java).apply {
+      putExtra(EXTRA_CYCLE_ID, state.cycleId)
+      putExtra(EXTRA_EXPIRY_MODE, mode)
+      putExtra(EXTRA_ENTITY_NAME, state.entityName)
+      putExtra(EXTRA_DEEP_LINK, state.deepLink)
+    }
+    val pi = PendingIntent.getBroadcast(
+      context,
+      EXPIRY_REQUEST_CODE,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val triggerAt = SystemClock.elapsedRealtime() + delayMs
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, triggerAt, pi)
+      } else {
+        alarmManager.set(AlarmManager.ELAPSED_REALTIME, triggerAt, pi)
+      }
+    } catch (_: Throwable) {
+      // Best-effort expiry guard.
+    }
+  }
+
+  private fun cancelExpiryAlarm(context: Context) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    val intent = Intent(context, LiveActivityExpiryReceiver::class.java)
+    val pi = PendingIntent.getBroadcast(
+      context,
+      EXPIRY_REQUEST_CODE,
+      intent,
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    ) ?: return
+    alarmManager.cancel(pi)
+    pi.cancel()
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "tidehand-live-activity",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "description": "Cross-platform iOS Live Activities (WidgetKit/ActivityKit) and Android Live Updates (ProgressStyle + status fallback) native module for TideHand."
+}

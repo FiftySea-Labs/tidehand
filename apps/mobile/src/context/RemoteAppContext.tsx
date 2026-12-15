@@ -58,6 +58,7 @@ import type {
 } from '../features/groups/groupChatStore';
 import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
 import { createNativePushSealBridge } from '../features/notifications/nativePushToken';
+import { bindLiveActivityPrefsStorage } from '../features/notifications/liveActivityController';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
 import { dismissDeliveredAttentionNotifications } from '../features/notifications/notificationRuntime';
 import { isAndroidGmsAvailable } from '../features/updates/androidInstallerBridge';
@@ -71,6 +72,7 @@ import {
 } from '../features/flows/flowStore';
 import { isMobileTestBuild } from '../features/testing/testEnvironment';
 import type { ConnectedHostSession } from '../transport/connectHost';
+import type { LanDiscoveryCoordinator } from '../transport/lanDiscovery';
 import {
   consumePendingHostSwitchId,
   interceptIncomingDeepLink,
@@ -170,6 +172,7 @@ const resilienceDeps = {
   modelCatalogCache: hostAccessRevisions.createCatalogCache<MobileModelCatalog>(),
 };
 bindRosterPrefsStorage(() => cacheStorage);
+bindLiveActivityPrefsStorage(() => cacheStorage);
 const metaPersister = createDebouncedMetaPersister(workspaceCache, 1_000);
 const hostManager = createMobileHostManager({
   secrets: secretStorage,
@@ -285,6 +288,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const lanUpgradeInFlightRef = useRef<Set<string>>(new Set());
   const overlayUpgradeInFlightRef = useRef<Set<string>>(new Set());
   const tryUpgradeLanRef = useRef<((hostId: string) => void) | null>(null);
+  const lanDiscoveryRef = useRef<LanDiscoveryCoordinator | null>(null);
   const connectionsByHostRef = useRef<Map<string, ConnectedHostSession>>(new Map());
   const attentionCtrlsByHostRef = useRef<Map<string, ReturnType<typeof createAttentionController>>>(new Map());
   const chatCtrlRef = useRef<ReturnType<typeof createBotChatController> | null>(null);
@@ -916,6 +920,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     syncCursorByHostRef,
     pendingAttentionIdsByHostRef,
     tryUpgradeLanRef,
+    lanDiscoveryRef,
     setRelayEnvState,
     setActiveHost,
     setBootReady,
@@ -985,6 +990,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     networkKindRef,
     lanHintsByHostRef,
     tryUpgradeLanRef,
+    lanDiscoveryRef,
     languageRef,
     setPushStatus,
     onForegroundActive: () => foregroundCatchUpRef.current?.(),

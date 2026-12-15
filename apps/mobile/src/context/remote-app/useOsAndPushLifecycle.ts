@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
@@ -6,7 +7,7 @@ import type { bindSharedMobileDraftStore } from '../../features/composer/draftSt
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import {
   createHostPushRegistrationDeduplicator,
-  createNativePushSealBridge,
+  type createNativePushSealBridge,
   subscribeNativePushTokenChanges,
 } from '../../features/notifications/nativePushToken';
 import {
@@ -20,6 +21,7 @@ import type { createMobileHostManager } from '../../features/security/hostManage
 import { resolveMobileEffectiveRelayUrl } from '../../features/testing/testEnvironment';
 import { clearFormatCaches, type MobileLanguage } from '../../i18n';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
+import { createLanDiscoveryCoordinator, type LanDiscoveryCoordinator } from '../../transport/lanDiscovery';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
@@ -42,6 +44,7 @@ export function useOsAndPushLifecycle(params: {
   networkKindRef: { current: MobileNetworkKind };
   lanHintsByHostRef: { current: Map<string, string[]> };
   tryUpgradeLanRef: { current: ((hostId: string) => void) | null };
+  lanDiscoveryRef?: { current: LanDiscoveryCoordinator | null };
   languageRef: { current: MobileLanguage };
   setPushStatus: (status: PushRegistrationStatus | null) => void;
   onForegroundActive: () => void;
@@ -63,20 +66,48 @@ export function useOsAndPushLifecycle(params: {
     networkKindRef,
     lanHintsByHostRef,
     tryUpgradeLanRef,
+    lanDiscoveryRef,
     languageRef,
     setPushStatus,
     onForegroundActive,
     onOpenDeepLink,
   } = params;
 
-  // Observe OS network transitions and AppState lifecycle (M08 + M15).
+  // Observe OS network transitions, AppState lifecycle, and native mDNS LAN discovery (M08 + M15 + #7A).
   useEffect(() => {
     let mounted = true;
+    const lanDiscovery = createLanDiscoveryCoordinator({
+      getExistingHints: (hostId) => lanHintsByHostRef.current.get(hostId),
+      setHostHints: (hostId, hints) => {
+        lanHintsByHostRef.current.set(hostId, hints);
+        if (hints[0]) {
+          poolRef.current?.updateHostLanHint(hostId, hints[0]);
+        }
+      },
+      onCandidateDiscovered: (hostId) => {
+        const currentConn = connectionsByHostRef.current.get(hostId);
+        if (currentConn?.route === 'relay') {
+          tryUpgradeLanRef.current?.(hostId);
+        } else if (!currentConn) {
+          poolRef.current?.reconnectHostNow(hostId, 'mdns_lan_discovered');
+        }
+      },
+    });
+    if (lanDiscoveryRef) {
+      lanDiscoveryRef.current = lanDiscovery;
+    }
+    lanDiscovery.setPairedHosts(credsByHostRef.current.values());
+    lanDiscovery.setEnvironment({
+      appState: mapAppState(AppState.currentState),
+      networkKind: networkKindRef.current,
+    });
+
     void Network.getNetworkStateAsync()
       .then((state) => {
         if (!mounted) return;
         const kind = mapNetworkState(state);
         networkKindRef.current = kind;
+        lanDiscovery.setEnvironment({ networkKind: kind });
         void poolRef.current?.onNetworkChange(kind);
       })
       .catch(() => {});
@@ -84,6 +115,7 @@ export function useOsAndPushLifecycle(params: {
     const netSub = Network.addNetworkStateListener((state) => {
       const kind = mapNetworkState(state);
       networkKindRef.current = kind;
+      lanDiscovery.setEnvironment({ networkKind: kind });
       void poolRef.current?.onNetworkChange(kind);
       if (kind === 'wifi' && activeHostRef.current) {
         setTimeout(() => {
@@ -94,6 +126,7 @@ export function useOsAndPushLifecycle(params: {
 
     const offAppState = subscribeEffectiveAppState((next) => {
       const mapped = mapAppState(next);
+      lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
         clearFormatCaches();
         onForegroundActive();
@@ -113,6 +146,10 @@ export function useOsAndPushLifecycle(params: {
       mounted = false;
       netSub.remove();
       offAppState();
+      lanDiscovery.dispose();
+      if (lanDiscoveryRef && lanDiscoveryRef.current === lanDiscovery) {
+        lanDiscoveryRef.current = null;
+      }
     };
   }, []);
 

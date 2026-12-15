@@ -1,0 +1,7 @@
+{
+  "name": "tidehand-composer-paste",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "description": "Zero-replacement native input image/file paste wrapper around React Native TextInput for iOS and Android."
+}

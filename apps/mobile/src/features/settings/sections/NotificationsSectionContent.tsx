@@ -1,10 +1,16 @@
-import { useState } from 'react';
-import { Linking, Platform, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import type { QuietHoursConfig } from '@tidehand/remote-protocol';
+import {
+  getLiveActivitySupportInfo,
+  openLiveActivityPromotionSettings,
+  type LiveActivitySupportInfo,
+} from '../../../../modules/tidehand-live-activity';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
+import { setLiveActivityEnabled, useLiveActivityEnabled } from '../../notifications/liveActivityController';
 import { isOwnerAcl } from '../../security/aclPermissions';
 import {
   SettingsActionRow,
@@ -39,6 +45,19 @@ export function NotificationsSectionContent() {
 
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const liveActivityEnabled = useLiveActivityEnabled();
+  const [liveActivitySupport, setLiveActivitySupport] = useState<LiveActivitySupportInfo>(() =>
+    getLiveActivitySupportInfo(),
+  );
+
+  useEffect(() => {
+    const refreshSupport = () => setLiveActivitySupport(getLiveActivitySupportInfo());
+    refreshSupport();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshSupport();
+    });
+    return () => sub.remove();
+  }, []);
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -124,6 +143,30 @@ export function NotificationsSectionContent() {
             tone="accent"
             onPress={() => {
               void Linking.openSettings().catch(() => {});
+            }}
+          />
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection
+        title={tMobile(language, 'mobile.settings.sectionLiveActivity')}
+        footer={tMobile(language, 'mobile.settings.liveActivityFooter')}
+      >
+        <SettingsSwitchRow
+          title={tMobile(language, 'mobile.settings.liveActivityToggle')}
+          subtitle={tMobile(language, 'mobile.settings.liveActivitySubtitle')}
+          value={liveActivityEnabled}
+          onValueChange={setLiveActivityEnabled}
+        />
+        {Platform.OS === 'android' &&
+        liveActivityEnabled &&
+        liveActivitySupport.promotedSupported &&
+        !liveActivitySupport.promotedEnabled ? (
+          <SettingsActionRow
+            title={tMobile(language, 'mobile.settings.liveActivityOpenAndroidPromotion')}
+            tone="accent"
+            onPress={() => {
+              openLiveActivityPromotionSettings();
             }}
           />
         ) : null}

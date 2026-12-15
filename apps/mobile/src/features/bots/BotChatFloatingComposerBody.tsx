@@ -5,6 +5,11 @@ import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
 import {
+  ComposerPasteView,
+  type PastedNativeError,
+  type PastedNativeFile,
+} from '../../../modules/tidehand-composer-paste';
+import {
   BotChatComposerAttachmentsBar,
   type BotChatComposerQuote,
 } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
@@ -68,6 +73,8 @@ export interface BotChatFloatingComposerBodyProps {
   onOpenModelPicker: () => void;
   onOpenInspector: () => void;
   onOpenAttachSheet: () => void;
+  onPasteFiles?: (files: readonly PastedNativeFile[]) => void;
+  onPasteError?: (error: PastedNativeError) => void;
   onComposerFocusChange: (focused: boolean) => void;
   onSend: () => void;
 }
@@ -425,65 +432,72 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             </Pressable>
           ) : null}
 
-          <TextInput
-            testID="bot.composerInput"
-            ref={inputRef}
-            value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-            onChangeText={(nextText) => {
-              if (Platform.OS === 'ios' && postSendGuardRef.current!.shouldSuppressChange(nextText)) {
-                inputRef.current?.clear?.();
-                inputRef.current?.setNativeProps?.({ text: '' });
-                return;
-              }
-              composerKit.onChangeText(nextText);
-            }}
-            onSelectionChange={(e) => {
-              const { start, end } = e.nativeEvent.selection;
-              composerKit.onSelectionChange(start, end);
-            }}
-            onFocus={() => {
-              postSendGuardRef.current!.disarm();
-              props.onComposerFocusChange(true);
-            }}
-            onBlur={() => props.onComposerFocusChange(false)}
-            multiline
-            placeholder={
-              voiceListening
-                ? translateMobile(language, 'chatVoiceListening')
-                : tMobile(language, 'common.composer.placeholder.mobile')
-            }
-            placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-            style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
+          <ComposerPasteView
+            enabled={canUploadAttach}
+            onPasteFiles={props.onPasteFiles}
+            onPasteError={props.onPasteError}
+            style={{ flex: 1, flexDirection: 'row', minWidth: 0 }}
           >
-            {composerKit.trackedMentions.length > 0
-              ? composerKit.draftSegments.map((seg, idx) =>
-                  seg.kind === 'mention' ? (
-                    <Text
-                      key={idx}
-                      style={{
-                        fontSize: composerInputMetrics.fontSize,
-                        lineHeight: composerInputMetrics.lineHeight,
-                        ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
-                        fontWeight: '600',
-                      }}
-                    >
-                      {seg.text}
-                    </Text>
-                  ) : (
-                    <Text
-                      key={idx}
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: composerInputMetrics.fontSize,
-                        lineHeight: composerInputMetrics.lineHeight,
-                      }}
-                    >
-                      {seg.text}
-                    </Text>
-                  ),
-                )
-              : null}
-          </TextInput>
+            <TextInput
+              testID="bot.composerInput"
+              ref={inputRef}
+              value={composerKit.trackedMentions.length === 0 ? draft : undefined}
+              onChangeText={(nextText) => {
+                if (Platform.OS === 'ios' && postSendGuardRef.current!.shouldSuppressChange(nextText)) {
+                  inputRef.current?.clear?.();
+                  inputRef.current?.setNativeProps?.({ text: '' });
+                  return;
+                }
+                composerKit.onChangeText(nextText);
+              }}
+              onSelectionChange={(e) => {
+                const { start, end } = e.nativeEvent.selection;
+                composerKit.onSelectionChange(start, end);
+              }}
+              onFocus={() => {
+                postSendGuardRef.current!.disarm();
+                props.onComposerFocusChange(true);
+              }}
+              onBlur={() => props.onComposerFocusChange(false)}
+              multiline
+              placeholder={
+                voiceListening
+                  ? translateMobile(language, 'chatVoiceListening')
+                  : tMobile(language, 'common.composer.placeholder.mobile')
+              }
+              placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+              style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
+            >
+              {composerKit.trackedMentions.length > 0
+                ? composerKit.draftSegments.map((seg, idx) =>
+                    seg.kind === 'mention' ? (
+                      <Text
+                        key={idx}
+                        style={{
+                          fontSize: composerInputMetrics.fontSize,
+                          lineHeight: composerInputMetrics.lineHeight,
+                          ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
+                          fontWeight: '600',
+                        }}
+                      >
+                        {seg.text}
+                      </Text>
+                    ) : (
+                      <Text
+                        key={idx}
+                        style={{
+                          color: theme.colors.text,
+                          fontSize: composerInputMetrics.fontSize,
+                          lineHeight: composerInputMetrics.lineHeight,
+                        }}
+                      >
+                        {seg.text}
+                      </Text>
+                    ),
+                  )
+                : null}
+            </TextInput>
+          </ComposerPasteView>
 
           <Pressable
             testID="bot.voiceButton"
