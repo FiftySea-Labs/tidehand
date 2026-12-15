@@ -68,7 +68,11 @@ import {
   MANAGE_BOT_GROUP_SPEC,
   UPDATE_BOT_SPEC,
 } from '../bot-lifecycle-tools';
-import { CHANNEL_LIST_TARGETS_SPEC, CHANNEL_SEND_MESSAGE_SPEC } from '../channel-outbound-tools';
+import {
+  CHANNEL_LIST_TARGETS_SPEC,
+  CHANNEL_SEND_FILE_SPEC,
+  CHANNEL_SEND_MESSAGE_SPEC,
+} from '../channel-outbound-tools';
 import { appendContextFingerprintStamp } from '../common';
 import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
@@ -403,6 +407,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (!nonOwner && !isGroupChannel && extras?.getChannelBridge?.()) {
           registerSpec(CHANNEL_LIST_TARGETS_SPEC);
           registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+          registerSpec(CHANNEL_SEND_FILE_SPEC);
         }
         if (interactiveOwner) {
           for (const spec of OWNER_BUILTIN_TOOL_MODULES.collectEnabledSpecs(capSnapshot, {
@@ -443,6 +448,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (!nonOwner && extras?.getChannelBridge?.()) {
           registerSpec(CHANNEL_LIST_TARGETS_SPEC);
           registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+          registerSpec(CHANNEL_SEND_FILE_SPEC);
         }
       }
       if (run.request.trigger === 'schedule') {
@@ -480,6 +486,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       if (!nonOwner && extras?.getChannelBridge?.()) {
         registerSpec(CHANNEL_LIST_TARGETS_SPEC);
         registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+        registerSpec(CHANNEL_SEND_FILE_SPEC);
       }
     }
 

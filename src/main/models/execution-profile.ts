@@ -3,6 +3,7 @@ import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, ToolDefinition } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
+import { detectMacosHeadlessChromeShell } from '../capabilities/macos-headless-chrome-guard';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -356,9 +357,21 @@ export function evaluateNativeToolDecision(params: {
   dataRoot?: string;
   /** True only when the native runtime verified an active OS-enforced offline workspace sandbox. */
   osOfflineSandboxActive?: boolean;
+  /** Optional platform override (defaults to `process.platform`, mainly for cross-platform tests). */
+  platform?: NodeJS.Platform;
 }): NativeToolDecision {
-  const { profile, toolName, isWrite, isShell, isUnknownTool, input, command, dataRoot, osOfflineSandboxActive } =
-    params;
+  const {
+    profile,
+    toolName,
+    isWrite,
+    isShell,
+    isUnknownTool,
+    input,
+    command,
+    dataRoot,
+    osOfflineSandboxActive,
+    platform,
+  } = params;
 
   if (profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools || !profile.workspacePath) {
     return { action: 'deny', reason: 'Native CLI tools are disabled in host_controlled_strict mode.' };
@@ -417,6 +430,13 @@ export function evaluateNativeToolDecision(params: {
           reason: `DESKTOP_INPUT_SHELL_BLOCKED: Desktop GUI input automation (${bypass.reason}) is blocked while Computer Use is disabled. Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) to guide the user to enable Computer Use.`,
         };
       }
+    }
+    const headlessChrome = detectMacosHeadlessChromeShell(cmd, platform);
+    if (headlessChrome) {
+      return {
+        action: 'deny',
+        reason: `MACOS_HEADLESS_CHROME_BLOCKED: ${headlessChrome.reason} Use built-in tools instead: html_preview, docs_render_pdf, or browser_screenshot.`,
+      };
     }
     if (profile.denySensitivePaths) {
       if (RUNTIME_TOKEN_SHELL_RE.test(cmd)) {

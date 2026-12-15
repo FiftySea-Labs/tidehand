@@ -82,6 +82,7 @@ import {
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import {
   applySessionMarkRead,
+  applySessionMarkUnread,
   applySessionModelOverride,
   applySessionPinned,
   applySessionPlanMode,
@@ -964,6 +965,7 @@ export function createBots(
     'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
     'conversations.setPinned': (input) => applySessionPinned({ store, getSession, now: nowMs }, input),
     'conversations.markRead': (input) => applySessionMarkRead({ store, getSession }, input),
+    'conversations.markUnread': (input) => applySessionMarkUnread({ store, getSession }, input),
     'conversations.archive': (input) => {
       const updated = changeSession(input, () => ({ archived: true, pinned: false }));
       autoCompactor.resetSessionFailures(updated.id);

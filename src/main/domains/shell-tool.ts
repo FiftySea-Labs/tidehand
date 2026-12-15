@@ -9,6 +9,10 @@ import {
   buildDesktopInputShellBlockedDetails,
   detectDesktopInputShellBypass,
 } from '../capabilities/desktop-input-guard';
+import {
+  buildMacosHeadlessChromeBlockedDetails,
+  detectMacosHeadlessChromeShell,
+} from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -345,6 +349,10 @@ export async function prepareShellExecution(params: {
     if (bypassMatch) {
       throw new HostError('DESKTOP_INPUT_SHELL_BLOCKED', buildDesktopInputShellBlockedDetails(bypassMatch));
     }
+  }
+  const headlessChromeMatch = detectMacosHeadlessChromeShell(command);
+  if (headlessChromeMatch) {
+    throw new HostError('MACOS_HEADLESS_CHROME_BLOCKED', buildMacosHeadlessChromeBlockedDetails(headlessChromeMatch));
   }
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, params.cwd, execution.signal);
   const assessment = assessShellCommand(command, realWorkspace);

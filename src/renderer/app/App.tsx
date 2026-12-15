@@ -765,6 +765,7 @@ export function App() {
         canManage={canCreateInActiveHost}
         canManageFlowGroups={canManageFlowGroupsInActiveHost}
         pinnedKeys={pinnedKeys}
+        waitingKeys={waitingKeys}
         botGroups={activeBotGroups}
         flowGroups={activeFlowGroups}
         bots={() => liveBots.data() ?? []}

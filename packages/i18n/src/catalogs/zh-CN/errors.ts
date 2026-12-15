@@ -52,6 +52,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
     '{prefix}尚未完成连接测试，请在「模型与供应商」中点击测试，或切换已验证可用的模型。',
   'errors.candidate.MODEL_NOT_FOUND': '{prefix}已不在供应商目录中或对应连接已移除，请在设置中重新选择可用模型。',
   'errors.candidate.MODEL_EFFORT_UNAVAILABLE': '{prefix}不支持当前所选的推理强度或极速档位，请调整档位后重试。',
+  'errors.candidate.MODEL_IMAGES_UNSUPPORTED': '{prefix}不支持图片输入。',
   'errors.candidate.default':
     '当前没有可调度的可用模型（可能尚未配置、已停用或认证失效）。请前往「模型与供应商」检查连接状态并重新选择模型。',
   'errors.host.VERSION_CONFLICT': '该项目已变更。请刷新后重试。',
@@ -357,6 +358,14 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MEMORY_RETIRED_USE_RESTORE': '已归档记忆请前往「已归档」列表点击恢复，不可直接切换启用状态。',
   'errors.host.SKILL_EXPORT_EXISTS': '~/.agents/skills 目录中已存在同名技能。',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED': '该技能压缩包包含脚本文件，请确认后再安装。',
+  'errors.host.SKILL_OVERWRITE_REQUIRED': '已存在同名的应用托管技能，请勾选确认覆盖后再安装。',
+  'errors.host.WORKTREE_LOCKED': '该 Git 工作树已被锁定。请先解除锁定或启用强制移除。',
+  'errors.host.GIT_INDEX_LOCKED': 'Git 索引当前处于锁定状态（index.lock）。请等待其他 Git 操作完成或清理残留锁文件。',
+  'errors.host.GIT_HEAD_LOCKED': 'Git HEAD 当前处于锁定状态（HEAD.lock）。请等待其他 Git 操作完成或清理残留锁文件。',
+  'errors.host.MACOS_HEADLESS_CHROME_BLOCKED':
+    '为避免 macOS 焦点抢占与配置冲突，已拦截命令行调用桌面版 Chrome 无头模式，请改用内置预览、PDF 导出或浏览器截图工具。',
+  'errors.host.MODEL_IMAGES_UNSUPPORTED': '当前所选模型不支持图片输入，请切换至支持视觉理解的模型后重试。',
+  'errors.host.CHANNEL_MEDIA_UNSUPPORTED': '该外部 IM 渠道暂不支持发送文件或图片。',
   'errors.host.OS_PERMISSION_REQUIRED': '该操作需要对应的 macOS 系统权限。请在系统设置中授权后重试。',
   'errors.host.CORRUPT_IMAGE_DATA': '该图片文件不完整或像素数据已损坏，无法正常解码显示。',
   'errors.host.PREVIEW_UNSUPPORTED_MIME': '当前文件类型暂不支持安全协议预览。',

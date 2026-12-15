@@ -68,6 +68,8 @@ export interface ZipSkillPreview {
   scriptFiles: string[];
   totalBytes: number;
   contentPreview: string;
+  alreadyExists?: boolean;
+  existingSkillName?: string;
 }
 
 export interface DiscoveredSkill {

@@ -87,6 +87,7 @@ export function MessageItem(props: {
   onToggleShareSelect?: (messageId: string) => void;
   onShareText?: (rawText: string) => void;
   onStartShareImage?: (messageId: string) => void;
+  onStepsCollapse?: () => void;
 }) {
   const { t, language, formatError } = usePreferences();
   const [copied, setCopied] = createSignal(false);
@@ -612,6 +613,7 @@ export function MessageItem(props: {
                 run={props.run}
                 active={Boolean(props.streaming)}
                 hasFinalText={props.streaming ? Boolean(props.message.text.trim()) : undefined}
+                onCollapse={props.onStepsCollapse}
               />
               <Show
                 when={hasVisibleBodyText()}

@@ -689,6 +689,7 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    let stderrTruncated = false;
     let stdoutOverflow = false;
     let timedOut = false;
     let aborted = false;
@@ -749,6 +750,9 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
     child.stderr?.on('data', (chunk: Buffer) => {
       if (chunk.length === 0) return;
       if (chunk.length >= MAX_CHECK_SCRIPT_STDERR_BYTES) {
+        if (stderrBytes > 0 || chunk.length > MAX_CHECK_SCRIPT_STDERR_BYTES) {
+          stderrTruncated = true;
+        }
         stderrChunks.length = 0;
         stderrChunks.push(chunk.subarray(chunk.length - MAX_CHECK_SCRIPT_STDERR_BYTES));
         stderrBytes = MAX_CHECK_SCRIPT_STDERR_BYTES;
@@ -757,6 +761,7 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
       stderrChunks.push(chunk);
       stderrBytes += chunk.length;
       while (stderrBytes > MAX_CHECK_SCRIPT_STDERR_BYTES && stderrChunks.length > 0) {
+        stderrTruncated = true;
         const excess = stderrBytes - MAX_CHECK_SCRIPT_STDERR_BYTES;
         const head = stderrChunks[0]!;
         if (head.length <= excess) {
@@ -789,7 +794,14 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
       if (settled) return;
       settled = true;
       cleanup();
-      const stderrText = extractCheckScriptErrorSummary(Buffer.concat(stderrChunks).toString('utf8'), 300);
+      let rawStderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (stderrTruncated) {
+        const firstNewline = rawStderr.indexOf('\n');
+        if (firstNewline >= 0 && firstNewline + 1 < rawStderr.length) {
+          rawStderr = rawStderr.slice(firstNewline + 1);
+        }
+      }
+      const stderrText = extractCheckScriptErrorSummary(rawStderr, 300);
       if (timedOut) {
         resolveResult({
           shouldRun: true,

@@ -16,6 +16,7 @@ export interface EntityActionMenuProps {
   target: EntityActionTarget;
   anchor: { x: number; y: number };
   sourceSessionId?: string;
+  hasPendingDecision?: boolean;
   onClose: () => void;
 }
 
@@ -238,6 +239,22 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
   const availableGroups = () => (props.target.kind === 'flow' ? actions.flowGroups() : actions.botGroups());
   const canStartGroupChat = () =>
     props.target.kind === 'bot' && !isArchived() && actions.bots().filter((b) => !b.archived).length >= 2;
+  const hasPendingDecision = () =>
+    Boolean(props.hasPendingDecision || actions.hasPendingDecision(props.target.kind, props.target.id));
+  const canMarkUnread = () => {
+    if (isArchived() || hasPendingDecision()) return false;
+    if (props.target.kind === 'bot') {
+      const bot = targetBot();
+      if (!bot || (bot.unreadCount ?? 0) > 0) return false;
+      return Boolean(bot.lastMessagePreview || props.sourceSessionId);
+    }
+    if (props.target.kind === 'group') {
+      const gc = targetGroupChat();
+      if (!gc || (gc.unreadCount ?? 0) > 0) return false;
+      return Boolean(gc.lastMessagePreview || props.sourceSessionId);
+    }
+    return false;
+  };
 
   return (
     <Portal>
@@ -264,6 +281,25 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
           >
             <Icon name="pin" size="sm" filled={isPinned()} />
             <span>{isPinned() ? t('common.action.unpin') : t('desktop.nav.pinToTop')}</span>
+          </button>
+        </Show>
+
+        {/* 1b. Mark as unread (settled read BOT or Group Chat without pending decision) */}
+        <Show when={canMarkUnread()}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onPointerEnter={handleSiblingPointerEnter}
+            onClick={() => {
+              if (props.target.kind === 'bot' || props.target.kind === 'group') {
+                actions.markUnread(props.target.kind, props.target.id, props.sourceSessionId);
+              }
+              props.onClose();
+            }}
+          >
+            <Icon name="inbox" size="sm" />
+            <span>{t('desktop.nav.markAsUnread')}</span>
           </button>
         </Show>
 

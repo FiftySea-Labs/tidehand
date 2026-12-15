@@ -8,6 +8,7 @@ import {
   ensureBackgroundFocusEmulation,
   normalizeBrowserKey,
   waitTwoAnimationFrames,
+  type FocusEmulationSessionMap,
 } from '../background-input';
 import { detectPageSignals, inspectNavigationUrl, type SecretTaintTracker } from '../safety';
 import type { BrowserActAction, BrowserRunContext, ResolvedBrowserProfile } from '../types';
@@ -22,7 +23,7 @@ import { ACTION_TIMEOUT_MS, MAX_SNAPSHOT_CHARS, NAV_TIMEOUT_MS, type ProfileRunt
 
 export interface BrowserPageToolsDeps {
   profileRoot: string;
-  focusEmulatedPages: WeakSet<object>;
+  focusEmulatedPages: FocusEmulationSessionMap;
   taint: SecretTaintTracker;
   effectiveAllowlist: (profile: ResolvedBrowserProfile) => string[];
   trackPage: (sess: ProfileRuntimeSession, page: Page) => string;

@@ -8,6 +8,9 @@ import { validateBrowserUrl } from './safety';
  */
 
 export const UNSENT_DRAFT_PROBE_TIMEOUT_MS = 400;
+export const TIDEHAND_DRAFT_PROBE_WORLD_ID = 947;
+
+const lastKnownUnsentDraftByContents = new WeakMap<object, boolean>();
 
 export function escapeBrowserChromeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -169,27 +172,57 @@ export const UNSENT_FORM_DRAFT_PROBE_SCRIPT = `(() => {
   return false;
 })()`;
 
+export interface DraftProbeWebContentsLike {
+  isDestroyed: () => boolean;
+  executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
+  executeJavaScriptInIsolatedWorld?: (
+    worldId: number,
+    scripts: Array<{ code: string }>,
+    userGesture?: boolean,
+  ) => Promise<unknown>;
+}
+
 /**
- * Probes a tab's `webContents` with a short timeout to see if it holds unsent user drafts.
- * Fails open (`false`) on timeout or error so hung pages never block idle tab reclamation.
+ * Probes a tab's `webContents` in an isolated V8 world with a short timeout to see if it holds
+ * unsent user drafts. Caches the last known good probe result so throttled/timed-out pages retain
+ * their prior draft protection state rather than silently dropping drafts.
  */
 export async function probeWebContentsHasUnsentDraft(
-  webContents: Pick<Electron.WebContents, 'isDestroyed' | 'executeJavaScript'> | undefined,
+  webContents: DraftProbeWebContentsLike | undefined,
   timeoutMs = UNSENT_DRAFT_PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
   if (!webContents || webContents.isDestroyed()) return false;
+  const cached = lastKnownUnsentDraftByContents.get(webContents) ?? false;
+  const TIMEOUT_SENTINEL = Symbol('draft_probe_timeout');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const evalPromise =
+      typeof webContents.executeJavaScriptInIsolatedWorld === 'function'
+        ? Promise.resolve(
+            webContents.executeJavaScriptInIsolatedWorld(
+              TIDEHAND_DRAFT_PROBE_WORLD_ID,
+              [{ code: UNSENT_FORM_DRAFT_PROBE_SCRIPT }],
+              false,
+            ),
+          )
+        : Promise.resolve(webContents.executeJavaScript(UNSENT_FORM_DRAFT_PROBE_SCRIPT, false));
+
     const result = await Promise.race<unknown>([
-      Promise.resolve(webContents.executeJavaScript(UNSENT_FORM_DRAFT_PROBE_SCRIPT, true)).catch(() => false),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs);
+      evalPromise.catch(() => TIMEOUT_SENTINEL),
+      new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
         timer.unref?.();
       }),
     ]);
-    return result === true;
+    if (result === TIMEOUT_SENTINEL) {
+      return cached;
+    }
+    const hasDraft = result === true;
+    lastKnownUnsentDraftByContents.set(webContents, hasDraft);
+    return hasDraft;
   } catch {
-    return false;
+    // Preserve last known draft state when evaluation throws unexpectedly.
+    return cached;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }

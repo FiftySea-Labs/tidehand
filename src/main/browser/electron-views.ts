@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { BrowserTabSummary, BrowserTakeoverState, BrowserWindowController, ResolvedBrowserProfile } from './types';
+import { throttleIdleLiveViewEntry } from './background-input';
 import type { NormalizedImportCookie } from './cookie-import';
 import {
   BrowserHintRequests,
@@ -880,16 +881,12 @@ export function createElectronBrowserController(options?: {
         if (disposed || !views.has(entry.tabId) || isActiveVisibleEntry(entry)) continue;
         if (now - entry.lastUsedAt >= IDLE_EVICT_MS && entry.sessions.size === 0) {
           await evictEntryToDormant(entry);
-        } else if (
-          now - entry.lastUsedAt >= IDLE_THROTTLE_MS &&
-          !entry.throttled &&
-          !entry.view.webContents.isDestroyed()
-        ) {
-          entry.hasUnsentDraft = await probeWebContentsHasUnsentDraft(entry.view.webContents);
-          if (!disposed && views.has(entry.tabId) && !entry.view.webContents.isDestroyed()) {
-            entry.throttled = true;
-            entry.view.webContents.setBackgroundThrottling(true);
-          }
+        } else {
+          await throttleIdleLiveViewEntry(entry, {
+            idleThrottleMs: IDLE_THROTTLE_MS,
+            isEligible: () => !disposed && views.has(entry.tabId) && !isActiveVisibleEntry(entry),
+            probeUnsentDraft: probeWebContentsHasUnsentDraft,
+          });
         }
       }
     } finally {

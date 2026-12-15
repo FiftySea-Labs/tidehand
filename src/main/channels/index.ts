@@ -2,7 +2,7 @@ import { HostError, type Data, type Handlers, type Run, type Runs, type Store } 
 import { STORE_TABLES } from '../../shared/store-tables';
 import { bool, digest, id, object, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
-import type { ChannelBridge, ChannelOutboundTarget } from '../domains/channel-outbound-tools';
+import type { ChannelBridge } from '../domains/channel-outbound-tools';
 import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   buildDefaultChannelDriver,
@@ -10,7 +10,6 @@ import {
   formatInboundMediaFailureNotice,
   formatPlatformMediaLimitLabel,
   formatQuotedChannelPrompt,
-  listConnectedChannelOutboundTargets,
   parseChannelGroupOverrides,
   parseChannelStringList,
   resolveOutboundMediaLimitBytes,
@@ -34,6 +33,7 @@ import { FeishuQrRegistrationManager } from './feishu-registration';
 import { deliverImInputAttention, sendChannelMedia, sendChannelText } from './input-delivery';
 import { isSensitiveAttentionForIm, NumericInteractionRouter } from './numeric-interactions';
 import { formatImFailureNotice } from './offline-error-helpers';
+import { createChannelOutboundBridge } from './outbound-bridge';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
 import {
@@ -1473,42 +1473,14 @@ export function createChannels(
     sameOriginGuard.trackRun(sessionId, runId);
   }
 
-  const outboundBridge: ChannelBridge = {
-    listTargets(): ChannelOutboundTarget[] {
-      return listConnectedChannelOutboundTargets(store.list<ChannelRecord>(table), new Set(liveDrivers.keys()));
-    },
-    async sendText(params) {
-      const ch = get(params.channelId);
-      if (!ch.enabled) throw new HostError('CHANNEL_DISABLED');
-      const driver = liveDrivers.get(ch.id);
-      if (!driver || ch.status !== 'connected') throw new HostError('CHANNEL_NOT_CONNECTED');
-      const safeText = redactForChannel(ch.id, params.text);
-      const sent = await driver.sendText(
-        params.chatId,
-        safeText,
-        undefined,
-        params.threadId ? { threadId: params.threadId } : undefined,
-      );
-      const messageId =
-        sent && typeof sent === 'object' && 'messageId' in sent && typeof sent.messageId === 'string'
-          ? sent.messageId
-          : undefined;
-      store.put(deliveriesTable, {
-        id: id(),
-        channelId: ch.id,
-        chatId: params.chatId,
-        runId: params.runId,
-        messageId,
-        deliveredAt: Date.now(),
-      });
-      return {
-        delivered: true,
-        channelId: ch.id,
-        chatId: params.chatId,
-        ...(messageId ? { messageId } : {}),
-      };
-    },
-  };
+  const outboundBridge: ChannelBridge = createChannelOutboundBridge({
+    store,
+    table,
+    deliveriesTable,
+    liveDrivers,
+    getChannel: get,
+    redactForChannel,
+  });
 
   return {
     handlers,

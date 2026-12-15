@@ -16,6 +16,11 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
+import {
+  clearManualMarkUnreadSuppression,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
@@ -65,6 +70,12 @@ import {
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
+import {
+  createBotOlderPagesReclaim,
+  hasNonCollapsedWindowSelection,
+  isUncertainSteerError,
+  observeHostWidth,
+} from './page/older-pages-reclaim';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
@@ -83,13 +94,6 @@ import type {
 } from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
-
-const UNCERTAIN_STEER_ERROR_RE =
-  /^(?:TRANSPORT_(?:CLOSED|ABORTED|DISCONNECTED)|SESSION_CLOSED|RPC_TIMEOUT|TIMEOUT|REMOTE_RESULT_UNKNOWN|HOST_OFFLINE|REMOTE_(?:HOST_)?OFFLINE|RELAY_UNAVAILABLE|NETWORK_ERROR|SOCKET_CLOSED|CONNECTION_(?:CLOSED|LOST)|DISCONNECTED|RECONNECTING|NOT_CONNECTED|SERVICE_UNAVAILABLE|UNAVAILABLE|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)$/;
-const isUncertainSteerError = (err: unknown): boolean => {
-  const code = err instanceof HostFailure ? err.code : (err as { code?: unknown } | null)?.code;
-  return typeof code !== 'string' || !code.trim() || UNCERTAIN_STEER_ERROR_RE.test(code.trim().toUpperCase());
-};
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t } = usePreferences();
@@ -186,8 +190,20 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   let innerScroll: HTMLDivElement | undefined;
   let outerStage: HTMLDivElement | undefined;
   let innerStage: HTMLDivElement | undefined;
-  const scrollController = createChatScrollController();
-  onCleanup(() => scrollController.dispose());
+  const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
+  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  const olderReclaim = createBotOlderPagesReclaim(
+    () => scroll,
+    () => {
+      setOlder([]);
+      setOlderCursor(undefined);
+    },
+    (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+  );
+  onCleanup(() => {
+    olderReclaim.dispose();
+    scrollController.dispose();
+  });
   let input: HTMLElement | undefined;
   let findInput: HTMLInputElement | undefined;
   let _mainHostEl: HTMLElement | undefined;
@@ -210,25 +226,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
-  // Measure available workspace width so split view strictly enforces the >= 1040px gate.
-  let mainHostObserver: ResizeObserver | undefined;
-  onCleanup(() => {
-    mainHostObserver?.disconnect();
-    mainHostObserver = undefined;
-  });
-
+  let stopHostWidthObserver: (() => void) | undefined;
+  onCleanup(() => stopHostWidthObserver?.());
   function bindMainHost(el: HTMLElement) {
     _mainHostEl = el;
-    mainHostObserver?.disconnect();
-    mainHostObserver = undefined;
-    const target = el.parentElement ?? el;
-    setWorkspaceWidth(target.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return;
-    mainHostObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? target.clientWidth;
-      setWorkspaceWidth(Math.round(width));
-    });
-    mainHostObserver.observe(target);
+    stopHostWidthObserver?.();
+    stopHostWidthObserver = observeHostWidth(el, setWorkspaceWidth);
   }
 
   // Consume any diagnosis draft staged from Run Detail when opening or switching to this BOT.
@@ -587,9 +590,22 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const interimLen = interim().length;
       const run = activeRun();
       const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
+      olderReclaim.sync({
+        olderCount: older().length,
+        totalMessageCount: items.length,
+        isPinnedAtBottom: pinnedAtBottom(),
+        hasActiveRun: Boolean(run),
+        loadingOlder: loadOlder.pending(),
+        hasJumpOrSearchHighlight: Boolean(findOpen() || activeMatchId()),
+        hasReplyQuote: Boolean(replyTo()),
+        shareSelectMode: share.selectMode(),
+        hasActiveTextSelection: hasNonCollapsedWindowSelection(),
+      });
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
+        streaming: Boolean(run || interimLen > 0),
+        turnId: lastUserMessageId(),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,
@@ -645,32 +661,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   }
 
   const windowFocused = useDocumentVisibleFocused();
-
-  // Automatically mark unread completed conversations as read when opened/viewed
-  // while the window is visible and actively focused.
-  createEffect(
-    () => {
-      const cur = session();
-      const hasUnreadMessage = Boolean(
-        cur?.lastAssistantMessageAt && (!cur.lastReadAt || cur.lastAssistantMessageAt > cur.lastReadAt),
-      );
-      const unread =
-        typeof cur?.runtimeSummary?.hasUnreadMessage === 'boolean'
-          ? cur.runtimeSummary.hasUnreadMessage
-          : Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage;
-      return {
-        sid: selected(),
-        unread,
-        active: windowFocused(),
-      };
-    },
-    ({ sid, unread, active }) => {
-      if (!sid || !unread || !active) return;
-      void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })
-        .then(() => refreshHostViews())
-        .catch(() => {});
-    },
-  );
+  useForegroundAutoMarkRead({
+    kind: 'bot',
+    entityId: () => props.bot.id,
+    sessionId: selected,
+    unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
+    latestReplyAt: () => session()?.lastAssistantMessageAt,
+    windowFocused,
+  });
 
   function togglePlanMode() {
     const sid = selected();
@@ -723,6 +721,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       },
       (result) => {
         succeeded = true;
+        if (result.sessionId) {
+          clearManualMarkUnreadSuppression('bot', props.bot.id, result.sessionId);
+        }
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
@@ -1137,6 +1138,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onNotice={showNotice}
         needsModelSetup={needsModelSetup()}
         share={share}
+        onStepsCollapse={() => scrollController.restoreFollowTailIfAtBottom()}
       />
     </>
   );
@@ -1260,6 +1262,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <BotInspectorActions
               bot={props.bot}
               sessionId={session()?.id}
+              hasPendingDecision={
+                botLiveState() === 'waiting' ||
+                hasScopedPendingAttention(liveAttentions.data(), runs.data() ?? [], { botId: props.bot.id })
+              }
               rightRailMode={rightRailMode()}
               inspectorSubpage={inspectorSubpage()}
               menuAnchor={inspectorMenuAnchor()}

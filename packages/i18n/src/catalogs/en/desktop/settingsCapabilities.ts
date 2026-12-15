@@ -283,6 +283,9 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.zipContainsScriptsWarning':
     'This archive includes {count} script file(s). Review the contents before installing.',
   'desktop.settingsCapabilities.zipConfirmScripts': 'I reviewed the script files and want to install this skill',
+  'desktop.settingsCapabilities.zipAlreadyExistsWarning':
+    'A managed skill named "{name}" already exists. Installing will replace its files.',
+  'desktop.settingsCapabilities.zipConfirmOverwrite': 'Overwrite existing skill',
   'desktop.settingsCapabilities.sharedHomeSyncTitle': 'Auto-sync ~/.agents/skills (read-only)',
   'desktop.settingsCapabilities.sharedHomeSyncActive': 'Syncing {count} skill(s) from ~/.agents/skills (read-only)',
   'desktop.settingsCapabilities.sharedHomeSyncHint':

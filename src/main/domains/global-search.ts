@@ -16,6 +16,8 @@ import { integer, optionalText, text } from './common';
 
 export type GlobalSearchResultKind = 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory';
 
+export type GlobalSearchArchiveFilter = 'active' | 'archived' | 'all';
+
 export interface GlobalSearchHit {
   kind: GlobalSearchResultKind;
   id: string;
@@ -26,7 +28,24 @@ export interface GlobalSearchHit {
   groupChatId?: string;
   sessionId?: string;
   messageId?: string;
+  archived?: boolean;
   updatedAt?: number;
+}
+
+function resolveArchiveFilter(input: Record<string, unknown>): GlobalSearchArchiveFilter {
+  const raw = input.includeArchived;
+  if (raw === 'only' || raw === 'archived') return 'archived';
+  if (raw === true || raw === 'all') return 'all';
+  if (input.archiveFilter === 'archived' || input.archiveFilter === 'all' || input.archiveFilter === 'active') {
+    return input.archiveFilter;
+  }
+  return 'active';
+}
+
+function matchesArchiveFilter(isArchived: boolean, filter: GlobalSearchArchiveFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'archived') return isArchived;
+  return !isArchived;
 }
 
 function buildSnippet(source: string, query: string, maxLen = 140): string {
@@ -51,12 +70,16 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
     'search.global': (input) => {
       const query = text(input.query, 'query', 200).trim();
       const limit = input.limit === undefined ? 24 : integer(input.limit, 'limit', 1, 60);
+      const archiveFilter = resolveArchiveFilter(input);
       const principalId = optionalText(input.principalId, 'principalId', 128);
       const policy = principalId && aclStore ? aclStore.resolvePolicy(principalId) : undefined;
       const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
 
       const rawHits = store.searchGlobal
-        ? store.searchGlobal(query, nonOwner ? Math.min(400, limit * 10) : Math.min(100, limit * 3))
+        ? store.searchGlobal(
+            query,
+            nonOwner || archiveFilter !== 'active' ? Math.min(400, limit * 10) : Math.min(100, limit * 3),
+          )
         : [];
 
       const botCache = new Map<string, Item | undefined>();
@@ -65,15 +88,21 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         return botCache.get(botId);
       };
 
-      const canSeeBot = (botId: string): boolean => {
+      const canAccessBotAcl = (botId: string): boolean => {
         const bot = getBot(botId);
-        if (!bot || bot.archived === true) return false;
+        if (!bot) return false;
         if (!nonOwner || !policy) return true;
         return isBotReadable(getBotGrantMode(policy, botId));
       };
 
+      const canSeeBot = (botId: string): boolean => {
+        if (!canAccessBotAcl(botId)) return false;
+        const bot = getBot(botId);
+        return matchesArchiveFilter(bot?.archived === true, archiveFilter);
+      };
+
       const canSeeFlow = (flow: Item): boolean => {
-        if (flow.archived === true) return false;
+        if (!matchesArchiveFilter(flow.archived === true, archiveFilter)) return false;
         if (!nonOwner || !policy) return true;
         return getFlowGrantMode(policy, flow.id) !== 'none';
       };
@@ -87,7 +116,8 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         Item & { name?: string; instructions?: string; memberBotIds?: string[]; archived?: boolean; updatedAt?: number }
       >('group_chats')) {
         if (hits.length >= limit) break;
-        if (gc.archived === true) continue;
+        const gcArchived = gc.archived === true;
+        if (!matchesArchiveFilter(gcArchived, archiveFilter)) continue;
         if (nonOwner && policy) {
           if (!isGroupReadable(getGroupGrantMode(policy, gc.id))) continue;
           const visibleMembers = filterAuthorizedGroupMembers(
@@ -110,6 +140,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           snippet: buildSnippet(instructions, query),
           path: `groups/${gc.id}`,
           groupChatId: gc.id,
+          ...(gcArchived ? { archived: true } : {}),
           updatedAt: typeof gc.updatedAt === 'number' ? gc.updatedAt : undefined,
         });
       }
@@ -119,6 +150,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         const body = row.body;
         if (row.scope === 'bots') {
           if (!canSeeBot(row.id)) continue;
+          const botArchived = body.archived === true;
           const name = String(body.name ?? '');
           const summary = String(body.summary ?? '');
           if (nonOwner && !name.toLowerCase().includes(lowerQuery) && !summary.toLowerCase().includes(lowerQuery)) {
@@ -134,10 +166,12 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             snippet: buildSnippet(nonOwner ? summary : String(body.summary ?? body.role ?? ''), query),
             path: `bots/${row.id}`,
             botId: row.id,
+            ...(botArchived ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
         } else if (row.scope === 'flows') {
           if (!canSeeFlow(body)) continue;
+          const flowArchived = body.archived === true;
           const key = `flow:${row.id}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -147,11 +181,15 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             title: String(body.name ?? row.id),
             snippet: buildSnippet(String(body.goal ?? ''), query),
             path: `flows/${row.id}`,
+            ...(flowArchived ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
         } else if (row.scope === 'bot_sessions') {
           const botId = typeof body.botId === 'string' ? body.botId : '';
-          if (!botId || !canSeeBot(botId) || body.archived === true) continue;
+          if (!botId || !canAccessBotAcl(botId)) continue;
+          const bot = getBot(botId);
+          const sessionArchived = body.archived === true || bot?.archived === true;
+          if (!matchesArchiveFilter(sessionArchived, archiveFilter)) continue;
           if (
             nonOwner &&
             policy &&
@@ -163,7 +201,6 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           ) {
             continue;
           }
-          const bot = getBot(botId);
           const key = `session:${row.id}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -175,19 +212,22 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             path: `bots/${botId}`,
             botId,
             sessionId: row.id,
+            ...(sessionArchived ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
         } else if (row.scope === 'messages') {
           const botId = typeof body.botId === 'string' ? body.botId : '';
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-          if (!botId || !sessionId || !canSeeBot(botId)) continue;
+          if (!botId || !sessionId || !canAccessBotAcl(botId)) continue;
           const session = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
             'bot_sessions',
             sessionId,
           );
-          if (!session || session.archived === true) continue;
-          if (nonOwner && policy && !canAccessSession(policy, getBotGrantMode(policy, botId), session)) continue;
+          if (!session) continue;
           const bot = getBot(botId);
+          const msgArchived = session.archived === true || bot?.archived === true;
+          if (!matchesArchiveFilter(msgArchived, archiveFilter)) continue;
+          if (nonOwner && policy && !canAccessSession(policy, getBotGrantMode(policy, botId), session)) continue;
           const key = `message:${row.id}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -200,10 +240,11 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             botId,
             sessionId,
             messageId: row.id,
+            ...(msgArchived ? { archived: true } : {}),
             updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,
           });
         } else if (row.scope === 'schedules') {
-          if (nonOwner) continue;
+          if (nonOwner || archiveFilter === 'archived') continue;
           const key = `schedule:${row.id}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -230,10 +271,12 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             snippet: buildSnippet(String(body.text ?? ''), query),
             path: `bots/${botId}`,
             botId,
+            ...(bot?.archived === true ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
         } else if (row.scope === 'group_chats') {
-          if (body.archived === true) continue;
+          const gcArchived = body.archived === true;
+          if (!matchesArchiveFilter(gcArchived, archiveFilter)) continue;
           if (nonOwner && policy) {
             if (!isGroupReadable(getGroupGrantMode(policy, row.id))) continue;
             const visibleMembers = filterAuthorizedGroupMembers(
@@ -253,6 +296,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             snippet: buildSnippet(String(body.instructions ?? ''), query),
             path: `groups/${row.id}`,
             groupChatId: row.id,
+            ...(gcArchived ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
         } else if (row.scope === 'group_messages') {
@@ -263,11 +307,13 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             'group_chats',
             groupChatId,
           );
-          if (!gc || gc.archived === true) continue;
+          if (!gc) continue;
           const session = store.get<
             Item & { title?: string; archived?: boolean; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
           >('group_sessions', groupSessionId);
-          if (!session || session.archived === true) continue;
+          if (!session) continue;
+          const gmArchived = gc.archived === true || session.archived === true;
+          if (!matchesArchiveFilter(gmArchived, archiveFilter)) continue;
           if (nonOwner && policy) {
             const groupMode = getGroupGrantMode(policy, groupChatId);
             if (!isGroupReadable(groupMode)) continue;
@@ -301,6 +347,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             groupChatId,
             sessionId: groupSessionId,
             messageId: row.id,
+            ...(gmArchived ? { archived: true } : {}),
             updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,
           });
         }

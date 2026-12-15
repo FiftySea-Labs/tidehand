@@ -88,6 +88,7 @@ export function MessageSteps(props: {
   stepResults?: Record<string, StepOutcomeRecord>;
   defaultOpen?: boolean;
   hideRunDetailsLink?: boolean;
+  onCollapse?: () => void;
 }) {
   const { t, language } = usePreferences();
   const [userOverride, setUserOverride] = createSignal<StepsDisclosureOverride>(
@@ -118,6 +119,21 @@ export function MessageSteps(props: {
       isLiveThinking: isLiveThinking(),
     }),
   );
+
+  // Notify parent scroll controller whenever an expanded reasoning/steps rail collapses
+  // so near-bottom readers cleanly re-engage follow-tail after layout shrinks.
+  let wasOpen = false;
+  let collapseRafId: number | undefined;
+  createEffect(open, (nextOpen) => {
+    if (wasOpen && !nextOpen && props.onCollapse) {
+      if (collapseRafId !== undefined) cancelAnimationFrame(collapseRafId);
+      collapseRafId = requestAnimationFrame(() => {
+        collapseRafId = undefined;
+        props.onCollapse?.();
+      });
+    }
+    wasOpen = nextOpen;
+  });
 
   // Reset manual disclosure override only when switching away from a previous run ID.
   // Same-run streaming updates produce new `props.run` object references and must not
@@ -193,6 +209,7 @@ export function MessageSteps(props: {
 
   onCleanup(() => {
     if (rafId !== undefined) cancelAnimationFrame(rafId);
+    if (collapseRafId !== undefined) cancelAnimationFrame(collapseRafId);
     if (tickerTimer) clearTimeout(tickerTimer);
   });
 

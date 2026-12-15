@@ -16,3 +16,13 @@ export function isStaticSvgMarkup(code: string): boolean {
   if (/\b(?:xlink:)?href\s*=\s*["']\s*https?:/i.test(trimmed)) return false;
   return true;
 }
+
+/**
+ * Detects whether an SVG adapts to dark/light themes via `currentColor` or
+ * `prefers-color-scheme` CSS media queries. Static SVGs without these hints typically
+ * assume a light canvas and benefit from a subtle light inner backdrop in dark mode.
+ */
+export function isThemeAwareSvgMarkup(code: string): boolean {
+  if (!code) return false;
+  return /\bcurrentColor\b/i.test(code) || /prefers-color-scheme\s*:/i.test(code);
+}

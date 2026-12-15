@@ -77,9 +77,13 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
   const [name, setName] = createSignal('');
   const [preview, setPreview] = createSignal<ZipSkillPreview>();
   const [confirmScripts, setConfirmScripts] = createSignal(false);
+  const [confirmOverwrite, setConfirmOverwrite] = createSignal(false);
+  const [overwriteRequired, setOverwriteRequired] = createSignal(false);
   const [loadingPreview, setLoadingPreview] = createSignal(false);
   const [installing, setInstalling] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
+
+  const needsOverwrite = () => Boolean(preview()?.alreadyExists || overwriteRequired());
 
   createEffect(
     () => zipPath().trim(),
@@ -87,6 +91,8 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
       setError(undefined);
       setPreview(undefined);
       setConfirmScripts(false);
+      setConfirmOverwrite(false);
+      setOverwriteRequired(false);
       if (!path) return;
       let cancelled = false;
       setLoadingPreview(true);
@@ -118,11 +124,17 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
         path: zipPath().trim(),
         ...(name().trim() ? { name: name().trim() } : {}),
         confirmScripts: current.scriptFiles.length === 0 ? true : confirmScripts(),
+        ...(needsOverwrite() && confirmOverwrite() ? { overwrite: true } : {}),
       });
       refreshHostViews();
       props.onInstalled();
       props.onClose();
     } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'SKILL_OVERWRITE_REQUIRED') {
+        setOverwriteRequired(true);
+        setConfirmOverwrite(false);
+      }
       setError(err);
     } finally {
       setInstalling(false);
@@ -133,6 +145,7 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
     const current = preview();
     if (!current || installing()) return false;
     if (current.scriptFiles.length > 0 && !confirmScripts()) return false;
+    if (needsOverwrite() && !confirmOverwrite()) return false;
     return true;
   };
 
@@ -167,6 +180,23 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
                   {(file) => <code class="skill-companion-chip">{file}</code>}
                 </For>
               </div>
+              <Show when={needsOverwrite()}>
+                <div class="skill-script-warning">
+                  <Icon name="alertCircle" size="sm" />
+                  <div class="skill-script-warning-body">
+                    <strong>
+                      {t('desktop.settingsCapabilities.zipAlreadyExistsWarning', {
+                        name: info().existingSkillName || info().name || info().slug,
+                      })}
+                    </strong>
+                    <CheckField
+                      label={t('desktop.settingsCapabilities.zipConfirmOverwrite')}
+                      checked={confirmOverwrite()}
+                      onChange={setConfirmOverwrite}
+                    />
+                  </div>
+                </div>
+              </Show>
               <Show when={info().scriptFiles.length > 0}>
                 <div class="skill-script-warning">
                   <Icon name="alertCircle" size="sm" />

@@ -41,49 +41,107 @@ export function chromiumBinaryCandidates(
   ];
 }
 
-export function detectLocalChromiumBinary(): string | null {
-  for (const candidate of chromiumBinaryCandidates()) {
-    if (existsSync(candidate)) return candidate;
+export interface DetectLocalChromiumOptions {
+  /** When true on macOS, prefer Playwright headless shell / Chrome for Testing over desktop `.app` Chrome. */
+  headless?: boolean;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  pwCacheDir?: string;
+  candidates?: readonly string[];
+}
+
+function defaultPlaywrightCacheDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
+  if (platform === 'darwin') return join(homedir(), 'Library', 'Caches', 'ms-playwright');
+  if (platform === 'win32') {
+    return join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'ms-playwright');
   }
-  const pwCache =
-    process.platform === 'darwin'
-      ? join(homedir(), 'Library', 'Caches', 'ms-playwright')
-      : process.platform === 'win32'
-        ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'ms-playwright')
-        : join(homedir(), '.cache', 'ms-playwright');
-  if (existsSync(pwCache)) {
-    try {
-      const dirs = readdirSync(pwCache)
-        .filter((name) => name.startsWith('chromium-'))
-        .sort()
-        .reverse();
-      for (const dir of dirs) {
+  return join(homedir(), '.cache', 'ms-playwright');
+}
+
+function findPlaywrightChromiumBinary(
+  pwCache: string,
+  platform: NodeJS.Platform,
+  preferHeadlessShell: boolean,
+): string | null {
+  if (!existsSync(pwCache)) return null;
+  try {
+    const entries = readdirSync(pwCache).sort().reverse();
+    if (preferHeadlessShell) {
+      const headlessDirs = entries.filter((name) => name.startsWith('chromium_headless_shell-'));
+      for (const dir of headlessDirs) {
         const candidates =
-          process.platform === 'darwin'
+          platform === 'darwin'
             ? [
-                join(
-                  pwCache,
-                  dir,
-                  'chrome-mac-arm64',
-                  'Google Chrome for Testing.app',
-                  'Contents',
-                  'MacOS',
-                  'Google Chrome for Testing',
-                ),
-                join(pwCache, dir, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+                join(pwCache, dir, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+                join(pwCache, dir, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+                join(pwCache, dir, 'chrome-mac', 'headless_shell'),
               ]
-            : process.platform === 'win32'
-              ? [join(pwCache, dir, 'chrome-win', 'chrome.exe')]
-              : [join(pwCache, dir, 'chrome-linux', 'chrome')];
+            : platform === 'win32'
+              ? [join(pwCache, dir, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe')]
+              : [join(pwCache, dir, 'chrome-headless-shell-linux64', 'chrome-headless-shell')];
         for (const bin of candidates) {
           if (existsSync(bin)) return bin;
         }
       }
-    } catch {
-      // Ignore unreadable Playwright cache.
     }
+
+    const chromiumDirs = entries.filter((name) => name.startsWith('chromium-'));
+    for (const dir of chromiumDirs) {
+      const candidates =
+        platform === 'darwin'
+          ? [
+              join(
+                pwCache,
+                dir,
+                'chrome-mac-arm64',
+                'Google Chrome for Testing.app',
+                'Contents',
+                'MacOS',
+                'Google Chrome for Testing',
+              ),
+              join(
+                pwCache,
+                dir,
+                'chrome-mac-x64',
+                'Google Chrome for Testing.app',
+                'Contents',
+                'MacOS',
+                'Google Chrome for Testing',
+              ),
+              join(pwCache, dir, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+            ]
+          : platform === 'win32'
+            ? [join(pwCache, dir, 'chrome-win', 'chrome.exe')]
+            : [join(pwCache, dir, 'chrome-linux', 'chrome')];
+      for (const bin of candidates) {
+        if (existsSync(bin)) return bin;
+      }
+    }
+  } catch {
+    // Ignore unreadable Playwright cache.
   }
   return null;
+}
+
+export function detectLocalChromiumBinary(options?: DetectLocalChromiumOptions): string | null {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const pwCache = options?.pwCacheDir ?? defaultPlaywrightCacheDir(platform, env);
+  const preferHeadlessShell = options?.headless === true;
+
+  // On macOS headless invocations, prefer Playwright's dedicated headless shell or
+  // Chrome for Testing over user-installed `.app` bundles to avoid Dock bounces and profile lock races.
+  if (platform === 'darwin' && preferHeadlessShell) {
+    const pwHeadless = findPlaywrightChromiumBinary(pwCache, platform, true);
+    if (pwHeadless) return pwHeadless;
+  }
+
+  const systemCandidates = options?.candidates ?? chromiumBinaryCandidates(platform, env);
+  for (const candidate of systemCandidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  return findPlaywrightChromiumBinary(pwCache, platform, preferHeadlessShell);
 }
 
 export async function loadPlaywrightChromium() {

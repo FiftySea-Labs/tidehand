@@ -55,6 +55,7 @@ export const enErrors = defineMessages('errors', {
     '{prefix}is no longer available in the provider catalog or its connection was removed. Choose another model in Settings.',
   'errors.candidate.MODEL_EFFORT_UNAVAILABLE':
     '{prefix}does not support the selected reasoning effort or fast tier. Adjust the tier and try again.',
+  'errors.candidate.MODEL_IMAGES_UNSUPPORTED': '{prefix}does not support image input.',
   'errors.candidate.default':
     'No eligible model candidate is available for this run. Check your provider connections and model selection in Models & Providers.',
   'errors.host.VERSION_CONFLICT': 'This item changed. Reload it and try again.',
@@ -423,6 +424,19 @@ export const enErrors = defineMessages('errors', {
   'errors.host.SKILL_EXPORT_EXISTS': 'A skill with this name already exists in ~/.agents/skills.',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED':
     'This skill archive contains script files and requires confirmation before installation.',
+  'errors.host.SKILL_OVERWRITE_REQUIRED':
+    'A managed skill with this name already exists. Confirm overwrite before installing.',
+  'errors.host.WORKTREE_LOCKED':
+    'This Git worktree is locked by another process or lock file. Unlock it or enable force removal.',
+  'errors.host.GIT_INDEX_LOCKED':
+    'Git index is currently locked (index.lock). Wait for other Git operations to finish or clear stale lock files.',
+  'errors.host.GIT_HEAD_LOCKED':
+    'Git HEAD is currently locked (HEAD.lock). Wait for other Git operations to finish or clear stale lock files.',
+  'errors.host.MACOS_HEADLESS_CHROME_BLOCKED':
+    'Running desktop Chrome in headless mode from shell is blocked on macOS to prevent focus disruption. Use built-in preview, PDF, or browser tools instead.',
+  'errors.host.MODEL_IMAGES_UNSUPPORTED':
+    'The selected model does not support image input. Switch to a vision-capable model and try again.',
+  'errors.host.CHANNEL_MEDIA_UNSUPPORTED': 'This external IM channel does not support outbound file or image delivery.',
   'errors.host.OS_PERMISSION_REQUIRED':
     'macOS system permission is required for this action. Grant access in System Settings, then retry.',
   'errors.host.CORRUPT_IMAGE_DATA': 'The image file appears corrupted or incomplete and cannot be decoded.',

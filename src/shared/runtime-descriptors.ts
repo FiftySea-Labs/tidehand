@@ -70,7 +70,7 @@ export const RUNTIME_DESCRIPTORS: Readonly<Record<ModelRuntimeKind, RuntimeDescr
     supportsAccountFingerprintDedupe: true,
     quotaPolicy: 'always',
     authenticatedDefaultRank: 0,
-    recommendedModelId: 'gpt-6.2-sol',
+    recommendedModelId: 'gpt-6.3-astra',
     completeLoginAction: 'models.completeCodexLogin',
     renewSignIn: { excludeAuthModes: ['local'] },
     localReconnect: {
@@ -104,6 +104,7 @@ export const RUNTIME_DESCRIPTORS: Readonly<Record<ModelRuntimeKind, RuntimeDescr
     subscriptionAuthModes: ['local', 'subscription'],
     supportsAccountFingerprintDedupe: true,
     quotaPolicy: 'non_api_key',
+    recommendedModelId: 'gemini-4-neon',
     completeLoginAction: 'models.completeAntigravityLogin',
     renewSignIn: { authModes: ['subscription'] },
     localReconnect: {

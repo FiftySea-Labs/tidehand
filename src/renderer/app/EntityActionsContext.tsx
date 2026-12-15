@@ -13,6 +13,7 @@ import { CommandButton, ErrorNotice } from '../ui/live';
 import { toast } from '../ui/toast';
 import { createHostAction, invoke, refreshHostViews } from './host';
 import { go } from './navigation';
+import { beginManualMarkUnreadSuppression } from './unread-suppression';
 
 export type EntityActionTarget =
   | { kind: 'bot'; id: string; groupId?: string; archived?: boolean }
@@ -30,6 +31,7 @@ export interface EntityActionsContextValue {
   flows: Accessor<readonly Flow[]>;
   groupChats: Accessor<readonly GroupChat[]>;
   isPinned: (kind: 'bot' | 'group' | 'flow', id: string) => boolean;
+  hasPendingDecision: (kind: 'bot' | 'group' | 'flow', id: string) => boolean;
   togglePin: (kind: 'bot' | 'group' | 'flow', id: string) => void;
   assignGroup: (kind: 'bot' | 'group' | 'flow', id: string, groupId: string | null) => void;
   openCreateGroup: (kind: 'bot' | 'flow') => void;
@@ -45,6 +47,7 @@ export interface EntityActionsContextValue {
   openDeleteFlow: (flowId: string) => void;
   openArchiveGroupChat: (groupChatId: string) => void;
   openDeleteGroupChat: (groupChatId: string) => void;
+  markUnread: (kind: 'bot' | 'group', id: string, sessionId?: string) => void;
 }
 
 const EntityActionsContext = createContext<EntityActionsContextValue | null>(null);
@@ -59,6 +62,7 @@ export function EntityActionsProvider(
     canManage: Accessor<boolean>;
     canManageFlowGroups?: Accessor<boolean>;
     pinnedKeys: Accessor<ReadonlySet<string>>;
+    waitingKeys?: Accessor<ReadonlySet<string>>;
     botGroups: Accessor<readonly BotGroup[]>;
     flowGroups: Accessor<readonly FlowGroup[]>;
     bots: Accessor<readonly Bot[]>;
@@ -68,6 +72,7 @@ export function EntityActionsProvider(
     onAssignBotGroup: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => void;
     onAssignFlowGroup: (flowId: string, groupId: string | null) => void;
     onCreateGroup: (kind: 'bot' | 'flow') => void;
+    onMarkUnread?: (kind: 'bot' | 'group', id: string, sessionId?: string) => void;
   }>,
 ) {
   const { t } = usePreferences();
@@ -208,6 +213,7 @@ export function EntityActionsProvider(
     flows: props.flows,
     groupChats: props.groupChats,
     isPinned: (kind, id) => props.pinnedKeys().has(`${kind}:${id}`),
+    hasPendingDecision: (kind, id) => Boolean(props.waitingKeys?.().has(`${kind}:${id}`)),
     togglePin: (kind, id) => props.onTogglePin(kind, id),
     assignGroup: (kind, id, groupId) => {
       if (kind === 'flow') props.onAssignFlowGroup(id, groupId);
@@ -229,6 +235,39 @@ export function EntityActionsProvider(
     openDeleteFlow,
     openArchiveGroupChat: (groupChatId) => setArchivingGroupId(groupChatId),
     openDeleteGroupChat,
+    markUnread: (kind, id, sessionId) => {
+      if (props.onMarkUnread) {
+        props.onMarkUnread(kind, id, sessionId);
+        return;
+      }
+      const rpc = kind === 'bot' ? 'conversations.markUnread' : 'groupChats.sessions.markUnread';
+      const payload =
+        kind === 'bot'
+          ? { botId: id, ...(sessionId ? { sessionId } : {}) }
+          : { groupChatId: id, ...(sessionId ? { groupSessionId: sessionId } : {}) };
+      const latch = beginManualMarkUnreadSuppression(kind, id, sessionId);
+      void quickAction.execute(
+        async () => {
+          try {
+            const res = await invoke<{
+              id?: string;
+              lastAssistantMessageAt?: number;
+              lastBotMessageAt?: number;
+            } | null>(rpc, payload);
+            const replyAt = kind === 'bot' ? res?.lastAssistantMessageAt : res?.lastBotMessageAt;
+            latch.confirm(res?.id ?? sessionId, replyAt);
+            return res;
+          } catch (err) {
+            latch.rollback();
+            throw err;
+          }
+        },
+        () => {
+          refreshHostViews();
+          toast.neutral(t('desktop.nav.markedAsUnread'));
+        },
+      );
+    },
   };
 
   return (

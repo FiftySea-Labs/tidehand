@@ -74,6 +74,8 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.permanentlyDeleteThisRemovesAll':
     '确定永久删除群聊「{name}」？群内所有话题与消息将被彻底清理且不可恢复；各助手成员本身不会受影响。',
   'desktop.nav.pinToTop': '置顶',
+  'desktop.nav.markAsUnread': '标为未读',
+  'desktop.nav.markedAsUnread': '已标为未读',
   'desktop.nav.pinned': '置顶',
   'desktop.nav.productReview': '方案评审群',
   'desktop.nav.readOnlyAccess': '当前为只读权限',

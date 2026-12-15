@@ -55,6 +55,7 @@ export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): s
     case 'bind_skill':
       return t('desktop.execution.bindOrUnbindSkill');
     case 'channel_send_message':
+    case 'channel_send_file':
       return t('desktop.execution.sendExternalImMessage');
     case 'ask_user':
       return t('desktop.execution.clarificationQuestions');

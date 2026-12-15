@@ -479,7 +479,7 @@
   position: relative;
   width: 100%;
   aspect-ratio: var(--img-gen-ratio, 4 / 3);
-  max-height: 460px;
+  max-height: min(460px, 58vh);
   border-radius: 14px;
   overflow: hidden;
   background: var(--surface-l2);

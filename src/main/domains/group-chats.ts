@@ -1297,20 +1297,14 @@ export function createGroupChats(
       return stripInternalGroupSessionFields(updated);
     },
 
-    'groupChats.sessions.markRead': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      const callerPrincipalId = resolveOriginPrincipal(resolveOriginData(input.origin, {}));
-      const updated = store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        return store.put<GroupSession>(
-          GROUP_SESSIONS_TABLE,
-          entityEnrichment.withSessionReadCursor(session, callerPrincipalId, session.lastBotMessageAt),
-        );
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return stripInternalGroupSessionFields(updated);
-    },
+    ...entityEnrichment.createGroupSessionReadHandlers(
+      store,
+      GROUP_SESSIONS_TABLE,
+      text,
+      getGroupSession,
+      stripInternalGroupSessionFields,
+      extras?.onGroupChanged,
+    ),
 
     'groupChats.sessions.archive': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);

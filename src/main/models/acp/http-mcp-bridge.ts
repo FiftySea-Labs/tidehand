@@ -19,7 +19,7 @@ import {
   DESCRIBE_TOOL_NAME,
   formatBridgeErrorText,
   matchesBackfillToolName,
-  parseArgumentsRecord,
+  parseArgumentsRecordStrict,
   projectToolsWithinBudget,
   RUN_TOOL_NAME,
   stableExposedToolName,
@@ -475,7 +475,19 @@ export async function createAcpToolBridge(
         };
       }
       let targetName = str(params.name);
-      let targetArgs = record(params.arguments);
+      const parsedTopArgs = parseArgumentsRecordStrict(params.arguments);
+      if (!parsedTopArgs.ok) {
+        if (targetName) recordBackfill(targetName, parsedTopArgs.error, true);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: parsedTopArgs.error }],
+          },
+        };
+      }
+      let targetArgs = parsedTopArgs.value;
 
       const canonicalSearchExposed = usesCanonicalDiscovery ? originalToExposed.get('tool_search') : undefined;
       const canonicalDescribeExposed = usesCanonicalDiscovery ? originalToExposed.get('tool_describe') : undefined;
@@ -667,8 +679,20 @@ export async function createAcpToolBridge(
         const requested = str(normalized.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (entry) {
+          const parsedDeferredArgs = parseArgumentsRecordStrict(normalized.arguments);
+          if (!parsedDeferredArgs.ok) {
+            recordBackfill(targetName, parsedDeferredArgs.error, true);
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: parsedDeferredArgs.error }],
+              },
+            };
+          }
           targetName = entry.name;
-          targetArgs = parseArgumentsRecord(normalized.arguments);
+          targetArgs = parsedDeferredArgs.value;
         } else {
           targetArgs = normalized;
         }
@@ -792,8 +816,20 @@ export async function createAcpToolBridge(
             },
           };
         }
+        const parsedDeferredArgs = parseArgumentsRecordStrict(normalized.arguments);
+        if (!parsedDeferredArgs.ok) {
+          recordBackfill(targetName, parsedDeferredArgs.error, true);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: parsedDeferredArgs.error }],
+            },
+          };
+        }
         targetName = entry.name;
-        targetArgs = parseArgumentsRecord(normalized.arguments);
+        targetArgs = parsedDeferredArgs.value;
       }
 
       const callId = id !== undefined ? String(id) : randomUUID();

@@ -45,6 +45,7 @@ import {
   type MemoryUndoPreview,
   type MemoryUndoResult,
 } from './memory-model';
+import { parseCurationJson, type ParsedCurationOp } from './memory-curation-parser';
 import { planEssentialOverflow } from './memory-overflow';
 
 export const CURATION_MIN_EDITABLE_FOR_SCHEDULED = 8;
@@ -69,11 +70,6 @@ const ACTIVE_INTERACTIVE_STATUSES = new Set([
   'cancelling',
 ]);
 
-type ParsedCurationOp =
-  | { op: 'merge'; entries: number[]; text: string; reason?: string }
-  | { op: 'retire'; entry: number; why: 'contradicted' | 'obsolete'; reason?: string }
-  | { op: 'demote'; entry: number; reason?: string };
-
 type PreparedEditableEntry = {
   index: number;
   id: string;
@@ -82,67 +78,6 @@ type PreparedEditableEntry = {
   text: string;
   userEdited?: boolean;
 };
-
-function parseCurationJson(rawText: string): ParsedCurationOp[] {
-  const trimmed = rawText.trim();
-  if (!trimmed) return [];
-
-  let candidate = trimmed;
-  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fenceMatch?.[1]) {
-    candidate = fenceMatch[1].trim();
-  } else {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      candidate = trimmed.slice(start, end + 1);
-    }
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    return [];
-  }
-
-  const rawOps =
-    parsed && typeof parsed === 'object' && Array.isArray((parsed as { ops?: unknown }).ops)
-      ? (parsed as { ops: unknown[] }).ops
-      : Array.isArray(parsed)
-        ? parsed
-        : [];
-
-  const ops: ParsedCurationOp[] = [];
-  for (const item of rawOps) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const op = typeof obj.op === 'string' ? obj.op.trim().toLowerCase() : '';
-    const reason = typeof obj.reason === 'string' ? obj.reason.trim().slice(0, 120) : undefined;
-
-    if (op === 'merge' && Array.isArray(obj.entries) && typeof obj.text === 'string') {
-      const entries = [...new Set(obj.entries.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))];
-      const mergedText = obj.text.replace(/\s+/g, ' ').trim();
-      if (entries.length >= 2 && mergedText) {
-        ops.push({ op: 'merge', entries, text: mergedText, ...(reason ? { reason } : {}) });
-      }
-      continue;
-    }
-
-    const entry = Number(obj.entry);
-    if (!Number.isInteger(entry) || entry <= 0) continue;
-
-    if (op === 'retire') {
-      const rawWhy = typeof obj.why === 'string' ? obj.why.trim().toLowerCase() : '';
-      const why: 'contradicted' | 'obsolete' = rawWhy === 'contradicted' ? 'contradicted' : 'obsolete';
-      ops.push({ op: 'retire', entry, why, ...(reason ? { reason } : {}) });
-    } else if (op === 'demote') {
-      ops.push({ op: 'demote', entry, ...(reason ? { reason } : {}) });
-    }
-  }
-
-  return ops;
-}
 
 function backoffDurationMs(consecutiveFailures: number): number {
   const index = Math.max(0, Math.min(FAILURE_BACKOFF_MS.length - 1, consecutiveFailures - 1));
@@ -168,9 +103,22 @@ export function createMemoryCuration(
   runs: Runs,
   bots: Bots,
   memories: Memories,
-  options?: { now?: () => number },
+  options?: {
+    now?: () => number;
+    onError?: (stage: 'evaluate' | 'enqueue' | 'expiry_sweep', botId: string, error: unknown) => void;
+  },
 ) {
   const clock = () => options?.now?.() ?? Date.now();
+  const reportCurationError = (stage: 'evaluate' | 'enqueue' | 'expiry_sweep', botId: string, error: unknown) => {
+    if (options?.onError) {
+      options.onError(stage, botId, error);
+      return;
+    }
+    console.warn('[memory-curation]', stage, {
+      botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
   let lastTickAt = 0;
   let roundRobinCursor = 0;
 
@@ -457,6 +405,18 @@ export function createMemoryCuration(
     });
   }
 
+  function recordCurationFailure(botId: string, nowMs: number): void {
+    const state = getState(botId);
+    const nextFailures = state.consecutiveFailures + 1;
+    store.put<MemoryCurationState>(MEMORY_CURATION_STATE_TABLE, {
+      ...state,
+      version: state.version + 1,
+      consecutiveFailures: nextFailures,
+      backoffUntil: nowMs + backoffDurationMs(nextFailures),
+      updatedAt: nowMs,
+    });
+  }
+
   function tick(nowMs = clock()): { queuedBotIds: string[]; expirySweptBotIds: string[] } {
     if (nowMs - lastTickAt < CURATION_TICK_INTERVAL_MS && lastTickAt > 0) {
       return { queuedBotIds: [], expirySweptBotIds: [] };
@@ -476,19 +436,41 @@ export function createMemoryCuration(
     for (let offset = 0; offset < allBots.length; offset++) {
       const idx = (start + offset) % allBots.length;
       const bot = allBots[idx]!;
-      const evalResult = evaluateBotForStageB(bot.id, nowMs);
+      let evalResult: ReturnType<typeof evaluateBotForStageB>;
+      try {
+        evalResult = evaluateBotForStageB(bot.id, nowMs);
+      } catch (err) {
+        reportCurationError('evaluate', bot.id, err);
+        try {
+          recordCurationFailure(bot.id, nowMs);
+        } catch {
+          // Best-effort backoff recording when bot state itself is unreadable.
+        }
+        continue;
+      }
 
       if (evalResult.eligible && queuedBotIds.length < CURATION_MAX_BOTS_PER_TICK) {
-        enqueueCurationRun(bot.id, 'scheduled', nowMs);
-        queuedBotIds.push(bot.id);
-        roundRobinCursor = (idx + 1) % allBots.length;
-        continue;
+        try {
+          enqueueCurationRun(bot.id, 'scheduled', nowMs);
+          queuedBotIds.push(bot.id);
+          roundRobinCursor = (idx + 1) % allBots.length;
+          continue;
+        } catch (err) {
+          // Isolate per-BOT enqueue failures with backoff so remaining BOTs still curate.
+          reportCurationError('enqueue', bot.id, err);
+          recordCurationFailure(bot.id, nowMs);
+        }
       }
 
       // Stage A zero-LLM sweep runs even when Stage B is skipped due to low count or cadence.
       if (evalResult.hasExpired) {
-        const swept = runExpirySweep(bot.id, nowMs);
-        if (swept) expirySweptBotIds.push(bot.id);
+        try {
+          const swept = runExpirySweep(bot.id, nowMs);
+          if (swept) expirySweptBotIds.push(bot.id);
+        } catch (err) {
+          // Best-effort Stage A sweep isolation.
+          reportCurationError('expiry_sweep', bot.id, err);
+        }
       }
     }
 
@@ -922,17 +904,9 @@ export function createMemoryCuration(
   function settle(run: Run, prepared: PreparedRun | undefined): void {
     const botId = run.request.executor.id;
     const nowMs = clock();
-    const state = getState(botId);
 
     if (run.status !== 'succeeded' || !prepared?.metadata) {
-      const nextFailures = state.consecutiveFailures + 1;
-      store.put<MemoryCurationState>(MEMORY_CURATION_STATE_TABLE, {
-        ...state,
-        version: state.version + 1,
-        consecutiveFailures: nextFailures,
-        backoffUntil: nowMs + backoffDurationMs(nextFailures),
-        updatedAt: nowMs,
-      });
+      recordCurationFailure(botId, nowMs);
       // Even when the auxiliary LLM run fails, still execute zero-LLM Stage A expiry sweep
       // so expired unpinned entries are never stuck active behind model failures.
       try {

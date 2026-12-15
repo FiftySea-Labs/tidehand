@@ -100,6 +100,7 @@ const CANDIDATE_REASON_ALIASES: Readonly<Record<string, ErrorCatalogKey>> = {
   MODEL_CONNECTION_MISSING: 'errors.candidate.MODEL_NOT_FOUND',
   MODEL_EFFORT_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
   MODEL_FAST_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
+  MODEL_IMAGES_UNSUPPORTED: 'errors.candidate.MODEL_IMAGES_UNSUPPORTED',
 };
 
 const errorTranslators = new Map<SupportedLocale, ReturnType<typeof createTranslate<typeof enErrors>>>();

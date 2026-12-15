@@ -314,6 +314,10 @@ export interface CoreHostActionSchemaMap {
     input: { botId: string; sessionId: string; seq?: number };
     output: ConversationSessionDto;
   };
+  'conversations.markUnread': {
+    input: { botId: string; sessionId?: string };
+    output: ConversationSessionDto | undefined;
+  };
   'conversations.setPlanMode': {
     input: { botId: string; sessionId: string; enabled: boolean };
     output: ConversationSessionDto;
@@ -485,6 +489,16 @@ export interface CoreHostActionSchemaMap {
       origin?: Record<string, unknown>;
     };
     output: GroupSessionSummaryDto;
+  };
+  'groupChats.sessions.markUnread': {
+    input: {
+      groupChatId?: string;
+      id?: string;
+      groupSessionId?: string;
+      sessionId?: string;
+      origin?: Record<string, unknown>;
+    };
+    output: GroupSessionSummaryDto | undefined;
   };
   'groupChats.sessions.archive': {
     input: { groupChatId?: string; id?: string; groupSessionId?: string; sessionId?: string };

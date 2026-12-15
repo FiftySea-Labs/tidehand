@@ -65,6 +65,7 @@ export interface BotTranscriptBodyProps {
   onNotice: (text: string) => void;
   needsModelSetup?: boolean;
   share?: DesktopConversationShareController;
+  onStepsCollapse?: () => void;
 }
 
 export function BotTranscriptBody(props: BotTranscriptBodyProps) {
@@ -210,6 +211,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                 onToggleShareSelect={props.share?.toggleMessage}
                 onShareText={props.share?.shareText}
                 onStartShareImage={props.share?.startLongImage}
+                onStepsCollapse={props.onStepsCollapse}
               />
             )}
           </For>

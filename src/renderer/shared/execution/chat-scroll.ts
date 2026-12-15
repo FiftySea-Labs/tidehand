@@ -14,12 +14,18 @@ export interface ChatScrollSnapshot {
   sessionKey: string | undefined;
   count: number;
   tailKey: string | undefined;
+  /** True while an assistant reply is actively streaming. */
+  streaming?: boolean;
+  /** Originating user prompt message ID for the active streaming turn. */
+  turnId?: string;
+  /** True when the active streaming turn exceeds the readable viewport height. */
+  replyExceedsViewport?: boolean;
 }
 
-export type ChatScrollDecision = 'none' | 'initial-settle' | 'follow-tail';
+export type ChatScrollDecision = 'none' | 'initial-settle' | 'follow-tail' | 'turn-top-anchor';
 
 export interface ChatScrollState {
-  /** Evaluate a reactive content update and decide whether to scroll to bottom. */
+  /** Evaluate a reactive content update and decide how to position the viewport. */
   onUpdate(snapshot: ChatScrollSnapshot): ChatScrollDecision;
   /** Record the user's distance from the bottom after a non-programmatic scroll event. */
   onUserScrollPosition(distanceFromBottom: number, thresholdPx?: number): void;
@@ -27,8 +33,14 @@ export interface ChatScrollState {
   onUserInterrupt(): void;
   /** Explicitly pin the viewport back to the bottom (e.g. after sending a message). */
   pinToBottom(): void;
+  /** Restore `follow-tail` when collapsing a thinking trace while near the bottom. */
+  onCollapseAtBottom(distanceFromBottom: number, thresholdPx?: number): boolean;
   /** True while the user is pinned near the bottom edge. */
   isPinned(): boolean;
+  /** True while anchored to the top of the active streaming turn. */
+  isTurnTopAnchored(): boolean;
+  /** Originating turn ID currently anchored at the top of the viewport, if any. */
+  getTurnAnchorId(): string | undefined;
   /** True while the active session has not yet settled its first non-empty batch. */
   isPendingInitial(): boolean;
 }
@@ -40,6 +52,8 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
   let pendingInitial = false;
   let pinnedToBottom = true;
   let lastTailKey: string | undefined;
+  let turnTopAnchoredId: string | undefined;
+  let releasedAnchorTurnId: string | undefined;
 
   return {
     onUpdate(snapshot) {
@@ -48,10 +62,17 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
         pendingInitial = Boolean(snapshot.sessionKey);
         pinnedToBottom = true;
         lastTailKey = undefined;
+        turnTopAnchoredId = undefined;
+        releasedAnchorTurnId = undefined;
       }
 
       if (!activeSessionKey) {
         return 'none';
+      }
+
+      if (!snapshot.streaming) {
+        turnTopAnchoredId = undefined;
+        releasedAnchorTurnId = undefined;
       }
 
       if (pendingInitial) {
@@ -66,14 +87,41 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
 
       const tailChanged = snapshot.tailKey !== lastTailKey;
       lastTailKey = snapshot.tailKey;
-      if (tailChanged && pinnedToBottom && snapshot.count > 0) {
+      if (!tailChanged || snapshot.count <= 0) {
+        return 'none';
+      }
+
+      if (
+        snapshot.streaming &&
+        snapshot.replyExceedsViewport &&
+        snapshot.turnId &&
+        releasedAnchorTurnId !== snapshot.turnId
+      ) {
+        if (turnTopAnchoredId === snapshot.turnId) {
+          // Stay calmly anchored at the originating prompt top instead of pulling the reader down.
+          return 'none';
+        }
+        if (pinnedToBottom) {
+          turnTopAnchoredId = snapshot.turnId;
+          pinnedToBottom = false;
+          return 'turn-top-anchor';
+        }
+        return 'none';
+      }
+
+      if (pinnedToBottom) {
         return 'follow-tail';
       }
       return 'none';
     },
 
     onUserScrollPosition(distanceFromBottom, thresholdPx = defaultThresholdPx) {
-      pinnedToBottom = distanceFromBottom <= thresholdPx;
+      const atBottom = distanceFromBottom <= thresholdPx;
+      pinnedToBottom = atBottom;
+      if (atBottom && turnTopAnchoredId) {
+        releasedAnchorTurnId = turnTopAnchoredId;
+        turnTopAnchoredId = undefined;
+      }
     },
 
     onUserInterrupt() {
@@ -82,10 +130,34 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
 
     pinToBottom() {
       pinnedToBottom = true;
+      if (turnTopAnchoredId) {
+        releasedAnchorTurnId = turnTopAnchoredId;
+        turnTopAnchoredId = undefined;
+      }
+    },
+
+    onCollapseAtBottom(distanceFromBottom, thresholdPx = defaultThresholdPx) {
+      if (distanceFromBottom <= thresholdPx) {
+        pinnedToBottom = true;
+        if (turnTopAnchoredId) {
+          releasedAnchorTurnId = turnTopAnchoredId;
+          turnTopAnchoredId = undefined;
+        }
+        return true;
+      }
+      return false;
     },
 
     isPinned() {
       return pinnedToBottom;
+    },
+
+    isTurnTopAnchored() {
+      return Boolean(turnTopAnchoredId);
+    },
+
+    getTurnAnchorId() {
+      return turnTopAnchoredId;
     },
 
     isPendingInitial() {
@@ -100,26 +172,46 @@ export interface ChatScrollController {
   pinToBottom(scrollNow?: boolean): void;
   /** Disengages bottom-pinning and cancels pending initial settlement before programmatic reading/turn jumps. */
   unpinForNavigation(): void;
+  /** Restores follow-tail when a thinking trace collapses while near the bottom edge. */
+  restoreFollowTailIfAtBottom(): void;
+  /** Adjusts `scrollTop` inside the programmatic-scroll guard so scroll anchoring never trips user-scroll detection. */
+  adjustScrollTopProgrammatically(computeNextTop: (target: HTMLElement) => number): void;
+  /** True while the controller is currently pinned near the bottom edge. */
+  isPinned(): boolean;
   dispose(): void;
 }
 
 /**
  * DOM-backed scroll controller for SolidJS chat streams (`BotPage`, `GroupChatPage`,
  * `SecondarySessionPane`). Safely handles late ref attachment, multi-frame
- * `content-visibility: auto` height expansion, and user scroll-up cancellation.
+ * `content-visibility: auto` height expansion, turn-top anchoring for tall streaming
+ * replies, and user scroll-up cancellation.
  */
-export function createChatScrollController(options?: { thresholdPx?: number }): ChatScrollController {
+export function createChatScrollController(options?: {
+  thresholdPx?: number;
+  onPinnedChange?: (pinned: boolean) => void;
+}): ChatScrollController {
   const thresholdPx = options?.thresholdPx ?? DEFAULT_BOTTOM_THRESHOLD_PX;
   const state = createChatScrollState(thresholdPx);
 
   let element: HTMLElement | undefined;
   let pendingDecision: ChatScrollDecision = 'none';
+  let pendingTurnAnchorId: string | undefined;
   let settleToken = 0;
   let programmaticDepth = 0;
   let programmaticUntil = 0;
   let rafIds: number[] = [];
   let timerIds: ReturnType<typeof setTimeout>[] = [];
   let detachListeners: (() => void) | undefined;
+  let lastNotifiedPinned = state.isPinned();
+
+  function notifyPinned() {
+    const nextPinned = state.isPinned();
+    if (nextPinned !== lastNotifiedPinned) {
+      lastNotifiedPinned = nextPinned;
+      options?.onPinnedChange?.(nextPinned);
+    }
+  }
 
   function clearScheduled() {
     for (const id of rafIds) cancelAnimationFrame(id);
@@ -138,18 +230,66 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
     }
   }
 
-  function runDecision(decision: ChatScrollDecision) {
+  function findTurnPromptElement(target: HTMLElement, turnId?: string): HTMLElement | null {
+    if (turnId) {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(turnId) : turnId;
+      const byId = target.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+      if (byId) return byId;
+    }
+    const userNodes = target.querySelectorAll<HTMLElement>('.message-user, [data-role="user"]');
+    return userNodes.length > 0 ? userNodes[userNodes.length - 1]! : null;
+  }
+
+  function scrollToTurnTopNow(target: HTMLElement, turnId?: string) {
+    const promptEl = findTurnPromptElement(target, turnId);
+    if (!promptEl) return;
+    const containerRect = target.getBoundingClientRect();
+    const promptRect = promptEl.getBoundingClientRect();
+    const nextTop = Math.max(0, target.scrollTop + (promptRect.top - containerRect.top) - 16);
+    programmaticDepth += 1;
+    programmaticUntil = Date.now() + 120;
+    try {
+      target.scrollTop = nextTop;
+    } finally {
+      programmaticDepth = Math.max(0, programmaticDepth - 1);
+    }
+  }
+
+  function measureReplyExceedsViewport(target: HTMLElement, turnId?: string): boolean {
+    if (target.clientHeight <= 0) return false;
+    const promptEl = findTurnPromptElement(target, turnId);
+    if (!promptEl) return false;
+    const containerRect = target.getBoundingClientRect();
+    const promptRect = promptEl.getBoundingClientRect();
+    const promptTopInScroll = target.scrollTop + (promptRect.top - containerRect.top);
+    const activeTurnHeight = target.scrollHeight - promptTopInScroll;
+    return activeTurnHeight > target.clientHeight * 0.92;
+  }
+
+  function runDecision(decision: ChatScrollDecision, turnId?: string) {
     if (decision === 'none') return;
     if (!element) {
       pendingDecision =
-        decision === 'initial-settle' || pendingDecision === 'initial-settle' ? 'initial-settle' : 'follow-tail';
+        decision === 'initial-settle' || pendingDecision === 'initial-settle' ? 'initial-settle' : decision;
+      pendingTurnAnchorId = turnId;
       return;
     }
 
     const target = element;
     pendingDecision = 'none';
+    pendingTurnAnchorId = undefined;
     clearScheduled();
     const token = ++settleToken;
+
+    if (decision === 'turn-top-anchor') {
+      const anchorId = turnId ?? state.getTurnAnchorId();
+      const id = requestAnimationFrame(() => {
+        if (token !== settleToken || element !== target || !state.isTurnTopAnchored()) return;
+        scrollToTurnTopNow(target, anchorId);
+      });
+      rafIds.push(id);
+      return;
+    }
 
     if (decision === 'follow-tail') {
       const id = requestAnimationFrame(() => {
@@ -192,6 +332,7 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
     state.onUserInterrupt();
     const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
     state.onUserScrollPosition(distance, thresholdPx);
+    notifyPinned();
   }
 
   return {
@@ -210,6 +351,7 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
         if (programmaticDepth > 0 || Date.now() < programmaticUntil) return;
         const distance = next.scrollHeight - next.scrollTop - next.clientHeight;
         state.onUserScrollPosition(distance, thresholdPx);
+        notifyPinned();
       };
 
       const onWheel = (event: WheelEvent) => {
@@ -245,19 +387,25 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
       };
 
       if (pendingDecision !== 'none') {
-        runDecision(pendingDecision);
+        runDecision(pendingDecision, pendingTurnAnchorId);
       }
     },
 
     update(snapshot) {
-      const decision = state.onUpdate(snapshot);
+      const enrichedSnapshot: ChatScrollSnapshot =
+        snapshot.streaming && snapshot.replyExceedsViewport === undefined && element
+          ? { ...snapshot, replyExceedsViewport: measureReplyExceedsViewport(element, snapshot.turnId) }
+          : snapshot;
+      const decision = state.onUpdate(enrichedSnapshot);
+      notifyPinned();
       if (decision !== 'none') {
-        runDecision(decision);
+        runDecision(decision, enrichedSnapshot.turnId);
       }
     },
 
     pinToBottom(scrollNow = true) {
       state.pinToBottom();
+      notifyPinned();
       if (scrollNow) {
         runDecision('follow-tail');
       }
@@ -269,6 +417,32 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
       programmaticUntil = 0;
       state.onUserInterrupt();
       state.onUserScrollPosition(Number.POSITIVE_INFINITY, thresholdPx);
+      notifyPinned();
+    },
+
+    restoreFollowTailIfAtBottom() {
+      if (!element) return;
+      const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+      if (state.onCollapseAtBottom(distance, thresholdPx)) {
+        notifyPinned();
+        runDecision('follow-tail');
+      }
+    },
+
+    adjustScrollTopProgrammatically(computeNextTop) {
+      if (!element) return;
+      const nextTop = Math.max(0, computeNextTop(element));
+      programmaticDepth += 1;
+      programmaticUntil = Date.now() + 90;
+      try {
+        element.scrollTop = nextTop;
+      } finally {
+        programmaticDepth = Math.max(0, programmaticDepth - 1);
+      }
+    },
+
+    isPinned() {
+      return state.isPinned();
     },
 
     dispose() {
