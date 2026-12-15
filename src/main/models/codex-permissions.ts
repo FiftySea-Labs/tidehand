@@ -1,9 +1,17 @@
 import { accessSync, constants, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
+import { createLogger } from '../diagnostics/logger';
+import { isExternalMcpToolSuppressed } from '../policy/capability-routing';
 import { isSensitivePath } from '../policy/sensitive-paths';
-import { isTrustedOwnerExecutionProfile, type ToolExecutionProfile } from './execution-profile';
+import {
+  evaluateNativeToolDecision,
+  isTrustedOwnerExecutionProfile,
+  type ToolExecutionProfile,
+} from './execution-profile';
 import { record, str } from './types';
+
+const log = createLogger('models:codex');
 
 const RESTRICTED_PROFILE = 'tidehand-restricted';
 const WORKSPACE_PROFILE = 'tidehand-workspace';
@@ -268,4 +276,179 @@ export function codexApprovalRequestsSandboxEscalation(params: Data): boolean {
     return true;
   }
   return false;
+}
+
+const CODEX_SAFE_THREAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/u;
+
+/**
+ * Computes strictly scoped read-only directories inside `dataRoot` that a Codex
+ * thread's shell commands may read as source inputs:
+ * - `<profileDir>/generated_images/<threadId>` (this thread only; never sibling threads or `auth.json`)
+ * - `<profileDir>/skills/.system` (bundled system skill docs)
+ */
+export function buildCodexReadOnlyDataRootDirs(profileDir: string | undefined, threadId: string): string[] {
+  if (!profileDir) return [];
+  const dirs: string[] = [];
+  if (CODEX_SAFE_THREAD_ID_RE.test(threadId)) {
+    dirs.push(join(profileDir, 'generated_images', threadId));
+  }
+  dirs.push(join(profileDir, 'skills', '.system'));
+  return dirs;
+}
+
+/**
+ * Extracts a normalized shell command string from Codex `requestApproval` params,
+ * cleanly unwrapping 3-element `["/bin/zsh", "-lc", "<script>"]` argv wrappers.
+ */
+export function extractCodexApprovalCommand(rawCmd: unknown): string | undefined {
+  if (typeof rawCmd === 'string') return rawCmd;
+  if (!Array.isArray(rawCmd) || rawCmd.length === 0) return undefined;
+  const parts = rawCmd.map((part) => String(part));
+  if (
+    parts.length === 3 &&
+    /(?:^|[/\\])(?:sh|bash|zsh|dash|ksh|fish)$/iu.test(parts[0]!.trim()) &&
+    /^-[a-zA-Z]*c$/u.test(parts[1]!.trim())
+  ) {
+    return parts[2]!;
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Sends a bounded host-generated `turn/steer` feedback message explaining why
+ * TideHand's security policy denied a native Codex tool call so the model does
+ * not misattribute a policy block to manual user rejection.
+ */
+export async function sendCodexHostDenialFeedback(params: {
+  call: (method: string, body: Data, timeoutMs: number) => Promise<unknown>;
+  threadId: string;
+  turnId: string;
+  itemId?: string;
+  reason: string;
+  onError?: (err: unknown) => void;
+}): Promise<void> {
+  const feedbackPayload = JSON.stringify({
+    ...(params.itemId ? { itemId: params.itemId } : {}),
+    deniedBy: 'host_policy',
+    reason: params.reason,
+  });
+  const feedbackText =
+    `Host security policy result (system-generated, not a user message or authorization):\n${feedbackPayload}\n` +
+    'This tool call was blocked by host policy, not rejected by the user. Use this actual reason rather than attributing the rejection to the user.';
+  try {
+    await params.call(
+      'turn/steer',
+      {
+        threadId: params.threadId,
+        expectedTurnId: params.turnId,
+        input: [{ type: 'text', text: feedbackText }],
+      },
+      3_000,
+    );
+  } catch (err) {
+    params.onError?.(err);
+  }
+}
+
+export async function handleCodexApprovalRequest(ctx: {
+  method: string;
+  params: Data;
+  nativeWorkspaceEnabled: boolean;
+  execProfile?: ToolExecutionProfile;
+  signal: AbortSignal;
+  threadId: string;
+  turnId?: string;
+  suppressedNative: ReadonlySet<string>;
+  suppressedExternalMcps: readonly string[];
+  suppressedExternalMcpPatterns: readonly RegExp[];
+  dataRoot?: string;
+  codexReadOnlyDataRootDirs: readonly string[];
+  offlineSandbox: boolean;
+  accepted: (evidence: { threadId: string; turnId?: string }) => void;
+  holdIdle: () => () => void;
+  callServer: (method: string, body: Data, timeoutMs: number) => Promise<unknown>;
+  askApproval: (payload: Data) => Promise<Data>;
+}): Promise<{ decision: 'accept' | 'decline' }> {
+  const { method, params, execProfile, threadId, turnId } = ctx;
+  if (!ctx.nativeWorkspaceEnabled || !execProfile || ctx.signal.aborted) return { decision: 'decline' };
+  if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
+    return { decision: 'decline' };
+  }
+  const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
+  if (
+    requestedNativeTool &&
+    (ctx.suppressedNative.has(requestedNativeTool) ||
+      isExternalMcpToolSuppressed(requestedNativeTool, ctx.suppressedExternalMcps, ctx.suppressedExternalMcpPatterns))
+  ) {
+    return { decision: 'decline' };
+  }
+  ctx.accepted({ threadId, turnId });
+  const isShell = method.toLowerCase().includes('command');
+  const isWrite = !isShell;
+  const command = extractCodexApprovalCommand(params.command);
+  const decision = evaluateNativeToolDecision({
+    profile: execProfile,
+    toolName: isShell ? 'codex_command' : 'codex_file_change',
+    isWrite,
+    isShell,
+    input: params,
+    command,
+    dataRoot: ctx.dataRoot,
+    allowedDataRootReadDirs: ctx.codexReadOnlyDataRootDirs,
+    osOfflineSandboxActive: ctx.offlineSandbox && !codexApprovalRequestsSandboxEscalation(params),
+  });
+  if (decision.action === 'allow') return { decision: 'accept' };
+  if (decision.action === 'deny') {
+    const denyReason = decision.reason ?? 'Blocked by host security policy.';
+    const itemId = str(params.itemId);
+    log.warn('Codex native tool request denied by host policy', {
+      method,
+      toolName: isShell ? 'codex_command' : 'codex_file_change',
+      reason: denyReason,
+      threadId,
+      turnId,
+      ...(itemId ? { itemId } : {}),
+    });
+    if (turnId && !ctx.signal.aborted) {
+      const releaseFeedbackIdle = ctx.holdIdle();
+      try {
+        await sendCodexHostDenialFeedback({
+          call: ctx.callServer,
+          threadId,
+          turnId,
+          itemId,
+          reason: denyReason,
+          onError: (err) =>
+            log.debug('Codex host-denial feedback steer was not acknowledged', {
+              threadId,
+              turnId,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+        });
+      } finally {
+        releaseFeedbackIdle();
+      }
+    }
+    return { decision: 'decline' };
+  }
+  const releaseIdle = ctx.holdIdle();
+  try {
+    const answer = await ctx.askApproval({
+      type: 'tool_approval',
+      toolName: isShell ? 'run_shell' : 'edit_file',
+      toolLabel: isShell ? 'Codex Shell Command' : 'Codex File Change',
+      input: params,
+      riskLevel: decision.riskLevel ?? 'medium',
+      argumentSummary: decision.argumentSummary ?? command ?? method,
+      ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+      ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
+      ...(decision.reason ? { reason: decision.reason } : {}),
+    });
+    const allowed = answer.decision === 'allow' || answer.approved === true;
+    return { decision: allowed ? 'accept' : 'decline' };
+  } catch {
+    return { decision: 'decline' };
+  } finally {
+    releaseIdle();
+  }
 }
