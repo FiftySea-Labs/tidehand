@@ -12,6 +12,7 @@ import {
   useLocationPreferences,
 } from '../../location/locationPreferences';
 import { setScreenshotQuickAttachEnabled, useScreenshotQuickAttachEnabled } from '../../media/screenshotQuickAttach';
+import { setUploadFullQualityEnabled, useUploadFullQualityEnabled } from '../../media/uploadImagePreferences';
 import {
   SettingsActionRow,
   SettingsInfoRow,
@@ -35,6 +36,7 @@ export function DeviceCapabilitiesSectionContent() {
   const language = useHostSessionStore((s) => s.language);
   const locationPrefs = useLocationPreferences();
   const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
+  const uploadFullQualityEnabled = useUploadFullQualityEnabled();
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const [permStates, setPermStates] = useState<{
     notifications: MobilePermState;
@@ -154,6 +156,12 @@ export function DeviceCapabilitiesSectionContent() {
           title={tMobile(language, 'mobile.settings.screenshotQuickAttach')}
           value={screenshotQuickAttachEnabled}
           onValueChange={setScreenshotQuickAttachEnabled}
+        />
+        <SettingsSwitchRow
+          icon="camera"
+          title={tMobile(language, 'mobile.settings.sendOriginalPhotos')}
+          value={uploadFullQualityEnabled}
+          onValueChange={setUploadFullQualityEnabled}
         />
       </SettingsSection>
     </View>

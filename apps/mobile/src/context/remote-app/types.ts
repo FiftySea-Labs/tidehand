@@ -626,12 +626,84 @@ export interface RemoteAppContextValue {
     runId: string,
     artifactId: string,
     onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
+    options?: {
+      nameHint?: string;
+      mimeHint?: string;
+      variant?: 'original' | 'playable_mp4';
+      preferCachedFile?: boolean;
+      signal?: AbortSignal;
+      onDetailedProgress?: (details: {
+        percent: number;
+        receivedChunks: number;
+        totalChunks: number;
+        downloadedBytes: number;
+        totalBytes: number;
+      }) => void;
+    },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    sha256: string;
+    localUri?: string;
+    originalBytes?: number;
+    transcoded?: boolean;
+    cached?: boolean;
+  }>;
   downloadAttachment: (
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },
     onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+    options?: {
+      nameHint?: string;
+      mimeHint?: string;
+      variant?: 'original' | 'playable_mp4';
+      preferCachedFile?: boolean;
+      signal?: AbortSignal;
+      onDetailedProgress?: (details: {
+        percent: number;
+        receivedChunks: number;
+        totalChunks: number;
+        downloadedBytes: number;
+        totalBytes: number;
+      }) => void;
+    },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    sha256: string;
+    localUri?: string;
+    originalBytes?: number;
+    transcoded?: boolean;
+    cached?: boolean;
+  }>;
+  downloadAttachmentPreview: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+    options?: { maxEdge?: number; nameHint?: string },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: number;
+    originalBytes: number;
+    preview: boolean;
+    fullAvailable: boolean;
+    localUri?: string;
+  }>;
+  downloadArtifactPreview: (
+    runId: string,
+    artifactId: string,
+    options?: { maxEdge?: number },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: number;
+    originalBytes: number;
+    preview: boolean;
+    fullAvailable: boolean;
+    localUri?: string;
+  } | null>;
   createBot: (input: {
     name: string;
     role: string;

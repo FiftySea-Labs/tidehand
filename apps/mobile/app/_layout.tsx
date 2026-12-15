@@ -28,6 +28,7 @@ import { hydrateLocationPreferences } from '../src/features/location/locationPre
 import { KATEX_FONT_ASSETS, markKatexFontsLoaded } from '../src/features/media/katexFonts';
 import { pruneStalePastedTempFiles } from '../src/features/media/composerPasteHelpers';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
+import { hydrateUploadFullQualityPreference } from '../src/features/media/uploadImagePreferences';
 import { hydrateLiveActivityPreference } from '../src/features/notifications/liveActivityController';
 import {
   hydrateMobileTelemetry,
@@ -152,6 +153,7 @@ export default function RootLayout() {
     });
     void hydrateLocationPreferences();
     void hydrateScreenshotQuickAttachPreference();
+    void hydrateUploadFullQualityPreference();
     void hydrateLiveActivityPreference();
     void ensureLocalReminderNotificationSetup();
     void pruneStalePastedTempFiles();

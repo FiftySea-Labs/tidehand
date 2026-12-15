@@ -31,6 +31,7 @@ import {
   type PickedMobileAssetMeta,
 } from '../media/pickerClient';
 import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
+import { cleanupPreprocessedTempUri, preprocessMobileImageForUpload } from '../media/uploadImagePreprocess';
 import { stopMobileSpeechTts } from '../media/mobileSpeechTts';
 import { createVoiceDictationController, type VoiceDictationController } from '../media/voiceInput';
 import { canCreateBotSession, canUploadBotAttachment } from '../security/aclPermissions';
@@ -152,8 +153,24 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       const targetBotId = botId;
       if (!targetBotId) return;
       const isStale = () => abort.signal.aborted || !mountedRef.current || activeBotIdRef.current !== targetBotId;
+      let tempOutputUri: string | undefined;
       try {
-        const bytes = await readPickedFileBytes(asset.uri);
+        const prepared = asset.isImage
+          ? await preprocessMobileImageForUpload({
+              uri: asset.uri,
+              name: asset.name,
+              mimeType: asset.mimeType,
+              size: asset.fileSize,
+              width: asset.width,
+              height: asset.height,
+              skipUploadPreprocess: asset.skipUploadPreprocess,
+            })
+          : { uri: asset.uri, name: asset.name, mimeType: asset.mimeType, isTempOutput: false };
+        if (prepared.isTempOutput) {
+          tempOutputUri = prepared.uri;
+        }
+        if (isStale()) return;
+        const bytes = await readPickedFileBytes(prepared.uri);
         if (isStale()) return;
         setAttachments((prev) =>
           prev.map((item) =>
@@ -162,7 +179,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         );
         const uploaded = await uploadAttachment(
           { kind: 'bot', id: targetBotId },
-          { name: asset.name, mimeType: asset.mimeType, bytes },
+          { name: prepared.name, mimeType: prepared.mimeType, bytes },
           {
             signal: abort.signal,
             onProgress: (p) => {
@@ -177,7 +194,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         if (!uploaded?.id) {
           throw new Error('UPLOAD_COMMIT_EMPTY');
         }
-        if (asset.mimeType?.startsWith('image/') && asset.uri) {
+        if (prepared.mimeType?.startsWith('image/') && asset.uri) {
           cacheAttachmentThumbnailUri(uploaded.id, asset.uri, activeHostId);
         } else if (isPastedTempUri(asset.uri)) {
           void cleanupPastedTempUri(asset.uri);
@@ -187,6 +204,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
             item.localId === localId
               ? {
                   ...item,
+                  name: prepared.name,
                   status: 'ready',
                   percent: 100,
                   attachmentId: uploaded.id,
@@ -206,6 +224,10 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           ),
         );
         flashNotice(`${translateMobile(language, 'chatUploadFailed')}: ${reason}`);
+      } finally {
+        if (tempOutputUri) {
+          void cleanupPreprocessedTempUri(tempOutputUri);
+        }
       }
     },
     [activeHostId, botId, flashNotice, language, uploadAttachment],

@@ -1,6 +1,6 @@
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { shareFileSafely } from '../../features/media/safeSharing';
 import { SandboxedWebView } from './SandboxedWebView';
 import {
@@ -28,8 +28,28 @@ export interface MobileArtifactPreviewPayload {
   caption?: string;
   width?: number;
   height?: number;
+  isPreview?: boolean;
+  isTranscoded?: boolean;
+  originalBytes?: number;
+  resolveOriginalUri?: () => Promise<string | undefined>;
   gallery?: MobileGalleryImageItem[];
   initialIndex?: number;
+  /** Immediate loading state while preparing/downloading remote media over Relay/LAN. */
+  loading?: boolean;
+  downloadPhase?: 'preparing' | 'downloading';
+  downloadPercent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  errorText?: string;
+  onCancel?: () => void;
+  onRetry?: () => void;
+}
+
+function formatByteCount(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function isMarkdownArtifact(payload: MobileArtifactPreviewPayload): boolean {
@@ -104,6 +124,8 @@ export function SimpleMediaPreviewModal(props: {
   const [shareNote, setShareNote] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
+  const sheetWasVisibleRef = useRef(false);
+  const [waitingSheetDismissForLightbox, setWaitingSheetDismissForLightbox] = useState(false);
 
   useEffect(() => {
     setViewMode('preview');
@@ -131,12 +153,38 @@ export function SimpleMediaPreviewModal(props: {
         caption: props.payload.caption,
         width: props.payload.width,
         height: props.payload.height,
+        isPreview: props.payload.isPreview,
+        originalBytes: props.payload.originalBytes,
+        resolveOriginalUri: props.payload.resolveOriginalUri,
         svgText: isSvgArtifact(props.payload) ? props.payload.text : undefined,
       },
     ];
   }, [props.payload]);
 
   const delegateToImageLightbox = Boolean(props.payload && props.payload.kind === 'image' && lightboxItems.length > 0);
+  const sheetVisible = Boolean(props.payload) && !delegateToImageLightbox;
+
+  // Prevent iOS same-frame dual-Modal collision when an uncached image finishes downloading
+  // inside AdaptiveSheetModal and hands off to MobileImageLightbox.
+  useEffect(() => {
+    if (sheetVisible) {
+      sheetWasVisibleRef.current = true;
+      setWaitingSheetDismissForLightbox(false);
+      return;
+    }
+    if (delegateToImageLightbox && sheetWasVisibleRef.current) {
+      setWaitingSheetDismissForLightbox(true);
+      const fallback = setTimeout(() => {
+        sheetWasVisibleRef.current = false;
+        setWaitingSheetDismissForLightbox(false);
+      }, 320);
+      return () => clearTimeout(fallback);
+    }
+    sheetWasVisibleRef.current = false;
+    setWaitingSheetDismissForLightbox(false);
+  }, [delegateToImageLightbox, sheetVisible]);
+
+  const lightboxVisible = delegateToImageLightbox && !waitingSheetDismissForLightbox;
 
   async function handleShare() {
     if (!payload?.localUri || sharing) return;
@@ -159,24 +207,67 @@ export function SimpleMediaPreviewModal(props: {
     }
   }
 
+  const handleClose = () => {
+    if (props.payload?.loading && props.payload.onCancel) {
+      props.payload.onCancel();
+    }
+    props.onClose();
+  };
+
+  const progressLabel = useMemo(() => {
+    if (!payload?.loading) return '';
+    if (payload.downloadPhase === 'preparing') {
+      return payload.kind === 'video'
+        ? tMobile(props.language, 'mobile.media.videoPreparing')
+        : tMobile(props.language, 'mobile.media.downloadingFile');
+    }
+    const pct =
+      typeof payload.downloadPercent === 'number' && Number.isFinite(payload.downloadPercent)
+        ? Math.max(0, Math.min(100, Math.round(payload.downloadPercent)))
+        : undefined;
+    if (pct !== undefined && payload.totalBytes && payload.totalBytes > 0) {
+      return tMobile(props.language, 'mobile.media.downloadingProgressBytes', {
+        percent: String(pct),
+        downloaded: formatByteCount(payload.downloadedBytes ?? 0) || '0 KB',
+        total: formatByteCount(payload.totalBytes),
+      });
+    }
+    if (pct !== undefined) {
+      return tMobile(props.language, 'mobile.media.downloadingPercent', { percent: String(pct) });
+    }
+    return tMobile(props.language, 'mobile.media.downloadingFile');
+  }, [
+    payload?.downloadPercent,
+    payload?.downloadPhase,
+    payload?.downloadedBytes,
+    payload?.kind,
+    payload?.loading,
+    payload?.totalBytes,
+    props.language,
+  ]);
+
   return (
     <>
       <MobileImageLightbox
-        visible={delegateToImageLightbox}
+        visible={lightboxVisible}
         items={lightboxItems}
         initialIndex={props.payload?.initialIndex ?? 0}
         language={props.language}
-        onClose={props.onClose}
+        onClose={handleClose}
       />
       <AdaptiveSheetModal
-        visible={Boolean(props.payload) && !delegateToImageLightbox}
-        onClose={props.onClose}
-        onDismiss={clearRetainedPayload}
+        visible={sheetVisible}
+        onClose={handleClose}
+        onDismiss={() => {
+          sheetWasVisibleRef.current = false;
+          setWaitingSheetDismissForLightbox(false);
+          clearRetainedPayload();
+        }}
         showIosGrabber
         maxWidth={860}
       >
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <Pressable onPress={props.onClose} hitSlop={12} style={styles.iconBtn}>
+          <Pressable onPress={handleClose} hitSlop={12} style={styles.iconBtn}>
             <Reicon name="x" color={theme.colors.text} size={18} />
           </Pressable>
           <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
@@ -213,7 +304,88 @@ export function SimpleMediaPreviewModal(props: {
           </View>
         ) : null}
 
-        {!payload ? null : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
+        {!payload ? null : payload.loading ? (
+          <View style={[styles.loadingStage, { backgroundColor: theme.colors.surface }]}>
+            <View
+              style={[
+                styles.loadingCard,
+                { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+              ]}
+            >
+              <ActivityIndicator size="small" color={theme.colors.accent} />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', textAlign: 'center' }}
+                numberOfLines={2}
+              >
+                {payload.name}
+              </Text>
+              <Text
+                style={{
+                  color: theme.colors.muted,
+                  fontSize: 13,
+                  fontVariant: ['tabular-nums'],
+                  textAlign: 'center',
+                }}
+              >
+                {progressLabel}
+              </Text>
+              {payload.downloadPhase === 'downloading' && typeof payload.downloadPercent === 'number' ? (
+                <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: theme.colors.accent,
+                        width: `${Math.max(4, Math.min(100, Math.round(payload.downloadPercent)))}%`,
+                      },
+                    ]}
+                  />
+                </View>
+              ) : null}
+              <Pressable
+                onPress={handleClose}
+                style={[styles.cancelPill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                  {tMobile(props.language, 'common.action.cancel')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : payload.errorText ? (
+          <View style={[styles.loadingStage, { backgroundColor: theme.colors.surface }]}>
+            <View
+              style={[
+                styles.loadingCard,
+                { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon name="alertCircle" color={theme.colors.danger} size={26} boxSize={36} />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', textAlign: 'center' }}
+                numberOfLines={2}
+              >
+                {payload.name}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
+                {payload.errorText}
+              </Text>
+              {payload.onRetry ? (
+                <Pressable
+                  onPress={payload.onRetry}
+                  style={[
+                    styles.cancelPill,
+                    { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13, fontWeight: '600' }}>
+                    {tMobile(props.language, 'common.action.retry')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
           <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <HighlightedCodeText code={payload.text} language={codeLang} />
@@ -292,6 +464,40 @@ const styles = StyleSheet.create({
   },
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   shareBtn: { paddingHorizontal: 12, paddingVertical: 7 },
+  loadingStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  loadingCard: {
+    width: '100%',
+    maxWidth: 320,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 20,
+    paddingVertical: 22,
+    alignItems: 'center',
+    gap: 10,
+  },
+  progressTrack: {
+    width: '100%',
+    height: 3,
+    borderRadius: 999,
+    overflow: 'hidden',
+    marginTop: 2,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  cancelPill: {
+    marginTop: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   noticeBar: { paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   binaryFallback: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
 });

@@ -5,11 +5,16 @@ export const MOBILE_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MOBILE_DEFAULT_CHUNK_SIZE = 256 * 1024;
 export const MOBILE_DIRECT_BULK_WINDOW_SIZE = 4;
 export const MOBILE_RELAY_BULK_WINDOW_SIZE = 2;
+export const MOBILE_RELAY_DOWNLOAD_WINDOW_SIZE = 2;
 export const MOBILE_BULK_WINDOW_SIZE = MOBILE_DIRECT_BULK_WINDOW_SIZE;
 export const MOBILE_MAX_ATTACHMENTS_PER_MESSAGE = 10;
 
 export function resolveMobileTransferConcurrency(transport?: TransportMode | string): number {
   return transport === 'relay' ? MOBILE_RELAY_BULK_WINDOW_SIZE : MOBILE_DIRECT_BULK_WINDOW_SIZE;
+}
+
+export function resolveMobileDownloadConcurrency(transport?: TransportMode | string): number {
+  return transport === 'relay' ? MOBILE_RELAY_DOWNLOAD_WINDOW_SIZE : MOBILE_DIRECT_BULK_WINDOW_SIZE;
 }
 
 export interface MobileUploadParams {

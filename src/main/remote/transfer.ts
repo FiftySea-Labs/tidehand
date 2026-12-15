@@ -66,6 +66,11 @@ export interface RemoteTransferManagerOptions {
     attachmentId: string,
     owner?: ObjectRef,
   ) => { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
+  preparePlayableVideo?: (input: {
+    bytes: Buffer;
+    name: string;
+    mimeType: string;
+  }) => Promise<{ bytes: Buffer; name: string; mimeType: string; originalBytes: number; transcoded: boolean }>;
   now?: () => number;
 }
 
@@ -589,8 +594,128 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     }
   }
 
+  function registerActiveDownload(params: {
+    deviceId: string;
+    kind: 'attachment' | 'artifact';
+    owner?: ObjectRef;
+    runId?: string;
+    name: string;
+    mimeType: string;
+    bytes: Buffer;
+    originalBytes: number;
+    transcoded: boolean;
+    chunkSize: number;
+  }): Record<string, unknown> {
+    const totalChunks = Math.max(1, Math.ceil(params.bytes.byteLength / params.chunkSize));
+    const sha256 = createHash('sha256').update(params.bytes).digest('hex');
+    const transferId = randomUUID();
+    activeDownloads.set(transferId, {
+      transferId,
+      deviceId: params.deviceId,
+      kind: params.kind,
+      ...(params.owner ? { owner: params.owner } : {}),
+      ...(params.runId ? { runId: params.runId } : {}),
+      name: params.name,
+      mimeType: params.mimeType || 'application/octet-stream',
+      bytes: params.bytes.byteLength,
+      sha256,
+      chunkSize: params.chunkSize,
+      totalChunks,
+      data: params.bytes,
+      updatedAt: now(),
+    });
+    return {
+      transferId,
+      direction: 'download',
+      kind: params.kind,
+      name: params.name,
+      mimeType: params.mimeType || 'application/octet-stream',
+      bytes: params.bytes.byteLength,
+      originalBytes: params.originalBytes,
+      transcoded: params.transcoded,
+      sha256,
+      chunkSize: params.chunkSize,
+      totalChunks,
+    };
+  }
+
+  async function initTransferAsync(
+    deviceId: string,
+    input: Data,
+    context?: { principalId?: string; allowVideoVariant?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const wantPlayableMp4 =
+      input.direction === 'download' &&
+      input.variant === 'playable_mp4' &&
+      context?.allowVideoVariant === true &&
+      typeof options.preparePlayableVideo === 'function';
+    if (!wantPlayableMp4) {
+      return initTransfer(deviceId, input, context);
+    }
+
+    pruneExpired();
+    const chunkSize =
+      typeof input.chunkSize === 'number' && Number.isInteger(input.chunkSize)
+        ? Math.min(Math.max(input.chunkSize, 16 * 1024), DEFAULT_REMOTE_CHUNK_SIZE)
+        : DEFAULT_REMOTE_CHUNK_SIZE;
+
+    if (input.kind === 'attachment') {
+      const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
+      if (!attachmentId) throw new HostError('INVALID_INPUT', { field: 'attachmentId' });
+      if (!options.readAttachmentBytes) throw new HostError('ATTACHMENT_UNAVAILABLE');
+      const owner = input.owner !== undefined ? parseOwner(input.owner) : undefined;
+      const loaded = options.readAttachmentBytes(attachmentId, owner);
+      if (loaded.bytes.byteLength > 50 * 1024 * 1024) {
+        throw new HostError('ATTACHMENT_TOO_LARGE', { maxBytes: 50 * 1024 * 1024 });
+      }
+      const prepared = await options.preparePlayableVideo!({
+        bytes: loaded.bytes,
+        name: loaded.name,
+        mimeType: loaded.mimeType || 'application/octet-stream',
+      });
+      return registerActiveDownload({
+        deviceId,
+        kind: 'attachment',
+        owner: loaded.owner,
+        name: prepared.name,
+        mimeType: prepared.mimeType,
+        bytes: prepared.bytes,
+        originalBytes: prepared.originalBytes,
+        transcoded: prepared.transcoded,
+        chunkSize,
+      });
+    }
+
+    if (input.kind !== 'artifact') throw new HostError('ACTION_UNSUPPORTED');
+    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+    const artifactId = typeof input.artifactId === 'string' ? input.artifactId.trim() : '';
+    if (!runId || !artifactId) throw new HostError('INVALID_INPUT');
+    if (!options.readArtifactBytes) throw new HostError('ARTIFACT_UNAVAILABLE');
+    const loaded = options.readArtifactBytes(runId, artifactId);
+    if (loaded.bytes.byteLength > 50 * 1024 * 1024) {
+      throw new HostError('ATTACHMENT_TOO_LARGE', { maxBytes: 50 * 1024 * 1024 });
+    }
+    const prepared = await options.preparePlayableVideo!({
+      bytes: loaded.bytes,
+      name: loaded.name,
+      mimeType: loaded.mimeType ?? 'application/octet-stream',
+    });
+    return registerActiveDownload({
+      deviceId,
+      kind: 'artifact',
+      runId,
+      name: prepared.name,
+      mimeType: prepared.mimeType,
+      bytes: prepared.bytes,
+      originalBytes: prepared.originalBytes,
+      transcoded: prepared.transcoded,
+      chunkSize,
+    });
+  }
+
   return {
     initTransfer,
+    initTransferAsync,
     ingestChunk,
     commitTransfer,
     consumeRawTransferBytes,

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -65,9 +66,12 @@ export function MobileImageGenerationBlock(props: {
   ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
 }) {
   const { theme } = useMobileTheme();
+  const { downloadAttachmentPreview } = useRemoteActions();
   const { block, language } = props;
   const [elapsedSec, setElapsedSec] = useState(0);
   const [localUri, setLocalUri] = useState<string | null>(null);
+  const [isPreviewUri, setIsPreviewUri] = useState(false);
+  const [originalBytes, setOriginalBytes] = useState<number | undefined>(block.attachment?.bytes);
   const [loadingPct, setLoadingPct] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<MobileArtifactPreviewPayload | null>(null);
@@ -108,24 +112,47 @@ export function MobileImageGenerationBlock(props: {
     return () => anim.stop();
   }, [block.status, pulse, theme.reduceMotion]);
 
-  // Automatic E2EE chunked fetch when generation completes.
+  const handleResolveOriginalUri = useCallback(async (): Promise<string | undefined> => {
+    if (!attachmentId || !props.canDownload) return undefined;
+    const res = await props.onDownloadAttachment(attachmentId, block.attachment?.owner);
+    if (res.localUri) {
+      setLocalUri(res.localUri);
+      setIsPreviewUri(false);
+      setOriginalBytes(res.bytes.byteLength);
+    }
+    return res.localUri;
+  }, [attachmentId, block.attachment?.owner, props]);
+
+  // Automatic E2EE fast preview fetch (or chunked original fallback) when generation completes.
   useEffect(() => {
     if (block.status !== 'completed' || !attachmentId || !props.canDownload) return;
     let cancelled = false;
     setLoadError(null);
     setLoadingPct(0);
-    void props
-      .onDownloadAttachment(attachmentId, block.attachment?.owner, (pct) => {
+    const load = async () => {
+      const prev = await downloadAttachmentPreview(attachmentId, block.attachment?.owner, {
+        nameHint: block.attachment?.name,
+      });
+      if (cancelled) return;
+      if (prev.localUri) {
+        setLocalUri(prev.localUri);
+        setIsPreviewUri(prev.preview);
+        setOriginalBytes(prev.originalBytes || block.attachment?.bytes);
+        return;
+      }
+      const res = await props.onDownloadAttachment(attachmentId, block.attachment?.owner, (pct) => {
         if (!cancelled) setLoadingPct(pct);
-      })
-      .then((res) => {
-        if (cancelled) return;
-        if (res.localUri) {
-          setLocalUri(res.localUri);
-        } else {
-          setLoadError(tMobile(language, 'mobile.bots.imageCacheUnavailable'));
-        }
-      })
+      });
+      if (cancelled) return;
+      if (res.localUri) {
+        setLocalUri(res.localUri);
+        setIsPreviewUri(false);
+        setOriginalBytes(res.bytes.byteLength);
+      } else {
+        setLoadError(tMobile(language, 'mobile.bots.imageCacheUnavailable'));
+      }
+    };
+    void load()
       .catch((err) => {
         if (!cancelled) setLoadError(formatRemoteErrorMessage(err, language));
       })
@@ -137,8 +164,11 @@ export function MobileImageGenerationBlock(props: {
     };
   }, [
     attachmentId,
+    block.attachment?.bytes,
+    block.attachment?.name,
     block.attachment?.owner,
     block.status,
+    downloadAttachmentPreview,
     language,
     props.canDownload,
     props.onDownloadAttachment,
@@ -211,6 +241,11 @@ export function MobileImageGenerationBlock(props: {
               mimeType: block.attachment?.mimeType ?? 'image/png',
               kind: 'image',
               localUri,
+              width: block.width,
+              height: block.height,
+              isPreview: isPreviewUri,
+              originalBytes,
+              resolveOriginalUri: isPreviewUri ? handleResolveOriginalUri : undefined,
             })
           }
           style={[

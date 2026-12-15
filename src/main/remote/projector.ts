@@ -736,6 +736,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
   if (
     action === 'remote.transferPullChunk' ||
     action === 'remote.workspaceReadImage' ||
+    action === 'remote.attachmentPreview' ||
     action === 'avatars.get' ||
     action === 'avatars.upload'
   ) {

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
-import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { isFileSharingAvailable, shareFileSafely } from '../features/media/safeSharing';
 import { SandboxedWebView } from './rich-content/SandboxedWebView';
@@ -12,15 +11,18 @@ import {
   extractDataUrlBase64,
   formatLibraryBytes,
   parseLibraryItemRawId,
-  sanitizeCacheFileName,
   type MobileLibraryItem,
   type MobileLibraryPreviewPayload,
 } from '../features/library/libraryClient';
+import {
+  libraryCategoryLabel as categoryLabel,
+  libraryOriginLabel as originLabel,
+  writeBase64ToLibraryCache,
+  writeTextToLibraryCache,
+} from '../features/library/libraryDetailHelpers';
 import { isVideoMedia, uint8ArrayToBase64 } from '../features/media/binaryUtils';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { getHostLibraryDir } from '../features/media/hostMediaCache';
-import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -29,67 +31,6 @@ import { MobileImageLightbox } from './rich-content/MobileImageLightbox';
 import { MobilePdfPreview } from './rich-content/MobilePdfPreview';
 import { MobileVideoPlayer } from './rich-content/MobileVideoPlayer';
 import { useRetainedModalValue } from './SafeModal';
-
-function originLabel(item: MobileLibraryItem, language: MobileLanguage): string {
-  if (item.origin === 'deliverable') {
-    return tMobile(
-      language,
-      item.provenance.sourceKind === 'flow'
-        ? 'mobile.library.badge.flowDeliverable'
-        : 'mobile.library.badge.deliverable',
-    );
-  }
-  if (item.origin === 'upload') return tMobile(language, 'mobile.library.badge.upload');
-  if (item.origin === 'generated') return tMobile(language, 'mobile.library.badge.generated');
-  if (item.origin === 'annotation') return tMobile(language, 'mobile.library.badge.annotation');
-  if (item.origin === 'artifact') return tMobile(language, 'mobile.library.badge.artifact');
-  return tMobile(language, 'mobile.library.badge.workspace_doc');
-}
-
-function categoryLabel(category: MobileLibraryItem['category'], language: MobileLanguage): string {
-  switch (category) {
-    case 'document':
-      return tMobile(language, 'mobile.library.category.document');
-    case 'pdf':
-      return tMobile(language, 'mobile.library.category.pdf');
-    case 'spreadsheet':
-      return tMobile(language, 'mobile.library.category.spreadsheet');
-    case 'presentation':
-      return tMobile(language, 'mobile.library.category.presentation');
-    case 'image':
-      return tMobile(language, 'mobile.library.category.image');
-    case 'media':
-      return tMobile(language, 'mobile.library.category.media');
-    default:
-      return tMobile(language, 'mobile.library.category.other');
-  }
-}
-
-async function writeBase64ToLibraryCache(item: MobileLibraryItem, base64: string): Promise<string | null> {
-  const dir = getHostLibraryDir(useHostSessionStore.getState().activeHost?.hostId);
-  if (!dir) return null;
-  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-  const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
-  const safeName = sanitizeCacheFileName(item.name);
-  const targetUri = `${dir}${safeId}-${safeName}`;
-  await FileSystem.writeAsStringAsync(targetUri, base64, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-  return targetUri;
-}
-
-async function writeTextToLibraryCache(item: MobileLibraryItem, content: string): Promise<string | null> {
-  const dir = getHostLibraryDir(useHostSessionStore.getState().activeHost?.hostId);
-  if (!dir) return null;
-  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-  const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
-  const safeName = sanitizeCacheFileName(item.name);
-  const targetUri = `${dir}${safeId}-${safeName}`;
-  await FileSystem.writeAsStringAsync(targetUri, content, {
-    encoding: FileSystem.EncodingType.UTF8,
-  });
-  return targetUri;
-}
 
 /**
  * Full mobile Library detail & inline preview sheet:
@@ -109,12 +50,66 @@ export function LibraryDetailModal(props: {
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },
     onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+    options?: {
+      nameHint?: string;
+      mimeHint?: string;
+      variant?: 'original' | 'playable_mp4';
+      preferCachedFile?: boolean;
+      signal?: AbortSignal;
+    },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    sha256: string;
+    localUri?: string;
+    transcoded?: boolean;
+  }>;
   onDownloadArtifact: (
     runId: string,
     artifactId: string,
     onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
+    options?: {
+      nameHint?: string;
+      mimeHint?: string;
+      variant?: 'original' | 'playable_mp4';
+      preferCachedFile?: boolean;
+      signal?: AbortSignal;
+    },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    sha256: string;
+    localUri?: string;
+    transcoded?: boolean;
+  }>;
+  onDownloadAttachmentPreview?: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+    options?: { maxEdge?: number; nameHint?: string },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: number;
+    originalBytes: number;
+    preview: boolean;
+    fullAvailable: boolean;
+    localUri?: string;
+  }>;
+  onDownloadArtifactPreview?: (
+    runId: string,
+    artifactId: string,
+    options?: { maxEdge?: number },
+  ) => Promise<{
+    name: string;
+    mimeType: string;
+    bytes: number;
+    originalBytes: number;
+    preview: boolean;
+    fullAvailable: boolean;
+    localUri?: string;
+  } | null>;
   onOpenSource: (item: MobileLibraryItem) => void;
   onSendToBot: (item: MobileLibraryItem) => void;
   onClose: () => void;
@@ -127,6 +122,10 @@ export function LibraryDetailModal(props: {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>('rendered');
   const [localFileUri, setLocalFileUri] = useState<string | null>(null);
+  const [localFileMeta, setLocalFileMeta] = useState<{ name?: string; mimeType?: string; transcoded?: boolean } | null>(
+    null,
+  );
+  const [localFileIsPreview, setLocalFileIsPreview] = useState(false);
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,25 +133,58 @@ export function LibraryDetailModal(props: {
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
   const [fullscreenPdfOpen, setFullscreenPdfOpen] = useState(false);
   const scrollViewRef = useRef<ScrollView | null>(null);
+  const loadSeqRef = useRef(0);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+
+  const abortActiveDownload = useCallback(() => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+  }, []);
+
+  useEffect(() => () => abortActiveDownload(), [abortActiveDownload]);
 
   useEffect(() => {
     setImageFailed(false);
   }, [props.item?.id, localFileUri, preview?.dataUrl]);
 
   const downloadBinaryToLocal = useCallback(
-    async (targetItem: MobileLibraryItem): Promise<string | null> => {
+    async (
+      targetItem: MobileLibraryItem,
+      signal?: AbortSignal,
+    ): Promise<{ uri: string; name?: string; mimeType?: string; transcoded?: boolean } | null> => {
       const parsed = parseLibraryItemRawId(targetItem);
       if (!parsed) return null;
+      const isVideo = isVideoMedia(targetItem.name, targetItem.mimeType);
+      const dlOptions = {
+        nameHint: targetItem.name,
+        mimeHint: targetItem.mimeType,
+        variant: isVideo ? ('playable_mp4' as const) : undefined,
+        preferCachedFile: true,
+        signal,
+      };
       if (parsed.kind === 'attachment') {
-        const res = await props.onDownloadAttachment(parsed.attachmentId, parsed.owner, (pct) =>
-          setDownloadPercent(pct),
+        const res = await props.onDownloadAttachment(
+          parsed.attachmentId,
+          parsed.owner,
+          (pct) => {
+            if (!signal?.aborted) setDownloadPercent(pct);
+          },
+          dlOptions,
         );
-        if (res.localUri) return res.localUri;
-        return writeBase64ToLibraryCache(targetItem, uint8ArrayToBase64(res.bytes));
+        const uri = res.localUri ?? (await writeBase64ToLibraryCache(targetItem, uint8ArrayToBase64(res.bytes)));
+        return uri ? { uri, name: res.name, mimeType: res.mimeType, transcoded: res.transcoded } : null;
       }
       if (parsed.kind === 'artifact') {
-        const res = await props.onDownloadArtifact(parsed.runId, parsed.artifactId, (pct) => setDownloadPercent(pct));
-        return writeBase64ToLibraryCache(targetItem, uint8ArrayToBase64(res.bytes));
+        const res = await props.onDownloadArtifact(
+          parsed.runId,
+          parsed.artifactId,
+          (pct) => {
+            if (!signal?.aborted) setDownloadPercent(pct);
+          },
+          dlOptions,
+        );
+        const uri = res.localUri ?? (await writeBase64ToLibraryCache(targetItem, uint8ArrayToBase64(res.bytes)));
+        return uri ? { uri, name: res.name, mimeType: res.mimeType, transcoded: res.transcoded } : null;
       }
       return null;
     },
@@ -161,6 +193,9 @@ export function LibraryDetailModal(props: {
 
   const loadPreview = useCallback(
     async (targetItem: MobileLibraryItem, requestedSheet?: string) => {
+      abortActiveDownload();
+      const seq = ++loadSeqRef.current;
+      const isStale = () => seq !== loadSeqRef.current;
       if (targetItem.status !== 'available' || !props.canPreview) {
         setPreview(null);
         setLoadingPreview(false);
@@ -168,8 +203,11 @@ export function LibraryDetailModal(props: {
       }
       setLoadingPreview(true);
       setPreviewError(null);
+      const controller = new AbortController();
+      downloadAbortRef.current = controller;
       try {
         const payload = await props.onFetchPreview(targetItem.id, requestedSheet);
+        if (isStale() || controller.signal.aborted) return;
         setPreview(payload);
 
         // Cache inline PDF/image dataUrls to a local file URI so iOS WebView/Sharing can consume them.
@@ -177,34 +215,86 @@ export function LibraryDetailModal(props: {
           const decoded = extractDataUrlBase64(payload.dataUrl);
           if (decoded) {
             const uri = await writeBase64ToLibraryCache(targetItem, decoded.base64).catch(() => null);
-            if (uri) setLocalFileUri(uri);
+            if (!isStale() && uri) {
+              setLocalFileUri(uri);
+              setLocalFileMeta({ name: targetItem.name, mimeType: targetItem.mimeType });
+              setLocalFileIsPreview(false);
+            }
           }
         } else if (
           (payload.reason === 'TRANSFER_REQUIRED' || isVideoMedia(targetItem.name, targetItem.mimeType)) &&
           canTransferDownloadLibraryItem(targetItem, props.canDownload)
         ) {
-          // Automatically pull full encrypted bytes over E2EE chunked transfer for >450 KiB images/PDFs and videos.
+          // For >450 KiB images, try fast on-demand preview first (`attachment-preview-v1`).
+          if (payload.previewKind === 'image') {
+            const parsed = parseLibraryItemRawId(targetItem);
+            if (parsed?.kind === 'attachment' && props.onDownloadAttachmentPreview) {
+              const prev = await props
+                .onDownloadAttachmentPreview(parsed.attachmentId, parsed.owner, {
+                  maxEdge: 1024,
+                  nameHint: targetItem.name,
+                })
+                .catch(() => null);
+              if (!isStale() && prev?.localUri) {
+                setLocalFileUri(prev.localUri);
+                setLocalFileMeta({ name: prev.name, mimeType: prev.mimeType });
+                setLocalFileIsPreview(prev.preview);
+                return;
+              }
+            } else if (parsed?.kind === 'artifact' && props.onDownloadArtifactPreview) {
+              const prev = await props
+                .onDownloadArtifactPreview(parsed.runId, parsed.artifactId, { maxEdge: 1024 })
+                .catch(() => null);
+              if (!isStale() && prev?.localUri) {
+                setLocalFileUri(prev.localUri);
+                setLocalFileMeta({ name: prev.name, mimeType: prev.mimeType });
+                setLocalFileIsPreview(prev.preview);
+                return;
+              }
+            }
+          }
+          if (isStale() || controller.signal.aborted) return;
+          // Automatically pull full encrypted bytes over E2EE chunked transfer for PDFs, videos, or preview fallback.
           setDownloadPercent(0);
           try {
-            const uri = await downloadBinaryToLocal(targetItem);
-            if (uri) setLocalFileUri(uri);
+            const dl = await downloadBinaryToLocal(targetItem, controller.signal);
+            if (!isStale() && !controller.signal.aborted && dl?.uri) {
+              setLocalFileUri(dl.uri);
+              setLocalFileMeta({ name: dl.name, mimeType: dl.mimeType, transcoded: dl.transcoded });
+              setLocalFileIsPreview(false);
+            }
           } finally {
-            setDownloadPercent(null);
+            if (!isStale()) setDownloadPercent(null);
           }
         }
       } catch (err) {
+        if (isStale() || controller.signal.aborted) return;
         setPreviewError(formatRemoteErrorMessage(err, props.language));
       } finally {
-        setLoadingPreview(false);
+        if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+        if (!isStale()) setLoadingPreview(false);
       }
     },
-    [downloadBinaryToLocal, props.canDownload, props.canPreview, props.language, props.onFetchPreview],
+    [
+      abortActiveDownload,
+      downloadBinaryToLocal,
+      props.canDownload,
+      props.canPreview,
+      props.language,
+      props.onDownloadArtifactPreview,
+      props.onDownloadAttachmentPreview,
+      props.onFetchPreview,
+    ],
   );
 
   useEffect(() => {
+    abortActiveDownload();
+    loadSeqRef.current++;
     setPreview(null);
     setPreviewError(null);
     setLocalFileUri(null);
+    setLocalFileMeta(null);
+    setLocalFileIsPreview(false);
     setDownloadPercent(null);
     setNotice(null);
     setMdMode('rendered');
@@ -213,7 +303,10 @@ export function LibraryDetailModal(props: {
     if (props.item) {
       void loadPreview(props.item);
     }
-  }, [props.item, loadPreview]);
+    return () => {
+      abortActiveDownload();
+    };
+  }, [abortActiveDownload, props.item, loadPreview]);
 
   const handleShare = useCallback(async () => {
     if (!item || sharing) return;
@@ -228,12 +321,21 @@ export function LibraryDetailModal(props: {
         setNotice(tMobile(props.language, 'mobile.library.shareUnavailable'));
         return;
       }
-      let uri = localFileUri;
+      let uri = localFileIsPreview ? null : localFileUri;
+      let shareName = localFileIsPreview ? item.name : localFileMeta?.name || item.name;
+      let shareMime = localFileIsPreview ? item.mimeType : localFileMeta?.mimeType || item.mimeType;
       if (!uri && canTransferDownloadLibraryItem(item, props.canDownload)) {
         setDownloadPercent(0);
         try {
-          uri = await downloadBinaryToLocal(item);
-          if (uri) setLocalFileUri(uri);
+          const dl = await downloadBinaryToLocal(item);
+          if (dl?.uri) {
+            uri = dl.uri;
+            shareName = dl.name || item.name;
+            shareMime = dl.mimeType || item.mimeType;
+            setLocalFileUri(dl.uri);
+            setLocalFileMeta({ name: dl.name, mimeType: dl.mimeType, transcoded: dl.transcoded });
+            setLocalFileIsPreview(false);
+          }
         } finally {
           setDownloadPercent(null);
         }
@@ -254,8 +356,8 @@ export function LibraryDetailModal(props: {
         return;
       }
       const shareRes = await shareFileSafely(uri, {
-        mimeType: item.mimeType || undefined,
-        dialogTitle: item.name,
+        mimeType: shareMime || undefined,
+        dialogTitle: shareName,
       });
       if (!shareRes.ok && shareRes.reason !== 'busy') {
         if (shareRes.reason === 'unavailable') {
@@ -269,7 +371,17 @@ export function LibraryDetailModal(props: {
     } finally {
       setSharing(false);
     }
-  }, [downloadBinaryToLocal, item, localFileUri, preview, props.canDownload, props.language, sharing]);
+  }, [
+    downloadBinaryToLocal,
+    item,
+    localFileIsPreview,
+    localFileMeta,
+    localFileUri,
+    preview,
+    props.canDownload,
+    props.language,
+    sharing,
+  ]);
 
   const handleCopyName = useCallback(async () => {
     if (!item) return;
@@ -433,9 +545,28 @@ export function LibraryDetailModal(props: {
                   <ActivityIndicator color={theme.colors.accent} />
                   <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
                     {downloadPercent !== null
-                      ? tMobile(props.language, 'mobile.library.downloadingFile', { percent: downloadPercent })
+                      ? downloadPercent === 0 && isVideoMedia(item.name, item.mimeType)
+                        ? tMobile(props.language, 'mobile.media.videoPreparing')
+                        : tMobile(props.language, 'mobile.library.downloadingFile', { percent: downloadPercent })
                       : tMobile(props.language, 'mobile.library.loadingPreview')}
                   </Text>
+                  {downloadPercent !== null ? (
+                    <Pressable
+                      onPress={() => {
+                        abortActiveDownload();
+                        setDownloadPercent(null);
+                        setLoadingPreview(false);
+                      }}
+                      style={[
+                        styles.cancelDownloadBtn,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'common.action.cancel')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : previewError ? (
                 <View style={styles.centerStage}>
@@ -658,8 +789,8 @@ export function LibraryDetailModal(props: {
               ) : isVideoMedia(item.name, item.mimeType) && localFileUri ? (
                 <MobileVideoPlayer
                   uri={localFileUri}
-                  name={item.name}
-                  mimeType={item.mimeType}
+                  name={localFileMeta?.name || item.name}
+                  mimeType={localFileMeta?.mimeType || item.mimeType}
                   language={props.language}
                   compact
                 />
@@ -854,6 +985,20 @@ export function LibraryDetailModal(props: {
                   mimeType: item.mimeType || 'image/jpeg',
                   uri: localFileUri ?? preview?.dataUrl,
                   caption: item.caption,
+                  isPreview: localFileIsPreview,
+                  originalBytes: item.bytes,
+                  resolveOriginalUri:
+                    localFileIsPreview && canTransferDownloadLibraryItem(item, props.canDownload)
+                      ? async () => {
+                          const orig = await downloadBinaryToLocal(item);
+                          if (orig?.uri) {
+                            setLocalFileUri(orig.uri);
+                            setLocalFileMeta({ name: orig.name, mimeType: orig.mimeType, transcoded: orig.transcoded });
+                            setLocalFileIsPreview(false);
+                          }
+                          return orig?.uri ?? undefined;
+                        }
+                      : undefined,
                 },
               ]
             : []
@@ -998,6 +1143,13 @@ const styles = StyleSheet.create({
   secondaryBtnRow: {
     flexDirection: 'row',
     gap: 10,
+  },
+  cancelDownloadBtn: {
+    marginTop: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   secondaryBtn: {
     flex: 1,

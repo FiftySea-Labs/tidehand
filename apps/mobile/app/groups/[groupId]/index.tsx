@@ -154,6 +154,7 @@ export default function GroupChatScreen() {
     respondSwitchOffer,
     submitA2uiAction,
     downloadAttachment,
+    downloadAttachmentPreview,
   } = useRemoteActions();
 
   const decodedId = typeof groupId === 'string' ? decodeURIComponent(groupId) : '';
@@ -545,6 +546,7 @@ export default function GroupChatScreen() {
     allowDownloadAttach,
     language,
     downloadAttachment,
+    downloadAttachmentPreview,
     flashNotice,
   });
 

@@ -33,6 +33,7 @@ import {
   evalGroupSessionOwnerWritePolicy,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
+  evalAttachmentPreviewPolicy,
   evalTransferInitPolicy,
   evalTurnChangesApplyPolicy,
   evalTurnChangesReadPolicy,
@@ -1131,6 +1132,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       },
     },
     'remote.transferInit': { kind: 'custom', evaluate: evalTransferInit },
+    'remote.attachmentPreview': { kind: 'custom', evaluate: evalAttachmentPreviewPolicy },
     'mcpApps.recordA2uiAction': { kind: 'custom', evaluate: evalRecordA2uiAction },
     'dictation.transcribe': {
       kind: 'custom',

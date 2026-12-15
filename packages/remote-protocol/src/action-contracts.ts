@@ -8,7 +8,7 @@
  * compatibility sets, maps, and allowlist hashes directly from this registry.
  */
 
-import { WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
+import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
 export type ActionKind = 'read' | 'write';
@@ -157,7 +157,7 @@ const REMOTE_ACTION_SPECS = {
   'schedules.setEnabled': write(),
   'schedules.runNow': write(),
   'remote.switchOfferRespond': write(),
-  'remote.transferInit': write(),
+  'remote.transferInit': write({ timeoutMs: 60_000 }),
   'remote.transferCommit': write(),
   'remote.transferCancel': write(),
   'remote.botSelectModel': write(),
@@ -318,6 +318,9 @@ const REMOTE_ACTION_SPECS = {
   'library.get': capRead('library-v1'),
   'library.preview': capRead('library-v1'),
   'library.stageToTarget': capWrite('library-v1'),
+
+  // On-demand lossy image previews for attachments & run artifacts (attachment-preview-v1)
+  'remote.attachmentPreview': capRead(ATTACHMENT_PREVIEW_CAPABILITY, { coalescable: true }),
 
   // Proactive BOT check-ins, Quiet Hours, watchers, waits & feedback actions (proactive-v1)
   'proactive.getConfig': capRead('proactive-v1'),

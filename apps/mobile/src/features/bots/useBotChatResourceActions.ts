@@ -1,18 +1,19 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
-import type { EffectiveAclView, MessageTriggerMeta } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type EffectiveAclView, type MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
 import type { MobileGalleryImageItem } from '../../components/rich-content/MobileImageLightbox';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import {
   cacheAttachmentThumbnailUri,
+  getCachedAttachmentEntry,
   getCachedAttachmentThumbnailUri,
   isImageAttachment,
 } from '../../components/ChatAttachmentGallery';
 import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import type { MobileLanguage } from '../../i18n';
-import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../media/binaryUtils';
+import { classifyArtifactPreviewKind, isVideoMedia } from '../media/binaryUtils';
 import { getHostArtifactsDir } from '../media/hostMediaCache';
 import { canBrowseWorkspaceTreeOnHost, formatRemoteErrorMessage } from '../security/aclPermissions';
 import type { MobileChatAttachment, MobileChatMessage, MobileConversationItem } from './botChatStore';
@@ -60,6 +61,7 @@ export function useBotChatResourceActions(params: {
   readWorkspaceFile: RemoteAppActionsValue['readWorkspaceFile'];
   readWorkspaceImage: RemoteAppActionsValue['readWorkspaceImage'];
   downloadAttachment: RemoteAppActionsValue['downloadAttachment'];
+  downloadAttachmentPreview?: RemoteAppActionsValue['downloadAttachmentPreview'];
   listTurnChanges: RemoteAppActionsValue['listTurnChanges'];
   listControlActions: RemoteAppActionsValue['listControlActions'];
   undoControlAction: RemoteAppActionsValue['undoControlAction'];
@@ -106,6 +108,7 @@ export function useBotChatResourceActions(params: {
     readWorkspaceFile,
     readWorkspaceImage,
     downloadAttachment,
+    downloadAttachmentPreview,
     listTurnChanges,
     listControlActions,
     undoControlAction,
@@ -192,15 +195,68 @@ export function useBotChatResourceActions(params: {
     [activeHostId, botId, readWorkspaceImage],
   );
 
+  const activeAttachmentDownloadRef = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      activeAttachmentDownloadRef.current?.abort();
+      activeAttachmentDownloadRef.current = null;
+    },
+    [],
+  );
+
   const handleResolveAttachmentImageUri = useCallback(
     async (att: MobileChatAttachment): Promise<string | undefined> => {
+      if (isVideoMedia(att.name, att.mimeType)) {
+        if (!botId || !allowDownloadAttach || !downloadAttachmentPreview) return undefined;
+        const res = await downloadAttachmentPreview(
+          att.id,
+          { kind: 'bot', id: botId },
+          {
+            maxEdge: 512,
+            nameHint: att.name,
+          },
+        ).catch(() => undefined);
+        return res?.localUri;
+      }
       if (att.localUri) return att.localUri;
       const cached = getCachedAttachmentThumbnailUri(att.id, activeHostId);
       if (cached) return cached;
       if (!botId || !allowDownloadAttach) return undefined;
+      if (downloadAttachmentPreview) {
+        const res = await downloadAttachmentPreview(att.id, { kind: 'bot', id: botId }, { nameHint: att.name });
+        if (res.localUri) {
+          cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId, {
+            isPreview: res.preview,
+            originalBytes: res.originalBytes || att.bytes,
+          });
+        }
+        return res.localUri;
+      }
       const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
       if (res.localUri) {
-        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
+        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId, {
+          isPreview: false,
+          originalBytes: res.bytes.byteLength,
+        });
+      }
+      return res.localUri;
+    },
+    [activeHostId, allowDownloadAttach, botId, downloadAttachment, downloadAttachmentPreview],
+  );
+
+  const handleResolveOriginalAttachmentUri = useCallback(
+    async (att: MobileChatAttachment): Promise<string | undefined> => {
+      if (att.localUri) return att.localUri;
+      const cachedEntry = getCachedAttachmentEntry(att.id, activeHostId);
+      if (cachedEntry && !cachedEntry.isPreview) return cachedEntry.uri;
+      if (!botId || !allowDownloadAttach) return undefined;
+      const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
+      if (res.localUri) {
+        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId, {
+          isPreview: false,
+          originalBytes: res.bytes.byteLength,
+        });
       }
       return res.localUri;
     },
@@ -218,9 +274,10 @@ export function useBotChatResourceActions(params: {
         if (!siblingImages || siblingImages.length <= 1) return {};
         const gallery: MobileGalleryImageItem[] = siblingImages.map((item) => {
           const isCurrent = item.id === activeAttachment.id;
-          const knownUri = isCurrent
-            ? activeUri
-            : (item.localUri ?? getCachedAttachmentThumbnailUri(item.id, activeHostId));
+          const cachedEntry = getCachedAttachmentEntry(item.id, activeHostId);
+          const knownUri = isCurrent ? activeUri : (item.localUri ?? cachedEntry?.uri);
+          const alreadyOriginal = Boolean(item.localUri || (cachedEntry && !cachedEntry.isPreview));
+          const itemIsPreview = !alreadyOriginal && Boolean(cachedEntry?.isPreview);
           return {
             id: item.id,
             name: item.name,
@@ -229,8 +286,23 @@ export function useBotChatResourceActions(params: {
             caption: item.caption,
             width: item.width,
             height: item.height,
+            isPreview: itemIsPreview,
+            originalBytes: cachedEntry?.originalBytes ?? item.bytes,
             ...(isCurrent && svgText ? { svgText } : {}),
-            resolveUri: knownUri ? undefined : () => handleResolveAttachmentImageUri(item),
+            resolveUri: knownUri
+              ? undefined
+              : async () => {
+                  const uri = await handleResolveAttachmentImageUri(item);
+                  if (!uri) return undefined;
+                  const entry = getCachedAttachmentEntry(item.id, activeHostId);
+                  return {
+                    uri,
+                    isPreview: Boolean(entry?.isPreview),
+                    originalBytes: entry?.originalBytes ?? item.bytes,
+                  };
+                },
+            resolveOriginalUri:
+              allowDownloadAttach && !alreadyOriginal ? () => handleResolveOriginalAttachmentUri(item) : undefined,
           };
         });
         const idx = siblingImages.findIndex((item) => item.id === activeAttachment.id);
@@ -240,6 +312,8 @@ export function useBotChatResourceActions(params: {
       const isSvg = (att.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(att.name ?? '');
       if (isImageAttachment(att) && (resolvedUri || att.localUri)) {
         const uri = resolvedUri ?? att.localUri!;
+        const cachedEntry = getCachedAttachmentEntry(att.id, activeHostId);
+        const currentIsPreview = !att.localUri && Boolean(cachedEntry?.isPreview);
         let svgText: string | undefined;
         if (isSvg) {
           svgText = await FileSystem.readAsStringAsync(uri, {
@@ -257,20 +331,69 @@ export function useBotChatResourceActions(params: {
           caption: att.caption,
           width: att.width,
           height: att.height,
+          isPreview: currentIsPreview,
+          originalBytes: cachedEntry?.originalBytes ?? att.bytes,
+          resolveOriginalUri:
+            allowDownloadAttach && currentIsPreview ? () => handleResolveOriginalAttachmentUri(att) : undefined,
           ...galleryMeta,
         });
         return;
       }
       if (!allowDownloadAttach) return;
+      const initialMime = att.mimeType ?? 'application/octet-stream';
+      const initialKind = classifyArtifactPreviewKind(att.name, initialMime);
+      const isVideo = initialKind === 'video';
+      const preferCachedFile = isVideo || initialKind === 'pdf' || initialKind === 'image' || initialKind === 'binary';
+
+      activeAttachmentDownloadRef.current?.abort();
+      const controller = new AbortController();
+      activeAttachmentDownloadRef.current = controller;
+
+      // Open preview sheet immediately with live preparing/downloading progress so taps never feel frozen.
+      const baseLoadingPayload: MobileArtifactPreviewPayload = {
+        name: att.name,
+        mimeType: initialMime,
+        kind: initialKind,
+        loading: true,
+        downloadPhase: isVideo ? 'preparing' : 'downloading',
+        totalBytes: att.bytes,
+        onCancel: () => controller.abort(),
+      };
+      setArtifactPreview(baseLoadingPayload);
+
       try {
-        const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
+        const res = await downloadAttachment(att.id, { kind: 'bot', id: botId }, undefined, {
+          nameHint: att.name,
+          mimeHint: initialMime,
+          variant: isVideo ? 'playable_mp4' : undefined,
+          preferCachedFile,
+          signal: controller.signal,
+          onDetailedProgress: (details) => {
+            if (controller.signal.aborted) return;
+            setArtifactPreview({
+              ...baseLoadingPayload,
+              downloadPhase: 'downloading',
+              downloadPercent: details.percent,
+              downloadedBytes: details.downloadedBytes,
+              totalBytes: details.totalBytes || att.bytes,
+            });
+          },
+        });
+        if (controller.signal.aborted) return;
         if (res.localUri && isImageAttachment(att)) {
           cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
         }
         const kind = classifyArtifactPreviewKind(res.name, res.mimeType);
         const resIsSvg = (res.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(res.name ?? '');
         const shouldDecodeText = kind === 'text' || kind === 'html' || (resIsSvg && res.bytes.byteLength <= 512 * 1024);
-        const text = shouldDecodeText ? new TextDecoder().decode(res.bytes) : undefined;
+        const text =
+          shouldDecodeText && res.bytes.byteLength > 0
+            ? new TextDecoder().decode(res.bytes)
+            : shouldDecodeText && res.localUri
+              ? await FileSystem.readAsStringAsync(res.localUri, { encoding: FileSystem.EncodingType.UTF8 }).catch(
+                  () => undefined,
+                )
+              : undefined;
         const galleryMeta =
           kind === 'image' && res.localUri ? buildImageGallery(att, res.localUri, resIsSvg ? text : undefined) : {};
         setArtifactPreview({
@@ -282,10 +405,28 @@ export function useBotChatResourceActions(params: {
           caption: att.caption,
           width: att.width,
           height: att.height,
+          isTranscoded: res.transcoded,
+          originalBytes: res.originalBytes ?? att.bytes,
           ...galleryMeta,
         });
       } catch (err) {
-        flashNotice(formatRemoteErrorMessage(err, language));
+        if (controller.signal.aborted || (err instanceof RemoteProtocolError && err.code === 'TRANSFER_CANCELLED')) {
+          return;
+        }
+        const msg = formatRemoteErrorMessage(err, language);
+        setArtifactPreview({
+          name: att.name,
+          mimeType: initialMime,
+          kind: initialKind,
+          loading: false,
+          errorText: msg,
+          onRetry: () => void handleOpenMessageAttachment(att, resolvedUri, siblingImages),
+        });
+        flashNotice(msg);
+      } finally {
+        if (activeAttachmentDownloadRef.current === controller) {
+          activeAttachmentDownloadRef.current = null;
+        }
       }
     },
     [
@@ -458,41 +599,97 @@ export function useBotChatResourceActions(params: {
 
   const handlePreviewArtifact = useCallback(
     async (runId: string, artifact: MobileArtifactRecord) => {
+      const initialMime = artifact.mimeType ?? 'application/octet-stream';
+      const initialKind = classifyArtifactPreviewKind(artifact.name, initialMime);
+      const isVideo = initialKind === 'video';
+      const preferCachedFile = isVideo || initialKind === 'pdf' || initialKind === 'image' || initialKind === 'binary';
+
+      activeAttachmentDownloadRef.current?.abort();
+      const controller = new AbortController();
+      activeAttachmentDownloadRef.current = controller;
+
+      const baseLoadingPayload: MobileArtifactPreviewPayload = {
+        name: artifact.name,
+        mimeType: initialMime,
+        kind: initialKind,
+        loading: true,
+        downloadPhase: isVideo ? 'preparing' : 'downloading',
+        totalBytes: artifact.bytes,
+        onCancel: () => controller.abort(),
+      };
+      setArtifactPreview(baseLoadingPayload);
       setArtifactDownloadProgress({ artifactId: artifact.id, percent: 0 });
       try {
-        const downloaded = await downloadArtifact(runId, artifact.id, (pct) =>
-          setArtifactDownloadProgress({ artifactId: artifact.id, percent: pct }),
+        const downloaded = await downloadArtifact(
+          runId,
+          artifact.id,
+          (pct) => {
+            if (!controller.signal.aborted) setArtifactDownloadProgress({ artifactId: artifact.id, percent: pct });
+          },
+          {
+            nameHint: artifact.name,
+            mimeHint: initialMime,
+            variant: isVideo ? 'playable_mp4' : undefined,
+            preferCachedFile,
+            signal: controller.signal,
+            onDetailedProgress: (details) => {
+              if (controller.signal.aborted) return;
+              setArtifactPreview({
+                ...baseLoadingPayload,
+                downloadPhase: 'downloading',
+                downloadPercent: details.percent,
+                downloadedBytes: details.downloadedBytes,
+                totalBytes: details.totalBytes || artifact.bytes,
+              });
+            },
+          },
         );
+        if (controller.signal.aborted) return;
         const kind = classifyArtifactPreviewKind(downloaded.name, downloaded.mimeType);
-        const dir = getHostArtifactsDir(activeHostId);
-        let targetUri: string | undefined;
-        if (dir) {
-          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-          const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-          targetUri = `${dir}${Date.now()}-${safeName}`;
-          await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
-            encoding: FileSystem.EncodingType.Base64,
-          }).catch(() => {});
-        }
+        const targetUri = downloaded.localUri;
         const isSvgArtifact =
           (downloaded.mimeType ?? '').toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(downloaded.name ?? '');
         const shouldDecodeText =
           kind === 'text' || kind === 'html' || (isSvgArtifact && downloaded.bytes.byteLength <= 512 * 1024);
-        const text = shouldDecodeText ? new TextDecoder().decode(downloaded.bytes) : undefined;
+        const text =
+          shouldDecodeText && downloaded.bytes.byteLength > 0
+            ? new TextDecoder().decode(downloaded.bytes)
+            : shouldDecodeText && targetUri
+              ? await FileSystem.readAsStringAsync(targetUri, { encoding: FileSystem.EncodingType.UTF8 }).catch(
+                  () => undefined,
+                )
+              : undefined;
         setArtifactPreview({
           name: downloaded.name,
           mimeType: downloaded.mimeType,
           kind,
           text,
           localUri: targetUri,
+          isTranscoded: downloaded.transcoded,
+          originalBytes: downloaded.originalBytes ?? artifact.bytes,
         });
       } catch (err) {
-        flashNotice(formatRemoteErrorMessage(err, language));
+        if (controller.signal.aborted || (err instanceof RemoteProtocolError && err.code === 'TRANSFER_CANCELLED')) {
+          return;
+        }
+        const msg = formatRemoteErrorMessage(err, language);
+        setArtifactPreview({
+          name: artifact.name,
+          mimeType: initialMime,
+          kind: initialKind,
+          loading: false,
+          errorText: msg,
+          onRetry: () => void handlePreviewArtifact(runId, artifact),
+        });
+        flashNotice(msg);
       } finally {
+        if (activeAttachmentDownloadRef.current === controller) {
+          activeAttachmentDownloadRef.current = null;
+        }
         setArtifactDownloadProgress(null);
       }
     },
-    [activeHostId, downloadArtifact, flashNotice, language, setArtifactDownloadProgress, setArtifactPreview],
+    [downloadArtifact, flashNotice, language, setArtifactDownloadProgress, setArtifactPreview],
   );
 
   const navigateToRouteRef = useRef(navigateToRoute);

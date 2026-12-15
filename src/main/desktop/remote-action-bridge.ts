@@ -2,12 +2,15 @@ import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { MentionCandidate } from '@tidehand/composer-kit';
 import {
+  ATTACHMENT_PREVIEW_CAPABILITY,
   RemoteProtocolError,
   resolveScheduleAutoSessionTitle,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
+  VIDEO_PREVIEW_CAPABILITY,
 } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
+import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
 import type { DesktopRemoteClientPool } from '../remote-client/pool';
 import { downloadArtifactFromRemoteHost, downloadAttachmentFromRemoteHost } from '../remote-client/transfers';
@@ -90,6 +93,58 @@ export async function tryHandleDesktopRemoteBridgeAction(
     const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
     if (!attachmentId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'attachmentId' } } };
     const owner = tryParseOwner(input);
+    const wantsPreview = input.variant === 'preview';
+    if (wantsPreview && session.rpc.hasNegotiatedCapability?.(ATTACHMENT_PREVIEW_CAPABILITY)) {
+      try {
+        const previewRes = await session.rpc.invoke<{
+          name: string;
+          mimeType: string;
+          bytes: number;
+          originalBytes: number;
+          width?: number;
+          height?: number;
+          originalWidth?: number;
+          originalHeight?: number;
+          preview: boolean;
+          fullAvailable: boolean;
+          base64?: string;
+        }>('remote.attachmentPreview', {
+          kind: 'attachment',
+          attachmentId,
+          ...(owner ? { owner } : {}),
+          ...(typeof input.maxEdge === 'number' ? { maxEdge: input.maxEdge } : {}),
+        });
+        if (previewRes?.base64) {
+          const { kind, mimeType, dangerous } = classifyAttachment(previewRes.name, previewRes.mimeType);
+          const meta = {
+            id: attachmentId,
+            botId: owner?.kind === 'bot' ? owner.id : '',
+            ...(owner ? { owner } : {}),
+            name: previewRes.name,
+            mimeType,
+            bytes: previewRes.originalBytes || previewRes.bytes,
+            kind,
+            ...(previewRes.originalWidth ? { width: previewRes.originalWidth } : {}),
+            ...(previewRes.originalHeight ? { height: previewRes.originalHeight } : {}),
+            ...(dangerous ? { dangerous: true } : {}),
+            sha256: '',
+            createdAt: Date.now(),
+          };
+          return {
+            ok: true,
+            value: {
+              meta,
+              base64: previewRes.base64,
+              dataUrl: `data:${previewRes.mimeType || mimeType};base64,${previewRes.base64}`,
+              preview: previewRes.preview,
+              fullAvailable: previewRes.fullAvailable,
+            },
+          };
+        }
+      } catch {
+        // Fall through cleanly to byte-exact chunked original download.
+      }
+    }
     try {
       const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, {
         attachmentId,
@@ -168,6 +223,7 @@ export async function tryHandleDesktopRemoteBridgeAction(
       const preview = (await remoteClients.invokeHost(activeHostId, 'library.preview', input)) as {
         item?: {
           id?: string;
+          name?: string;
           entryKind?: string;
           mimeType?: string;
           provenance?: { runId?: string };
@@ -176,18 +232,82 @@ export async function tryHandleDesktopRemoteBridgeAction(
         dataUrl?: string;
         reason?: string;
       };
+      const itemId =
+        typeof preview?.item?.id === 'string'
+          ? preview.item.id
+          : typeof input.itemId === 'string'
+            ? input.itemId.trim()
+            : '';
+      if (
+        preview &&
+        input.thumbnail === true &&
+        !preview.dataUrl &&
+        isVideoMimeOrExt(preview.item?.mimeType, preview.item?.name) &&
+        session.rpc.hasNegotiatedCapability?.(ATTACHMENT_PREVIEW_CAPABILITY) &&
+        session.rpc.hasNegotiatedCapability?.(VIDEO_PREVIEW_CAPABILITY) &&
+        (itemId.startsWith('att:') || (itemId.startsWith('art:') && preview.item?.provenance?.runId))
+      ) {
+        try {
+          const previewReq = itemId.startsWith('att:')
+            ? { kind: 'attachment', attachmentId: itemId.slice(4), maxEdge: 512 }
+            : { kind: 'artifact', runId: preview.item!.provenance!.runId, artifactId: itemId.slice(4), maxEdge: 512 };
+          const poster = await session.rpc.invoke<{
+            mimeType: string;
+            base64?: string;
+            preview: boolean;
+          }>('remote.attachmentPreview', previewReq);
+          if (poster?.base64) {
+            const { reason: _dropReason, ...rest } = preview;
+            return {
+              ok: true,
+              value: {
+                ...rest,
+                previewKind: 'image',
+                dataUrl: `data:${poster.mimeType || 'image/jpeg'};base64,${poster.base64}`,
+                preview: poster.preview,
+              },
+            };
+          }
+        } catch {
+          // Keep original video fallback card.
+        }
+      }
       if (
         preview &&
         preview.reason === 'TRANSFER_REQUIRED' &&
         !preview.dataUrl &&
         (preview.previewKind === 'image' || preview.previewKind === 'pdf')
       ) {
-        const itemId =
-          typeof preview.item?.id === 'string'
-            ? preview.item.id
-            : typeof input.itemId === 'string'
-              ? input.itemId.trim()
-              : '';
+        if (
+          preview.previewKind === 'image' &&
+          session.rpc.hasNegotiatedCapability?.(ATTACHMENT_PREVIEW_CAPABILITY) &&
+          (itemId.startsWith('att:') || (itemId.startsWith('art:') && preview.item?.provenance?.runId))
+        ) {
+          try {
+            const maxEdge = input.thumbnail === true ? 512 : 1024;
+            const previewReq = itemId.startsWith('att:')
+              ? { kind: 'attachment', attachmentId: itemId.slice(4), maxEdge }
+              : { kind: 'artifact', runId: preview.item!.provenance!.runId, artifactId: itemId.slice(4), maxEdge };
+            const fastPreview = await session.rpc.invoke<{
+              mimeType: string;
+              base64?: string;
+              preview: boolean;
+            }>('remote.attachmentPreview', previewReq);
+            if (fastPreview?.base64) {
+              const { reason: _dropReason, ...rest } = preview;
+              return {
+                ok: true,
+                value: {
+                  ...rest,
+                  dataUrl: `data:${fastPreview.mimeType || 'image/jpeg'};base64,${fastPreview.base64}`,
+                  preview: fastPreview.preview,
+                },
+              };
+            }
+          } catch {
+            // Fall through to full chunked transfer below.
+          }
+        }
         let downloadedBytes: Buffer | undefined;
         let downloadedMime: string | undefined;
         if (itemId.startsWith('att:')) {

@@ -3,9 +3,21 @@ export interface ImageEncodeOptions {
   readonly quality: number;
 }
 
+export interface ImagePreviewEncodeOptions extends ImageEncodeOptions {
+  /** Preserve transparency as PNG when the resized image contains non-opaque pixels. */
+  readonly preserveAlphaPng?: boolean;
+}
+
 export interface EncodedImageOutput {
   readonly bytes: Buffer;
   readonly mimeType: 'image/jpeg';
+}
+
+export interface EncodedPreviewImageOutput {
+  readonly bytes: Buffer;
+  readonly mimeType: 'image/jpeg' | 'image/png';
+  readonly width?: number;
+  readonly height?: number;
 }
 
 export interface ImageDecodeCheckResult {
@@ -16,6 +28,7 @@ export interface ImageDecodeCheckResult {
 
 export interface ImageEncoderAdapter {
   resizeAndEncode(raw: Buffer, options: ImageEncodeOptions): Promise<EncodedImageOutput | null>;
+  encodePreview?(raw: Buffer, options: ImagePreviewEncodeOptions): Promise<EncodedPreviewImageOutput | null>;
   decodeCheck?(raw: Buffer): ImageDecodeCheckResult;
 }
 

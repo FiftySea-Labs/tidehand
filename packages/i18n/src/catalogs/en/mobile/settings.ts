@@ -46,6 +46,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.locationSessionGrantsCleared': 'Session location grants cleared',
   'mobile.settings.screenshotQuickAttach': 'Screenshot quick-attach prompt',
   'mobile.settings.screenshotQuickAttachHint': 'Show a 6-second pill to attach a screenshot you just took in chat.',
+  'mobile.settings.sendOriginalPhotos': 'Send original photos',
   'mobile.settings.lowRiskApprovals': 'Low-risk approvals',
   'mobile.settings.macHostIsCurrentlyOffline': 'Mac host is currently offline. Retry once it is back online.',
   'mobile.settings.managingMembersAclPermissionsPaired':

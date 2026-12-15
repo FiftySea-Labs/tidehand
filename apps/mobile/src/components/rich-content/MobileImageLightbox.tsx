@@ -40,6 +40,14 @@ import { SafeModal } from '../SafeModal';
 import { mobileToast } from '../toast';
 import { SandboxedWebView } from './SandboxedWebView';
 
+export type MobileGalleryResolvedUri =
+  | string
+  | {
+      uri: string;
+      isPreview?: boolean;
+      originalBytes?: number;
+    };
+
 export interface MobileGalleryImageItem {
   id: string;
   name: string;
@@ -49,7 +57,17 @@ export interface MobileGalleryImageItem {
   width?: number;
   height?: number;
   svgText?: string;
-  resolveUri?: () => Promise<string | undefined>;
+  isPreview?: boolean;
+  originalBytes?: number;
+  resolveUri?: () => Promise<MobileGalleryResolvedUri | undefined>;
+  resolveOriginalUri?: () => Promise<string | undefined>;
+}
+
+function formatOriginalBytesLabel(bytes?: number): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface ZoomableImagePageProps {
@@ -482,6 +500,9 @@ export function MobileImageLightbox(props: {
     backdropOpacity.value = 1;
   }, [backdropOpacity, initialIndex, items.length, visible]);
 
+  const [resolvedPreviewFlags, setResolvedPreviewFlags] = useState<Record<string, boolean>>({});
+  const [resolvedOriginalBytes, setResolvedOriginalBytes] = useState<Record<string, number>>({});
+
   const resolveItemByIndex = useCallback(
     (idx: number) => {
       const target = items[idx];
@@ -489,9 +510,22 @@ export function MobileImageLightbox(props: {
       setResolvingIds((prev) => (prev[target.id] ? prev : { ...prev, [target.id]: true }));
       void target
         .resolveUri()
-        .then((uri) => {
-          if (uri) {
-            setResolvedUris((prev) => (prev[target.id] === uri ? prev : { ...prev, [target.id]: uri }));
+        .then((resolved) => {
+          if (!resolved) return;
+          const uri = typeof resolved === 'string' ? resolved : resolved.uri;
+          if (!uri) return;
+          setResolvedUris((prev) => (prev[target.id] === uri ? prev : { ...prev, [target.id]: uri }));
+          if (typeof resolved !== 'string') {
+            if (typeof resolved.isPreview === 'boolean') {
+              setResolvedPreviewFlags((prev) =>
+                prev[target.id] === resolved.isPreview ? prev : { ...prev, [target.id]: resolved.isPreview! },
+              );
+            }
+            if (typeof resolved.originalBytes === 'number' && resolved.originalBytes > 0) {
+              setResolvedOriginalBytes((prev) =>
+                prev[target.id] === resolved.originalBytes ? prev : { ...prev, [target.id]: resolved.originalBytes! },
+              );
+            }
           }
         })
         .catch(() => {
@@ -518,7 +552,53 @@ export function MobileImageLightbox(props: {
   }, [activeIndex, items.length, resolveItemByIndex, visible]);
 
   const activeItem = items[activeIndex] ?? items[0];
-  const activeUri = activeItem ? (activeItem.uri ?? resolvedUris[activeItem.id]) : undefined;
+  const [originalUris, setOriginalUris] = useState<Record<string, string>>({});
+  const [upgradingIds, setUpgradingIds] = useState<Record<string, boolean>>({});
+  const inflightUpgradesRef = useRef(new Map<string, Promise<string | undefined>>());
+
+  const upgradeItemToOriginal = useCallback(
+    async (target: MobileGalleryImageItem): Promise<string | undefined> => {
+      const existing = originalUris[target.id];
+      if (existing) return existing;
+      if (!target.resolveOriginalUri) return target.uri ?? resolvedUris[target.id];
+
+      const pending = inflightUpgradesRef.current.get(target.id);
+      if (pending) return pending;
+
+      setUpgradingIds((prev) => (prev[target.id] ? prev : { ...prev, [target.id]: true }));
+      const task = target
+        .resolveOriginalUri()
+        .then((nextUri) => {
+          if (nextUri) {
+            setOriginalUris((prev) => (prev[target.id] === nextUri ? prev : { ...prev, [target.id]: nextUri }));
+          }
+          return nextUri;
+        })
+        .finally(() => {
+          inflightUpgradesRef.current.delete(target.id);
+          setUpgradingIds((prev) => {
+            if (!prev[target.id]) return prev;
+            const next = { ...prev };
+            delete next[target.id];
+            return next;
+          });
+        });
+      inflightUpgradesRef.current.set(target.id, task);
+      return task;
+    },
+    [originalUris, resolvedUris],
+  );
+
+  const activeUri = activeItem
+    ? (originalUris[activeItem.id] ?? activeItem.uri ?? resolvedUris[activeItem.id])
+    : undefined;
+  const activeIsPreview = Boolean(
+    activeItem && !originalUris[activeItem.id] && (activeItem.isPreview || resolvedPreviewFlags[activeItem.id]),
+  );
+  const activeOriginalBytes = activeItem
+    ? (activeItem.originalBytes ?? resolvedOriginalBytes[activeItem.id])
+    : undefined;
+  const activeUpgrading = Boolean(activeItem && upgradingIds[activeItem.id]);
 
   const handleDismissProgress = useCallback(
     (dragY: number) => {
@@ -534,11 +614,32 @@ export function MobileImageLightbox(props: {
     setChromeVisible((prev) => !prev);
   }, []);
 
+  const handleViewOriginal = useCallback(async () => {
+    if (!activeItem || !activeIsPreview || !activeItem.resolveOriginalUri || activeUpgrading) return;
+    try {
+      const upgraded = await upgradeItemToOriginal(activeItem);
+      if (!upgraded) {
+        mobileToast.error(tMobile(language, 'mobile.media.loadOriginalFailed'));
+      }
+    } catch {
+      mobileToast.error(tMobile(language, 'mobile.media.loadOriginalFailed'));
+    }
+  }, [activeIsPreview, activeItem, activeUpgrading, language, upgradeItemToOriginal]);
+
   const handleShare = useCallback(async () => {
     if (!activeItem || !activeUri || sharing) return;
     setSharing(true);
     try {
-      const shareRes = await shareFileSafely(activeUri, {
+      let targetUri = activeUri;
+      if (activeIsPreview && activeItem.resolveOriginalUri) {
+        const upgraded = await upgradeItemToOriginal(activeItem).catch(() => undefined);
+        if (!upgraded) {
+          mobileToast.error(tMobile(language, 'mobile.media.loadOriginalFailed'));
+          return;
+        }
+        targetUri = upgraded;
+      }
+      const shareRes = await shareFileSafely(targetUri, {
         mimeType: activeItem.mimeType || undefined,
         dialogTitle: activeItem.name,
       });
@@ -552,12 +653,23 @@ export function MobileImageLightbox(props: {
     } finally {
       setSharing(false);
     }
-  }, [activeItem, activeUri, language, sharing]);
+  }, [activeIsPreview, activeItem, activeUri, language, sharing, upgradeItemToOriginal]);
 
   const handleSave = useCallback(async () => {
-    if (!activeUri || saving) return;
+    if (!activeItem || !activeUri || saving) return;
     setSaving(true);
+    let targetUri = activeUri;
+    let hasOriginal = !activeIsPreview;
     try {
+      if (activeIsPreview && activeItem.resolveOriginalUri) {
+        const upgraded = await upgradeItemToOriginal(activeItem).catch(() => undefined);
+        if (!upgraded) {
+          mobileToast.error(tMobile(language, 'mobile.media.loadOriginalFailed'));
+          return;
+        }
+        targetUri = upgraded;
+        hasOriginal = true;
+      }
       const canUseMediaLibrary =
         typeof MediaLibrary.requestPermissionsAsync === 'function' &&
         typeof MediaLibrary.saveToLibraryAsync === 'function';
@@ -567,14 +679,18 @@ export function MobileImageLightbox(props: {
           mobileToast.warning(tMobile(language, 'mobile.media.savePhotoPermissionDenied'));
           return;
         }
-        await MediaLibrary.saveToLibraryAsync(activeUri);
+        await MediaLibrary.saveToLibraryAsync(targetUri);
         mobileToast.success(tMobile(language, 'mobile.media.savedToPhotos'));
         return;
       }
       throw new Error('MEDIA_LIBRARY_UNAVAILABLE');
     } catch {
       // Defensive fallback for older binaries or photo-library save errors: fall back to system Share sheet.
-      const shareRes = await shareFileSafely(activeUri, {
+      if (!hasOriginal) {
+        mobileToast.error(tMobile(language, 'mobile.media.savePhotoFailed'));
+        return;
+      }
+      const shareRes = await shareFileSafely(targetUri, {
         mimeType: activeItem?.mimeType || undefined,
         dialogTitle: activeItem?.name,
       });
@@ -585,7 +701,7 @@ export function MobileImageLightbox(props: {
     } finally {
       setSaving(false);
     }
-  }, [activeItem?.mimeType, activeItem?.name, activeUri, language, saving]);
+  }, [activeIsPreview, activeItem, activeUri, language, saving, upgradeItemToOriginal]);
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: backdropOpacity.value,
@@ -618,11 +734,20 @@ export function MobileImageLightbox(props: {
         getItemLayout={(_data, index) => ({ length: viewportW, offset: viewportW * index, index })}
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={viewabilityConfig}
-        extraData={{ resolvedUris, resolvingIds, activeIndex, isZoomed, viewportW, viewportH }}
+        extraData={{
+          resolvedUris,
+          resolvingIds,
+          originalUris,
+          upgradingIds,
+          activeIndex,
+          isZoomed,
+          viewportW,
+          viewportH,
+        }}
         renderItem={({ item, index }) => (
           <ZoomableImagePage
             item={item}
-            resolvedUri={item.uri ?? resolvedUris[item.id]}
+            resolvedUri={originalUris[item.id] ?? item.uri ?? resolvedUris[item.id]}
             resolving={Boolean(resolvingIds[item.id])}
             viewportW={viewportW}
             viewportH={viewportH}
@@ -697,14 +822,40 @@ export function MobileImageLightbox(props: {
         </View>
       ) : null}
 
-      {chromeVisible && activeItem?.caption ? (
+      {chromeVisible && (activeItem?.caption || (activeIsPreview && activeItem?.resolveOriginalUri)) ? (
         <View
           style={[styles.captionBar, { paddingBottom: embedded ? 16 : Math.max(16, insets.bottom + 10) }]}
-          pointerEvents="none"
+          pointerEvents="box-none"
         >
-          <Text style={styles.captionText} numberOfLines={4}>
-            {activeItem.caption}
-          </Text>
+          {activeItem?.caption ? (
+            <Text style={styles.captionText} numberOfLines={4}>
+              {activeItem.caption}
+            </Text>
+          ) : null}
+          {activeIsPreview && activeItem?.resolveOriginalUri ? (
+            <View style={styles.originalPillRow}>
+              <Pressable
+                disabled={activeUpgrading}
+                onPress={() => void handleViewOriginal()}
+                style={styles.originalPill}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(language, 'mobile.media.viewOriginal')}
+              >
+                {activeUpgrading ? (
+                  <ActivityIndicator size="small" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} />
+                ) : null}
+                <Text style={styles.originalPillText}>
+                  {activeUpgrading
+                    ? tMobile(language, 'mobile.media.loadingOriginal')
+                    : formatOriginalBytesLabel(activeOriginalBytes)
+                      ? tMobile(language, 'mobile.media.viewOriginalWithSize', {
+                          size: formatOriginalBytesLabel(activeOriginalBytes)!,
+                        })
+                      : tMobile(language, 'mobile.media.viewOriginal')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </GestureHandlerRootView>
@@ -819,6 +970,26 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     lineHeight: 20,
     textAlign: 'center',
+  },
+  originalPillRow: {
+    marginTop: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  originalPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraControlBg,
+  },
+  originalPillText: {
+    color: MOBILE_OVERLAY_COLORS.onCameraOverlay,
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   errorTitle: {
     color: MOBILE_OVERLAY_COLORS.onCameraOverlay,

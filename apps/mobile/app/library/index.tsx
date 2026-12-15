@@ -319,8 +319,15 @@ export default function MobileLibraryScreen() {
     })),
   );
   const bots = useRosterStore((s) => s.bots);
-  const { listLibrary, previewLibraryItem, stageLibraryItemToBot, downloadAttachment, downloadArtifact } =
-    useRemoteActions();
+  const {
+    listLibrary,
+    previewLibraryItem,
+    stageLibraryItemToBot,
+    downloadAttachment,
+    downloadArtifact,
+    downloadAttachmentPreview,
+    downloadArtifactPreview,
+  } = useRemoteActions();
 
   const [queryInput, setQueryInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -829,6 +836,8 @@ export default function MobileLibraryScreen() {
         onFetchPreview={previewLibraryItem}
         onDownloadAttachment={downloadAttachment}
         onDownloadArtifact={downloadArtifact}
+        onDownloadAttachmentPreview={downloadAttachmentPreview}
+        onDownloadArtifactPreview={downloadArtifactPreview}
         onOpenSource={handleOpenSource}
         onSendToBot={handleRequestSendToBot}
         onClose={() => setSelectedItem(null)}

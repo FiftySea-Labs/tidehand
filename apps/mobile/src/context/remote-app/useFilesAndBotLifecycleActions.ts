@@ -2,12 +2,18 @@ import type React from 'react';
 import { useCallback, useMemo } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import {
+  ATTACHMENT_PREVIEW_CAPABILITY,
+  RemoteProtocolError,
+  VIDEO_PREVIEW_CAPABILITY,
+  type RemoteRpcClient,
+} from '@tidehand/remote-protocol';
 import type { createBotChatController, MobileBotSummary } from '../../features/bots/botChatStore';
 import {
   applyRemoteTurnChangeAction,
   downloadArtifactChunked,
   downloadAttachmentChunked,
+  fetchAttachmentPreview,
   getRemoteTurnChangeDetail,
   listRemoteRunArtifacts,
   listRemoteTurnChanges,
@@ -18,8 +24,14 @@ import {
 } from '../../features/files/diffAndFilesStore';
 import type { MobileGroupChat } from '../../features/groups/groupChatStore';
 import { seedMobileAvatarCache } from '../../features/media/avatarCache';
-import { uint8ArrayToBase64 } from '../../features/media/binaryUtils';
+import { isVideoMedia } from '../../features/media/binaryUtils';
 import { getHostArtifactsDir } from '../../features/media/hostMediaCache';
+import {
+  inferImageMimeFromName,
+  isIosUnsupportedVideoFormat,
+  readExistingCachedFileInfo,
+  writeBytesToLocalFile,
+} from '../../features/media/nativeFileIo';
 import { uploadAttachmentChunked } from '../../features/media/transferClient';
 import { useHostSessionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
@@ -145,19 +157,113 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
   );
 
   const downloadArtifact = useCallback(
-    async (runId: string, artifactId: string, onProgress?: (percent: number) => void) => {
+    async (
+      runId: string,
+      artifactId: string,
+      onProgress?: (percent: number) => void,
+      options?: {
+        nameHint?: string;
+        mimeHint?: string;
+        variant?: 'original' | 'playable_mp4';
+        preferCachedFile?: boolean;
+        signal?: AbortSignal;
+        onDetailedProgress?: (details: {
+          percent: number;
+          receivedChunks: number;
+          totalChunks: number;
+          downloadedBytes: number;
+          totalBytes: number;
+        }) => void;
+      },
+    ) => {
+      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
+      const safeRun = runId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+      const safeArt = artifactId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
+
+      if (dir && (options?.preferCachedFile || options?.variant === 'playable_mp4')) {
+        if (options?.variant === 'playable_mp4') {
+          const mp4Candidate = `${dir}art-vid-mp4-${safeRun}-${safeArt}.mp4`;
+          const hit = await readExistingCachedFileInfo(mp4Candidate);
+          if (hit) {
+            const stem = (options.nameHint || 'video').replace(/\.[^.]+$/, '');
+            return {
+              name: `${stem}.mp4`,
+              mimeType: 'video/mp4',
+              bytes: new Uint8Array(0),
+              sha256: '',
+              localUri: hit.uri,
+              transcoded: true,
+              cached: true,
+            };
+          }
+        }
+        if (options?.nameHint) {
+          const safeHint = options.nameHint.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'artifact';
+          const origCandidate = `${dir}art-${safeRun}-${safeArt}-${safeHint}`;
+          const hit = await readExistingCachedFileInfo(origCandidate);
+          if (
+            hit &&
+            !(options?.variant === 'playable_mp4' && isIosUnsupportedVideoFormat(options.nameHint, options.mimeHint))
+          ) {
+            return {
+              name: options.nameHint,
+              mimeType: options.mimeHint || 'application/octet-stream',
+              bytes: new Uint8Array(0),
+              sha256: '',
+              localUri: hit.uri,
+              transcoded: false,
+              cached: true,
+            };
+          }
+        }
+      }
+
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       const connState = useHostSessionStore.getState().connectionState;
       const transport = connState.kind === 'online' ? connState.route : undefined;
-      return downloadArtifactChunked(rpc, {
+      const effectiveVariant =
+        options?.variant === 'playable_mp4' && rpc.hasNegotiatedCapability?.(VIDEO_PREVIEW_CAPABILITY)
+          ? 'playable_mp4'
+          : undefined;
+      const res = await downloadArtifactChunked(rpc, {
         runId,
         artifactId,
+        variant: effectiveVariant,
         transport,
-        onProgress: onProgress ? (pct) => onProgress(pct) : undefined,
+        signal: options?.signal,
+        onInit: options?.onDetailedProgress
+          ? (info) => {
+              options.onDetailedProgress?.({
+                percent: 0,
+                receivedChunks: 0,
+                totalChunks: info.totalChunks,
+                downloadedBytes: 0,
+                totalBytes: info.totalBytes,
+              });
+            }
+          : undefined,
+        onProgress:
+          onProgress || options?.onDetailedProgress
+            ? (pct, _r, _t, details) => {
+                onProgress?.(pct);
+                if (details) options?.onDetailedProgress?.(details);
+              }
+            : undefined,
       });
+      let localUri: string | undefined;
+      if (dir) {
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+        const safeName = res.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'artifact';
+        const targetUri = res.transcoded
+          ? `${dir}art-vid-mp4-${safeRun}-${safeArt}.mp4`
+          : `${dir}art-${safeRun}-${safeArt}-${safeName}`;
+        const wrote = await writeBytesToLocalFile(targetUri, res.bytes).catch(() => false);
+        if (wrote) localUri = targetUri;
+      }
+      return { ...res, localUri };
     },
-    [getActiveRpc],
+    [activeHostRef, getActiveRpc],
   );
 
   const downloadAttachment = useCallback(
@@ -165,29 +271,260 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       attachmentId: string,
       owner?: { kind: 'bot' | 'flow'; id: string },
       onProgress?: (percent: number) => void,
+      options?: {
+        nameHint?: string;
+        mimeHint?: string;
+        variant?: 'original' | 'playable_mp4';
+        preferCachedFile?: boolean;
+        signal?: AbortSignal;
+        onDetailedProgress?: (details: {
+          percent: number;
+          receivedChunks: number;
+          totalChunks: number;
+          downloadedBytes: number;
+          totalBytes: number;
+        }) => void;
+      },
     ) => {
+      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
+      const safeId = attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      // Check local disk cache first so re-opening downloaded videos/PDFs/images is instant.
+      if (dir && (options?.preferCachedFile || options?.variant === 'playable_mp4')) {
+        if (options?.variant === 'playable_mp4') {
+          const mp4Candidate = `${dir}att-vid-mp4-${safeId}.mp4`;
+          const hit = await readExistingCachedFileInfo(mp4Candidate);
+          if (hit) {
+            const stem = (options.nameHint || 'video').replace(/\.[^.]+$/, '');
+            return {
+              name: `${stem}.mp4`,
+              mimeType: 'video/mp4',
+              bytes: new Uint8Array(0),
+              sha256: '',
+              localUri: hit.uri,
+              transcoded: true,
+              cached: true,
+            };
+          }
+        }
+        if (options?.nameHint) {
+          const safeHint = options.nameHint.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'attachment';
+          const origCandidate = `${dir}att-${safeId}-${safeHint}`;
+          const hit = await readExistingCachedFileInfo(origCandidate);
+          if (
+            hit &&
+            !(options?.variant === 'playable_mp4' && isIosUnsupportedVideoFormat(options.nameHint, options.mimeHint))
+          ) {
+            return {
+              name: options.nameHint,
+              mimeType: options.mimeHint || 'application/octet-stream',
+              bytes: new Uint8Array(0),
+              sha256: '',
+              localUri: hit.uri,
+              transcoded: false,
+              cached: true,
+            };
+          }
+        }
+      }
+
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       const connState = useHostSessionStore.getState().connectionState;
       const transport = connState.kind === 'online' ? connState.route : undefined;
+      const effectiveVariant =
+        options?.variant === 'playable_mp4' && rpc.hasNegotiatedCapability?.(VIDEO_PREVIEW_CAPABILITY)
+          ? 'playable_mp4'
+          : undefined;
       const res = await downloadAttachmentChunked(rpc, {
         attachmentId,
         owner,
+        variant: effectiveVariant,
         transport,
-        onProgress: onProgress ? (pct) => onProgress(pct) : undefined,
+        signal: options?.signal,
+        onInit: options?.onDetailedProgress
+          ? (info) => {
+              options.onDetailedProgress?.({
+                percent: 0,
+                receivedChunks: 0,
+                totalChunks: info.totalChunks,
+                downloadedBytes: 0,
+                totalBytes: info.totalBytes,
+              });
+            }
+          : undefined,
+        onProgress:
+          onProgress || options?.onDetailedProgress
+            ? (pct, _r, _t, details) => {
+                onProgress?.(pct);
+                if (details) options?.onDetailedProgress?.(details);
+              }
+            : undefined,
       });
       let localUri: string | undefined;
-      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
       if (dir) {
         await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
         const safeName = res.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'attachment';
-        const targetUri = `${dir}att-${attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_')}-${safeName}`;
-        await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(res.bytes), {
-          encoding: FileSystem.EncodingType.Base64,
-        }).catch(() => {});
-        localUri = targetUri;
+        const targetUri = res.transcoded ? `${dir}att-vid-mp4-${safeId}.mp4` : `${dir}att-${safeId}-${safeName}`;
+        const wrote = await writeBytesToLocalFile(targetUri, res.bytes).catch(() => false);
+        if (wrote) localUri = targetUri;
       }
       return { ...res, localUri };
+    },
+    [activeHostRef, getActiveRpc],
+  );
+
+  const downloadAttachmentPreview = useCallback(
+    async (
+      attachmentId: string,
+      owner?: { kind: 'bot' | 'flow'; id: string },
+      options?: { maxEdge?: number; nameHint?: string },
+    ) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
+      const safeId = attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const isVideoHint = Boolean(options?.nameHint && isVideoMedia(options.nameHint));
+      const requestedEdge = options?.maxEdge ?? 1024;
+      const tier = requestedEdge <= 512 ? 512 : requestedEdge <= 1024 ? 1024 : 1440;
+
+      // Prefer an already-cached original image or cached video poster on disk before hitting the network.
+      if (dir && isVideoHint) {
+        const posterCandidate = `${dir}att-prev-${tier}-${safeId}.jpg`;
+        const hit = await readExistingCachedFileInfo(posterCandidate);
+        if (hit) {
+          return {
+            name: options!.nameHint!,
+            mimeType: 'image/jpeg',
+            bytes: hit.size,
+            originalBytes: hit.size,
+            preview: true,
+            fullAvailable: true,
+            localUri: hit.uri,
+          };
+        }
+      } else if (dir && options?.nameHint) {
+        const safeHint = options.nameHint.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'attachment';
+        const originalCandidate = `${dir}att-${safeId}-${safeHint}`;
+        const info = await FileSystem.getInfoAsync(originalCandidate).catch(() => null);
+        if (info?.exists && !info.isDirectory) {
+          const size = 'size' in info && typeof info.size === 'number' ? info.size : 0;
+          return {
+            name: options.nameHint,
+            mimeType: inferImageMimeFromName(options.nameHint),
+            bytes: size,
+            originalBytes: size,
+            preview: false,
+            fullAvailable: true,
+            localUri: originalCandidate,
+          };
+        }
+      }
+
+      if (rpc.hasNegotiatedCapability?.(ATTACHMENT_PREVIEW_CAPABILITY)) {
+        try {
+          const res = await fetchAttachmentPreview(rpc, {
+            kind: 'attachment',
+            attachmentId,
+            owner,
+            maxEdge: tier,
+          });
+          if (res?.base64) {
+            let localUri: string | undefined;
+            if (dir) {
+              await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+              const safeName = (res.name || options?.nameHint || 'attachment')
+                .replace(/[^a-zA-Z0-9._-]/g, '_')
+                .slice(0, 80);
+              const ext = res.mimeType === 'image/png' ? 'png' : 'jpg';
+              const targetUri = res.preview
+                ? `${dir}att-prev-${tier}-${safeId}.${ext}`
+                : `${dir}att-${safeId}-${safeName || 'attachment'}`;
+              await FileSystem.writeAsStringAsync(targetUri, res.base64, {
+                encoding: FileSystem.EncodingType.Base64,
+              }).catch(() => {});
+              localUri = targetUri;
+            }
+            return {
+              name: res.name,
+              mimeType: res.mimeType,
+              bytes: res.bytes,
+              originalBytes: res.originalBytes,
+              preview: res.preview,
+              fullAvailable: res.fullAvailable,
+              localUri,
+            };
+          }
+        } catch {
+          // Fall back seamlessly below.
+        }
+      }
+
+      // Never download a full raw video when only requesting a poster thumbnail.
+      if (isVideoHint) {
+        return {
+          name: options?.nameHint || 'video',
+          mimeType: 'video/mp4',
+          bytes: 0,
+          originalBytes: 0,
+          preview: false,
+          fullAvailable: true,
+          localUri: undefined,
+        };
+      }
+
+      const full = await downloadAttachment(attachmentId, owner);
+      return {
+        name: full.name,
+        mimeType: full.mimeType,
+        bytes: full.bytes.byteLength,
+        originalBytes: full.bytes.byteLength,
+        preview: false,
+        fullAvailable: true,
+        localUri: full.localUri,
+      };
+    },
+    [activeHostRef, downloadAttachment, getActiveRpc],
+  );
+
+  const downloadArtifactPreview = useCallback(
+    async (runId: string, artifactId: string, options?: { maxEdge?: number }) => {
+      const rpc = getActiveRpc();
+      if (!rpc || !rpc.hasNegotiatedCapability?.(ATTACHMENT_PREVIEW_CAPABILITY)) return null;
+      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
+      const requestedEdge = options?.maxEdge ?? 1024;
+      const tier = requestedEdge <= 512 ? 512 : requestedEdge <= 1024 ? 1024 : 1440;
+      try {
+        const res = await fetchAttachmentPreview(rpc, {
+          kind: 'artifact',
+          runId,
+          artifactId,
+          maxEdge: tier,
+        });
+        if (!res?.base64) return null;
+        let localUri: string | undefined;
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+          const safeId = artifactId.replace(/[^a-zA-Z0-9._-]/g, '_');
+          const ext = res.mimeType === 'image/png' ? 'png' : 'jpg';
+          const targetUri = `${dir}art-prev-${tier}-${safeId}.${ext}`;
+          await FileSystem.writeAsStringAsync(targetUri, res.base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          }).catch(() => {});
+          localUri = targetUri;
+        }
+        return {
+          name: res.name,
+          mimeType: res.mimeType,
+          bytes: res.bytes,
+          originalBytes: res.originalBytes,
+          preview: res.preview,
+          fullAvailable: res.fullAvailable,
+          localUri,
+        };
+      } catch {
+        return null;
+      }
     },
     [activeHostRef, getActiveRpc],
   );
@@ -338,6 +675,8 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       listRunArtifacts,
       downloadArtifact,
       downloadAttachment,
+      downloadAttachmentPreview,
+      downloadArtifactPreview,
       uploadAvatar,
       createBot,
       updateBot,
@@ -359,6 +698,8 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       listRunArtifacts,
       downloadArtifact,
       downloadAttachment,
+      downloadAttachmentPreview,
+      downloadArtifactPreview,
       uploadAvatar,
       createBot,
       updateBot,
