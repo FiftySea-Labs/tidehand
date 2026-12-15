@@ -1274,3 +1274,347 @@ test('Defense-in-depth: detached ancestor child ask_user fails closed and rolled
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Mobile attached location persists on private 1:1 messages, supports location-only sends, isolates shared sessions, and forwards location in direct ask_user replies', async () => {
+  const seenPrompts: string[] = [];
+  const askAnswers: Data[] = [];
+  const h = createHarness({
+    async execute(execution) {
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      const lastUserMsg = [...execution.prepared.messages].reverse().find((m) => m.role === 'user');
+      const userContent = String(lastUserMsg?.content ?? '');
+      seenPrompts.push(userContent);
+      if (userContent.includes('ASK_WHERE')) {
+        const res = (await execution.callTool(attemptId, 'ask-loc-1', 'tool_call', {
+          name: 'ask_user',
+          arguments: {
+            questions: [{ id: 'where', question: 'Where should I search?', type: 'text' }],
+          },
+        })) as Data;
+        askAnswers.push(res);
+        execution.phase(attemptId, 'terminal');
+        return { text: `DIRECT_ANSWERED:${String(res.replyText ?? '')}` };
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: 'LOCATION_ACK' };
+    },
+  });
+
+  try {
+    const bot = await h.invoke<{ id: string }>('bots.save', { name: 'GeoBot', role: 'Local guide' });
+    const privateSession = await h.invoke<{ id: string }>('conversations.create', {
+      botId: bot.id,
+      title: 'Private geo',
+      visibility: 'private',
+    });
+    const sharedSession = await h.invoke<{ id: string }>('conversations.create', {
+      botId: bot.id,
+      title: 'Shared geo',
+      visibility: 'shared',
+    });
+
+    // 1. Text + precise location in private 1:1 session persists coordinates and injects <turn-context>.
+    const preciseSend = await h.invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: privateSession.id,
+      requestId: 'geo-precise-1',
+      text: 'Coffee nearby?',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+      clientContext: {
+        source: 'mobile',
+        platform: 'ios',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        location: {
+          precision: 'precise',
+          label: 'Shanghai Xuhui',
+          latitude: 31.1882,
+          longitude: 121.4368,
+          accuracyMeters: 12,
+          capturedAt: '2026-12-15T09:00:00.000Z',
+        },
+      },
+    });
+    await h.runtime.runs.wait(preciseSend.runId);
+    assert.match(seenPrompts[0]!, /latitude=31\.1882/);
+    assert.match(seenPrompts[0]!, /Shanghai Xuhui/);
+
+    // 2. Location-only message (empty text + city location) succeeds, stores empty text + stripped city location, and sets non-empty prompt.
+    const cityOnlySend = await h.invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: privateSession.id,
+      requestId: 'geo-city-only-1',
+      text: '',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+      clientContext: {
+        source: 'mobile',
+        platform: 'ios',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        location: {
+          precision: 'city',
+          label: 'Hangzhou Xihu',
+          latitude: 30.259,
+          longitude: 120.215,
+          capturedAt: '2026-12-15T09:01:00.000Z',
+        },
+      },
+    });
+    await h.runtime.runs.wait(cityOnlySend.runId);
+    assert.match(seenPrompts[1]!, /I shared my current location\./);
+    assert.match(seenPrompts[1]!, /Hangzhou Xihu/);
+    assert.equal(seenPrompts[1]!.includes('30.259'), false);
+
+    // 3. Follow-up turn replays location-only message cleanly in history without raw coordinates.
+    const followUp = await h.invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: privateSession.id,
+      requestId: 'geo-followup-1',
+      text: 'Any tea houses there?',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+    });
+    await h.runtime.runs.wait(followUp.runId);
+
+    const page = h.domains.handlers['conversations.page']!({
+      botId: bot.id,
+      sessionId: privateSession.id,
+    }) as { items: Array<{ id: string; text: string; location?: Record<string, unknown> }> };
+    const persistedPrecise = page.items.find((m) => m.id === preciseSend.messageId);
+    assert.ok(persistedPrecise?.location);
+    assert.equal(persistedPrecise.location.precision, 'precise');
+    assert.equal(persistedPrecise.location.latitude, 31.1882);
+    assert.equal(persistedPrecise.location.longitude, 121.4368);
+
+    const persistedCityOnly = page.items.find((m) => m.id === cityOnlySend.messageId);
+    assert.equal(persistedCityOnly?.text, '');
+    assert.equal(persistedCityOnly?.location?.precision, 'city');
+    assert.equal(persistedCityOnly?.location?.label, 'Hangzhou Xihu');
+    assert.equal('latitude' in (persistedCityOnly?.location ?? {}), false);
+
+    // 4. Shared session strips location from both persisted message and model prompt.
+    const sharedSend = await h.invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sharedSession.id,
+      requestId: 'geo-shared-1',
+      text: 'Shared chat check',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+      clientContext: {
+        source: 'mobile',
+        platform: 'ios',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        location: {
+          precision: 'precise',
+          label: 'Private Home',
+          latitude: 31.2,
+          longitude: 121.5,
+          capturedAt: '2026-12-15T09:02:00.000Z',
+        },
+      },
+    });
+    await h.runtime.runs.wait(sharedSend.runId);
+    const sharedPrompt = seenPrompts[seenPrompts.length - 1]!;
+    assert.equal(sharedPrompt.includes('Private Home'), false);
+    assert.equal(sharedPrompt.includes('31.2'), false);
+    const sharedPage = h.domains.handlers['conversations.page']!({
+      botId: bot.id,
+      sessionId: sharedSession.id,
+    }) as { items: Array<{ id: string; location?: unknown }> };
+    assert.equal(sharedPage.items.find((m) => m.id === sharedSend.messageId)?.location, undefined);
+
+    // 5. Direct reply to pending ask_user card with attached location forwards location and persists it on the user message.
+    const askRun = await h.invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: privateSession.id,
+      requestId: 'geo-ask-trigger',
+      text: 'ASK_WHERE',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+    });
+    const pendingCard = await h.waitAttention((a) => a.runId === askRun.runId);
+    const directLocReply = await h.invoke<{ runId: string; messageId: string; resolvedAttentionId?: string }>(
+      'conversations.send',
+      {
+        botId: bot.id,
+        sessionId: privateSession.id,
+        requestId: 'geo-ask-direct-reply',
+        text: '',
+        origin: { kind: 'remote_mobile', principalId: 'owner' },
+        clientContext: {
+          source: 'mobile',
+          platform: 'ios',
+          timezone: 'Asia/Shanghai',
+          locale: 'zh-CN',
+          location: {
+            precision: 'precise',
+            label: 'Shanghai JingAn',
+            latitude: 31.2288,
+            longitude: 121.4472,
+            accuracyMeters: 10,
+            capturedAt: '2026-12-15T09:05:00.000Z',
+          },
+        },
+      },
+    );
+    assert.equal(directLocReply.resolvedAttentionId, pendingCard.id);
+    assert.equal(directLocReply.runId, askRun.runId);
+    await h.runtime.runs.wait(askRun.runId);
+    assert.match(String(askAnswers[0]?.replyText ?? ''), /Shanghai JingAn/);
+    assert.match(String(askAnswers[0]?.replyText ?? ''), /latitude=31\.2288/);
+
+    const pageAfterDirect = h.domains.handlers['conversations.page']!({
+      botId: bot.id,
+      sessionId: privateSession.id,
+    }) as { items: Array<{ id: string; location?: { label?: string; latitude?: number } }> };
+    const directMsg = pageAfterDirect.items.find((m) => m.id === directLocReply.messageId);
+    assert.equal(directMsg?.location?.label, 'Shanghai JingAn');
+    assert.equal(directMsg?.location?.latitude, 31.2288);
+
+    // 6. Existing shared session rejects location-only send cleanly without persisting an empty message or starting a run.
+    const sharedMessagesBefore = h.store.list('messages').filter((m) => m.sessionId === sharedSession.id).length;
+    await assert.rejects(
+      () =>
+        h.invoke('conversations.send', {
+          botId: bot.id,
+          sessionId: sharedSession.id,
+          requestId: 'geo-shared-empty-1',
+          text: '',
+          origin: { kind: 'remote_mobile', principalId: 'owner' },
+          clientContext: {
+            source: 'mobile',
+            platform: 'ios',
+            location: {
+              precision: 'city',
+              label: 'Private Secret Place',
+              capturedAt: '2026-12-15T09:06:00.000Z',
+            },
+          },
+        }),
+      (err: { code?: string; details?: { field?: string } }) =>
+        err.code === 'INVALID_FIELD' && err.details?.field === 'text',
+    );
+    const sharedMessagesAfter = h.store.list('messages').filter((m) => m.sessionId === sharedSession.id).length;
+    assert.equal(sharedMessagesAfter, sharedMessagesBefore);
+
+    // 7. New shared session rejects location-only send before creating a session and never leaks location label into titles.
+    const sessionsBefore = h.store.list('bot_sessions').length;
+    await assert.rejects(
+      () =>
+        h.invoke('conversations.send', {
+          botId: bot.id,
+          visibility: 'shared',
+          requestId: 'geo-new-shared-empty-1',
+          text: '',
+          origin: { kind: 'remote_mobile', principalId: 'owner' },
+          clientContext: {
+            source: 'mobile',
+            platform: 'ios',
+            location: {
+              precision: 'precise',
+              label: 'Home Address Never Leak',
+              latitude: 31.2,
+              longitude: 121.5,
+              capturedAt: '2026-12-15T09:07:00.000Z',
+            },
+          },
+        }),
+      (err: { code?: string; details?: { field?: string } }) =>
+        err.code === 'INVALID_FIELD' && err.details?.field === 'text',
+    );
+    assert.equal(h.store.list('bot_sessions').length, sessionsBefore);
+
+    // 8. conversations.search strips any persisted location on shared-session messages (defense-in-depth).
+    const existingSharedMsg = h.store.list('messages').find((m) => m.id === sharedSend.messageId)!;
+    h.store.put('messages', {
+      ...existingSharedMsg,
+      location: {
+        precision: 'precise',
+        label: 'Leaked Legacy Coord',
+        latitude: 31.2,
+        longitude: 121.5,
+        capturedAt: '2026-12-15T09:07:30.000Z',
+      },
+    });
+    const searchResults = h.domains.handlers['conversations.search']!({
+      botId: bot.id,
+      query: 'Shared chat check',
+    }) as Array<{ message?: { id: string; location?: unknown } }>;
+    const searchedShared = searchResults.find((row) => row.message?.id === sharedSend.messageId);
+    assert.ok(searchedShared?.message);
+    assert.equal(searchedShared.message.location, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('conversations.retry succeeds for failed location-only private messages and re-injects persisted location', async () => {
+  const seenPrompts: string[] = [];
+  let attemptCount = 0;
+  const h = createHarness({
+    async execute(execution) {
+      attemptCount += 1;
+      const lastUserMsg = [...execution.prepared.messages].reverse().find((m) => m.role === 'user');
+      seenPrompts.push(String(lastUserMsg?.content ?? ''));
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (attemptCount === 1) {
+        throw new Error('TRANSIENT_UPSTREAM_ERROR');
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: 'Retried with location!' };
+    },
+  });
+
+  try {
+    const bot = await h.invoke<{ id: string }>('bots.save', {
+      name: 'RetryGeoBot',
+      role: 'Location retry helper',
+    });
+    const privateSession = await h.invoke<{ id: string }>('conversations.create', {
+      botId: bot.id,
+      title: 'Private Retry',
+      visibility: 'private',
+    });
+
+    const firstSend = await h.invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: privateSession.id,
+      requestId: 'geo-retry-orig-1',
+      text: '',
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+      clientContext: {
+        source: 'mobile',
+        platform: 'ios',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        location: {
+          precision: 'precise',
+          label: 'Shanghai Pudong',
+          latitude: 31.2304,
+          longitude: 121.4737,
+          accuracyMeters: 12,
+          capturedAt: '2026-12-15T09:10:00.000Z',
+        },
+      },
+    });
+    const firstRun = await h.runtime.runs.wait(firstSend.runId);
+    assert.equal(firstRun.status, 'interrupted');
+
+    const retried = await h.invoke<{ runId: string; messageId: string }>('conversations.retry', {
+      botId: bot.id,
+      runId: firstSend.runId,
+      requestId: 'geo-retry-req-1',
+    });
+    assert.equal(retried.messageId, firstSend.messageId);
+    const retryRun = await h.runtime.runs.wait(retried.runId);
+    assert.equal(retryRun.status, 'succeeded');
+    assert.equal(seenPrompts.length, 2);
+    assert.match(seenPrompts[1]!, /I shared my current location\./);
+    assert.match(seenPrompts[1]!, /Shanghai Pudong/);
+    assert.match(seenPrompts[1]!, /latitude=31\.2304/);
+  } finally {
+    await h.cleanup();
+  }
+});

@@ -1,5 +1,9 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import type { KeyValueStorage } from '@tidehand/remote-protocol';
+import {
+  normalizeMobileLocationSnapshot,
+  type KeyValueStorage,
+  type MobileLocationSnapshot,
+} from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileChatAttachment, MobileChatMessage } from './botChatStore';
 
@@ -19,6 +23,7 @@ export interface DurableOutboxEntry {
   replyToMessageId?: string;
   attachmentIds?: string[];
   attachmentPreviews?: MobileChatAttachment[];
+  location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
   createdAt: number;
   seq: number;
@@ -40,6 +45,7 @@ export interface EnqueueOutboxInput {
   replyToMessageId?: string;
   attachmentIds?: string[];
   attachmentPreviews?: MobileChatAttachment[];
+  location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
   clientRequestId?: string;
   createdAt?: number;
@@ -215,6 +221,7 @@ export function outboxEntryToChatMessage(entry: DurableOutboxEntry): MobileChatM
     ...(entry.acceptedRunId ? { runId: entry.acceptedRunId } : {}),
     ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
     ...(entry.attachmentPreviews?.length ? { attachments: entry.attachmentPreviews } : {}),
+    ...(entry.location ? { location: entry.location } : {}),
     outboxEntryId: entry.id,
     outboxStatus: entry.status,
     ...(entry.lastError ? { outboxError: entry.lastError } : {}),
@@ -328,11 +335,15 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
       // Recover any mid-flight `'sending'` entries from a prior process kill back to `'queued_offline'`.
       const recoveredStatus: DurableOutboxStatus =
         item.status === 'sending' && item.deliveryAcceptedAt === undefined ? 'queued_offline' : item.status;
-      entries.push({
+      const normalizedLocation = item.location !== undefined ? normalizeMobileLocationSnapshot(item.location) : null;
+      const recoveredEntry: DurableOutboxEntry = {
         ...item,
         status: recoveredStatus,
         attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) ? item.attempts : 0,
-      });
+      };
+      if (normalizedLocation) recoveredEntry.location = normalizedLocation;
+      else delete recoveredEntry.location;
+      entries.push(recoveredEntry);
     }
     entries.sort((a, b) => a.seq - b.seq);
     const trimmed = entries.slice(-MAX_ENTRIES_PER_HOST);
@@ -496,6 +507,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   async function enqueue(input: EnqueueOutboxInput): Promise<DurableOutboxEntry> {
     await loadHost(input.hostId);
     const state = ensureHostState(input.hostId);
+    const normalizedLocation = input.location !== undefined ? normalizeMobileLocationSnapshot(input.location) : null;
     const entry: DurableOutboxEntry = {
       id: makeEntryId(),
       hostId: input.hostId,
@@ -506,6 +518,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
       ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
       ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
       ...(input.attachmentPreviews?.length ? { attachmentPreviews: [...input.attachmentPreviews] } : {}),
+      ...(normalizedLocation ? { location: normalizedLocation } : {}),
       ...(input.contextRefs?.length ? { contextRefs: [...input.contextRefs] } : {}),
       createdAt: input.createdAt ?? now(),
       seq: state.nextSeq,

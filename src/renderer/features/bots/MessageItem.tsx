@@ -6,7 +6,13 @@ import {
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
-import { deriveMessageTriggerMeta, normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
+import {
+  buildOpenMapsActionForLocation,
+  buildSafeMapsUrl,
+  deriveMessageTriggerMeta,
+  normalizeMessageTriggerMeta,
+  type MobileLocationSnapshot,
+} from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
 import type { ControlActionRecord, Run, UiBlock } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -126,8 +132,11 @@ export function MessageItem(props: {
   );
 
   async function copyMessage() {
+    const rendered = renderMentionDisplayText(props.message.text);
+    const copyText = rendered.trim() ? rendered : (props.message.location?.label ?? '');
+    if (!copyText) return;
     try {
-      await navigator.clipboard.writeText(renderMentionDisplayText(props.message.text));
+      await navigator.clipboard.writeText(copyText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -229,6 +238,24 @@ export function MessageItem(props: {
   }
 
   if (initialRole === 'user') {
+    const userLocation = () => props.message.location;
+    const hasBubbleBody = () =>
+      Boolean(
+        props.message.text.trim() ||
+          props.message.attachments?.length ||
+          props.message.replyPreview ||
+          props.message.steered,
+      );
+    const formatLocationLabel = (loc: MobileLocationSnapshot) =>
+      t(loc.precision === 'precise' ? 'desktop.bots.locationAttachedPrecise' : 'desktop.bots.locationAttachedCity', {
+        label: loc.label,
+      });
+    const openLocationInMaps = (loc: MobileLocationSnapshot) => {
+      const action = buildOpenMapsActionForLocation(loc, `msg-loc-${props.message.id}`);
+      if (!action) return;
+      const url = buildSafeMapsUrl(action, 'web');
+      window.open(url, '_blank', 'noopener,noreferrer');
+    };
     const canShareUser = () => Boolean(props.message.text.trim() || props.message.attachments?.length);
     const hasUserOverflow = () =>
       Boolean(
@@ -281,60 +308,96 @@ export function MessageItem(props: {
             when={editing() && !props.shareSelectMode}
             fallback={
               <>
-                <div class="message-user">
-                  <span class="sr-only">{t('desktop.base.user')}</span>
-                  <Show when={props.message.steered}>
-                    <span class="message-steered-tag">{t('desktop.bots.steered')}</span>
-                  </Show>
-                  <Show when={props.message.replyPreview}>
-                    {(quote) => (
-                      <div class="message-quote-ref">
-                        <Icon name="chat" />
-                        <span>{renderMentionDisplayText(quote())}</span>
+                <Show
+                  when={hasBubbleBody()}
+                  fallback={
+                    <Show when={userLocation()}>
+                      {(loc) => (
+                        <button
+                          type="button"
+                          class="message-user message-user-location-only"
+                          data-testid="message-location-only"
+                          title={t('desktop.bots.locationOpenInMaps')}
+                          onClick={() => openLocationInMaps(loc())}
+                        >
+                          <Icon name="mapPin" size="sm" />
+                          <span>{formatLocationLabel(loc())}</span>
+                          <Icon name="next" size="xs" class="message-location-chevron" />
+                        </button>
+                      )}
+                    </Show>
+                  }
+                >
+                  <div class="message-user">
+                    <span class="sr-only">{t('desktop.base.user')}</span>
+                    <Show when={props.message.steered}>
+                      <span class="message-steered-tag">{t('desktop.bots.steered')}</span>
+                    </Show>
+                    <Show when={props.message.replyPreview}>
+                      {(quote) => (
+                        <div class="message-quote-ref">
+                          <Icon name="chat" />
+                          <span>{renderMentionDisplayText(quote())}</span>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={props.message.text.trim().length > 0}>
+                      <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
+                        <p class="live-wrap">
+                          <MentionInlineText
+                            text={props.message.text}
+                            botsById={props.botsById}
+                            attachments={props.message.attachments}
+                            onPreviewAttachment={props.onPreviewAttachment}
+                            onSelectSession={props.onSelectSession}
+                            onCopyPath={(path) => {
+                              void navigator.clipboard
+                                ?.writeText(path)
+                                .then(() => props.onNotice?.(t('common.action.copied')))
+                                .catch(() => {});
+                            }}
+                          />
+                        </p>
+                        <Show when={isUserCollapsed()}>
+                          <div class="user-msg-fold-mask" aria-hidden="true" />
+                        </Show>
                       </div>
-                    )}
-                  </Show>
-                  <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
-                    <p class="live-wrap">
-                      <MentionInlineText
-                        text={props.message.text}
-                        botsById={props.botsById}
-                        attachments={props.message.attachments}
+                      <Show when={userFoldInfo().shouldCollapse}>
+                        <div class="user-msg-fold-bar">
+                          <button type="button" class="user-msg-fold-btn" onClick={() => setUserExpanded((v) => !v)}>
+                            <span>
+                              {userExpanded()
+                                ? t('common.longMsg.collapse')
+                                : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
+                            </span>
+                            <Icon name={userExpanded() ? 'up' : 'down'} size="xs" />
+                          </button>
+                        </div>
+                      </Show>
+                    </Show>
+                    <Show when={props.message.attachments?.length}>
+                      <MessageAttachmentGallery
+                        attachments={props.message.attachments ?? []}
+                        botId={props.bot.id}
+                        compact
                         onPreviewAttachment={props.onPreviewAttachment}
-                        onSelectSession={props.onSelectSession}
-                        onCopyPath={(path) => {
-                          void navigator.clipboard
-                            ?.writeText(path)
-                            .then(() => props.onNotice?.(t('common.action.copied')))
-                            .catch(() => {});
-                        }}
                       />
-                    </p>
-                    <Show when={isUserCollapsed()}>
-                      <div class="user-msg-fold-mask" aria-hidden="true" />
                     </Show>
                   </div>
-                  <Show when={userFoldInfo().shouldCollapse}>
-                    <div class="user-msg-fold-bar">
-                      <button type="button" class="user-msg-fold-btn" onClick={() => setUserExpanded((v) => !v)}>
-                        <span>
-                          {userExpanded()
-                            ? t('common.longMsg.collapse')
-                            : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
-                        </span>
-                        <Icon name={userExpanded() ? 'up' : 'down'} size="xs" />
-                      </button>
-                    </div>
+                  <Show when={userLocation() && !props.shareSelectMode}>
+                    <button
+                      type="button"
+                      class="message-location-row"
+                      data-testid="message-location-row"
+                      title={t('desktop.bots.locationOpenInMaps')}
+                      onClick={() => openLocationInMaps(userLocation()!)}
+                    >
+                      <Icon name="mapPin" size="xs" />
+                      <span>{formatLocationLabel(userLocation()!)}</span>
+                      <Icon name="next" size="xs" class="message-location-chevron" />
+                    </button>
                   </Show>
-                  <Show when={props.message.attachments?.length}>
-                    <MessageAttachmentGallery
-                      attachments={props.message.attachments ?? []}
-                      botId={props.bot.id}
-                      compact
-                      onPreviewAttachment={props.onPreviewAttachment}
-                    />
-                  </Show>
-                </div>
+                </Show>
                 <Show when={!props.shareSelectMode}>
                   <div class="message-actions message-actions-user">
                     <button
@@ -399,7 +462,10 @@ export function MessageItem(props: {
                               title={t('desktop.bots.sideQuestionAboutThis')}
                               onClick={() => {
                                 setMoreOpen(false);
-                                props.onSideQuestion?.(props.message.text.slice(0, 1200));
+                                const sideSource = props.message.text.trim()
+                                  ? props.message.text
+                                  : (props.message.location?.label ?? '');
+                                props.onSideQuestion?.(sideSource.slice(0, 1200));
                               }}
                             >
                               <Icon name="help" size="sm" />

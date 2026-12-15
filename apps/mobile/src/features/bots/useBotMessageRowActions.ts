@@ -98,7 +98,7 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
       setEditingMessageId(null);
       setQuotedMessage({
         id: msg.id,
-        text: msg.text,
+        text: msg.text.trim() ? msg.text : (msg.location?.label ?? ''),
         ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
         ...(firstImg ? { imageName: firstImg.name } : {}),
       });

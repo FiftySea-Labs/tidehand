@@ -100,6 +100,10 @@ const BotGlyph = createIcon('Bot', {
   O: '<rect x="4" y="6.75" width="16" height="12" rx="3.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 3.5v3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.2" cy="12.75" r="1.15" fill="currentColor"/><circle cx="14.8" cy="12.75" r="1.15" fill="currentColor"/>',
 });
 
+const MapPinGlyph = createIcon('MapPin', {
+  O: '<path d="M12 21s-6.5-5.35-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.65 12 21 12 21Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="12" cy="10.5" r="2.25" stroke="currentColor" stroke-width="1.5" fill="none"/>',
+});
+
 export const icons = {
   alertCircle: AlertCircle,
   archive: ArchiveBox,
@@ -161,6 +165,7 @@ export const icons = {
   library: Library,
   link: Link,
   list: List,
+  mapPin: MapPinGlyph,
   menu: Menu,
   mic: Microphone,
   monitor: Monitor,

@@ -536,10 +536,10 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const editAndResendBotMessage = useCallback(
-    async (botId: string, sessionId: string, messageId: string, text: string) => {
+    async (botId: string, sessionId: string, messageId: string, text: string, options?: { allowEmpty?: boolean }) => {
       const ctrl = chatCtrlRef.current;
       const trimmed = text.trim();
-      if (!ctrl || !trimmed) return;
+      if (!ctrl || (!trimmed && !options?.allowEmpty)) return;
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
       const res = await ctrl.editAndResend(botId, sessionId, messageId, trimmed);
       if (res.runId) {
@@ -646,11 +646,20 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           if (!activeCtrl || !getActiveRpc() || activeHostRef.current?.hostId !== hostId) {
             throw Object.assign(new Error('Host disconnected'), { code: 'NOT_CONNECTED' });
           }
+          const calendar = Localization.getCalendars()[0];
+          const localeInfo = Localization.getLocales()[0];
+          const clientContext = buildMobileClientContext({
+            platform: Platform.OS === 'android' ? 'android' : 'ios',
+            timezone: calendar?.timeZone ?? undefined,
+            locale: localeInfo?.languageTag ?? undefined,
+            location: entry.location ?? undefined,
+          });
           const ack = await activeCtrl.sendMessage({
             botId: entry.botId,
             sessionId: entry.sessionId,
             text: entry.text,
             attachmentIds: entry.attachmentIds,
+            ...(clientContext ? { clientContext } : {}),
             contextRefs: entry.contextRefs,
             requestId: entry.clientRequestId,
           });
@@ -706,7 +715,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       const activeRpc = getActiveRpc();
       const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
-      if (!trimmed && !attachmentIds?.length && !contextRefs?.length) return;
+      if (!trimmed && !attachmentIds?.length && !contextRefs?.length && !location) return;
       if (!ctrl || !activeRpc) {
         if (!hostId) return;
         await durableOutbox.enqueue({
@@ -716,6 +725,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           text: trimmed,
           attachmentIds,
           attachmentPreviews,
+          ...(location ? { location } : {}),
           contextRefs,
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
@@ -731,6 +741,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           text: trimmed,
           attachmentIds,
           attachmentPreviews,
+          ...(location ? { location } : {}),
           contextRefs,
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
@@ -748,6 +759,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         requestId: clientRequestId,
         attachmentIds,
         ...(attachmentPreviews?.length ? { attachments: attachmentPreviews } : {}),
+        ...(location ? { location } : {}),
       };
       const localUriById = new Map(
         (attachmentPreviews ?? []).filter((a) => Boolean(a.id && a.localUri)).map((a) => [a.id, a.localUri!]),
@@ -791,6 +803,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             clientRequestId,
             attachmentIds,
             attachmentPreviews,
+            ...(location ? { location } : {}),
             contextRefs,
             createdAt: optimistic.createdAt,
           });

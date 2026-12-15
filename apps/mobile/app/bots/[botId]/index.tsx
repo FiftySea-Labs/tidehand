@@ -440,6 +440,8 @@ export default function BotChatScreen() {
     language,
     canChat,
     effectiveAcl,
+    sessionVisibility: activeConversation?.visibility,
+    hostCapabilities,
     inputRef,
     setDraft,
     setSessionId,
@@ -497,9 +499,10 @@ export default function BotChatScreen() {
     };
   }, [showSessions, botId, listArchivedConversations]);
 
-  const canSend =
-    (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
-    !hasUploadingAttachment;
+  const hasDraftPayload = Boolean(
+    draft.trim() || readyAttachmentIds.length || composerKit.trayContextRefs.length || attachedLocation,
+  );
+  const canSend = hasDraftPayload && !hasUploadingAttachment;
 
   const { draftModelOverride, setDraftModelOverride, resolvedModelSelection, selectedModelKey, setSelectedModelKey } =
     useMobileBotModelState({

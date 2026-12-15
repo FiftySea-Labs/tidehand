@@ -5,11 +5,14 @@
  * Security & privacy invariants:
  * - Only available in interactive 1:1 private BOT conversations. Never allowed
  *   in group chats, external IM channels, shared sessions, or schedules.
- * - Raw GPS coordinates are NEVER persisted to SQLite (`runs`, `bot_messages`,
- *   `attention_responses`, or audit logs). Ephemeral run contexts live strictly
- *   in process memory and are evicted on run completion.
- * - Attention cards are tagged `ephemeralPrivacy: true` and `requesterOnly: true`
- *   so only the initiating principal can respond and answers are redacted in DB.
+ * - City-level snapshots physically strip GPS coordinates before leaving the
+ *   phone and on the gateway.
+ * - Interactive `request_user_location` attention cards remain `ephemeralPrivacy`
+ *   and `requesterOnly` so answers are redacted in `attention_responses` and
+ *   audit logs never store raw coordinates or place names.
+ * - User-attached locations on private 1:1 messages may be persisted on the
+ *   user message for cross-device history attribution and tap-to-open Maps
+ *   navigation, while shared sessions strip location unconditionally.
  * - If the current turn already includes an attached mobile location that meets
  *   the requested precision, the tool short-circuits without prompting again.
  */
@@ -18,11 +21,14 @@ import {
   decodeLocationAttentionAnswer,
   DEVICE_LOCATION_REQUEST_TYPE,
   locationPrecisionSatisfies,
+  normalizeMobileLocationSnapshot,
   type MobileClientContext,
   type MobileLocationPrecision,
+  type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 
 const MAX_EPHEMERAL_CONTEXTS = 512;
@@ -49,6 +55,29 @@ export function clearEphemeralRunClientContext(runId: string): void {
 }
 
 /**
+ * Formats a single `<turn-context>` line describing a user-attached location.
+ */
+export function formatLocationTurnContextLine(loc: MobileLocationSnapshot): string {
+  if (loc.precision === 'precise' && loc.latitude !== undefined && loc.longitude !== undefined) {
+    const accuracyPart = typeof loc.accuracyMeters === 'number' ? `, accuracyMeters=${loc.accuracyMeters}` : '';
+    return `User-attached location (precise): label="${loc.label}", latitude=${loc.latitude}, longitude=${loc.longitude}${accuracyPart}, capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}`;
+  }
+  return `User-attached location (city-level): label="${loc.label}", capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}`;
+}
+
+/**
+ * Formats a concise structured annotation appended when a user answers a pending
+ * `ask_user` prompt while attaching a mobile location.
+ */
+export function formatLocationDirectReplyAnnotation(loc: MobileLocationSnapshot): string {
+  if (loc.precision === 'precise' && loc.latitude !== undefined && loc.longitude !== undefined) {
+    const accuracyPart = typeof loc.accuracyMeters === 'number' ? `, accuracyMeters=${loc.accuracyMeters}` : '';
+    return `[User-attached location (precise): label="${loc.label}", latitude=${loc.latitude}, longitude=${loc.longitude}${accuracyPart}, capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}]`;
+  }
+  return `[User-attached location (city-level): label="${loc.label}", capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}]`;
+}
+
+/**
  * Formats an ephemeral `<turn-context>` snippet describing mobile client
  * environment metadata and any user-attached location for the active turn.
  */
@@ -57,17 +86,7 @@ export function formatMobileTurnContextLines(context: MobileClientContext): stri
     `Mobile client context (current turn only): platform=${context.platform}, timezone=${context.timezone}, locale=${context.locale}.`,
   ];
   if (context.location) {
-    const loc = context.location;
-    if (loc.precision === 'precise' && loc.latitude !== undefined && loc.longitude !== undefined) {
-      const accuracyPart = typeof loc.accuracyMeters === 'number' ? `, accuracyMeters=${loc.accuracyMeters}` : '';
-      lines.push(
-        `User-attached location (precise): label="${loc.label}", latitude=${loc.latitude}, longitude=${loc.longitude}${accuracyPart}, capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}`,
-      );
-    } else {
-      lines.push(
-        `User-attached location (city-level): label="${loc.label}", capturedAt=${loc.capturedAt}. ${LOCATION_PRIVACY_NOTE}`,
-      );
-    }
+    lines.push(formatLocationTurnContextLine(context.location));
   } else {
     lines.push(
       'If answering requires where the user physically is (nearby places, local weather, transit), use request_user_location.',
@@ -135,7 +154,7 @@ export async function executeRequestUserLocation(deps: {
 
   const sessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
   const session = sessionId
-    ? store.get<Item & { visibility?: 'private' | 'shared' }>('bot_sessions', sessionId)
+    ? store.get<Item & { visibility?: 'private' | 'shared' }>(STORE_TABLES.bot_sessions, sessionId)
     : undefined;
   if (session?.visibility === 'shared') {
     throw new HostError('TOOL_NOT_AVAILABLE', {
@@ -152,8 +171,16 @@ export async function executeRequestUserLocation(deps: {
   );
   const preferredPrecision: MobileLocationPrecision = parsed.preferredPrecision ?? 'city';
 
-  // Short-circuit when the current turn already attached a mobile location satisfying precision.
-  const attached = getEphemeralRunClientContext(run.id)?.location;
+  // Short-circuit when the current turn (or retried private user message) already attached a satisfying location.
+  const messageId = typeof run.request.input?.messageId === 'string' ? run.request.input.messageId : '';
+  const storedMessage = messageId
+    ? store.get<Item & { botId?: unknown; sessionId?: unknown; location?: unknown }>(STORE_TABLES.messages, messageId)
+    : undefined;
+  const persistedMessageLocation =
+    storedMessage && storedMessage.sessionId === sessionId && storedMessage.botId === run.request.executor.id
+      ? normalizeMobileLocationSnapshot(storedMessage.location)
+      : null;
+  const attached = getEphemeralRunClientContext(run.id)?.location ?? persistedMessageLocation ?? undefined;
   if (attached && locationPrecisionSatisfies(attached.precision, preferredPrecision)) {
     return {
       status: 'shared',

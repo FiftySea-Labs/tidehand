@@ -1,7 +1,12 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Linking, Platform, type TextInput } from 'react-native';
-import type { EffectiveAclView, MobileLocationPrecision, MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import {
+  MOBILE_CONTEXT_CAPABILITY,
+  type EffectiveAclView,
+  type MobileLocationPrecision,
+  type MobileLocationSnapshot,
+} from '@tidehand/remote-protocol';
 import { cacheAttachmentThumbnailUri } from '../../components/ChatAttachmentGallery';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileLanguage } from '../../i18n';
@@ -41,6 +46,8 @@ export interface UseBotAttachmentMediaOptions {
   language: MobileLanguage;
   canChat: boolean;
   effectiveAcl: EffectiveAclView | null;
+  sessionVisibility?: 'private' | 'shared';
+  hostCapabilities?: ReadonlySet<string>;
   inputRef: React.RefObject<TextInput | null>;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -55,6 +62,8 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     language,
     canChat,
     effectiveAcl,
+    sessionVisibility,
+    hostCapabilities,
     inputRef,
     setDraft,
     setSessionId,
@@ -78,7 +87,18 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
   const attachmentsRef = useRef<ComposerAttachmentItem[]>(attachments);
   attachmentsRef.current = attachments;
   const locationPrefs = useLocationPreferences();
+  const hostSupportsLocation =
+    !hostCapabilities || hostCapabilities.size === 0 || hostCapabilities.has(MOBILE_CONTEXT_CAPABILITY);
+  const isSharedSession = sessionVisibility === 'shared';
+  const effectiveLocationEnabled = locationPrefs.enabled && !isSharedSession && hostSupportsLocation;
   const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
+
+  // Clear any staged draft location immediately when entering a shared session or legacy host.
+  useEffect(() => {
+    if (!effectiveLocationEnabled) {
+      setAttachedLocation(null);
+    }
+  }, [effectiveLocationEnabled]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -225,6 +245,9 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
   const handleAttachLocation = useCallback(
     async (precision: MobileLocationPrecision) => {
       setShowAttachSheet(false);
+      if (isSharedSession || !hostSupportsLocation) {
+        return;
+      }
       if (!locationPrefs.enabled) {
         flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
         return;
@@ -256,7 +279,15 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         setLocatingAttachment(false);
       }
     },
-    [flashNotice, language, locatingAttachment, locationPrefs.enabled, setShowAttachSheet],
+    [
+      flashNotice,
+      hostSupportsLocation,
+      isSharedSession,
+      language,
+      locatingAttachment,
+      locationPrefs.enabled,
+      setShowAttachSheet,
+    ],
   );
 
   const dismissScreenshotPill = useCallback(() => {
@@ -569,7 +600,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     setAttachments,
     attachedLocation,
     setAttachedLocation,
-    locationEnabled: locationPrefs.enabled,
+    locationEnabled: effectiveLocationEnabled,
     showScreenshotPill,
     dismissScreenshotPill,
     voiceListening,

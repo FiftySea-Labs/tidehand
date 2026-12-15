@@ -251,6 +251,10 @@ export function useBotChatSlashAndSend(params: {
           localUri: a.uri,
         }));
       const editTargetId = editingMessageId;
+      const editingTarget = editTargetId ? messages.find((m) => m.id === editTargetId && m.role === 'user') : undefined;
+      if (editTargetId && !rawText.trim() && !editingTarget?.location) {
+        return;
+      }
       const locationToSend = attachedLocation ?? undefined;
       const rollbackSnapshot = {
         draft: draft ?? rawText,
@@ -275,8 +279,10 @@ export function useBotChatSlashAndSend(params: {
       }
 
       try {
-        if (editTargetId && rawText.trim()) {
-          await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
+        if (editTargetId) {
+          await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim(), {
+            allowEmpty: Boolean(editingTarget?.location),
+          });
           flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
           return;
         }
@@ -347,7 +353,7 @@ export function useBotChatSlashAndSend(params: {
 
   const handleEditFailedUserMessage = useCallback(
     (target: MobileChatMessage) => {
-      if (target.role !== 'user' || !target.text.trim()) return;
+      if (target.role !== 'user' || (!target.text.trim() && !target.location)) return;
       setEditingMessageId(target.id);
       composerKit.clearComposerState();
       setDraft(target.text);

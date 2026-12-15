@@ -7,10 +7,12 @@ import {
   MOBILE_CONTEXT_CAPABILITY,
   normalizeMemoryReadReceipts,
   normalizeMessageTriggerMeta,
+  normalizeMobileLocationSnapshot,
   type FlowStepExecutionState,
   type MemoryReadReceipt,
   type MessageTriggerMeta,
   type MobileClientContext,
+  type MobileLocationSnapshot,
   type RemoteRpcClient,
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
@@ -55,6 +57,7 @@ export interface MobileConversationItem {
   id: string;
   botId: string;
   title: string;
+  visibility?: 'private' | 'shared';
   purpose?: 'chat' | 'schedule' | 'call' | 'channel';
   purposeRef?: string;
   version?: number;
@@ -136,6 +139,7 @@ export interface MobileChatMessage {
   runId?: string;
   attachmentIds?: string[];
   attachments?: MobileChatAttachment[];
+  location?: MobileLocationSnapshot;
   uiBlocks?: Array<Record<string, unknown>>;
   kind?: 'compaction' | 'delegation_result';
   compaction?: MobileCompactionMeta;
@@ -181,14 +185,22 @@ export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMe
   const rawRecord = raw as unknown as Record<string, unknown>;
   const compaction = normalizeMobileCompactionMeta(rawRecord.compaction);
   const memoryReads = normalizeMemoryReadReceipts(rawRecord.memoryReads);
-  const compactionChanged = compaction !== undefined || raw.compaction !== undefined;
+  const location =
+    rawRecord.location !== undefined ? (normalizeMobileLocationSnapshot(rawRecord.location) ?? undefined) : undefined;
+  const compactionChanged = compaction !== raw.compaction;
   const memoryReadsChanged = memoryReads !== undefined || raw.memoryReads !== undefined;
-  if (!compactionChanged && !memoryReadsChanged) return raw;
-  return {
-    ...raw,
-    ...(compactionChanged ? { compaction } : {}),
-    ...(memoryReadsChanged ? { memoryReads } : {}),
-  };
+  const locationChanged = location !== raw.location;
+  if (!compactionChanged && !memoryReadsChanged && !locationChanged) return raw;
+  const next: MobileChatMessage = { ...raw };
+  if (compaction !== undefined) next.compaction = compaction;
+  else delete next.compaction;
+  if (memoryReadsChanged) {
+    if (memoryReads !== undefined) next.memoryReads = memoryReads;
+    else delete next.memoryReads;
+  }
+  if (location !== undefined) next.location = location;
+  else delete next.location;
+  return next;
 }
 
 export function normalizeMobileChatMessages(items: readonly MobileChatMessage[]): MobileChatMessage[] {

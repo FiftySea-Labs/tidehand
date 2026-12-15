@@ -7,7 +7,9 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { resolveLocalReminderDelaySeconds } from './features/actions/mobileActionExecutor';
-import { createBotChatController } from './features/bots/botChatStore';
+import { createBotChatController, normalizeMobileChatMessage } from './features/bots/botChatStore';
+import { createDurableOutboxStore, outboxEntryToChatMessage } from './features/bots/durableOutbox';
+import { buildBotMessageActions } from './features/bots/messageActionBarModel';
 import { buildMobileClientContext, formatReverseGeocodedPlace } from './features/location/locationClient';
 import {
   clearAllSessionLocationGrants,
@@ -259,4 +261,94 @@ test('P1 CR regression: botChatStore ignores incomplete ui_block stubs and inges
   });
   assert.equal(ctrl.getActiveRun('run-stream-1')?.uiBlocks?.length, 1);
   assert.equal(ctrl.getActiveRun('run-stream-1')?.uiBlocks?.[0]?.id, 'mobile-actions:1');
+});
+
+test('normalizeMobileChatMessage and durableOutbox preserve attached location snapshots and strip city coordinates', async () => {
+  const normalizedCity = normalizeMobileChatMessage({
+    id: 'm-city',
+    role: 'user',
+    text: 'Weather?',
+    createdAt: 1000,
+    location: {
+      precision: 'city',
+      label: 'Shanghai Xuhui',
+      latitude: 31.1882,
+      longitude: 121.4368,
+      capturedAt: '2026-12-15T09:00:00.000Z',
+    },
+  });
+  assert.equal(normalizedCity.location?.precision, 'city');
+  assert.equal(normalizedCity.location?.label, 'Shanghai Xuhui');
+  assert.equal('latitude' in (normalizedCity.location ?? {}), false);
+
+  const normalizedInvalid = normalizeMobileChatMessage({
+    id: 'm-bad',
+    role: 'user',
+    text: 'Hi',
+    createdAt: 1001,
+    location: {
+      precision: 'precise',
+      label: 'Broken',
+      latitude: 999,
+      longitude: 121,
+      capturedAt: '2026-12-15T09:00:00.000Z',
+    },
+  });
+  assert.equal(normalizedInvalid.location, undefined);
+
+  const kv = new Map<string, string>();
+  const storage = {
+    getItem: async (k: string) => kv.get(k) ?? null,
+    setItem: async (k: string, v: string) => {
+      kv.set(k, v);
+    },
+    removeItem: async (k: string) => {
+      kv.delete(k);
+    },
+  };
+  const outbox = createDurableOutboxStore({ storage });
+  const entry = await outbox.enqueue({
+    hostId: 'host-1',
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    text: '',
+    location: {
+      precision: 'precise',
+      label: 'Shanghai Xuhui',
+      latitude: 31.1882,
+      longitude: 121.4368,
+      accuracyMeters: 15,
+      capturedAt: '2026-12-15T09:00:00.000Z',
+    },
+  });
+  assert.equal(entry.location?.latitude, 31.1882);
+
+  const projected = outboxEntryToChatMessage(entry);
+  assert.equal(projected.location?.label, 'Shanghai Xuhui');
+  assert.equal(projected.location?.longitude, 121.4368);
+
+  // Reload from disk storage into a fresh outbox instance and verify location survives restart.
+  const reloadedOutbox = createDurableOutboxStore({ storage });
+  const loaded = await reloadedOutbox.loadHost('host-1');
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.location?.precision, 'precise');
+  assert.equal(loaded[0]?.location?.latitude, 31.1882);
+
+  // Location-only settled user message exposes copy, reply, edit, and overflow actions.
+  const plan = buildBotMessageActions({
+    message: {
+      id: 'm-loc-only',
+      role: 'user',
+      text: '',
+      location: loaded[0]!.location,
+    },
+    canChat: true,
+    canCreateSession: true,
+    allowManageV1: true,
+    isStreaming: false,
+    hasBotAndSession: true,
+  });
+  assert.equal(plan.primary.includes('copy'), true);
+  assert.equal(plan.primary.includes('reply'), true);
+  assert.equal(plan.primary.includes('edit'), true);
 });

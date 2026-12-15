@@ -134,6 +134,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.loadingRunDetails': 'Loading run details…',
   'mobile.bots.locationAttachedCity': 'City · {label}',
   'mobile.bots.locationAttachedPrecise': 'Precise · {label}',
+  'mobile.bots.locationOpenInMaps': 'Open in Maps',
   'mobile.bots.locationDisabledInSettings': 'Location sharing is turned off in Settings',
   'mobile.bots.locationFailed': 'Could not read current location',
   'mobile.bots.locationShareCity': 'Location (city)',

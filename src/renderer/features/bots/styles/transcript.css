@@ -137,6 +137,74 @@
   gap: 6px;
 }
 
+.message-location-row {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(74%, 540px);
+  margin-top: 1px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    background var(--motion-fast) var(--ease-out);
+}
+.message-location-row:hover,
+.message-location-row:focus-visible {
+  color: var(--text);
+  background: var(--quiet);
+  outline: none;
+}
+.message-location-row span:not(.icon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-location-chevron {
+  opacity: 0.7;
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.message-location-row:hover .message-location-chevron,
+.message-user-location-only:hover .message-location-chevron {
+  opacity: 1;
+  transform: translateX(1px);
+}
+.message-user-location-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color var(--motion-fast) var(--ease-out),
+    background var(--motion-fast) var(--ease-out);
+}
+.message-user-location-only:hover,
+.message-user-location-only:focus-visible {
+  border-color: var(--field-line);
+  background: var(--raised);
+  outline: none;
+}
+.message-user-location-only span:not(.icon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .message-bot {
   display: flex;
   flex-direction: column;

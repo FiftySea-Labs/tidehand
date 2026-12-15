@@ -11,7 +11,7 @@ export interface BotMessageActionsInput {
   message:
     | Pick<
         MobileChatMessage,
-        'id' | 'role' | 'kind' | 'text' | 'attachments' | 'runId' | 'trigger' | 'outboxEntryId' | 'pending'
+        'id' | 'role' | 'kind' | 'text' | 'attachments' | 'location' | 'runId' | 'trigger' | 'outboxEntryId' | 'pending'
       >
     | null
     | undefined;
@@ -68,7 +68,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
 
   const hasText = formatMobileMessageShareText(message.text).length > 0;
   const hasSpokenText = Boolean(message.text && stripMarkdownForSpeech(message.text).length > 0);
-  const hasQuotableContent = Boolean(message.text?.trim() || message.attachments?.length);
+  const hasQuotableContent = Boolean(message.text?.trim() || message.attachments?.length || message.location);
   const primary: BotMessagePrimaryActionId[] = [];
   const overflow: BotMessageOverflowActionId[] = [];
 
@@ -86,7 +86,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
     if (canChat && allowManageV1 && hasBotAndSession) overflow.push('side_question');
     if (canChat && allowManageV1 && !isStreaming && hasBotAndSession) overflow.push('delete');
   } else if (message.role === 'user') {
-    if (hasText) primary.push('copy');
+    if (hasText || message.location) primary.push('copy');
     if (canChat && hasQuotableContent) primary.push('reply');
     if (canChat && !isStreaming && hasBotAndSession) primary.push('edit');
 

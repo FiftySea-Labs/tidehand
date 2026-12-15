@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
 import { allocateAvatarPreset, resolveDefaultBotAvatar } from '@tidehand/avatar-kit';
-import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
@@ -22,6 +21,7 @@ import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { mirrorChannelScheduledPushRecord, type MirrorChannelScheduledPushParams } from './bot-channel-mirror';
 import { setEphemeralRunClientContext } from './device-location-tool';
+import * as messageLocation from './bots/message-location';
 import {
   countUnreadForBotPrincipal,
   enrichBotsList,
@@ -63,11 +63,7 @@ import {
   version,
 } from './common';
 import { inspectSessionContext, invalidateCompactions, type CompactionSummarizer } from './context';
-import {
-  renderMentionDisplayText,
-  resolveConversationRuntimeState,
-  type ConversationRuntimeSummary,
-} from '@tidehand/composer-kit';
+import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import { computeHarnessSessionKey } from '../context/session-keys';
@@ -311,13 +307,15 @@ export function createBots(
     const contextRefs = retry
       ? sanitizeContextRefsInput(retry.request.input?.contextRefs)
       : sanitizeContextRefsInput(input.contextRefs);
+    const {
+      origin: explicitOrigin,
+      principalId: callerPrincipalId,
+      policy: callerPolicy,
+    } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+    const clientContext = messageLocation.parseIncomingMobileClientContext(input, explicitOrigin, Boolean(retry));
+    const attachedLocation = clientContext?.location;
     const inputText = retry ? retry.request.input?.text : input.text;
     const rawText = optionalText(inputText, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
-    if (!rawText && !rawAttachments.length && !contextRefs.length)
-      throw new HostError('INVALID_FIELD', { field: 'text' });
-    const messageText =
-      rawText ??
-      (rawAttachments.length ? 'Please inspect the attached files.' : 'Please inspect the referenced context.');
     const requestedSession = optionalText(input.sessionId, 'sessionId', 200);
     const replyToMessageId = retry
       ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
@@ -327,23 +325,27 @@ export function createBots(
       !requestedSession && Object.hasOwn(input, 'sessionModelOverride')
         ? selection(input.sessionModelOverride)
         : undefined;
-    const {
-      origin: explicitOrigin,
-      principalId: callerPrincipalId,
-      policy: callerPolicy,
-    } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
     const canCreateSharedSession =
       !callerPolicy || isOwnerPolicy(callerPolicy) || getBotGrantMode(callerPolicy, botId) === 'chat_shared';
     const requestedVisibility: 'private' | 'shared' =
       input.visibility === 'shared' && canCreateSharedSession ? 'shared' : 'private';
-    const fingerprint = digest({
+    const { messageText, headingLocation } = messageLocation.resolveSubmittedPayload({
+      rawText,
+      hasAttachments: rawAttachments.length > 0,
+      hasContextRefs: contextRefs.length > 0,
+      attachedLocation,
+      isRetry: Boolean(retry),
+      isNewSharedSession: !requestedSession && requestedVisibility === 'shared',
+    });
+    const fingerprint = messageLocation.buildConversationSendFingerprint({
       requestedSession,
       messageText,
-      retry: retry?.id,
+      retryId: retry?.id,
       modelOverride,
-      ...(sessionModelOverride ? { sessionModelOverride } : {}),
+      sessionModelOverride,
       rawAttachments,
-      ...(contextRefs.length ? { contextRefs } : {}),
+      contextRefs,
+      attachedLocation,
       replyToMessageId,
     });
 
@@ -364,7 +366,7 @@ export function createBots(
         : createSession(
             botId,
             optionalText(input.sessionTitle, 'sessionTitle', 120) ??
-              heading(renderMentionDisplayText(messageText), 'New conversation'),
+              heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation'),
             'chat',
             undefined,
             {
@@ -373,6 +375,17 @@ export function createBots(
               modelOverride: sessionModelOverride,
             },
           );
+      const oldMessageId = retry?.request.input?.messageId;
+      const { effectiveClientContext, persistedLocation } = messageLocation.finalizeSessionMobileLocation({
+        clientContext,
+        session,
+        rawText,
+        hasAttachments: rawAttachments.length > 0,
+        hasContextRefs: contextRefs.length > 0,
+        retryMessageId: oldMessageId,
+        isRetry: Boolean(retry),
+        existingMessages: () => sessionMessages(botId, session.id),
+      });
       const directReplyResult = tryHandleDirectReplyInSend(store, {
         requestedSession,
         botId,
@@ -386,21 +399,19 @@ export function createBots(
         hasModelOverride: Boolean(modelOverride),
         isRetry: Boolean(retry),
         contextRefs,
+        attachedLocation: persistedLocation,
         callerPrincipalId,
         callerOrigin: explicitOrigin,
         makeMessageId: id,
         persistUserMessage: (messageId, runId, answeredAttentionId) =>
-          writeMessage(session, 'user', messageText, { id: messageId, runId, answeredAttentionId }),
+          writeMessage(session, 'user', messageText, {
+            id: messageId,
+            runId,
+            answeredAttentionId,
+            ...(persistedLocation ? { location: persistedLocation } : {}),
+          }),
       });
       if (directReplyResult) return directReplyResult;
-      const oldMessageId = retry?.request.input?.messageId;
-      if (
-        retry &&
-        (typeof oldMessageId !== 'string' ||
-          !sessionMessages(botId, session.id).some((message) => message.id === oldMessageId && message.role === 'user'))
-      ) {
-        throw new HostError('MESSAGE_NOT_FOUND');
-      }
       let effectiveReplyToMessageId = replyToMessageId;
       let replyPreview: string | undefined;
       if (effectiveReplyToMessageId) {
@@ -409,7 +420,7 @@ export function createBots(
           if (retry) effectiveReplyToMessageId = undefined;
           else throw new HostError('MESSAGE_NOT_FOUND');
         } else {
-          replyPreview = renderMentionDisplayText(target.text).replace(/\s+/g, ' ').trim().slice(0, 180);
+          replyPreview = messageLocation.buildMessageReplyPreview(target);
         }
       }
       const boundAttachments =
@@ -426,10 +437,6 @@ export function createBots(
       const runOrigin: Data | undefined = retry
         ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
         : explicitOrigin;
-      const clientContext =
-        !retry && explicitOrigin?.kind === 'remote_mobile' && Object.hasOwn(input, 'clientContext')
-          ? normalizeMobileClientContext(input.clientContext)
-          : null;
       const run = runs.start({
         requestId: 'conversation:' + botId + ':' + key,
         trigger: 'bot_message',
@@ -445,15 +452,13 @@ export function createBots(
         ...(modelOverride ? { modelOverride } : {}),
         origin: runOrigin,
       });
-      if (clientContext) {
-        // Keep mobile context (especially precise GPS coordinates) strictly in memory for this run only.
-        setEphemeralRunClientContext(run.id, clientContext);
-      }
+      if (effectiveClientContext) setEphemeralRunClientContext(run.id, effectiveClientContext);
       if (!retry) {
         writeMessage(session, 'user', messageText, {
           id: messageId,
           runId: run.id,
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+          ...(persistedLocation ? { location: persistedLocation } : {}),
           ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         });
       } else {
@@ -941,12 +946,13 @@ export function createBots(
     'conversations.page': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const sessionId = text(input.sessionId, 'sessionId', 200);
-      getSession(botId, sessionId);
+      const session = getSession(botId, sessionId);
       const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
       const beforeSeq =
         input.beforeSeq === undefined ? Infinity : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
       const page = querySessionMessagesPage<Message>(store, botId, sessionId, beforeSeq, limit);
-      return { ...page, items: hydrateLegacyMessageTriggers(store, page.items) };
+      const hydrated = hydrateLegacyMessageTriggers(store, page.items);
+      return { ...page, items: messageLocation.stripSharedSessionLocations(session, hydrated) };
     },
     'conversations.create': (input) => {
       const botId = text(input.botId, 'botId', 200);
@@ -992,7 +998,10 @@ export function createBots(
         .map((session) => ({ session }));
       const messages = lookupText<Message>(store, 'messages', botId, query, 'text')
         .filter((row) => scope.has(row.sessionId) && row.botId === botId)
-        .map((message) => ({ session: scope.get(message.sessionId), message }));
+        .map((message) => ({
+          session: scope.get(message.sessionId),
+          message: messageLocation.stripSharedSessionLocation(scope.get(message.sessionId)!, message),
+        }));
       return [...titles, ...messages].slice(0, 100);
     },
     'conversations.deletePreview': (input) => previewBotConversationDeletion(conversationOpsDeps, input),

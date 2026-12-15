@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildOpenMapsActionForLocation,
+  buildSafeMapsUrl,
   decodeLocationAttentionAnswer,
   DEVICE_LOCATION_REQUEST_TYPE,
   encodeLocationAttentionAnswer,
@@ -453,4 +455,125 @@ test('RemoteGateway advertises mobile native capabilities, strips invalid/deskto
   );
   const forwardedDesktop = forwardedInput as Data | undefined;
   assert.equal(forwardedDesktop?.clientContext, undefined);
+});
+
+test('buildOpenMapsActionForLocation strips coordinates in city mode and preserves bounded coordinates for precise navigation', () => {
+  const cityAction = buildOpenMapsActionForLocation({
+    precision: 'city',
+    label: 'Shanghai Xuhui',
+    latitude: 31.1882,
+    longitude: 121.4368,
+    capturedAt: '2026-12-15T08:00:00.000Z',
+  });
+  assert.ok(cityAction);
+  assert.equal(cityAction.kind, 'open_maps');
+  assert.equal(cityAction.query, 'Shanghai Xuhui');
+  assert.equal('latitude' in cityAction, false);
+  assert.equal('longitude' in cityAction, false);
+  assert.equal(buildSafeMapsUrl(cityAction, 'ios'), 'maps://?q=Shanghai%20Xuhui');
+  assert.equal(buildSafeMapsUrl(cityAction, 'web'), 'https://maps.apple.com/?q=Shanghai%20Xuhui');
+
+  const preciseAction = buildOpenMapsActionForLocation({
+    precision: 'precise',
+    label: 'Shanghai Xuhui',
+    latitude: 31.1882,
+    longitude: 121.4368,
+    accuracyMeters: 12,
+    capturedAt: '2026-12-15T08:00:00.000Z',
+  });
+  assert.ok(preciseAction);
+  assert.equal(preciseAction.latitude, 31.1882);
+  assert.equal(preciseAction.longitude, 121.4368);
+  assert.equal(buildSafeMapsUrl(preciseAction, 'ios'), 'maps://?q=Shanghai%20Xuhui&ll=31.1882,121.4368');
+  assert.equal(buildSafeMapsUrl(preciseAction, 'android'), 'geo:31.1882,121.4368?q=31.1882,121.4368(Shanghai%20Xuhui)');
+  assert.equal(
+    buildSafeMapsUrl(preciseAction, 'web'),
+    'https://maps.apple.com/?q=Shanghai%20Xuhui&ll=31.1882,121.4368',
+  );
+});
+
+test('request_user_location short-circuits from persisted private message location on retry when ephemeral context was evicted', async () => {
+  const store = createMemoryStore();
+  store.put('bot_sessions', { id: 'sess-retry', version: 1, botId: 'bot-1', visibility: 'private' });
+  store.put('messages', {
+    id: 'msg-retry-1',
+    botId: 'bot-1',
+    sessionId: 'sess-retry',
+    seq: 1,
+    role: 'user',
+    text: 'Nearest cafe',
+    createdAt: Date.now(),
+    location: {
+      precision: 'precise',
+      label: 'Shanghai Xuhui',
+      latitude: 31.1882,
+      longitude: 121.4368,
+      accuracyMeters: 15,
+      capturedAt: '2026-12-15T08:00:00.000Z',
+    },
+  });
+  const run = makeBotRun({
+    id: 'run-retry-persisted-loc',
+    sessionId: 'sess-retry',
+    request: {
+      requestId: 'req-retry-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-retry' },
+      input: { text: 'Nearest cafe', messageId: 'msg-retry-1' },
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+    },
+  });
+  let askCount = 0;
+  const execution = {
+    run,
+    prepared: { metadata: {} },
+    ask: async () => {
+      askCount += 1;
+      return { decision: 'deny' };
+    },
+  } as unknown as Execution;
+
+  const res = await executeRequestUserLocation({
+    store,
+    execution,
+    input: { reason: 'Nearest cafe', preferredPrecision: 'precise' },
+    intent: () => {},
+  });
+  assert.equal(res.status, 'shared');
+  assert.equal(res.source, 'attached');
+  assert.equal(res.latitude, 31.1882);
+  assert.equal(askCount, 0);
+
+  // Defense-in-depth: mismatched sessionId/botId on input.messageId must NEVER reuse another session's location.
+  store.put('bot_sessions', { id: 'sess-other', version: 1, botId: 'bot-1', visibility: 'private' });
+  const crossSessionRun = makeBotRun({
+    id: 'run-cross-session-loc',
+    sessionId: 'sess-other',
+    request: {
+      requestId: 'req-cross-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-other' },
+      input: { text: 'Nearest cafe', messageId: 'msg-retry-1' },
+      origin: { kind: 'remote_mobile', principalId: 'owner' },
+    },
+  });
+  let crossAskCount = 0;
+  const crossExec = {
+    run: crossSessionRun,
+    prepared: { metadata: {} },
+    ask: async () => {
+      crossAskCount += 1;
+      return { decision: 'deny' };
+    },
+  } as unknown as Execution;
+  const crossRes = await executeRequestUserLocation({
+    store,
+    execution: crossExec,
+    input: { reason: 'Nearest cafe', preferredPrecision: 'precise' },
+    intent: () => {},
+  });
+  assert.equal(crossRes.status, 'declined');
+  assert.equal(crossAskCount, 1);
 });
