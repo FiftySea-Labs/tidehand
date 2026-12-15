@@ -296,22 +296,30 @@ export function buildCodexReadOnlyDataRootDirs(profileDir: string | undefined, t
   return dirs;
 }
 
+function quotePosixArg(arg: string): string {
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
 /**
- * Extracts a normalized shell command string from Codex `requestApproval` params,
- * cleanly unwrapping 3-element `["/bin/zsh", "-lc", "<script>"]` argv wrappers.
+ * Extracts a normalized shell command string from Codex `requestApproval` params.
+ * Unwraps POSIX shell wrappers such as `["/bin/zsh", "-lc", "<script>"]` and
+ * `["/bin/zsh", "-l", "-c", "<script>"]` only when no trailing positional argv
+ * arguments follow `<script>`; all other argv arrays are POSIX single-quote escaped
+ * so paths containing spaces (such as `Application Support`) stay intact.
  */
 export function extractCodexApprovalCommand(rawCmd: unknown): string | undefined {
   if (typeof rawCmd === 'string') return rawCmd;
   if (!Array.isArray(rawCmd) || rawCmd.length === 0) return undefined;
   const parts = rawCmd.map((part) => String(part));
   if (
-    parts.length === 3 &&
+    parts.length >= 3 &&
     /(?:^|[/\\])(?:sh|bash|zsh|dash|ksh|fish)$/iu.test(parts[0]!.trim()) &&
-    /^-[a-zA-Z]*c$/u.test(parts[1]!.trim())
+    parts.slice(1, -2).every((flag) => /^-[a-zA-Z]+$/u.test(flag.trim())) &&
+    /^-[a-zA-Z]*c$/u.test(parts[parts.length - 2]!.trim())
   ) {
-    return parts[2]!;
+    return parts[parts.length - 1]!;
   }
-  return parts.join(' ');
+  return parts.map(quotePosixArg).join(' ');
 }
 
 /**
@@ -374,15 +382,51 @@ export async function handleCodexApprovalRequest(ctx: {
   if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
     return { decision: 'decline' };
   }
+  const effectiveTurnId = turnId ?? str(params.turnId);
+  const itemId = str(params.itemId);
+  const denyWithFeedback = async (toolName: string, reason: string): Promise<{ decision: 'decline' }> => {
+    log.warn('Codex native tool request denied by host policy', {
+      method,
+      toolName,
+      reason,
+      threadId,
+      turnId: effectiveTurnId,
+      ...(itemId ? { itemId } : {}),
+    });
+    if (effectiveTurnId && !ctx.signal.aborted) {
+      const releaseFeedbackIdle = ctx.holdIdle();
+      try {
+        await sendCodexHostDenialFeedback({
+          call: ctx.callServer,
+          threadId,
+          turnId: effectiveTurnId,
+          itemId,
+          reason,
+          onError: (err) =>
+            log.debug('Codex host-denial feedback steer was not acknowledged', {
+              threadId,
+              turnId: effectiveTurnId,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+        });
+      } finally {
+        releaseFeedbackIdle();
+      }
+    }
+    return { decision: 'decline' };
+  };
   const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
   if (
     requestedNativeTool &&
     (ctx.suppressedNative.has(requestedNativeTool) ||
       isExternalMcpToolSuppressed(requestedNativeTool, ctx.suppressedExternalMcps, ctx.suppressedExternalMcpPatterns))
   ) {
-    return { decision: 'decline' };
+    return denyWithFeedback(
+      requestedNativeTool,
+      `CAPABILITY_ROUTING_BLOCKED: native tool "${requestedNativeTool}" is suppressed by host capability routing.`,
+    );
   }
-  ctx.accepted({ threadId, turnId });
+  ctx.accepted({ threadId, turnId: effectiveTurnId });
   const isShell = method.toLowerCase().includes('command');
   const isWrite = !isShell;
   const command = extractCodexApprovalCommand(params.command);
@@ -399,37 +443,10 @@ export async function handleCodexApprovalRequest(ctx: {
   });
   if (decision.action === 'allow') return { decision: 'accept' };
   if (decision.action === 'deny') {
-    const denyReason = decision.reason ?? 'Blocked by host security policy.';
-    const itemId = str(params.itemId);
-    log.warn('Codex native tool request denied by host policy', {
-      method,
-      toolName: isShell ? 'codex_command' : 'codex_file_change',
-      reason: denyReason,
-      threadId,
-      turnId,
-      ...(itemId ? { itemId } : {}),
-    });
-    if (turnId && !ctx.signal.aborted) {
-      const releaseFeedbackIdle = ctx.holdIdle();
-      try {
-        await sendCodexHostDenialFeedback({
-          call: ctx.callServer,
-          threadId,
-          turnId,
-          itemId,
-          reason: denyReason,
-          onError: (err) =>
-            log.debug('Codex host-denial feedback steer was not acknowledged', {
-              threadId,
-              turnId,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-        });
-      } finally {
-        releaseFeedbackIdle();
-      }
-    }
-    return { decision: 'decline' };
+    return denyWithFeedback(
+      isShell ? 'codex_command' : 'codex_file_change',
+      decision.reason ?? 'Blocked by host security policy.',
+    );
   }
   const releaseIdle = ctx.holdIdle();
   try {

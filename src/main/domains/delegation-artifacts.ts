@@ -355,12 +355,15 @@ export function collectSessionAttachmentIds(
   targetIds: string[],
   maxCount = 24,
 ): void {
-  const seen = new Set(targetIds);
+  const seen = new Set(targetIds.map((id) => id.trim()));
   const pushId = (id: unknown): boolean => {
-    if (typeof id === 'string' && id.trim() && !seen.has(id)) {
-      seen.add(id);
-      targetIds.push(id);
-      return targetIds.length >= maxCount;
+    if (typeof id === 'string') {
+      const normalized = id.trim();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        targetIds.push(normalized);
+        return targetIds.length >= maxCount;
+      }
     }
     return false;
   };
@@ -375,7 +378,8 @@ export function collectSessionAttachmentIds(
     if (uiBlocks?.length) {
       for (const block of uiBlocks) {
         if (!block || typeof block !== 'object') continue;
-        const att = (block as { attachment?: { id?: unknown } }).attachment;
+        const att = (block as { attachment?: { id?: unknown; dangerous?: unknown } }).attachment;
+        if (att?.dangerous === true) continue;
         if (pushId(att?.id)) return;
       }
     }

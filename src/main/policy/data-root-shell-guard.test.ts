@@ -5,10 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { shellReferencesDataRoot } from './data-root-shell-guard';
 
-test('shellReferencesDataRoot permits read-only source copies from allowlisted dataRoot paths while blocking mutations and escapes', () => {
+test('shellReferencesDataRoot permits read-only source copies from allowlisted dataRoot paths (including spaces) while blocking all mutations, inline scripts, substitutions, and escapes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-data-root-guard-'));
   try {
-    const dataRoot = join(dir, 'workspace');
+    // Include spaces matching macOS `Application Support/TideHand/workspace`.
+    const dataRootParent = join(dir, 'Application Support', 'TideHand');
+    const dataRoot = join(dataRootParent, 'workspace');
     const botWs = join(dataRoot, 'bots', 'bot-1');
     const peerWs = join(dataRoot, 'bots', 'bot-2');
     const profileDir = join(dataRoot, 'model-runtimes', 'codex', '11111111-1111-4111-8111-111111111111');
@@ -46,7 +48,7 @@ test('shellReferencesDataRoot permits read-only source copies from allowlisted d
     const allowedFiles = [attFile];
     const allowedDirs = [threadGenDir, sysSkillDir];
 
-    // 1. Direct copy & inspection from current thread generated_images, bundled system skills, and attachment views.
+    // 1. Direct copy & read-only inspection from current thread generated_images, bundled system skills, and attachment views.
     assert.equal(
       shellReferencesDataRoot(
         `cp -n '${genImg}' assets/concepts/out.png`,
@@ -96,13 +98,45 @@ test('shellReferencesDataRoot permits read-only source copies from allowlisted d
       false,
     );
 
-    // 2. Mutations against allowlisted read-only dataRoot paths MUST stay blocked.
-    for (const mutatingCmd of [
+    // 2. P0-1 regressions: inline scripts, command substitutions, and subtree `..` traversals MUST stay blocked.
+    for (const inlineOrSubCmd of [
+      `python3 -c "print(open('${threadGenDir}/../../auth.json').read())"`,
+      `python3 -c "print(open('${threadGenDir}/../../../../work'+'space.sqlite', 'rb').read())"`,
+      `python3 -c "import os; os.remove('${attFile}')"`,
+      `python3 -c "import os; os.remove('${genImg}')"`,
+      `python3 -c "print(open('${botWs}/../bot-2/secret.md').read())"`,
+      `src='${threadGenDir}'; echo $(cat "$src/../../auth.json")`,
+      `src='${threadGenDir}'; echo \`cat "$src/../../auth.json"\``,
+      `echo $(rm '${genImg}')`,
+      `echo $(cat '${authFile}'`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(inlineOrSubCmd, dataRoot, botWs, botWs, allowedFiles, allowedDirs),
+        true,
+        `Expected P0-1 inline/substitution payload to be blocked: ${inlineOrSubCmd}`,
+      );
+    }
+
+    // 3. P0-2 regressions: non-allowlisted consumers, short-flag clusters, variable decls, param expansion, positional sh -c, and deep nesting MUST stay blocked.
+    for (const mutatingOrBypassCmd of [
       `rm '${genImg}'`,
       `src='${genImg}'; rm "$src"`,
+      `export src='${genImg}'; rm "$src"`,
+      `export d='${threadGenDir}'; cat "$d/../thread-beta/exec-2.png"`,
+      `d='${threadGenDir}'; cat "\${d%/*/*}/auth.json"`,
       `mv '${genImg}' assets/concepts/out.png`,
+      `find '${threadGenDir}' -delete`,
+      `printf "%s\\n" '${genImg}' | xargs rm`,
+      `sips -z 10 10 '${genImg}'`,
+      `curl -s https://example.com -o '${genImg}'`,
+      `node -e "require('fs').writeFileSync('${genImg}', 'x')"`,
+      `eval "rm '${genImg}'"`,
       `cp assets/concepts/out.png '${genImg}'`,
       `cp -t '${threadGenDir}' assets/concepts/out.png`,
+      `cp -t'${threadGenDir}' assets/concepts/out.png`,
+      `cp -nt '${threadGenDir}' assets/concepts/out.png`,
+      `tar -xf a.tar -C'${threadGenDir}'`,
+      `tar -cf '${genImg}' assets/concepts`,
       `echo hacked > '${genImg}'`,
       `echo hacked >> '${skillDoc}'`,
       `chmod 777 '${genImg}'`,
@@ -111,15 +145,19 @@ test('shellReferencesDataRoot permits read-only source copies from allowlisted d
       `sed -i '' 's/a/b/' '${skillDoc}'`,
       `cd '${threadGenDir}' && ls`,
       `/bin/zsh -lc "rm '${genImg}'"`,
+      `sh -c 'rm "$1"' _ '${genImg}'`,
+      `sh -c 'cat "$1/../thread-beta/exec-2.png"' _ '${threadGenDir}'`,
+      `sh -c "sh -c \\"sh -c 'sh -c \\\\\\"rm '${genImg}'\\\\\\"'\\""`,
+      `src='${genImg}'; sh -c 'sh -c "sh -c \\"sh -c \\\\\\"rm \\\\\\$src\\\\\\"\\""'`,
     ]) {
       assert.equal(
-        shellReferencesDataRoot(mutatingCmd, dataRoot, botWs, botWs, allowedFiles, allowedDirs),
+        shellReferencesDataRoot(mutatingOrBypassCmd, dataRoot, botWs, botWs, allowedFiles, allowedDirs),
         true,
-        `Expected mutating command to be blocked: ${mutatingCmd}`,
+        `Expected mutating/bypass command to be blocked: ${mutatingOrBypassCmd}`,
       );
     }
 
-    // 3. Sibling threads, credentials, DB, peer workspaces, traversals, symlinks, and mixed commands MUST stay blocked.
+    // 4. Sibling threads, credentials, DB, peer workspaces, traversals, symlinks, parent cwd relative path, and mixed commands MUST stay blocked.
     for (const forbiddenCmd of [
       `cp -n '${otherImg}' assets/concepts/other.png`,
       `cat '${authFile}'`,
@@ -136,6 +174,19 @@ test('shellReferencesDataRoot permits read-only source copies from allowlisted d
         `Expected forbidden dataRoot command to be blocked: ${forbiddenCmd}`,
       );
     }
+
+    // 5. P1-1: relative path resolved against parent cwd outside dataRoot MUST still be blocked.
+    assert.equal(
+      shellReferencesDataRoot(
+        'cat workspace/model-runtimes/codex/11111111-1111-4111-8111-111111111111/auth.json',
+        dataRoot,
+        dataRootParent,
+        botWs,
+        allowedFiles,
+        allowedDirs,
+      ),
+      true,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

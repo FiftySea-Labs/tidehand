@@ -441,6 +441,7 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
     }
     const cmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
+    const effectiveShellCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolve(cwd, input.cwd.trim()) : cwd;
     if (!profile.computerUseEnabled) {
       const bypass = detectDesktopInputShellBypass(cmd);
       if (bypass) {
@@ -463,12 +464,26 @@ export function evaluateNativeToolDecision(params: {
       }
       if (trustedOwnerProfile) {
         if (
-          shellReferencesDataRoot(cmd, effectiveDataRoot, cwd, cwd, profile.allowedReadFiles, allowedDataRootReadDirs)
+          shellReferencesDataRoot(
+            cmd,
+            effectiveDataRoot,
+            effectiveShellCwd,
+            cwd,
+            profile.allowedReadFiles,
+            allowedDataRootReadDirs,
+          )
         ) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
         }
       } else if (
-        shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd, profile.allowedReadFiles, allowedDataRootReadDirs)
+        shellTouchesSensitiveTarget(
+          cmd,
+          effectiveDataRoot,
+          effectiveShellCwd,
+          cwd,
+          profile.allowedReadFiles,
+          allowedDataRootReadDirs,
+        )
       ) {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
       }
@@ -519,11 +534,11 @@ export function evaluateNativeToolDecision(params: {
         shellTouchesSensitiveTarget(
           cmd,
           effectiveDataRoot,
-          cwd,
+          effectiveShellCwd,
           cwd,
           profile.allowedReadFiles,
           allowedDataRootReadDirs,
-        ) || shellTouchesWorkspaceSkillPath(cmd, cwd);
+        ) || shellTouchesWorkspaceSkillPath(cmd, effectiveShellCwd);
       const touchesOutside =
         Boolean(outsidePath) ||
         shellSegmentsReferenceOutsideWorkspace(assessment.segments, cwd, cwd, profile.writableDirs ?? []);

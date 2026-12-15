@@ -120,6 +120,20 @@ export function createCodex(
   const logins = new Map<string, ProtocolClient>();
   const loginFailures = new Map<string, string>();
   const serverVersions = new WeakMap<ProtocolClient, string>();
+  const resolveBridgeProfile = (
+    connection: Connection,
+    loopbackBridge?: { baseUrl: string; token: string },
+  ): { bridgeUrl?: string; profileDir?: string } => {
+    const bridgeUrl =
+      loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(loopbackBridge.baseUrl)
+        ? loopbackBridge.baseUrl
+        : undefined;
+    if (bridgeUrl) {
+      const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
+      return { bridgeUrl, profileDir: join(root, `bridge-${safeBridgeId}`) };
+    }
+    return { profileDir: connection.profileId ? join(root, connection.profileId) : undefined };
+  };
   async function connect(
     connection: Connection,
     dir: string,
@@ -136,14 +150,10 @@ export function createCodex(
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
-    const bridgeUrl =
-      options?.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(options.loopbackBridge.baseUrl)
-        ? options.loopbackBridge.baseUrl
-        : undefined;
+    const { bridgeUrl, profileDir: bridgeProfileDir } = resolveBridgeProfile(connection, options?.loopbackBridge);
     // Persist bridged Codex CODEX_HOME under a stable connection-scoped directory (not ephemeral workspace dir)
     // so multi-turn `thread/resume` continues to work across turns.
-    const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
-    const profile = bridgeUrl ? join(root, `bridge-${safeBridgeId}`) : await profiles.prepare(connection);
+    const profile = bridgeUrl ? bridgeProfileDir! : await profiles.prepare(connection);
     if (bridgeUrl) await mkdir(profile, { recursive: true, mode: 0o700 });
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
@@ -374,15 +384,8 @@ export function createCodex(
     },
     async run(input) {
       return workspace(async (dir) => {
-        const isBridge = Boolean(
-          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(input.loopbackBridge.baseUrl),
-        );
-        const safeBridgeId = input.connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
-        const profileDir = isBridge
-          ? join(root, `bridge-${safeBridgeId}`)
-          : input.connection.profileId
-            ? join(root, input.connection.profileId)
-            : undefined;
+        const { bridgeUrl, profileDir } = resolveBridgeProfile(input.connection, input.loopbackBridge);
+        const isBridge = Boolean(bridgeUrl);
         const execProfile = input.executionProfile;
         const nativeWorkspaceEnabled = Boolean(execProfile?.allowNativeFileTools && execProfile.workspacePath);
         const cwd = nativeWorkspaceEnabled ? execProfile!.workspacePath! : join(dir, 'work');

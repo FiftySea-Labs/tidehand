@@ -419,11 +419,12 @@ test('read_file allows Codex bundled .system skill docs while blocking auth.json
   assert.equal(traversalBlockedCode, 'TOOL_PERMISSION_REQUIRED');
 });
 
-test('Codex trusted requestApproval allows current-thread generated_images & attachment copies while sending turn/steer feedback on host-policy deny', async (t) => {
+test('Codex trusted requestApproval allows current-thread generated_images & attachment copies (including spaces in dataRoot) while blocking argv mutations/parent-cwd escapes and sending turn/steer feedback on deny', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-copy-deny-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const dataRoot = join(dir, 'workspace');
+  const dataRootParent = join(dir, 'Application Support', 'TideHand');
+  const dataRoot = join(dataRootParent, 'workspace');
   const botWs = join(dataRoot, 'bots', 'bot-game');
   const profileUuid = '22222222-2222-4222-8222-222222222222';
   const codexRoot = join(dataRoot, 'model-runtimes', 'codex');
@@ -542,6 +543,25 @@ rl.on('line', async (line) => {
       itemId: 'item-7',
       command: "cat '" + ${JSON.stringify(authFile)} + "'",
     });
+    state.decisions.rmArraySpaced = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-8',
+      command: ['rm', ${JSON.stringify(ownImg)}],
+    });
+    state.decisions.rmSplitFlagsSpaced = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-9',
+      command: ['/bin/zsh', '-l', '-c', "rm '" + ${JSON.stringify(ownImg)} + "'"],
+    });
+    state.decisions.parentCwdEscape = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-10',
+      cwd: ${JSON.stringify(dataRootParent)},
+      command: 'cat workspace/model-runtimes/codex/${profileUuid}/auth.json',
+    });
     writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(state));
     emit({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: tid, turnId, delta: 'done' } });
     emit({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'completed' } } });
@@ -638,10 +658,13 @@ rl.on('line', async (line) => {
   assert.equal(logged.decisions.rmOwnGen?.decision, 'decline');
   assert.equal(logged.decisions.copyOtherThread?.decision, 'decline');
   assert.equal(logged.decisions.readAuth?.decision, 'decline');
+  assert.equal(logged.decisions.rmArraySpaced?.decision, 'decline');
+  assert.equal(logged.decisions.rmSplitFlagsSpaced?.decision, 'decline');
+  assert.equal(logged.decisions.parentCwdEscape?.decision, 'decline');
 
   // Every host-policy denial must emit turn/steer feedback explaining the real reason (not user rejection).
-  assert.equal(logged.steers.length, 3);
-  for (const [idx, expectedItem] of ['item-5', 'item-6', 'item-7'].entries()) {
+  assert.equal(logged.steers.length, 6);
+  for (const [idx, expectedItem] of ['item-5', 'item-6', 'item-7', 'item-8', 'item-9', 'item-10'].entries()) {
     const steer = logged.steers[idx]!;
     assert.equal(steer.threadId, threadId);
     assert.equal(steer.expectedTurnId, 'turn-copy-1');
@@ -652,16 +675,20 @@ rl.on('line', async (line) => {
   }
 });
 
-test('collectSessionAttachmentIds includes attachments from uiBlocks generated images', () => {
+test('collectSessionAttachmentIds includes safe uiBlocks generated images, skips dangerous, and trims IDs', () => {
   const collected: string[] = [];
   collectSessionAttachmentIds(
     [
-      { attachments: [{ id: 'att-upload-1' }] },
+      { attachments: [{ id: ' att-upload-1 ' }] },
       {
-        uiBlocks: [{ attachment: { id: 'att-gen-1' } }, { attachment: { id: 'att-upload-1' } }],
+        uiBlocks: [
+          { attachment: { id: 'att-gen-1' } },
+          { attachment: { id: 'att-danger', dangerous: true } },
+          { attachment: { id: 'att-upload-1' } },
+        ],
       },
     ],
-    ['att-delegation-1'],
+    [' att-delegation-1 '],
     collected,
   );
   assert.deepEqual(collected, ['att-gen-1', 'att-upload-1', 'att-delegation-1']);
