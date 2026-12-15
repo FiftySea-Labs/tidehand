@@ -207,13 +207,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         lastPersistedAt: now(),
       });
     }
+    const enteredReasoning =
+      type === 'reasoning_delta' && !previous.reasoning?.trim() && Boolean(next.reasoning?.trim());
+    const enteredResponding = type === 'delta' && !previous.text?.trim() && Boolean(next.text?.trim());
     const entry = liveRuns.get(id)!;
-    if (now() - entry.lastPersistedAt >= STREAM_DB_CHECKPOINT_MS) {
+    if (enteredReasoning || enteredResponding || now() - entry.lastPersistedAt >= STREAM_DB_CHECKPOINT_MS) {
       try {
         flushLiveRunToStore(id);
+        if (enteredReasoning || enteredResponding) {
+          store.emitScopeChange?.('runs:step', false);
+        }
       } catch {
         // Keep buffered events intact for the next checkpoint or terminal flush.
-        store.emitScopeChange?.('runs:delta', false);
+        store.emitScopeChange?.(enteredReasoning || enteredResponding ? 'runs:step' : 'runs:delta', false);
       }
     } else {
       store.emitScopeChange?.('runs:delta', false);

@@ -13,6 +13,7 @@ export type DesktopBehavior = {
   remoteChatContentEnabled?: boolean;
   sshEnabled?: boolean;
   statusIslandEnabled?: boolean;
+  statusIslandQuietOnFocusedRoute?: boolean;
 };
 export type DesktopNotificationPreferences = {
   approval: boolean;
@@ -37,6 +38,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   remoteChatContentEnabled: false,
   sshEnabled: true,
   statusIslandEnabled: true,
+  statusIslandQuietOnFocusedRoute: true,
 };
 
 export const ALLOWED_SHORTCUT_IDS = new Set([
@@ -291,6 +293,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.launchAtLogin',
     'general.remoteChatContent',
     'general.statusIsland',
+    'general.statusIslandQuiet',
   ],
   appearance: [
     'appearance.mode',

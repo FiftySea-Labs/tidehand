@@ -15,6 +15,14 @@ export interface PointerForwardingGateOptions {
   getBounds: () => ScreenRect | null;
   setIgnoreMouseEvents: (ignore: boolean, options?: { forward?: boolean }) => void;
   setFocusable?: (focusable: boolean) => void;
+  /**
+   * When true, hovering directly inside `getBounds()` (`dist === 0`) temporarily
+   * disables click-through (`setIgnoreMouseEvents(false)`) WITHOUT making the
+   * window focusable so clicks register on a collapsed pill without stealing focus.
+   */
+  captureOnHover?: boolean;
+  /** Called whenever the cursor enters or leaves `getBounds()` in non-interactive mode. */
+  onHoverInsideChange?: (inside: boolean) => void;
   nearIntervalMs?: number;
   farIntervalMs?: number;
   proximityMarginPx?: number;
@@ -27,6 +35,7 @@ export interface PointerForwardingGateState {
   running: boolean;
   interactive: boolean;
   forwarding: boolean;
+  hoverCapturing: boolean;
   lastDelayMs: number;
 }
 
@@ -55,6 +64,8 @@ export class PointerForwardingGate {
   private readonly getBounds: () => ScreenRect | null;
   private readonly setIgnoreMouseEvents: (ignore: boolean, options?: { forward?: boolean }) => void;
   private readonly setFocusable?: (focusable: boolean) => void;
+  private readonly captureOnHover: boolean;
+  private readonly onHoverInsideChange?: (inside: boolean) => void;
   private readonly nearIntervalMs: number;
   private readonly farIntervalMs: number;
   private readonly proximityMarginPx: number;
@@ -65,15 +76,19 @@ export class PointerForwardingGate {
   private running = false;
   private interactive = false;
   private forwarding = false;
+  private hoverInside = false;
+  private hoverCapturing = false;
   private lastDelayMs = 250;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private appliedMode: 'none' | 'ignore' | 'forward' | 'interactive' = 'none';
+  private appliedMode: 'none' | 'ignore' | 'forward' | 'hover-capture' | 'interactive' = 'none';
 
   constructor(options: PointerForwardingGateOptions) {
     this.getCursorScreenPoint = options.getCursorScreenPoint;
     this.getBounds = options.getBounds;
     this.setIgnoreMouseEvents = options.setIgnoreMouseEvents;
     this.setFocusable = options.setFocusable;
+    this.captureOnHover = options.captureOnHover ?? false;
+    this.onHoverInsideChange = options.onHoverInsideChange;
     this.nearIntervalMs = options.nearIntervalMs ?? 50;
     this.farIntervalMs = options.farIntervalMs ?? 250;
     this.proximityMarginPx = options.proximityMarginPx ?? 12;
@@ -96,6 +111,8 @@ export class PointerForwardingGate {
   stop(): void {
     this.running = false;
     this.clearTimer();
+    this.hoverCapturing = false;
+    this.setHoverInside(false);
   }
 
   setInteractive(interactive: boolean, focusable = interactive): void {
@@ -103,10 +120,13 @@ export class PointerForwardingGate {
     if (interactive) {
       this.clearTimer();
       this.forwarding = false;
+      this.hoverCapturing = false;
       this.applyInteractive(focusable);
       return;
     }
     this.setFocusable?.(false);
+    this.hoverCapturing = false;
+    this.setHoverInside(false);
     this.applyClickThrough(false);
     if (this.running) {
       this.pollOnce();
@@ -123,12 +143,21 @@ export class PointerForwardingGate {
     const bounds = this.getBounds();
     const cursor = this.getCursorScreenPoint();
     if (!bounds || !cursor || bounds.width <= 0 || bounds.height <= 0) {
+      this.setHoverInside(false);
       this.applyClickThrough(false);
       this.scheduleNext(this.farIntervalMs);
       return;
     }
 
     const dist = distanceToRect(cursor, bounds);
+    if (dist === 0 && this.captureOnHover) {
+      this.setHoverInside(true);
+      this.applyHoverCapture();
+      this.scheduleNext(this.nearIntervalMs);
+      return;
+    }
+
+    this.setHoverInside(dist === 0);
     if (dist <= this.proximityMarginPx) {
       this.applyClickThrough(true);
       this.scheduleNext(this.nearIntervalMs);
@@ -152,6 +181,7 @@ export class PointerForwardingGate {
       running: this.running,
       interactive: this.interactive,
       forwarding: this.forwarding,
+      hoverCapturing: this.hoverCapturing,
       lastDelayMs: this.lastDelayMs,
     };
   }
@@ -160,12 +190,20 @@ export class PointerForwardingGate {
     this.stop();
     this.interactive = false;
     this.forwarding = false;
+    this.hoverCapturing = false;
     this.appliedMode = 'none';
+  }
+
+  private setHoverInside(next: boolean): void {
+    if (this.hoverInside === next) return;
+    this.hoverInside = next;
+    this.onHoverInsideChange?.(next);
   }
 
   private applyClickThrough(forward: boolean): void {
     const nextMode = forward ? 'forward' : 'ignore';
     this.forwarding = forward;
+    this.hoverCapturing = false;
     if (this.appliedMode === nextMode) return;
     this.appliedMode = nextMode;
     if (forward) {
@@ -173,6 +211,14 @@ export class PointerForwardingGate {
     } else {
       this.setIgnoreMouseEvents(true);
     }
+  }
+
+  private applyHoverCapture(): void {
+    this.forwarding = false;
+    this.hoverCapturing = true;
+    if (this.appliedMode === 'hover-capture') return;
+    this.appliedMode = 'hover-capture';
+    this.setIgnoreMouseEvents(false);
   }
 
   private applyInteractive(focusable: boolean): void {

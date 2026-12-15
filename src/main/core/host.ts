@@ -1,4 +1,4 @@
-import { normalizeLocale } from '@tidehand/i18n';
+import { normalizeLocale, resolveLocale } from '@tidehand/i18n';
 import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1151,20 +1151,26 @@ export function createCoreHost(
     remote: { identity: remoteIdentity, gateway: remoteGateway, service: remoteService, push: remotePush },
     getBehavior: () => settings.getBehavior(),
     getShortcuts: () => settings.get().shortcuts ?? {},
+    getOverlayStatus: (settledRunIds?: readonly string[]) =>
+      buildOverlayStatusProjection(store, {
+        locale: resolveLocale(settings.getLanguage()),
+        ...(settledRunIds && settledRunIds.length > 0 ? { settledRunIds } : {}),
+      }),
     getTrayStatus: () => {
       const connected = new Set<string>([
         ...(remoteService.lanServer?.activeDeviceIds() ?? []),
         ...(remoteService.relayClient?.activeDeviceIds() ?? []),
       ]);
       const { todayTokens, todayApiCostUsd, lowestQuotaRemainingPercent } = usage.getTraySummary();
+      const overlay = buildOverlayStatusProjection(store, { locale: resolveLocale(settings.getLanguage()) });
       return {
+        ...overlay,
         activeRunCount: countActiveRuns(),
         scheduleRunning: awake,
         remoteConnectedCount: connected.size,
         todayTokens,
         todayApiCostUsd,
         ...(lowestQuotaRemainingPercent !== undefined ? { lowestQuotaRemainingPercent } : {}),
-        ...buildOverlayStatusProjection(store),
       };
     },
     isAwake: () => awake,

@@ -1,10 +1,18 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { resolveLocale, sanitizeLiveActivityCopy, type SupportedLocale } from '@tidehand/i18n';
+import { translateForMain } from '@tidehand/i18n/main';
 import {
   ACTIVE_RUN_STATUSES,
   extractAttentionPresentation,
   isHighRiskAttentionDetails,
 } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, Item, Run, Store } from '../../shared/host';
-import type { OverlayActionableItem, OverlayActiveRunSummary, OverlayRiskLevel } from '../../shared/overlay';
+import type {
+  OverlayActionableItem,
+  OverlayActiveRunSummary,
+  OverlayRecentCompletion,
+  OverlayRiskLevel,
+} from '../../shared/overlay';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
   queryActiveRuns,
@@ -12,6 +20,15 @@ import {
   queryPendingAttentionRecords,
   querySwitchOfferRuns,
 } from '../storage/indexed-queries';
+import {
+  clipOverlayText,
+  deriveOverlayRunPresentation,
+  formatOverlayCompletionDetail,
+  type OverlayEntityMetadata,
+  type OverlayFormatRun,
+  resolveOverlayAttentionPresentation,
+  resolveOverlayEntityIdentity,
+} from './overlay-status-format';
 
 const DEFAULT_MAX_ACTIVE_RUNS = 6;
 const DEFAULT_MAX_ACTIONABLE = 8;
@@ -26,17 +43,9 @@ export type StoredAttentionRow = Item & {
   expiresAt?: number;
 };
 
-export type StoredRunWithSteps = Run & {
-  steps?: Array<{ label?: string; summary?: string; title?: string; toolName?: string; status?: string }>;
+export type StoredRunWithSteps = OverlayFormatRun & {
   progressNote?: string;
 };
-
-function clipText(raw: unknown, maxLen: number): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return undefined;
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
 
 function resolveRunRoute(run: Run | undefined): string {
   if (!run) return 'inbox';
@@ -52,26 +61,6 @@ function resolveRunRoute(run: Run | undefined): string {
     return `bots/${run.request.executor.id}/${run.request.target.sessionId}`;
   }
   return `bots/${run.request.executor.id}`;
-}
-
-function resolveRunStepSummary(run: StoredRunWithSteps): string | undefined {
-  if (Array.isArray(run.steps) && run.steps.length > 0) {
-    const latest = run.steps[run.steps.length - 1];
-    const fromStep =
-      clipText(latest?.summary, 96) ??
-      clipText(latest?.label, 96) ??
-      clipText(latest?.title, 96) ??
-      clipText(latest?.toolName, 96);
-    if (fromStep) return fromStep;
-  }
-  if (typeof run.progressNote === 'string') {
-    const fromProgress = clipText(run.progressNote, 96);
-    if (fromProgress) return fromProgress;
-  }
-  if (run.status === 'waiting_approval') return 'Waiting for approval';
-  if (run.status === 'waiting_input') return 'Waiting for input';
-  if (run.status === 'queued') return 'Queued';
-  return clipText(run.text, 96);
 }
 
 export function resolveOverlayAttentionRiskLevel(att: StoredAttentionRow): OverlayRiskLevel {
@@ -106,45 +95,94 @@ export function resolveOverlayAttentionRiskLevel(att: StoredAttentionRow): Overl
   return 'medium';
 }
 
-function resolveAttentionCopy(att: StoredAttentionRow): { title: string; subtitle?: string } {
-  const details = att.details && typeof att.details === 'object' ? att.details : {};
-  const pres = extractAttentionPresentation(details);
-  const title =
-    clipText(pres?.intentTitle?.fallback, 80) ??
-    clipText(details.title, 80) ??
-    clipText(details.summary, 80) ??
-    clipText(details.toolLabel, 80) ??
-    clipText(details.toolName, 80) ??
-    (att.kind === 'input' ? 'Input needed' : 'Approval required');
-  const subtitle =
-    clipText(pres?.targetLabel, 96) ??
-    clipText(details.question, 96) ??
-    clipText(details.target, 96) ??
-    clipText(details.command, 96);
-  return { title, ...(subtitle && subtitle !== title ? { subtitle } : {}) };
-}
-
 export interface OverlayStatusProjection {
   activeRunCount?: number;
   activeRunSummaries: OverlayActiveRunSummary[];
   actionableItems: OverlayActionableItem[];
+  settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
 }
 
-export function projectOverlayAttentionItem(att: StoredAttentionRow, run?: Run): OverlayActionableItem {
+function buildMetadataMaps(records: {
+  botNames?: ReadonlyMap<string, string>;
+  flowNames?: ReadonlyMap<string, string>;
+  bots?: ReadonlyMap<string, OverlayEntityMetadata>;
+  flows?: ReadonlyMap<string, OverlayEntityMetadata>;
+  groups?: ReadonlyMap<string, OverlayEntityMetadata>;
+}): {
+  bots: Map<string, OverlayEntityMetadata>;
+  flows: Map<string, OverlayEntityMetadata>;
+  groups: Map<string, OverlayEntityMetadata>;
+} {
+  const bots = new Map<string, OverlayEntityMetadata>();
+  if (records.bots) {
+    for (const [id, meta] of records.bots) bots.set(id, meta);
+  }
+  if (records.botNames) {
+    for (const [id, name] of records.botNames) {
+      if (!bots.has(id)) bots.set(id, { id, name });
+    }
+  }
+
+  const flows = new Map<string, OverlayEntityMetadata>();
+  if (records.flows) {
+    for (const [id, meta] of records.flows) flows.set(id, meta);
+  }
+  if (records.flowNames) {
+    for (const [id, name] of records.flowNames) {
+      if (!flows.has(id)) flows.set(id, { id, name });
+    }
+  }
+
+  const groups = new Map<string, OverlayEntityMetadata>();
+  if (records.groups) {
+    for (const [id, meta] of records.groups) groups.set(id, meta);
+  }
+  return { bots, flows, groups };
+}
+
+function resolveRunEntityTarget(run: Run | undefined): { kind: 'bot' | 'flow' | 'group'; id: string } | undefined {
+  if (!run) return undefined;
+  if (run.request?.trigger === 'group_message' && run.request?.target?.groupChatId) {
+    return { kind: 'group', id: run.request.target.groupChatId };
+  }
+  if (run.request?.executor?.kind === 'flow' && run.request?.executor?.id) {
+    return { kind: 'flow', id: run.request.executor.id };
+  }
+  if (run.request?.executor?.id) {
+    return { kind: 'bot', id: run.request.executor.id };
+  }
+  return undefined;
+}
+
+export function projectOverlayAttentionItem(
+  att: StoredAttentionRow,
+  run?: Run,
+  options: {
+    locale?: SupportedLocale;
+    bots?: ReadonlyMap<string, OverlayEntityMetadata>;
+    flows?: ReadonlyMap<string, OverlayEntityMetadata>;
+    groups?: ReadonlyMap<string, OverlayEntityMetadata>;
+  } = {},
+): OverlayActionableItem {
+  const locale = options.locale ?? 'en';
   const isBrowserHandoff = att.details?.type === 'browser_handoff';
   const kind = isBrowserHandoff
     ? 'browser_handoff'
     : att.kind === 'approval'
       ? 'attention_approval'
       : 'attention_input';
-  const copy = resolveAttentionCopy(att);
+  const copy = resolveOverlayAttentionPresentation(att, locale);
   const riskLevel = resolveOverlayAttentionRiskLevel(att);
   const executorKind = run?.request?.executor?.kind;
   const executorId = run?.request?.executor?.id;
   const sessionId = run?.request?.target?.sessionId;
+  const target = resolveRunEntityTarget(run);
+  const entity = target ? resolveOverlayEntityIdentity(target.kind, target.id, options) : undefined;
   return {
     id: `att:${att.id}`,
     kind,
+    ...(entity ? { entity } : {}),
+    phaseLabel: copy.phaseLabel,
     title: copy.title,
     ...(copy.subtitle ? { subtitle: copy.subtitle } : {}),
     riskLevel,
@@ -193,23 +231,67 @@ export function projectOverlayStatusFromRecords(
     attentions: readonly StoredAttentionRow[];
     botNames?: ReadonlyMap<string, string>;
     flowNames?: ReadonlyMap<string, string>;
+    bots?: ReadonlyMap<string, OverlayEntityMetadata>;
+    flows?: ReadonlyMap<string, OverlayEntityMetadata>;
+    groups?: ReadonlyMap<string, OverlayEntityMetadata>;
   },
-  options: { maxRuns?: number; maxActionable?: number; nowMs?: number } = {},
+  options: {
+    maxRuns?: number;
+    maxActionable?: number;
+    nowMs?: number;
+    locale?: SupportedLocale;
+    settledRunIds?: readonly string[];
+  } = {},
 ): OverlayStatusProjection & { activeRunCount: number } {
   const maxRuns = options.maxRuns ?? DEFAULT_MAX_ACTIVE_RUNS;
   const maxActionable = options.maxActionable ?? DEFAULT_MAX_ACTIONABLE;
   const nowMs = options.nowMs ?? Date.now();
-  const botNames = records.botNames ?? new Map<string, string>();
-  const flowNames = records.flowNames ?? new Map<string, string>();
+  const locale = options.locale ?? 'en';
+  const meta = buildMetadataMaps(records);
+  const settledRunIdSet =
+    options.settledRunIds && options.settledRunIds.length > 0 ? new Set(options.settledRunIds) : undefined;
+  const RECENT_SETTLED_WINDOW_MS = 60_000;
 
   const runsById = new Map<string, StoredRunWithSteps>();
   const activeRuns: StoredRunWithSteps[] = [];
   const latestRunByScope = new Map<string, StoredRunWithSteps>();
+  const settledRunsById = new Map<string, OverlayRecentCompletion>();
+
   for (const run of records.runs) {
     if (!run || typeof run.id !== 'string') continue;
     runsById.set(run.id, run);
     if (ACTIVE_RUN_STATUSES.has(run.status)) {
       activeRuns.push(run);
+    } else if (
+      run.status === 'succeeded' ||
+      run.status === 'failed' ||
+      run.status === 'interrupted' ||
+      run.status === 'partial'
+    ) {
+      const endedAt =
+        typeof run.endedAt === 'number' ? run.endedAt : typeof run.updatedAt === 'number' ? run.updatedAt : nowMs;
+      const shouldIncludeReceipt = settledRunIdSet
+        ? settledRunIdSet.has(run.id)
+        : Math.abs(nowMs - endedAt) <= RECENT_SETTLED_WINDOW_MS;
+      if (shouldIncludeReceipt) {
+        const target = resolveRunEntityTarget(run);
+        if (target) {
+          const identity = resolveOverlayEntityIdentity(target.kind, target.id, meta);
+          const receiptStatus: 'completed' | 'failed' = run.status === 'succeeded' ? 'completed' : 'failed';
+          const stepTotal = target.kind === 'flow' ? meta.flows.get(target.id)?.stepCount : undefined;
+          settledRunsById.set(run.id, {
+            runId: run.id,
+            status: receiptStatus,
+            identity,
+            detail: formatOverlayCompletionDetail(receiptStatus, locale, {
+              isFlow: target.kind === 'flow',
+              stepTotal,
+            }),
+            route: resolveRunRoute(run),
+            endedAt,
+          });
+        }
+      }
     }
     const scopeKey = resolveOverlayRunScopeKey(run);
     const prev = latestRunByScope.get(scopeKey);
@@ -222,18 +304,33 @@ export function projectOverlayStatusFromRecords(
   activeRuns.sort((a, b) => (b.startedAt ?? b.createdAt ?? 0) - (a.startedAt ?? a.createdAt ?? 0));
 
   const activeRunSummaries: OverlayActiveRunSummary[] = activeRuns.slice(0, maxRuns).map((run) => {
-    const kind = run.request?.executor?.kind === 'flow' ? 'flow' : 'bot';
-    const executorId = run.request?.executor?.id ?? run.id;
-    const executorName = (kind === 'flow' ? flowNames.get(executorId) : botNames.get(executorId)) ?? executorId;
-    const stepSummary = resolveRunStepSummary(run);
-    const sessionId = run.request?.target?.sessionId;
+    const isGroup = run.request?.trigger === 'group_message' && Boolean(run.request?.target?.groupChatId);
+    const kind: 'bot' | 'flow' | 'group' = isGroup ? 'group' : run.request?.executor?.kind === 'flow' ? 'flow' : 'bot';
+    const executorId = isGroup ? (run.request?.target?.groupChatId ?? run.id) : (run.request?.executor?.id ?? run.id);
+    const identity = resolveOverlayEntityIdentity(kind, executorId, meta);
+    const flowMeta = kind === 'flow' ? meta.flows.get(executorId) : undefined;
+    const presentation = deriveOverlayRunPresentation(run, {
+      flowStepTotal: flowMeta?.stepCount,
+      flowStepTitles: flowMeta?.stepTitles,
+      locale,
+    });
+    const sessionId = isGroup ? run.request?.target?.groupSessionId : run.request?.target?.sessionId;
+    const route = resolveRunRoute(run);
     return {
       runId: run.id,
       executorKind: kind,
       executorId,
-      executorName,
+      executorName: identity.name,
+      identity,
       ...(sessionId ? { sessionId } : {}),
-      ...(stepSummary ? { stepSummary } : {}),
+      route,
+      stepSummary: presentation.detail,
+      phase: presentation.phase,
+      phaseLabel: presentation.phaseLabel,
+      detail: presentation.detail,
+      progressMode: presentation.progressMode,
+      stepCompleted: presentation.stepCompleted,
+      stepTotal: presentation.stepTotal,
       startedAt: run.startedAt ?? run.createdAt ?? nowMs,
     };
   });
@@ -246,7 +343,7 @@ export function projectOverlayStatusFromRecords(
   for (const att of pendingAttentions) {
     if (actionableItems.length >= maxActionable) break;
     const run = typeof att.runId === 'string' ? runsById.get(att.runId) : undefined;
-    actionableItems.push(projectOverlayAttentionItem(att, run));
+    actionableItems.push(projectOverlayAttentionItem(att, run, { locale, ...meta }));
   }
 
   const switchOfferRuns = [...latestRunByScope.values()]
@@ -257,16 +354,23 @@ export function projectOverlayStatusFromRecords(
     if (actionableItems.length >= maxActionable) break;
     const offer = run.switchOffer!;
     const candidateLabel =
-      clipText(offer.candidate?.modelName, 64) ??
-      clipText(offer.candidate?.modelId, 64) ??
-      clipText(offer.routeName, 64);
-    const title = candidateLabel ? `Switch to ${candidateLabel}` : 'Model switch suggested';
-    const subtitle = clipText(offer.reason ?? offer.routeName, 96);
+      sanitizeLiveActivityCopy(offer.candidate?.modelName ?? '', 40) ||
+      sanitizeLiveActivityCopy(offer.candidate?.modelId ?? '', 40) ||
+      sanitizeLiveActivityCopy(offer.routeName ?? '', 40);
+    const t = translateForMain(locale);
+    const title = candidateLabel
+      ? t('main.overlay.switchToModel', { model: candidateLabel })
+      : t('main.overlay.switchSuggested');
+    const subtitle = sanitizeLiveActivityCopy(offer.reason ?? offer.routeName ?? '', 56);
     const executorKind = run.request?.executor?.kind;
     const executorId = run.request?.executor?.id;
+    const target = resolveRunEntityTarget(run);
+    const entity = target ? resolveOverlayEntityIdentity(target.kind, target.id, meta) : undefined;
     actionableItems.push({
       id: `switch:${run.id}`,
       kind: 'model_switch_offer',
+      ...(entity ? { entity } : {}),
+      phaseLabel: t('main.overlay.phaseSwitch'),
       title,
       ...(subtitle && subtitle !== title ? { subtitle } : {}),
       riskLevel: 'high',
@@ -278,7 +382,36 @@ export function projectOverlayStatusFromRecords(
     });
   }
 
-  return { activeRunCount: activeRuns.length, activeRunSummaries, actionableItems };
+  return { activeRunCount: activeRuns.length, activeRunSummaries, actionableItems, settledRunsById };
+}
+
+function readEntityAvatar(rec: Item): { avatar?: EntityAvatarConfig; avatarColor?: string } {
+  const avatar =
+    rec.avatar && typeof rec.avatar === 'object' && !Array.isArray(rec.avatar)
+      ? (rec.avatar as EntityAvatarConfig)
+      : undefined;
+  const avatarColor = typeof rec.avatarColor === 'string' ? rec.avatarColor : undefined;
+  return { ...(avatar ? { avatar } : {}), ...(avatarColor ? { avatarColor } : {}) };
+}
+
+function extractFlowStepMetadata(rawSteps: unknown): {
+  stepCount?: number;
+  stepTitles?: Map<string, string>;
+} {
+  if (!Array.isArray(rawSteps)) return {};
+  const stepTitles = new Map<string, string>();
+  for (const step of rawSteps) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as Record<string, unknown>;
+    const id = typeof s.id === 'string' ? s.id.trim() : '';
+    if (!id) continue;
+    const label = clipOverlayText(s.title, 44) ?? clipOverlayText(s.name, 44) ?? clipOverlayText(s.instruction, 44);
+    if (label) stepTitles.set(id, label);
+  }
+  return {
+    stepCount: rawSteps.length,
+    ...(stepTitles.size > 0 ? { stepTitles } : {}),
+  };
 }
 
 /**
@@ -287,15 +420,42 @@ export function projectOverlayStatusFromRecords(
  */
 export function buildOverlayStatusProjection(
   store: Store,
-  options: { maxRuns?: number; maxActionable?: number; nowMs?: number } = {},
-): OverlayStatusProjection {
-  const botNames = new Map<string, string>();
+  options: {
+    maxRuns?: number;
+    maxActionable?: number;
+    nowMs?: number;
+    locale?: SupportedLocale;
+    settledRunIds?: readonly string[];
+  } = {},
+): OverlayStatusProjection & { activeRunCount: number } {
+  const bots = new Map<string, OverlayEntityMetadata>();
   for (const bot of store.list(STORE_TABLES.bots)) {
-    botNames.set(bot.id, clipText(bot.name, 48) ?? bot.id);
+    bots.set(bot.id, {
+      id: bot.id,
+      name: clipOverlayText(bot.name, 32) ?? bot.id,
+      ...readEntityAvatar(bot),
+    });
   }
-  const flowNames = new Map<string, string>();
+  const flows = new Map<string, OverlayEntityMetadata>();
   for (const flow of store.list(STORE_TABLES.flows)) {
-    flowNames.set(flow.id, clipText(flow.name, 48) ?? flow.id);
+    const stepMeta = extractFlowStepMetadata(flow.steps);
+    flows.set(flow.id, {
+      id: flow.id,
+      name: clipOverlayText(flow.name, 32) ?? flow.id,
+      ...readEntityAvatar(flow),
+      ...stepMeta,
+    });
+  }
+  const groups = new Map<string, OverlayEntityMetadata>();
+  for (const group of store.list(STORE_TABLES.group_chats)) {
+    const memberBotIds = Array.isArray(group.memberBotIds)
+      ? group.memberBotIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    groups.set(group.id, {
+      id: group.id,
+      name: clipOverlayText(group.name, 32) ?? group.id,
+      ...(memberBotIds ? { memberBotIds } : {}),
+    });
   }
 
   const pendingAttentions = queryPendingAttentionRecords<StoredAttentionRow & { status: string; createdAt: number }>(
@@ -327,21 +487,31 @@ export function buildOverlayStatusProjection(
       if (linked) runsById.set(linked.id, linked);
     }
   }
+  if (options.settledRunIds) {
+    for (const runId of options.settledRunIds) {
+      if (runId && !runsById.has(runId)) {
+        const settled = store.get<StoredRunWithSteps>(STORE_TABLES.runs, runId);
+        if (settled) runsById.set(settled.id, settled);
+      }
+    }
+  }
 
-  const { activeRunSummaries, actionableItems } = projectOverlayStatusFromRecords(
-    { runs: [...runsById.values()], attentions: pendingAttentions, botNames, flowNames },
+  const { activeRunCount, activeRunSummaries, actionableItems, settledRunsById } = projectOverlayStatusFromRecords(
+    { runs: [...runsById.values()], attentions: pendingAttentions, bots, flows, groups },
     options,
   );
-  return { activeRunSummaries, actionableItems };
+  return { activeRunCount, activeRunSummaries, actionableItems, settledRunsById };
 }
 
 export interface OverlayHostStatusSnapshot {
   statusIslandEnabled: boolean;
+  statusIslandQuietOnFocusedRoute?: boolean;
   activeHostId: string;
   activeHostName?: string;
   activeRunCount: number;
   activeRunSummaries: OverlayActiveRunSummary[];
   actionableItems: OverlayActionableItem[];
+  settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
 }
 
 export interface OverlayHostBridgeDeps {
@@ -349,11 +519,19 @@ export interface OverlayHostBridgeDeps {
     | {
         store: Store;
         invoke: (action: string, input?: Record<string, unknown>) => Promise<HostResponse>;
-        getBehavior: () => { statusIslandEnabled?: boolean };
+        getLanguage?: () => string;
+        getBehavior: () => { statusIslandEnabled?: boolean; statusIslandQuietOnFocusedRoute?: boolean };
+        getOverlayStatus?: (settledRunIds?: readonly string[]) => {
+          activeRunCount: number;
+          activeRunSummaries: OverlayActiveRunSummary[];
+          actionableItems: OverlayActionableItem[];
+          settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
+        };
         getTrayStatus: () => {
           activeRunCount: number;
           activeRunSummaries?: OverlayActiveRunSummary[];
           actionableItems?: OverlayActionableItem[];
+          settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
         };
       }
     | undefined;
@@ -391,14 +569,16 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
         activeRunCount: number;
         activeRunSummaries: OverlayActiveRunSummary[];
         actionableItems: OverlayActionableItem[];
+        settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
       }
     | undefined;
-  let remoteNamesCache:
+  let remoteMetaCache:
     | {
         hostId: string;
         fetchedAt: number;
-        botNames: Map<string, string>;
-        flowNames: Map<string, string>;
+        bots: Map<string, OverlayEntityMetadata>;
+        flows: Map<string, OverlayEntityMetadata>;
+        groups: Map<string, OverlayEntityMetadata>;
       }
     | undefined;
   let inFlight: { hostId: string; token: object; promise: Promise<void> } | undefined;
@@ -406,6 +586,11 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
   let trailingHostId: string | undefined;
   let dirtyWhileInFlight = false;
   let disposed = false;
+
+  function resolveCurrentLocale(): SupportedLocale {
+    const raw = deps.getHost()?.getLanguage?.();
+    return resolveLocale(raw ?? 'en');
+  }
 
   function clearTrailingTimer(): void {
     if (trailingTimer !== undefined) {
@@ -450,38 +635,72 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     };
   }
 
-  async function fetchRemoteNamesIfStale(
+  async function fetchRemoteMetaIfStale(
     hostId: string,
     router: { invoke: (action: string, input?: unknown) => Promise<HostResponse> },
-  ): Promise<{ botNames: Map<string, string>; flowNames: Map<string, string> }> {
+  ): Promise<{
+    bots: Map<string, OverlayEntityMetadata>;
+    flows: Map<string, OverlayEntityMetadata>;
+    groups: Map<string, OverlayEntityMetadata>;
+  }> {
     const ts = now();
     if (
-      remoteNamesCache &&
-      remoteNamesCache.hostId === hostId &&
-      ts - remoteNamesCache.fetchedAt < REMOTE_OVERLAY_NAMES_TTL_MS
+      remoteMetaCache &&
+      remoteMetaCache.hostId === hostId &&
+      ts - remoteMetaCache.fetchedAt < REMOTE_OVERLAY_NAMES_TTL_MS
     ) {
-      return { botNames: remoteNamesCache.botNames, flowNames: remoteNamesCache.flowNames };
+      return { bots: remoteMetaCache.bots, flows: remoteMetaCache.flows, groups: remoteMetaCache.groups };
     }
-    const [botsRes, flowsRes] = await Promise.all([
+    const [botsRes, flowsRes, groupsRes] = await Promise.all([
       router.invoke('bots.list', {}).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
       router.invoke('flows.list', {}).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
+      router.invoke('groupChats.list', {}).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
     ]);
-    const botNames = new Map<string, string>();
+    const bots = new Map<string, OverlayEntityMetadata>();
     if (botsRes.ok && Array.isArray(botsRes.value)) {
-      for (const b of botsRes.value as Array<{ id?: unknown; name?: unknown }>) {
-        if (typeof b?.id === 'string') botNames.set(b.id, clipText(b.name, 48) ?? b.id);
+      for (const b of botsRes.value as Array<Item & { name?: unknown }>) {
+        if (typeof b?.id === 'string') {
+          bots.set(b.id, {
+            id: b.id,
+            name: clipOverlayText(b.name, 32) ?? b.id,
+            ...readEntityAvatar(b),
+          });
+        }
       }
     }
-    const flowNames = new Map<string, string>();
+    const flows = new Map<string, OverlayEntityMetadata>();
     if (flowsRes.ok && Array.isArray(flowsRes.value)) {
-      for (const f of flowsRes.value as Array<{ id?: unknown; name?: unknown }>) {
-        if (typeof f?.id === 'string') flowNames.set(f.id, clipText(f.name, 48) ?? f.id);
+      for (const f of flowsRes.value as Array<Item & { name?: unknown; steps?: unknown }>) {
+        if (typeof f?.id === 'string') {
+          const stepMeta = extractFlowStepMetadata(f.steps);
+          flows.set(f.id, {
+            id: f.id,
+            name: clipOverlayText(f.name, 32) ?? f.id,
+            ...readEntityAvatar(f),
+            ...stepMeta,
+          });
+        }
+      }
+    }
+    const groups = new Map<string, OverlayEntityMetadata>();
+    if (groupsRes.ok && Array.isArray(groupsRes.value)) {
+      for (const g of groupsRes.value as Array<Item & { name?: unknown; memberBotIds?: unknown }>) {
+        if (typeof g?.id === 'string') {
+          const memberBotIds = Array.isArray(g.memberBotIds)
+            ? g.memberBotIds.filter((id): id is string => typeof id === 'string')
+            : undefined;
+          groups.set(g.id, {
+            id: g.id,
+            name: clipOverlayText(g.name, 32) ?? g.id,
+            ...(memberBotIds ? { memberBotIds } : {}),
+          });
+        }
       }
     }
     if ((deps.getRemoteClients()?.activeHostId ?? 'local') === hostId) {
-      remoteNamesCache = { hostId, fetchedAt: now(), botNames, flowNames };
+      remoteMetaCache = { hostId, fetchedAt: now(), bots, flows, groups };
     }
-    return { botNames, flowNames };
+    return { bots, flows, groups };
   }
 
   async function refreshRemoteStatus(hostId: string, force = false): Promise<void> {
@@ -508,17 +727,17 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     const token = {};
     const task = (async () => {
       try {
-        const [runsRes, attRes, names] = await Promise.all([
+        const [runsRes, attRes, meta] = await Promise.all([
           router.invoke('runs.list', { limit: 30 }),
           router.invoke('attention.list', {}),
-          fetchRemoteNamesIfStale(hostId, router),
+          fetchRemoteMetaIfStale(hostId, router),
         ]);
         if (disposed || (deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
         const runs = runsRes.ok && Array.isArray(runsRes.value) ? (runsRes.value as StoredRunWithSteps[]) : [];
         const attentions = attRes.ok && Array.isArray(attRes.value) ? (attRes.value as StoredAttentionRow[]) : [];
         const projected = projectOverlayStatusFromRecords(
-          { runs, attentions, botNames: names.botNames, flowNames: names.flowNames },
-          { nowMs: now() },
+          { runs, attentions, bots: meta.bots, flows: meta.flows, groups: meta.groups },
+          { nowMs: now(), locale: resolveCurrentLocale() },
         );
         remoteCache = {
           hostId,
@@ -526,6 +745,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
           activeRunCount: projected.activeRunCount,
           activeRunSummaries: projected.activeRunSummaries,
           actionableItems: projected.actionableItems,
+          settledRunsById: projected.settledRunsById,
         };
         deps.onRemoteProjectionUpdated?.();
       } catch {
@@ -545,25 +765,30 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     return task;
   }
 
-  function readStatus(): OverlayHostStatusSnapshot {
+  function readStatus(settledRunIds?: readonly string[]): OverlayHostStatusSnapshot {
     const host = deps.getHost();
     const { activeHostId, activeHostName } = activeHostInfo();
-    const statusIslandEnabled = host?.getBehavior().statusIslandEnabled !== false;
+    const behavior = host?.getBehavior();
+    const statusIslandEnabled = behavior?.statusIslandEnabled !== false;
+    const statusIslandQuietOnFocusedRoute = behavior?.statusIslandQuietOnFocusedRoute !== false;
 
     if (activeHostId !== 'local') {
       if (remoteCache && remoteCache.hostId === activeHostId) {
         return {
           statusIslandEnabled,
+          statusIslandQuietOnFocusedRoute,
           activeHostId,
           ...(activeHostName ? { activeHostName } : {}),
           activeRunCount: remoteCache.activeRunCount,
           activeRunSummaries: remoteCache.activeRunSummaries,
           actionableItems: remoteCache.actionableItems,
+          ...(remoteCache.settledRunsById ? { settledRunsById: remoteCache.settledRunsById } : {}),
         };
       }
       void refreshRemoteStatus(activeHostId, false);
       return {
         statusIslandEnabled,
+        statusIslandQuietOnFocusedRoute,
         activeHostId,
         ...(activeHostName ? { activeHostName } : {}),
         activeRunCount: 0,
@@ -575,6 +800,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     if (!host) {
       return {
         statusIslandEnabled,
+        statusIslandQuietOnFocusedRoute,
         activeHostId,
         activeRunCount: 0,
         activeRunSummaries: [],
@@ -582,13 +808,15 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
       };
     }
 
-    const trayStatus = host.getTrayStatus();
+    const overlayStatus = host.getOverlayStatus ? host.getOverlayStatus(settledRunIds) : host.getTrayStatus();
     return {
       statusIslandEnabled,
+      statusIslandQuietOnFocusedRoute,
       activeHostId,
-      activeRunCount: trayStatus.activeRunCount,
-      activeRunSummaries: trayStatus.activeRunSummaries ?? [],
-      actionableItems: trayStatus.actionableItems ?? [],
+      activeRunCount: overlayStatus.activeRunCount,
+      activeRunSummaries: overlayStatus.activeRunSummaries ?? [],
+      actionableItems: overlayStatus.actionableItems ?? [],
+      ...(overlayStatus.settledRunsById ? { settledRunsById: overlayStatus.settledRunsById } : {}),
     };
   }
 
@@ -597,6 +825,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     targetHostId: string,
   ): Promise<OverlayActionableItem | null> {
     const ts = now();
+    const locale = resolveCurrentLocale();
     if (targetHostId === 'local') {
       const store = deps.getHost()?.store;
       if (!store) return null;
@@ -606,7 +835,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
       }
       const run =
         typeof att.runId === 'string' ? (store.get(STORE_TABLES.runs, att.runId) as Run | undefined) : undefined;
-      return projectOverlayAttentionItem(att, run);
+      return projectOverlayAttentionItem(att, run, { locale });
     }
 
     if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== targetHostId) return null;
@@ -630,7 +859,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     if (!att) return null;
     const runs = runsRes.ok && Array.isArray(runsRes.value) ? (runsRes.value as Run[]) : [];
     const run = typeof att.runId === 'string' ? runs.find((r) => r.id === att.runId) : undefined;
-    return projectOverlayAttentionItem(att, run);
+    return projectOverlayAttentionItem(att, run, { locale });
   }
 
   async function invokeForHost(
@@ -649,7 +878,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     const router = deps.getHostRouter?.();
     if (!router) return { ok: false, error: { code: 'REMOTE_HOST_UNAVAILABLE' } };
     const res = await router.invoke(action, input);
-    if (action === 'attention.respond' && res.ok) {
+    if ((action === 'attention.respond' || action === 'runs.cancel') && res.ok) {
       void refreshRemoteStatus(targetHostId, true);
     }
     return res;

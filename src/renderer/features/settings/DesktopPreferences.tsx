@@ -21,6 +21,7 @@ export interface DesktopSettingsData {
     remoteChatContentEnabled?: boolean;
     sshEnabled?: boolean;
     statusIslandEnabled?: boolean;
+    statusIslandQuietOnFocusedRoute?: boolean;
   };
   sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   shortcuts?: ShortcutOverrides;

@@ -310,6 +310,17 @@ const entries = defineSettingsSearch([
     isVisible: (ctx) => ctx.isDesktop,
   },
   {
+    id: 'general.statusIslandQuiet',
+    placeId: 'general',
+    anchorId: 'general.statusIslandQuiet',
+    fallbackAnchorId: 'general.statusIsland',
+    titleKey: 'desktop.settingsGeneral.statusIslandQuiet',
+    sectionKey: 'desktop.settingsGeneral.desktopLifecycle',
+    descriptionKey: 'desktop.settingsGeneral.statusIslandQuietDesc',
+    synonymKeys: ['desktop.search.synonyms.background'],
+    isVisible: (ctx) => ctx.isDesktop,
+  },
+  {
     id: 'shortcuts.toggleTerminal',
     placeId: 'shortcuts',
     anchorId: 'shortcuts.item.toggleTerminal',

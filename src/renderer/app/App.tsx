@@ -109,6 +109,13 @@ export function App() {
   }
   const parts = createRoute();
   const desktop = desktopBridge();
+  createEffect(
+    () => (desktop ? parts().join('/') : undefined),
+    (route) => {
+      if (route === undefined) return;
+      void invoke('overlay.reportMainRoute', { route }).catch(() => {});
+    },
+  );
   const previewParams = new URLSearchParams(window.location.search);
   const previewRemoteMode = previewParams.get('previewRemoteHosts');
   const previewLightClient = previewParams.get('previewLightClient') === '1';

@@ -143,6 +143,12 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.overlay.pasteAttachment': 'Pasted image',
   'desktop.overlay.removeAttachment': 'Remove attachment',
   'desktop.overlay.remoteHostTag': 'Remote · {name}',
+  'desktop.overlay.summaryRunningAndWaiting': '{running} running · {waiting} waiting',
+  'desktop.overlay.stopRun': 'Stop run',
+  'desktop.overlay.openConversation': 'Open in TideHand',
+  'desktop.overlay.collapse': 'Collapse',
+  'desktop.overlay.highRiskBadge': 'High risk',
+  'desktop.overlay.noActiveTasks': 'All caught up',
 });
 
 export const enDesktop = {

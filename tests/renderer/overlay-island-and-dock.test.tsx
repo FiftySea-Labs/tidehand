@@ -86,7 +86,15 @@ describe('OverlayStatusIsland', () => {
     const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
     expect(shell.dataset.islandVisible).toBe('true');
     expect(shell.dataset.islandExpanded).toBe('false');
-    expect(mounted.container.textContent).toContain('2 waiting');
+    // Collapsed Warm Glass pill shows the high-risk item directly with compact count badge `2` (no verbose prefix).
+    expect(mounted.container.textContent).toContain('Delete production files');
+    expect(mounted.container.querySelector('.island-count-badge')?.textContent).toBe('2');
+    expect(mounted.container.querySelector('.island-extra-count')?.textContent).toBe('+1');
+
+    // Accidental mouseenter MUST NOT pop open the expanded panel.
+    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await flushUi();
+    expect(shell.dataset.islandExpanded).toBe('false');
 
     const trigger = mounted.container.querySelector('.island-pill-trigger') as HTMLButtonElement;
     trigger.click();
@@ -153,7 +161,7 @@ describe('OverlayStatusIsland', () => {
     expect(shell.dataset.islandVisible).toBe('false');
   });
 
-  it('T1-CR2-P1-1: syncs expanded state from props.state.islandExpanded and window blur so hover never gets stuck', async () => {
+  it('T1-CR2-P1-1: syncs expanded state from props.state.islandExpanded and window blur so click-to-expand never gets stuck', async () => {
     const [state, setState] = createSignal(
       makeOverlayState({ activeRunCount: 1, islandExpanded: false, updatedAt: 100 }),
     );
@@ -165,6 +173,7 @@ describe('OverlayStatusIsland', () => {
           interactiveCalls.push(Boolean(input?.interactive));
           return { ok: true };
         },
+        'overlay.stopRun': () => ({ ok: true }),
       },
     });
     await flushUi(3);
@@ -172,8 +181,14 @@ describe('OverlayStatusIsland', () => {
     const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
     expect(shell.dataset.islandExpanded).toBe('false');
 
-    // First hover expands and invokes overlay.setInteractive(true).
+    // Hovering does NOT auto-expand; clicking expands and invokes overlay.setInteractive(true).
     shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await flushUi(2);
+    expect(shell.dataset.islandExpanded).toBe('false');
+    expect(interactiveCalls).toEqual([]);
+
+    const clickPill = () => (mounted!.container.querySelector('.island-pill-trigger') as HTMLButtonElement).click();
+    clickPill();
     await flushUi(3);
     expect(shell.dataset.islandExpanded).toBe('true');
     expect(interactiveCalls).toEqual([true]);
@@ -187,22 +202,96 @@ describe('OverlayStatusIsland', () => {
     await flushUi(2);
     expect(shell.dataset.islandExpanded).toBe('false');
 
-    // Hovering again MUST call overlay.setInteractive(true) (not skipped by stale expanded=true).
-    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    // Clicking again MUST call overlay.setInteractive(true) (not skipped by stale expanded=true).
+    clickPill();
     await flushUi(3);
     expect(shell.dataset.islandExpanded).toBe('true');
     expect(interactiveCalls).toEqual([true, true]);
 
-    // Renderer window blur also collapses local expanded state so subsequent hover re-triggers setInteractive(true).
+    // Renderer window blur also collapses local expanded state so subsequent click re-triggers setInteractive(true).
     window.dispatchEvent(new Event('blur'));
     await flushUi(3);
     expect(shell.dataset.islandExpanded).toBe('false');
     expect(interactiveCalls).toEqual([true, true, false]);
 
-    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    clickPill();
     await flushUi(3);
     expect(shell.dataset.islandExpanded).toBe('true');
     expect(interactiveCalls).toEqual([true, true, false, true]);
+  });
+
+  it('supports completion receipt click-through to main window and Smart Quiet Mode suppression', async () => {
+    const [state, setState] = createSignal(
+      makeOverlayState({
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        recentCompletion: {
+          runId: 'run-done-1',
+          status: 'completed',
+          identity: { kind: 'bot', id: 'bot-1', name: 'Researcher' },
+          detail: 'Reply ready',
+          route: 'bots/bot-1/sess-1',
+          endedAt: 1_700_000_005_000,
+        },
+      }),
+    );
+
+    mounted = renderWithProviders(() => <OverlayStatusIsland state={state()} />, {
+      handlers: {
+        'overlay.focusMain': () => ({ ok: true }),
+        'overlay.setReceiptHover': () => ({ ok: true }),
+      },
+    });
+    await flushUi(2);
+
+    const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
+    expect(shell.dataset.islandVisible).toBe('true');
+    expect(shell.dataset.islandMode).toBe('completion');
+    expect(mounted.container.textContent).toContain('Reply ready');
+
+    // Clicking completion receipt jumps directly to that conversation.
+    (mounted.container.querySelector('.island-pill-trigger') as HTMLButtonElement).click();
+    await flushUi(2);
+    expect(
+      mounted.bridge.calls.some((c) => c.action === 'overlay.focusMain' && c.input?.route === 'bots/bot-1/sess-1'),
+    ).toBe(true);
+
+    // Smart Quiet Mode hides immediately when quietSuppressed is true.
+    setState(makeOverlayState({ activeRunCount: 1, quietSuppressed: true }));
+    await flushUi(2);
+    expect(shell.dataset.islandVisible).toBe('false');
+
+    // When a completion receipt expires back to idle, hide immediately without flashing gray Idle for 3s.
+    setState(
+      makeOverlayState({
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        recentCompletion: {
+          runId: 'run-done-2',
+          status: 'completed',
+          identity: { kind: 'bot', id: 'bot-1', name: 'Researcher' },
+          detail: 'Reply ready',
+          route: 'bots/bot-1/sess-1',
+          endedAt: 1_700_000_009_000,
+        },
+        updatedAt: 201,
+      }),
+    );
+    await flushUi(2);
+    expect(shell.dataset.islandVisible).toBe('true');
+    expect(shell.dataset.islandMode).toBe('completion');
+
+    setState(
+      makeOverlayState({
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        recentCompletion: undefined,
+        updatedAt: 202,
+      }),
+    );
+    await flushUi(2);
+    expect(shell.dataset.islandVisible).toBe('false');
+    expect(shell.dataset.islandMode).toBe('completion');
   });
 });
 

@@ -195,6 +195,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
       preventSleepDuringRuns: boolean;
       remoteChatContentEnabled: boolean;
       statusIslandEnabled: boolean;
+      statusIslandQuietOnFocusedRoute: boolean;
     }>,
   ) {
     const current = data.data();
@@ -209,6 +210,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
             remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
             sshEnabled: current.behavior?.sshEnabled ?? true,
             statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
+            statusIslandQuietOnFocusedRoute: current.behavior?.statusIslandQuietOnFocusedRoute ?? true,
             ...patch,
           },
         }),
@@ -422,6 +424,17 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   onChange={(checked) => updateBehavior({ statusIslandEnabled: checked })}
                 />
               </div>
+              <Show when={settings().behavior?.statusIslandEnabled ?? true}>
+                <div class="setting-row" data-setting-target="general.statusIslandQuiet">
+                  <SwitchField
+                    label={t('desktop.settingsGeneral.statusIslandQuiet')}
+                    description={t('desktop.settingsGeneral.statusIslandQuietDesc')}
+                    checked={settings().behavior?.statusIslandQuietOnFocusedRoute ?? true}
+                    disabled={action.pending()}
+                    onChange={(checked) => updateBehavior({ statusIslandQuietOnFocusedRoute: checked })}
+                  />
+                </div>
+              </Show>
             </div>
           )}
         </Show>
