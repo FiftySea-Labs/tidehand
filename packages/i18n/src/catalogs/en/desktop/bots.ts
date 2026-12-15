@@ -94,7 +94,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.experienceReview': 'Experience review',
   'desktop.bots.extendedContext': 'Extended context',
   'desktop.bots.extendedContextHint':
-    'Allow full model context above the 200K soft cap (may increase cost on long-context pricing tiers).',
+    'Allow full model context above the 500K soft cap (may increase cost on long-context pricing tiers).',
   'desktop.bots.exportConversationToMarkdown': 'Export conversation to Markdown',
   'desktop.bots.exportMarkdown': 'Export Markdown',
   'desktop.bots.exportThisConversationAsMarkdown': 'Export this conversation as Markdown',

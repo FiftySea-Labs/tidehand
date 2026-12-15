@@ -22,6 +22,7 @@ import {
   enrichStoredModel,
   invalidateDiskMetadataCache,
   registerStoreDataRoot,
+  resolveAutoCompactTargetTokens,
   resolveModelMetadata,
 } from './metadata-catalog';
 import { resolveProviderCompat } from './model-compat';
@@ -385,15 +386,21 @@ describe('Multi-layer model metadata catalog & compaction fallback', () => {
       assert.equal(observedInputs[0]?.contextWindow, undefined);
       assert.equal(observedInputs[0]?.autoCompactTargetTokens, Math.floor(DEFAULT_MODEL_CONTEXT_WINDOW * 0.8));
 
-      // 2. MiniMax-M3.1-Flash gets 1M window, 524K output, and 200K soft-capped auto-compact (160,000) by default
+      // 2. MiniMax-M3.1-Flash gets 1M window, 524K output, and 500K soft-capped auto-compact (400,000) by default
       await runCase('conn-minimax', 'MiniMax-M3.1-Flash', false);
       assert.equal(observedInputs[1]?.contextWindow, 1_000_000);
       assert.equal(observedInputs[1]?.maxOutput, 524_288);
-      assert.equal(observedInputs[1]?.autoCompactTargetTokens, Math.floor(200_000 * 0.8));
+      assert.equal(observedInputs[1]?.autoCompactTargetTokens, Math.floor(500_000 * 0.8));
 
       // 3. When BOT opts into extended context window, auto-compact scales to 1M * 0.8 = 800,000
       await runCase('conn-minimax', 'MiniMax-M3.1-Flash', true);
       assert.equal(observedInputs[2]?.autoCompactTargetTokens, Math.floor(1_000_000 * 0.8));
+
+      // 4. Models with <= 500K window (e.g. 400K) are not soft-capped by default
+      assert.equal(
+        resolveAutoCompactTargetTokens({ threshold: 0.8, allowExtendedContextWindow: false }, 400_000),
+        Math.floor(400_000 * 0.8),
+      );
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

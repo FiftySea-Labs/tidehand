@@ -9,6 +9,9 @@ import {
 } from '../../src/renderer/features/bots/ContextGauge';
 import { PermissionPolicyPill } from '../../src/renderer/features/bots/PermissionPolicyPill';
 import type { Bot, ContextBreakdown } from '../../src/renderer/features/bots/live-types';
+import { ModelCatalogPanel } from '../../src/renderer/features/settings/ModelCatalogPanel';
+import { ModelDetailModal } from '../../src/renderer/features/settings/ModelDetailModal';
+import type { ModelChoice, ModelConnection } from '../../src/renderer/features/settings/model-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
@@ -215,12 +218,12 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('scales soft-capped 1M models to 200K, draws the auto-compact threshold mark, and toggles extended context in popover and inspector', async () => {
+  it('scales soft-capped 1M models to 500K, draws the auto-compact threshold mark, and toggles extended context in popover and inspector', async () => {
     const softCappedData: ContextBreakdown = {
-      usedTokens: 152_000,
+      usedTokens: 380_000,
       windowTokens: 1_048_576,
-      effectiveAutoCompactWindow: 200_000,
-      autoCompactAtTokens: 160_000,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 12,
@@ -230,11 +233,11 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         memory: 4_000,
         tools: 20_000,
         skills: 2_000,
-        messages: 118_000,
+        messages: 346_000,
       },
     };
     const m = resolveContextGaugeMetrics(softCappedData);
-    expect(m.meterWindowTokens).toBe(200_000);
+    expect(m.meterWindowTokens).toBe(500_000);
     expect(m.percent).toBe(76);
     expect(m.tone).toBe('warning');
     expect(m.thresholdPct).toBe(80);
@@ -258,8 +261,8 @@ describe('PermissionPolicyPill and ContextGauge', () => {
 
     const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog.textContent).toContain('76%');
-    expect(dialog.textContent).toContain('152K / 200K');
-    expect(dialog.textContent).toContain('Auto-compact 160K');
+    expect(dialog.textContent).toContain('380K / 500K');
+    expect(dialog.textContent).toContain('Auto-compact 400K');
 
     const thresholdMark = dialog.querySelector('[data-testid="context-auto-compact-threshold"]') as HTMLElement;
     expect(thresholdMark).not.toBeNull();
@@ -281,17 +284,17 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     });
     view.unmount();
 
-    // Standard 128K model hides the popover extended-context row while preserving the threshold mark.
+    // Standard <=500K model (e.g. 400K) hides the popover extended-context row while preserving the threshold mark.
     const standardData: ContextBreakdown = {
-      usedTokens: 64_000,
-      windowTokens: 128_000,
-      effectiveAutoCompactWindow: 128_000,
-      autoCompactAtTokens: 102_400,
+      usedTokens: 200_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 6,
       compactedCount: 0,
-      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 49_000 },
+      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 185_000 },
     };
     view = renderWithProviders(() => <ContextGauge botId={bot.id} sessionId="sess-1" onNewConversation={() => {}} />, {
       handlers: { 'conversations.context': () => standardData },
@@ -343,12 +346,12 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     });
   });
 
-  it('preserves stacked bar proportions above 200K soft cap, omits redacted role in remote mode, and hides toggle for non-managers', async () => {
+  it('preserves stacked bar proportions above 500K soft cap, omits redacted role in remote mode, and hides toggle for non-managers', async () => {
     const overCapData: ContextBreakdown = {
-      usedTokens: 350_000,
+      usedTokens: 700_000,
       windowTokens: 1_048_576,
-      effectiveAutoCompactWindow: 200_000,
-      autoCompactAtTokens: 160_000,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 18,
@@ -358,7 +361,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         memory: 5_000,
         tools: 20_000,
         skills: 5_000,
-        messages: 310_000,
+        messages: 660_000,
       },
     };
     const now = Date.now();
@@ -394,8 +397,8 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog.textContent).toContain('100%');
     const msgSeg = dialog.querySelector('.ctx-seg.ctx-messages') as HTMLElement;
-    // 310K / 350K = 88.57% (not distorted by clamping individual categories to 100% against 200K).
-    expect(Number.parseFloat(msgSeg.style.width)).toBeCloseTo(88.57, 1);
+    // 660K / 700K = 94.29% (not distorted by clamping individual categories to 100% against 500K).
+    expect(Number.parseFloat(msgSeg.style.width)).toBeCloseTo(94.29, 1);
 
     const toggle = dialog.querySelector(
       '[data-testid="context-popover-extended-toggle"] button[role="switch"]',
@@ -522,5 +525,75 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     const watched = inferWatchedScopes('conversations.context');
     expect(watched).toContain('runs:usage');
     expect(watched).not.toContain('runs:delta');
+  });
+
+  it('keeps mixed-version legacy 400K toggle visible when enabled and gates 500K cap copy in ModelCatalogPanel & ModelDetailModal', async () => {
+    const legacyEnabled400k = resolveContextGaugeMetrics({
+      usedTokens: 150_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
+      allowExtendedContextWindow: true,
+      estimated: false,
+      messageCount: 6,
+      compactedCount: 0,
+      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 135_000 },
+    });
+    expect(legacyEnabled400k.isSoftCapped).toBe(false);
+    expect(legacyEnabled400k.supportsExtendedContext).toBe(true);
+
+    const conn: ModelConnection = {
+      id: 'conn-cap-ui',
+      version: 1,
+      name: 'Direct API',
+      kind: 'pi',
+      enabled: true,
+      identityEpoch: 1,
+      hasCredential: true,
+    };
+    const model400k: ModelChoice = {
+      id: 'gpt-5.5',
+      connectionId: conn.id,
+      name: 'GPT-5.5',
+      modelKey: 'conn-cap-ui/gpt-5.5',
+      contextWindow: 400_000,
+      maxOutput: 128_000,
+    };
+    const model1m: ModelChoice = {
+      id: 'claude-opus-5',
+      connectionId: conn.id,
+      name: 'Claude Opus 5',
+      modelKey: 'conn-cap-ui/claude-opus-5',
+      contextWindow: 1_000_000,
+      maxOutput: 64_000,
+    };
+
+    view = renderWithProviders(
+      () => <ModelCatalogPanel connection={conn} models={[model400k, model1m]} onAddModel={() => {}} />,
+      { handlers: {} },
+    );
+    await flushUi();
+    const rows = [...view.container.querySelectorAll('.catalogue-row')];
+    const row400k = rows.find((el) => el.textContent?.includes('GPT-5.5'));
+    const row1m = rows.find((el) => el.textContent?.includes('Claude Opus 5'));
+    expect(row400k).toBeDefined();
+    expect(row1m).toBeDefined();
+    expect(row400k?.textContent).not.toContain('500K default cap');
+    expect(row1m?.textContent).toContain('500K default cap');
+    view.unmount();
+
+    // ModelDetailModal hides the 500K soft-cap hint for 400K models and displays it for 1M models.
+    view = renderWithProviders(() => <ModelDetailModal model={model400k} connectionEnabled onClose={() => {}} />, {
+      handlers: {},
+    });
+    await flushUi();
+    expect(view.container.textContent).not.toContain('500K soft cap');
+    view.unmount();
+
+    view = renderWithProviders(() => <ModelDetailModal model={model1m} connectionEnabled onClose={() => {}} />, {
+      handlers: {},
+    });
+    await flushUi();
+    expect(view.container.textContent).toContain('500K soft cap');
   });
 });

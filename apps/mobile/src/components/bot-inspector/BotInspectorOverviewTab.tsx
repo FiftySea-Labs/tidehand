@@ -40,7 +40,7 @@ export function BotInspectorOverviewTab(props: {
 }) {
   const { theme } = useMobileTheme();
   const modelMetaParts = buildBotModelMetaParts(props.resolvedModel, props.language);
-  const meter = resolveMobileContextGauge(props.contextSnap);
+  const meter = resolveMobileContextGauge(props.contextSnap, props.allowExtendedContextWindow);
   const contextBarColor =
     meter.tone === 'danger'
       ? theme.colors.danger
@@ -180,7 +180,7 @@ export function BotInspectorOverviewTab(props: {
           </View>
         ) : null}
 
-        {props.canEditBot && props.onToggleExtendedContext && (props.contextSnap?.windowTokens ?? 0) > 200_000 ? (
+        {props.canEditBot && props.onToggleExtendedContext && meter.supportsExtendedContext ? (
           <View
             testID="botInspector.extendedContextRow"
             style={[

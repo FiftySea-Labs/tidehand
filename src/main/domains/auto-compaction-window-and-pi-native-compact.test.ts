@@ -77,7 +77,7 @@ function makeMessages(botId: string, sessionId: string, count = 6): Message[] {
   return out;
 }
 
-test('P0-1: resolveContextWindow falls back to workspace default model, enforces 200K soft cap, and respects allowExtendedContextWindow', async () => {
+test('P0-1: resolveContextWindow falls back to workspace default model, enforces 500K soft cap, and respects allowExtendedContextWindow', async () => {
   const { dir, store } = setupTempStore();
   try {
     const connId = randomUUID();
@@ -117,14 +117,14 @@ test('P0-1: resolveContextWindow falls back to workspace default model, enforces
       selection: bot.selection,
       memories: [],
       messages,
-      lastReportedContextTokens: 110_000,
+      lastReportedContextTokens: 350_000,
     });
     assert.equal(breakdownDefault.windowTokens, 1_048_576);
-    assert.equal(breakdownDefault.effectiveAutoCompactWindow, 200_000);
-    assert.equal(breakdownDefault.autoCompactAtTokens, 160_000);
+    assert.equal(breakdownDefault.effectiveAutoCompactWindow, 500_000);
+    assert.equal(breakdownDefault.autoCompactAtTokens, 400_000);
     assert.equal(breakdownDefault.allowExtendedContextWindow, false);
 
-    let reported = 110_000;
+    let reported = 350_000;
     let summarizeCalls = 0;
     const compactor = createBotAutoCompactor({
       store,
@@ -142,13 +142,13 @@ test('P0-1: resolveContextWindow falls back to workspace default model, enforces
       }),
       getCompactionSummarizer: () => async () => {
         summarizeCalls += 1;
-        return 'Goals: verify default window. Decisions: 200K soft cap active.';
+        return 'Goals: verify default window. Decisions: 500K soft cap active.';
       },
     });
 
-    // At 110K (< 160K soft-cap threshold), compaction must NOT trigger!
+    // At 350K (< 400K soft-cap threshold), compaction must NOT trigger!
     await compactor.runAutoCompactAsync(bot.id, session.id);
-    assert.equal(summarizeCalls, 0, '110K must not prematurely compact on 1M default model (160K threshold)');
+    assert.equal(summarizeCalls, 0, '350K must not prematurely compact on 1M default model (400K threshold)');
 
     // Opting into extended context raises effective window to full 1M (838.8K threshold).
     store.put<Bot>(STORE_TABLES.bots, { ...bot, allowExtendedContextWindow: true });
@@ -160,20 +160,42 @@ test('P0-1: resolveContextWindow falls back to workspace default model, enforces
       selection: bot.selection,
       memories: [],
       messages,
-      lastReportedContextTokens: 165_000,
+      lastReportedContextTokens: 410_000,
     });
     assert.equal(breakdownExtended.effectiveAutoCompactWindow, 1_048_576);
     assert.equal(breakdownExtended.autoCompactAtTokens, Math.floor(1_048_576 * 0.8));
     assert.equal(breakdownExtended.allowExtendedContextWindow, true);
 
-    reported = 165_000;
+    reported = 410_000;
     await compactor.runAutoCompactAsync(bot.id, session.id);
-    assert.equal(summarizeCalls, 0, 'allowExtendedContextWindow=true must defer compaction at 165K on 1M model');
+    assert.equal(summarizeCalls, 0, 'allowExtendedContextWindow=true must defer compaction at 410K on 1M model');
 
-    // Turning extended context back off triggers compaction at 165K (>= 160K).
+    // Turning extended context back off triggers compaction at 410K (>= 400K).
     store.put<Bot>(STORE_TABLES.bots, { ...bot, allowExtendedContextWindow: false });
     await compactor.runAutoCompactAsync(bot.id, session.id);
-    assert.equal(summarizeCalls, 1, '165K should trigger auto-compaction under default 200K soft cap');
+    assert.equal(summarizeCalls, 1, '410K should trigger auto-compaction under default 500K soft cap');
+
+    // Models <= 500K (e.g. 400K) use their full physical window without soft-capping.
+    store.put(STORE_TABLES.models, {
+      id: 'model-400k',
+      connectionId: connId,
+      modelId: 'gpt-400k',
+      modelKey: `${connId}/gpt-400k`,
+      contextWindow: 400_000,
+    });
+    const breakdown400k = inspectSessionContext(store, {
+      botId: bot.id,
+      sessionId: session.id,
+      botName: bot.name,
+      botRole: bot.role,
+      selection: { kind: 'direct', connectionId: connId, modelId: 'gpt-400k' },
+      memories: [],
+      messages,
+      lastReportedContextTokens: 250_000,
+    });
+    assert.equal(breakdown400k.windowTokens, 400_000);
+    assert.equal(breakdown400k.effectiveAutoCompactWindow, 400_000);
+    assert.equal(breakdown400k.autoCompactAtTokens, 320_000);
 
     // Also verify maybeAutoCompact forwards completedRun.request.modelOverride (e.g., 32K model override).
     const smallConnId = randomUUID();
@@ -540,7 +562,7 @@ test('P1-Orchestrator: pi regular auto-compaction invokes native compact and adv
       store,
       memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
       sessionMessages: () => messages,
-      latestSessionReportedTokens: () => 170_000,
+      latestSessionReportedTokens: () => 410_000,
       writeMessage: (sess, role, body) => ({
         id: `sys-${Date.now()}`,
         botId: bot.id,
@@ -575,7 +597,7 @@ test('P1-Orchestrator: pi regular auto-compaction invokes native compact and adv
 
     const latest = latestCompaction(store, bot.id, session.id);
     assert.ok(latest);
-    assert.equal(latest.beforeTokens, 170_000);
+    assert.equal(latest.beforeTokens, 410_000);
     assert.equal(latest.afterTokens, 19_200);
     assert.equal(latest.afterTokensEstimated, undefined);
     // Critical Pi invariant: nativeInPlace stays undefined so next pi.run() still injects summary for piProxy.
@@ -606,7 +628,7 @@ test('P1-Orchestrator: pi regular auto-compaction invokes native compact and adv
       store,
       memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
       sessionMessages: () => msgsPre,
-      latestSessionReportedTokens: () => 140_000,
+      latestSessionReportedTokens: () => 340_000,
       writeMessage: (sess, role, body) => ({
         id: `sys-pre-${Date.now()}`,
         botId: bot.id,
@@ -792,7 +814,7 @@ rl.on('line', async (line) => {
       ],
       tools: [],
       sessionMode: 'new_owned',
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       signal: AbortSignal.timeout(10_000),
       sent() {},
       accepted() {},
@@ -815,7 +837,7 @@ rl.on('line', async (line) => {
     assert.equal(observedAutoCompactEnabled, true);
     assert.deepEqual(observedSettings.compaction, {
       enabled: true,
-      reserveTokens: 1_048_576 - 160_000,
+      reserveTokens: 1_048_576 - 400_000,
     });
     assert.equal(out.text, 'Final answer after mid-turn compact.');
     assert.equal(out.nativeCompactions?.length, 1);
@@ -1215,7 +1237,7 @@ rl.on('line', async (line) => {
       modelId: 'deepseek-flash',
       protocol: 'openai-chat',
       contextWindow: 1_048_576,
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       sessionMode: 'resume_owned',
       handle,
       credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'overflow' } },
@@ -1241,7 +1263,7 @@ rl.on('line', async (line) => {
       modelId: 'deepseek-flash',
       protocol: 'openai-chat',
       contextWindow: 1_048_576,
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       sessionMode: 'resume_owned',
       handle,
       credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'compact_fail' } },

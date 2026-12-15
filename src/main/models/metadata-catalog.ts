@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../shared/context';
 import type { Data, Store } from '../../shared/host';
 import piModelSpecs from '../../shared/provider-catalog/pi-model-specs.json';
 import bundledPresets from '../../shared/provider-catalog/presets.json';
@@ -602,7 +603,8 @@ export function resolveAutoCompactTargetTokens(
     typeof rawModelWindow === 'number' && Number.isFinite(rawModelWindow) && rawModelWindow >= MIN_VALID_CONTEXT_WINDOW
       ? rawModelWindow
       : DEFAULT_MODEL_CONTEXT_WINDOW;
-  const effectiveWindow = modelWindow > 200_000 && !allowExtended ? 200_000 : modelWindow;
+  const effectiveWindow =
+    modelWindow > EXTENDED_CONTEXT_SOFT_CAP && !allowExtended ? EXTENDED_CONTEXT_SOFT_CAP : modelWindow;
   return Math.max(MIN_VALID_CONTEXT_WINDOW, Math.floor(effectiveWindow * threshold));
 }
 

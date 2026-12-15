@@ -521,9 +521,9 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
   'desktop.settingsModels.hideAll': 'Hide all',
   'desktop.settingsModels.reasoning': 'Reasoning',
   'desktop.settingsModels.fast': 'Fast',
-  'desktop.settingsModels.softCap200k': '200K default cap',
-  'desktop.settingsModels.softCap200kHint':
-    'Auto-compaction defaults to a 200K soft cap for models above 200K. Enable Extended context in a BOT’s Runtime inspector to use the full window.',
+  'desktop.settingsModels.softCapDefault': '500K default cap',
+  'desktop.settingsModels.softCapDefaultHint':
+    'Auto-compaction defaults to a 500K soft cap for models above 500K. Enable Extended context in a BOT’s Runtime inspector to use the full window.',
   'desktop.settingsModels.manageAllDefaults': 'All defaults',
   'desktop.settingsModels.deepseekHarnessTitle': 'DeepSeek Harness (ACP)',
   'desktop.settingsModels.deepseekHarnessSubtitle': 'Preview · Local dsh CLI over ACP v1',

@@ -94,7 +94,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.experienceReview': '经验回顾',
   'desktop.bots.extendedContext': '扩展上下文窗口',
   'desktop.bots.extendedContextHint':
-    '放开 200K 默认软上限，使用模型完整上下文窗口（超过 200K 可能触发长上下文阶梯计费）。',
+    '放开 500K 默认软上限，使用模型完整上下文窗口（超过长上下文计费阈值可能触发阶梯计费）。',
   'desktop.bots.exportConversationToMarkdown': '导出对话为 Markdown',
   'desktop.bots.exportMarkdown': '导出 Markdown',
   'desktop.bots.exportThisConversationAsMarkdown': '导出当前对话为 Markdown',

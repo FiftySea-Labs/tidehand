@@ -1,3 +1,4 @@
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../shared/context';
 import { HostError, type ModelSelection, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { estimateTokens } from '../context/tokens';
@@ -21,7 +22,7 @@ export interface GroupBotCompaction {
   updatedAt: number;
 }
 
-export const GROUP_COMPACTION_SOFT_CAP_TOKENS = 200_000;
+export const GROUP_COMPACTION_SOFT_CAP_TOKENS = EXTENDED_CONTEXT_SOFT_CAP;
 export const GROUP_COMPACTION_THRESHOLD_RATIO = 0.8;
 const KEEP_RECENT_GROUP_TURNS = 2;
 const MIN_SEMANTIC_SUMMARY_CHARS = 24;

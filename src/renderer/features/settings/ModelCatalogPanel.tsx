@@ -5,6 +5,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../../shared/context';
 import { isFreeOpenCodeModel } from '../../../shared/opencode-models';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
 import { ModelDetailModal } from './ModelDetailModal';
@@ -97,8 +98,10 @@ export function ModelCatalogPanel(props: {
             <Show when={tokens}>
               <span>{tokens}</span>
             </Show>
-            <Show when={(model.contextWindow ?? 0) > 200_000}>
-              <span title={t('desktop.settingsModels.softCap200kHint')}>{t('desktop.settingsModels.softCap200k')}</span>
+            <Show when={(model.contextWindow ?? 0) > EXTENDED_CONTEXT_SOFT_CAP}>
+              <span title={t('desktop.settingsModels.softCapDefaultHint')}>
+                {t('desktop.settingsModels.softCapDefault')}
+              </span>
             </Show>
             <Show when={model.fast}>
               <span>{t('desktop.settingsModels.fast')}</span>

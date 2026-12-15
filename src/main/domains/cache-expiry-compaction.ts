@@ -1,9 +1,10 @@
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../shared/context';
 import type { RunUsage } from '../../shared/host';
 
 export const CACHE_EXPIRY_COMPACTION_MIN_TTL_MS = 60 * 60_000;
 export const CACHE_EXPIRY_FIRE_AT_TTL_SHARE = 0.9;
 export const CACHE_EXPIRY_LATE_LIMIT_MS = 60_000;
-export const CACHE_EXPIRY_MIN_TOKENS_CAP = 200_000;
+export const CACHE_EXPIRY_MIN_TOKENS_CAP = EXTENDED_CONTEXT_SOFT_CAP;
 export const CACHE_EXPIRY_MIN_WINDOW_SHARE = 0.65;
 
 export interface CacheExpiryCompactionOptions {
@@ -38,7 +39,7 @@ export function resolveObservedCacheTtlMs(usage: RunUsage | undefined): number |
 
 /**
  * Computes the minimum context usage threshold for triggering pre-expiry compaction,
- * scaling cleanly for 200k-class windows (`min(200_000, floor(window * 0.65))`).
+ * scaling cleanly up to the default soft cap (`min(500_000, floor(window * 0.65))`).
  */
 export function cacheExpiryMinTokens(windowTokens: number): number {
   if (!Number.isFinite(windowTokens) || windowTokens <= 0) return CACHE_EXPIRY_MIN_TOKENS_CAP;
