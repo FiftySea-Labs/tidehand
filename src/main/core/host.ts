@@ -72,6 +72,7 @@ import {
   createBriefingDeliveredHandler,
   createHostRetentionPruner,
   createScheduleAutoPauseHandler,
+  shouldEmitBotSessionsChangedForRunEvent,
   type RemoteDomainHooks,
 } from './host/remote-domain-hooks';
 import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
@@ -757,11 +758,9 @@ export function createCoreHost(
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
-    } else if (run.request.executor.kind === 'bot' && event.type === 'steer_injected') {
+    } else if (shouldEmitBotSessionsChangedForRunEvent(run, event.type)) {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
-    } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
-      remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
-      if (run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {
+      if (event.type === 'settled' && run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {
         const caller = run.request.origin.caller as { kind?: string; id?: string } | undefined;
         const parentSessionId =
           typeof run.request.origin.parentSessionId === 'string' ? run.request.origin.parentSessionId : undefined;

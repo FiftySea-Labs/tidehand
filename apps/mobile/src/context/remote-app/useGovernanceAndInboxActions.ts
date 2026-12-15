@@ -30,20 +30,39 @@ import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/f
 import { normalizeMobileFlowList, type MobileFlowSummary } from '../../features/flows/flowStore';
 import type { MobileGroupChat } from '../../features/groups/groupChatStore';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
-import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../stores/remoteStores';
+import {
+  useAttentionStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { shouldSeedOptimisticRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
+import type { RunTarget } from './types';
 
 export interface GovernanceAndInboxDeps {
   getActiveRpc: () => RemoteRpcClient | null;
   resolveHostRpc: (targetHostId?: string) => { rpc: RemoteRpcClient; resolvedHostId: string } | null;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  registerRunTarget?: (runId: string, target: RunTarget) => void;
+  refreshBotSessionPage?: (botId: string, sessionId: string) => Promise<void>;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
 }
 
 export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
-  const { getActiveRpc, resolveHostRpc, activeHostRef, setFlows, setBots, setGroupChats } = deps;
+  const {
+    getActiveRpc,
+    resolveHostRpc,
+    activeHostRef,
+    registerRunTarget,
+    refreshBotSessionPage,
+    setFlows,
+    setBots,
+    setGroupChats,
+  } = deps;
   const quietHoursVersionByHostRef = useRef<Map<string, number>>(new Map());
 
   const getPushPreferences = useCallback(async (): Promise<{
@@ -220,9 +239,36 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     }) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('proactive.feedbackAction', input);
+      const res = await rpc.invoke<{
+        ok?: boolean;
+        action?: string;
+        alreadySettled?: boolean;
+        sessionId?: string;
+        messageId?: string;
+        runId?: string;
+      }>('proactive.feedbackAction', input);
+      const resolvedSessionId =
+        typeof res?.sessionId === 'string' && res.sessionId.trim() ? res.sessionId.trim() : input.sessionId;
+      const runId = typeof res?.runId === 'string' && res.runId.trim() ? res.runId.trim() : undefined;
+      if (input.action === 'act' && runId && resolvedSessionId && registerRunTarget) {
+        trackTriggeredBotRun({
+          rpc,
+          botId: input.botId,
+          sessionId: resolvedSessionId,
+          runId,
+          registerRunTarget,
+          clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
+          seedActiveRun: (rid, snap) =>
+            useRunStreamStore
+              .getState()
+              .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
+          refreshSessionPage: refreshBotSessionPage,
+        });
+      } else if (resolvedSessionId && refreshBotSessionPage) {
+        void refreshBotSessionPage(input.botId, resolvedSessionId).catch(() => {});
+      }
     },
-    [getActiveRpc],
+    [getActiveRpc, refreshBotSessionPage, registerRunTarget],
   );
 
   const fetchUnifiedInbox = useCallback(

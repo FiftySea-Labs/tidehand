@@ -47,6 +47,7 @@ import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { shouldSettleRouteInit } from '../../../src/context/remote-app/activeRunSyncHelpers';
 import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
@@ -604,23 +605,21 @@ export default function BotChatScreen() {
     const routeKey = `${botId}::${initialSessionParam ?? ''}`;
     const init = guard.beginRouteInit(routeKey);
     if (!init) return;
-    if (init.routeChanged) {
-      setSessionId(initialSessionParam);
-    }
+    if (init.routeChanged) setSessionId(initialSessionParam);
     let cancelled = false;
     void loadBotConversation(botId, initialSessionParam)
       .then((sid) => {
-        if (cancelled || !guard.isCurrent(init.seq)) return;
-        if (sid) {
+        if (cancelled || !guard.isCurrent(init.seq) || !sid) return;
+        if (shouldSettleRouteInit({ sessionId: sid, isOnline: connectionState.kind === 'online' })) {
           guard.markInitSettled(init.seq, routeKey);
-          setSessionId(sid);
         }
+        setSessionId(sid);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [botId, initialSessionParam, loadBotConversation]);
+  }, [botId, connectionState.kind, initialSessionParam, loadBotConversation]);
 
   const openInspectorSection = useCallback(
     (section: string) => {

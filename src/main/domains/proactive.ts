@@ -163,6 +163,7 @@ export interface ProactiveDomainOptions {
   }) => void;
   onWatcherToggled?: (watcherId: string, enabled: boolean) => void;
   onScheduleChanged?: (scheduleId: string) => void;
+  onSessionChanged?: (botId: string, sessionId: string) => void;
 }
 
 export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, options: ProactiveDomainOptions = {}) {
@@ -1103,6 +1104,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           appendSystemChatNotice,
           onWatcherToggled: options.onWatcherToggled,
           onScheduleChanged: options.onScheduleChanged,
+          onSessionChanged: options.onSessionChanged,
         },
         input,
       ),

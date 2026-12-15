@@ -36,6 +36,7 @@ export interface FeedbackActionDeps {
   ) => void;
   onWatcherToggled?: (watcherId: string, enabled: boolean) => void;
   onScheduleChanged?: (scheduleId: string) => void;
+  onSessionChanged?: (botId: string, sessionId: string) => void;
 }
 
 export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: Data) {
@@ -92,6 +93,7 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
     });
     if (updatedBlock) {
       store.put<Message>(STORE_TABLES.messages, { ...freshMsg, uiBlocks: nextBlocks });
+      deps.onSessionChanged?.(botId, sessionId);
     }
     return updatedBlock;
   };

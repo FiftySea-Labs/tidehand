@@ -42,6 +42,8 @@ import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/componen
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { shouldSettleRouteInit } from '../../../src/context/remote-app/activeRunSyncHelpers';
+import { registerActiveGroupViewSession } from '../../../src/context/remote-app/hydrateHostSnapshot';
 import type { MobileBotSummary, MobileChatAttachment } from '../../../src/features/bots/botChatStore';
 import {
   buildDisplayGroupMessages,
@@ -192,6 +194,7 @@ export default function GroupChatScreen() {
   const writable = canChatInGroup(effectiveAcl, decodedId) && !groupChat?.archived;
   const allowDownloadAttach = canDownloadAttachmentsOnHost(effectiveAcl, hostCapabilities);
 
+  const isConnectionOnline = connectionState.kind === 'online';
   useEffect(() => {
     if (!decodedId) return;
     const guard = sessionGuardRef.current!;
@@ -205,7 +208,9 @@ export default function GroupChatScreen() {
       .then((sid) => {
         if (!active || !guard.isCurrent(init.seq)) return;
         if (sid) {
-          guard.markInitSettled(init.seq, decodedId);
+          if (shouldSettleRouteInit({ sessionId: sid, isOnline: isConnectionOnline })) {
+            guard.markInitSettled(init.seq, decodedId);
+          }
           setSessionId(sid);
         }
       })
@@ -213,10 +218,14 @@ export default function GroupChatScreen() {
     return () => {
       active = false;
     };
-  }, [decodedId, initialSessionId, loadGroupConversation]);
+  }, [decodedId, initialSessionId, isConnectionOnline, loadGroupConversation]);
 
   const sessions = useGroupSessions(decodedId);
   const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
+  useEffect(
+    () => (decodedId ? registerActiveGroupViewSession(decodedId, activeSessionId) : undefined),
+    [decodedId, activeSessionId],
+  );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const draftKey = useMemo(

@@ -187,7 +187,10 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     if (nextSize > MAX_TOPICS_PER_DEVICE) {
       throw new RemoteProtocolError('SUBSCRIPTION_LIMIT_EXCEEDED', { max: MAX_TOPICS_PER_DEVICE });
     }
-    for (const topic of topics) state.topics.add(topic);
+    for (const topic of topics) {
+      if (state.topics.has(topic)) state.topics.delete(topic);
+      state.topics.add(topic);
+    }
     return [...state.topics];
   }
 
@@ -199,22 +202,40 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return !run || isTerminalRunStatus(run.status);
   }
 
+  function isEvictableSessionTopic(topic: RemoteTopic): boolean {
+    return (topic.startsWith('bot:') || topic.startsWith('group:')) && topic.endsWith(':sessions');
+  }
+
   /**
    * Best-effort host-side implicit subscription (e.g. auto-subscribing `run:<runId>`
    * after `conversations.send`). When at cap, evicts the oldest terminal `run:*` topic
-   * before dropping the subscription with a warning.
+   * first, then the oldest idle `bot:*:sessions` / `group:*:sessions` topic before
+   * dropping the subscription with a warning (never evicting active `run:*` or core topics).
    */
   function subscribeIfRoom(deviceId: string, topics: readonly RemoteTopic[]): RemoteTopic[] {
     const state = devices.get(deviceId);
     if (!state) return [];
+    const incomingSet = new Set(topics);
     for (const topic of topics) {
-      if (state.topics.has(topic)) continue;
+      if (state.topics.has(topic)) {
+        state.topics.delete(topic);
+        state.topics.add(topic);
+        continue;
+      }
       if (state.topics.size >= MAX_TOPICS_PER_DEVICE) {
         let evicted: RemoteTopic | undefined;
         for (const existing of state.topics) {
           if (existing.startsWith('run:') && isRunTopicTerminal(existing)) {
             evicted = existing;
             break;
+          }
+        }
+        if (!evicted) {
+          for (const existing of state.topics) {
+            if (isEvictableSessionTopic(existing) && !incomingSet.has(existing)) {
+              evicted = existing;
+              break;
+            }
           }
         }
         if (evicted) {

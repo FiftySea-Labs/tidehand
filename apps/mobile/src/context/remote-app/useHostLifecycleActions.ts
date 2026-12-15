@@ -13,7 +13,12 @@ import {
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
-import type { createBotChatController, MobileBotSummary, MobileModelCatalog } from '../../features/bots/botChatStore';
+import type {
+  createBotChatController,
+  MobileBotSummary,
+  MobileConversationItem,
+  MobileModelCatalog,
+} from '../../features/bots/botChatStore';
 import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
@@ -57,7 +62,13 @@ import { executePairingSubmission, executeShortCodePairing } from '../../transpo
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { detachActiveHostConnection, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
-import type { HostSummarySnapshot, PairingProgressState } from './types';
+import {
+  resolveBotRunFromSwitchOfferResponse,
+  resolveTargetContextForAttention,
+  shouldSeedOptimisticRun,
+  trackTriggeredBotRun,
+} from './activeRunSyncHelpers';
+import type { HostSummarySnapshot, PairingProgressState, RunTarget } from './types';
 
 export interface HostLifecycleActionDeps {
   testEntryEnabled: boolean;
@@ -86,6 +97,10 @@ export interface HostLifecycleActionDeps {
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
   syncCursorByHostRef: React.MutableRefObject<Map<string, PersistedSyncCursor>>;
   pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
+  conversationsByBotRef?: React.MutableRefObject<Record<string, MobileConversationItem[]>>;
+  activeBotSessionRef?: React.MutableRefObject<Map<string, string>>;
+  registerRunTarget?: (runId: string, target: RunTarget) => void;
+  refreshBotSessionPage?: (botId: string, sessionId: string) => Promise<void>;
   getActiveRpc: () => RemoteRpcClient | null;
   onBeforeRealHostActivated?: () => void;
   rebuildMultiHostPool: (preferredHostId?: string) => Promise<void>;
@@ -137,6 +152,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     deferredPageWritesRef,
     syncCursorByHostRef,
     pendingAttentionIdsByHostRef,
+    conversationsByBotRef,
+    activeBotSessionRef,
+    registerRunTarget,
+    refreshBotSessionPage,
     getActiveRpc,
     onBeforeRealHostActivated,
     rebuildMultiHostPool,
@@ -660,6 +679,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     ) => {
       const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
       if (!attCtrl) return;
+      const targetAttention = attCtrl.listAll().find((item) => item.id === attentionId);
       await attCtrl.respond({
         attentionId,
         decision,
@@ -673,6 +693,45 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       if (activeHostRef.current?.hostId === hostId || isDemoHost) {
         setAttentions(all);
         const rpc = isDemoHost ? getActiveRpc() : connectionsByHostRef.current.get(hostId)?.rpc;
+        if (rpc && decision === 'allow' && targetAttention?.runId && registerRunTarget) {
+          const runState = useRunStreamStore.getState();
+          const ctx = resolveTargetContextForAttention({
+            item: targetAttention,
+            conversationsByBot: conversationsByBotRef?.current ?? {},
+            runTargets: runState.runTargets,
+            activeBotSessions: activeBotSessionRef?.current,
+          });
+          const isNonBlockingInput = targetAttention.kind === 'input' && targetAttention.details?.nonBlocking === true;
+          if (ctx.botId && ctx.sessionId) {
+            if (!isNonBlockingInput) {
+              trackTriggeredBotRun({
+                rpc,
+                botId: ctx.botId,
+                sessionId: ctx.sessionId,
+                runId: targetAttention.runId,
+                registerRunTarget,
+                seedActiveRun: (rid, snap) =>
+                  useRunStreamStore
+                    .getState()
+                    .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
+              });
+              void chatCtrlRef.current?.catchUpRun(targetAttention.runId).catch(() => {});
+            } else {
+              void rpc.subscribe([`bot:${ctx.botId}:sessions`]).catch(() => {});
+              if (refreshBotSessionPage) {
+                void refreshBotSessionPage(ctx.botId, ctx.sessionId).catch(() => {});
+              }
+            }
+          } else if (ctx.groupChatId && ctx.groupSessionId) {
+            registerRunTarget(targetAttention.runId, {
+              kind: 'group',
+              groupChatId: ctx.groupChatId,
+              groupSessionId: ctx.groupSessionId,
+            });
+            void rpc.subscribe([`run:${targetAttention.runId}`, `group:${ctx.groupChatId}:sessions`]).catch(() => {});
+            void chatCtrlRef.current?.catchUpRun(targetAttention.runId).catch(() => {});
+          }
+        }
         if (rpc) {
           const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
           if (sum && (activeHostRef.current?.hostId === hostId || (!activeHostRef.current && isDemoHost))) {
@@ -682,11 +741,16 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       }
     },
     [
+      activeBotSessionRef,
       activeHostRef,
       attentionCtrlsByHostRef,
+      chatCtrlRef,
       connectionsByHostRef,
+      conversationsByBotRef,
       getActiveRpc,
       poolRef,
+      refreshBotSessionPage,
+      registerRunTarget,
       setAttentions,
       setHostSummary,
     ],
@@ -725,10 +789,42 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       const hostId = activeHostRef.current?.hostId;
       const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
       if (!attCtrl) return;
-      await attCtrl.respondSwitchOffer(params);
+      const rpc = getActiveRpc();
+      const res = await attCtrl.respondSwitchOffer(params);
+      if (params.accept && rpc && registerRunTarget) {
+        const resolved = resolveBotRunFromSwitchOfferResponse({
+          response: res,
+          originalRunId: params.runId,
+          attentions: attCtrl.listAll(),
+          conversationsByBot: conversationsByBotRef?.current ?? {},
+          runTargets: useRunStreamStore.getState().runTargets,
+        });
+        if (resolved.runId && resolved.botId && resolved.sessionId) {
+          trackTriggeredBotRun({
+            rpc,
+            botId: resolved.botId,
+            sessionId: resolved.sessionId,
+            runId: resolved.runId,
+            registerRunTarget,
+            clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
+            seedActiveRun: (rid, snap) =>
+              useRunStreamStore
+                .getState()
+                .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
+            refreshSessionPage: refreshBotSessionPage,
+          });
+        }
+      }
       await attCtrl.sync().catch(() => {});
     },
-    [activeHostRef, attentionCtrlsByHostRef],
+    [
+      activeHostRef,
+      attentionCtrlsByHostRef,
+      conversationsByBotRef,
+      getActiveRpc,
+      refreshBotSessionPage,
+      registerRunTarget,
+    ],
   );
 
   const clearLocalOfflineCache = useCallback(async () => {

@@ -40,6 +40,7 @@ export interface ConversationOpsDeps {
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onSessionReset?: (sessionId: string, botId?: string) => void;
+  onSessionChanged?: (botId: string, sessionId: string) => void;
   now?: () => number;
 }
 
@@ -349,7 +350,6 @@ export function previewBotConversationRewind(deps: ConversationOpsDeps, input: D
 export async function commitBotConversationRewind(deps: ConversationOpsDeps, input: Data): Promise<RewindCommitResult> {
   const {
     store,
-    getBot,
     getActiveBot,
     getSession,
     ensureNoActiveRunForSession,
@@ -380,7 +380,7 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
       ? await turnChanges.revertForRewind(botId, sessionId, removedSet)
       : { revertedChangeSetCount: 0, revertedFileCount: 0, preRollbackSnapshotId: undefined };
 
-  return store.transaction(() => {
+  const committed = store.transaction(() => {
     ensureNoActiveRunForSession(sessionId);
     const session = getSession(botId, sessionId, true);
     const currentMessages = sessionMessages(botId, sessionId);
@@ -428,6 +428,8 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
       ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
     } satisfies RewindCommitResult;
   });
+  deps.onSessionChanged?.(botId, sessionId);
+  return committed;
 }
 
 export function previewBotConversationDeletion(
@@ -462,12 +464,38 @@ export function previewBotConversationDeletion(
   };
 }
 
+export function deleteBotConversationMessage(deps: ConversationOpsDeps, input: Data) {
+  const { store, getActiveBot, getSession, ensureNoActiveRunForSession, invalidateSources } = deps;
+  const botId = text(input.botId, 'botId', 200);
+  const sessionId = text(input.sessionId, 'sessionId', 200);
+  const deleted = store.transaction(() => {
+    const messageId = text(input.messageId, 'messageId', 200);
+    getActiveBot(botId);
+    const session = getSession(botId, sessionId, true);
+    ensureNoActiveRunForSession(sessionId);
+    const target = store.get<Message>(STORE_TABLES.messages, messageId);
+    if (!target || target.botId !== botId || target.sessionId !== sessionId) throw new HostError('MESSAGE_NOT_FOUND');
+    const { policy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+    if (canCallerMutateBotMemory(policy, botId)) {
+      invalidateSources(botId, [messageId]);
+    }
+    invalidateCompactions(store, botId, [messageId]);
+    store.remove(STORE_TABLES.messages, messageId);
+    bumpSessionHistoryEpoch(store, session, deps.now?.() ?? Date.now());
+    deps.onSessionReset?.(sessionId, botId);
+    return { messageId };
+  });
+  deps.onSessionChanged?.(botId, sessionId);
+  return deleted;
+}
+
 export function editAndResendBotConversation(deps: ConversationOpsDeps, input: Data) {
   const { store, runs, getActiveBot, getSession, sessionMessages, ensureNoActiveRunForSession, invalidateSources } =
     deps;
-  return store.transaction(() => {
-    const botId = text(input.botId, 'botId', 200);
-    const sessionId = text(input.sessionId, 'sessionId', 200);
+  const botId = text(input.botId, 'botId', 200);
+  const sessionId = text(input.sessionId, 'sessionId', 200);
+  let replayed = false;
+  const committed = store.transaction(() => {
     const messageId = text(input.messageId, 'messageId', 200);
     const rawNextText = optionalText(input.text, 'text');
     const key = requestId(input);
@@ -490,6 +518,7 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     );
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+      replayed = true;
       return {
         sessionId: previous.sessionId,
         messageId: previous.messageId,
@@ -600,4 +629,8 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     });
     return output;
   });
+  if (!replayed) {
+    deps.onSessionChanged?.(botId, committed.sessionId);
+  }
+  return committed;
 }

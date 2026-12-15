@@ -652,10 +652,42 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'memory.curateNow' ||
             action === 'proactive.runCheckNow' ||
             action === 'proactive.bootstrapNow' ||
+            action === 'proactive.feedbackAction' ||
+            action === 'attention.respond' ||
             action === 'remote.switchOfferRespond' ||
             action === 'inbox.batchAction')
         ) {
           const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
+          if (action === 'proactive.feedbackAction') {
+            const targetBotId =
+              typeof sanitizedInput.botId === 'string' && sanitizedInput.botId.trim()
+                ? sanitizedInput.botId.trim()
+                : undefined;
+            if (targetBotId) {
+              autoTopics.push(`bot:${targetBotId}:sessions`);
+            }
+          }
+          if (action === 'attention.respond') {
+            const attId =
+              typeof sanitizedInput.attentionId === 'string' && sanitizedInput.attentionId.trim()
+                ? sanitizedInput.attentionId.trim()
+                : undefined;
+            const attRecord = attId
+              ? deps.store.get<Item & { runId?: string }>(STORE_TABLES.attention_requests, attId)
+              : undefined;
+            const runRecord =
+              typeof attRecord?.runId === 'string' && attRecord.runId.trim()
+                ? deps.store.get<Run>(STORE_TABLES.runs, attRecord.runId.trim())
+                : undefined;
+            if (runRecord && (isOwnerPolicy(policy) || resolveRunAccess(deps.store, policy, runRecord).readable)) {
+              autoTopics.push(`run:${runRecord.id}`);
+              if (runRecord.request.trigger === 'group_message' && runRecord.request.target.groupChatId) {
+                autoTopics.push(`group:${runRecord.request.target.groupChatId}:sessions`);
+              } else if (runRecord.request.executor.kind === 'bot' && runRecord.request.executor.id) {
+                autoTopics.push(`bot:${runRecord.request.executor.id}:sessions`);
+              }
+            }
+          }
           if (
             (action === 'flows.handoffToBot' || action === 'flows.retrospective.handoffToBot') &&
             response.value &&

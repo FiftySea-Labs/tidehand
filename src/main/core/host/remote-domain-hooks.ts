@@ -1,4 +1,28 @@
+import type { Run } from '../../../shared/host';
+import { isInternalProactiveReflectionRun } from '../../domains/bots/run-lifecycle';
 import type { RemoteEventBus } from '../../remote/event-bus';
+
+const BOT_SESSION_BROADCAST_RUN_EVENTS = new Set([
+  'queued',
+  'preparing',
+  'started',
+  'resumed',
+  'steer_injected',
+  'settled',
+]);
+
+/**
+ * Returns true when a BOT runtime event should emit a coalesced `sessions.changed`
+ * invalidation to remote clients so cross-device sends, resumes, steers, and settlements
+ * appear in real time while silent internal proactive reflection runs stay quiet.
+ */
+export function shouldEmitBotSessionsChangedForRunEvent(run: Pick<Run, 'request'>, eventType: string): boolean {
+  return (
+    run.request.executor.kind === 'bot' &&
+    !isInternalProactiveReflectionRun(run) &&
+    BOT_SESSION_BROADCAST_RUN_EVENTS.has(eventType)
+  );
+}
 
 export interface RemoteDomainHooks {
   botGroupsChanged?: () => void;

@@ -19,6 +19,8 @@ import type {
   MobileSessionContextSnapshot,
   MobileSideQuestionResult,
 } from '../../features/bots/controlAndInsightsStore';
+import { useRunStreamStore } from '../../stores/remoteStores';
+import { shouldSeedOptimisticRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
 import type { RunTarget } from './types';
 
 export interface BotMemoryAndFollowUpDeps {
@@ -334,19 +336,34 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       const rpc = getActiveRpc();
       if (!rpc) return;
       const reqId = `mob_fu_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const res = await rpc.invoke<{ runId?: string }>('followUps.respond', {
+      const res = await rpc.invoke<{ runId?: string; sessionId?: string }>('followUps.respond', {
         botId,
         id: followUp.id,
         expectedVersion: followUp.version,
         requestId: reqId,
         text,
       });
+      const targetSessionId =
+        typeof res?.sessionId === 'string' && res.sessionId.trim() ? res.sessionId.trim() : followUp.sessionId;
       if (res?.runId) {
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId: followUp.sessionId });
-        void rpc.subscribe([`run:${res.runId}`]).catch(() => {});
+        trackTriggeredBotRun({
+          rpc,
+          botId,
+          sessionId: targetSessionId,
+          runId: res.runId,
+          registerRunTarget,
+          clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
+          seedActiveRun: (rid, snap) =>
+            useRunStreamStore
+              .getState()
+              .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
+          refreshSessionPage: async (bid, sid) => {
+            await loadBotConversation(bid, sid);
+          },
+        });
       }
     },
-    [getActiveRpc, registerRunTarget],
+    [getActiveRpc, loadBotConversation, registerRunTarget],
   );
 
   const ignoreFollowUp = useCallback(

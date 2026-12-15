@@ -95,7 +95,6 @@ import {
   mergeOlderMessages,
   persistOpenedBotSnapshots,
   resolveOpenBotEtagOptions,
-  toCacheableMessages,
 } from './remote-app/helpers';
 import type {
   CrossHostAttentionItem,
@@ -121,6 +120,7 @@ import { useMultiHostPool } from './remote-app/useMultiHostPool';
 import { useOfflineCacheHydration } from './remote-app/useOfflineCacheHydration';
 import { useRemoteStoreSync } from './remote-app/useRemoteStoreSync';
 import {
+  handleBotSessionsChangedTopicEvent,
   handleGroupSessionsChangedTopicEvent,
   handleHostStatusTopicEvent,
   handleInboxChangedTopicEvent,
@@ -132,8 +132,15 @@ import {
 import {
   commitHostSnapshotAndOpenFirstBot,
   fetchHostSnapshotOrLegacy,
+  getSubscribedBotSessionsSnapshot,
+  getSubscribedGroupSessionsSnapshot,
   reconcilePendingReadQueueOnConnect,
 } from './remote-app/hydrateHostSnapshot';
+import {
+  buildReconnectInitialTopics,
+  refreshActiveBotSessionPage,
+  runForegroundSessionCatchUp,
+} from './remote-app/activeRunSyncHelpers';
 import { applyHydratedBotActiveRuns, type HydrateBotActiveRunsOptions } from './remote-app/hydrateBotActiveRuns';
 import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
 import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
@@ -264,6 +271,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   conversationsByBotRef.current = conversationsByBot;
   const foregroundCatchUpRef = useRef<(() => void) | null>(null);
   const flushHostOutboxRef = useRef<((hostId: string) => Promise<void>) | null>(null);
+  const loadGroupConversationRef = useRef<
+    ((groupChatId: string, sessionId?: string) => Promise<string | undefined>) | null
+  >(null);
   const activeHostRef = useRef<PairedHostCredential | null>(activeHost);
   activeHostRef.current = activeHost;
   const demoModeRef = useRef<boolean>(demoMode);
@@ -555,6 +565,26 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   });
   syncDemoLanguageRef.current = syncDemoLanguage;
 
+  const refreshBotSessionPage = useCallback(
+    (botId: string, sessionId: string) =>
+      refreshActiveBotSessionPage({
+        botId,
+        sessionId,
+        hostId: activeHostRef.current?.hostId,
+        ctrl: chatCtrlRef.current,
+        getCurrentHostId: () => activeHostRef.current?.hostId,
+        getCurrentCtrl: () => chatCtrlRef.current,
+        conversationsByBot: conversationsByBotRef.current,
+        pageEtagBySession: pageEtagBySessionRef.current,
+        nextBeforeSeq: nextBeforeSeqRef.current,
+        setHasMoreBySession,
+        setProjectedSessionMessages,
+        runPageCacheWrite,
+        workspaceCache,
+      }),
+    [runPageCacheWrite, setProjectedSessionMessages],
+  );
+
   const getActiveRpc = useCallback((): RemoteRpcClient | null => {
     if (demoModeRef.current && demoHandleRef.current) {
       return demoHandleRef.current.rpc;
@@ -622,13 +652,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         attCtrl,
         activeHostRef,
         poolRef,
+        activeBotSessionRef,
         activeGroupSessionRef,
         pageEtagBySessionRef,
         nextBeforeSeqRef,
         workspaceCache,
         ...resilienceDeps,
+        hydrateBotActiveRuns,
         setEffectiveAcl,
         setConversationsByBot,
+        setProjectedBotConversations,
         setBots,
         setFlows,
         setSchedules,
@@ -650,94 +683,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (activeHostRef.current?.hostId !== hostId) return;
         if (handleHostStatusTopicEvent(topicCtx, ev)) return;
         if (ev.topic.startsWith('bot:') && ev.type === 'sessions.changed') {
-          const payloadBotId =
-            typeof ev.payload.botId === 'string' && ev.payload.botId
-              ? ev.payload.botId
-              : (ev.topic.split(':')[1] ?? '');
-          if (!payloadBotId) return;
-          const payloadSessionIds = Array.isArray(ev.payload.sessionIds)
-            ? ev.payload.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
-            : [];
-          const trackedSid = activeBotSessionRef.current.get(payloadBotId);
-          const sessionIdsToReload = new Set<string>(payloadSessionIds);
-          if (trackedSid) sessionIdsToReload.add(trackedSid);
-
-          void rpc
-            .invoke<MobileConversationItem[]>('conversations.list', { botId: payloadBotId })
-            .then((nextSessions) => {
-              if (activeHostRef.current?.hostId !== hostId) return;
-              const list = Array.isArray(nextSessions) ? nextSessions : [];
-              setProjectedBotConversations(payloadBotId, list);
-              const anySessionRunning = list.some(
-                (s) => s.runtimeSummary?.state === 'running' || s.runtimeSummary?.state === 'awaiting',
-              );
-              if (!anySessionRunning) {
-                useRunStreamStore.getState().removeActiveEntityRunByEntity('bot', payloadBotId);
-              }
-              if (sessionIdsToReload.size === 0 && list[0]) {
-                sessionIdsToReload.add(list[0].id);
-              }
-              const activeBySession = useRunStreamStore.getState().activeRunsBySession;
-              for (const sid of sessionIdsToReload) {
-                const sessionMeta = list.find((s) => s.id === sid);
-                const runtimeState = sessionMeta?.runtimeSummary?.state;
-                const looksRunning = runtimeState === 'running' || runtimeState === 'awaiting';
-                if (looksRunning && !isRunStatusActive(activeBySession[sid]?.status)) {
-                  void chatCtrl
-                    .openBot(payloadBotId, sid)
-                    .then((opened) => {
-                      if (activeHostRef.current?.hostId !== hostId) return;
-                      if (opened.activeRuns) {
-                        hydrateBotActiveRuns(payloadBotId, opened.activeRuns, sid, rpc);
-                      }
-                      if (opened.latestFailedRun !== undefined) {
-                        useRunStreamStore.getState().setSessionFailedRun(sid, opened.latestFailedRun);
-                      }
-                      if (opened.page) {
-                        if (opened.page.etag) pageEtagBySessionRef.current.set(sid, opened.page.etag);
-                        nextBeforeSeqRef.current[sid] = opened.page.nextBeforeSeq;
-                        setHasMoreBySession((prev) => ({ ...prev, [sid]: opened.page!.hasMore }));
-                        setProjectedSessionMessages(sid, opened.page.messages);
-                        runPageCacheWrite(hostId, () =>
-                          workspaceCache.saveSessionSnapshot(hostId, {
-                            botId: payloadBotId,
-                            sessionId: sid,
-                            title: sessionMeta?.title,
-                            lastSeq: opened.page!.messages.at(-1)?.seq ?? 0,
-                            updatedAt: Date.now(),
-                            messages: toCacheableMessages(opened.page!.messages),
-                          }),
-                        );
-                      }
-                    })
-                    .catch(() => {});
-                  continue;
-                }
-                const prevEtag = pageEtagBySessionRef.current.get(sid);
-                void chatCtrl
-                  .loadPage(payloadBotId, sid, undefined, 30, prevEtag)
-                  .then((page) => {
-                    if (activeHostRef.current?.hostId !== hostId) return;
-                    if (page.etag) pageEtagBySessionRef.current.set(sid, page.etag);
-                    if (page.unchanged) return;
-                    nextBeforeSeqRef.current[sid] = page.nextBeforeSeq;
-                    setHasMoreBySession((prev) => ({ ...prev, [sid]: page.hasMore }));
-                    setProjectedSessionMessages(sid, page.messages);
-                    runPageCacheWrite(hostId, () =>
-                      workspaceCache.saveSessionSnapshot(hostId, {
-                        botId: payloadBotId,
-                        sessionId: sid,
-                        title: sessionMeta?.title,
-                        lastSeq: page.messages.at(-1)?.seq ?? 0,
-                        updatedAt: Date.now(),
-                        messages: toCacheableMessages(page.messages),
-                      }),
-                    );
-                  })
-                  .catch(() => {});
-              }
-            })
-            .catch(() => {});
+          handleBotSessionsChangedTopicEvent(topicCtx, ev);
           return;
         }
         if (ev.topic.startsWith('group:') && ev.type === 'group.sessions.changed') {
@@ -795,12 +741,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           activeRunCursors.set(runId, stream.lastSeq ?? 0);
         }
       }
-      const initialTopics = [
-        'host:status' as const,
-        'attention:inbox' as const,
-        'flows:overview' as const,
-        ...[...activeRunCursors.keys()].map((id) => `run:${id}` as const),
-      ];
+      const initialTopics = buildReconnectInitialTopics({
+        activeRunIds: activeRunCursors.keys(),
+        subscribedBotIds: getSubscribedBotSessionsSnapshot().keys(),
+        subscribedGroupIds: getSubscribedGroupSessionsSnapshot().keys(),
+      });
 
       const fetched = await fetchHostSnapshotOrLegacy({
         hostId,
@@ -887,6 +832,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setBots,
         setGroupChats,
       });
+      if (activeHostRef.current?.hostId === hostId) {
+        for (const [groupChatId, groupSessionId] of getSubscribedGroupSessionsSnapshot().entries()) {
+          void loadGroupConversationRef.current?.(groupChatId, groupSessionId).catch(() => {});
+        }
+      }
       void flushHostOutboxRef.current?.(hostId);
     },
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
@@ -958,6 +908,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     deferredPageWritesRef,
     syncCursorByHostRef,
     pendingAttentionIdsByHostRef,
+    conversationsByBotRef,
+    activeBotSessionRef,
+    registerRunTarget,
+    refreshBotSessionPage,
     getActiveRpc,
     rebuildMultiHostPool,
     clearActiveWorkspaceView,
@@ -1153,32 +1107,28 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const rpc = getActiveRpc();
       const chatCtrl = chatCtrlRef.current;
       const flowCtrl = flowCtrlRef.current;
-      if (!hostId || !rpc || !chatCtrl) return;
-      const trackedIds = Object.entries(useRunStreamStore.getState().activeRuns)
-        .filter(([runId, stream]) => isRunStatusActive(stream.status) || runTargetRef.current.has(runId))
-        .map(([runId]) => runId);
-      if (trackedIds.length === 0) return;
-      for (const runId of trackedIds) {
-        void chatCtrl
-          .catchUpRun(runId)
-          .then((caught) => {
-            if (!caught || activeHostRef.current?.hostId !== hostId) return;
-            streamBatcherRef.current?.delete(runId);
-            useRunStreamStore
-              .getState()
-              .updateActiveRuns((prev) =>
-                shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
-              );
-            if (isRunStatusActive(caught.status)) return;
+      runForegroundSessionCatchUp({
+        hostId,
+        rpc,
+        chatCtrl,
+        getCurrentHostId: () => activeHostRef.current?.hostId,
+        runTargets: runTargetRef.current,
+        deleteBatchedRun: (runId) => streamBatcherRef.current?.delete(runId),
+        reconcileCaughtTerminalRun: (runId, caught) => {
+          if (hostId && rpc && chatCtrl) {
             reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
-          })
-          .catch(() => {});
-      }
+          }
+        },
+        viewedBotSessions: getSubscribedBotSessionsSnapshot(),
+        viewedGroupSessions: getSubscribedGroupSessionsSnapshot(),
+        loadBotConversation,
+        loadGroupConversation: loadGroupConversationRef.current ?? undefined,
+      });
     };
     return () => {
       foregroundCatchUpRef.current = null;
     };
-  }, [getActiveRpc, reconcileCaughtTerminalRun]);
+  }, [getActiveRpc, loadBotConversation, reconcileCaughtTerminalRun]);
 
   const handoffFlowToBot = useCallback(
     async (
@@ -1297,6 +1247,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     getActiveRpc,
     resolveHostRpc,
     activeHostRef,
+    registerRunTarget,
+    refreshBotSessionPage,
     setFlows,
     setBots,
     setGroupChats,
@@ -1392,6 +1344,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     activeGroupSessionRef,
     ...workspaceSetters,
   });
+  loadGroupConversationRef.current = groupChatAndRosterActions.loadGroupConversation;
 
   const capabilitiesAndOnboardingActions = useCapabilitiesAndOnboardingActions({
     getActiveRpc,

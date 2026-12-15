@@ -241,8 +241,12 @@ test('CR-Blocker-2: overlapping coalesced delta triggers clean catchUpRun withou
 });
 
 test('AC-3, AC-4 & CR hardening: RemoteAppContext enforces fast-settled guard, group stream reuse, topic unsubscribe, and cache parity', () => {
-  const ctxPath = join(import.meta.dirname, 'context/RemoteAppContext.tsx');
-  const src = readFileSync(ctxPath, 'utf8');
+  const src = [
+    join(import.meta.dirname, 'context/RemoteAppContext.tsx'),
+    join(import.meta.dirname, 'context/remote-app/hostTopicHandlers.ts'),
+  ]
+    .map((filePath) => readFileSync(filePath, 'utf8'))
+    .join('\n');
   assert.match(src, /ev\.topic\.startsWith\('bot:'\)\s*&&\s*ev\.type\s*===\s*'sessions\.changed'/);
   assert.match(src, /hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\)/);
   assert.match(src, /hydrateBotActiveRuns\(\s*targetBotId,/);
