@@ -16,6 +16,7 @@ import {
   resolveRunAccess,
   resolveRunPrincipalId,
 } from './grants';
+import { canPolicyAccessRunMemory, isMemoryAttentionRecord } from './memory-step-redaction';
 import {
   createSessionOwnerWriteEvaluator,
   evalControlActionsListPolicy,
@@ -130,12 +131,17 @@ function checkAttentionRequesterOnly(ctx: RpcAclContext, policy: PrincipalAclPol
   const record = attentionId
     ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
     : undefined;
-  if (record?.details?.requesterOnly === true && record.runId) {
+  if (record?.runId) {
     const run = ctx.store.get<Run>('runs', record.runId);
     if (run) {
-      const requesterPrincipalId = resolveRunPrincipalId(run);
-      if (policy.id !== requesterPrincipalId) {
-        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'REQUESTER_ONLY' } };
+      if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
+        return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+      }
+      if (record.details?.requesterOnly === true) {
+        const requesterPrincipalId = resolveRunPrincipalId(run);
+        if (policy.id !== requesterPrincipalId) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'REQUESTER_ONLY' } };
+        }
       }
     }
   }
@@ -157,6 +163,9 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
   if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
   const access = resolveRunAccess(ctx.store, policy, run);
   if (!access.readable) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+  if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
+    return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+  }
 
   // Strict shared-dispatch discipline: non-owners may NEVER mutate tool inputs or grant rules.
   if (
@@ -1078,13 +1087,16 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const attentionId =
           typeof input.attentionId === 'string' && input.attentionId.trim() ? input.attentionId.trim() : '';
         const record = attentionId
-          ? ctx.store.get<Item & { runId?: string }>('attention_requests', attentionId)
+          ? ctx.store.get<Item & { runId?: string; details?: Data }>('attention_requests', attentionId)
           : undefined;
         if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
         const run = ctx.store.get<Run>('runs', record.runId);
         if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
         const access = resolveRunAccess(ctx.store, policy, run);
         if (!access.readable) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
+          return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        }
         return { allowed: true };
       },
     },

@@ -148,6 +148,9 @@ private actor LiveActivityCoordinator {
         await other.end(nil, dismissalPolicy: .immediate)
       }
       activeCycleId = input.cycleId
+      if observerTasks[matching.id] == nil {
+        observeDismissal(for: matching)
+      }
       await matching.update(content)
       return true
     }
@@ -232,6 +235,14 @@ public final class TideHandLiveActivityModule: Module {
     coordinatorStorage = created
     return created
   }
+
+  private func takeCoordinator() -> AnyObject? {
+    coordinatorLock.lock()
+    defer { coordinatorLock.unlock() }
+    let existing = coordinatorStorage
+    coordinatorStorage = nil
+    return existing
+  }
   #endif
 
   public func definition() -> ModuleDefinition {
@@ -299,7 +310,7 @@ public final class TideHandLiveActivityModule: Module {
 
     OnDestroy {
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *), let coordinator = self.coordinatorStorage as? LiveActivityCoordinator {
+      if #available(iOS 16.2, *), let coordinator = self.takeCoordinator() as? LiveActivityCoordinator {
         Task {
           await coordinator.cleanup()
         }

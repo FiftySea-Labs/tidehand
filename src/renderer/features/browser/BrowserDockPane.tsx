@@ -41,17 +41,13 @@ export function BrowserDockPane(props: { activeHostId: string; containerRef?: ()
   const isLocalHost = () => props.activeHostId === 'local';
   const visiblePane = () => open() && isLocalHost();
 
-  // Remote Host guard: immediately hide/close local native WebContentsView when viewing a remote host.
+  // Remote Host guard: clear local UI dock state when viewing a remote host without firing
+  // browser.* RPCs (the main process already closes the local native WebContentsView on host switch).
   createEffect(
     () => ({ hostId: props.activeHostId, isOpen: open() }),
     ({ hostId, isOpen }) => {
-      if (hostId !== 'local' && desktopBridge()) {
-        void invoke('browser.setDockVisible', { visible: false }).catch(() => {
-          // Ignore if remote host rejected or local controller is inactive.
-        });
-        if (isOpen) {
-          void closeBrowserDock();
-        }
+      if (hostId !== 'local' && isOpen) {
+        void closeBrowserDock({ skipRpc: true });
       }
     },
   );

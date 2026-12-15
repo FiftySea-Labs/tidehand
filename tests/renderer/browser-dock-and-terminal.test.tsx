@@ -1,6 +1,7 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserDockState } from '../../src/shared/browser';
-import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../src/shared/terminals';
+import type { BackgroundTerminalSummary, BackgroundTerminalTail, PtyPushEvent } from '../../src/shared/terminals';
 import { BrowserDockPane } from '../../src/renderer/features/browser/BrowserDockPane';
 import {
   closeBrowserDock,
@@ -162,7 +163,7 @@ describe('BrowserOcclusionGuard & BrowserDockPane', () => {
     guard.dispose();
   });
 
-  it('hides local WebContentsView dock when activeHostId is not local', async () => {
+  it('T1-CR2-P2-5: hides local WebContentsView dock when activeHostId is not local without firing remote browser RPCs', async () => {
     openBrowserDock({ url: 'http://localhost:5173' });
     renderedView = renderWithProviders(() => <BrowserDockPane activeHostId="remote-host-1" />, {
       handlers: {
@@ -175,9 +176,10 @@ describe('BrowserOcclusionGuard & BrowserDockPane', () => {
     await flushUi(4);
 
     expect(renderedView.container.querySelector('.browser-dock-pane')).toBeNull();
-    expect(
-      renderedView.bridge.calls.some((c) => c.action === 'browser.setDockVisible' && c.input?.visible === false),
-    ).toBe(true);
+    expect(useBrowserDockOpen()()).toBe(false);
+    expect(renderedView.bridge.calls.some((c) => c.action === 'browser.setDockVisible')).toBe(false);
+    expect(renderedView.bridge.calls.some((c) => c.action === 'browser.closeDock')).toBe(false);
+    expect(renderedView.bridge.calls.some((c) => c.action === 'browser.attachDock')).toBe(false);
   });
 
   it('T1-P1-1: occlusion flip drives browser.setDockVisible without re-calling browser.attachDock', async () => {
@@ -421,5 +423,84 @@ describe('WorkspaceTerminalPane theme & OSC 11 helpers', () => {
     expect(resetSpy).toHaveBeenCalledTimes(1);
     expect(renderedView.container.querySelector('.workspace-terminal-error-overlay')).toBeNull();
     expect(renderedView.container.querySelector('[data-testid="workspace-terminal-stage"]')).toBe(stageBefore);
+  });
+
+  it('T1-CR2-P1-6: discards stale bot-A pty.open response after switching to bot-B and resets lastSeq so bot-B output is never dropped', async () => {
+    const [activeBotId, setActiveBotId] = createSignal('bot-A');
+    const [drawerOpen, setDrawerOpen] = createSignal(false);
+    let resolveSlowA!: (val: { terminalId: string; cwd: string; seq: number; scrollback: string }) => void;
+    const ptyListeners = new Set<(ev: PtyPushEvent) => void>();
+    const emitPty = (ev: PtyPushEvent) => {
+      for (const listener of ptyListeners) listener(ev);
+    };
+
+    const { Terminal } = await import('@xterm/xterm');
+    const writeSpy = vi.spyOn(Terminal.prototype, 'write');
+
+    try {
+      const { WorkspaceTerminalPane } = await import('../../src/renderer/features/terminal/WorkspaceTerminalPane');
+      renderedView = renderWithProviders(
+        () => <WorkspaceTerminalPane botId={activeBotId()} open={drawerOpen()} onClose={() => {}} />,
+        {
+          handlers: {
+            'pty.open': (input) => {
+              if (input?.botId === 'bot-A') {
+                return new Promise((resolve) => {
+                  resolveSlowA = resolve;
+                });
+              }
+              return {
+                terminalId: 'pty-B',
+                cwd: '/workspace/project-b',
+                seq: 0,
+                scrollback: 'B-ready$ ',
+              };
+            },
+            'pty.resize': () => ({ ok: true }),
+          },
+        },
+      );
+
+      // Attach subscribePty mock onto the active desktop bridge BEFORE opening the terminal drawer.
+      renderedView.bridge.bridge.subscribePty = (listener) => {
+        ptyListeners.add(listener);
+        return () => {
+          ptyListeners.delete(listener);
+        };
+      };
+
+      // Open drawer on bot-A (slow pty.open stays pending) and advance lastSeq via high-seq output frame.
+      setDrawerOpen(true);
+      await flushUi(4);
+      emitPty({ kind: 'data', terminalId: 'pty-A', botId: 'bot-A', seq: 5, data: 'A-data' });
+      expect(writeSpy.mock.calls.some((args) => args[0] === 'A-data')).toBe(true);
+
+      // Switch to bot-B while bot-A pty.open is still pending.
+      setActiveBotId('bot-B');
+      await flushUi(5);
+
+      // bot-B is now active with cwd '/workspace/project-b'.
+      expect(renderedView.container.querySelector('.workspace-terminal-cwd')?.textContent).toBe('project-b');
+
+      // Slow bot-A pty.open finally resolves -> MUST be discarded by openEpoch guard!
+      resolveSlowA({
+        terminalId: 'pty-A',
+        cwd: '/workspace/project-a',
+        seq: 10,
+        scrollback: 'STALE-A',
+      });
+      await flushUi(4);
+
+      expect(renderedView.container.querySelector('.workspace-terminal-cwd')?.textContent).toBe('project-b');
+      expect(writeSpy.mock.calls.some((args) => args[0] === 'STALE-A')).toBe(false);
+
+      // Emit seq: 1 for bot-B -> MUST NOT be dropped by bot-A's earlier seq=5 or stale seq=10!
+      writeSpy.mockClear();
+      emitPty({ kind: 'data', terminalId: 'pty-B', botId: 'bot-B', seq: 1, data: 'hello-from-B' });
+      await flushUi(2);
+      expect(writeSpy.mock.calls.some((args) => args[0] === 'hello-from-B')).toBe(true);
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 });

@@ -9,16 +9,17 @@ function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids mismatched WidgetConfiguration branches, and never exposes lock-screen L1 approval actions', () => {
+test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unavailable WidgetBundleBuilder branches, and never exposes lock-screen L1 approval actions', () => {
   const widgetSwift = readRepoFile('apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift');
   assert.match(widgetSwift, /\.privacySensitive\(\)/);
   assert.match(widgetSwift, /\.widgetURL\(/);
   assert.doesNotMatch(widgetSwift, /quickAction|AllowOnceIntent|ApproveIntent/);
-  assert.match(widgetSwift, /struct TideHandLiveActivityWidgetIOS18:\s*Widget/);
-  assert.match(widgetSwift, /struct TideHandLiveActivityWidgetLegacy:\s*Widget/);
-  assert.match(widgetSwift, /@WidgetBundleBuilder/);
+  assert.doesNotMatch(widgetSwift, /@WidgetBundleBuilder/);
+  assert.doesNotMatch(widgetSwift, /if #unavailable/);
+  assert.match(widgetSwift, /@main\s+struct TideHandLiveActivityWidget:\s*Widget/);
+  assert.match(widgetSwift, /@MainActor\s+private func makeTideHandActivityConfiguration\(/);
   assert.match(widgetSwift, /if #available\(iOSApplicationExtension 18\.0, \*\)/);
-  assert.match(widgetSwift, /if #unavailable\(iOSApplicationExtension 18\.0\)/);
+  assert.match(widgetSwift, /\.supplementalActivityFamilies\(\[\.small\]\)/);
   assert.doesNotMatch(widgetSwift, /if #available\(iOS 18\.0/);
   assert.doesNotMatch(widgetSwift, /if #available\(iOS 16\.2/);
 
@@ -27,6 +28,12 @@ test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids misma
   );
   assert.doesNotMatch(liveActivityModuleSwift, /\benqueueSerial\b|\bresultBox\b/);
   assert.match(liveActivityModuleSwift, /private actor LiveActivityCoordinator/);
+  assert.match(
+    liveActivityModuleSwift,
+    /if observerTasks\[matching\.id\] == nil \{\s*observeDismissal\(for: matching\)/,
+  );
+  assert.match(liveActivityModuleSwift, /takeCoordinator\(\)/);
+  assert.doesNotMatch(liveActivityModuleSwift, /OnDestroy\s*\{[\s\S]*self\.coordinatorStorage/);
 });
 
 test('Android Live Updates module stays AGP 8.8.2 compatible (core-ktx:1.13.1), zero-GMS, with platform ProgressStyle on API 36+', () => {
@@ -48,6 +55,9 @@ test('Android Live Updates module stays AGP 8.8.2 compatible (core-ktx:1.13.1), 
   assert.match(deliveryKt, /Notification\.ProgressStyle\(\)/);
   assert.doesNotMatch(deliveryKt, /NotificationCompat\.ProgressStyle/);
   assert.match(deliveryKt, /"android\.requestPromotedOngoing"/);
+  assert.match(deliveryKt, /MAX_SHORT_CRITICAL_TEXT_LENGTH = 7/);
+  assert.match(deliveryKt, /\.take\(MAX_SHORT_CRITICAL_TEXT_LENGTH\)/);
+  assert.doesNotMatch(deliveryKt, /\.take\(16\)/);
   assert.match(deliveryKt, /setShortCriticalText\(/);
   assert.match(deliveryKt, /VISIBILITY_PRIVATE/);
   assert.match(deliveryKt, /setPublicVersion\(/);
@@ -70,6 +80,10 @@ test('iOS & Android composer paste modules enforce metadata-only checks, item ca
   );
   assert.match(kt, /sharedIoExecutor:\s*ExecutorService/);
   assert.match(kt, /isDaemon\s*=\s*true/);
+  assert.match(kt, /MAX_PASTE_ITEMS_PER_ACTION\s*=\s*10/);
+  assert.match(kt, /context\.contentResolver\.getType\(uri\)/);
+  assert.match(kt, /mimeType\.startsWith\("text\/"\)/);
+  assert.match(kt, /raw == "\.\."/);
   assert.doesNotMatch(kt, /private val ioExecutor = Executors\.newSingleThreadExecutor\(\)/);
 });
 
@@ -82,6 +96,10 @@ test('Android & iOS mDNS discovery guard concurrency, MulticastLock lifecycle, a
   assert.match(kt, /AtomicBoolean\(false\)/);
   assert.match(kt, /WifiManager\.MulticastLock/);
   assert.match(kt, /releaseMulticastLockLocked\(\)/);
+  assert.match(kt, /private var discoveryEpoch:\s*Long\s*=\s*0L/);
+  assert.match(kt, /discoveryListener !== this \|\| discoveryEpoch != expectedEpoch/);
+  assert.match(kt, /trackedNames\.remove\(/);
+  assert.doesNotMatch(kt, /\.hostName\b/);
 
   const swift = readRepoFile('apps/mobile/modules/tidehand-lan-discovery/ios/TideHandLanDiscoveryModule.swift');
   assert.doesNotMatch(swift, /DispatchQueue\.main\.sync/);

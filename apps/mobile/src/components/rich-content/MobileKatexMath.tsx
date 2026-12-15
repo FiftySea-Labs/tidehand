@@ -11,6 +11,7 @@ import {
   mathLength,
   mathText,
   operatorSpacing,
+  sanitizeKatexMathColor,
   type MathElement,
   type MathNode,
 } from '../../features/media/mobileKatexNative';
@@ -107,11 +108,12 @@ function styledContext(node: MathElement, context: MathContext): MathContext {
     : scriptlevel?.startsWith('+') || scriptlevel?.startsWith('-')
       ? Math.max(0, context.level + parsedLevel)
       : Math.max(0, parsedLevel);
+  const safeColor = sanitizeKatexMathColor(mathcolor);
   return {
     ...context,
     level: nextLevel,
     display: displaystyle === undefined ? context.display : displaystyle === 'true',
-    color: mathcolor ?? context.color,
+    color: safeColor ?? context.color,
   };
 }
 

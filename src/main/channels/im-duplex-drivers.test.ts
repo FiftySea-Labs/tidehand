@@ -10,6 +10,7 @@ import type { ChannelDriverCallbacks, InboundChannelAction, InboundChannelMessag
 import {
   decryptWeComMedia,
   isAllowedWeComMediaUrl,
+  verifyWeComSignature,
   WECOM_MEDIA_MAX_BYTES,
   WeComChannelDriver,
   type WeComWsClientLike,
@@ -1284,4 +1285,256 @@ test('DingTalkChannelDriver CR regressions (T3-P1-4): startup OAuth validation, 
   assert.equal(dwDisconnects, 1);
   assert.equal(dwInstances, 2);
   await driver.stop();
+});
+
+test('Track 3 CR2 (P1-2, P1-4, P2-2, P2-5): WeCom multibyte signature guard, DingTalk stale client & URL/redirect/safe-JSON hardening, Discord/Slack/WeCom safe JSON & closing-socket ws.send guard', async () => {
+  // 1. P1-2: verifyWeComSignature rejects multibyte 40-char string without throwing RangeError
+  assert.equal(
+    verifyWeComSignature({
+      token: 'wecom-tok',
+      timestamp: '1700000000',
+      nonce: '123456',
+      signature: `${'a'.repeat(39)}中`,
+    }),
+    false,
+  );
+  assert.equal(
+    verifyWeComSignature({
+      token: 'wecom-tok',
+      timestamp: '1700000000',
+      nonce: '123456',
+      signature: 'z'.repeat(40),
+    }),
+    false,
+  );
+
+  // 2. P1-4: DingTalk TOPIC_ROBOT callback ignores frames from stale client after reconnect/stop
+  const handlers: Array<(msg: DWClientDownStream) => void> = [];
+  const ackCounts = [0, 0];
+  let clientIndex = 0;
+  const inboundIds: string[] = [];
+  const dtDriver = new DingTalkChannelDriver('ch-dt-stale', {
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'tok-stale', expireIn: 7200 }));
+      }
+      return new Response(JSON.stringify({ errcode: 0 }));
+    },
+    dwClientFactory: () => {
+      const idx = clientIndex++;
+      return {
+        registerCallbackListener: (_t, cb) => {
+          handlers[idx] = cb;
+        },
+        connect: async () => {},
+        disconnect: () => {},
+        socketCallBackResponse: () => {
+          ackCounts[idx] = (ackCounts[idx] ?? 0) + 1;
+        },
+      };
+    },
+  });
+  const dtCb = makeCallbacks();
+  dtCb.callbacks.onMessage = (msg) => {
+    inboundIds.push(msg.messageId);
+  };
+  await dtDriver.start({ clientId: 'cid', clientSecret: 'csec' }, {}, dtCb.callbacks);
+  dtDriver.triggerReconnect();
+
+  // Frame arriving on the OLD client (handlers[0]) must be dropped completely
+  handlers[0]?.({
+    specVersion: '1.0',
+    type: 'CALLBACK',
+    headers: {
+      appId: 'a',
+      connectionId: 'c1',
+      contentType: 'application/json',
+      messageId: 'm-stale',
+      time: '1',
+      topic: 't',
+    },
+    data: JSON.stringify({
+      msgId: 'm-stale',
+      conversationType: '1',
+      senderStaffId: 'u1',
+      msgtype: 'text',
+      text: { content: 'stale frame' },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ackCounts[0], 0, 'stale DingTalk client must not ACK buffered frames');
+  assert.deepEqual(inboundIds, [], 'stale DingTalk client must not dispatch inbound messages');
+  await dtDriver.stop();
+
+  // 3. P2-2: URL allowlist hardening (userinfo & non-443 ports), DingTalk sessionWebhook redirect:'error', and readJsonBodySafe on remaining 4 calls
+  assert.equal(isAllowedDingTalkWebhookUrl('https://user:pass@oapi.dingtalk.com/robot/sendBySession?session=1'), false);
+  assert.equal(isAllowedDingTalkWebhookUrl('https://oapi.dingtalk.com:8443/robot/sendBySession?session=1'), false);
+  assert.equal(isAllowedDingTalkWebhookUrl('https://oapi.dingtalk.com:443/robot/sendBySession?session=1'), true);
+
+  let capturedWebhookInit: RequestInit | undefined;
+  let dtHandler: ((msg: DWClientDownStream) => void) | undefined;
+  const dtHardened = new DingTalkChannelDriver('ch-dt-p2', {
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'tok-p2', expireIn: 7200 }));
+      }
+      if (url.includes('sendBySession')) {
+        capturedWebhookInit = init;
+        return new Response(JSON.stringify({ errcode: 0 }));
+      }
+      if (url.includes('/media/upload')) {
+        return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+      }
+      if (url.endsWith('/v1.0/robot/messageFiles/download')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { downloadCode?: string };
+        if (body.downloadCode === 'bad-port') {
+          return new Response(JSON.stringify({ downloadUrl: 'https://oapi.dingtalk.com:8443/file.bin' }));
+        }
+        if (body.downloadCode === 'bad-userinfo') {
+          return new Response(JSON.stringify({ downloadUrl: 'https://u:p@oapi.dingtalk.com/file.bin' }));
+        }
+        return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+      }
+      return new Response(JSON.stringify({ errcode: 0 }));
+    },
+    dwClientFactory: () => ({
+      registerCallbackListener: (_t, cb) => {
+        dtHandler = cb;
+      },
+      connect: async () => {},
+      disconnect: () => {},
+      socketCallBackResponse: () => {},
+    }),
+  });
+  const dtP2Cb = makeCallbacks();
+  dtP2Cb.callbacks.onMessage = (msg) => {
+    dtHardened.onAuthorizedInbound(msg.chatId, undefined, msg.messageId);
+  };
+  await dtHardened.start({ clientId: 'cid', clientSecret: 'csec' }, {}, dtP2Cb.callbacks);
+  dtHandler?.({
+    specVersion: '1.0',
+    type: 'CALLBACK',
+    headers: {
+      appId: 'a',
+      connectionId: 'c1',
+      contentType: 'application/json',
+      messageId: 'm-redir',
+      time: '1',
+      topic: 't',
+    },
+    data: JSON.stringify({
+      msgId: 'm-redir',
+      conversationType: '1',
+      senderStaffId: 'owner-1',
+      sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=ok',
+      sessionWebhookExpiredTime: Date.now() + 600_000,
+      msgtype: 'text',
+      text: { content: 'ping' },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  await dtHardened.sendText('owner-1', 'pong');
+  assert.equal(capturedWebhookInit?.redirect, 'error', 'DingTalk sessionWebhook POST must set redirect: error');
+
+  await assert.rejects(
+    () => dtHardened.sendMedia('owner-1', { kind: 'file', fileName: 'a.txt', bytes: Buffer.from('hi') }),
+    (err: unknown) => err instanceof Error && !(err instanceof SyntaxError) && err.message.includes('502'),
+  );
+  const dtDlRes = await dtHardened.downloadInboundMedia([
+    { kind: 'file', fileKey: 'bad-port', fileName: 'a.bin' },
+    { kind: 'file', fileKey: 'bad-userinfo', fileName: 'b.bin' },
+    { kind: 'file', fileKey: 'html-502', fileName: 'c.bin' },
+  ]);
+  assert.equal(dtDlRes[0]?.ok, false);
+  assert.equal(dtDlRes[0]?.errorCode, 'DINGTALK_MEDIA_INVALID_URL');
+  assert.equal(dtDlRes[1]?.ok, false);
+  assert.equal(dtDlRes[1]?.errorCode, 'DINGTALK_MEDIA_INVALID_URL');
+  assert.equal(dtDlRes[2]?.ok, false);
+  assert.equal(dtDlRes[2]?.errorCode, 'DINGTALK_MEDIA_INVALID_URL');
+  await dtHardened.stop();
+
+  // Slack media URL allowlist (userinfo/port) + sendMedia 502 HTML safe JSON
+  const slackHardened = new SlackChannelDriver('ch-slack-p2', {
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth.test')) {
+        return new Response(JSON.stringify({ ok: true, user_id: 'U_BOT', bot_id: 'B1', user: 'TideBot' }));
+      }
+      if (url.endsWith('/files.getUploadURLExternal')) {
+        return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    },
+  });
+  await slackHardened.start({ botToken: 'xoxb-ok' }, {}, makeCallbacks().callbacks);
+  const slackDl = await slackHardened.downloadInboundMedia([
+    { kind: 'file', fileName: 'a.png', downloadUrl: 'https://user:pass@files.slack.com/files/a.png' },
+    { kind: 'file', fileName: 'b.png', downloadUrl: 'https://files.slack.com:8443/files/b.png' },
+  ]);
+  assert.equal(slackDl[0]?.ok, false);
+  assert.equal(slackDl[0]?.errorCode, 'SLACK_MEDIA_INVALID_URL');
+  assert.equal(slackDl[1]?.ok, false);
+  assert.equal(slackDl[1]?.errorCode, 'SLACK_MEDIA_INVALID_URL');
+  await assert.rejects(
+    () => slackHardened.sendMedia('C1', { kind: 'file', fileName: 'a.txt', bytes: Buffer.from('hi') }),
+    (err: unknown) => err instanceof Error && !(err instanceof SyntaxError) && err.message.includes('502'),
+  );
+  await slackHardened.stop();
+
+  // WeCom webhook 502 HTML safe JSON
+  const wecomWebhook = new WeComChannelDriver('ch-wecom-p2', {
+    fetchImpl: async () => new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+  });
+  await wecomWebhook.start(
+    { webhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc' },
+    {},
+    makeCallbacks().callbacks,
+  );
+  await assert.rejects(
+    () => wecomWebhook.sendText('chat', 'hi'),
+    (err: unknown) => err instanceof Error && !(err instanceof SyntaxError) && err.message.includes('502'),
+  );
+  await wecomWebhook.stop();
+
+  // 4. P2-2 & P2-5: Discord media URL allowlist (userinfo/port) + closing-socket synchronous ws.send() throw guard in op:10 & op:1
+  class ThrowingSendSocket extends MockWebSocket {
+    override send(_data: string): void {
+      throw new Error('WebSocket is not open: readyState 3 (CLOSED)');
+    }
+  }
+  const throwingSockets: ThrowingSendSocket[] = [];
+  const discordHardened = new DiscordChannelDriver('ch-disc-p2', {
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/users/@me')) {
+        return new Response(JSON.stringify({ id: 'bot-1', username: 'TideBot' }));
+      }
+      if (url.endsWith('/gateway/bot')) {
+        return new Response(JSON.stringify({ url: 'wss://gateway.discord.gg' }));
+      }
+      return new Response(JSON.stringify({ id: 'm1' }));
+    },
+    wsFactory: () => {
+      const ws = new ThrowingSendSocket();
+      throwingSockets.push(ws);
+      return ws;
+    },
+  });
+  await discordHardened.start({ botToken: 'disc-tok' }, {}, makeCallbacks().callbacks);
+  const discDl = await discordHardened.downloadInboundMedia([
+    { kind: 'image', fileName: 'a.png', downloadUrl: 'https://user:pass@cdn.discordapp.com/a.png' },
+    { kind: 'image', fileName: 'b.png', downloadUrl: 'https://cdn.discordapp.com:8443/b.png' },
+  ]);
+  assert.equal(discDl[0]?.ok, false);
+  assert.equal(discDl[0]?.errorCode, 'DISCORD_MEDIA_INVALID_URL');
+  assert.equal(discDl[1]?.ok, false);
+  assert.equal(discDl[1]?.errorCode, 'DISCORD_MEDIA_INVALID_URL');
+
+  assert.doesNotThrow(() => {
+    throwingSockets[0]!.emitJson({ op: 10, d: { heartbeat_interval: 60_000 } });
+    throwingSockets[0]!.emitJson({ op: 1, d: null });
+  }, 'Discord op:10 and op:1 handlers must swallow synchronous ws.send errors on closing sockets');
+  await discordHardened.stop();
 });

@@ -28,7 +28,7 @@ class TideHandLiveActivityModule : Module() {
     val isStale = (raw["isStale"] as? Boolean) ?: false
     val publicTitle = ((raw["publicTitle"] as? String) ?: "TideHand").take(48)
     val publicBody = ((raw["publicBody"] as? String) ?: "TideHand is running a task").take(96)
-    val shortCriticalText = ((raw["shortCriticalText"] as? String) ?: "").take(16)
+    val shortCriticalText = ((raw["shortCriticalText"] as? String) ?: "").take(LiveActivityDelivery.MAX_SHORT_CRITICAL_TEXT_LENGTH)
 
     return LiveActivityState(
       cycleId = cycleId,

@@ -383,4 +383,64 @@ describe('mermaidDiagramStore (offscreen serial queue, LRU, crash retry, 60s idl
     assert.equal(store.getHostSnapshot().hostMounted, false);
     assert.equal(store.getHostSnapshot().hostReady, false);
   });
+
+  it('does not arm bootTimer while WebView slots are unavailable and treats MERMAID_HOST_BOOT_TIMEOUT as transient', async () => {
+    const fake = createFakeClock();
+    const store = createMermaidDiagramStore({ clock: fake.clock });
+
+    // 1. Slot unavailable (e.g. Android backgrounded or 3 modals active): bootTimer must not fire!
+    store.handleHostSlotAvailability(false);
+    const src1 = 'erDiagram\nSLOT ||--|| WAIT : paused';
+    const pWait = store.requestRender(src1, 'light', '#F5F3F0');
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    assert.equal(store.getHostSnapshot().pendingCount, 1);
+
+    fake.advance(MERMAID_BOOT_TIMEOUT_MS * 3);
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    assert.equal(store.getEntryState(src1, 'light', '#F5F3F0').status, 'pending');
+
+    // Slot becomes available again -> boot timer arms, mermaid-ready arrives, render succeeds.
+    store.handleHostSlotAvailability(true);
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const job1 = store.getHostSnapshot().activeJob;
+    assert.ok(job1);
+    store.handleHostMessage({
+      type: 'mermaid-result',
+      jobId: job1.jobId,
+      ok: true,
+      dataUrl: VALID_PNG,
+      width: 480,
+      height: 260,
+      usedRepair: false,
+    });
+    assert.equal((await pWait).status, 'ready');
+
+    // Unmount idle host, then trigger a real MERMAID_HOST_BOOT_TIMEOUT on a new diagram.
+    fake.advance(MERMAID_IDLE_UNMOUNT_MS);
+    assert.equal(store.getHostSnapshot().hostMounted, false);
+
+    const src2 = 'erDiagram\nTRANSIENT ||--|| RETRY : boot';
+    const pTimeout = store.requestRender(src2, 'light', '#F5F3F0');
+    fake.advance(MERMAID_BOOT_TIMEOUT_MS);
+    assert.deepEqual(await pTimeout, { status: 'failed', error: 'MERMAID_HOST_BOOT_TIMEOUT' });
+
+    // Must NOT be poisoned in failedCache: getEntryState returns idle and retrying succeeds cleanly!
+    assert.deepEqual(store.getEntryState(src2, 'light', '#F5F3F0'), { status: 'idle' });
+
+    const pRetry = store.requestRender(src2, 'light', '#F5F3F0');
+    assert.equal(store.getHostSnapshot().hostMounted, true);
+    store.handleHostMessage({ type: 'mermaid-ready' });
+    const job2 = store.getHostSnapshot().activeJob;
+    assert.ok(job2);
+    store.handleHostMessage({
+      type: 'mermaid-result',
+      jobId: job2.jobId,
+      ok: true,
+      dataUrl: VALID_PNG,
+      width: 520,
+      height: 280,
+      usedRepair: false,
+    });
+    assert.equal((await pRetry).status, 'ready');
+  });
 });

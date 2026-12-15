@@ -86,9 +86,9 @@ export function openBrowserDock(request: BrowserDockOpenRequest = {}) {
   setDockOpen(true);
 }
 
-export async function closeBrowserDock() {
+export async function closeBrowserDock(options?: { skipRpc?: boolean }) {
   setDockOpen(false);
-  if (desktopBridge()) {
+  if (!options?.skipRpc && desktopBridge()) {
     try {
       const next = await invoke<BrowserDockState>('browser.closeDock', {});
       setDockState(next);

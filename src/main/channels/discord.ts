@@ -99,9 +99,11 @@ interface DiscordInteractionCreate {
 function isAllowedDiscordMediaUrl(rawUrl: string, apiBase: string): boolean {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
     const apiOrigin = new URL(apiBase).origin;
     if (parsed.origin === apiOrigin) return true;
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     return (
       host === 'cdn.discordapp.com' ||
@@ -366,38 +368,46 @@ export class DiscordChannelDriver implements ChannelDriver {
           const hello = payload.d as { heartbeat_interval?: number } | null;
           const intervalMs = Math.max(50, Number(hello?.heartbeat_interval ?? 41_250));
           this.startHeartbeatLoop(ws, gen, intervalMs);
-          if (this.sessionId && this.seq !== null) {
-            ws.send(
-              JSON.stringify({
-                op: 6,
-                d: {
-                  token: this.botToken,
-                  session_id: this.sessionId,
-                  seq: this.seq,
-                },
-              }),
-            );
-          } else {
-            ws.send(
-              JSON.stringify({
-                op: 2,
-                d: {
-                  token: this.botToken,
-                  intents: this.intents,
-                  properties: {
-                    os: process.platform,
-                    browser: 'TideHand',
-                    device: 'TideHand',
+          try {
+            if (this.sessionId && this.seq !== null) {
+              ws.send(
+                JSON.stringify({
+                  op: 6,
+                  d: {
+                    token: this.botToken,
+                    session_id: this.sessionId,
+                    seq: this.seq,
                   },
-                },
-              }),
-            );
+                }),
+              );
+            } else {
+              ws.send(
+                JSON.stringify({
+                  op: 2,
+                  d: {
+                    token: this.botToken,
+                    intents: this.intents,
+                    properties: {
+                      os: process.platform,
+                      browser: 'TideHand',
+                      device: 'TideHand',
+                    },
+                  },
+                }),
+              );
+            }
+          } catch {
+            // Socket closed before Identify/Resume could be sent; close handler triggers reconnect.
           }
           break;
         }
         case 1: {
           // Immediate heartbeat request from Discord.
-          ws.send(JSON.stringify({ op: 1, d: this.seq }));
+          try {
+            ws.send(JSON.stringify({ op: 1, d: this.seq }));
+          } catch {
+            // Socket closed before immediate heartbeat reply could be sent.
+          }
           break;
         }
         case 11: {

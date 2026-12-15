@@ -645,6 +645,20 @@ test('FeishuChannelDriver supports progress card create/patch, stop card callbac
   });
   assert.deepEqual(resolvedChats, ['oc_fallback_chat']);
 
+  // P2-4: Finalizing without passing stopToken still cleans up stopTokenChats via tracked messageId -> stopToken
+  await driver.updateProgressPost('oc_fallback_chat', { messageId: 'om_prog_1' }, 'Done', { final: true });
+  resolvedChats.length = 0;
+  await capturedDispatcher?.invoke?.({
+    schema: '2.0',
+    header: { event_type: 'card.action.trigger' },
+    event: {
+      operator: { open_id: 'ou_user_1' },
+      context: { open_message_id: 'om_prog_1' },
+      action: { value: { kind: 'tidehand_stop', stopToken: 'fs_stop_fallback99' } },
+    },
+  });
+  assert.deepEqual(resolvedChats, [''], 'stopTokenChats must be cleaned up when progress card finalizes');
+
   await driver.stop();
 });
 
@@ -808,6 +822,123 @@ test('ChannelProgressStream CR regressions (T3-P0-4, T3-P1-1, T3-P1-2, T3-P1-3, 
     chatId: 'C1',
   });
   assert.equal(afterRel.authorized, false);
+
+  stream.close();
+});
+
+test('Track 3 CR2 (P2-3 & P2-4): slow createProgressPost racing with releaseRun/finalizeRun does not persist orphans, and clearOwner immediately revokes Stop authority', async () => {
+  const store = createMemoryStore();
+  const guard = new SameOriginOutboundGuard();
+  let resolveCreateA!: (handle: ProgressPostHandle) => void;
+  let resolveCreateB!: (handle: ProgressPostHandle) => void;
+  let createIdx = 0;
+  const slowDriver: ChannelDriver = {
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    start: async () => ({}),
+    stop: async () => {},
+    sendText: async () => ({}),
+    sendApprovalCard: async () => ({}),
+    createProgressPost: () =>
+      new Promise<ProgressPostHandle>((resolve) => {
+        createIdx += 1;
+        if (createIdx === 1) resolveCreateA = resolve;
+        else resolveCreateB = resolve;
+      }),
+    updateProgressPost: async () => {},
+  };
+
+  let liveChannelRecord: ChannelRecord = {
+    id: 'ch-race',
+    ownerUserId: 'U_OWNER',
+  } as ChannelRecord;
+  const cancelled: string[] = [];
+
+  const stream = new ChannelProgressStream({
+    store,
+    getDriver: () => slowDriver,
+    getChannel: () => liveChannelRecord,
+    redactForChannel: (_id, text) => text,
+    sameOriginGuard: guard,
+    onAuthorizedStop: (runId) => cancelled.push(runId),
+    debounceMs: 0,
+  });
+
+  // 1. P2-3a: createProgressPost resolves AFTER releaseRun() -> zero orphaned channel_status_posts rows
+  guard.trackRun('sess-a', 'run-race-rel');
+  stream.registerRun({
+    runId: 'run-race-rel',
+    channelId: 'ch-race',
+    platform: 'discord',
+    chatId: 'C1',
+    inboundMessageId: 'm-a',
+    requesterId: 'U_GUEST',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  stream.releaseRun('run-race-rel');
+  resolveCreateA({ messageId: 'late-post-1' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(
+    store.list(STORE_TABLES.channel_status_posts).length,
+    0,
+    'late createProgressPost after releaseRun must never persist an orphaned status post',
+  );
+
+  // 2. P2-3b: createProgressPost resolves AFTER finalizeRun() started -> zero orphaned rows and finalize returns deliveredText:false
+  guard.trackRun('sess-b', 'run-race-fin');
+  stream.registerRun({
+    runId: 'run-race-fin',
+    channelId: 'ch-race',
+    platform: 'discord',
+    chatId: 'C1',
+    inboundMessageId: 'm-b',
+    requesterId: 'U_GUEST',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  const finPromise = stream.finalizeRun({
+    runId: 'run-race-fin',
+    driver: slowDriver,
+    finalText: 'Final answer',
+    outcome: 'done',
+    canDeliver: true,
+    sendOverflowText: async () => {},
+  });
+  resolveCreateB({ messageId: 'late-post-2' });
+  const finRes = await finPromise;
+  assert.equal(finRes.deliveredText, false);
+  assert.equal(
+    store.list(STORE_TABLES.channel_status_posts).length,
+    0,
+    'late createProgressPost after finalizeRun must never persist an orphaned status post',
+  );
+
+  // 3. P2-4: channels.clearOwner clears liveChannel.ownerUserId -> old owner immediately loses Stop authority on another user's run
+  guard.trackRun('sess-c', 'run-clear-owner');
+  const { stopToken } = stream.registerRun({
+    runId: 'run-clear-owner',
+    channelId: 'ch-race',
+    platform: 'discord',
+    chatId: 'C1',
+    inboundMessageId: 'm-c',
+    requesterId: 'U_GUEST',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: false,
+  });
+  liveChannelRecord = { ...liveChannelRecord, ownerUserId: undefined };
+  const stopAfterClear = await stream.handleStopAction({
+    channelId: 'ch-race',
+    platform: 'discord',
+    stopToken,
+    operatorUserId: 'U_OWNER',
+    chatId: 'C1',
+  });
+  assert.equal(stopAfterClear.authorized, false);
+  assert.equal(stopAfterClear.reason, 'unauthorized');
+  assert.deepEqual(cancelled, []);
 
   stream.close();
 });

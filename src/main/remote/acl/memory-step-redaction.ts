@@ -16,16 +16,37 @@ const MEMORY_TOOL_NAMES = new Set([
   'memory_delete',
 ]);
 
+function stripToolNamespacePrefix(raw: string): string {
+  let candidate = raw.trim().toLowerCase();
+  // Strip MCP double-underscore prefixes (e.g. `mcp__tidehand__memory_search`).
+  candidate = candidate.replace(/^mcp__[^/\s]+?__/u, '');
+  // Strip dotted/colon/slash namespace prefixes (e.g. `tidehand.memory_search`).
+  const lastSep = Math.max(candidate.lastIndexOf('.'), candidate.lastIndexOf(':'), candidate.lastIndexOf('/'));
+  if (lastSep >= 0 && lastSep < candidate.length - 1) {
+    candidate = candidate.slice(lastSep + 1);
+  }
+  return candidate;
+}
+
 /**
  * Identifies tool names that read or mutate BOT memory so non-owner callers
  * lacking bot memory access never observe Owner memory plaintext through run
- * step metadata, event streams, or markdown exports.
+ * step metadata, event streams, attention records, or markdown exports.
  */
 export function isMemoryToolName(name: unknown): boolean {
   if (typeof name !== 'string') return false;
-  const normalized = name.trim().toLowerCase();
+  const normalized = stripToolNamespacePrefix(name);
   if (!normalized) return false;
   return MEMORY_TOOL_NAMES.has(normalized) || normalized.startsWith('memory_') || normalized.endsWith('_memory');
+}
+
+/**
+ * Checks whether an attention record belongs to a memory tool (e.g. `forget_memory`).
+ */
+export function isMemoryAttentionRecord(record: { details?: unknown } | undefined): boolean {
+  if (!record?.details || typeof record.details !== 'object' || Array.isArray(record.details)) return false;
+  const details = record.details as Record<string, unknown>;
+  return isMemoryToolName(details.toolName) || isMemoryToolName(details.tool);
 }
 
 /**
@@ -66,7 +87,13 @@ export function redactMemoryStepRecord<T>(step: T): T {
   delete next.inputPreview;
   delete next.outputPreview;
   delete next.summary;
+  delete next.error;
   delete next.errorDetail;
+  delete next.input;
+  delete next.output;
+  delete next.args;
+  delete next.result;
+  delete next.detail;
   if (typeof next.label === 'string') {
     next.label = 'Memory';
   }

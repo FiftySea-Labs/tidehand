@@ -23,12 +23,6 @@ export type StoredAttentionRow = Item & {
 export type StoredRunWithSteps = Run & {
   steps?: Array<{ label?: string; summary?: string; title?: string; toolName?: string; status?: string }>;
   progressNote?: string;
-  pendingSwitchOffer?: {
-    id?: string;
-    title?: string;
-    reason?: string;
-    targetLabel?: string;
-  };
 };
 
 function clipText(raw: unknown, maxLen: number): string | undefined {
@@ -76,7 +70,9 @@ function resolveRunStepSummary(run: StoredRunWithSteps): string | undefined {
 
 export function resolveOverlayAttentionRiskLevel(att: StoredAttentionRow): OverlayRiskLevel {
   const details = att.details && typeof att.details === 'object' ? att.details : undefined;
-  if (!details) return 'medium';
+  if (!details || Object.keys(details).length === 0) {
+    return att.kind === 'approval' ? 'high' : 'medium';
+  }
   if (details.secretHandoff === true || details.ephemeralPrivacy === true || details.hasSecretQuestion === true) {
     return 'high';
   }
@@ -176,11 +172,26 @@ export function projectOverlayStatusFromRecords(
 
   const runsById = new Map<string, StoredRunWithSteps>();
   const activeRuns: StoredRunWithSteps[] = [];
+  const latestRunByScope = new Map<string, StoredRunWithSteps>();
   for (const run of records.runs) {
     if (!run || typeof run.id !== 'string') continue;
     runsById.set(run.id, run);
     if (ACTIVE_RUN_STATUSES.has(run.status)) {
       activeRuns.push(run);
+    }
+    const scopeKey =
+      run.request?.trigger === 'group_message' && run.request?.target?.groupChatId
+        ? `group:${run.request.target.groupChatId}:${run.request.target.groupSessionId ?? ''}`
+        : run.request?.executor?.kind === 'flow'
+          ? `flow:${run.request.executor.id}`
+          : run.request?.executor?.id
+            ? `bot:${run.request.executor.id}:${run.request.target?.sessionId ?? ''}`
+            : `run:${run.id}`;
+    const prev = latestRunByScope.get(scopeKey);
+    const prevTs = prev ? (prev.createdAt ?? prev.startedAt ?? 0) : -1;
+    const curTs = run.createdAt ?? run.startedAt ?? 0;
+    if (!prev || curTs >= prevTs) {
+      latestRunByScope.set(scopeKey, run);
     }
   }
   activeRuns.sort((a, b) => (b.startedAt ?? b.createdAt ?? 0) - (a.startedAt ?? a.createdAt ?? 0));
@@ -213,19 +224,34 @@ export function projectOverlayStatusFromRecords(
     actionableItems.push(projectOverlayAttentionItem(att, run));
   }
 
-  for (const run of activeRuns) {
+  const switchOfferRuns = [...latestRunByScope.values()]
+    .filter(
+      (run) =>
+        Boolean(run.switchOffer && typeof run.switchOffer === 'object') &&
+        !run.needsVerification &&
+        (ACTIVE_RUN_STATUSES.has(run.status) ||
+          run.status === 'failed' ||
+          run.status === 'interrupted' ||
+          run.status === 'partial'),
+    )
+    .sort((a, b) => (b.endedAt ?? b.createdAt ?? 0) - (a.endedAt ?? a.createdAt ?? 0));
+
+  for (const run of switchOfferRuns) {
     if (actionableItems.length >= maxActionable) break;
-    const offer = run.pendingSwitchOffer;
-    if (!offer || typeof offer !== 'object') continue;
+    const offer = run.switchOffer!;
+    const candidateLabel =
+      clipText(offer.candidate?.modelName, 64) ??
+      clipText(offer.candidate?.modelId, 64) ??
+      clipText(offer.routeName, 64);
+    const title = candidateLabel ? `Switch to ${candidateLabel}` : 'Model switch suggested';
+    const subtitle = clipText(offer.reason ?? offer.routeName, 96);
     const executorKind = run.request?.executor?.kind;
     const executorId = run.request?.executor?.id;
     actionableItems.push({
-      id: `switch:${offer.id ?? run.id}`,
+      id: `switch:${run.id}`,
       kind: 'model_switch_offer',
-      title: clipText(offer.title, 80) ?? 'Model switch suggested',
-      ...(clipText(offer.reason ?? offer.targetLabel, 96)
-        ? { subtitle: clipText(offer.reason ?? offer.targetLabel, 96) }
-        : {}),
+      title,
+      ...(subtitle && subtitle !== title ? { subtitle } : {}),
       riskLevel: 'high',
       ...(executorKind === 'bot' && executorId ? { botId: executorId } : {}),
       ...(executorKind === 'flow' && executorId ? { flowId: executorId } : {}),
@@ -295,6 +321,9 @@ export interface OverlayHostBridgeDeps {
     | undefined;
   onRemoteProjectionUpdated?: () => void;
   now?: () => number;
+  minRefreshMs?: number;
+  setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
 }
 
 const REMOTE_OVERLAY_MIN_REFRESH_MS = 400;
@@ -307,6 +336,9 @@ const REMOTE_OVERLAY_NAMES_TTL_MS = 15_000;
  */
 export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
   const now = deps.now ?? (() => Date.now());
+  const minRefreshMs = deps.minRefreshMs ?? REMOTE_OVERLAY_MIN_REFRESH_MS;
+  const setTimeoutFn = deps.setTimeoutFn ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimeoutFn = deps.clearTimeoutFn ?? ((timer) => clearTimeout(timer));
   let remoteCache:
     | {
         hostId: string;
@@ -325,6 +357,42 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
       }
     | undefined;
   let inFlight: { hostId: string; token: object; promise: Promise<void> } | undefined;
+  let trailingTimer: ReturnType<typeof setTimeout> | undefined;
+  let trailingHostId: string | undefined;
+  let dirtyWhileInFlight = false;
+  let disposed = false;
+
+  function clearTrailingTimer(): void {
+    if (trailingTimer !== undefined) {
+      clearTimeoutFn(trailingTimer);
+      trailingTimer = undefined;
+    }
+    trailingHostId = undefined;
+  }
+
+  function scheduleTrailingRefresh(hostId: string, delayMs: number): void {
+    if (disposed || hostId === 'local') return;
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
+    if (trailingTimer !== undefined) {
+      if (trailingHostId === hostId) return;
+      clearTrailingTimer();
+    }
+    trailingHostId = hostId;
+    trailingTimer = setTimeoutFn(
+      () => {
+        trailingTimer = undefined;
+        const target = trailingHostId;
+        trailingHostId = undefined;
+        if (!disposed && target && (deps.getRemoteClients()?.activeHostId ?? 'local') === target) {
+          void refreshRemoteStatus(target, false);
+        }
+      },
+      Math.max(0, delayMs),
+    );
+    if (typeof trailingTimer === 'object' && trailingTimer && 'unref' in trailingTimer) {
+      (trailingTimer as NodeJS.Timeout).unref?.();
+    }
+  }
 
   function activeHostInfo(): { activeHostId: string; activeHostName?: string } {
     const clients = deps.getRemoteClients();
@@ -372,23 +440,25 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
   }
 
   async function refreshRemoteStatus(hostId: string, force = false): Promise<void> {
-    if (hostId === 'local') return;
+    if (disposed || hostId === 'local') return;
     if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
     const router = deps.getHostRouter?.();
     if (!router) return;
 
-    const ts = now();
-    if (
-      !force &&
-      remoteCache &&
-      remoteCache.hostId === hostId &&
-      ts - remoteCache.fetchedAt < REMOTE_OVERLAY_MIN_REFRESH_MS
-    ) {
-      return;
-    }
     if (inFlight && inFlight.hostId === hostId) {
+      dirtyWhileInFlight = true;
       return inFlight.promise;
     }
+
+    const ts = now();
+    if (!force && remoteCache && remoteCache.hostId === hostId && ts - remoteCache.fetchedAt < minRefreshMs) {
+      const remainingMs = minRefreshMs - (ts - remoteCache.fetchedAt);
+      scheduleTrailingRefresh(hostId, remainingMs);
+      return;
+    }
+
+    clearTrailingTimer();
+    dirtyWhileInFlight = false;
 
     const token = {};
     const task = (async () => {
@@ -398,7 +468,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
           router.invoke('attention.list', {}),
           fetchRemoteNamesIfStale(hostId, router),
         ]);
-        if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
+        if (disposed || (deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
         const runs = runsRes.ok && Array.isArray(runsRes.value) ? (runsRes.value as StoredRunWithSteps[]) : [];
         const attentions = attRes.ok && Array.isArray(attRes.value) ? (attRes.value as StoredAttentionRow[]) : [];
         const projected = projectOverlayStatusFromRecords(
@@ -418,6 +488,10 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
       } finally {
         if (inFlight?.token === token) {
           inFlight = undefined;
+          if (dirtyWhileInFlight && !disposed && (deps.getRemoteClients()?.activeHostId ?? 'local') === hostId) {
+            dirtyWhileInFlight = false;
+            void refreshRemoteStatus(hostId, true);
+          }
         }
       }
     })();
@@ -538,6 +612,11 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
 
   function onHostContextChanged(): void {
     const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
+    clearTrailingTimer();
+    dirtyWhileInFlight = false;
+    if (inFlight && inFlight.hostId !== activeHostId) {
+      inFlight = undefined;
+    }
     if (remoteCache && remoteCache.hostId !== activeHostId) {
       remoteCache = undefined;
     }
@@ -547,10 +626,18 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
   }
 
   function onSyncRequested(): void {
+    if (disposed) return;
     const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
     if (activeHostId !== 'local') {
       void refreshRemoteStatus(activeHostId, false);
     }
+  }
+
+  function dispose(): void {
+    disposed = true;
+    clearTrailingTimer();
+    dirtyWhileInFlight = false;
+    inFlight = undefined;
   }
 
   return {
@@ -560,5 +647,6 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     invokeForHost,
     onHostContextChanged,
     onSyncRequested,
+    dispose,
   };
 }

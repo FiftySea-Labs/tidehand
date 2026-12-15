@@ -265,7 +265,38 @@ export function createDesktopPtyManager(options: DesktopPtyManagerOptions = {}) 
   const sigkillGraceMs = options.sigkillGraceMs ?? PTY_SIGKILL_GRACE_MS;
   const scrollbackMaxBytes = options.scrollbackMaxBytes ?? PTY_SCROLLBACK_MAX_BYTES;
   const sessionsByBot = new Map<string, ActivePtySession>();
+  const openingByBot = new Map<string, Promise<PtyOpenResult>>();
+  const closeGenerationByBot = new Map<string, number>();
+  let globalCloseGeneration = 0;
   let helperChecked = false;
+
+  function currentCloseGen(botId: string): number {
+    return (closeGenerationByBot.get(botId) ?? 0) + globalCloseGeneration;
+  }
+
+  function reuseSession(existing: ActivePtySession, cols: number, rows: number): PtyOpenResult {
+    flushBatch(existing);
+    if (existing.cols !== cols || existing.rows !== rows) {
+      existing.cols = cols;
+      existing.rows = rows;
+      try {
+        existing.pty.resize(cols, rows);
+      } catch {
+        // Ignore resize errors on closing PTYs.
+      }
+    }
+    return {
+      terminalId: existing.terminalId,
+      botId: existing.botId,
+      cwd: existing.cwd,
+      shell: existing.shell,
+      cols: existing.cols,
+      rows: existing.rows,
+      seq: existing.seq,
+      scrollback: existing.ring.read(),
+      reused: true,
+    };
+  }
 
   function flushBatch(session: ActivePtySession): void {
     if (session.flushTimer) {
@@ -348,122 +379,140 @@ export function createDesktopPtyManager(options: DesktopPtyManagerOptions = {}) 
 
     const existing = sessionsByBot.get(botId);
     if (existing && !existing.exited) {
-      flushBatch(existing);
-      if (existing.cols !== cols || existing.rows !== rows) {
-        existing.cols = cols;
-        existing.rows = rows;
-        try {
-          existing.pty.resize(cols, rows);
-        } catch {
-          // Ignore resize errors on closing PTYs.
-        }
+      return reuseSession(existing, cols, rows);
+    }
+
+    const inFlight = openingByBot.get(botId);
+    if (inFlight) {
+      await inFlight;
+      const opened = sessionsByBot.get(botId);
+      if (opened && !opened.exited) {
+        return reuseSession(opened, cols, rows);
       }
-      return {
-        terminalId: existing.terminalId,
-        botId: existing.botId,
-        cwd: existing.cwd,
-        shell: existing.shell,
-        cols: existing.cols,
-        rows: existing.rows,
-        seq: existing.seq,
-        scrollback: existing.ring.read(),
-        reused: true,
-      };
+      throw new HostError('TERMINAL_PTY_CLOSED', { botId });
     }
 
-    const ptyMod = await loadNodePty();
-    if (!ptyMod) {
-      throw new HostError('TERMINAL_PTY_UNAVAILABLE', {
-        reason: 'Interactive PTY backend (@lydell/node-pty) is not available in this runtime.',
-      });
-    }
-    if (!helperChecked) {
-      helperChecked = true;
-      (options.ensureSpawnHelper ?? (() => ensureSpawnHelperExecutable()))();
-    }
+    const openGen = currentCloseGen(botId);
+    const openPromise = (async (): Promise<PtyOpenResult> => {
+      const ptyMod = await loadNodePty();
+      if (currentCloseGen(botId) !== openGen) {
+        throw new HostError('TERMINAL_PTY_CLOSED', { botId });
+      }
+      if (!ptyMod) {
+        throw new HostError('TERMINAL_PTY_UNAVAILABLE', {
+          reason: 'Interactive PTY backend (@lydell/node-pty) is not available in this runtime.',
+        });
+      }
+      if (!helperChecked) {
+        helperChecked = true;
+        (options.ensureSpawnHelper ?? (() => ensureSpawnHelperExecutable()))();
+      }
+      if (currentCloseGen(botId) !== openGen) {
+        throw new HostError('TERMINAL_PTY_CLOSED', { botId });
+      }
 
-    const cwd = resolveCwd(params.cwd);
-    const shell = resolveDefaultLoginShell(process.platform, options.env ?? process.env);
-    const env = sanitizePtyEnv(options.env ?? process.env);
+      const cwd = resolveCwd(params.cwd);
+      const shell = resolveDefaultLoginShell(process.platform, options.env ?? process.env);
+      const env = sanitizePtyEnv(options.env ?? process.env);
 
-    let proc: PtyProcessLike;
-    try {
-      proc = ptyMod.spawn(shell.file, shell.args, {
-        name: 'xterm-256color',
+      let proc: PtyProcessLike;
+      try {
+        proc = ptyMod.spawn(shell.file, shell.args, {
+          name: 'xterm-256color',
+          cols,
+          rows,
+          cwd,
+          env,
+        });
+      } catch (error) {
+        throw new HostError('TERMINAL_PTY_UNAVAILABLE', {
+          reason: error instanceof Error ? error.message.slice(0, 200) : 'Failed to spawn interactive PTY shell.',
+        });
+      }
+
+      // Guard against close() / closeAll() arriving concurrently during spawn.
+      if (currentCloseGen(botId) !== openGen) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Ignore kill errors if the aborted PTY already exited.
+        }
+        throw new HostError('TERMINAL_PTY_CLOSED', { botId });
+      }
+
+      const session: ActivePtySession = {
+        terminalId: `pty_${randomBytes(6).toString('hex')}`,
+        botId,
+        cwd,
+        shell: shell.file,
         cols,
         rows,
-        cwd,
-        env,
+        pty: proc,
+        ring: new PtyScrollbackRing(scrollbackMaxBytes),
+        seq: 0,
+        pendingChunks: [],
+        exited: false,
+        disposers: [],
+      };
+      sessionsByBot.set(botId, session);
+
+      const dataSub = proc.onData((chunk) => {
+        if (session.exited) return;
+        session.pendingChunks.push(chunk);
+        scheduleFlush(session);
       });
-    } catch (error) {
-      throw new HostError('TERMINAL_PTY_UNAVAILABLE', {
-        reason: error instanceof Error ? error.message.slice(0, 200) : 'Failed to spawn interactive PTY shell.',
-      });
-    }
+      if (dataSub) session.disposers.push(dataSub);
 
-    const session: ActivePtySession = {
-      terminalId: `pty_${randomBytes(6).toString('hex')}`,
-      botId,
-      cwd,
-      shell: shell.file,
-      cols,
-      rows,
-      pty: proc,
-      ring: new PtyScrollbackRing(scrollbackMaxBytes),
-      seq: 0,
-      pendingChunks: [],
-      exited: false,
-      disposers: [],
-    };
-    sessionsByBot.set(botId, session);
-
-    const dataSub = proc.onData((chunk) => {
-      if (session.exited) return;
-      session.pendingChunks.push(chunk);
-      scheduleFlush(session);
-    });
-    if (dataSub) session.disposers.push(dataSub);
-
-    const exitSub = proc.onExit(({ exitCode, signal }) => {
-      if (session.exited) return;
-      flushBatch(session);
-      session.exited = true;
-      if (session.killTimer) {
-        clearTimeout(session.killTimer);
-        session.killTimer = undefined;
-      }
-      for (const d of session.disposers) {
-        try {
-          d.dispose();
-        } catch {
-          // Ignore listener disposal errors.
+      const exitSub = proc.onExit(({ exitCode, signal }) => {
+        if (session.exited) return;
+        flushBatch(session);
+        session.exited = true;
+        if (session.killTimer) {
+          clearTimeout(session.killTimer);
+          session.killTimer = undefined;
         }
-      }
-      session.disposers = [];
-      if (sessionsByBot.get(botId) === session) {
-        sessionsByBot.delete(botId);
-      }
-      options.onPushEvent?.({
-        kind: 'exit',
+        for (const d of session.disposers) {
+          try {
+            d.dispose();
+          } catch {
+            // Ignore listener disposal errors.
+          }
+        }
+        session.disposers = [];
+        if (sessionsByBot.get(botId) === session) {
+          sessionsByBot.delete(botId);
+        }
+        options.onPushEvent?.({
+          kind: 'exit',
+          terminalId: session.terminalId,
+          botId: session.botId,
+          exitCode: typeof exitCode === 'number' ? exitCode : null,
+          signal: typeof signal === 'number' ? signal : null,
+        });
+      });
+      if (exitSub) session.disposers.push(exitSub);
+
+      return {
         terminalId: session.terminalId,
         botId: session.botId,
-        exitCode: typeof exitCode === 'number' ? exitCode : null,
-        signal: typeof signal === 'number' ? signal : null,
-      });
-    });
-    if (exitSub) session.disposers.push(exitSub);
+        cwd: session.cwd,
+        shell: session.shell,
+        cols: session.cols,
+        rows: session.rows,
+        seq: session.seq,
+        scrollback: '',
+        reused: false,
+      };
+    })();
 
-    return {
-      terminalId: session.terminalId,
-      botId: session.botId,
-      cwd: session.cwd,
-      shell: session.shell,
-      cols: session.cols,
-      rows: session.rows,
-      seq: session.seq,
-      scrollback: '',
-      reused: false,
-    };
+    openingByBot.set(botId, openPromise);
+    try {
+      return await openPromise;
+    } finally {
+      if (openingByBot.get(botId) === openPromise) {
+        openingByBot.delete(botId);
+      }
+    }
   }
 
   function write(params: { botId: string; data: string }): { ok: true } {
@@ -494,8 +543,10 @@ export function createDesktopPtyManager(options: DesktopPtyManagerOptions = {}) 
 
   function close(params: { botId: string }): { ok: true; closed: boolean } {
     const botId = params.botId.trim();
+    closeGenerationByBot.set(botId, (closeGenerationByBot.get(botId) ?? 0) + 1);
+    const hadOpening = openingByBot.delete(botId);
     const session = sessionsByBot.get(botId);
-    if (!session) return { ok: true, closed: false };
+    if (!session) return { ok: true, closed: hadOpening };
     sessionsByBot.delete(botId);
     terminateSession(session, false);
     return { ok: true, closed: true };
@@ -507,6 +558,8 @@ export function createDesktopPtyManager(options: DesktopPtyManagerOptions = {}) 
   }
 
   function closeAll(): void {
+    globalCloseGeneration += 1;
+    openingByBot.clear();
     for (const [botId, session] of [...sessionsByBot.entries()]) {
       sessionsByBot.delete(botId);
       terminateSession(session, false);

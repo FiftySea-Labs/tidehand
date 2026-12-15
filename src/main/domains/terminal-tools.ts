@@ -51,6 +51,7 @@ const MAX_RETAINED_EXITED_PER_RUN = 32;
 const MAX_STOP_TAIL_BYTES = 8 * 1024;
 const OUTPUT_SETTLE_MS = 15;
 const MAX_STDIN_LINE_BUFFER_CHARS = 4_096;
+const HTTP_SCHEME_HINT_RE = /https?:\/\//i;
 
 export const terminalStartSchema = z.strictObject({
   command: z.string().trim().min(1).max(4000).describe('Shell command.'),
@@ -252,6 +253,8 @@ interface TerminalSession {
   startedAt: number;
   lastOutputAt: number;
   serviceUrls: string[];
+  lastUrlProbeTail: string;
+  urlLinePending: boolean;
   child: ChildProcess;
   running: boolean;
   exitCode: number | null;
@@ -343,6 +346,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     if (stream === 'stdout') session.stdoutPending = nextPending;
     else session.stderrPending = nextPending;
     if (!toEmit) return;
+    let evictedAny = false;
     for (const piece of splitUtf8Chunks(toEmit, maxChunkBytes)) {
       const bytes = Buffer.byteLength(piece, 'utf8');
       session.chunks.push({ seq: session.nextSeq++, stream, text: piece, bytes });
@@ -355,10 +359,21 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         if (!evicted) break;
         session.totalBytes -= evicted.bytes;
         session.everDropped = true;
+        evictedAny = true;
       }
     }
     session.lastOutputAt = now();
-    const urlsChanged = refreshServiceUrls(session);
+    const probe = session.lastUrlProbeTail + toEmit;
+    const hasUrlScheme = HTTP_SCHEME_HINT_RE.test(probe);
+    const completesPendingUrlLine = session.urlLinePending;
+    if (hasUrlScheme) {
+      session.urlLinePending = !toEmit.endsWith('\n') && !toEmit.endsWith('\r');
+    } else if (session.urlLinePending && (toEmit.includes('\n') || toEmit.includes('\r'))) {
+      session.urlLinePending = false;
+    }
+    session.lastUrlProbeTail = probe.length > 7 ? probe.slice(-7) : probe;
+    const shouldRescanUrls = hasUrlScheme || completesPendingUrlLine || (evictedAny && session.serviceUrls.length > 0);
+    const urlsChanged = shouldRescanUrls ? refreshServiceUrls(session) : false;
     notifyWaiters(session);
     if (urlsChanged) emitChange(session, 'output');
   }
@@ -724,6 +739,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       startedAt,
       lastOutputAt: startedAt,
       serviceUrls: [],
+      lastUrlProbeTail: '',
+      urlLinePending: false,
       child,
       running: true,
       exitCode: null,

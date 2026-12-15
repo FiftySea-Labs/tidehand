@@ -30,6 +30,7 @@ class TideHandLanDiscoveryModule : Module() {
   private var discoveryListener: NsdManager.DiscoveryListener? = null
   private var multicastLock: WifiManager.MulticastLock? = null
   private var discovering = false
+  private var discoveryEpoch: Long = 0L
 
   // Tracked discovered peers (capped at MAX_TRACKED_PEERS).
   private val trackedNames = LinkedHashSet<String>()
@@ -65,6 +66,7 @@ class TideHandLanDiscoveryModule : Module() {
     addresses: List<String>,
     port: Int,
     txt: Map<String, String>,
+    expectedEpoch: Long,
   ) {
     if (port !in 1..65535 || addresses.isEmpty()) return
     val payload = mapOf(
@@ -76,7 +78,7 @@ class TideHandLanDiscoveryModule : Module() {
     )
     mainHandler.post {
       synchronized(lock) {
-        if (!discovering) return@post
+        if (!discovering || discoveryEpoch != expectedEpoch) return@post
       }
       try {
         sendEvent("onServiceResolved", payload)
@@ -86,9 +88,12 @@ class TideHandLanDiscoveryModule : Module() {
     }
   }
 
-  private fun emitLost(instanceName: String) {
+  private fun emitLost(instanceName: String, expectedEpoch: Long) {
     val payload = mapOf("instanceName" to instanceName)
     mainHandler.post {
+      synchronized(lock) {
+        if (!discovering || discoveryEpoch != expectedEpoch) return@post
+      }
       try {
         sendEvent("onServiceLost", payload)
       } catch (_: Throwable) {
@@ -98,7 +103,11 @@ class TideHandLanDiscoveryModule : Module() {
   }
 
   @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-  private fun registerModernCallbackLocked(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+  private fun registerModernCallbackLocked(
+    manager: NsdManager,
+    serviceInfo: NsdServiceInfo,
+    expectedEpoch: Long,
+  ) {
     val name = serviceInfo.serviceName ?: return
     val prev = modernCallbacks.remove(name)
     if (prev is NsdManager.ServiceInfoCallback) {
@@ -111,37 +120,54 @@ class TideHandLanDiscoveryModule : Module() {
     val cb = object : NsdManager.ServiceInfoCallback {
       override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
         synchronized(lock) {
-          modernCallbacks.remove(name)
+          if (discoveryEpoch != expectedEpoch) return
+          if (modernCallbacks[name] === this) {
+            modernCallbacks.remove(name)
+            trackedNames.remove(name)
+          }
         }
       }
 
       override fun onServiceUpdated(updated: NsdServiceInfo) {
+        val isActive = synchronized(lock) {
+          discovering && discoveryEpoch == expectedEpoch && modernCallbacks[name] === this
+        }
+        if (!isActive) return
         val ipv4s = updated.hostAddresses
           .filterIsInstance<Inet4Address>()
           .mapNotNull { it.hostAddress }
           .distinct()
         val txt = parseBoundedTxt(updated.attributes)
-        val firstHost = updated.hostAddresses.firstOrNull()?.hostName ?: ""
+        val firstHost = ipv4s.firstOrNull() ?: updated.hostAddresses.firstOrNull()?.hostAddress ?: ""
         emitResolved(
           instanceName = updated.serviceName ?: name,
           hostName = firstHost,
           addresses = ipv4s,
           port = updated.port,
           txt = txt,
+          expectedEpoch = expectedEpoch,
         )
       }
 
       override fun onServiceLost() {
+        var shouldEmit = false
         synchronized(lock) {
+          if (discoveryEpoch != expectedEpoch || modernCallbacks[name] !== this) return
           trackedNames.remove(name)
           modernCallbacks.remove(name)
+          shouldEmit = discovering
         }
-        emitLost(name)
+        if (shouldEmit) {
+          emitLost(name, expectedEpoch)
+        }
       }
 
       override fun onServiceInfoCallbackUnregistered() {
         synchronized(lock) {
-          modernCallbacks.remove(name)
+          if (discoveryEpoch != expectedEpoch) return
+          if (modernCallbacks[name] === this) {
+            modernCallbacks.remove(name)
+          }
         }
       }
     }
@@ -150,6 +176,7 @@ class TideHandLanDiscoveryModule : Module() {
       manager.registerServiceInfoCallback(serviceInfo, callbackExecutor, cb)
     } catch (_: Throwable) {
       modernCallbacks.remove(name)
+      trackedNames.remove(name)
     }
   }
 
@@ -158,7 +185,10 @@ class TideHandLanDiscoveryModule : Module() {
     val name = serviceInfo.serviceName ?: return
     // Deduplicate queued entries for the same service name.
     legacyResolveQueue.removeAll { it.serviceName == name }
-    if (legacyResolveQueue.size >= MAX_TRACKED_PEERS) return
+    if (legacyResolveQueue.size >= MAX_TRACKED_PEERS) {
+      trackedNames.remove(name)
+      return
+    }
     legacyResolveQueue.addLast(serviceInfo)
     drainLegacyResolveQueueLocked()
   }
@@ -168,12 +198,18 @@ class TideHandLanDiscoveryModule : Module() {
     if (!discovering || legacyResolving) return
     val manager = nsdManager ?: return
     val next = legacyResolveQueue.removeFirstOrNull() ?: return
+    val expectedEpoch = discoveryEpoch
+    val serviceName = next.serviceName
     legacyResolving = true
 
     val done = AtomicBoolean(false)
-    val finishAndContinue = {
+    val finishAndContinue: (Boolean) -> Unit = { failed ->
       if (done.compareAndSet(false, true)) {
         synchronized(lock) {
+          if (discoveryEpoch != expectedEpoch) return@synchronized
+          if (failed && serviceName != null) {
+            trackedNames.remove(serviceName)
+          }
           legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
           legacyResolveTimeoutRunnable = null
           legacyResolving = false
@@ -183,7 +219,7 @@ class TideHandLanDiscoveryModule : Module() {
     }
 
     val timeoutTask = Runnable {
-      finishAndContinue()
+      finishAndContinue(true)
     }
     legacyResolveTimeoutRunnable = timeoutTask
     mainHandler.postDelayed(timeoutTask, LEGACY_RESOLVE_TIMEOUT_MS)
@@ -193,30 +229,36 @@ class TideHandLanDiscoveryModule : Module() {
         next,
         object : NsdManager.ResolveListener {
           override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-            finishAndContinue()
+            finishAndContinue(true)
           }
 
           override fun onServiceResolved(resolved: NsdServiceInfo) {
-            val host = resolved.host
-            val ipv4s = if (host is Inet4Address && !host.hostAddress.isNullOrBlank()) {
-              listOf(host.hostAddress!!)
-            } else {
-              emptyList()
+            val isActive = synchronized(lock) {
+              discovering && discoveryEpoch == expectedEpoch
             }
-            val txt = parseBoundedTxt(resolved.attributes)
-            emitResolved(
-              instanceName = resolved.serviceName ?: next.serviceName ?: "",
-              hostName = host?.hostName ?: "",
-              addresses = ipv4s,
-              port = resolved.port,
-              txt = txt,
-            )
-            finishAndContinue()
+            if (isActive) {
+              val host = resolved.host
+              val ipv4s = if (host is Inet4Address && !host.hostAddress.isNullOrBlank()) {
+                listOf(host.hostAddress!!)
+              } else {
+                emptyList()
+              }
+              val txt = parseBoundedTxt(resolved.attributes)
+              emitResolved(
+                instanceName = resolved.serviceName ?: serviceName ?: "",
+                hostName = ipv4s.firstOrNull() ?: host?.hostAddress ?: "",
+                addresses = ipv4s,
+                port = resolved.port,
+                txt = txt,
+                expectedEpoch = expectedEpoch,
+              )
+            }
+            finishAndContinue(false)
           }
         },
       )
     } catch (_: Throwable) {
-      finishAndContinue()
+      finishAndContinue(true)
     }
   }
 
@@ -255,6 +297,7 @@ class TideHandLanDiscoveryModule : Module() {
     synchronized(lock) {
       if (discovering) return true
       stopDiscoveryLocked()
+      val expectedEpoch = ++discoveryEpoch
       nsdManager = manager
       discovering = true
       acquireMulticastLockLocked(ctx)
@@ -262,12 +305,15 @@ class TideHandLanDiscoveryModule : Module() {
       val listener = object : NsdManager.DiscoveryListener {
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
           synchronized(lock) {
+            if (discoveryListener !== this || discoveryEpoch != expectedEpoch) return
             stopDiscoveryLocked()
           }
         }
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
           synchronized(lock) {
+            if (discoveryListener !== this || discoveryEpoch != expectedEpoch) return
+            discoveryEpoch += 1L
             discovering = false
             discoveryListener = null
             releaseMulticastLockLocked()
@@ -275,12 +321,17 @@ class TideHandLanDiscoveryModule : Module() {
         }
 
         override fun onDiscoveryStarted(serviceType: String) {
-          // Discovery active.
+          synchronized(lock) {
+            if (discoveryListener !== this || discoveryEpoch != expectedEpoch) return
+          }
         }
 
         override fun onDiscoveryStopped(serviceType: String) {
           synchronized(lock) {
+            if (discoveryListener !== this || discoveryEpoch != expectedEpoch) return
+            discoveryEpoch += 1L
             discovering = false
+            discoveryListener = null
             releaseMulticastLockLocked()
           }
         }
@@ -288,13 +339,13 @@ class TideHandLanDiscoveryModule : Module() {
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
           val name = serviceInfo.serviceName ?: return
           synchronized(lock) {
-            if (!discovering) return
+            if (!discovering || discoveryListener !== this || discoveryEpoch != expectedEpoch) return
             if (!trackedNames.contains(name) && trackedNames.size >= MAX_TRACKED_PEERS) {
               return
             }
             trackedNames.add(name)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-              registerModernCallbackLocked(manager, serviceInfo)
+              registerModernCallbackLocked(manager, serviceInfo, expectedEpoch)
             } else {
               enqueueLegacyResolveLocked(serviceInfo)
             }
@@ -303,7 +354,9 @@ class TideHandLanDiscoveryModule : Module() {
 
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
           val name = serviceInfo.serviceName ?: return
+          var shouldEmit = false
           synchronized(lock) {
+            if (!discovering || discoveryListener !== this || discoveryEpoch != expectedEpoch) return
             trackedNames.remove(name)
             legacyResolveQueue.removeAll { it.serviceName == name }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -316,8 +369,11 @@ class TideHandLanDiscoveryModule : Module() {
                 }
               }
             }
+            shouldEmit = true
           }
-          emitLost(name)
+          if (shouldEmit) {
+            emitLost(name, expectedEpoch)
+          }
         }
       }
 
@@ -334,6 +390,7 @@ class TideHandLanDiscoveryModule : Module() {
 
   private fun stopDiscoveryLocked() {
     try {
+      discoveryEpoch += 1L
       discovering = false
       legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
       legacyResolveTimeoutRunnable = null

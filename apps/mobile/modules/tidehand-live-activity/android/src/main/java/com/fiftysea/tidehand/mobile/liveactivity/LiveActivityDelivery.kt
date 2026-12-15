@@ -43,6 +43,7 @@ internal data class LiveActivityState(
 internal object LiveActivityDelivery {
   const val CHANNEL_ID = "tidehand_live_activity"
   const val NOTIFICATION_ID = 7042
+  const val MAX_SHORT_CRITICAL_TEXT_LENGTH = 7
   private const val PREFS_NAME = "tidehand_live_activity_prefs"
   private const val KEY_DISMISSED_CYCLE = "dismissed_cycle_id"
   private const val EXPIRY_REQUEST_CODE = 7043
@@ -294,7 +295,7 @@ internal object LiveActivityDelivery {
         hasDeterminateSteps -> "$clampedStep/${state.stepTotal}"
         else -> "Active"
       }
-    }.take(16)
+    }.take(MAX_SHORT_CRITICAL_TEXT_LENGTH)
 
     val extras = Bundle().apply {
       putBoolean("android.requestPromotedOngoing", true)

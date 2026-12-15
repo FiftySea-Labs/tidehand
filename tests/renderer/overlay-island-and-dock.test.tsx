@@ -10,6 +10,7 @@ function makeOverlayState(overrides: Partial<OverlayStateSnapshot> = {}): Overla
   return {
     statusIslandEnabled: true,
     islandPinned: false,
+    islandExpanded: false,
     miniDockOpen: false,
     activeHostId: 'local',
     activeRunCount: 1,
@@ -150,6 +151,58 @@ describe('OverlayStatusIsland', () => {
 
     await vi.advanceTimersByTimeAsync(3_050);
     expect(shell.dataset.islandVisible).toBe('false');
+  });
+
+  it('T1-CR2-P1-1: syncs expanded state from props.state.islandExpanded and window blur so hover never gets stuck', async () => {
+    const [state, setState] = createSignal(
+      makeOverlayState({ activeRunCount: 1, islandExpanded: false, updatedAt: 100 }),
+    );
+    const interactiveCalls: boolean[] = [];
+
+    mounted = renderWithProviders(() => <OverlayStatusIsland state={state()} />, {
+      handlers: {
+        'overlay.setInteractive': (input) => {
+          interactiveCalls.push(Boolean(input?.interactive));
+          return { ok: true };
+        },
+      },
+    });
+    await flushUi(3);
+
+    const shell = mounted.container.querySelector('.island-shell') as HTMLElement;
+    expect(shell.dataset.islandExpanded).toBe('false');
+
+    // First hover expands and invokes overlay.setInteractive(true).
+    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await flushUi(3);
+    expect(shell.dataset.islandExpanded).toBe('true');
+    expect(interactiveCalls).toEqual([true]);
+
+    // Main process echoes islandExpanded: true, then later collapses on main-window blur (islandExpanded: false).
+    setState(makeOverlayState({ activeRunCount: 1, islandExpanded: true, updatedAt: 101 }));
+    await flushUi(2);
+    expect(shell.dataset.islandExpanded).toBe('true');
+
+    setState(makeOverlayState({ activeRunCount: 1, islandExpanded: false, updatedAt: 102 }));
+    await flushUi(2);
+    expect(shell.dataset.islandExpanded).toBe('false');
+
+    // Hovering again MUST call overlay.setInteractive(true) (not skipped by stale expanded=true).
+    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await flushUi(3);
+    expect(shell.dataset.islandExpanded).toBe('true');
+    expect(interactiveCalls).toEqual([true, true]);
+
+    // Renderer window blur also collapses local expanded state so subsequent hover re-triggers setInteractive(true).
+    window.dispatchEvent(new Event('blur'));
+    await flushUi(3);
+    expect(shell.dataset.islandExpanded).toBe('false');
+    expect(interactiveCalls).toEqual([true, true, false]);
+
+    shell.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await flushUi(3);
+    expect(shell.dataset.islandExpanded).toBe('true');
+    expect(interactiveCalls).toEqual([true, true, false, true]);
   });
 });
 
@@ -307,6 +360,59 @@ describe('OverlayMiniDock', () => {
     expect(mounted.container.textContent).toContain('Remote BOT');
     expect(mounted.container.textContent).toContain('Prompt for bot-remote');
     expect(mounted.container.textContent).toContain('Streaming live reply from remote...');
+  });
+
+  it('T1-CR2-P2-2 & T1-CR2-P2-3: deduplicates active runs by persisted assistant message.runId and refocuses textarea on window focus', async () => {
+    mounted = renderWithProviders(() => <OverlayMiniDock state={makeOverlayState({ miniDockOpen: true })} />, {
+      handlers: {
+        'bots.list': () => [{ id: 'bot-a', name: 'Alpha BOT' }],
+        'conversations.list': () => [{ id: 'sess-a', title: 'Main', updatedAt: 100 }],
+        'conversations.page': () => ({
+          items: [
+            { id: 'm-user-1', role: 'user', text: 'First question', runId: 'run-persisted' },
+            { id: 'm-asst-1', role: 'assistant', text: 'Persisted final reply', runId: 'run-persisted' },
+            { id: 'm-user-2', role: 'user', text: 'Second question', runId: 'run-live' },
+          ],
+        }),
+        'runs.list': () => [
+          {
+            id: 'run-persisted',
+            status: 'running',
+            text: 'Persisted final reply',
+            createdAt: 10,
+            request: {
+              executor: { kind: 'bot', id: 'bot-a' },
+              target: { sessionId: 'sess-a' },
+            },
+          },
+          {
+            id: 'run-live',
+            status: 'running',
+            text: 'Still streaming second answer...',
+            createdAt: 20,
+            request: {
+              executor: { kind: 'bot', id: 'bot-a' },
+              target: { sessionId: 'sess-a' },
+            },
+          },
+        ],
+      },
+    });
+    await flushUi(4);
+
+    // run-persisted is deduplicated because m-asst-1 already has role==='assistant' && runId==='run-persisted'.
+    expect(mounted.container.querySelector('[data-mini-dock-message-id="run:run-persisted"]')).toBeNull();
+    // run-live is NOT deduplicated even though user message m-user-2 shares runId==='run-live'.
+    const liveNode = mounted.container.querySelector('[data-mini-dock-message-id="run:run-live"]');
+    expect(liveNode).not.toBeNull();
+    expect(liveNode?.textContent).toBe('Still streaming second answer...');
+
+    // T1-CR2-P2-3: Blur textarea, then fire window focus (re-summon) -> textarea regains focus.
+    const textarea = mounted.container.querySelector('.mini-dock-textarea') as HTMLTextAreaElement;
+    textarea.blur();
+    expect(document.activeElement).not.toBe(textarea);
+    window.dispatchEvent(new Event('focus'));
+    expect(document.activeElement).toBe(textarea);
   });
 });
 

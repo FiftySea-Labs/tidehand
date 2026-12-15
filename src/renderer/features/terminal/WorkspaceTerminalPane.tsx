@@ -59,6 +59,7 @@ export function WorkspaceTerminalPane(props: {
   let fitAddon: FitAddon | undefined;
   let lastSeq = 0;
   let activeTerminalId: string | undefined;
+  let openEpoch = 0;
 
   function applyThemeToTerminal() {
     if (!terminal) return;
@@ -80,6 +81,7 @@ export function WorkspaceTerminalPane(props: {
   }
 
   async function openPtySession(botId: string, resetShell = false) {
+    const epoch = ++openEpoch;
     const bridge = desktopBridge();
     if (!bridge) {
       setErrorMsg(t('desktop.bots.terminalUnavailable'));
@@ -87,6 +89,10 @@ export function WorkspaceTerminalPane(props: {
     }
     setErrorMsg(undefined);
     setExitCode(null);
+    if (resetShell) {
+      activeTerminalId = undefined;
+      lastSeq = 0;
+    }
     const cols = terminal?.cols ?? 80;
     const rows = terminal?.rows ?? 24;
     try {
@@ -96,6 +102,7 @@ export function WorkspaceTerminalPane(props: {
         cols,
         rows,
       });
+      if (epoch !== openEpoch) return;
       activeTerminalId = res.terminalId;
       lastSeq = res.seq;
       setCwd(res.cwd);
@@ -105,6 +112,7 @@ export function WorkspaceTerminalPane(props: {
         terminal.focus();
       }
     } catch {
+      if (epoch !== openEpoch) return;
       setErrorMsg(t('desktop.bots.terminalUnavailable'));
     }
   }
@@ -212,6 +220,7 @@ export function WorkspaceTerminalPane(props: {
       void openPtySession(botId, false);
 
       return () => {
+        openEpoch += 1;
         if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf);
         resizeObserver?.disconnect();
         window.removeEventListener('resize', syncSize);
@@ -224,6 +233,7 @@ export function WorkspaceTerminalPane(props: {
         terminal = undefined;
         fitAddon = undefined;
         activeTerminalId = undefined;
+        lastSeq = 0;
       };
     },
   );

@@ -20,6 +20,7 @@ import {
   resolveRunAccess,
   resolveRunPrincipalId,
 } from './grants';
+import { canPolicyAccessRunMemory, isMemoryAttentionRecord } from './memory-step-redaction';
 import { applyRpcResultFilter } from './result-filters';
 import { evaluateRpcAclPolicy, type RpcAclContext } from './rpc-policies';
 import { defaultReadUsageFromStore, type RemoteAclStore } from './store';
@@ -319,6 +320,12 @@ export function createRemoteAclEnforcer(params: {
 
     const access = resolveRunAccess(params.store, policy, run);
     if (!access.readable) return undefined;
+
+    // Defense-in-depth: memory tool attention cards carry BOT memory plaintext and must
+    // fail closed for any principal lacking memory access on the target BOT/run.
+    if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
+      return undefined;
+    }
 
     const requesterId = resolveRunPrincipalId(run);
     // Privacy-bound device capability requests (e.g. location) are strictly visible only to the initiating principal.

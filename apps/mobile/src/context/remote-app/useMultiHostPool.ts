@@ -649,10 +649,21 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
-          // Record failed mDNS candidate in the 60s negative backoff cache so spoofed ads are throttled.
-          const failedCandidate = preferredEndpoint?.trim();
-          if (failedCandidate) {
-            lanDiscoveryRef?.current?.markEndpointFailed(hostId, failedCandidate);
+          // Record all failed LAN upgrade candidates in the 60s negative backoff cache
+          // while escalating the host's aggregate exponential backoff once for this attempt.
+          const failedCandidates = new Set<string>();
+          if (preferredEndpoint?.trim()) failedCandidates.add(preferredEndpoint.trim());
+          if (primaryHint?.trim()) failedCandidates.add(primaryHint.trim());
+          for (const hint of dynamicLanHints ?? []) {
+            const trimmed = hint.trim();
+            if (trimmed) failedCandidates.add(trimmed);
+          }
+          let escalated = false;
+          for (const candidate of failedCandidates) {
+            lanDiscoveryRef?.current?.markEndpointFailed(hostId, candidate, {
+              escalateHostBackoff: !escalated,
+            });
+            escalated = true;
           }
           // LAN still unreachable (e.g. different subnet or iOS Local Network denied) — stay smoothly on relay.
         } finally {
@@ -805,6 +816,13 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
           };
           const knownLanHints = lanHintsByHostRef.current.get(profile.hostId);
+          const attemptedLanHints = Array.from(
+            new Set(
+              [profile.dynamicLanHint, ...(knownLanHints ?? []), cred.lanHint]
+                .map((h) => (typeof h === 'string' ? h.trim() : ''))
+                .filter((h) => h.length > 0),
+            ),
+          );
           const knownOverlayHints = overlayHintsByHostRef.current.get(profile.hostId);
           const adaptiveTimeouts = computeAdaptiveRelayTimeouts(context?.retryIndex ?? 0);
 
@@ -885,6 +903,15 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
                   ? `:${rawDetailCode}`
                   : '';
               appendSecurityEvent(profile.hostId, 'none', `connect_failed:${safeCode}${detailCode}${detailReason}`);
+              if (networkKindRef.current === 'wifi' && attemptedLanHints.length > 0 && !signal?.aborted) {
+                let escalated = false;
+                for (const candidate of attemptedLanHints) {
+                  lanDiscoveryRef?.current?.markEndpointFailed(profile.hostId, candidate, {
+                    escalateHostBackoff: !escalated,
+                  });
+                  escalated = true;
+                }
+              }
             }
             throw err;
           }
@@ -906,6 +933,23 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           if (connectionsByHostRef.current.get(profile.hostId) !== conn) {
             handle.close('closed_during_attach');
             throw new RemoteProtocolError('TRANSPORT_CLOSED');
+          }
+
+          // Feed failed LAN direct candidates back into mDNS negative backoff when Wi-Fi fell back to relay.
+          if (conn.route === 'relay' && networkKindRef.current === 'wifi' && attemptedLanHints.length > 0) {
+            const authenticatedHints = new Set(
+              [conn.ready.lanHint, ...(conn.ready.lanHints ?? [])]
+                .map((h) => (typeof h === 'string' ? h.trim() : ''))
+                .filter((h) => h.length > 0),
+            );
+            const failedCandidates = attemptedLanHints.filter((hint) => !authenticatedHints.has(hint));
+            let escalated = false;
+            for (const candidate of failedCandidates) {
+              lanDiscoveryRef?.current?.markEndpointFailed(profile.hostId, candidate, {
+                escalateHostBackoff: !escalated,
+              });
+              escalated = true;
+            }
           }
 
           // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).

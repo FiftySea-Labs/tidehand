@@ -37,6 +37,7 @@ export interface OverlayActionableItem {
 export interface OverlayStateSnapshot {
   statusIslandEnabled: boolean;
   islandPinned: boolean;
+  islandExpanded: boolean;
   miniDockOpen: boolean;
   activeHostId: string;
   activeHostName?: string;

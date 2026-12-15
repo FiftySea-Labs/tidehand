@@ -246,6 +246,7 @@ export class ChannelProgressStream {
             ...(liveDriver.supportsStopButton !== false ? { stopToken: state.stopToken } : {}),
           });
           if (!handle || (!handle.messageId && !handle.streamId)) return;
+          if (state.finalized || !this.byRunId.has(state.runId)) return;
           state.handle = handle;
           state.lastEditAt = Date.now();
           state.lastSentPreview = preview;
@@ -500,7 +501,7 @@ export class ChannelProgressStream {
     }
 
     const liveChannel = this.options.getChannel(state.channelId);
-    const ownerUserId = liveChannel?.ownerUserId ?? state.ownerUserId;
+    const ownerUserId = liveChannel ? liveChannel.ownerUserId : state.ownerUserId;
     const isRequester = Boolean(state.requesterId) && action.operatorUserId === state.requesterId;
     const isOwner = Boolean(ownerUserId) && action.operatorUserId === ownerUserId;
     if (!isRequester && !isOwner) {

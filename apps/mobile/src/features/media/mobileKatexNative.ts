@@ -404,6 +404,193 @@ export function mathText(node: MathElement): string {
   return node.children.map((child) => (typeof child === 'string' ? child : mathText(child))).join('');
 }
 
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_RGB_COLOR_RE =
+  /^(rgb|rgba)\(\s*(\d{1,3})(%?)\s*,\s*(\d{1,3})(%?)\s*,\s*(\d{1,3})(%?)(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/i;
+const SAFE_CSS_NAMED_COLORS = new Set([
+  'aliceblue',
+  'antiquewhite',
+  'aqua',
+  'aquamarine',
+  'azure',
+  'beige',
+  'bisque',
+  'black',
+  'blanchedalmond',
+  'blue',
+  'blueviolet',
+  'brown',
+  'burlywood',
+  'cadetblue',
+  'chartreuse',
+  'chocolate',
+  'coral',
+  'cornflowerblue',
+  'cornsilk',
+  'crimson',
+  'cyan',
+  'darkblue',
+  'darkcyan',
+  'darkgoldenrod',
+  'darkgray',
+  'darkgreen',
+  'darkgrey',
+  'darkkhaki',
+  'darkmagenta',
+  'darkolivegreen',
+  'darkorange',
+  'darkorchid',
+  'darkred',
+  'darksalmon',
+  'darkseagreen',
+  'darkslateblue',
+  'darkslategray',
+  'darkslategrey',
+  'darkturquoise',
+  'darkviolet',
+  'deeppink',
+  'deepskyblue',
+  'dimgray',
+  'dimgrey',
+  'dodgerblue',
+  'firebrick',
+  'floralwhite',
+  'forestgreen',
+  'fuchsia',
+  'gainsboro',
+  'ghostwhite',
+  'gold',
+  'goldenrod',
+  'gray',
+  'green',
+  'greenyellow',
+  'grey',
+  'honeydew',
+  'hotpink',
+  'indianred',
+  'indigo',
+  'ivory',
+  'khaki',
+  'lavender',
+  'lavenderblush',
+  'lawngreen',
+  'lemonchiffon',
+  'lightblue',
+  'lightcoral',
+  'lightcyan',
+  'lightgoldenrodyellow',
+  'lightgray',
+  'lightgreen',
+  'lightgrey',
+  'lightpink',
+  'lightsalmon',
+  'lightseagreen',
+  'lightskyblue',
+  'lightslategray',
+  'lightslategrey',
+  'lightsteelblue',
+  'lightyellow',
+  'lime',
+  'limegreen',
+  'linen',
+  'magenta',
+  'maroon',
+  'mediumaquamarine',
+  'mediumblue',
+  'mediumorchid',
+  'mediumpurple',
+  'mediumseagreen',
+  'mediumslateblue',
+  'mediumspringgreen',
+  'mediumturquoise',
+  'mediumvioletred',
+  'midnightblue',
+  'mintcream',
+  'mistyrose',
+  'moccasin',
+  'navajowhite',
+  'navy',
+  'oldlace',
+  'olive',
+  'olivedrab',
+  'orange',
+  'orangered',
+  'orchid',
+  'palegoldenrod',
+  'palegreen',
+  'paleturquoise',
+  'palevioletred',
+  'papayawhip',
+  'peachpuff',
+  'peru',
+  'pink',
+  'plum',
+  'powderblue',
+  'purple',
+  'rebeccapurple',
+  'red',
+  'rosybrown',
+  'royalblue',
+  'saddlebrown',
+  'salmon',
+  'sandybrown',
+  'seagreen',
+  'seashell',
+  'sienna',
+  'silver',
+  'skyblue',
+  'slateblue',
+  'slategray',
+  'slategrey',
+  'snow',
+  'springgreen',
+  'steelblue',
+  'tan',
+  'teal',
+  'thistle',
+  'tomato',
+  'transparent',
+  'turquoise',
+  'violet',
+  'wheat',
+  'white',
+  'whitesmoke',
+  'yellow',
+  'yellowgreen',
+]);
+
+/**
+ * Validates a MathML `mathcolor` attribute against safe CSS color formats (hex, standard
+ * CSS named colors, and bounded RGB/RGBA functional notation) before passing it to React
+ * Native's `Text` color style. Returns `undefined` for malformed or unrecognized values.
+ */
+export function sanitizeKatexMathColor(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (SAFE_HEX_COLOR_RE.test(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (SAFE_CSS_NAMED_COLORS.has(lower)) return lower;
+  const rgbMatch = SAFE_RGB_COLOR_RE.exec(trimmed);
+  if (rgbMatch) {
+    const isRgba = rgbMatch[1]?.toLowerCase() === 'rgba';
+    const hasAlpha = rgbMatch[8] !== undefined;
+    if (isRgba !== hasAlpha) return undefined;
+    const channels: Array<[number, boolean]> = [
+      [Number(rgbMatch[2]), rgbMatch[3] === '%'],
+      [Number(rgbMatch[4]), rgbMatch[5] === '%'],
+      [Number(rgbMatch[6]), rgbMatch[7] === '%'],
+    ];
+    for (const [val, isPct] of channels) {
+      if (!Number.isInteger(val) || val < 0 || val > (isPct ? 100 : 255)) {
+        return undefined;
+      }
+    }
+    return trimmed;
+  }
+  return undefined;
+}
+
 export function mathLength(value: string | undefined): number {
   const match = /^([+-]?\d*\.?\d+)em$/u.exec(value?.trim() ?? '');
   return match?.[1] ? Number(match[1]) : 0;

@@ -90,6 +90,7 @@ export interface MermaidDiagramStore {
   handleHostMessage(message: MermaidHostInboundMessage): void;
   handleHostCrash(): void;
   handleHostDetached(): void;
+  handleHostSlotAvailability(available: boolean): void;
   handleRuntimeLoadError(error?: string): void;
   resetForTest(): void;
   getCacheSizeForTest(): number;
@@ -130,6 +131,7 @@ export function createMermaidDiagramStore(options?: {
   let hostMounted = false;
   let hostMountNonce = 0;
   let hostReady = false;
+  let hostSlotAvailable = true;
   let activeJob: QueuedJob | null = null;
   let bootCrashRetries = 0;
   let jobSeq = 0;
@@ -186,7 +188,8 @@ export function createMermaidDiagramStore(options?: {
     }
   }
 
-  function failAllPendingWithRuntimeError(error: string): void {
+  function failAllPendingWithRuntimeError(error: string, options?: { cacheFailure?: boolean }): void {
+    const cacheFailure = options?.cacheFailure ?? true;
     clearJobTimer();
     clearBootTimer();
     clearIdleTimer();
@@ -205,7 +208,9 @@ export function createMermaidDiagramStore(options?: {
     }
     for (const job of toFail) {
       inflightByKey.delete(job.cacheKey);
-      failedCache.set(job.cacheKey, error);
+      if (cacheFailure) {
+        failedCache.set(job.cacheKey, error);
+      }
       emitEntry(job.cacheKey);
       for (const resolve of job.resolvers) {
         resolve({ status: 'failed', error });
@@ -216,11 +221,12 @@ export function createMermaidDiagramStore(options?: {
 
   function startBootTimer(): void {
     clearBootTimer();
-    if (!hostMounted || hostReady) return;
+    if (!hostMounted || hostReady || !hostSlotAvailable) return;
     bootTimer = clock.setTimeout(() => {
       bootTimer = null;
-      if (!hostMounted || hostReady) return;
-      failAllPendingWithRuntimeError('MERMAID_HOST_BOOT_TIMEOUT');
+      if (!hostMounted || hostReady || !hostSlotAvailable) return;
+      // Treat boot timeouts as transient so retrying after foregrounding or slot recovery succeeds.
+      failAllPendingWithRuntimeError('MERMAID_HOST_BOOT_TIMEOUT', { cacheFailure: false });
     }, bootTimeoutMs);
   }
 
@@ -438,6 +444,7 @@ export function createMermaidDiagramStore(options?: {
         if (!hostMounted) return;
         clearBootTimer();
         bootCrashRetries = 0;
+        hostSlotAvailable = true;
         hostReady = true;
         if (activeJob !== null) {
           // Active job is awaiting retry after a host remount; re-emit to dispatch it.
@@ -544,6 +551,30 @@ export function createMermaidDiagramStore(options?: {
       emitHost();
     },
 
+    handleHostSlotAvailability(available: boolean): void {
+      if (hostSlotAvailable === available) return;
+      hostSlotAvailable = available;
+      if (!available) {
+        // Pause boot/job timers while Android slots are full or backgrounded.
+        clearJobTimer();
+        clearBootTimer();
+        if (hostReady || activeJob !== null) {
+          hostReady = false;
+          if (activeJob !== null) {
+            jobSeq += 1;
+            activeJob.payload = { ...activeJob.payload, jobId: `mmd-${jobSeq}` };
+            queue.unshift(activeJob);
+            activeJob = null;
+          }
+          emitHost();
+        }
+        return;
+      }
+      if (hostMounted && !hostReady && (queue.length > 0 || activeJob !== null)) {
+        startBootTimer();
+      }
+    },
+
     handleRuntimeLoadError(error = 'MERMAID_RUNTIME_UNAVAILABLE'): void {
       failAllPendingWithRuntimeError(error);
     },
@@ -559,6 +590,7 @@ export function createMermaidDiagramStore(options?: {
       hostMounted = false;
       hostMountNonce = 0;
       hostReady = false;
+      hostSlotAvailable = true;
       activeJob = null;
       bootCrashRetries = 0;
       jobSeq = 0;

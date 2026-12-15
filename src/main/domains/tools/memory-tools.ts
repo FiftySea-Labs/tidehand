@@ -322,6 +322,10 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
         {
           destinationOverride: 'BOT Memory',
           riskLevel: 'low',
+          extraDetails: {
+            requesterOnly: true,
+            hostOwnedConfirmation: true,
+          },
         },
       );
     }

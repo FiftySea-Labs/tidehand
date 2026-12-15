@@ -68,8 +68,7 @@ class TideHandComposerPasteView(
       return@OnReceiveContentListener payload
     }
     val split = payload.partition { item: ClipData.Item ->
-      val uri = item.uri
-      uri != null && "content".equals(uri.scheme, ignoreCase = true)
+      isSupportedContentUri(item.uri)
     }
     val mediaContent: ContentInfoCompat? = split.first
     val remaining: ContentInfoCompat? = split.second
@@ -148,13 +147,29 @@ class TideHandComposerPasteView(
     ViewCompat.setOnReceiveContentListener(existing, null, null)
   }
 
+  private fun isSupportedContentUri(uri: Uri?): Boolean {
+    if (uri == null || !"content".equals(uri.scheme, ignoreCase = true)) {
+      return false
+    }
+    val mimeType = try {
+      context.contentResolver.getType(uri)?.trim()?.lowercase()
+    } catch (_: Throwable) {
+      null
+    }
+    if (mimeType.isNullOrEmpty() || mimeType.startsWith("text/")) {
+      return false
+    }
+    return SUPPORTED_MIME_PREFIXES.any { prefix -> mimeType.startsWith(prefix) }
+  }
+
   private fun extractContentUris(info: ContentInfoCompat): List<Uri> {
     val clip = info.clip
-    val out = ArrayList<Uri>(clip.itemCount)
+    val out = ArrayList<Uri>(minOf(clip.itemCount, MAX_PASTE_ITEMS_PER_ACTION))
     for (i in 0 until clip.itemCount) {
+      if (out.size >= MAX_PASTE_ITEMS_PER_ACTION) break
       val uri = clip.getItemAt(i)?.uri
-      if (uri != null && "content".equals(uri.scheme, ignoreCase = true)) {
-        out.add(uri)
+      if (isSupportedContentUri(uri)) {
+        out.add(uri!!)
       }
     }
     return out
@@ -172,19 +187,41 @@ class TideHandComposerPasteView(
     } catch (_: Throwable) {
       // Fall back to generated name.
     }
+    val safeExt = fallbackExt.replace(Regex("[^A-Za-z0-9]"), "").ifEmpty { "bin" }
+    val generated = "pasted-${System.currentTimeMillis()}.$safeExt"
     val raw = displayName?.trim().orEmpty()
-    val safe = (if (raw.isNotEmpty()) raw else "pasted-${System.currentTimeMillis()}.$fallbackExt")
-      .replace(Regex("[^A-Za-z0-9._-]"), "_")
-    return if (safe.contains('.')) safe else "$safe.$fallbackExt"
+    if (
+      raw.isEmpty() ||
+      raw == "." ||
+      raw == ".." ||
+      raw.contains('/') ||
+      raw.contains('\\') ||
+      raw.contains('\u0000')
+    ) {
+      return generated
+    }
+    val safe = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    if (
+      safe.isEmpty() ||
+      safe == "." ||
+      safe == ".." ||
+      safe.startsWith(".") ||
+      safe.contains("..") ||
+      safe.all { it == '.' || it == '_' || it == '-' }
+    ) {
+      return generated
+    }
+    return if (safe.contains('.')) safe else "$safe.$safeExt"
   }
 
   private fun copyUrisInBackground(uris: List<Uri>, limitBytes: Long) {
+    val boundedUris = uris.take(MAX_PASTE_ITEMS_PER_ACTION)
     sharedIoExecutor.execute {
       val resolver = context.contentResolver
       val copied = ArrayList<Map<String, Any>>()
       var firstError: Map<String, Any>? = null
 
-      for (uri in uris) {
+      for (uri in boundedUris) {
         val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
         val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
           ?: if (mimeType.startsWith("image/")) "png" else "bin"
@@ -272,7 +309,9 @@ class TideHandComposerPasteView(
   }
 
   companion object {
+    private const val MAX_PASTE_ITEMS_PER_ACTION = 10
     private val SUPPORTED_MIME_TYPES = arrayOf("image/*", "video/*", "audio/*", "application/*")
+    private val SUPPORTED_MIME_PREFIXES = arrayOf("image/", "video/", "audio/", "application/")
     private const val STALE_TEMP_MAX_AGE_MS = 24L * 60L * 60L * 1000L
     private val stalePruneStarted = AtomicBoolean(false)
 

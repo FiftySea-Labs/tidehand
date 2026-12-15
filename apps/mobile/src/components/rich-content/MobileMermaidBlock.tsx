@@ -111,16 +111,26 @@ export const MobileMermaidBlock = React.memo(function MobileMermaidBlock(props: 
 
   useEffect(() => {
     if (parsed) return;
+    let cancelled = false;
     const syncState = () => {
-      setTier2State(sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg));
+      if (!cancelled) {
+        setTier2State(sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg));
+      }
     };
     syncState();
     const unsubscribe = sharedMermaidDiagramStore.subscribeEntry(cacheKey, syncState);
     const current = sharedMermaidDiagramStore.getEntryState(props.code, themeMode, surfaceBg);
     if (current.status === 'idle') {
-      void sharedMermaidDiagramStore.requestRender(props.code, themeMode, surfaceBg);
+      void sharedMermaidDiagramStore.requestRender(props.code, themeMode, surfaceBg).then((outcome) => {
+        if (!cancelled && outcome.status === 'failed') {
+          setTier2State(outcome);
+        }
+      });
     }
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [cacheKey, parsed, props.code, surfaceBg, themeMode]);
 
   const piePalette = useMemo(

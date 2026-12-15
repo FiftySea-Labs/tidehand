@@ -23,6 +23,8 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let visibleFlag = false;
+  let interactiveReqSeq = 0;
+  let pendingInteractive = false;
   const idleDelayMs = () => props.idleHideDelayMs ?? 3_000;
 
   function applyVisible(next: boolean) {
@@ -37,8 +39,32 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
     }
   }
 
+  // Keep local expanded state synchronized with main-process collapses (e.g. window blur or idle hide).
+  createEffect(
+    () => ({ remoteExpanded: props.state.islandExpanded, updatedAt: props.state.updatedAt }),
+    ({ remoteExpanded }) => {
+      if (pendingInteractive) return;
+      if (typeof remoteExpanded === 'boolean') {
+        setExpanded(remoteExpanded);
+      }
+    },
+  );
+
+  // Also collapse immediately on renderer window blur so subsequent hover never skips overlay.setInteractive(true).
+  const onWindowBlur = () => {
+    if (expanded()) {
+      setInteractiveState(false);
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur);
+  }
+
   onCleanup(() => {
     clearIdleTimer();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', onWindowBlur);
+    }
   });
 
   const hasActivity = createMemo(
@@ -76,14 +102,22 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
 
   function setInteractiveState(nextExpanded: boolean) {
     if (expanded() === nextExpanded) return;
+    const reqSeq = ++interactiveReqSeq;
+    pendingInteractive = true;
     setExpanded(nextExpanded);
     void invoke('overlay.setInteractive', {
       kind: 'island',
       interactive: nextExpanded,
       focusable: nextExpanded,
-    }).catch(() => {
-      // Ignore IPC errors in standalone renderer tests.
-    });
+    })
+      .catch(() => {
+        // Ignore IPC errors in standalone renderer tests.
+      })
+      .finally(() => {
+        if (reqSeq === interactiveReqSeq) {
+          pendingInteractive = false;
+        }
+      });
   }
 
   function focusMain(route?: string) {

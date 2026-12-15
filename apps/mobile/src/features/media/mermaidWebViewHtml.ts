@@ -230,6 +230,17 @@ export function buildMermaidOffscreenHostHtml(runtime: MermaidWebViewRuntime): s
       var fo = nodes[i];
       var parent = fo && fo.parentNode;
       if (!parent) continue;
+      if (typeof fo.querySelectorAll === "function") {
+        var ignored = fo.querySelectorAll("style,script");
+        if (ignored && ignored.length) {
+          for (var j = ignored.length - 1; j >= 0; j -= 1) {
+            var ign = ignored[j];
+            if (ign && ign.parentNode) {
+              ign.parentNode.removeChild(ign);
+            }
+          }
+        }
+      }
       var label = String(fo.textContent || "").replace(/\\s+/g, " ").trim();
       if (label && typeof document.createElementNS === "function") {
         var textEl = document.createElementNS("http://www.w3.org/2000/svg", "text");

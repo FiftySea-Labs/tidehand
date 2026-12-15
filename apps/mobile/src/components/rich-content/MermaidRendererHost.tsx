@@ -111,6 +111,7 @@ export const MermaidRendererHost = React.memo(function MermaidRendererHost() {
         onError={() => sharedMermaidDiagramStore.handleHostCrash()}
         onCrashFallback={() => sharedMermaidDiagramStore.handleHostCrash()}
         onSlotReleased={() => sharedMermaidDiagramStore.handleHostDetached()}
+        onSlotAvailabilityChange={(available) => sharedMermaidDiagramStore.handleHostSlotAvailability(available)}
         onShouldStartLoadWithRequest={(req) => isMermaidWebViewNavigationAllowed(req.url)}
         style={styles.webView}
       />

@@ -1,7 +1,13 @@
 import { deriveMessageTriggerMeta, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { HostError, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { canAccessSession, getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
+import {
+  canAccessBotMemory,
+  canAccessSession,
+  getBotGrantMode,
+  isMemoryStepLike,
+  type PrincipalAclPolicy,
+} from '../../remote/acl';
 import { listAllRunSteps } from '../../runtime/run-steps-history';
 import type { WorkspaceStore } from '../../storage/sqlite';
 import { lookupText } from '../common';
@@ -26,11 +32,23 @@ export interface BotSessionHistoryDeps {
   sessionMessages: (botId: string, sessionId: string) => Message[];
 }
 
-function projectRedactedWorkSteps(store: Store, botId: string, runId: string): SessionHistoryWorkStep[] {
+function projectRedactedWorkSteps(
+  store: Store,
+  botId: string,
+  runId: string,
+  canAccessMemory: boolean,
+): SessionHistoryWorkStep[] {
   const run = store.get<Run>(STORE_TABLES.runs, runId);
   if (!run || run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) return [];
   const { steps } = listAllRunSteps(store as WorkspaceStore, run, { limit: MAX_WORK_STEPS_PER_MESSAGE });
   return steps.map((step) => {
+    if (!canAccessMemory && isMemoryStepLike(step)) {
+      return {
+        name: step.name,
+        label: 'Memory',
+        status: step.status,
+      };
+    }
     const rawLabel = (step.label || step.name || 'tool').trim();
     const label = redactSecretTokens(rawLabel).replace(/\s+/g, ' ').slice(0, MAX_WORK_STEP_LABEL_CHARS);
     const rawSummary = step.summary ?? step.error;
@@ -215,6 +233,7 @@ export function readBotSessionHistory(
     workSteps?: SessionHistoryWorkStep[];
   }> = [];
   const includeWorkSteps = options?.includeWorkSteps === true;
+  const canAccessMemory = !options?.principalPolicy || canAccessBotMemory(options.principalPolicy, botId);
   const measureResponseBytes = (candidateMessages: typeof messages) =>
     Buffer.byteLength(
       JSON.stringify({
@@ -232,7 +251,7 @@ export function readBotSessionHistory(
     const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg)).slice(0, 4_000);
     const workSteps =
       includeWorkSteps && msg.role === 'assistant' && msg.runId
-        ? projectRedactedWorkSteps(deps.store, botId, msg.runId)
+        ? projectRedactedWorkSteps(deps.store, botId, msg.runId, canAccessMemory)
         : undefined;
     const item: (typeof messages)[number] = {
       id: msg.id,

@@ -1,4 +1,16 @@
-import { clampSpeechSpeed, type SpeechSynthesizeResult } from '../../../shared/speech';
+import type { SpeechSynthesizeResult } from '../../../shared/speech';
+
+const MIN_RELATIVE_PLAYBACK_RATE = 0.25;
+const MAX_RELATIVE_PLAYBACK_RATE = 4.0;
+
+/**
+ * Clamps a relative Web Audio playback rate ratio (`targetSpeed / synthesizedSpeed`)
+ * to `[0.25, 4.0]` so speed changes across the full `[0.75x, 2.0x]` range never distort.
+ */
+export function clampRelativePlaybackRate(rate: number): number {
+  if (!Number.isFinite(rate) || rate <= 0) return 1.0;
+  return Math.max(MIN_RELATIVE_PLAYBACK_RATE, Math.min(MAX_RELATIVE_PLAYBACK_RATE, rate));
+}
 
 /**
  * Decodes base64 audio bytes into a `Uint8Array`.
@@ -55,10 +67,11 @@ export interface SpeechWebAudioSession {
 
 /**
  * Lightweight Web Audio `AudioContext` + `AudioBufferSourceNode` wrapper supporting
- * instantaneous `suspend()` / `resume()` pause and live playback-rate changes (`0.75x–2.0x`).
+ * instantaneous `suspend()` / `resume()` pause and live relative playback-rate changes (`0.25x–4.0x`).
  */
 export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSession {
   let activeSource: AudioBufferSourceNode | null = null;
+  let isPaused = false;
   let disposed = false;
 
   function stopSource() {
@@ -83,7 +96,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
       stopSource();
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.playbackRate.value = clampSpeechSpeed(playbackRate);
+      source.playbackRate.value = clampRelativePlaybackRate(playbackRate);
       source.connect(ctx.destination);
       source.onended = () => {
         if (activeSource === source) {
@@ -92,7 +105,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
         }
       };
       activeSource = source;
-      if (ctx.state === 'suspended') {
+      if (!isPaused && ctx.state === 'suspended') {
         void ctx.resume().catch(() => {
           // Best-effort resume before starting playback.
         });
@@ -101,26 +114,32 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
     },
     setPlaybackRate(rate) {
       if (activeSource) {
-        activeSource.playbackRate.value = clampSpeechSpeed(rate);
+        activeSource.playbackRate.value = clampRelativePlaybackRate(rate);
       }
     },
     async pause() {
-      if (disposed || ctx.state !== 'running') return;
+      if (disposed) return;
+      isPaused = true;
+      if (ctx.state !== 'running') return;
       await ctx.suspend().catch(() => {
         // Ignore suspend failures on closed audio contexts.
       });
     },
     async resume() {
-      if (disposed || ctx.state !== 'suspended') return;
+      if (disposed) return;
+      isPaused = false;
+      if (ctx.state !== 'suspended') return;
       await ctx.resume().catch(() => {
         // Ignore resume failures on closed audio contexts.
       });
     },
     stop() {
+      isPaused = false;
       stopSource();
     },
     dispose() {
       disposed = true;
+      isPaused = false;
       stopSource();
       void ctx.close().catch(() => {
         // Best-effort AudioContext teardown.
