@@ -231,6 +231,7 @@ export function buildA2uiSurface(messages: A2uiRecord[], fallbackSurfaceId = 'su
       if (typeof compEnvelope.surfaceId === 'string' && compEnvelope.surfaceId.trim()) {
         surfaceId = compEnvelope.surfaceId.trim();
       }
+      if (typeof compEnvelope.title === 'string' && compEnvelope.title.trim()) title = compEnvelope.title.trim();
       if (typeof compEnvelope.root === 'string' && compEnvelope.root.trim()) rootId = compEnvelope.root.trim();
       if (Array.isArray(compEnvelope.components)) {
         for (const item of compEnvelope.components) {

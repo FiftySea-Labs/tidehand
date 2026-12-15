@@ -82,13 +82,17 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     [block, fallbackSubmitLabel],
   );
   const blockIdKey = typeof block.id === 'string' ? block.id : '';
-  const persistedSubmittedAction = block.submittedAction as { name?: unknown; summary?: unknown } | undefined;
+  const persistedSubmittedAction = block.submittedAction as
+    | { name?: unknown; actionLabel?: unknown; summary?: unknown }
+    | undefined;
   const persistedSubmittedLabel =
-    typeof persistedSubmittedAction?.summary === 'string' && persistedSubmittedAction.summary.trim()
-      ? persistedSubmittedAction.summary.trim()
-      : typeof persistedSubmittedAction?.name === 'string' && persistedSubmittedAction.name.trim()
-        ? persistedSubmittedAction.name.trim()
-        : null;
+    typeof persistedSubmittedAction?.actionLabel === 'string' && persistedSubmittedAction.actionLabel.trim()
+      ? persistedSubmittedAction.actionLabel.trim()
+      : typeof persistedSubmittedAction?.summary === 'string' && persistedSubmittedAction.summary.trim()
+        ? persistedSubmittedAction.summary.trim()
+        : typeof persistedSubmittedAction?.name === 'string' && persistedSubmittedAction.name.trim()
+          ? persistedSubmittedAction.name.trim()
+          : null;
 
   const persistedDismissed = typeof block.dismissedAt === 'number' && Number.isFinite(block.dismissedAt);
   const isInlineMarkdownBlock = blockIdKey.startsWith('md-a2ui-');
@@ -320,7 +324,12 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       }
     }
 
-    const { values: resolvedContext, summary } = buildMobileA2uiSubmission(a2uiSpec, act, fieldValues);
+    const {
+      values: resolvedContext,
+      summary,
+      displayText,
+      cardAction,
+    } = buildMobileA2uiSubmission(a2uiSpec, act, fieldValues, language);
 
     const activeBlockKey = blockIdKey;
     setSubmitError(null);
@@ -331,8 +340,11 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         surfaceId: a2uiSpec.surfaceId,
         sourceComponentId: act.sourceComponentId,
         actionName: act.name,
+        actionLabel: cardAction.actionLabel,
         values: resolvedContext,
         summary,
+        displayText,
+        cardAction,
         runId: props.runId,
         messageId: props.messageId,
         botId: props.botId,
@@ -341,7 +353,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         groupSessionId: props.groupSessionId,
       });
       if (prevBlockIdRef.current === activeBlockKey) {
-        setSubmittedLabel(summary);
+        setSubmittedLabel(cardAction.actionLabel);
       }
     } catch (err) {
       if (prevBlockIdRef.current === activeBlockKey) {

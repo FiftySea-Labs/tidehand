@@ -7,6 +7,7 @@
  * rejecting ambiguous hand-typed names rather than broadcasting silently.
  */
 
+import { formatCardActionPromptContent, type MessageCardActionMeta } from '@tidehand/remote-protocol';
 import {
   formatMentionToken,
   parseMentionTokens,
@@ -163,15 +164,18 @@ export function formatGroupTranscriptJsonlRow(msg: {
   seq: number;
   sender: { kind: 'user' | 'bot' | 'system'; displayName: string; botId?: string };
   text: string;
+  cardAction?: MessageCardActionMeta;
   replyToMessageId?: string;
   createdAt: number;
 }): string {
+  const rendered = renderMentionDisplayText(msg.text);
+  const promptText = msg.cardAction ? formatCardActionPromptContent(rendered, msg.cardAction) : rendered;
   return JSON.stringify({
     seq: msg.seq,
     senderKind: msg.sender.kind,
     senderName: msg.sender.displayName,
     ...(msg.sender.botId ? { botId: msg.sender.botId } : {}),
     ...(msg.replyToMessageId ? { replyTo: msg.replyToMessageId } : {}),
-    text: neutralizeGroupFence(renderMentionDisplayText(msg.text)),
+    text: neutralizeGroupFence(promptText),
   });
 }

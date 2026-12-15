@@ -70,7 +70,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
   }, []);
 
   const handleCopy = useCallback(async () => {
-    const clean = formatMobileMessageShareText(rawText);
+    const clean = formatMobileMessageShareText(rawText, language);
     if (!clean) return;
     try {
       await Clipboard.setStringAsync(clean);
@@ -92,7 +92,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
     } catch {
       // Best-effort clipboard write; leave icon in default state on failure.
     }
-  }, [props.onCopied, rawText]);
+  }, [language, props.onCopied, rawText]);
 
   const handleShare = useCallback(async () => {
     if (Platform.OS === 'ios') {
@@ -105,7 +105,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       return;
     }
     if (sharingRef.current) return;
-    const clean = formatMobileMessageShareText(rawText);
+    const clean = formatMobileMessageShareText(rawText, language);
     if (!clean) return;
     sharingRef.current = true;
     try {
@@ -117,7 +117,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
     } finally {
       sharingRef.current = false;
     }
-  }, [props.onShare, props.onShareError, rawText, shareTitle]);
+  }, [language, props.onShare, props.onShareError, rawText, shareTitle]);
 
   const handleActionPress = useCallback(
     (action: MessageActionBarActionKind) => {

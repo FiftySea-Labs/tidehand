@@ -1,4 +1,12 @@
 import { renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
+import {
+  formatCardActionPromptContent,
+  formatCardActionSingleLineSummary,
+  normalizeMessageCardActionMeta,
+  resolveUserMessageCardActionView,
+  type MessageCardActionMeta,
+} from '@tidehand/remote-protocol';
+import { digest } from './common';
 import { HostError, type Data, type Item, type PromptPart, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { CapabilitySnapshot } from '../capabilities/registry';
@@ -377,6 +385,7 @@ export function renderGroupUserMessageWithAttachments(params: {
   transcriptLines: string[];
   siblingNames: string[];
   rawInstruction: string;
+  cardAction?: MessageCardActionMeta;
   replyPreview?: string;
   referencedContextBlock?: string;
   turnContextSections: TurnContextSection[];
@@ -632,6 +641,7 @@ export function composeGroupTurnUserMessage(params: {
   transcriptLines: readonly string[];
   siblingNames: readonly string[];
   rawInstruction: string;
+  cardAction?: MessageCardActionMeta;
   replyPreview?: string;
   referencedContextBlock?: string;
   turnContextSections: readonly TurnContextSection[];
@@ -652,7 +662,10 @@ export function composeGroupTurnUserMessage(params: {
       `Note: Other members (${params.siblingNames.join(', ')}) are answering this same request independently in parallel. Provide your own independent perspective from your role.`,
     );
   }
-  const cleanInstruction = renderMentionDisplayText(params.rawInstruction);
+  const renderedInstruction = renderMentionDisplayText(params.rawInstruction);
+  const cleanInstruction = params.cardAction
+    ? formatCardActionPromptContent(renderedInstruction, params.cardAction)
+    : renderedInstruction;
   if (params.replyPreview?.trim()) {
     userSections.push(`Replying to earlier message: "${params.replyPreview.trim()}"`);
   }
@@ -775,4 +788,68 @@ export function buildGroupRosterLines(params: {
     const brief = (m.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
     return brief ? `- ${m.name}${leadTag}${grpTag}${selfTag}: ${brief}` : `- ${m.name}${leadTag}${grpTag}${selfTag}`;
   });
+}
+
+export function parseGroupSendInputs(input: Data): {
+  cardAction?: MessageCardActionMeta;
+  attachmentIds: string[];
+} {
+  return {
+    cardAction: normalizeMessageCardActionMeta(input.cardAction) ?? undefined,
+    attachmentIds: Array.isArray(input.attachmentIds)
+      ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : [],
+  };
+}
+
+export function resolveTriggerCardAction(
+  triggerMessage: Pick<GroupMessage, 'cardAction'> | undefined,
+  runInput: Data | undefined,
+): MessageCardActionMeta | undefined {
+  return triggerMessage?.cardAction ?? normalizeMessageCardActionMeta(runInput?.cardAction) ?? undefined;
+}
+
+export function buildGroupSendFingerprint(params: {
+  groupSessionId: string;
+  rawText: string;
+  replyToMessageId?: string;
+  attachmentIds: readonly string[];
+  cardAction?: MessageCardActionMeta;
+}): string {
+  return digest({
+    groupSessionId: params.groupSessionId,
+    rawText: params.rawText,
+    replyToMessageId: params.replyToMessageId,
+    attachmentIds: params.attachmentIds,
+    ...(params.cardAction
+      ? {
+          cardAction: {
+            surfaceId: params.cardAction.surfaceId,
+            sourceComponentId: params.cardAction.sourceComponentId,
+            actionName: params.cardAction.actionName,
+            context: params.cardAction.context,
+          },
+        }
+      : {}),
+  });
+}
+
+export function resolveGroupReplyTarget(
+  store: Store,
+  groupChatId: string,
+  groupSessionId: string,
+  replyToMessageId: string | undefined,
+): { replyTargetMessage?: GroupMessage; replyPreview?: string } {
+  if (!replyToMessageId) return {};
+  const found = store.get<GroupMessage>(STORE_TABLES.group_messages, replyToMessageId);
+  if (!found || found.groupChatId !== groupChatId || found.groupSessionId !== groupSessionId) return {};
+  return { replyTargetMessage: found, replyPreview: buildGroupMessageReplyPreview(found) };
+}
+
+export function buildGroupMessageReplyPreview(found: Pick<GroupMessage, 'text' | 'cardAction'>): string {
+  const foundCard = resolveUserMessageCardActionView(found);
+  const snippet = foundCard
+    ? formatCardActionSingleLineSummary(foundCard, { includeCardTitle: true }).replace(/\s+/g, ' ').trim()
+    : renderMentionDisplayText(found.text).replace(/\s+/g, ' ').trim();
+  return snippet.slice(0, 120) + (snippet.length > 120 ? '…' : '');
 }

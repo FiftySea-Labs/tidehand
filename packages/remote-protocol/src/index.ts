@@ -1,5 +1,6 @@
 export * from './types';
 export * from './a2ui';
+export * from './a2ui-action-message';
 export * from './artifact-sandbox';
 export * from './attention-presentation';
 export * from './attention-lineage';

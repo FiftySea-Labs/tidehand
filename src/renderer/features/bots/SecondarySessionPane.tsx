@@ -15,7 +15,13 @@ import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading } from '../../ui/live';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
+import {
+  collectA2uiBlocksFromMessages,
+  ensureCardActionMeta,
+  formatCardActionDisplayText,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../shared/execution/a2ui';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../shared/execution/failedTurnRecovery';
 import { persistFailedTurnDismiss } from './page/dismissFailedBotTurn';
@@ -415,15 +421,33 @@ export function SecondarySessionPane(props: {
     );
   }
 
-  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  const sessionA2uiBlocks = createMemo(() =>
+    collectA2uiBlocksFromMessages(
+      unifiedItems().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
+    ),
+  );
+
+  async function handleA2uiAction(
+    messageId: string,
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) {
     if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
     if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
-    const payload = formatA2uiActionMessage(summary, act);
+    const effectiveCardAction = ensureCardActionMeta(act, summary, cardAction);
+    const payloadText = displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
     await invoke('conversations.send', {
       botId: props.bot.id,
       sessionId: props.sessionId,
       requestId: requestId(),
-      text: payload,
+      text: payloadText,
+      cardAction: effectiveCardAction,
     });
     scrollController.pinToBottom();
     if (!blockId.startsWith('md-a2ui-')) {
@@ -433,6 +457,7 @@ export function SecondarySessionPane(props: {
         messageId,
         blockId,
         actionName: act.name,
+        actionLabel: effectiveCardAction.actionLabel,
         summary,
         values: act.context,
       }).catch(() => {});
@@ -494,6 +519,7 @@ export function SecondarySessionPane(props: {
                     sessionId={props.sessionId}
                     onSelectSession={props.onSelectSession}
                     message={item().message}
+                    sessionA2uiBlocks={sessionA2uiBlocks()}
                     run={item().run}
                     streaming={item().streaming}
                     settledFromStream={item().settledFromStream}
@@ -662,6 +688,7 @@ export function SecondarySessionPane(props: {
           });
         }}
         replyTo={replyTo()}
+        surfaceBlocks={sessionA2uiBlocks()}
         onClearReply={() => setReplyTo(undefined)}
         onSend={send}
         onSteer={steer}

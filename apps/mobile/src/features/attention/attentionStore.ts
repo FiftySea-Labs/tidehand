@@ -1,3 +1,4 @@
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import {
   ARTIFACT_EGRESS_GUARD_BODY,
   ARTIFACT_SANDBOX_CSP,
@@ -5,15 +6,20 @@ import {
   buildSandboxedArtifactDocument,
   extractBindingPath,
   formatA2uiActionMessage,
+  formatCardActionDisplayText,
   getPointer,
   isHighRiskAttentionDetails,
   orderedSurfaceComponents,
   RemoteProtocolError,
+  resolveA2uiSurfaceSubmission,
   resolveActionPayload,
   resolveBoundValue,
+  resolveExplicitCardSubmission,
   setPointer,
   type A2uiRecord,
+  type A2uiSurfaceState,
   type AttentionFullPayloadResponse,
+  type MessageCardActionMeta,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 
@@ -36,6 +42,7 @@ export interface A2uiSurfaceActionInput {
   surfaceId?: string;
   sourceComponentId?: string;
   actionName?: string;
+  actionLabel?: string;
   actionId?: string;
   runId?: string;
   messageId?: string;
@@ -46,6 +53,8 @@ export interface A2uiSurfaceActionInput {
   values?: Record<string, unknown>;
   payload?: Record<string, unknown>;
   summary?: string;
+  displayText?: string;
+  cardAction?: MessageCardActionMeta;
   dismiss?: boolean;
   requestId?: string;
 }
@@ -95,7 +104,33 @@ export interface MobileA2uiCardSpec {
   initialValues: Record<string, unknown>;
   /** Initial folded A2UI surface data model for pointer-aware action context evaluation. */
   dataModel?: Record<string, unknown>;
+  /** Full folded A2UI surface state for shared label-aware submission formatting. */
+  surfaceState?: A2uiSurfaceState;
   isStructured: boolean;
+}
+
+/**
+ * Resolves the clean human-readable message text and structured `MessageCardActionMeta`
+ * payload sent over `conversations.send` / `groupChats.send` for a mobile A2UI action.
+ */
+export function resolveMobileA2uiSendPayload(
+  input: A2uiSurfaceActionInput,
+  locale?: string,
+): { text: string; cardAction: MessageCardActionMeta } {
+  const actionName = input.actionName ?? input.actionId ?? 'submit';
+  const context = input.values ?? input.payload ?? {};
+  const cardAction: MessageCardActionMeta = input.cardAction ?? {
+    version: 1,
+    kind: 'a2ui',
+    surfaceId: input.surfaceId ?? input.blockId ?? 'surface-1',
+    sourceComponentId: input.sourceComponentId ?? actionName,
+    actionName,
+    actionLabel: input.actionLabel?.trim() || input.summary?.trim() || actionName,
+    ...(Object.keys(context).length > 0 ? { context } : {}),
+    submittedAt: new Date().toISOString(),
+  };
+  const text = input.displayText?.trim() || formatCardActionDisplayText(cardAction, { locale });
+  return { text, cardAction };
 }
 
 /**
@@ -357,6 +392,7 @@ export function extractMobileA2uiCardSpec(
               ],
         initialValues,
         dataModel: surface.dataModel,
+        surfaceState: surface,
         isStructured: true,
       };
     }
@@ -430,7 +466,8 @@ export function buildMobileA2uiSubmission(
   spec: MobileA2uiCardSpec,
   action: MobileA2uiAction,
   fieldValues: Record<string, unknown>,
-): { values: Record<string, unknown>; summary: string } {
+  locale?: string,
+): { values: Record<string, unknown>; summary: string; displayText: string; cardAction: MessageCardActionMeta } {
   const values: Record<string, unknown> = {};
   let liveModel: Record<string, unknown> = { ...(spec.dataModel ?? {}) };
   for (const f of spec.fields) {
@@ -444,16 +481,54 @@ export function buildMobileA2uiSubmission(
     if (Array.isArray(clean) && clean.length === 0) continue;
     values[f.id] = clean;
   }
+
+  if (spec.surfaceState) {
+    const actionSpec =
+      action.rawActionSpec && typeof action.rawActionSpec === 'object' ? action.rawActionSpec : { name: action.name };
+    const buttonNode = spec.surfaceState.components.get(action.sourceComponentId);
+    const resolved = resolveA2uiSurfaceSubmission({
+      surface: spec.surfaceState,
+      buttonNode,
+      actionSpec,
+      sourceComponentId: action.sourceComponentId,
+      model: liveModel,
+      fallbackActionLabel: action.label,
+      options: createCardActionDisplayOptions(locale),
+    });
+    return {
+      values: resolved.action.context,
+      summary: resolved.summary,
+      displayText: resolved.displayText,
+      cardAction: resolved.cardAction,
+    };
+  }
+
   const resolvedContext =
     action.rawActionSpec && Object.hasOwn(action.rawActionSpec, 'context')
       ? resolveActionPayload(action.rawActionSpec, spec.surfaceId, action.sourceComponentId, liveModel).context
       : values;
-  const entries = Object.entries(resolvedContext)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
-    .slice(0, 6)
-    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
-  const summary = entries.length ? `${action.name} (${entries.join(', ')})` : action.label || action.name;
-  return { values: resolvedContext, summary };
+  const resolved = resolveExplicitCardSubmission({
+    surfaceId: spec.surfaceId,
+    cardTitle: spec.title,
+    sourceComponentId: action.sourceComponentId,
+    actionName: action.name,
+    actionLabel: action.label,
+    fields: spec.fields.map((f) => ({
+      id: f.id,
+      label: f.label,
+      kind: f.kind,
+      options: f.options,
+      initialValue: spec.initialValues[f.id],
+    })),
+    context: resolvedContext,
+    options: createCardActionDisplayOptions(locale),
+  });
+  return {
+    values: resolvedContext,
+    summary: resolved.summary,
+    displayText: resolved.displayText,
+    cardAction: resolved.cardAction,
+  };
 }
 
 /** Strict zero-egress CSP shared with Desktop `artifact-sandbox.ts` via `@tidehand/remote-protocol`. */
@@ -697,6 +772,7 @@ export function createAttentionController(
       const blockId = input.blockId ?? input.surfaceId ?? '';
       const isDismiss = typeof input.dismiss === 'boolean';
       const actionName = isDismiss ? undefined : (input.actionName ?? input.actionId ?? 'submit');
+      const actionLabel = isDismiss ? undefined : (input.actionLabel ?? input.cardAction?.actionLabel);
       const values = input.values ?? input.payload;
       return client.invoke<{
         runId?: string;
@@ -710,6 +786,7 @@ export function createAttentionController(
       }>('mcpApps.recordA2uiAction', {
         blockId,
         ...(actionName ? { actionName } : {}),
+        ...(actionLabel ? { actionLabel } : {}),
         ...(input.surfaceId ? { surfaceId: input.surfaceId } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),

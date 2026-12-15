@@ -3,7 +3,12 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
-import type { MobileLocationSnapshot, RemoteRpcClient, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import type {
+  MessageCardActionMeta,
+  MobileLocationSnapshot,
+  RemoteRpcClient,
+  WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
 import type {
   createBotChatController,
   MobileBotSummary,
@@ -661,6 +666,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             attachmentIds: entry.attachmentIds,
             ...(clientContext ? { clientContext } : {}),
             contextRefs: entry.contextRefs,
+            ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
             requestId: entry.clientRequestId,
           });
           // Skip run registration / refresh if the entry was cancelled or host cleared mid-flight.
@@ -710,6 +716,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       attachmentPreviews?: MobileChatAttachment[],
       location?: MobileLocationSnapshot,
       contextRefs?: StructuredContextRef[],
+      cardAction?: MessageCardActionMeta,
     ) => {
       const ctrl = chatCtrlRef.current;
       const activeRpc = getActiveRpc();
@@ -727,6 +734,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           attachmentPreviews,
           ...(location ? { location } : {}),
           contextRefs,
+          ...(cardAction ? { cardAction } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         return;
@@ -743,6 +751,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           attachmentPreviews,
           ...(location ? { location } : {}),
           contextRefs,
+          ...(cardAction ? { cardAction } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         void flushHostOutbox(hostId);
@@ -760,6 +769,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         attachmentIds,
         ...(attachmentPreviews?.length ? { attachments: attachmentPreviews } : {}),
         ...(location ? { location } : {}),
+        ...(cardAction ? { cardAction } : {}),
       };
       const localUriById = new Map(
         (attachmentPreviews ?? []).filter((a) => Boolean(a.id && a.localUri)).map((a) => [a.id, a.localUri!]),
@@ -792,6 +802,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           attachmentIds,
           ...(clientContext ? { clientContext } : {}),
           contextRefs,
+          ...(cardAction ? { cardAction } : {}),
         });
       } catch (err) {
         if (hostId && isTransientOutboxError(err)) {
@@ -805,6 +816,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             attachmentPreviews,
             ...(location ? { location } : {}),
             contextRefs,
+            ...(cardAction ? { cardAction } : {}),
             createdAt: optimistic.createdAt,
           });
           setMessagesBySession((prev) => ({

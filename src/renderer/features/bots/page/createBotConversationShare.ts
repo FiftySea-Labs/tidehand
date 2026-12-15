@@ -1,4 +1,5 @@
-import { formatLocalizedSystemNotice } from '@tidehand/i18n';
+import { createCardActionDisplayOptions, formatLocalizedSystemNotice } from '@tidehand/i18n';
+import { collectA2uiBlocksFromMessages, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { type Accessor, createMemo } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { activeRunStatuses } from '../../../app/host';
@@ -39,11 +40,17 @@ export function createBotConversationShare(options: {
     const bot = options.bot();
     const lang = language();
     const userLabel = t('common.turnNav.you');
+    const transcript = options.transcript();
+    const surfaceBlocks = collectA2uiBlocksFromMessages(transcript);
+    const cardDisplayOpts = { ...createCardActionDisplayOptions(lang), surfaceBlocks };
     const out: DesktopShareableMessage[] = [];
-    for (const msg of options.transcript()) {
+    for (const msg of transcript) {
       if (msg.role !== 'user' && msg.role !== 'assistant') continue;
       if (msg.kind === 'compaction' || msg.kind === 'delegation_result') continue;
-      const text = msg.role === 'assistant' ? formatLocalizedSystemNotice(msg.text, msg.systemNotice, lang) : msg.text;
+      const text =
+        msg.role === 'assistant'
+          ? formatLocalizedSystemNotice(msg.text, msg.systemNotice, lang)
+          : resolveUserMessagePlainDisplayText(msg, cardDisplayOpts);
       if (!text.trim() && !msg.attachments?.length) continue;
       out.push({
         id: msg.id,

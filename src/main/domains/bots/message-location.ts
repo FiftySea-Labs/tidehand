@@ -1,6 +1,11 @@
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
+  formatCardActionPromptContent,
+  formatCardActionSingleLineSummary,
+  normalizeMessageCardActionMeta,
   normalizeMobileClientContext,
+  resolveUserMessageCardActionView,
+  type MessageCardActionMeta,
   type MobileClientContext,
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
@@ -70,7 +75,15 @@ export function resolveRunTurnInstruction(params: {
   }
   const normalized = optionalText(params.instruction, 'instruction', MAX_CONVERSATION_MESSAGE_CHARS);
   if (normalized) {
-    return renderMentionDisplayText(normalized);
+    const rendered = renderMentionDisplayText(normalized);
+    const cardAction =
+      normalizeMessageCardActionMeta(params.input.cardAction) ??
+      (typeof params.input.messageId === 'string'
+        ? normalizeMessageCardActionMeta(
+            params.store.get<Message>(STORE_TABLES.messages, params.input.messageId)?.cardAction,
+          )
+        : null);
+    return cardAction ? formatCardActionPromptContent(rendered, cardAction) : rendered;
   }
   const hasPrivateLocation =
     params.session.visibility !== 'shared' &&
@@ -114,7 +127,16 @@ export function buildMobileTurnContextSection(params: {
  * Formats a concise reply preview string from a quoted message, falling back to its
  * attached location label when quoting a location-only message.
  */
-export function buildMessageReplyPreview(target: Pick<Message, 'text' | 'location'>): string | undefined {
+export function buildMessageReplyPreview(
+  target: Pick<Message, 'text' | 'location' | 'cardAction'>,
+): string | undefined {
+  const cardAction = resolveUserMessageCardActionView(target);
+  if (cardAction) {
+    const summary = formatCardActionSingleLineSummary(cardAction, { includeCardTitle: true })
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (summary) return summary.slice(0, 180);
+  }
   const previewSource = renderMentionDisplayText(target.text).replace(/\s+/g, ' ').trim();
   return (previewSource || target.location?.label || '').slice(0, 180) || undefined;
 }
@@ -130,6 +152,10 @@ export interface ResolvedSendMobileLocation {
  * Parses untrusted mobile `clientContext` on `conversations.send` when coming from
  * a non-retry mobile origin, extracting the validated location snapshot.
  */
+export function parseIncomingCardAction(input: Data, retryInput: Data | undefined): MessageCardActionMeta | undefined {
+  return normalizeMessageCardActionMeta(retryInput ? retryInput.cardAction : input.cardAction) ?? undefined;
+}
+
 export function parseIncomingMobileClientContext(
   input: Data,
   explicitOrigin: Data | undefined,
@@ -177,6 +203,7 @@ export function buildConversationSendFingerprint(params: {
   rawAttachments: readonly string[];
   contextRefs: readonly unknown[];
   attachedLocation?: MobileLocationSnapshot;
+  cardAction?: MessageCardActionMeta;
   replyToMessageId?: string;
 }): string {
   const locationFingerprint = buildLocationFingerprintMeta(params.attachedLocation);
@@ -189,6 +216,16 @@ export function buildConversationSendFingerprint(params: {
     rawAttachments: params.rawAttachments,
     ...(params.contextRefs.length ? { contextRefs: params.contextRefs } : {}),
     ...(locationFingerprint ? { location: locationFingerprint } : {}),
+    ...(params.cardAction
+      ? {
+          cardAction: {
+            surfaceId: params.cardAction.surfaceId,
+            sourceComponentId: params.cardAction.sourceComponentId,
+            actionName: params.cardAction.actionName,
+            context: params.cardAction.context,
+          },
+        }
+      : {}),
     replyToMessageId: params.replyToMessageId,
   });
 }

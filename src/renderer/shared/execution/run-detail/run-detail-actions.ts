@@ -1,6 +1,11 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import type { Run } from '../../../../shared/host';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../a2ui';
+import {
+  ensureCardActionMeta,
+  formatCardActionDisplayText,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../a2ui';
 
 export type RunDetailInvoker = <T = unknown>(action: string, input?: Record<string, unknown>) => Promise<T>;
 
@@ -92,11 +97,14 @@ export async function dispatchRunA2uiAction(params: {
   act: A2uiUserAction;
   summary: string;
   blockId: string;
+  cardAction?: MessageCardActionMeta;
+  displayText?: string;
   requestId: string;
   invoke: RunDetailInvoker;
 }): Promise<{ kind: 'group' | 'bot'; receipt: DispatchedRunA2uiReceipt } | { kind: 'recorded' }> {
   const { run, executorName, targetNamesById, act, summary, blockId, requestId, invoke } = params;
-  const payload = formatA2uiActionMessage(summary, act);
+  const effectiveCardAction = ensureCardActionMeta(act, summary, params.cardAction);
+  const payloadText = params.displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
   const req = run.request;
 
   if (req.trigger === 'group_message' && req.target.groupChatId) {
@@ -106,13 +114,15 @@ export async function dispatchRunA2uiAction(params: {
       groupChatId,
       ...(groupSessionId ? { groupSessionId } : {}),
       requestId,
-      text: payload,
+      text: payloadText,
+      cardAction: effectiveCardAction,
     });
     if (!blockId.startsWith('md-a2ui-')) {
       await invoke('mcpApps.recordA2uiAction', {
         runId: run.id,
         blockId,
         actionName: act.name,
+        actionLabel: effectiveCardAction.actionLabel,
         summary,
         values: act.context,
       }).catch(() => {});
@@ -139,13 +149,15 @@ export async function dispatchRunA2uiAction(params: {
       botId,
       ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       requestId,
-      text: payload,
+      text: payloadText,
+      cardAction: effectiveCardAction,
     });
     if (!blockId.startsWith('md-a2ui-')) {
       await invoke('mcpApps.recordA2uiAction', {
         runId: run.id,
         blockId,
         actionName: act.name,
+        actionLabel: effectiveCardAction.actionLabel,
         summary,
         values: act.context,
       }).catch(() => {});
@@ -168,6 +180,7 @@ export async function dispatchRunA2uiAction(params: {
       runId: run.id,
       blockId,
       actionName: act.name,
+      actionLabel: effectiveCardAction.actionLabel,
       summary,
       values: act.context,
     });

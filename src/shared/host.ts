@@ -488,6 +488,7 @@ export type A2uiSurfaceBlock = {
   messages: Data[];
   submittedAction?: {
     name: string;
+    actionLabel?: string;
     submittedAt: number;
     summary?: string;
     values?: Record<string, unknown>;

@@ -1,4 +1,4 @@
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { HostError, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { canAccessSession, getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
@@ -88,6 +88,7 @@ export function searchBotSessionHistory(
         })
         .flatMap((row) => deps.sessionMessages(botId, row.id));
 
+  const lowerNeedle = needle.toLowerCase();
   const hits = rawCandidates
     .filter((msg) => {
       if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
@@ -95,6 +96,10 @@ export function searchBotSessionHistory(
       if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
       if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
       if (afterMs !== undefined && msg.createdAt < afterMs) return false;
+      if (lowerNeedle && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
+        const clean = resolveUserMessagePlainDisplayText(msg);
+        if (!clean.toLowerCase().includes(lowerNeedle)) return false;
+      }
       return true;
     })
     .sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq);
@@ -108,9 +113,8 @@ export function searchBotSessionHistory(
     excerpt: string;
   }> = [];
   let hasMore = hits.length > cap;
-  const lowerNeedle = needle.toLowerCase();
   for (const msg of hits.slice(0, cap)) {
-    const clean = redactSecretTokens(msg.text);
+    const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg));
     const pos = lowerNeedle ? clean.toLowerCase().indexOf(lowerNeedle) : -1;
     const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
     const excerpt = clean.slice(start, start + 420);
@@ -132,6 +136,34 @@ export function searchBotSessionHistory(
     results.push(item);
   }
   return { matches: results, hasMore };
+}
+
+/**
+ * Searches BOT conversation messages for `conversations.search`, filtering out legacy
+ * `[A2UI Action]` JSON false-positives and returning sanitized message text.
+ */
+export function searchBotConversationMessages(
+  store: Store,
+  botId: string,
+  query: string,
+  scope: ReadonlyMap<string, Session>,
+  sanitizeMessage: (session: Session, message: Message) => Message,
+): Array<{ session: Session | undefined; message: Message }> {
+  const lowerQuery = query.toLowerCase();
+  const out: Array<{ session: Session | undefined; message: Message }> = [];
+  for (const row of lookupText<Message>(store, 'messages', botId, query, 'text')) {
+    if (row.botId !== botId) continue;
+    const session = scope.get(row.sessionId);
+    if (!session) continue;
+    let message = sanitizeMessage(session, row);
+    if (message.role === 'user' && message.text.startsWith('[A2UI Action] ')) {
+      const cleanText = resolveUserMessagePlainDisplayText(message);
+      if (!cleanText.toLowerCase().includes(lowerQuery)) continue;
+      message = { ...message, text: cleanText };
+    }
+    out.push({ session, message });
+  }
+  return out;
 }
 
 /**
@@ -197,7 +229,7 @@ export function readBotSessionHistory(
     );
   let truncated = false;
   for (const msg of slice) {
-    const clean = redactSecretTokens(msg.text).slice(0, 4_000);
+    const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg)).slice(0, 4_000);
     const workSteps =
       includeWorkSteps && msg.role === 'assistant' && msg.runId
         ? projectRedactedWorkSteps(deps.store, botId, msg.runId)

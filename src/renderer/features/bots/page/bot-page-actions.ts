@@ -1,6 +1,14 @@
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import type { ModelSelection } from '../../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../../shared/image-annotation';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../../../shared/execution/a2ui';
+import {
+  collectA2uiBlocksFromMessages,
+  ensureCardActionMeta,
+  formatCardActionDisplayText,
+  resolveUserMessagePlainDisplayText,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../../shared/execution/a2ui';
 import { annotatedFileName, burnAnnotationsToPng } from '../../../shared/execution/annotation-burn-in';
 import type { ModelDirectory } from '../../settings/model-types';
 import type { AttachmentMeta } from '../live-types';
@@ -91,15 +99,19 @@ export async function dispatchBotA2uiAction(params: {
   act: A2uiUserAction;
   summary: string;
   blockId: string;
+  cardAction?: MessageCardActionMeta;
+  displayText?: string;
   requestId: string;
   invoke: HostInvoker;
 }): Promise<{ sessionId: string; runId: string }> {
-  const payload = formatA2uiActionMessage(params.summary, params.act);
+  const effectiveCardAction = ensureCardActionMeta(params.act, params.summary, params.cardAction);
+  const payloadText = params.displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
   const result = await params.invoke<{ sessionId: string; runId: string }>('conversations.send', {
     botId: params.botId,
     sessionId: params.sessionId,
     requestId: params.requestId,
-    text: payload,
+    text: payloadText,
+    cardAction: effectiveCardAction,
   });
   if (params.sessionId && !params.blockId.startsWith('md-a2ui-')) {
     void params
@@ -109,6 +121,7 @@ export async function dispatchBotA2uiAction(params: {
         messageId: params.messageId,
         blockId: params.blockId,
         actionName: params.act.name,
+        actionLabel: effectiveCardAction.actionLabel,
         summary: params.summary,
         values: params.act.context,
       })
@@ -167,4 +180,48 @@ export function beginSplitPaneResize(params: {
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onUp);
+}
+
+/**
+ * Extracts readable user input history strings from a BOT transcript, resolving
+ * structured or legacy A2UI card action submissions into plain display text.
+ */
+export function extractBotUserHistory(
+  transcript: ReadonlyArray<{ role: string; text: string; cardAction?: MessageCardActionMeta; uiBlocks?: unknown[] }>,
+  locale?: string,
+): string[] {
+  const blocks = collectA2uiBlocksFromMessages(transcript);
+  const displayOpts = { ...createCardActionDisplayOptions(locale), surfaceBlocks: blocks };
+  return [...transcript]
+    .reverse()
+    .filter((item) => item.role === 'user' && item.text.trim())
+    .map((item) => resolveUserMessagePlainDisplayText(item, displayOpts))
+    .filter(Boolean);
+}
+
+/**
+ * Finds message IDs in a BOT transcript matching an in-conversation search query,
+ * resolving user card-action messages to their readable display text.
+ */
+export function findBotTranscriptMatches(
+  transcript: ReadonlyArray<{
+    id: string;
+    role: string;
+    text: string;
+    cardAction?: MessageCardActionMeta;
+    uiBlocks?: unknown[];
+  }>,
+  rawQuery: string,
+  locale?: string,
+): string[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+  const blocks = collectA2uiBlocksFromMessages(transcript);
+  const displayOpts = { ...createCardActionDisplayOptions(locale), surfaceBlocks: blocks };
+  return transcript
+    .filter((msg) => {
+      const display = msg.role === 'user' ? resolveUserMessagePlainDisplayText(msg, displayOpts) : msg.text;
+      return display.toLowerCase().includes(q);
+    })
+    .map((msg) => msg.id);
 }

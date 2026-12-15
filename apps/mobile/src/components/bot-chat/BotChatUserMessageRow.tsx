@@ -7,7 +7,13 @@ import {
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
-import { buildOpenMapsActionForLocation } from '@tidehand/remote-protocol';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  buildOpenMapsActionForLocation,
+  resolveUserMessageCardActionView,
+  resolveUserMessagePlainDisplayText,
+  type A2uiSurfaceLookupBlock,
+} from '@tidehand/remote-protocol';
 import { executeMobileHandoffAction } from '../../features/actions/mobileActionExecutor';
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
@@ -18,6 +24,7 @@ import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
 import { MessageActionBar } from './MessageActionBar';
+import { MobileCardActionUserBubble } from './MobileCardActionUserBubble';
 import { OutboxMessageStatus } from './OutboxMessageStatus';
 import { ShareSelectableRow } from './ShareSelectableRow';
 
@@ -45,6 +52,7 @@ export interface BotChatUserMessageRowProps {
   onRetryOutboxMessage?: (entryId: string) => void;
   onCancelOutboxMessage?: (entryId: string) => void;
   shareSelection?: MobileShareSelectionState;
+  sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }
 
 /**
@@ -57,14 +65,38 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
 
-  const plainUserText = renderMentionDisplayText(msg.text);
-  const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
+  const cardActionMeta = useMemo(
+    () =>
+      resolveUserMessageCardActionView(msg, {
+        ...createCardActionDisplayOptions(language),
+        surfaceBlocks: props.sessionA2uiBlocks,
+      }),
+    [language, msg, props.sessionA2uiBlocks],
+  );
+  const resolvedPlainText = useMemo(
+    () =>
+      resolveUserMessagePlainDisplayText(msg, {
+        ...createCardActionDisplayOptions(language),
+        surfaceBlocks: props.sessionA2uiBlocks,
+      }),
+    [language, msg, props.sessionA2uiBlocks],
+  );
+  const plainUserText = renderMentionDisplayText(resolvedPlainText);
+  const foldInfo = cardActionMeta
+    ? {
+        shouldCollapse: false,
+        estimatedLines: 1,
+        clampLines: COLLAPSED_USER_LINES_MOBILE,
+        threshold: LONG_USER_LINES_MOBILE,
+      }
+    : shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
   const actualLines =
     measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
       ? Math.max(measuredUserLines, foldInfo.estimatedLines)
       : (measuredUserLines ?? foldInfo.estimatedLines);
   const canFoldUser =
-    measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
+    !cardActionMeta &&
+    (measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse);
   const isUserCollapsed = canFoldUser && !userExpanded;
 
   const { primary: primaryActions } = useMemo(
@@ -134,7 +166,14 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                   onOpenAttachment={props.onOpenAttachment}
                 />
               ) : null}
-              {msg.text.trim().length > 0 ? (
+              {cardActionMeta ? (
+                <MobileCardActionUserBubble
+                  meta={cardActionMeta}
+                  language={language}
+                  selectable={!isShareSelecting}
+                  isShareSelecting={isShareSelecting}
+                />
+              ) : msg.text.trim().length > 0 ? (
                 <>
                   <View style={styles.textWrap}>
                     {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
@@ -257,7 +296,7 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
           <MessageActionBar
             actions={primaryActions}
             align="right"
-            rawText={msg.text.trim() ? msg.text : (location?.label ?? '')}
+            rawText={resolvedPlainText.trim() ? resolvedPlainText : (location?.label ?? '')}
             language={language}
             testIDPrefix={`botUserAction.${msg.id}`}
             onCopied={props.onCopied}

@@ -4,7 +4,11 @@ import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostViews } from '../../../app/host';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
-import type { A2uiUserAction } from '../../../shared/execution/a2ui';
+import {
+  collectA2uiBlocksFromMessages,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../../shared/execution/a2ui';
 import type { ChatScrollController } from '../../../shared/execution/chat-scroll';
 import {
   jumpToVirtualizedMessage,
@@ -86,7 +90,14 @@ export interface BotTranscriptBodyProps {
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onInspectDiff: (cs: TurnChangeSetSummary, initialFile?: string) => void;
   onSideQuestion: (quote?: string) => void;
-  onA2uiAction: (messageId: string, act: A2uiUserAction, summary: string, blockId: string) => Promise<void>;
+  onA2uiAction: (
+    messageId: string,
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) => Promise<void>;
   onSendMessage: (text: string) => void;
   onOpenMemoryPanel?: () => void;
   onInsertDraft: (text: string) => void;
@@ -286,12 +297,22 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     props.onVirtualizerReady?.(undefined);
   });
 
+  const sessionA2uiBlocks = createMemo(() =>
+    collectA2uiBlocksFromMessages(
+      unifiedItems().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
+    ),
+  );
+
   const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => (
     <MessageItem
       bot={props.bot}
       botsById={props.botsById}
       sessionId={props.sessionId}
       message={item().message}
+      sessionA2uiBlocks={sessionA2uiBlocks()}
       run={item().run}
       streaming={item().streaming}
       settledFromStream={item().settledFromStream}

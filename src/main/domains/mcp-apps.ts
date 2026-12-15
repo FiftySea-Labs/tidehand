@@ -395,6 +395,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         const actionName = isDismissToggle
           ? (optionalText(input.actionName, 'actionName', 160) ?? (input.dismiss ? 'dismiss' : 'restore'))
           : text(input.actionName, 'actionName', 160);
+        const actionLabel = optionalText(input.actionLabel, 'actionLabel', 120);
         const summary = optionalText(input.summary, 'summary', 400);
         const rawCandidate = input.values !== undefined ? input.values : input.payload;
         const rawValues =
@@ -534,6 +535,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         } else {
           const submittedAction: NonNullable<A2uiSurfaceBlock['submittedAction']> = {
             name: actionName,
+            ...(actionLabel ? { actionLabel } : {}),
             submittedAt: Date.now(),
             ...(summary ? { summary } : {}),
             ...(values ? { values } : {}),

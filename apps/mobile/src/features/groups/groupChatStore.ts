@@ -1,3 +1,4 @@
+import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
 import type { MobileChatAttachment } from '../bots/botChatStore';
 import {
   formatMentionToken,
@@ -76,6 +77,7 @@ export interface MobileGroupMessage {
   };
   text: string;
   attachments?: MobileChatAttachment[];
+  cardAction?: MessageCardActionMeta;
   uiBlocks?: Array<Record<string, unknown>>;
   replyToMessageId?: string;
   replyPreview?: string;

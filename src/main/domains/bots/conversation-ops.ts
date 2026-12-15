@@ -1,5 +1,6 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import {
   HostError,
   type Data,
@@ -182,6 +183,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
         ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
         ...(msg.location && source.visibility !== 'shared' ? { location: msg.location } : {}),
+        ...(msg.cardAction ? { cardAction: msg.cardAction } : {}),
         ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
         ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
         ...(msg.kind ? { kind: msg.kind } : {}),
@@ -307,7 +309,7 @@ export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: 
         );
       }
     }
-    lines.push(renderMentionDisplayText(msg.text), '');
+    lines.push(renderMentionDisplayText(resolveUserMessagePlainDisplayText(msg)), '');
   }
 
   return {
@@ -622,6 +624,7 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     };
     delete nextTargetUser.steered;
     delete nextTargetUser.answeredAttentionId;
+    delete nextTargetUser.cardAction;
     if (boundAttachments.length) {
       nextTargetUser.attachments = boundAttachments;
     } else {

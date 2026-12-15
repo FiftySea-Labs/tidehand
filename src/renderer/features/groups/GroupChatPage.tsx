@@ -47,8 +47,17 @@ import {
 import type { DesktopShareableMessage } from '../../shared/execution/conversationShareExport';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  collectA2uiBlocksFromMessages,
+  resolveUserMessageCardActionView,
+  resolveUserMessagePlainDisplayText,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../shared/execution/a2ui';
+import { dispatchGroupA2uiAction } from './group-chat-actions';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
@@ -459,6 +468,8 @@ export function GroupChatPage(props: {
     act: A2uiUserAction,
     summary: string,
     blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
   ) {
     if (readOnly()) {
       const currentSess = sessions.data()?.find((s) => s.id === selectedSessionId());
@@ -467,28 +478,23 @@ export function GroupChatPage(props: {
       );
     }
     const groupSessionId = selectedSessionId();
-    const payload = formatA2uiActionMessage(summary, act);
-    const res = await invoke<{ groupSessionId: string }>('groupChats.send', {
+    const res = await dispatchGroupA2uiAction({
       groupChatId: props.groupChat.id,
       groupSessionId,
+      messageId,
+      runId,
+      act,
+      summary,
+      blockId,
+      cardAction,
+      displayText,
+      locale: language(),
       requestId: requestId(),
-      text: payload,
+      invoke,
     });
     scrollController.pinToBottom();
     if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
       go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
-    }
-    if (!blockId.startsWith('md-a2ui-')) {
-      await invoke('mcpApps.recordA2uiAction', {
-        ...(runId ? { runId } : {}),
-        groupChatId: props.groupChat.id,
-        ...(groupSessionId ? { groupSessionId } : {}),
-        messageId,
-        blockId,
-        actionName: act.name,
-        summary,
-        values: act.context,
-      }).catch(() => {});
     }
     refreshHostViews();
   }
@@ -532,9 +538,23 @@ export function GroupChatPage(props: {
     );
   }
 
+  const sessionA2uiBlocks = createMemo(() =>
+    collectA2uiBlocksFromMessages(
+      unifiedTranscript().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
+    ),
+  );
+  const cardDisplayOpts = createMemo(() => ({
+    ...createCardActionDisplayOptions(language()),
+    surfaceBlocks: sessionA2uiBlocks(),
+  }));
+
   async function copyMessage(msg: GroupMessage) {
     try {
-      await navigator.clipboard.writeText(renderMentionDisplayText(msg.text));
+      const text = msg.sender.kind === 'user' ? resolveUserMessagePlainDisplayText(msg, cardDisplayOpts()) : msg.text;
+      await navigator.clipboard.writeText(renderMentionDisplayText(text));
       setCopiedId(msg.id);
       setTimeout(() => setCopiedId((cur) => (cur === msg.id ? undefined : cur)), 1500);
     } catch {
@@ -547,6 +567,7 @@ export function GroupChatPage(props: {
 
   const shareableMessages = createMemo<DesktopShareableMessage[]>(() => {
     const userLabel = t('common.turnNav.you');
+    const opts = cardDisplayOpts();
     const out: DesktopShareableMessage[] = [];
     for (const msg of transcript()) {
       if (msg.sender.kind !== 'user' && msg.sender.kind !== 'bot') continue;
@@ -556,7 +577,7 @@ export function GroupChatPage(props: {
         id: msg.id,
         role: isUser ? 'user' : 'assistant',
         senderName: isUser ? userLabel : msg.sender.displayName,
-        text: msg.text,
+        text: isUser ? resolveUserMessagePlainDisplayText(msg, opts) : msg.text,
         createdAt: msg.createdAt,
         attachments: msg.attachments,
         attachmentOwner: !isUser && msg.sender.botId ? { kind: 'bot', id: msg.sender.botId } : undefined,
@@ -585,10 +606,18 @@ export function GroupChatPage(props: {
 
     if (kind === 'user') {
       const msg = () => item().message;
-      const foldInfo = createMemo(() =>
-        shouldAutoCollapseUserMessage(renderMentionDisplayText(msg().text), {
-          platform: 'desktop',
+      const cardMeta = createMemo(() =>
+        resolveUserMessageCardActionView(msg(), {
+          ...createCardActionDisplayOptions(language()),
+          surfaceBlocks: sessionA2uiBlocks(),
         }),
+      );
+      const foldInfo = createMemo(() =>
+        cardMeta()
+          ? { shouldCollapse: false, estimatedLines: 1, clampLines: 6, threshold: 8 }
+          : shouldAutoCollapseUserMessage(renderMentionDisplayText(msg().text), {
+              platform: 'desktop',
+            }),
       );
       const isExpanded = () => Boolean(expandedUserIds()[msg().id]);
       const isCollapsed = () => foldInfo().shouldCollapse && !isExpanded();
@@ -635,29 +664,38 @@ export function GroupChatPage(props: {
                   </div>
                 )}
               </Show>
-              <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
-                <p class="live-wrap">
-                  <MentionInlineText text={msg().text} highlightAllBroadcast botsById={botsById()} />
-                </p>
-                <Show when={isCollapsed()}>
-                  <div class="user-msg-fold-mask" aria-hidden="true" />
-                </Show>
-              </div>
-              <Show when={foldInfo().shouldCollapse}>
-                <div class="user-msg-fold-bar">
-                  <button
-                    type="button"
-                    class="user-msg-fold-btn"
-                    onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg().id]: !prev[msg().id] }))}
-                  >
-                    <span>
-                      {isExpanded()
-                        ? t('common.longMsg.collapse')
-                        : t('common.longMsg.expandAll', { lines: foldInfo().estimatedLines })}
-                    </span>
-                    <Icon name={isExpanded() ? 'up' : 'down'} />
-                  </button>
-                </div>
+              <Show
+                when={cardMeta()}
+                fallback={
+                  <>
+                    <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
+                      <p class="live-wrap">
+                        <MentionInlineText text={msg().text} highlightAllBroadcast botsById={botsById()} />
+                      </p>
+                      <Show when={isCollapsed()}>
+                        <div class="user-msg-fold-mask" aria-hidden="true" />
+                      </Show>
+                    </div>
+                    <Show when={foldInfo().shouldCollapse}>
+                      <div class="user-msg-fold-bar">
+                        <button
+                          type="button"
+                          class="user-msg-fold-btn"
+                          onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg().id]: !prev[msg().id] }))}
+                        >
+                          <span>
+                            {isExpanded()
+                              ? t('common.longMsg.collapse')
+                              : t('common.longMsg.expandAll', { lines: foldInfo().estimatedLines })}
+                          </span>
+                          <Icon name={isExpanded() ? 'up' : 'down'} />
+                        </button>
+                      </div>
+                    </Show>
+                  </>
+                }
+              >
+                {(meta) => <CardActionUserBubble meta={meta()} />}
               </Show>
               <Show when={msg().attachments?.length}>
                 <MessageAttachmentGallery
@@ -693,7 +731,9 @@ export function GroupChatPage(props: {
                     onOpenChange={(open) =>
                       setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
                     }
-                    onShareText={() => groupShare.shareText(msg().text)}
+                    onShareText={() =>
+                      groupShare.shareText(resolveUserMessagePlainDisplayText(msg(), cardDisplayOpts()))
+                    }
                     onShareLongImage={() => groupShare.startLongImage(msg().id)}
                   />
                 </Show>
@@ -833,8 +873,8 @@ export function GroupChatPage(props: {
                       scopeKey={msg().id}
                       workspaceOwner={{ kind: 'bot', id: senderBot().id }}
                       disabled={readOnly() || isStreaming()}
-                      onA2uiAction={(act, summary, blockId) =>
-                        handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                      onA2uiAction={(act, summary, blockId, cardAction, displayText) =>
+                        handleA2uiAction(msg().id, msg().runId, act, summary, blockId, cardAction, displayText)
                       }
                     />
                   </div>
@@ -921,8 +961,8 @@ export function GroupChatPage(props: {
                             groupSessionId: selectedSessionId(),
                           }}
                           disabled={readOnly() || isStreaming()}
-                          onAction={(act, summary, blockId) =>
-                            handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                          onAction={(act, summary, blockId, cardAction, displayText) =>
+                            handleA2uiAction(msg().id, msg().runId, act, summary, blockId, cardAction, displayText)
                           }
                         />
                       </Match>
@@ -1065,6 +1105,7 @@ export function GroupChatPage(props: {
             members={memberBots()}
             activeRuns={activeRuns()}
             replyTo={replyTo()}
+            surfaceBlocks={sessionA2uiBlocks()}
             readOnly={readOnly()}
             sending={action.pending()}
             onClearReply={() => setReplyTo(undefined)}

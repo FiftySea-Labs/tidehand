@@ -1,3 +1,4 @@
+import { formatCardActionPromptContent } from '@tidehand/remote-protocol';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { PromptMessage, PromptPart, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
@@ -301,10 +302,12 @@ export function buildCoalescedBotHistory(params: {
     }
     const rawContent = renderMentionDisplayText(message.text);
     const content =
-      rawContent ||
-      (role === 'user' && message.location
-        ? `[Shared location (${message.location.precision}): ${message.location.label}]`
-        : '');
+      role === 'user' && message.cardAction
+        ? formatCardActionPromptContent(rawContent, message.cardAction)
+        : rawContent ||
+          (role === 'user' && message.location
+            ? `[Shared location (${message.location.precision}): ${message.location.label}]`
+            : '');
     let imageParts: PromptPart[] | undefined;
     if (role === 'user' && attachments && message.attachments?.length) {
       const imgIds = message.attachments

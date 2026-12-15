@@ -27,7 +27,7 @@ import { ErrorNotice, Status, timestamp } from '../../../ui/live';
 import { toast } from '../../../ui/toast';
 import { EntityAvatar } from '../../avatar/EntityAvatar';
 import { runToAvatarSnapshot } from '../../avatar/live-state';
-import type { A2uiUserAction } from '../a2ui';
+import type { A2uiUserAction, MessageCardActionMeta } from '../a2ui';
 import type { ArtifactPreviewTarget } from '../AttachmentPreviewModal';
 import { InlineAttentionCard } from '../InlineAttentionCard';
 import { createSingleDocumentNavAdapter } from '../conversation-nav-adapter';
@@ -544,7 +544,13 @@ export function RunDetailCanvas(props: {
     );
   }
 
-  async function handleA2uiAction(act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) {
     const isGroupRoute = props.run.request.trigger === 'group_message' && Boolean(props.run.request.target.groupChatId);
     if (!isGroupRoute && props.run.request.executor.kind === 'bot' && props.bot?.archived) {
       throw new HostFailure('BOT_ARCHIVED');
@@ -556,6 +562,8 @@ export function RunDetailCanvas(props: {
       act,
       summary,
       blockId,
+      cardAction,
+      displayText,
       requestId: requestId(),
       invoke,
     });

@@ -1,6 +1,12 @@
 import { AvatarReference } from '../avatar/AvatarReference';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  formatCardActionDisplayText,
+  resolveUserMessageCardActionView,
+  type A2uiSurfaceLookupBlock,
+} from '@tidehand/remote-protocol';
 import {
   buildAssistantFoldSummary,
   COLLAPSED_USER_LINES_MOBILE,
@@ -20,6 +26,7 @@ import { useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from '../AttentionCard';
 import { MessageActionBar } from '../bot-chat/MessageActionBar';
+import { MobileCardActionUserBubble } from '../bot-chat/MobileCardActionUserBubble';
 import { ShareSelectableRow } from '../bot-chat/ShareSelectableRow';
 import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { MobileMentionText } from '../MobileMentionText';
@@ -59,6 +66,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onContentTopLayout?: (messageId: string, y: number) => void;
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
   onFoldChange?: (messageId: string, folded: boolean) => void;
+  sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }) {
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
@@ -125,6 +133,21 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     }
   }, [effectiveText, msg.id, msg.sender.displayName, onReadAloudUnavailable, props.groupChatId, props.groupSessionId]);
 
+  const { cardActionMeta, resolvedPlainText } = useMemo(() => {
+    if (msg.sender.kind !== 'user') return { cardActionMeta: null, resolvedPlainText: msg.text };
+    const cardDisplayOpts = {
+      ...createCardActionDisplayOptions(language),
+      surfaceBlocks: props.sessionA2uiBlocks,
+    };
+    const meta = resolveUserMessageCardActionView(msg, cardDisplayOpts);
+    if (!meta) return { cardActionMeta: null, resolvedPlainText: msg.text };
+    const plain =
+      msg.cardAction && msg.text.trim() && !msg.text.startsWith('[A2UI Action] ')
+        ? msg.text
+        : formatCardActionDisplayText(meta, cardDisplayOpts);
+    return { cardActionMeta: meta, resolvedPlainText: plain };
+  }, [language, msg, props.sessionA2uiBlocks]);
+
   const isShareSelecting = Boolean(props.shareSelection?.active);
   if (msg.sender.kind === 'system') {
     return (
@@ -138,14 +161,22 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     );
   }
   if (msg.sender.kind === 'user') {
-    const plainUserText = renderMobileMentionText(msg.text);
-    const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
+    const plainUserText = renderMobileMentionText(resolvedPlainText);
+    const foldInfo = cardActionMeta
+      ? {
+          shouldCollapse: false,
+          estimatedLines: 1,
+          clampLines: COLLAPSED_USER_LINES_MOBILE,
+          threshold: LONG_USER_LINES_MOBILE,
+        }
+      : shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
     const actualLines =
       measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
         ? Math.max(measuredUserLines, foldInfo.estimatedLines)
         : (measuredUserLines ?? foldInfo.estimatedLines);
     const canFoldUser =
-      measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
+      !cardActionMeta &&
+      (measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse);
     const isUserCollapsed = canFoldUser && !userExpanded;
     const canShareSelect = msg.text.trim().length > 0 || Boolean(msg.attachments?.length);
     return (
@@ -163,72 +194,83 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                   {msg.replyPreview}
                 </Text>
               ) : null}
-              <View style={{ position: 'relative' }}>
-                {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
-                  <Text
-                    pointerEvents="none"
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    numberOfLines={LONG_USER_LINES_MOBILE + 1}
-                    onTextLayout={(e) => {
-                      const count = e.nativeEvent.lines?.length ?? 0;
-                      if (count > 0) setMeasuredUserLines(count);
-                    }}
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      right: 0,
-                      top: 0,
-                      opacity: 0,
-                      fontSize: theme.typography.base + 1,
-                      lineHeight: 22,
-                    }}
-                  >
-                    {plainUserText}
-                  </Text>
-                ) : null}
-                <MobileMentionText
-                  text={msg.text}
-                  selectable={!isUserCollapsed && !isShareSelecting}
-                  highlightAllBroadcast
-                  numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                  style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+              {cardActionMeta ? (
+                <MobileCardActionUserBubble
+                  meta={cardActionMeta}
+                  language={language}
+                  selectable={!isShareSelecting}
+                  isShareSelecting={isShareSelecting}
                 />
-              </View>
-              {canFoldUser && !isShareSelecting ? (
-                <Pressable
-                  onPress={() => setUserExpanded((v) => !v)}
-                  hitSlop={6}
-                  style={{
-                    alignSelf: 'flex-end',
-                    marginTop: 6,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 4,
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
-                    borderRadius: 999,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.colors.border,
-                    backgroundColor: theme.colors.raised,
-                  }}
-                >
-                  <Text
-                    style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
-                    numberOfLines={1}
-                  >
-                    {userExpanded
-                      ? tMobile(language, 'common.longMsg.collapse')
-                      : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-                  </Text>
-                  <Reicon
-                    name={userExpanded ? 'chevronUp' : 'chevronDown'}
-                    color={theme.colors.textSecondary}
-                    size={12}
-                    boxSize={14}
-                  />
-                </Pressable>
-              ) : null}
+              ) : (
+                <>
+                  <View style={{ position: 'relative' }}>
+                    {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
+                      <Text
+                        pointerEvents="none"
+                        accessibilityElementsHidden
+                        importantForAccessibility="no-hide-descendants"
+                        numberOfLines={LONG_USER_LINES_MOBILE + 1}
+                        onTextLayout={(e) => {
+                          const count = e.nativeEvent.lines?.length ?? 0;
+                          if (count > 0) setMeasuredUserLines(count);
+                        }}
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          top: 0,
+                          opacity: 0,
+                          fontSize: theme.typography.base + 1,
+                          lineHeight: 22,
+                        }}
+                      >
+                        {plainUserText}
+                      </Text>
+                    ) : null}
+                    <MobileMentionText
+                      text={msg.text}
+                      selectable={!isUserCollapsed && !isShareSelecting}
+                      highlightAllBroadcast
+                      numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                      style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                    />
+                  </View>
+                  {canFoldUser && !isShareSelecting ? (
+                    <Pressable
+                      onPress={() => setUserExpanded((v) => !v)}
+                      hitSlop={6}
+                      style={{
+                        alignSelf: 'flex-end',
+                        marginTop: 6,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 999,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.raised,
+                      }}
+                    >
+                      <Text
+                        style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
+                        numberOfLines={1}
+                      >
+                        {userExpanded
+                          ? tMobile(language, 'common.longMsg.collapse')
+                          : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                      </Text>
+                      <Reicon
+                        name={userExpanded ? 'chevronUp' : 'chevronDown'}
+                        color={theme.colors.textSecondary}
+                        size={12}
+                        boxSize={14}
+                      />
+                    </Pressable>
+                  ) : null}
+                </>
+              )}
               {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
                 <View style={{ marginTop: 6 }}>
                   <ChatAttachmentGallery
@@ -246,7 +288,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             <MessageActionBar
               actions={primaryActions}
               align="right"
-              rawText={msg.text}
+              rawText={resolvedPlainText}
               language={language}
               testIDPrefix={`groupUserAction.${msg.id}`}
               onCopied={props.onCopied}

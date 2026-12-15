@@ -1,5 +1,10 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import { formatLocalizedSystemNotice, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
+import {
+  createCardActionDisplayOptions,
+  formatLocalizedSystemNotice,
+  HOST_ERROR_CODE_PATTERN,
+  type HostErrorDetails,
+} from '@tidehand/i18n';
 import {
   buildAssistantFoldSummary,
   isAssistantMessageCollapsible,
@@ -24,6 +29,7 @@ import { Icon } from '../../ui/icons';
 import { Status, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
 import { MessageAttachmentGallery } from '../../shared/execution/MessageAttachmentGallery';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
@@ -48,7 +54,13 @@ import {
   toggleSpeakMessage,
   useSpeechTtsState,
 } from './useSpeechTts';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import {
+  resolveUserMessageCardActionView,
+  resolveUserMessagePlainDisplayText,
+  type A2uiSurfaceLookupBlock,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../shared/execution/a2ui';
 import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from './live-types';
 
 /**
@@ -83,7 +95,15 @@ export function MessageItem(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onInspectDiff?: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
   onSideQuestion?: (quote: string) => void;
-  onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
+  onA2uiAction?: (
+    messageId: string,
+    action: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) => void | Promise<void>;
+  sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
   onMcpAppMessage?: (text: string) => void;
   onReadyContinue?: (text: string) => void;
   onOpenMemoryPanel?: () => void;
@@ -131,8 +151,25 @@ export function MessageItem(props: {
     },
   );
 
+  const resolvedCardAction = createMemo(() =>
+    props.message.role === 'user'
+      ? resolveUserMessageCardActionView(props.message, {
+          ...createCardActionDisplayOptions(language()),
+          surfaceBlocks: props.sessionA2uiBlocks,
+        })
+      : null,
+  );
+
+  const resolvedUserPlainText = () =>
+    props.message.role === 'user'
+      ? resolveUserMessagePlainDisplayText(props.message, {
+          ...createCardActionDisplayOptions(language()),
+          surfaceBlocks: props.sessionA2uiBlocks,
+        })
+      : props.message.text;
+
   async function copyMessage() {
-    const rendered = renderMentionDisplayText(props.message.text);
+    const rendered = renderMentionDisplayText(resolvedUserPlainText());
     const copyText = rendered.trim() ? rendered : (props.message.location?.label ?? '');
     if (!copyText) return;
     try {
@@ -145,7 +182,7 @@ export function MessageItem(props: {
   }
 
   function startEdit() {
-    setEditText(props.message.text);
+    setEditText(resolvedUserPlainText());
     setEditing(true);
   }
 
@@ -265,7 +302,9 @@ export function MessageItem(props: {
           (props.onShareText && props.onStartShareImage && canShareUser()),
       );
     const userFoldInfo = createMemo(() =>
-      shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
+      resolvedCardAction()
+        ? { shouldCollapse: false, estimatedLines: 1, clampLines: 6, threshold: 8 }
+        : shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
     );
     const mountedFresh = untrack(() => Date.now() - (props.message.createdAt ?? 0) < 6_000);
     const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
@@ -341,39 +380,50 @@ export function MessageItem(props: {
                         </div>
                       )}
                     </Show>
-                    <Show when={props.message.text.trim().length > 0}>
-                      <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
-                        <p class="live-wrap">
-                          <MentionInlineText
-                            text={props.message.text}
-                            botsById={props.botsById}
-                            attachments={props.message.attachments}
-                            onPreviewAttachment={props.onPreviewAttachment}
-                            onSelectSession={props.onSelectSession}
-                            onCopyPath={(path) => {
-                              void navigator.clipboard
-                                ?.writeText(path)
-                                .then(() => props.onNotice?.(t('common.action.copied')))
-                                .catch(() => {});
-                            }}
-                          />
-                        </p>
-                        <Show when={isUserCollapsed()}>
-                          <div class="user-msg-fold-mask" aria-hidden="true" />
+                    <Show
+                      when={resolvedCardAction()}
+                      fallback={
+                        <Show when={props.message.text.trim().length > 0}>
+                          <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
+                            <p class="live-wrap">
+                              <MentionInlineText
+                                text={props.message.text}
+                                botsById={props.botsById}
+                                attachments={props.message.attachments}
+                                onPreviewAttachment={props.onPreviewAttachment}
+                                onSelectSession={props.onSelectSession}
+                                onCopyPath={(path) => {
+                                  void navigator.clipboard
+                                    ?.writeText(path)
+                                    .then(() => props.onNotice?.(t('common.action.copied')))
+                                    .catch(() => {});
+                                }}
+                              />
+                            </p>
+                            <Show when={isUserCollapsed()}>
+                              <div class="user-msg-fold-mask" aria-hidden="true" />
+                            </Show>
+                          </div>
+                          <Show when={userFoldInfo().shouldCollapse}>
+                            <div class="user-msg-fold-bar">
+                              <button
+                                type="button"
+                                class="user-msg-fold-btn"
+                                onClick={() => setUserExpanded((v) => !v)}
+                              >
+                                <span>
+                                  {userExpanded()
+                                    ? t('common.longMsg.collapse')
+                                    : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
+                                </span>
+                                <Icon name={userExpanded() ? 'up' : 'down'} size="xs" />
+                              </button>
+                            </div>
+                          </Show>
                         </Show>
-                      </div>
-                      <Show when={userFoldInfo().shouldCollapse}>
-                        <div class="user-msg-fold-bar">
-                          <button type="button" class="user-msg-fold-btn" onClick={() => setUserExpanded((v) => !v)}>
-                            <span>
-                              {userExpanded()
-                                ? t('common.longMsg.collapse')
-                                : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
-                            </span>
-                            <Icon name={userExpanded() ? 'up' : 'down'} size="xs" />
-                          </button>
-                        </div>
-                      </Show>
+                      }
+                    >
+                      {(cardMeta) => <CardActionUserBubble meta={cardMeta()} forceExpanded={props.searchHit} />}
                     </Show>
                     <Show when={props.message.attachments?.length}>
                       <MessageAttachmentGallery
@@ -462,9 +512,8 @@ export function MessageItem(props: {
                               title={t('desktop.bots.sideQuestionAboutThis')}
                               onClick={() => {
                                 setMoreOpen(false);
-                                const sideSource = props.message.text.trim()
-                                  ? props.message.text
-                                  : (props.message.location?.label ?? '');
+                                const plain = resolvedUserPlainText().trim();
+                                const sideSource = plain ? plain : (props.message.location?.label ?? '');
                                 props.onSideQuestion?.(sideSource.slice(0, 1200));
                               }}
                             >
@@ -704,8 +753,8 @@ export function MessageItem(props: {
                     scopeKey={props.message.id}
                     workspaceOwner={{ kind: 'bot', id: props.bot.id }}
                     disabled={props.archived || props.busy || props.streaming}
-                    onA2uiAction={(act, summary, blockId) =>
-                      props.onA2uiAction?.(props.message.id, act, summary, blockId)
+                    onA2uiAction={(act, summary, blockId, cardAction, displayText) =>
+                      props.onA2uiAction?.(props.message.id, act, summary, blockId, cardAction, displayText)
                     }
                     onArtifactMessage={props.onMcpAppMessage}
                     onArtifactDraft={props.onInsertDraft}
@@ -835,8 +884,8 @@ export function MessageItem(props: {
                           sessionId: props.sessionId,
                         }}
                         disabled={props.archived || props.busy || props.streaming}
-                        onAction={(act, summary, blockId) =>
-                          props.onA2uiAction?.(props.message.id, act, summary, blockId)
+                        onAction={(act, summary, blockId, cardAction, displayText) =>
+                          props.onA2uiAction?.(props.message.id, act, summary, blockId, cardAction, displayText)
                         }
                       />
                     </Match>

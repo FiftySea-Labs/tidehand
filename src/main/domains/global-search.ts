@@ -1,3 +1,4 @@
+import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { Handlers, Item, Store } from '../../shared/host';
 import {
   canAccessBotMemory,
@@ -230,12 +231,19 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           if (nonOwner && policy && !canAccessSession(policy, getBotGrantMode(policy, botId), session)) continue;
           const key = `message:${row.id}`;
           if (seen.has(key)) continue;
+          const rawMsgText = String(body.text ?? '');
+          const isLegacyCardAction = body.role === 'user' && rawMsgText.startsWith('[A2UI Action] ');
+          const cleanMsgText =
+            body.role === 'user'
+              ? resolveUserMessagePlainDisplayText({ text: rawMsgText, cardAction: body.cardAction })
+              : rawMsgText;
+          if (isLegacyCardAction && !cleanMsgText.toLowerCase().includes(query.toLowerCase())) continue;
           seen.add(key);
           hits.push({
             kind: 'message',
             id: row.id,
             title: `${String(bot?.name ?? 'BOT')} · ${String(session.title ?? 'Chat')}`,
-            snippet: buildSnippet(String(body.text ?? ''), query),
+            snippet: buildSnippet(cleanMsgText, query),
             path: `bots/${botId}`,
             botId,
             sessionId,

@@ -1,5 +1,6 @@
 import type { ShareCardThemeColors } from '@tidehand/composer-kit';
-import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
+import { createCardActionDisplayOptions, formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
+import { collectA2uiBlocksFromMessages, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileChatAttachment, MobileChatMessage } from './botChatStore';
@@ -53,6 +54,8 @@ export function projectMobileBotShareMessages(
   messages: readonly MobileChatMessage[],
   options: { botName: string; userLabel: string; language: MobileLanguage },
 ): MobileShareableMessage[] {
+  const surfaceBlocks = collectA2uiBlocksFromMessages(messages);
+  const cardDisplayOpts = { ...createCardActionDisplayOptions(options.language), surfaceBlocks };
   const out: MobileShareableMessage[] = [];
   for (const msg of messages) {
     if (!isMobileBotMessageShareable(msg)) continue;
@@ -63,7 +66,7 @@ export function projectMobileBotShareMessages(
             (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
             options.language,
           )
-        : msg.text;
+        : resolveUserMessagePlainDisplayText(msg, cardDisplayOpts);
     out.push({
       id: msg.id,
       role: msg.role === 'user' ? 'user' : 'assistant',
@@ -82,8 +85,10 @@ export function projectMobileBotShareMessages(
  */
 export function projectMobileGroupShareMessages(
   messages: readonly MobileGroupMessage[],
-  options: { userLabel: string; groupName?: string },
+  options: { userLabel: string; groupName?: string; language?: MobileLanguage },
 ): MobileShareableMessage[] {
+  const surfaceBlocks = collectA2uiBlocksFromMessages(messages);
+  const cardDisplayOpts = { ...createCardActionDisplayOptions(options.language), surfaceBlocks };
   const out: MobileShareableMessage[] = [];
   for (const msg of messages) {
     if (!isMobileGroupMessageShareable(msg)) continue;
@@ -92,7 +97,7 @@ export function projectMobileGroupShareMessages(
       id: msg.id,
       role: isUser ? 'user' : 'assistant',
       senderName: isUser ? options.userLabel : msg.sender.displayName,
-      text: msg.text,
+      text: isUser ? resolveUserMessagePlainDisplayText(msg, cardDisplayOpts) : msg.text,
       createdAt: msg.createdAt,
       attachments: msg.attachments,
       shareTitle: isUser ? options.groupName : msg.sender.displayName,

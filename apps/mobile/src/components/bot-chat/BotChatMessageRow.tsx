@@ -5,6 +5,7 @@ import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand
 import {
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
+  type A2uiSurfaceLookupBlock,
   type MemoryReadReceipt,
   type MessageTriggerMeta,
 } from '@tidehand/remote-protocol';
@@ -97,6 +98,7 @@ export interface BotChatMessageRowProps {
   onContentTopLayout?: (messageId: string, y: number) => void;
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
   onFoldChange?: (messageId: string, folded: boolean) => void;
+  sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }
 
 /**
@@ -257,6 +259,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         onRetryOutboxMessage={props.onRetryOutboxMessage}
         onCancelOutboxMessage={props.onCancelOutboxMessage}
         shareSelection={props.shareSelection}
+        sessionA2uiBlocks={props.sessionA2uiBlocks}
       />
     );
   }

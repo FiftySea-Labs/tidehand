@@ -5,17 +5,18 @@ import {
   deriveMessageTriggerMeta,
   isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
-  normalizeMemoryReadReceipts,
   normalizeMessageTriggerMeta,
-  normalizeMobileLocationSnapshot,
   type FlowStepExecutionState,
   type MemoryReadReceipt,
+  type MessageCardActionMeta,
   type MessageTriggerMeta,
   type MobileClientContext,
   type MobileLocationSnapshot,
   type RemoteRpcClient,
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
+import { normalizeMobileChatMessage, normalizeMobileCompactionMeta } from './normalizeMobileChatMessage';
+export { normalizeMobileChatMessage, normalizeMobileCompactionMeta };
 import { normalizeOpenBotResponse, type RawOpenBotPayload } from './bot-chat-helpers';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 import type { MobileAsyncBotTask, MobileStepSubagentMeta } from './subagentStepMeta';
@@ -122,6 +123,7 @@ export interface MobileChatMessage {
   attachmentIds?: string[];
   attachments?: MobileChatAttachment[];
   location?: MobileLocationSnapshot;
+  cardAction?: MessageCardActionMeta;
   uiBlocks?: Array<Record<string, unknown>>;
   kind?: 'compaction' | 'delegation_result';
   compaction?: MobileCompactionMeta;
@@ -132,57 +134,6 @@ export interface MobileChatMessage {
   outboxStatus?: 'queued_offline' | 'sending' | 'failed';
   outboxError?: string;
   streaming?: boolean;
-}
-
-/**
- * Normalizes optional host compaction metadata onto `MobileChatMessage.compaction`,
- * keeping only finite non-negative token counts and explicit `auto` flags.
- */
-export function normalizeMobileCompactionMeta(raw: unknown): MobileCompactionMeta | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const obj = raw as Record<string, unknown>;
-  const beforeTokens =
-    typeof obj.beforeTokens === 'number' && Number.isFinite(obj.beforeTokens) && obj.beforeTokens >= 0
-      ? obj.beforeTokens
-      : undefined;
-  const afterTokens =
-    typeof obj.afterTokens === 'number' && Number.isFinite(obj.afterTokens) && obj.afterTokens >= 0
-      ? obj.afterTokens
-      : undefined;
-  const auto = typeof obj.auto === 'boolean' ? obj.auto : undefined;
-  if (beforeTokens === undefined && afterTokens === undefined && auto === undefined) return undefined;
-  return {
-    ...(beforeTokens !== undefined ? { beforeTokens } : {}),
-    ...(afterTokens !== undefined ? { afterTokens } : {}),
-    ...(auto !== undefined ? { auto } : {}),
-  };
-}
-
-/**
- * Normalizes an incoming host conversation message so compaction metadata is
- * preserved cleanly without leaking malformed fields.
- */
-export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMessage {
-  if (!raw || typeof raw !== 'object') return raw;
-  const rawRecord = raw as unknown as Record<string, unknown>;
-  const compaction = normalizeMobileCompactionMeta(rawRecord.compaction);
-  const memoryReads = normalizeMemoryReadReceipts(rawRecord.memoryReads);
-  const location =
-    rawRecord.location !== undefined ? (normalizeMobileLocationSnapshot(rawRecord.location) ?? undefined) : undefined;
-  const compactionChanged = compaction !== raw.compaction;
-  const memoryReadsChanged = memoryReads !== undefined || raw.memoryReads !== undefined;
-  const locationChanged = location !== raw.location;
-  if (!compactionChanged && !memoryReadsChanged && !locationChanged) return raw;
-  const next: MobileChatMessage = { ...raw };
-  if (compaction !== undefined) next.compaction = compaction;
-  else delete next.compaction;
-  if (memoryReadsChanged) {
-    if (memoryReads !== undefined) next.memoryReads = memoryReads;
-    else delete next.memoryReads;
-  }
-  if (location !== undefined) next.location = location;
-  else delete next.location;
-  return next;
 }
 
 export function normalizeMobileChatMessages(items: readonly MobileChatMessage[]): MobileChatMessage[] {
@@ -693,6 +644,7 @@ export function createBotChatController(
       text: string;
       attachmentIds?: string[];
       contextRefs?: StructuredContextRef[];
+      cardAction?: MessageCardActionMeta;
       requestId: string;
     }
   >();
@@ -1128,6 +1080,7 @@ export function createBotChatController(
       attachmentIds?: string[];
       clientContext?: MobileClientContext;
       contextRefs?: StructuredContextRef[];
+      cardAction?: MessageCardActionMeta;
       draftKey?: string;
       requestId?: string;
     }): Promise<{ runId?: string; messageId?: string; requestId: string; resolvedAttentionId?: string }> {
@@ -1140,6 +1093,7 @@ export function createBotChatController(
           text: params.text,
           attachmentIds: params.attachmentIds,
           contextRefs: params.contextRefs,
+          ...(params.cardAction ? { cardAction: params.cardAction } : {}),
           requestId: params.requestId ?? makeId(),
         };
         outbox.set(key, entry);
@@ -1158,6 +1112,7 @@ export function createBotChatController(
           ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
           ...(includeClientContext ? { clientContext: params.clientContext } : {}),
           ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
+          ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
         },
       );
 

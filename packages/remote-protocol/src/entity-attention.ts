@@ -7,6 +7,7 @@
  * with deterministic fallback for legacy hosts that only expose `attention.list`.
  */
 
+import { formatCardActionSingleLineSummary, parseLegacyA2uiActionMessage } from './a2ui-action-message';
 import type { UnifiedInboxItem, UnifiedInboxSnapshot } from './inbox';
 
 export type EntityAttentionKind = 'bot' | 'group' | 'flow';
@@ -496,6 +497,15 @@ export function deriveEntityAttentionMap(input: DeriveEntityAttentionInput): Map
  */
 export function stripMarkdownPreview(raw: string | null | undefined, maxLen = 120): string {
   if (typeof raw !== 'string' || !raw) return '';
+  if (raw.startsWith('[A2UI Action] ')) {
+    const legacy = parseLegacyA2uiActionMessage(raw);
+    if (legacy) {
+      const summary = formatCardActionSingleLineSummary(legacy, { includeCardTitle: true }).trim();
+      if (summary) {
+        return summary.length > maxLen ? `${summary.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : summary;
+      }
+    }
+  }
   let text = raw
     // Remove fenced code block markers while keeping concise content
     .replace(/```[\w-]*\n?/g, ' ')
