@@ -108,7 +108,7 @@ class TideHandLiveActivityModule : Module() {
     }
 
     AsyncFunction("cacheAvatarImage") { _: String, _: String ->
-      null
+      null as String?
     }
 
     Function("openPromotionSettings") {
