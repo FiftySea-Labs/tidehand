@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractMobileA2uiCardSpec } from '../attention/attentionStore';
 import { parseInlineSpans } from './inlineMarkdownSpans';
+import {
+  resolveInlineMarkdownTextLayout,
+  resolveListItemTypography,
+  resolveListMarkerTextLayout,
+} from './inlineTextLayout';
 import { parseMermaidLite } from './mermaidLite';
 import { parseRichBlocks } from './richMarkdownBlocks';
 
@@ -152,4 +157,134 @@ test('extractMobileA2uiCardSpec parses Image and Slider components cleanly', () 
   assert.equal(spec.fields[0]?.max, 100);
   assert.equal(spec.fields[0]?.step, 10);
   assert.equal(spec.initialValues.quality, 70);
+});
+
+test('parseRichBlocks merges CommonMark loose lists and preserves root type switches and follow-up blocks', () => {
+  const looseUnordered = [
+    '### 主要差异',
+    '',
+    '- 委派机制不同：`coordinate_bots` 改写为 `delegate_to_bot`。',
+    '',
+    '- 工作区不同：默认绑定各自工作区，需要 `trusted + shell`。',
+    '',
+    '',
+    '- 集成是空的：`mail-service` 和 `iphone-use` 需要配置。',
+    '',
+    '收尾段落。',
+  ].join('\n');
+
+  const blocks = parseRichBlocks(looseUnordered);
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ['heading', 'list', 'paragraph'],
+  );
+  assert.equal(blocks[1]?.kind, 'list');
+  if (blocks[1]?.kind === 'list') {
+    assert.equal(blocks[1].ordered, false);
+    assert.equal(blocks[1].richItems.length, 3);
+    assert.equal(blocks[1].items.length, 3);
+  }
+
+  const looseOrderedAndSwitch = [
+    '1. First step',
+    '',
+    '2. Second step',
+    '  - Nested child',
+    '',
+    '3. Third step',
+    '',
+    '- Unordered after ordered',
+    '',
+    '## Next section',
+  ].join('\n');
+
+  const switched = parseRichBlocks(looseOrderedAndSwitch);
+  assert.deepEqual(
+    switched.map((b) => b.kind),
+    ['list', 'list', 'heading'],
+  );
+  if (switched[0]?.kind === 'list') {
+    assert.equal(switched[0].ordered, true);
+    assert.equal(switched[0].richItems.length, 4);
+    assert.deepEqual(
+      switched[0].richItems.map((it) => ({ depth: it.depth, ordered: it.ordered, index: it.index })),
+      [
+        { depth: 0, ordered: true, index: 1 },
+        { depth: 0, ordered: true, index: 2 },
+        { depth: 1, ordered: false, index: undefined },
+        { depth: 0, ordered: true, index: 3 },
+      ],
+    );
+  }
+  if (switched[1]?.kind === 'list') {
+    assert.equal(switched[1].ordered, false);
+    assert.equal(switched[1].richItems.length, 1);
+  }
+});
+
+test('parseRichBlocks attaches plain indented continuation lines without swallowing block starters', () => {
+  const md = [
+    '- First line of item one',
+    '  continuation line of item one',
+    '- Second item',
+    '  > Quoted block breaks out',
+    '- Third item',
+    '  ## Heading breaks out',
+  ].join('\n');
+
+  const blocks = parseRichBlocks(md);
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ['list', 'blockquote', 'list', 'heading'],
+  );
+  if (blocks[0]?.kind === 'list') {
+    assert.equal(blocks[0].richItems.length, 2);
+    assert.equal(blocks[0].richItems[0]?.text, 'First line of item one\ncontinuation line of item one');
+    assert.equal(blocks[0].richItems[1]?.text, 'Second item');
+  }
+});
+
+test('inlineTextLayout normalizes Android text measurement props and integer-dp list typography', () => {
+  const androidBody = resolveInlineMarkdownTextLayout({
+    platform: 'android',
+    fontSize: 15,
+    lineHeight: 24,
+  });
+  assert.equal(androidBody.textBreakStrategy, 'simple');
+  assert.equal(androidBody.style.fontWeight, '400');
+  assert.equal(androidBody.style.includeFontPadding, false);
+  assert.equal(androidBody.inlineCodeFontSize, 13);
+  assert.equal(Number.isInteger(androidBody.inlineCodeFontSize), true);
+
+  const androidHeading = resolveInlineMarkdownTextLayout({
+    platform: 'android',
+    fontSize: 16,
+    lineHeight: 24,
+    fontWeight: '700',
+    tabularNums: true,
+  });
+  assert.equal(androidHeading.style.fontWeight, '700');
+  assert.deepEqual(androidHeading.style.fontVariant, ['tabular-nums']);
+  assert.equal(androidHeading.inlineCodeFontSize, 14);
+
+  const iosBody = resolveInlineMarkdownTextLayout({
+    platform: 'ios',
+    fontSize: 15,
+    lineHeight: 24,
+  });
+  assert.equal(iosBody.textBreakStrategy, undefined);
+  assert.equal(iosBody.style.includeFontPadding, undefined);
+  assert.equal(iosBody.style.fontWeight, '400');
+  assert.equal(iosBody.inlineCodeFontSize, 13);
+
+  for (const base of [13, 14, 15, 16]) {
+    const typo = resolveListItemTypography(base);
+    assert.equal(Number.isInteger(typo.fontSize), true);
+    assert.equal(Number.isInteger(typo.lineHeight), true);
+    assert.equal(typo.fontSize, base + 1);
+    assert.ok(typo.lineHeight >= 24);
+  }
+
+  assert.deepEqual(resolveListMarkerTextLayout('android', 24), { lineHeight: 24, includeFontPadding: false });
+  assert.deepEqual(resolveListMarkerTextLayout('ios', 24), { lineHeight: 24 });
 });

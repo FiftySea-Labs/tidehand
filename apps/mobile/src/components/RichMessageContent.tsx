@@ -19,6 +19,11 @@ import {
   type RichListItem,
 } from '../features/bots/botChatStore';
 import { tableToCsv } from '../features/bots/codeHighlight';
+import {
+  resolveInlineMarkdownTextLayout,
+  resolveListItemTypography,
+  resolveListMarkerTextLayout,
+} from '../features/bots/inlineTextLayout';
 import { parseKatexNative } from '../features/media/mobileKatexNative';
 import { formatMobileExternalLinkLogTarget, openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
@@ -121,16 +126,21 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
 }) {
   const { theme } = useMobileTheme();
   const spans = useMemo(() => props.spans ?? parseInlineSpansCached(props.text), [props.spans, props.text]);
+  const textLayout = resolveInlineMarkdownTextLayout({
+    platform: Platform.OS,
+    fontSize: props.fontSize,
+    lineHeight: props.lineHeight,
+    fontWeight: props.fontWeight,
+    tabularNums: props.tabularNums,
+  });
 
   return (
     <Text
       selectable={props.selectable}
+      textBreakStrategy={textLayout.textBreakStrategy}
       style={{
         color: props.color,
-        fontSize: props.fontSize,
-        lineHeight: props.lineHeight,
-        fontWeight: props.fontWeight,
-        ...(props.tabularNums ? { fontVariant: ['tabular-nums' as const] } : {}),
+        ...textLayout.style,
       }}
     >
       {spans.map((span, idx) => {
@@ -188,7 +198,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
               key={idx}
               style={{
                 fontFamily: theme.typography.fontMono,
-                fontSize: Math.max(12, props.fontSize - 1.5),
+                fontSize: textLayout.inlineCodeFontSize,
                 backgroundColor: theme.colors.quiet,
                 color: theme.colors.codeText,
               }}
@@ -295,7 +305,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
                   style={{
                     flexShrink: 1,
                     color: theme.colors.text,
-                    fontSize: Math.max(12, props.fontSize - 1.5),
+                    fontSize: textLayout.inlineCodeFontSize,
                     fontWeight: '500',
                     fontFamily: monoChip ? theme.typography.fontMono : undefined,
                     lineHeight: 16,
@@ -750,7 +760,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                     ? theme.typography.base + 1
                     : block.level === 5
                       ? theme.typography.base
-                      : theme.typography.base - 0.5;
+                      : Math.max(12, theme.typography.base - 1);
           const weight = block.level >= 4 ? '600' : '700';
           const headingColor = block.level >= 5 ? theme.colors.textSecondary : theme.colors.text;
           const headingNode = (
@@ -842,6 +852,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         if (block.kind === 'list') {
+          const listTypography = resolveListItemTypography(theme.typography.base);
+          const markerLayout = resolveListMarkerTextLayout(Platform.OS, listTypography.lineHeight);
           const listItems: RichListItem[] =
             block.richItems && block.richItems.length > 0
               ? block.richItems
@@ -876,16 +888,17 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                         fontSize: theme.typography.base,
                         width: item.ordered ? 24 : 18,
                         fontVariant: ['tabular-nums'],
+                        ...markerLayout,
                       }}
                     >
                       {item.ordered ? `${item.index ?? idx + 1}.` : item.depth % 2 === 1 ? '◦' : '•'}
                     </Text>
                   )}
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <InlineMarkdownText
                       text={item.text}
-                      fontSize={theme.typography.base + 0.5}
-                      lineHeight={23}
+                      fontSize={listTypography.fontSize}
+                      lineHeight={listTypography.lineHeight}
                       color={item.checked ? theme.colors.muted : theme.colors.text}
                       selectable={selectable}
                       blockKey={`list-${bIdx}-${idx}`}

@@ -260,13 +260,54 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       const items: string[] = [];
       const rootOrdered = firstListItem.ordered;
       while (i < lines.length) {
-        const parsed = parseListItemLine(lines[i]!);
-        if (!parsed) break;
-        // Start a separate list block if root-level ordered/unordered style switches.
-        if (richItems.length > 0 && parsed.depth === 0 && parsed.ordered !== rootOrdered) break;
-        richItems.push(parsed);
-        items.push(parsed.text);
-        i++;
+        const cur = lines[i]!;
+        if (cur.trim().length === 0) {
+          // CommonMark loose list: merge blank-line-separated items belonging to the same list
+          // so Mobile item spacing stays consistent with tight lists and Desktop rendering.
+          let nextIdx = i + 1;
+          while (nextIdx < lines.length && lines[nextIdx]!.trim().length === 0) {
+            nextIdx++;
+          }
+          if (nextIdx < lines.length) {
+            const nextParsed = parseListItemLine(lines[nextIdx]!);
+            if (nextParsed && (nextParsed.depth > 0 || nextParsed.ordered === rootOrdered)) {
+              i = nextIdx;
+              continue;
+            }
+          }
+          break;
+        }
+        const parsed = parseListItemLine(cur);
+        if (parsed) {
+          // Start a separate list block if root-level ordered/unordered style switches.
+          if (richItems.length > 0 && parsed.depth === 0 && parsed.ordered !== rootOrdered) break;
+          richItems.push(parsed);
+          items.push(parsed.text);
+          i++;
+          continue;
+        }
+        // Keep plain indented continuation lines attached to the active list item while
+        // allowing standalone block constructs (fences, math, quotes, headings, tables, hrs, images)
+        // to break out cleanly.
+        const isBlockStart =
+          FENCE_OPEN_RE.test(cur.trimStart()) ||
+          /^\s*\$\$/.test(cur) ||
+          /^\s*\\\[/.test(cur) ||
+          /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(cur) ||
+          STANDALONE_LINKED_IMAGE_RE.test(cur) ||
+          STANDALONE_IMAGE_RE.test(cur) ||
+          /^\s{0,3}#{1,6}\s+/.test(cur) ||
+          /^\s*>\s?/.test(cur) ||
+          isTableStart(i);
+        if (richItems.length > 0 && /^[ \t]+\S/.test(cur) && !isBlockStart) {
+          const last = richItems[richItems.length - 1]!;
+          const nextText = `${last.text}\n${cur.trim()}`;
+          last.text = nextText;
+          items[items.length - 1] = nextText;
+          i++;
+          continue;
+        }
+        break;
       }
       blocks.push({ kind: 'list', ordered: rootOrdered, items, richItems });
       continue;
