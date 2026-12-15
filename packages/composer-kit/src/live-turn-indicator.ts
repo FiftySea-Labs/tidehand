@@ -30,14 +30,20 @@ export interface LiveTurnWaitIndicatorInput extends RunActivityPresenceInput {
   hasInlineAttentions?: boolean;
 }
 
-/** Returns true when at least one step note has non-whitespace text. */
-export function hasNonEmptyStepNotes(stepNotes?: readonly RunStepNoteLike[] | null): boolean {
-  if (!stepNotes || stepNotes.length === 0) return false;
+/** Counts step notes that contain non-whitespace text. */
+export function countNonEmptyStepNotes(stepNotes?: readonly RunStepNoteLike[] | null): number {
+  if (!stepNotes || stepNotes.length === 0) return 0;
+  let count = 0;
   for (let i = 0; i < stepNotes.length; i += 1) {
     const text = stepNotes[i]?.text;
-    if (typeof text === 'string' && text.trim().length > 0) return true;
+    if (typeof text === 'string' && text.trim().length > 0) count += 1;
   }
-  return false;
+  return count;
+}
+
+/** Returns true when at least one step note has non-whitespace text. */
+export function hasNonEmptyStepNotes(stepNotes?: readonly RunStepNoteLike[] | null): boolean {
+  return countNonEmptyStepNotes(stepNotes) > 0;
 }
 
 /** Returns the latest non-empty trimmed step-note text, or an empty string when none exist. */

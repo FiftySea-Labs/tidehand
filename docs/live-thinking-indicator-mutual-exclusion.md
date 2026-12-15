@@ -36,6 +36,7 @@ Users running GPT models (most noticeably GPT-5 / Codex CLI and OpenAI Responses
 
 Add `packages/composer-kit/src/live-turn-indicator.ts` (re-exported from `packages/composer-kit/src/index.ts`) providing pure, zero-dependency predicates shared by Desktop and Mobile:
 
+- `countNonEmptyStepNotes(stepNotes)`: counts step notes containing non-whitespace text.
 - `hasNonEmptyStepNotes(stepNotes)`: returns `true` iff at least one step note contains non-whitespace text.
 - `getLatestStepNoteText(stepNotes)`: returns the latest non-empty trimmed step-note text (or `''`).
 - `hasVisibleRunActivity({ reasoning, steps, stepNotes, declaredSteps })`: returns `true` iff any of:
@@ -63,10 +64,11 @@ Add `packages/composer-kit/src/live-turn-indicator.ts` (re-exported from `packag
   - `src/renderer/shared/execution/MessageSteps.tsx`: use `hasVisibleRunActivity(...)` for `hasContent()`, `hasNonEmptyStepNotes(...)` for `summaryLabel()`, and fall back to `getLatestStepNoteText(stepNotes())` in `liveTickerCandidate` when `reasoning()` and `runningStep()` are both empty.
   - `src/renderer/features/bots/MessageItem.tsx` (1:1 BOT & split pane) and `src/renderer/features/groups/GroupChatPage.tsx` (Group Chat): compute `showStreamingWait()` via `shouldShowStreamingWait(...)`.
   - `src/renderer/shared/execution/ChatTurnErrorCard.tsx`: reuse `hasVisibleRunActivity(...)` for `hasPriorActivity()`.
-  - `src/renderer/features/bots/page/BotTranscriptBody.tsx`, `src/renderer/features/bots/BotPage.tsx`, and `src/renderer/features/bots/SecondarySessionPane.tsx`: include `stepNotes` in `hasSteps` estimation and `streamingMarker`.
+  - `src/renderer/features/bots/page/BotTranscriptBody.tsx`, `src/renderer/features/bots/BotPage.tsx`, `src/renderer/features/bots/SecondarySessionPane.tsx`, and `src/renderer/features/groups/GroupChatPage.tsx`: include `stepNotes` in `hasSteps` estimation and streaming scroll tail markers (`streamingMarker` / `streamSig`).
 - **Mobile**:
-  - `apps/mobile/src/components/RunActivityPanel.tsx`: use `hasVisibleRunActivity(...)` for visibility and fall back to `getLatestStepNoteText(stepNotes)` for the collapsed inline ticker when `trimmedReasoning` and `runningStep` are empty.
-  - `apps/mobile/src/components/bot-chat/BotChatMessageRow.tsx` and `apps/mobile/src/components/group-chat/GroupChatMessageRow.tsx`: use `hasVisibleRunActivity(...)` and `shouldShowStreamingWait(...)` so Mobile shares identical whitespace trimming, `stepNotes` handling, and `waiting_approval` / `waiting_input` guards.
+  - `apps/mobile/src/components/RunActivityPanel.tsx`: use `hasVisibleRunActivity(...)` for visibility, a stable module-level `EMPTY_STEP_NOTES` fallback for `useMemo` stability, and `getLatestStepNoteText(stepNotes)` for the collapsed inline ticker when `trimmedReasoning` and `runningStep` are empty.
+  - `apps/mobile/src/components/bot-chat/BotChatMessageRow.tsx` and `apps/mobile/src/components/group-chat/GroupChatMessageRow.tsx`: use `hasVisibleRunActivity(...)`, `shouldShowStreamingWait(...)`, and `.trim()`-aligned body rendering so Mobile shares identical whitespace trimming, `stepNotes` handling, and `waiting_approval` / `waiting_input` guards.
+  - `apps/mobile/src/components/RunDetailScreenContent.tsx`, `apps/mobile/src/components/bot-inspector/RunDetailInspectModal.tsx`, and `apps/mobile/src/components/ChatTurnErrorCard.tsx`: reuse `hasVisibleRunActivity(...)` for both outer section and inner `RunActivityPanel` gates so `stepNotes`-only GPT runs always render cleanly in Run Detail views.
 
 ## Failure Handling & Impact
 

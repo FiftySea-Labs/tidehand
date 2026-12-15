@@ -1,11 +1,11 @@
-import { getLatestStepNoteText, hasNonEmptyStepNotes, hasVisibleRunActivity } from '@tidehand/composer-kit';
+import { countNonEmptyStepNotes, getLatestStepNoteText, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import {
   extractLatestThinkingSnippet,
   formatCompactDuration,
   formatSemanticStepError,
   formatSemanticStepLabel,
 } from '@tidehand/i18n';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep, RunStepNote } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -128,7 +128,7 @@ export function MessageSteps(props: {
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
   const steps = () => props.run?.steps ?? [];
   const stepNotes = () => props.run?.stepNotes ?? [];
-  const hasStepNotes = () => hasNonEmptyStepNotes(stepNotes());
+  const nonEmptyStepNoteCount = () => countNonEmptyStepNotes(stepNotes());
   const timeline = createMemo(() => buildStepTimeline(steps(), stepNotes()));
   const declared = () => props.declaredSteps ?? [];
   const hasContent = () =>
@@ -167,7 +167,7 @@ export function MessageSteps(props: {
   // Same-run streaming updates produce new `props.run` object references and must not
   // overwrite the user's explicit expand/collapse or scroll-pause state.
   const runId = createMemo(() => props.run?.id);
-  let prevRunId: string | undefined = props.run?.id;
+  let prevRunId: string | undefined = untrack(() => props.run?.id);
 
   createEffect(runId, (id) => {
     if (id === prevRunId) return;
@@ -219,7 +219,8 @@ export function MessageSteps(props: {
       setTickerText('');
       return;
     }
-    if (next === tickerText()) return;
+    const currentTicker = untrack(tickerText);
+    if (next === currentTicker) return;
     const applySwap = () => {
       tickerTimer = undefined;
       lastTickerSwapAt = Date.now();
@@ -227,7 +228,7 @@ export function MessageSteps(props: {
       setTickerSeq((n) => n + 1);
     };
     const elapsed = Date.now() - lastTickerSwapAt;
-    if (!tickerText() || elapsed >= 380) {
+    if (!currentTicker || elapsed >= 380) {
       if (tickerTimer) clearTimeout(tickerTimer);
       applySwap();
     } else {
@@ -287,11 +288,11 @@ export function MessageSteps(props: {
       }
     } else if (declared().length > 0) {
       parts.push(t('desktop.execution.plannedStepsCount', { count: declared().length }));
-    } else if (hasStepNotes() && parts.length === 0) {
+    } else if (nonEmptyStepNoteCount() > 0 && parts.length === 0) {
       parts.push(
         props.active
           ? t('desktop.execution.thinking')
-          : t('desktop.execution.progressNotesCount', { count: stepNotes().length }),
+          : t('desktop.execution.progressNotesCount', { count: nonEmptyStepNoteCount() }),
       );
     }
     if (!reasoning() && !props.active && duration()) {

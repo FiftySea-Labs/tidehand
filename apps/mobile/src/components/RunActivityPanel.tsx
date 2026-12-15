@@ -37,6 +37,8 @@ export interface RunActivityStepNote {
   afterStepCount: number;
 }
 
+const EMPTY_STEP_NOTES: readonly RunActivityStepNote[] = [];
+
 type MobileStepTimelineEntry =
   | { kind: 'note'; id: string; text: string }
   | { kind: 'step'; id: string; step: RunActivityStep };
@@ -99,7 +101,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const trimmedReasoning = props.reasoningText?.trim() ?? '';
   const hasReasoning = trimmedReasoning.length > 0;
   const hasSteps = props.steps.length > 0;
-  const stepNotes = props.stepNotes ?? [];
+  const stepNotes = props.stepNotes ?? EMPTY_STEP_NOTES;
   const hasActivity = hasVisibleRunActivity({
     reasoning: props.reasoningText,
     steps: props.steps,

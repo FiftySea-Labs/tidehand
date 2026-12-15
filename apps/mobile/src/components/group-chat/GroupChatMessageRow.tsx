@@ -441,7 +441,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 <StreamingIndicator />
               </View>
             ) : null}
-            {effectiveText ? (
+            {effectiveText.trim() ? (
               <RichMessageContent
                 text={effectiveText}
                 language={language}

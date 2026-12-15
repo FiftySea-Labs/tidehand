@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
+import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileRunInspectDetail } from '../../features/bots/controlAndInsightsStore';
 import { createModalTransitionController } from '../../features/ui/modalTransition';
@@ -171,7 +172,11 @@ export function RunDetailInspectModal(props: {
               </Pressable>
             ) : null}
 
-            {props.detail.reasoning || steps.length > 0 || (props.detail.stepNotes?.length ?? 0) > 0 ? (
+            {hasVisibleRunActivity({
+              reasoning: props.detail.reasoning,
+              steps,
+              stepNotes: props.detail.stepNotes,
+            }) ? (
               <RunActivityPanel
                 language={props.language}
                 reasoningText={props.detail.reasoning ?? ''}

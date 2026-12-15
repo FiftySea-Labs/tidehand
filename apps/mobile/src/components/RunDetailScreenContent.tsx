@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
+import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
@@ -712,7 +713,11 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
         ) : null}
 
         {/* L1 Reasoning & Tool Steps Rail */}
-        {detail.reasoning || stepsForPanel.length > 0 || (detail.stepNotes?.length ?? 0) > 0 ? (
+        {hasVisibleRunActivity({
+          reasoning: detail.reasoning,
+          steps: stepsForPanel,
+          stepNotes: detail.stepNotes,
+        }) ? (
           <View style={styles.section}>
             <View style={styles.sectionHeaderRow}>
               <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
@@ -737,7 +742,11 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
               </Pressable>
             ) : null}
 
-            {detail.reasoning || (stepsForPanel.length > 0 && stepsWithIo.length === 0) ? (
+            {hasVisibleRunActivity({
+              reasoning: detail.reasoning,
+              steps: stepsWithIo.length === 0 ? stepsForPanel : [],
+              stepNotes: detail.stepNotes,
+            }) ? (
               <RunActivityPanel
                 language={language}
                 reasoningText={detail.reasoning ?? ''}

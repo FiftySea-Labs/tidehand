@@ -417,7 +417,10 @@ export function GroupChatPage(props: {
       const last = items.at(-1);
       const streaming = liveStreamingRuns();
       const streamSig = streaming
-        .map((r) => `${r.id}:${r.text.length}:${r.reasoning?.length ?? 0}:${r.steps?.length ?? 0}`)
+        .map(
+          (r) =>
+            `${r.id}:${r.text.length}:${r.reasoning?.length ?? 0}:${r.steps?.length ?? 0}:${r.stepNotes?.length ?? 0}`,
+        )
         .join('|');
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,

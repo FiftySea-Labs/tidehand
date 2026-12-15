@@ -187,10 +187,70 @@ describe('Desktop live thinking indicator mutual exclusion', () => {
     expect(view.container.querySelectorAll('.message-streaming-wait').length).toBe(1);
     expect(view.container.querySelectorAll('.streaming-indicator').length).toBe(1);
 
-    // When paused waiting for approval, body wait is suppressed so it does not compete with InlineAttentionCard.
+    // When paused waiting for approval or structured input, body wait is suppressed so it does not compete with InlineAttentionCard.
     setRun(makeRun({ status: 'waiting_approval' }));
     await flushUi();
 
     expect(view.container.querySelectorAll('.message-streaming-wait').length).toBe(0);
+
+    setRun(makeRun({ status: 'waiting_input' }));
+    await flushUi();
+
+    expect(view.container.querySelectorAll('.message-streaming-wait').length).toBe(0);
+
+    // When an image_generation UI block is already rendered, body wait stays hidden.
+    setRun(
+      makeRun({
+        status: 'running',
+        uiBlocks: [
+          {
+            id: 'img-gen-1',
+            kind: 'image_generation',
+            status: 'generating',
+            prompt: 'A quiet coastline',
+          },
+        ],
+      }),
+    );
+    await flushUi();
+
+    expect(view.container.querySelectorAll('.message-streaming-wait').length).toBe(0);
+  });
+
+  it('counts only non-empty stepNotes in settled MessageSteps summary when mixed with blank entries', async () => {
+    const settledRun = makeRun({
+      status: 'succeeded',
+      endedAt: Date.now(),
+      stepNotes: [
+        { id: 'n-1', text: 'First archived note.', createdAt: Date.now() - 2_000, afterStepCount: 0 },
+        { id: 'n-blank', text: '   \n ', createdAt: Date.now() - 1_000, afterStepCount: 0 },
+      ],
+    });
+
+    view = renderWithProviders(() => (
+      <MessageItem
+        bot={sampleBot}
+        sessionId="sess-gpt-1"
+        message={makeMessage('Done.')}
+        run={settledRun}
+        streaming={false}
+        settledFromStream
+        isLatestAssistant
+        onReply={NOOP}
+        onFork={NOOP}
+        onRewind={NOOP}
+        onRetry={NOOP}
+        onEditResend={NOOP}
+        onDelete={NOOP}
+        onPreviewAttachment={NOOP}
+        onNotice={NOOP}
+      />
+    ));
+
+    await flushUi();
+
+    const summaryText = view.container.querySelector('.message-steps-summary')?.textContent ?? '';
+    expect(summaryText).toContain('1');
+    expect(summaryText).not.toContain('2');
   });
 });

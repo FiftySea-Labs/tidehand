@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  countNonEmptyStepNotes,
   getLatestStepNoteText,
   hasNonEmptyStepNotes,
   hasVisibleRunActivity,
@@ -8,14 +9,17 @@ import {
   shouldShowStreamingWait,
 } from './live-turn-indicator';
 
-test('hasNonEmptyStepNotes and getLatestStepNoteText ignore whitespace-only notes', () => {
+test('hasNonEmptyStepNotes, countNonEmptyStepNotes, and getLatestStepNoteText ignore whitespace-only notes', () => {
   assert.equal(hasNonEmptyStepNotes(undefined), false);
+  assert.equal(countNonEmptyStepNotes(undefined), 0);
   assert.equal(hasNonEmptyStepNotes([]), false);
+  assert.equal(countNonEmptyStepNotes([{ text: '   \n\t ' }, { text: '' }]), 0);
   assert.equal(hasNonEmptyStepNotes([{ text: '   \n\t ' }, { text: '' }]), false);
   assert.equal(getLatestStepNoteText([{ text: '   ' }]), '');
 
   const notes = [{ text: 'First step note.' }, { text: '  Latest note before tool.  ' }, { text: '   ' }];
   assert.equal(hasNonEmptyStepNotes(notes), true);
+  assert.equal(countNonEmptyStepNotes(notes), 2);
   assert.equal(getLatestStepNoteText(notes), 'Latest note before tool.');
 });
 
@@ -110,26 +114,30 @@ test('invariant: active non-waiting turns without body text or blocking UI block
   const reasoningVariants = [undefined, '', '  \n ', 'Checking files'];
   const stepsVariants = [undefined, [], [{ id: 's1' }]];
   const stepNotesVariants = [undefined, [], [{ text: ' ' }], [{ text: 'Archived note' }]];
+  const declaredStepsVariants = [undefined, [], [{ id: 'd1' }]];
 
   for (const reasoning of reasoningVariants) {
     for (const steps of stepsVariants) {
       for (const stepNotes of stepNotesVariants) {
-        const railVisible = hasVisibleRunActivity({ reasoning, steps, stepNotes });
-        const bodyWaitVisible = shouldShowStreamingWait({
-          streaming: true,
-          runStatus: 'running',
-          hasVisibleBodyText: false,
-          hasBlockingUiBlock: false,
-          reasoning,
-          steps,
-          stepNotes,
-        });
-        const total = Number(railVisible) + Number(bodyWaitVisible);
-        assert.equal(
-          total,
-          1,
-          `Expected exactly 1 indicator for reasoning=${JSON.stringify(reasoning)}, steps=${steps?.length ?? 0}, stepNotes=${JSON.stringify(stepNotes)}`,
-        );
+        for (const declaredSteps of declaredStepsVariants) {
+          const railVisible = hasVisibleRunActivity({ reasoning, steps, stepNotes, declaredSteps });
+          const bodyWaitVisible = shouldShowStreamingWait({
+            streaming: true,
+            runStatus: 'running',
+            hasVisibleBodyText: false,
+            hasBlockingUiBlock: false,
+            reasoning,
+            steps,
+            stepNotes,
+            declaredSteps,
+          });
+          const total = Number(railVisible) + Number(bodyWaitVisible);
+          assert.equal(
+            total,
+            1,
+            `Expected exactly 1 indicator for reasoning=${JSON.stringify(reasoning)}, steps=${steps?.length ?? 0}, stepNotes=${JSON.stringify(stepNotes)}, declaredSteps=${declaredSteps?.length ?? 0}`,
+          );
+        }
       }
     }
   }

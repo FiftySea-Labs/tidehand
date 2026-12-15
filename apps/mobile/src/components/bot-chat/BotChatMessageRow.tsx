@@ -427,7 +427,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                 </Pressable>
               </View>
             ) : null}
-            {displayText ? (
+            {displayText.trim() ? (
               <RichMessageContent
                 text={displayText}
                 language={language}
