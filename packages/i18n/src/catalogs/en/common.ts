@@ -62,6 +62,7 @@ export const enCommon = defineMessages('common', {
   'common.action.unpin': 'Unpin',
   'common.action.archive': 'Archive',
   'common.action.restore': 'Restore',
+  'common.action.undo': 'Undo',
   'common.action.selectAll': 'Select all',
   'common.action.clear': 'Clear',
   'common.state.loading': 'Loading…',

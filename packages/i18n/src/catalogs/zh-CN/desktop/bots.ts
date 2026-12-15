@@ -340,6 +340,11 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.memoryMoreActions': '更多记忆操作',
   'desktop.bots.memoryExpand': '展开全文',
   'desktop.bots.memoryCollapse': '收起',
+  'desktop.bots.memoryDeletedToast': '已删除该记忆',
+  'desktop.bots.memoryPinnedToast': '已固定到常驻记忆',
+  'desktop.bots.memoryUnpinnedToast': '已取消固定',
+  'desktop.bots.memoryMovedToOnDemandToast': '已移至按需记忆',
+  'desktop.bots.memoryMovedToAlwaysOnToast': '已设为常驻记忆',
   'desktop.bots.policyMenuScopeHint': '应用于此助手全部会话与定时任务',
   'desktop.bots.policyMenuPlanModeHint': '当前会话已开启规划模式（强制只读）',
   'desktop.bots.trustedElevationScheduleImpact':

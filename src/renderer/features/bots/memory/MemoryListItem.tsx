@@ -1,0 +1,260 @@
+import { createEffect, createSignal, Show } from 'solid-js';
+import { usePreferences } from '../../../i18n/preferences';
+import { Icon } from '../../../ui/icons';
+import { timestamp } from '../../../ui/live';
+import type { Memory, MemoryTier } from '../live-types';
+import { filterVisibleMemorySourceRefs, formatMemoryTimestamp, formatMemoryUntil } from './memory-format';
+
+export type MemoryFilter = 'active' | 'essential' | 'searchable' | 'retired';
+
+function hasTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  return Boolean(window.getSelection()?.toString().trim());
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('button, a, input, textarea, select'));
+}
+
+export function MemoryListItem(props: {
+  memory: Memory;
+  today: string;
+  lifecycleSupported: boolean;
+  expanded: boolean;
+  menuOpen: boolean;
+  onToggleExpand: () => void;
+  onTogglePin: () => void;
+  onEdit: () => void;
+  onRestore: () => void;
+  onOpenMenu: (anchorEl: HTMLElement) => void;
+  onContextMenu: (point: { x: number; y: number }) => void;
+}) {
+  const { t, language } = usePreferences();
+  const [overflowing, setOverflowing] = createSignal(false);
+  const [textEl, setTextEl] = createSignal<HTMLParagraphElement>();
+
+  const tier = (): MemoryTier => (props.memory.tier === 'searchable' ? 'searchable' : 'essential');
+  const isRetired = () => props.memory.status === 'retired';
+  const isPaused = () => !isRetired() && !props.memory.enabled;
+  const isExpired = () => Boolean(props.memory.until && props.today > props.memory.until);
+  const visibleRefs = () => filterVisibleMemorySourceRefs(props.memory.sourceRefs);
+  const showExpandToggle = () => overflowing() || props.expanded;
+
+  const retiredReasonLabel = () => {
+    const reason = props.memory.retiredReason;
+    if (reason === 'expired') return t('desktop.bots.memoryRetiredReasonExpired');
+    if (reason === 'merged') return t('desktop.bots.memoryRetiredReasonMerged');
+    if (reason === 'contradicted') return t('desktop.bots.memoryRetiredReasonContradicted');
+    return t('desktop.bots.memoryRetiredReasonObsolete');
+  };
+
+  const measureOverflow = (el?: HTMLParagraphElement) => {
+    const target = el ?? textEl();
+    if (!target || props.expanded) return;
+    setOverflowing(target.scrollHeight > target.clientHeight + 1);
+  };
+
+  createEffect(
+    () => [textEl(), props.memory.text, props.expanded] as const,
+    ([el, , expanded]) => {
+      if (!el || expanded) return;
+      queueMicrotask(() => measureOverflow(el));
+      const raf =
+        typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => measureOverflow(el)) : undefined;
+      return () => {
+        if (raf !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(raf);
+        }
+      };
+    },
+  );
+
+  createEffect(
+    () => textEl(),
+    (el) => {
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => measureOverflow(el));
+      observer.observe(el);
+      return () => observer.disconnect();
+    },
+  );
+
+  const timeMs = () => props.memory.retiredAt ?? props.memory.updatedAt;
+  const compactTime = () =>
+    formatMemoryTimestamp(timeMs(), language(), {
+      today: t('common.time.today'),
+      yesterday: t('common.time.yesterday'),
+    });
+  const fullTime = () => timestamp(timeMs(), language());
+
+  function handleBodyClick(event: MouseEvent) {
+    if (isInteractiveTarget(event.target) || hasTextSelection()) return;
+    if (showExpandToggle()) {
+      props.onToggleExpand();
+    }
+  }
+
+  function handleDoubleClick(event: MouseEvent) {
+    if (isRetired() || isInteractiveTarget(event.target)) return;
+    props.onEdit();
+  }
+
+  function handleContextMenu(event: MouseEvent) {
+    event.preventDefault();
+    props.onContextMenu({ x: event.clientX, y: event.clientY });
+  }
+
+  return (
+    <li
+      class={[
+        'memory-item',
+        {
+          'is-menu-open': props.menuOpen,
+          'is-paused': isPaused(),
+          'is-retired': isRetired(),
+        },
+      ]}
+      onDblClick={handleDoubleClick}
+      onContextMenu={handleContextMenu}
+    >
+      <div class={['memory-row-body', { 'is-expandable': showExpandToggle() }]} onClick={handleBodyClick}>
+        <p ref={setTextEl} class={['memory-row-text', { 'is-clamped': !props.expanded }]}>
+          {props.memory.text}
+        </p>
+        <Show when={showExpandToggle()}>
+          <button
+            type="button"
+            class="memory-expand-btn"
+            aria-expanded={props.expanded ? 'true' : 'false'}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggleExpand();
+            }}
+          >
+            {props.expanded ? t('desktop.bots.memoryCollapse') : t('desktop.bots.memoryExpand')}
+          </button>
+        </Show>
+        <Show when={props.memory.retiredNote}>
+          <small class="memory-row-note">{props.memory.retiredNote}</small>
+        </Show>
+        <Show when={visibleRefs().length > 0}>
+          <small class="memory-row-refs">{visibleRefs().join(', ')}</small>
+        </Show>
+      </div>
+
+      <div class="memory-row-footer">
+        <div class="memory-row-meta">
+          <Show
+            when={!isRetired()}
+            fallback={
+              <span class="memory-meta-tier">
+                <span class="memory-dot is-retired" aria-hidden="true" />
+                <span>{retiredReasonLabel()}</span>
+              </span>
+            }
+          >
+            <span class="memory-meta-tier">
+              <span
+                class={['memory-dot', tier() === 'essential' ? 'is-essential' : 'is-searchable']}
+                aria-hidden="true"
+              />
+              <span>{tier() === 'essential' ? t('desktop.bots.alwaysOn2') : t('desktop.bots.onDemand2')}</span>
+            </span>
+          </Show>
+
+          <Show when={!isRetired() && props.memory.pinned && !isExpired()}>
+            <span class="memory-meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span
+              class="memory-meta-pinned"
+              title={t('desktop.bots.memoryPinned')}
+              aria-label={t('desktop.bots.memoryPinned')}
+            >
+              <Icon name="pin" filled size="xs" />
+            </span>
+          </Show>
+
+          <Show when={!isRetired() && isExpired() && props.memory.pinned}>
+            <span class="memory-meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span class="memory-meta-warning">{t('desktop.bots.memoryExpiredPinned')}</span>
+          </Show>
+
+          <Show when={!isRetired() && props.memory.until && (!isExpired() || !props.memory.pinned)}>
+            <span class="memory-meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span class={['memory-meta-item', { 'is-warning': isExpired() }]}>
+              {isExpired()
+                ? t('desktop.bots.memoryExpiredTag')
+                : t('desktop.bots.memoryUntilTag', { date: formatMemoryUntil(props.memory.until ?? '') })}
+            </span>
+          </Show>
+
+          <Show when={isPaused()}>
+            <span class="memory-meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span class="memory-meta-item">{t('desktop.base.paused')}</span>
+          </Show>
+        </div>
+
+        <div class="memory-row-tail">
+          <time class="memory-meta-time" title={fullTime()}>
+            {compactTime()}
+          </time>
+          <div class="memory-row-actions">
+            <Show
+              when={!isRetired()}
+              fallback={
+                <button
+                  type="button"
+                  class="memory-action-btn"
+                  title={t('desktop.bots.memoryRestore')}
+                  aria-label={t('desktop.bots.memoryRestore')}
+                  onClick={() => props.onRestore()}
+                >
+                  <Icon name="restore" size="sm" />
+                </button>
+              }
+            >
+              <Show when={props.lifecycleSupported}>
+                <button
+                  type="button"
+                  class={['memory-action-btn', 'memory-pin-toggle', { 'is-pinned': Boolean(props.memory.pinned) }]}
+                  title={props.memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
+                  aria-label={props.memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
+                  onClick={() => props.onTogglePin()}
+                >
+                  <Icon name="pin" filled={Boolean(props.memory.pinned)} size="sm" />
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="memory-action-btn"
+                title={t('desktop.base.edit')}
+                aria-label={t('desktop.base.edit')}
+                onClick={() => props.onEdit()}
+              >
+                <Icon name="edit" size="sm" />
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="memory-action-btn memory-row-more-btn"
+              aria-haspopup="menu"
+              aria-expanded={props.menuOpen ? 'true' : 'false'}
+              aria-label={t('common.action.moreActions')}
+              title={t('common.action.moreActions')}
+              onClick={(event) => props.onOpenMenu(event.currentTarget)}
+            >
+              <Icon name="more" size="sm" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+}

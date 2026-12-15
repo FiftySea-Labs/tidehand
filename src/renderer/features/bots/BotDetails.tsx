@@ -58,10 +58,6 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
               {t('desktop.base.addMemory')}
             </Action>
           </Empty>
-          <section class="detail-section">
-            <h3>{t('desktop.base.memoryCandidates')}</h3>
-            <p class="muted">{t('desktop.base.noSuggestions')}</p>
-          </section>
         </Match>
         <Match when={tab() === 'activity'}>
           <Empty icon="clock" compact label={t('desktop.base.noActivity')} />

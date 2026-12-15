@@ -63,6 +63,7 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.action.unpin': '取消置顶',
   'common.action.archive': '归档',
   'common.action.restore': '恢复',
+  'common.action.undo': '撤销',
   'common.action.selectAll': '全选',
   'common.action.clear': '清空',
   'common.state.loading': '正在加载…',
