@@ -150,9 +150,15 @@ function shellTouchesSensitiveTarget(
   dataRoot: string | undefined,
   cwd: string,
   ownWorkspacePath?: string,
+  allowedDataRootFiles?: readonly string[],
+  allowedDataRootReadDirs?: readonly string[],
 ): boolean {
   if (SENSITIVE_SHELL_RE.test(command)) return true;
-  if (shellReferencesDataRoot(command, dataRoot, cwd, ownWorkspacePath)) return true;
+  if (
+    shellReferencesDataRoot(command, dataRoot, cwd, ownWorkspacePath, allowedDataRootFiles, allowedDataRootReadDirs)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -365,6 +371,8 @@ export function evaluateNativeToolDecision(params: {
   input: Data;
   command?: string;
   dataRoot?: string;
+  /** Optional harness-scoped read-only directories inside `dataRoot` (e.g., current thread's generated images). */
+  allowedDataRootReadDirs?: readonly string[];
   /** True only when the native runtime verified an active OS-enforced offline workspace sandbox. */
   osOfflineSandboxActive?: boolean;
   /** Optional platform override (defaults to `process.platform`, mainly for cross-platform tests). */
@@ -379,6 +387,7 @@ export function evaluateNativeToolDecision(params: {
     input,
     command,
     dataRoot,
+    allowedDataRootReadDirs,
     osOfflineSandboxActive,
     platform,
   } = params;
@@ -432,6 +441,7 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
     }
     const cmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
+    const effectiveShellCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolve(cwd, input.cwd.trim()) : cwd;
     if (!profile.computerUseEnabled) {
       const bypass = detectDesktopInputShellBypass(cmd);
       if (bypass) {
@@ -453,10 +463,28 @@ export function evaluateNativeToolDecision(params: {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references protected runtime OAuth token.' };
       }
       if (trustedOwnerProfile) {
-        if (shellReferencesDataRoot(cmd, effectiveDataRoot, cwd, cwd)) {
+        if (
+          shellReferencesDataRoot(
+            cmd,
+            effectiveDataRoot,
+            effectiveShellCwd,
+            cwd,
+            profile.allowedReadFiles,
+            allowedDataRootReadDirs,
+          )
+        ) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
         }
-      } else if (shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd)) {
+      } else if (
+        shellTouchesSensitiveTarget(
+          cmd,
+          effectiveDataRoot,
+          effectiveShellCwd,
+          cwd,
+          profile.allowedReadFiles,
+          allowedDataRootReadDirs,
+        )
+      ) {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
       }
     }
@@ -503,7 +531,14 @@ export function evaluateNativeToolDecision(params: {
         return { action: 'allow' };
       }
       const touchesSensitiveOrSkill =
-        shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd) || shellTouchesWorkspaceSkillPath(cmd, cwd);
+        shellTouchesSensitiveTarget(
+          cmd,
+          effectiveDataRoot,
+          effectiveShellCwd,
+          cwd,
+          profile.allowedReadFiles,
+          allowedDataRootReadDirs,
+        ) || shellTouchesWorkspaceSkillPath(cmd, effectiveShellCwd);
       const touchesOutside =
         Boolean(outsidePath) ||
         shellSegmentsReferenceOutsideWorkspace(assessment.segments, cwd, cwd, profile.writableDirs ?? []);

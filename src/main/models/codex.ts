@@ -17,7 +17,6 @@ import {
   collectSuppressedExternalMcpPatterns,
   evaluateCapabilityRoutingPolicy,
   formatCodexDisabledPluginsCliArg,
-  isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
 import { shouldPreserveProseBeforeTool } from '../policy/step-narration-policy';
@@ -42,7 +41,7 @@ import {
 } from './codex-item-events';
 import { codexProfiles } from './codex-profile';
 import * as codexPerms from './codex-permissions';
-import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
+import { trustedSshAgentEnv } from './execution-profile';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
 import { formatCodexToolContentItems } from './mcp-result-format';
 import type { ResolveRuntime } from './runtimes/manager';
@@ -121,6 +120,20 @@ export function createCodex(
   const logins = new Map<string, ProtocolClient>();
   const loginFailures = new Map<string, string>();
   const serverVersions = new WeakMap<ProtocolClient, string>();
+  const resolveBridgeProfile = (
+    connection: Connection,
+    loopbackBridge?: { baseUrl: string; token: string },
+  ): { bridgeUrl?: string; profileDir?: string } => {
+    const bridgeUrl =
+      loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(loopbackBridge.baseUrl)
+        ? loopbackBridge.baseUrl
+        : undefined;
+    if (bridgeUrl) {
+      const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
+      return { bridgeUrl, profileDir: join(root, `bridge-${safeBridgeId}`) };
+    }
+    return { profileDir: connection.profileId ? join(root, connection.profileId) : undefined };
+  };
   async function connect(
     connection: Connection,
     dir: string,
@@ -137,14 +150,10 @@ export function createCodex(
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
-    const bridgeUrl =
-      options?.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(options.loopbackBridge.baseUrl)
-        ? options.loopbackBridge.baseUrl
-        : undefined;
+    const { bridgeUrl, profileDir: bridgeProfileDir } = resolveBridgeProfile(connection, options?.loopbackBridge);
     // Persist bridged Codex CODEX_HOME under a stable connection-scoped directory (not ephemeral workspace dir)
     // so multi-turn `thread/resume` continues to work across turns.
-    const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
-    const profile = bridgeUrl ? join(root, `bridge-${safeBridgeId}`) : await profiles.prepare(connection);
+    const profile = bridgeUrl ? bridgeProfileDir! : await profiles.prepare(connection);
     if (bridgeUrl) await mkdir(profile, { recursive: true, mode: 0o700 });
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
@@ -375,7 +384,8 @@ export function createCodex(
     },
     async run(input) {
       return workspace(async (dir) => {
-        const profileDir = input.connection.profileId ? join(root, input.connection.profileId) : undefined;
+        const { bridgeUrl, profileDir } = resolveBridgeProfile(input.connection, input.loopbackBridge);
+        const isBridge = Boolean(bridgeUrl);
         const execProfile = input.executionProfile;
         const nativeWorkspaceEnabled = Boolean(execProfile?.allowNativeFileTools && execProfile.workspacePath);
         const cwd = nativeWorkspaceEnabled ? execProfile!.workspacePath! : join(dir, 'work');
@@ -405,9 +415,6 @@ export function createCodex(
           suppressedPlugins: routingDecision.suppressedPlugins,
           loopbackBridge: input.loopbackBridge,
         });
-        const isBridge = Boolean(
-          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(input.loopbackBridge.baseUrl),
-        );
         try {
           const identity = isBridge ? `bridge:${input.connection.id}` : await account(client);
           if (!isBridge && input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
@@ -469,6 +476,7 @@ export function createCodex(
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
           const threadId: string = rawThreadId;
+          const codexReadOnlyDataRootDirs = codexPerms.buildCodexReadOnlyDataRootDirs(profileDir, threadId);
           let turnId: string | undefined;
           const itemBuffers = new Map<string, string>();
           let currentSegmentOrder: string[] = [];
@@ -548,64 +556,25 @@ export function createCodex(
           client.disconnect = complete.reject;
           client.request = async (method, params) => {
             if (method.includes('requestApproval')) {
-              if (!nativeWorkspaceEnabled || !execProfile || input.signal.aborted) return { decision: 'decline' };
-              if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
-                return { decision: 'decline' };
-              }
-              const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
-              if (
-                requestedNativeTool &&
-                (suppressedNative.has(requestedNativeTool) ||
-                  isExternalMcpToolSuppressed(
-                    requestedNativeTool,
-                    routingDecision.suppressedExternalMcps,
-                    suppressedExternalMcpPatterns,
-                  ))
-              ) {
-                return { decision: 'decline' };
-              }
-              input.accepted({ threadId, turnId });
-              const isShell = method.toLowerCase().includes('command');
-              const isWrite = !isShell;
-              const rawCmd = params.command;
-              const command = Array.isArray(rawCmd)
-                ? rawCmd.map((part) => String(part)).join(' ')
-                : typeof rawCmd === 'string'
-                  ? rawCmd
-                  : undefined;
-              const decision = evaluateNativeToolDecision({
-                profile: execProfile,
-                toolName: isShell ? 'codex_command' : 'codex_file_change',
-                isWrite,
-                isShell,
-                input: params,
-                command,
+              return codexPerms.handleCodexApprovalRequest({
+                method,
+                params,
+                nativeWorkspaceEnabled,
+                execProfile,
+                signal: input.signal,
+                threadId,
+                turnId,
+                suppressedNative,
+                suppressedExternalMcps: routingDecision.suppressedExternalMcps,
+                suppressedExternalMcpPatterns,
                 dataRoot: input.dataRoot,
-                osOfflineSandboxActive: offlineSandbox && !codexPerms.codexApprovalRequestsSandboxEscalation(params),
+                codexReadOnlyDataRootDirs,
+                offlineSandbox,
+                accepted: (ev) => input.accepted(ev),
+                holdIdle: () => complete.hold(),
+                callServer: (m, b, t) => client.call(m, b, t),
+                askApproval: (payload) => (input.askApproval ?? input.ask)(payload),
               });
-              if (decision.action === 'allow') return { decision: 'accept' };
-              if (decision.action === 'deny') return { decision: 'decline' };
-              const releaseIdle = complete.hold();
-              try {
-                const askFn = input.askApproval ?? input.ask;
-                const answer = await askFn({
-                  type: 'tool_approval',
-                  toolName: isShell ? 'run_shell' : 'edit_file',
-                  toolLabel: isShell ? 'Codex Shell Command' : 'Codex File Change',
-                  input: params,
-                  riskLevel: decision.riskLevel ?? 'medium',
-                  argumentSummary: decision.argumentSummary ?? command ?? method,
-                  ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
-                  ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
-                  ...(decision.reason ? { reason: decision.reason } : {}),
-                });
-                const allowed = answer.decision === 'allow' || answer.approved === true;
-                return { decision: allowed ? 'accept' : 'decline' };
-              } catch {
-                return { decision: 'decline' };
-              } finally {
-                releaseIdle();
-              }
             }
             if (method === 'item/tool/call') {
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {

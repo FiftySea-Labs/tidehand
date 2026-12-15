@@ -8,9 +8,11 @@ import test from 'node:test';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { HostError, type ImageGenerationUiBlock, type Run } from '../../shared/host';
 import { createDomains } from '../domains';
+import { collectSessionAttachmentIds } from '../domains/delegation-artifacts';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createCodex } from './codex';
+import { resolveExecutionProfile } from './execution-profile';
 import {
   aspectRatioFromDimensions,
   parseCodexImageGenerationItem,
@@ -415,4 +417,279 @@ test('read_file allows Codex bundled .system skill docs while blocking auth.json
   assert.equal((readSkillResult as { text?: string })?.text, '# imagegen skill instructions\n');
   assert.equal(authBlockedCode, 'TOOL_PERMISSION_REQUIRED');
   assert.equal(traversalBlockedCode, 'TOOL_PERMISSION_REQUIRED');
+});
+
+test('Codex trusted requestApproval allows current-thread generated_images & attachment copies (including spaces in dataRoot) while blocking argv mutations/parent-cwd escapes and sending turn/steer feedback on deny', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-copy-deny-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const dataRootParent = join(dir, 'Application Support', 'TideHand');
+  const dataRoot = join(dataRootParent, 'workspace');
+  const botWs = join(dataRoot, 'bots', 'bot-game');
+  const profileUuid = '22222222-2222-4222-8222-222222222222';
+  const codexRoot = join(dataRoot, 'model-runtimes', 'codex');
+  const profileDir = join(codexRoot, profileUuid);
+  const threadId = 'thread-game-1';
+  const ownGenDir = join(profileDir, 'generated_images', threadId);
+  const otherGenDir = join(profileDir, 'generated_images', 'thread-other');
+  const skillDir = join(profileDir, 'skills', '.system', 'imagegen');
+  const attViewDir = join(dataRoot, 'attachment-views', 'att-ui-1');
+
+  mkdirSync(join(botWs, 'assets'), { recursive: true });
+  mkdirSync(ownGenDir, { recursive: true });
+  mkdirSync(otherGenDir, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  mkdirSync(attViewDir, { recursive: true });
+
+  const ownImg = join(ownGenDir, 'exec-1.png');
+  const otherImg = join(otherGenDir, 'exec-2.png');
+  const authFile = join(profileDir, 'auth.json');
+  const skillDoc = join(skillDir, 'SKILL.md');
+  const attImg = join(attViewDir, 'generated-image.png');
+  writeFileSync(ownImg, makePngBuffer(64, 64));
+  writeFileSync(otherImg, makePngBuffer(64, 64));
+  writeFileSync(authFile, '{"token":"secret"}');
+  writeFileSync(skillDoc, '# skill');
+  writeFileSync(attImg, makePngBuffer(64, 64));
+
+  const logPath = join(dir, 'codex-approval-log.json');
+  const fakeCli = join(dir, 'fake-codex-approval.mjs');
+  writeFileSync(
+    fakeCli,
+    `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let reqSeq = 1;
+const pending = new Map();
+const state = { decisions: {}, steers: [] };
+function requestHost(method, params) {
+  const id = 'srv-' + (reqSeq++);
+  return new Promise((resolve) => {
+    pending.set(id, resolve);
+    emit({ jsonrpc: '2.0', id, method, params });
+  });
+}
+rl.on('line', async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id && !msg.method && pending.has(msg.id)) {
+    const resolve = pending.get(msg.id);
+    pending.delete(msg.id);
+    resolve(msg.result);
+    return;
+  }
+  if (msg.method === 'initialize') {
+    emit({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'codex-mock', version: '0.172.0' } } });
+  } else if (msg.method === 'account/read') {
+    emit({ jsonrpc: '2.0', id: msg.id, result: { account: { type: 'chatgpt', accountId: 'acct-1' } } });
+  } else if (msg.method === 'thread/start') {
+    emit({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        thread: { id: ${JSON.stringify(threadId)}, ephemeral: false },
+        sandbox: 'danger-full-access',
+        approvalPolicy: 'untrusted',
+        instructionSources: [],
+      },
+    });
+  } else if (msg.method === 'turn/steer') {
+    state.steers.push(msg.params);
+    emit({ jsonrpc: '2.0', id: msg.id, result: { ok: true } });
+  } else if (msg.method === 'turn/start') {
+    const tid = msg.params.threadId;
+    const turnId = 'turn-copy-1';
+    emit({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId } } });
+    state.decisions.copyOwnGen = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-1',
+      command: "cp -n '" + ${JSON.stringify(ownImg)} + "' assets/overview.png",
+    });
+    state.decisions.copyArrayWrapped = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-2',
+      command: ['/bin/zsh', '-lc', "cp -n '" + ${JSON.stringify(ownImg)} + "' assets/overview-2.png"],
+    });
+    state.decisions.readSkill = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-3',
+      command: 'head -10 "' + ${JSON.stringify(skillDoc)} + '"',
+    });
+    state.decisions.copyAttachment = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-4',
+      command: "cp -n '" + ${JSON.stringify(attImg)} + "' assets/from-att.png",
+    });
+    state.decisions.rmOwnGen = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-5',
+      command: "rm '" + ${JSON.stringify(ownImg)} + "'",
+    });
+    state.decisions.copyOtherThread = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-6',
+      command: "cp -n '" + ${JSON.stringify(otherImg)} + "' assets/stolen.png",
+    });
+    state.decisions.readAuth = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-7',
+      command: "cat '" + ${JSON.stringify(authFile)} + "'",
+    });
+    state.decisions.rmArraySpaced = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-8',
+      command: ['rm', ${JSON.stringify(ownImg)}],
+    });
+    state.decisions.rmSplitFlagsSpaced = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-9',
+      command: ['/bin/zsh', '-l', '-c', "rm '" + ${JSON.stringify(ownImg)} + "'"],
+    });
+    state.decisions.parentCwdEscape = await requestHost('item/commandExecution/requestApproval', {
+      threadId: tid,
+      turnId,
+      itemId: 'item-10',
+      cwd: ${JSON.stringify(dataRootParent)},
+      command: 'cat workspace/model-runtimes/codex/${profileUuid}/auth.json',
+    });
+    writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(state));
+    emit({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: tid, turnId, delta: 'done' } });
+    emit({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'completed' } } });
+  } else if (msg.id != null) {
+    emit({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+});
+`,
+  );
+  chmodSync(fakeCli, 0o755);
+
+  const processes = new ChildProcesses();
+  t.after(async () => {
+    await processes.close();
+  });
+
+  const codex = createCodex(processes, codexRoot, undefined, async () => fakeCli);
+  const runStub = {
+    id: 'run-copy-test',
+    request: {
+      executor: { kind: 'bot', id: 'bot-game' },
+      trigger: 'bot_message',
+      target: { sessionId: 'sess-1' },
+      origin: { kind: 'desktop' },
+    },
+  } as unknown as Run;
+  const profile = resolveExecutionProfile({
+    run: runStub,
+    prepared: {
+      messages: [],
+      tools: [],
+      sessionMode: 'new_owned',
+      metadata: {
+        workspacePath: botWs,
+        dataRoot,
+        permissionPolicy: 'trusted',
+        allowShell: true,
+        runReadFilePaths: [attImg],
+      },
+    },
+    nonOwner: false,
+  });
+
+  let askCalled = false;
+  await codex.run({
+    connection: {
+      id: 'conn-codex-copy',
+      version: 1,
+      name: 'Codex',
+      kind: 'codex',
+      profileId: profileUuid,
+      executable: fakeCli,
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+      authMode: 'oauth',
+      createdAt: 0,
+    },
+    modelId: 'gpt-test',
+    probe: true,
+    credentials: {},
+    executionProfile: profile,
+    dataRoot,
+    messages: [{ role: 'user', content: 'Archive the image' }],
+    tools: [],
+    sessionMode: 'new_owned',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    async callTool() {
+      return {};
+    },
+    async ask() {
+      askCalled = true;
+      return { decision: 'deny' };
+    },
+  });
+
+  assert.equal(askCalled, false, 'Trusted allowlisted copies and hard-denied blocks should not prompt interactively');
+  const { readFileSync } = await import('node:fs');
+  const logged = JSON.parse(readFileSync(logPath, 'utf8')) as {
+    decisions: Record<string, { decision?: string }>;
+    steers: Array<{ threadId: string; expectedTurnId: string; input: Array<{ type: string; text: string }> }>;
+  };
+
+  assert.equal(logged.decisions.copyOwnGen?.decision, 'accept');
+  assert.equal(logged.decisions.copyArrayWrapped?.decision, 'accept');
+  assert.equal(logged.decisions.readSkill?.decision, 'accept');
+  assert.equal(logged.decisions.copyAttachment?.decision, 'accept');
+
+  assert.equal(logged.decisions.rmOwnGen?.decision, 'decline');
+  assert.equal(logged.decisions.copyOtherThread?.decision, 'decline');
+  assert.equal(logged.decisions.readAuth?.decision, 'decline');
+  assert.equal(logged.decisions.rmArraySpaced?.decision, 'decline');
+  assert.equal(logged.decisions.rmSplitFlagsSpaced?.decision, 'decline');
+  assert.equal(logged.decisions.parentCwdEscape?.decision, 'decline');
+
+  // Every host-policy denial must emit turn/steer feedback explaining the real reason (not user rejection).
+  assert.equal(logged.steers.length, 6);
+  for (const [idx, expectedItem] of ['item-5', 'item-6', 'item-7', 'item-8', 'item-9', 'item-10'].entries()) {
+    const steer = logged.steers[idx]!;
+    assert.equal(steer.threadId, threadId);
+    assert.equal(steer.expectedTurnId, 'turn-copy-1');
+    const text = steer.input[0]?.text ?? '';
+    assert.match(text, /host_policy/);
+    assert.match(text, /SENSITIVE_PATH_BLOCKED/);
+    assert.match(text, new RegExp(expectedItem));
+  }
+});
+
+test('collectSessionAttachmentIds includes safe uiBlocks generated images, skips dangerous, and trims IDs', () => {
+  const collected: string[] = [];
+  collectSessionAttachmentIds(
+    [
+      { attachments: [{ id: ' att-upload-1 ' }] },
+      {
+        uiBlocks: [
+          { attachment: { id: 'att-gen-1' } },
+          { attachment: { id: 'att-danger', dangerous: true } },
+          { attachment: { id: 'att-upload-1' } },
+        ],
+      },
+    ],
+    [' att-delegation-1 '],
+    collected,
+  );
+  assert.deepEqual(collected, ['att-gen-1', 'att-upload-1', 'att-delegation-1']);
 });

@@ -1,9 +1,42 @@
 import { homedir } from 'node:os';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
-import { resolveRealOrParent } from './sensitive-paths';
-import { isSegmentSeparator, tokenizeShell } from './shell-guard/parser';
+import { isSensitiveCredentialPath, resolveRealOrParent } from './sensitive-paths';
+import {
+  extractEmbeddedSubstitutions,
+  isInputRedirOp,
+  isOutputRedirOp,
+  isSegmentSeparator,
+  NESTED_SHELL_BINS,
+  SAFE_READONLY_BINS,
+  tokenizeShell,
+  unwrapCommand,
+} from './shell-guard/parser';
 
-const TIDEHAND_DB_RE = /\b(?:tidehand\.db|state\.sqlite)(?:-wal|-shm)?\b/i;
+const TIDEHAND_DB_RE = /\b(?:tidehand\.db|workspace\.sqlite|state\.sqlite)(?:-wal|-shm)?\b/i;
+
+const COPY_STYLE_BINS: ReadonlySet<string> = new Set(['cp', 'install', 'rsync']);
+
+const COPY_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-S',
+  '--suffix',
+  '-m',
+  '-o',
+  '-g',
+  '--owner',
+  '--group',
+  '--mode',
+]);
+
+const VAR_DECL_BINS: ReadonlySet<string> = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
+const PIPELINE_EXEC_BINS: ReadonlySet<string> = new Set(['xargs', 'eval', 'source', '.']);
+
+const SHELL_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const FLAG_VALUE_ASSIGN_RE = /^(--?[A-Za-z0-9_-]+)=(.+)$/s;
+const DD_IF_RE = /^if=(.+)$/is;
+const DD_OF_RE = /^of=(.+)$/is;
+const MAX_GUARD_DEPTH = 3;
+
+type DataRootPathClass = 'outside' | 'own_workspace' | 'allowed_readonly' | 'forbidden';
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
   const realCandidate = resolveRealOrParent(candidate);
@@ -13,17 +46,73 @@ function isWithinDir(candidate: string, dirPath: string): boolean {
   return realCandidate.startsWith(prefix);
 }
 
-function expandHomeToken(token: string, home: string): string {
-  if (token === '~' || token === '$HOME' || token === '$' + '{HOME}') return home;
-  if (token.startsWith('~/')) return resolve(home, token.slice(2));
-  return token.replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home);
+function hasComplexParamExpansionOnVars(raw: string, watchedVars: ReadonlySet<string>): boolean {
+  if (watchedVars.size === 0 || !raw.includes('${')) return false;
+  const re = /\$\{([^}]*)\}/g;
+  let match: RegExpExecArray | null = re.exec(raw);
+  while (match !== null) {
+    const body = match[1]!;
+    for (const name of watchedVars) {
+      if (body === name) continue;
+      // Reject `${d%/*}`, `${d#...}`, `${d/...}`, `${d:0:5}`, `${!d}`, `${#d}`, etc.
+      if (body.startsWith(name) && body.length > name.length && !/^[A-Za-z0-9_]/.test(body[name.length]!)) {
+        return true;
+      }
+      if ((body.startsWith('!') || body.startsWith('#')) && body.slice(1).startsWith(name)) {
+        return true;
+      }
+    }
+    match = re.exec(raw);
+  }
+  return false;
+}
+
+function expandHomeAndVars(token: string, home: string, shellVars: ReadonlyMap<string, string>): string {
+  let out = token;
+  if (shellVars.size > 0 && out.includes('$')) {
+    out = out.replace(
+      /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?=$|[^A-Za-z0-9_])/g,
+      (match, braced: string | undefined, bare: string | undefined) => {
+        const key = braced ?? bare;
+        if (key && shellVars.has(key)) return shellVars.get(key)!;
+        return match;
+      },
+    );
+  }
+  if (out === '~' || out === '$HOME' || out === '$' + '{HOME}') return home;
+  if (out.startsWith('~/')) return resolve(home, out.slice(2));
+  return out.replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home);
+}
+
+function extractRawPathCandidate(text: string, startIdx: number, prefixLen: number): string {
+  const openQuote =
+    startIdx > 0 && (text[startIdx - 1] === "'" || text[startIdx - 1] === '"') ? text[startIdx - 1] : null;
+  let end = startIdx + prefixLen;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (openQuote) {
+      if (ch === openQuote || /[;|&()<>`\n\r]/.test(ch)) break;
+    } else if (/[\s'"`;|&()<>`\n\r]/.test(ch)) {
+      break;
+    }
+    end += 1;
+  }
+  return text.slice(startIdx, end);
 }
 
 /**
  * Token-level check for whether a shell command references TideHand's internal
- * `dataRoot` (including via concatenated quotes, `$HOME`, `cd` chains, or relative
- * `..` traversal) outside the executor's own workspace and explicitly allowed
- * run attachment files.
+ * `dataRoot` (including via concatenated quotes, `$HOME`, `cd` chains, variable
+ * assignments, substitutions, or relative `..` traversal) outside the executor's
+ * own workspace and explicitly allowed read-only files/directories.
+ *
+ * Read-only allowlisted targets (`allowedDataRootFiles` / `allowedDataRootReadDirs`)
+ * are enforced via a strict fail-closed safe-consumer allowlist: only pure read-only
+ * commands (`SAFE_READONLY_BINS`) and verified source-only copy/extract commands
+ * (`cp`, `install`, `rsync`, `dd if=`, `unzip`, read-only `tar -x/-t`) may touch them.
+ * All other binaries, output redirections, `cd`, pipeline executors (`xargs`/`eval`),
+ * inline scripts embedding `dataRoot`, complex parameter expansions, and traversal or
+ * symlink escapes are hard-denied.
  */
 export function shellReferencesDataRoot(
   command: string,
@@ -31,6 +120,10 @@ export function shellReferencesDataRoot(
   cwd: string,
   ownWorkspacePath?: string,
   allowedDataRootFiles?: readonly string[],
+  allowedDataRootReadDirs?: readonly string[],
+  depth = 0,
+  inheritedVars?: ReadonlyMap<string, string>,
+  inheritedAllowedReadOnlyVars?: ReadonlySet<string>,
 ): boolean {
   if (!command.trim()) return false;
   if (TIDEHAND_DB_RE.test(command)) return true;
@@ -40,53 +133,449 @@ export function shellReferencesDataRoot(
   const realOwnWorkspace = ownWorkspacePath ? resolveRealOrParent(ownWorkspacePath) : undefined;
   const realAllowedFiles =
     allowedDataRootFiles && allowedDataRootFiles.length > 0
-      ? new Set(allowedDataRootFiles.map((filePath) => resolveRealOrParent(filePath)))
+      ? new Set(allowedDataRootFiles.filter(Boolean).map((filePath) => resolveRealOrParent(filePath)))
+      : undefined;
+  const realAllowedReadDirs =
+    allowedDataRootReadDirs && allowedDataRootReadDirs.length > 0
+      ? allowedDataRootReadDirs.filter(Boolean).map((dirPath) => resolveRealOrParent(dirPath))
       : undefined;
   const home = homedir();
 
-  const matchesDataRootOutsideOwn = (candidate: string): boolean => {
-    const resolved = resolveRealOrParent(candidate);
-    if (!isWithinDir(resolved, realDataRoot)) return false;
-    if (realOwnWorkspace && isWithinDir(resolved, realOwnWorkspace)) return false;
-    if (realAllowedFiles?.has(resolved)) return false;
-    return true;
+  const isAlwaysBlockedPath = (resolved: string): boolean => {
+    if (TIDEHAND_DB_RE.test(resolved)) return true;
+    if (isSensitiveCredentialPath(resolved)) return true;
+    if (basename(resolved).toLowerCase() === 'auth.json') return true;
+    return false;
   };
+
+  const isAllowedReadOnlyPath = (resolved: string): boolean => {
+    if (isAlwaysBlockedPath(resolved)) return false;
+    if (realAllowedFiles?.has(resolved)) return true;
+    if (realAllowedReadDirs?.some((dir) => isWithinDir(resolved, dir))) return true;
+    return false;
+  };
+
+  const classifyPath = (candidate: string, baseDir: string): DataRootPathClass => {
+    const absCandidate = isAbsolute(candidate) ? candidate : resolve(baseDir, candidate);
+    const resolved = resolveRealOrParent(absCandidate);
+    if (TIDEHAND_DB_RE.test(resolved)) return 'forbidden';
+    if (!isWithinDir(resolved, realDataRoot)) return 'outside';
+    if (realOwnWorkspace && isWithinDir(resolved, realOwnWorkspace)) return 'own_workspace';
+    if (isAllowedReadOnlyPath(resolved)) return 'allowed_readonly';
+    return 'forbidden';
+  };
+
+  const classifyWordAsPath = (expanded: string, baseDir: string): DataRootPathClass => {
+    if (!expanded) return 'outside';
+    if (TIDEHAND_DB_RE.test(expanded)) return 'forbidden';
+
+    // Strip `KEY=VALUE` / `--flag=VALUE` wrapper once to inspect the path operand.
+    const flagAssign = FLAG_VALUE_ASSIGN_RE.exec(expanded);
+    if (flagAssign) {
+      return classifyWordAsPath(flagAssign[2]!, baseDir);
+    }
+    const varAssign = SHELL_VAR_ASSIGN_RE.exec(expanded);
+    if (varAssign) {
+      return classifyWordAsPath(varAssign[2]!, baseDir);
+    }
+
+    const embedsDataRoot = expanded.includes(dataRoot) || expanded.includes(realDataRoot);
+    if (embedsDataRoot) {
+      // Never resolve an inline script or compound expression containing dataRoot relative to ownWorkspacePath.
+      if (!isAbsolute(expanded) || /['"`\n\r;()]/.test(expanded) || expanded.includes('$(')) {
+        return 'forbidden';
+      }
+      // Reject a single token that embeds multiple occurrences of dataRoot.
+      const needle = expanded.includes(dataRoot) ? dataRoot : realDataRoot;
+      const firstIdx = expanded.indexOf(needle);
+      if (firstIdx >= 0 && expanded.indexOf(needle, firstIdx + needle.length) >= 0) {
+        return 'forbidden';
+      }
+      const cls = classifyPath(expanded, baseDir);
+      return cls === 'outside' ? 'forbidden' : cls;
+    }
+
+    const looksLikePath =
+      expanded.includes('/') || expanded.includes('\\') || expanded.startsWith('.') || isAbsolute(expanded);
+    if (!looksLikePath) return 'outside';
+    return classifyPath(expanded, baseDir);
+  };
+
+  // Fail closed on unclosed command/process substitutions when dataRoot or allowlisted vars are in play.
+  const topSubs = extractEmbeddedSubstitutions(command);
+  if (topSubs.unclosed) return true;
 
   const { tokens } = tokenizeShell(command);
   let trackedCwd = resolve(cwd);
-  let segmentWords: string[] = [];
+  const shellVars = new Map<string, string>(inheritedVars);
+  const allowedReadOnlyVars = new Set<string>(inheritedAllowedReadOnlyVars);
+  let segmentWords: Array<{ value: string; hasSubstitution: boolean }> = [];
+  let segmentOutputRedirs: Array<{ value: string; hasSubstitution: boolean }> = [];
+  let segmentInputRedirs: Array<{ value: string; hasSubstitution: boolean }> = [];
+  let pendingRedir: 'out' | 'in' | null = null;
+  let anySegmentTouchedAllowedReadOnly = false;
+  let anySegmentHasPipelineExec = false;
 
-  const flushSegment = (): boolean => {
-    if (segmentWords.length === 0) return false;
-    const [cmdWord, ...rest] = segmentWords;
-    if (cmdWord === 'cd') {
-      const targetArg = rest.find((arg) => !arg.startsWith('-'));
-      const nextDir = !targetArg ? home : resolve(trackedCwd, expandHomeToken(targetArg, home));
-      trackedCwd = nextDir;
-      if (matchesDataRootOutsideOwn(trackedCwd)) return true;
+  const inspectWordSubstitutions = (rawWord: string, baseDir: string): boolean => {
+    const subs = extractEmbeddedSubstitutions(rawWord);
+    if (subs.unclosed) return true;
+    for (const sub of subs.substitutions) {
+      if (depth >= MAX_GUARD_DEPTH) return true;
+      if (
+        shellReferencesDataRoot(
+          sub,
+          dataRoot,
+          baseDir,
+          ownWorkspacePath,
+          allowedDataRootFiles,
+          allowedDataRootReadDirs,
+          depth + 1,
+          shellVars,
+          allowedReadOnlyVars,
+        )
+      ) {
+        return true;
+      }
     }
-    for (const rawWord of segmentWords) {
-      if (!rawWord) continue;
-      if (TIDEHAND_DB_RE.test(rawWord)) return true;
-      const expanded = expandHomeToken(rawWord, home);
-      if (expanded.includes(dataRoot) || expanded.includes(realDataRoot)) {
-        const isAllowedFileToken =
-          Boolean(realAllowedFiles) &&
-          (realAllowedFiles!.has(resolveRealOrParent(expanded)) ||
-            allowedDataRootFiles!.some((allowed) => expanded === allowed));
-        const isOwnWsToken =
-          Boolean(realOwnWorkspace) &&
-          (expanded.includes(realOwnWorkspace!) || (ownWorkspacePath ? expanded.includes(ownWorkspacePath) : false));
-        if (!isOwnWsToken && !isAllowedFileToken) {
-          return true;
+    return false;
+  };
+
+  const isAllowedCopyStyleConsumer = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
+    if (bin === 'rsync' && expandedArgs.some((arg) => arg === '--remove-source-files')) {
+      return false;
+    }
+    let hasTargetDirFlag = false;
+    const positionals: string[] = [];
+    let afterDoubleDash = false;
+    for (let i = 0; i < expandedArgs.length; i += 1) {
+      const arg = expandedArgs[i]!;
+      if (!afterDoubleDash && arg === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+        if (arg === '--target-directory') {
+          hasTargetDirFlag = true;
+          const targetVal = expandedArgs[i + 1];
+          if (targetVal === undefined) return false;
+          const cls = classifyWordAsPath(targetVal, baseDir);
+          if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+          i += 1;
+          continue;
+        }
+        if (arg.startsWith('--target-directory=')) {
+          hasTargetDirFlag = true;
+          const targetVal = arg.slice('--target-directory='.length);
+          const cls = classifyWordAsPath(targetVal, baseDir);
+          if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+          continue;
+        }
+        if (arg.startsWith('--')) {
+          if (COPY_VALUE_FLAGS.has(arg) && i + 1 < expandedArgs.length) i += 1;
+          continue;
+        }
+        // Short flag cluster (e.g. `-n`, `-nt`, `-t/dir`, `-nt/dir`)
+        const flags = arg.slice(1);
+        let consumedNext = false;
+        for (let f = 0; f < flags.length; f += 1) {
+          const ch = flags[f]!;
+          if ((bin === 'cp' || bin === 'install') && ch === 't') {
+            hasTargetDirFlag = true;
+            const inlineVal = flags.slice(f + 1);
+            const targetVal = inlineVal.length > 0 ? inlineVal : expandedArgs[i + 1];
+            if (targetVal === undefined) return false;
+            const cls = classifyWordAsPath(targetVal, baseDir);
+            if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+            if (inlineVal.length === 0) consumedNext = true;
+            break;
+          }
+          if (bin === 'install' && (ch === 'm' || ch === 'o' || ch === 'g' || ch === 'S')) {
+            if (f + 1 === flags.length && i + 1 < expandedArgs.length) consumedNext = true;
+            break;
+          }
+          if (bin === 'cp' && ch === 'S') {
+            if (f + 1 === flags.length && i + 1 < expandedArgs.length) consumedNext = true;
+            break;
+          }
+        }
+        if (consumedNext) i += 1;
+        continue;
+      }
+      positionals.push(arg);
+    }
+    if (!hasTargetDirFlag) {
+      if (positionals.length < 2) return false;
+      const dest = positionals[positionals.length - 1]!;
+      const destCls = classifyWordAsPath(dest, baseDir);
+      if (destCls === 'allowed_readonly' || destCls === 'forbidden') return false;
+    }
+    return true;
+  };
+
+  const isAllowedTarConsumer = (expandedArgs: string[], baseDir: string): boolean => {
+    let sawExtractOrList = false;
+    let sawMutatingMode = false;
+    for (let i = 0; i < expandedArgs.length; i += 1) {
+      const arg = expandedArgs[i]!;
+      if (arg === '--') break;
+      if (arg === '--extract' || arg === '--get' || arg === '--list') {
+        sawExtractOrList = true;
+        continue;
+      }
+      if (arg === '--create' || arg === '--append' || arg === '--update' || arg === '--delete') {
+        sawMutatingMode = true;
+        continue;
+      }
+      if (arg === '--directory') {
+        const dirVal = expandedArgs[i + 1];
+        if (dirVal === undefined) return false;
+        const cls = classifyWordAsPath(dirVal, baseDir);
+        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--directory=')) {
+        const cls = classifyWordAsPath(arg.slice('--directory='.length), baseDir);
+        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        continue;
+      }
+      if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
+        const flags = arg.slice(1);
+        for (let f = 0; f < flags.length; f += 1) {
+          const ch = flags[f]!;
+          if (ch === 'x' || ch === 't') sawExtractOrList = true;
+          if (ch === 'c' || ch === 'r' || ch === 'u') sawMutatingMode = true;
+          if (ch === 'C') {
+            const inlineVal = flags.slice(f + 1);
+            const dirVal = inlineVal.length > 0 ? inlineVal : expandedArgs[i + 1];
+            if (dirVal === undefined) return false;
+            const cls = classifyWordAsPath(dirVal, baseDir);
+            if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+            if (inlineVal.length === 0) i += 1;
+            break;
+          }
+          if (ch === 'f') {
+            if (f + 1 === flags.length) i += 1;
+            break;
+          }
         }
       }
-      if (expanded.includes('/') || expanded.includes('\\') || expanded.startsWith('.') || isAbsolute(expanded)) {
-        const candidatePath = isAbsolute(expanded) ? expanded : resolve(trackedCwd, expanded);
-        if (matchesDataRootOutsideOwn(candidatePath)) return true;
+    }
+    return sawExtractOrList && !sawMutatingMode;
+  };
+
+  const isAllowedUnzipConsumer = (expandedArgs: string[], baseDir: string): boolean => {
+    for (let i = 0; i < expandedArgs.length; i += 1) {
+      const arg = expandedArgs[i]!;
+      if (arg === '-d') {
+        const dirVal = expandedArgs[i + 1];
+        if (dirVal === undefined) return false;
+        const cls = classifyWordAsPath(dirVal, baseDir);
+        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        i += 1;
+      } else if (arg.startsWith('-d') && arg.length > 2) {
+        const cls = classifyWordAsPath(arg.slice(2), baseDir);
+        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
       }
     }
+    return true;
+  };
+
+  const isAllowedDdConsumer = (expandedArgs: string[], baseDir: string): boolean => {
+    for (const arg of expandedArgs) {
+      const ofMatch = DD_OF_RE.exec(arg);
+      if (ofMatch) {
+        const cls = classifyWordAsPath(ofMatch[1]!, baseDir);
+        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        continue;
+      }
+      if (DD_IF_RE.test(arg)) continue;
+      if (classifyWordAsPath(arg, baseDir) === 'allowed_readonly') return false;
+    }
+    return true;
+  };
+
+  /**
+   * Fail-closed safe-consumer allowlist: when a segment references an `allowed_readonly`
+   * `dataRoot` target, ONLY pure read-only commands (`SAFE_READONLY_BINS`) or verified
+   * source-only copy/extract commands are permitted.
+   */
+  const isSafeConsumerForAllowedReadOnly = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
+    if (!bin) return false;
+    if (SAFE_READONLY_BINS.has(bin)) return true;
+    if (COPY_STYLE_BINS.has(bin)) return isAllowedCopyStyleConsumer(bin, expandedArgs, baseDir);
+    if (bin === 'dd') return isAllowedDdConsumer(expandedArgs, baseDir);
+    if (bin === 'unzip') return isAllowedUnzipConsumer(expandedArgs, baseDir);
+    if (bin === 'tar') return isAllowedTarConsumer(expandedArgs, baseDir);
+    return false;
+  };
+
+  const flushSegment = (): boolean => {
+    if (segmentWords.length === 0 && segmentOutputRedirs.length === 0 && segmentInputRedirs.length === 0) {
+      pendingRedir = null;
+      return false;
+    }
+
+    const baseDir = trackedCwd;
+    const rawValues = segmentWords.map((w) => w.value);
+
+    // Check complex parameter expansions on any tracked allowlisted variable before expansion.
+    for (const tok of [...segmentWords, ...segmentOutputRedirs, ...segmentInputRedirs]) {
+      if (hasComplexParamExpansionOnVars(tok.value, allowedReadOnlyVars)) return true;
+      if (tok.hasSubstitution && inspectWordSubstitutions(tok.value, baseDir)) return true;
+    }
+
+    // Output redirections can NEVER target dataRoot outside ownWorkspacePath (even if allowlisted read-only).
+    for (const redir of segmentOutputRedirs) {
+      const expanded = expandHomeAndVars(redir.value, home, shellVars);
+      const cls = classifyWordAsPath(expanded, baseDir);
+      if (cls === 'forbidden' || cls === 'allowed_readonly') return true;
+    }
+    for (const redir of segmentInputRedirs) {
+      const expanded = expandHomeAndVars(redir.value, home, shellVars);
+      const cls = classifyWordAsPath(expanded, baseDir);
+      if (cls === 'forbidden') return true;
+      if (cls === 'allowed_readonly') anySegmentTouchedAllowedReadOnly = true;
+    }
+
+    // Track standalone shell variable assignments (`src='/path/...'`) and declaration builtins (`export src='...'`).
+    const recordAssignment = (word: string, persist: boolean): boolean => {
+      const m = SHELL_VAR_ASSIGN_RE.exec(word);
+      if (!m) return false;
+      const varName = m[1]!;
+      const expandedVal = expandHomeAndVars(m[2]!, home, shellVars);
+      const cls = classifyWordAsPath(expandedVal, baseDir);
+      if (cls === 'forbidden') return true;
+      if (persist) {
+        shellVars.set(varName, expandedVal);
+        if (cls === 'allowed_readonly') {
+          allowedReadOnlyVars.add(varName);
+          anySegmentTouchedAllowedReadOnly = true;
+        } else {
+          allowedReadOnlyVars.delete(varName);
+        }
+      }
+      return false;
+    };
+
+    let assignEnd = 0;
+    while (assignEnd < rawValues.length && SHELL_VAR_ASSIGN_RE.test(rawValues[assignEnd]!)) {
+      assignEnd += 1;
+    }
+    if (assignEnd > 0) {
+      const isPureAssignment = assignEnd === rawValues.length;
+      for (let i = 0; i < assignEnd; i += 1) {
+        if (recordAssignment(rawValues[i]!, isPureAssignment)) return true;
+      }
+      if (isPureAssignment) {
+        segmentWords = [];
+        segmentOutputRedirs = [];
+        segmentInputRedirs = [];
+        pendingRedir = null;
+        return false;
+      }
+    }
+
+    const { bin, args } = unwrapCommand(rawValues);
+    const expandedArgs = args.map((arg) => expandHomeAndVars(arg, home, shellVars));
+
+    if (VAR_DECL_BINS.has(bin)) {
+      for (const rawArg of args) {
+        if (rawArg.startsWith('-')) continue;
+        if (SHELL_VAR_ASSIGN_RE.test(rawArg)) {
+          if (recordAssignment(rawArg, true)) return true;
+        }
+      }
+      segmentWords = [];
+      segmentOutputRedirs = [];
+      segmentInputRedirs = [];
+      pendingRedir = null;
+      return false;
+    }
+
+    if (PIPELINE_EXEC_BINS.has(bin)) {
+      anySegmentHasPipelineExec = true;
+    }
+
+    if (bin === 'cd') {
+      const targetArg = expandedArgs.find((arg) => !arg.startsWith('-'));
+      const nextDir = !targetArg ? home : resolve(baseDir, targetArg);
+      trackedCwd = nextDir;
+      const cls = classifyPath(trackedCwd, baseDir);
+      if (cls === 'forbidden' || cls === 'allowed_readonly') return true;
+    }
+
+    // Nested shell wrappers (`sh -c '...'`, `zsh -lc '...'`): fail closed on depth limit,
+    // missing `-c`, or trailing positional arguments (`sh -c 'rm "$1"' _ '<path>'`).
+    let verifiedNestedScriptWord: string | undefined;
+    if (NESTED_SHELL_BINS.has(bin)) {
+      const cIdx = expandedArgs.findIndex((arg) => arg === '-c' || /^-[a-zA-Z]*c$/.test(arg));
+      const inner = cIdx >= 0 ? expandedArgs[cIdx + 1] : undefined;
+      const hasTrailingPositionals = cIdx >= 0 && cIdx + 2 < expandedArgs.length;
+      const touchesDataOrVars =
+        depth > 0 ||
+        command.includes(dataRoot) ||
+        command.includes(realDataRoot) ||
+        rawValues.some((w) => w.includes(dataRoot) || w.includes(realDataRoot)) ||
+        expandedArgs.some((a) => a.includes(dataRoot) || a.includes(realDataRoot)) ||
+        allowedReadOnlyVars.size > 0;
+      if (inner !== undefined && !hasTrailingPositionals) {
+        if (depth >= MAX_GUARD_DEPTH) {
+          if (touchesDataOrVars) return true;
+        } else {
+          if (
+            shellReferencesDataRoot(
+              inner,
+              dataRoot,
+              baseDir,
+              ownWorkspacePath,
+              allowedDataRootFiles,
+              allowedDataRootReadDirs,
+              depth + 1,
+              shellVars,
+              allowedReadOnlyVars,
+            )
+          ) {
+            return true;
+          }
+          verifiedNestedScriptWord = args[cIdx + 1];
+        }
+      } else if (touchesDataOrVars) {
+        return true;
+      }
+    }
+
+    let touchedAllowedReadOnly = false;
+    let skippedVerifiedScript = false;
+    for (const tok of segmentWords) {
+      const rawWord = tok.value;
+      if (!rawWord) continue;
+      if (!skippedVerifiedScript && verifiedNestedScriptWord !== undefined && rawWord === verifiedNestedScriptWord) {
+        skippedVerifiedScript = true;
+        continue;
+      }
+      if (TIDEHAND_DB_RE.test(rawWord)) return true;
+      if (tok.hasSubstitution) {
+        // Substitutions were already recursively inspected above; skip classifying the raw `$(...)` literal itself.
+        continue;
+      }
+      const expanded = expandHomeAndVars(rawWord, home, shellVars);
+      const cls = classifyWordAsPath(expanded, baseDir);
+      if (cls === 'forbidden') return true;
+      if (cls === 'allowed_readonly') {
+        touchedAllowedReadOnly = true;
+        anySegmentTouchedAllowedReadOnly = true;
+      }
+    }
+
+    if (touchedAllowedReadOnly && !isSafeConsumerForAllowedReadOnly(bin, expandedArgs, baseDir)) {
+      return true;
+    }
+
     segmentWords = [];
+    segmentOutputRedirs = [];
+    segmentInputRedirs = [];
+    pendingRedir = null;
     return false;
   };
 
@@ -94,23 +583,54 @@ export function shellReferencesDataRoot(
     if (tok.kind === 'op') {
       if (isSegmentSeparator(tok.value)) {
         if (flushSegment()) return true;
+      } else if (isOutputRedirOp(tok.value)) {
+        pendingRedir = 'out';
+      } else if (isInputRedirOp(tok.value)) {
+        pendingRedir = 'in';
+      } else {
+        pendingRedir = null;
       }
       continue;
     }
-    segmentWords.push(tok.value);
+    const wordEntry = { value: tok.value, hasSubstitution: tok.hasSubstitution };
+    if (pendingRedir === 'out') {
+      segmentOutputRedirs.push(wordEntry);
+      pendingRedir = null;
+    } else if (pendingRedir === 'in') {
+      segmentInputRedirs.push(wordEntry);
+      pendingRedir = null;
+    } else {
+      segmentWords.push(wordEntry);
+    }
   }
   if (flushSegment()) return true;
 
-  // Substring fallback for unparseable / obfuscated command lines.
-  const rawMatchesDataRoot = command.includes(dataRoot) || command.includes(realDataRoot);
-  if (rawMatchesDataRoot) {
-    const onlyOwnWorkspace =
-      Boolean(realOwnWorkspace) &&
-      (command.includes(realOwnWorkspace!) || (ownWorkspacePath ? command.includes(ownWorkspacePath) : false));
-    const onlyAllowedAttachment =
-      Boolean(allowedDataRootFiles?.length) && allowedDataRootFiles!.some((allowed) => command.includes(allowed));
-    if (!onlyOwnWorkspace && !onlyAllowedAttachment) return true;
+  // Forbid piping or chaining allowlisted dataRoot paths into `xargs`, `eval`, `source`, or `.`.
+  if (anySegmentTouchedAllowedReadOnly && anySegmentHasPipelineExec) {
+    return true;
   }
+
+  // Substring fallback for unparseable / obfuscated command lines:
+  // every raw occurrence of dataRoot / realDataRoot must extract to a clean path token
+  // that resolves strictly inside ownWorkspacePath or an allowed read-only target.
+  const allRawOccurrencesVerified = (rootNeedle: string): boolean => {
+    if (!rootNeedle) return true;
+    let searchFrom = 0;
+    while (searchFrom < command.length) {
+      const idx = command.indexOf(rootNeedle, searchFrom);
+      if (idx < 0) break;
+      const candidate = extractRawPathCandidate(command, idx, rootNeedle.length);
+      const cls = classifyPath(candidate, cwd);
+      if (cls !== 'own_workspace' && cls !== 'allowed_readonly') return false;
+      searchFrom = idx + rootNeedle.length;
+    }
+    return true;
+  };
+
+  if (!allRawOccurrencesVerified(dataRoot) || (realDataRoot !== dataRoot && !allRawOccurrencesVerified(realDataRoot))) {
+    return true;
+  }
+
   const dataRootBase = basename(realDataRoot);
   if (
     dataRootBase &&

@@ -347,29 +347,46 @@ export function recordSessionDelegationAttachments(
  * attachment IDs into `targetIds` without duplicates, capped at `maxCount`.
  */
 export function collectSessionAttachmentIds(
-  messages: ReadonlyArray<{ attachments?: ReadonlyArray<{ id?: string }> }>,
+  messages: ReadonlyArray<{
+    attachments?: ReadonlyArray<{ id?: string }>;
+    uiBlocks?: ReadonlyArray<unknown>;
+  }>,
   delegationAttachmentIds: readonly string[] | undefined,
   targetIds: string[],
   maxCount = 24,
 ): void {
-  const seen = new Set(targetIds);
+  const seen = new Set(targetIds.map((id) => id.trim()));
+  const pushId = (id: unknown): boolean => {
+    if (typeof id === 'string') {
+      const normalized = id.trim();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        targetIds.push(normalized);
+        return targetIds.length >= maxCount;
+      }
+    }
+    return false;
+  };
   for (let i = messages.length - 1; i >= 0 && targetIds.length < maxCount; i--) {
     const msgAtts = messages[i]?.attachments;
-    if (!msgAtts?.length) continue;
-    for (const att of msgAtts) {
-      if (att?.id && !seen.has(att.id)) {
-        seen.add(att.id);
-        targetIds.push(att.id);
-        if (targetIds.length >= maxCount) return;
+    if (msgAtts?.length) {
+      for (const att of msgAtts) {
+        if (pushId(att?.id)) return;
+      }
+    }
+    const uiBlocks = messages[i]?.uiBlocks;
+    if (uiBlocks?.length) {
+      for (const block of uiBlocks) {
+        if (!block || typeof block !== 'object') continue;
+        const att = (block as { attachment?: { id?: unknown; dangerous?: unknown } }).attachment;
+        if (att?.dangerous === true) continue;
+        if (pushId(att?.id)) return;
       }
     }
   }
   if (!Array.isArray(delegationAttachmentIds)) return;
   for (const attId of delegationAttachmentIds) {
     if (targetIds.length >= maxCount) return;
-    if (typeof attId === 'string' && attId.trim() && !seen.has(attId)) {
-      seen.add(attId);
-      targetIds.push(attId);
-    }
+    if (pushId(attId)) return;
   }
 }
