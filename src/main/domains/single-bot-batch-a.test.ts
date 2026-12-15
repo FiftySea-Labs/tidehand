@@ -350,15 +350,21 @@ test('queued follow-up turn sees steered user messages whose seq was written aft
     });
     await firstStartedPromise;
 
-    // 2. Queue R2 while R1 is still running (R2 user message gets seq=2)
-    const r2 = await invoke<{ runId: string; messageId: string }>('conversations.send', {
+    // 2. Queue R2 while R1 is still running (R2 user message is deferred until R2 dequeues)
+    const r2 = await invoke<{ runId: string; messageId: string; queued?: boolean }>('conversations.send', {
       botId: bot.id,
       sessionId: r1.sessionId,
       requestId: 'anchor-q-2',
       text: 'TURN_2',
     });
+    assert.equal(r2.queued, true);
+    assert.equal(
+      store.get('messages', r2.messageId),
+      undefined,
+      'queued R2 user message must remain deferred while R1 runs',
+    );
 
-    // 3. Steer R1 AFTER R2 was queued (steered message gets seq=3 > R2's seq=2)
+    // 3. Steer R1 AFTER R2 was queued (steered message gets seq=2 immediately)
     const steerRes = await invoke<SteerDeliveryResult>('runs.steerActive', {
       botId: bot.id,
       sessionId: r1.sessionId,
@@ -368,13 +374,20 @@ test('queued follow-up turn sees steered user messages whose seq was written aft
     assert.equal(steerRes.runId, r1.runId);
     assert.ok(steerRes.messageId);
 
-    const r2Msg = store.get<Item & { seq: number }>('messages', r2.messageId);
     const steeredMsg = store.get<Item & { seq: number; steered?: boolean }>('messages', steerRes.messageId);
-    assert.ok(r2Msg && steeredMsg && steeredMsg.seq > r2Msg.seq, 'steered message seq must exceed queued R2 seq');
+    assert.ok(steeredMsg && steeredMsg.steered === true);
 
-    // 4. Release R1 and wait for R2 to finish
+    // 4. Release R1 and wait for R2 to finish; R2 materializes AFTER A1 settles
     releaseFirstRun();
     await Promise.all([runtime.runs.wait(r1.runId), runtime.runs.wait(r2.runId)]);
+
+    const a1Msg = store.get<Item & { seq: number }>('messages', `run:${r1.runId}`);
+    const r2Msg = store.get<Item & { seq: number }>('messages', r2.messageId);
+    assert.ok(a1Msg && r2Msg, 'both A1 and materialized R2 user message must be persisted');
+    assert.ok(
+      steeredMsg.seq < a1Msg.seq && a1Msg.seq < r2Msg.seq,
+      `chronological seq order must hold (steered=${steeredMsg.seq}, A1=${a1Msg.seq}, U2=${r2Msg.seq})`,
+    );
 
     const r2History = preparedByPrompt.get('TURN_2') ?? [];
     assert.deepEqual(r2History, ['user:TURN_1\n\nLate steer on TURN_1', 'assistant:ACK:TURN_1', 'user:TURN_2']);

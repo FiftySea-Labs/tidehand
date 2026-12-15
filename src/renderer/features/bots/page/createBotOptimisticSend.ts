@@ -15,6 +15,7 @@ import {
   createOptimisticBotMessageEntry,
   createReconciledOptimisticIdTracker,
   isOptimisticBotEntryPersisted,
+  makeOptimisticRunId,
   mergeOptimisticBotMessages,
   mergeOptimisticRunStubs,
   shouldRollbackComposerDraft,
@@ -38,6 +39,7 @@ export interface CreateBotOptimisticSendOptions {
   persistedTranscript: () => readonly ConversationMessage[];
   authoritativeRuns: () => readonly Run[] | undefined;
   activeRun: () => Run | undefined;
+  hasPendingAskUser?: () => boolean;
   draft: () => string;
   setDraft: (value: string) => void;
   stagedAttachments: () => AttachmentMeta[];
@@ -165,9 +167,29 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       language: options.language(),
       surfaceBlocks: surfaceBlocksSnapshot,
     });
+    const isDirectAskUserCandidate = Boolean(
+      options.hasPendingAskUser?.() && !replySnapshot && finalIds.length === 0 && !(contextRefs?.length ?? 0),
+    );
+    const willQueueOptimistically = Boolean(sessionIdAtSend && options.activeRun() && !isDirectAskUserCandidate);
+    const optimisticQueuedRunId = willQueueOptimistically ? makeOptimisticRunId(clientReqId) : undefined;
 
-    // Append user bubble and clear the composer atomically on frame 0 so Relay RTT never freezes UI.
-    setOptimisticMessages((prev) => [...prev, optimisticEntry]);
+    // Append immediately on Frame 0 so Relay RTT never freezes the UI:
+    // - While a turn is actively running, project the follow-up into `ComposerQueueCollar`
+    //   instead of inserting a user bubble ahead of the streaming assistant reply.
+    // - When idle (or answering an inline `ask_user` prompt), append directly into the transcript.
+    if (willQueueOptimistically && optimisticQueuedRunId && sessionIdAtSend) {
+      const queuedStub = buildOptimisticBotRunStub({
+        botId: botIdAtSend,
+        sessionId: sessionIdAtSend,
+        runId: optimisticQueuedRunId,
+        requestId: clientReqId,
+        text: messageText,
+        queued: true,
+      });
+      setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== queuedStub.run.id), queuedStub]);
+    } else {
+      setOptimisticMessages((prev) => [...prev, optimisticEntry]);
+    }
     options.setDraft('');
     options.setStagedAttachments([]);
     options.setStagedAnnotations({});
@@ -206,6 +228,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         sessionId: string;
         messageId?: string;
         runId?: string;
+        queued?: boolean;
         resolvedAttentionId?: string;
       }>('conversations.send', {
         botId: botIdAtSend,
@@ -229,47 +252,75 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         return true;
       }
 
-      if (result.messageId) {
-        reconciledIds.mark(result.messageId);
+      if (optimisticQueuedRunId) {
+        setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== optimisticQueuedRunId));
       }
-      const persistedNow = untrack(options.persistedTranscript);
-      setOptimisticMessages((prev) =>
-        prev
-          .map((entry) =>
-            entry.localId === optimisticEntry.localId
-              ? {
-                  ...entry,
-                  status: 'accepted' as const,
-                  acceptedAt: Date.now(),
-                  ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
-                  ...(result.messageId ? { serverMessageId: result.messageId } : {}),
-                  ...(result.runId ? { serverRunId: result.runId } : {}),
-                }
-              : entry,
-          )
-          .filter((entry) => !isOptimisticBotEntryPersisted(entry, persistedNow)),
-      );
-      scheduleCleanup(OPTIMISTIC_ACK_TTL_MS + 50, () => {
-        setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
-      });
 
-      if (result.runId && !result.resolvedAttentionId && resolvedSessionId && options.isRemote()) {
-        const authoritativeRunsNow = untrack(options.authoritativeRuns) ?? [];
-        if (!authoritativeRunsNow.some((r) => r.id === result.runId)) {
-          const currentActive = options.activeRun();
-          const hasOtherActive = Boolean(currentActive && currentActive.id !== result.runId);
-          const stub = buildOptimisticBotRunStub({
-            botId: botIdAtSend,
-            sessionId: resolvedSessionId,
-            runId: result.runId,
-            requestId: clientReqId,
-            text: messageText,
-            queued: hasOtherActive,
-          });
-          setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== stub.run.id), stub]);
-          scheduleCleanup(OPTIMISTIC_RUN_TTL_MS + 50, () => {
-            setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== stub.run.id));
-          });
+      const persistedNow = untrack(options.persistedTranscript);
+      const settledAsQueued = result.queued === true && !result.resolvedAttentionId;
+
+      if (settledAsQueued) {
+        // Host deferred user-message persistence until dequeue: remove any optimistic transcript bubble
+        // (covers remote races where another device started a run) and keep an authoritative queued stub.
+        setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
+        if (result.runId && resolvedSessionId) {
+          const authoritativeRunsNow = untrack(options.authoritativeRuns) ?? [];
+          if (!authoritativeRunsNow.some((r) => r.id === result.runId)) {
+            const stub = buildOptimisticBotRunStub({
+              botId: botIdAtSend,
+              sessionId: resolvedSessionId,
+              runId: result.runId,
+              requestId: clientReqId,
+              text: messageText,
+              queued: true,
+            });
+            setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== stub.run.id), stub]);
+            scheduleCleanup(OPTIMISTIC_RUN_TTL_MS + 50, () => {
+              setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== stub.run.id));
+            });
+          }
+        }
+      } else {
+        if (result.messageId) {
+          reconciledIds.mark(result.messageId);
+        }
+        const acceptedEntry: OptimisticBotMessageEntry = {
+          ...optimisticEntry,
+          status: 'accepted',
+          acceptedAt: Date.now(),
+          ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+          ...(result.messageId ? { serverMessageId: result.messageId } : {}),
+          ...(result.runId ? { serverRunId: result.runId } : {}),
+        };
+        setOptimisticMessages((prev) => {
+          const hadEntry = prev.some((entry) => entry.localId === optimisticEntry.localId);
+          const next = hadEntry
+            ? prev.map((entry) => (entry.localId === optimisticEntry.localId ? acceptedEntry : entry))
+            : [...prev, acceptedEntry];
+          return next.filter((entry) => !isOptimisticBotEntryPersisted(entry, persistedNow));
+        });
+        scheduleCleanup(OPTIMISTIC_ACK_TTL_MS + 50, () => {
+          setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
+        });
+
+        if (result.runId && !result.resolvedAttentionId && resolvedSessionId && options.isRemote()) {
+          const authoritativeRunsNow = untrack(options.authoritativeRuns) ?? [];
+          if (!authoritativeRunsNow.some((r) => r.id === result.runId)) {
+            const currentActive = options.activeRun();
+            const hasOtherActive = Boolean(currentActive && currentActive.id !== result.runId);
+            const stub = buildOptimisticBotRunStub({
+              botId: botIdAtSend,
+              sessionId: resolvedSessionId,
+              runId: result.runId,
+              requestId: clientReqId,
+              text: messageText,
+              queued: hasOtherActive,
+            });
+            setOptimisticRuns((prev) => [...prev.filter((item) => item.run.id !== stub.run.id), stub]);
+            scheduleCleanup(OPTIMISTIC_RUN_TTL_MS + 50, () => {
+              setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== stub.run.id));
+            });
+          }
         }
       }
       if (resolvedSessionId) {
@@ -292,6 +343,9 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       resolveOwnNewSession?.(undefined);
       if (disposed) return false;
       setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
+      if (optimisticQueuedRunId) {
+        setOptimisticRuns((prev) => prev.filter((item) => item.run.id !== optimisticQueuedRunId));
+      }
       setSendError(failure);
       if (
         shouldRollbackComposerDraft({

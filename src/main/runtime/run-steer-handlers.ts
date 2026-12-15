@@ -690,6 +690,18 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                   const existingMsg = store.get(STORE_TABLES.messages, msgId);
                   if (existingMsg) {
                     store.put(STORE_TABLES.messages, { ...existingMsg, runId: targetActiveRunId, steered: true });
+                  } else if (
+                    latestQueued.request.executor.kind === 'bot' &&
+                    typeof latestQueued.request.target.sessionId === 'string'
+                  ) {
+                    getDomains()?.appendSteeredMessage?.(
+                      latestQueued.request.executor.id,
+                      latestQueued.request.target.sessionId,
+                      targetActiveRunId!,
+                      queuedText,
+                      latestQueued.request.inputRefs,
+                      msgId,
+                    );
                   }
                 }
               }

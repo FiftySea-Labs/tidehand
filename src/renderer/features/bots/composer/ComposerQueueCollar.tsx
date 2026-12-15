@@ -5,6 +5,7 @@ import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import type { SteerDeliveryResult } from '../live-types';
+import { isOptimisticRunId } from '../page/optimistic-send';
 import { formatQueuedRunPreview } from '../queued-run-utils';
 
 export interface EditingQueuedRun {
@@ -162,6 +163,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
               const qPreview = () => formatQueuedRunPreview(qRun);
               const isLocked = () => props.editingRunId === qRun.id;
               const isRestorePaused = () => qRun.restorePaused === true;
+              const isOptimistic = () => isOptimisticRunId(qRun.id);
               return (
                 <li
                   data-queue-run-id={qRun.id}
@@ -178,6 +180,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                     },
                   ]}
                   onKeyDown={(e) => {
+                    if (isOptimistic()) return;
                     if (e.altKey && e.key === 'ArrowUp') {
                       e.preventDefault();
                       moveQueuedByKeyboard(qRun.id, -1);
@@ -193,7 +196,10 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                       class="queue-drag-handle"
                       aria-label={t('desktop.bots.dragToReorder')}
                       title={t('desktop.bots.dragToReorder')}
-                      onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
+                      disabled={isOptimistic()}
+                      onPointerDown={(e) => {
+                        if (!isOptimistic()) startQueuePointerDrag(qRun.id, e);
+                      }}
                     >
                       <Icon name="dragHandle" size="sm" />
                     </button>
@@ -214,6 +220,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         class="mini-icon-btn"
                         aria-label={t('desktop.bots.resumeQueuedMessage')}
                         title={t('desktop.bots.resumeQueuedMessage')}
+                        disabled={isOptimistic()}
                         onClick={() => resumePausedQueue(qRun.id)}
                       >
                         <Icon name="play" />
@@ -224,6 +231,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         type="button"
                         class="mini-icon-btn"
                         title={props.nativeSteer ? t('desktop.bots.steerNow') : t('desktop.bots.moveToNext')}
+                        disabled={isOptimistic()}
                         onClick={() => promoteQueuedToSteer(qRun.id)}
                       >
                         <Icon name="send" />
@@ -233,6 +241,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                       type="button"
                       class="mini-icon-btn"
                       title={t('desktop.base.edit')}
+                      disabled={isOptimistic()}
                       onClick={() => props.onStartEdit(qRun.id, qText())}
                     >
                       <Icon name="edit" />
@@ -241,6 +250,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                       type="button"
                       class="mini-icon-btn danger"
                       title={t('desktop.base.cancel')}
+                      disabled={isOptimistic()}
                       onClick={() =>
                         void queueAction.execute(() => invoke('runs.cancel', { runId: qRun.id }), refreshHostViews)
                       }

@@ -204,16 +204,93 @@ export function upsertOptimisticSettledGroupMessage(
 }
 
 /**
+ * Stably orders 1:1 BOT messages by logical turn anchor so legacy interleaved
+ * records (`U1(1), U2_queued(2), A1(3, userMessageId=U1)`) display as `[U1, A1, U2]`,
+ * returning `messages` directly (preserving array identity) whenever already ordered.
+ */
+export function orderMobileBotMessagesByTurnAnchor(
+  messages: readonly MobileChatMessage[],
+): readonly MobileChatMessage[] {
+  if (messages.length < 3) return messages;
+
+  const byId = new Map<string, { msg: MobileChatMessage; pos: number }>();
+  const primaryUserByRunId = new Map<string, { msg: MobileChatMessage; pos: number }>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    const pos = typeof msg.seq === 'number' ? msg.seq : i + 1;
+    byId.set(msg.id, { msg, pos });
+    if (msg.role === 'user' && msg.runId && !msg.steered && !primaryUserByRunId.has(msg.runId)) {
+      primaryUserByRunId.set(msg.runId, { msg, pos });
+    }
+  }
+  for (const msg of messages) {
+    if (msg.role === 'assistant' && msg.runId && msg.userMessageId) {
+      const target = byId.get(msg.userMessageId);
+      if (target && target.msg.role === 'user') {
+        primaryUserByRunId.set(msg.runId, target);
+      }
+    }
+  }
+
+  let needsSort = false;
+  let prevAnchor = -Infinity;
+  let prevGroup = -Infinity;
+  let prevPos = -Infinity;
+
+  const entries = messages.map((msg, index) => {
+    const pos = typeof msg.seq === 'number' ? msg.seq : index + 1;
+    let anchorPos = pos;
+    let groupOrder = 0;
+
+    if (msg.role === 'assistant') {
+      const anchoredUser =
+        (msg.userMessageId ? byId.get(msg.userMessageId) : undefined) ??
+        (msg.runId ? primaryUserByRunId.get(msg.runId) : undefined);
+      if (anchoredUser && anchoredUser.msg.role === 'user' && anchoredUser.pos < pos) {
+        anchorPos = anchoredUser.pos;
+        groupOrder = 2;
+      }
+    } else if (msg.role === 'user' && msg.runId) {
+      const primaryUser = primaryUserByRunId.get(msg.runId);
+      if (primaryUser && primaryUser.msg.id !== msg.id && primaryUser.pos < pos) {
+        anchorPos = primaryUser.pos;
+        groupOrder = 1;
+      }
+    }
+
+    if (
+      anchorPos < prevAnchor ||
+      (anchorPos === prevAnchor && (groupOrder < prevGroup || (groupOrder === prevGroup && pos < prevPos)))
+    ) {
+      needsSort = true;
+    }
+    prevAnchor = anchorPos;
+    prevGroup = groupOrder;
+    prevPos = pos;
+
+    return { msg, anchorPos, groupOrder, pos, index };
+  });
+
+  if (!needsSort) return messages;
+
+  entries.sort(
+    (a, b) => a.anchorPos - b.anchorPos || a.groupOrder - b.groupOrder || a.pos - b.pos || a.index - b.index,
+  );
+  return entries.map((entry) => entry.msg);
+}
+
+/**
  * Projects an active 1:1 BOT streaming run as a single stable row (`id = run:<runId>`)
  * inside `LegendList` `data`. Returns `messages` directly (preserving array identity)
- * whenever no unpersisted live run is active.
+ * whenever no unpersisted live run is active and messages are already chronologically ordered.
  */
 export function buildDisplayBotMessages(
   messages: readonly MobileChatMessage[],
   liveMeta: MobileLiveBotRowIdentity | null,
 ): readonly MobileChatMessage[] {
-  if (!liveMeta || hasBotMessageForRun(messages, liveMeta.runId)) {
-    return messages;
+  const ordered = orderMobileBotMessagesByTurnAnchor(messages);
+  if (!liveMeta || hasBotMessageForRun(ordered, liveMeta.runId)) {
+    return ordered;
   }
   const placeholder: MobileChatMessage = {
     id: deterministicMobileRunMessageId(liveMeta.runId),
@@ -224,7 +301,17 @@ export function buildDisplayBotMessages(
     ...(liveMeta.trigger ? { trigger: liveMeta.trigger } : {}),
     streaming: true,
   };
-  return [...messages, placeholder];
+  let lastTurnUserIdx = -1;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const msg = ordered[i]!;
+    if (msg.role === 'user' && msg.runId === liveMeta.runId) {
+      lastTurnUserIdx = i;
+    }
+  }
+  if (lastTurnUserIdx >= 0 && lastTurnUserIdx + 1 < ordered.length) {
+    return [...ordered.slice(0, lastTurnUserIdx + 1), placeholder, ...ordered.slice(lastTurnUserIdx + 1)];
+  }
+  return [...ordered, placeholder];
 }
 
 /**

@@ -284,6 +284,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     persistedTranscript,
     authoritativeRuns: () => runs.data(),
     activeRun: () => activeRun(),
+    hasPendingAskUser: () => hasPendingAskUser(),
     draft,
     setDraft,
     stagedAttachments,

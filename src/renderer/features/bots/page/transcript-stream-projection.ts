@@ -114,6 +114,96 @@ function buildSyntheticGroupMessage(
 }
 
 /**
+ * Stably orders 1:1 BOT transcript messages by logical turn anchor so legacy
+ * interleaved records (`U1(1), U2_queued(2), A1(3, userMessageId=U1)`) render in
+ * true conversational order (`[U1, A1, U2]`), while returning the input array
+ * unchanged in O(N) whenever messages are already chronologically ordered.
+ */
+export function orderBotTranscriptByTurnAnchor(
+  transcript: readonly ConversationMessage[],
+): readonly ConversationMessage[] {
+  if (transcript.length < 3) return transcript;
+
+  const byId = new Map<string, ConversationMessage>();
+  const primaryUserByRunId = new Map<string, ConversationMessage>();
+  for (const msg of transcript) {
+    byId.set(msg.id, msg);
+    if (msg.role === 'user' && msg.runId && !msg.steered && !primaryUserByRunId.has(msg.runId)) {
+      primaryUserByRunId.set(msg.runId, msg);
+    }
+  }
+  for (const msg of transcript) {
+    if (msg.role === 'assistant' && msg.runId && msg.userMessageId) {
+      const target = byId.get(msg.userMessageId);
+      if (target && target.role === 'user') {
+        primaryUserByRunId.set(msg.runId, target);
+      }
+    }
+  }
+
+  let needsSort = false;
+  let prevAnchor = -Infinity;
+  let prevGroup = -Infinity;
+  let prevSeq = -Infinity;
+
+  const entries = transcript.map((msg, index) => {
+    let anchorSeq = msg.seq;
+    let groupOrder = 0;
+
+    if (msg.role === 'assistant') {
+      const anchoredUser =
+        (msg.userMessageId ? byId.get(msg.userMessageId) : undefined) ??
+        (msg.runId ? primaryUserByRunId.get(msg.runId) : undefined);
+      if (anchoredUser && anchoredUser.role === 'user' && anchoredUser.seq < msg.seq) {
+        anchorSeq = anchoredUser.seq;
+        groupOrder = 2;
+      }
+    } else if (msg.role === 'user' && msg.runId) {
+      const primaryUser = primaryUserByRunId.get(msg.runId);
+      if (primaryUser && primaryUser.id !== msg.id && primaryUser.seq < msg.seq) {
+        anchorSeq = primaryUser.seq;
+        groupOrder = 1;
+      }
+    }
+
+    if (
+      anchorSeq < prevAnchor ||
+      (anchorSeq === prevAnchor && (groupOrder < prevGroup || (groupOrder === prevGroup && msg.seq < prevSeq)))
+    ) {
+      needsSort = true;
+    }
+    prevAnchor = anchorSeq;
+    prevGroup = groupOrder;
+    prevSeq = msg.seq;
+
+    return { msg, anchorSeq, groupOrder, index };
+  });
+
+  if (!needsSort) return transcript;
+
+  entries.sort(
+    (a, b) => a.anchorSeq - b.anchorSeq || a.groupOrder - b.groupOrder || a.msg.seq - b.msg.seq || a.index - b.index,
+  );
+  return entries.map((entry) => entry.msg);
+}
+
+function findBotRunAnchorInsertIndex(items: readonly UnifiedBotTranscriptItem[], run: Run): number {
+  const targetMessageId =
+    typeof run.request.input?.messageId === 'string' && run.request.input.messageId.trim()
+      ? run.request.input.messageId.trim()
+      : undefined;
+  let lastTurnUserIdx = -1;
+  for (let i = 0; i < items.length; i += 1) {
+    const msg = items[i]!.message;
+    if (msg.role !== 'user') continue;
+    if ((targetMessageId && msg.id === targetMessageId) || msg.runId === run.id) {
+      lastTurnUserIdx = i;
+    }
+  }
+  return lastTurnUserIdx >= 0 ? lastTurnUserIdx + 1 : items.length;
+}
+
+/**
  * Projects persisted 1:1 BOT messages together with the active or recently-settled
  * streaming run under a single deterministic `id = run:<runId>` identity so SolidJS
  * keyed `<For>` transitions the turn in place with zero DOM unmount/remount.
@@ -128,8 +218,9 @@ export function projectBotTranscriptWithStream(params: {
   previous?: readonly UnifiedBotTranscriptItem[];
 }): UnifiedBotTranscriptItem[] {
   const { transcript, runsById, activeRun, interim, heldRun, streamedRunIds, previous } = params;
+  const orderedTranscript = orderBotTranscriptByTurnAnchor(transcript);
   const prevById = previous?.length ? new Map(previous.map((item) => [item.id, item])) : undefined;
-  const items: UnifiedBotTranscriptItem[] = transcript.map((message) => {
+  const items: UnifiedBotTranscriptItem[] = orderedTranscript.map((message) => {
     const run = message.runId ? runsById.get(message.runId) : undefined;
     const fromStream = Boolean(message.role === 'assistant' && message.runId && streamedRunIds?.has(message.runId));
     const prev = prevById?.get(message.id);
@@ -151,7 +242,13 @@ export function projectBotTranscriptWithStream(params: {
     };
   });
 
-  let nextSeq = transcript.length > 0 ? (transcript[transcript.length - 1]!.seq ?? transcript.length) : 0;
+  let nextSeq =
+    orderedTranscript.length > 0
+      ? (orderedTranscript[orderedTranscript.length - 1]!.seq ?? orderedTranscript.length)
+      : 0;
+  for (const msg of orderedTranscript) {
+    if (msg.seq > nextSeq) nextSeq = msg.seq;
+  }
 
   // Emit a recently-settled deliverable run first so queued follow-up runs never displace it
   // during the async window before `conversations.page` returns the persisted row.
@@ -159,42 +256,51 @@ export function projectBotTranscriptWithStream(params: {
     heldRun &&
     heldRun.id !== activeRun?.id &&
     isDeliverableSettledRun(heldRun) &&
-    !hasPersistedAssistantForRun(transcript, heldRun.id)
+    !hasPersistedAssistantForRun(orderedTranscript, heldRun.id)
   ) {
     nextSeq += 1;
     const heldId = deterministicRunMessageId(heldRun.id);
     const heldText = heldRun.text ?? '';
     const prev = prevById?.get(heldId);
-    if (
+    const heldItem: UnifiedBotTranscriptItem =
       prev &&
       !prev.streaming &&
       prev.run === heldRun &&
       prev.message.text === heldText &&
       prev.message.seq === nextSeq &&
       prev.settledFromStream
-    ) {
-      items.push(prev);
+        ? prev
+        : {
+            id: heldId,
+            message: buildSyntheticBotMessage(heldRun, heldText, nextSeq),
+            run: heldRun,
+            streaming: false,
+            settledFromStream: true,
+          };
+    const insertIdx = findBotRunAnchorInsertIndex(items, heldRun);
+    if (insertIdx < items.length) {
+      items.splice(insertIdx, 0, heldItem);
     } else {
-      items.push({
-        id: heldId,
-        message: buildSyntheticBotMessage(heldRun, heldText, nextSeq),
-        run: heldRun,
-        streaming: false,
-        settledFromStream: true,
-      });
+      items.push(heldItem);
     }
   }
 
-  if (activeRun && !hasPersistedAssistantForRun(transcript, activeRun.id)) {
+  if (activeRun && !hasPersistedAssistantForRun(orderedTranscript, activeRun.id)) {
     nextSeq += 1;
     const text = interim || activeRun.text || '';
-    items.push({
+    const activeItem: UnifiedBotTranscriptItem = {
       id: deterministicRunMessageId(activeRun.id),
       message: buildSyntheticBotMessage(activeRun, text, nextSeq),
       run: activeRun,
       streaming: true,
       settledFromStream: true,
-    });
+    };
+    const insertIdx = findBotRunAnchorInsertIndex(items, activeRun);
+    if (insertIdx < items.length) {
+      items.splice(insertIdx, 0, activeItem);
+    } else {
+      items.push(activeItem);
+    }
   }
 
   return items;

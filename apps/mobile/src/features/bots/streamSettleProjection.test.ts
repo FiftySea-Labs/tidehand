@@ -5,6 +5,7 @@ import {
   buildDisplayGroupMessages,
   extractSettledRunActivity,
   isMobileDeliverableSettledStream,
+  orderMobileBotMessagesByTurnAnchor,
   upsertOptimisticSettledBotMessage,
   upsertOptimisticSettledGroupMessage,
 } from './streamSettleProjection';
@@ -106,6 +107,40 @@ test('buildDisplayBotMessages + upsertOptimisticSettledBotMessage + loadPage kee
   // 4. Late run.settled arriving AFTER authoritative loadPage must not overwrite seq.
   const lateUpsert = upsertOptimisticSettledBotMessage(reconciled, { runId: 'run-mob-1', snap });
   assert.equal(lateUpsert, reconciled);
+});
+
+test('orderMobileBotMessagesByTurnAnchor and buildDisplayBotMessages keep replies anchored to their turn on legacy interleaved history', () => {
+  const clean: MobileChatMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+    { id: 'run:r1', seq: 2, role: 'assistant', text: 'Reply 1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+    { id: 'u2', seq: 3, role: 'user', text: 'Second', runId: 'r2', createdAt: 2_000 },
+  ];
+  assert.equal(orderMobileBotMessagesByTurnAnchor(clean), clean);
+
+  // Legacy interleaved persisted history: U1(1), U2(2), S1(3, steered on r1), A1(4, userMessageId=u1)
+  const legacy: MobileChatMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+    { id: 'u2', seq: 2, role: 'user', text: 'Queued second', runId: 'r2', createdAt: 1_200 },
+    { id: 's1', seq: 3, role: 'user', text: 'Steer first', runId: 'r1', steered: true, createdAt: 1_300 },
+    { id: 'run:r1', seq: 4, role: 'assistant', text: 'Reply 1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+  ];
+  assert.deepEqual(
+    orderMobileBotMessagesByTurnAnchor(legacy).map((m) => m.id),
+    ['u1', 's1', 'run:r1', 'u2'],
+  );
+
+  // Legacy Host streaming: U2 already exists in messages while r1 is still live -> placeholder anchors after U1, before U2.
+  const liveLegacy = buildDisplayBotMessages(
+    [
+      { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+      { id: 'u2', seq: 2, role: 'user', text: 'Queued second', runId: 'r2', createdAt: 1_200 },
+    ],
+    { runId: 'r1', startedAt: 1_100 },
+  );
+  assert.deepEqual(
+    liveLegacy.map((m) => m.id),
+    ['u1', 'run:r1', 'u2'],
+  );
 });
 
 test('buildDisplayGroupMessages + upsertOptimisticSettledGroupMessage keep stable key run:<runId>', () => {

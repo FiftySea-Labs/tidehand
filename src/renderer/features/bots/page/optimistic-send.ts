@@ -18,13 +18,22 @@ const SETTLED_OPTIMISTIC_TTL_MS = 8_000;
 const SETTLED_OPTIMISTIC_CAP = 64;
 
 export const OPTIMISTIC_MESSAGE_ID_PREFIX = 'optimistic:';
+export const OPTIMISTIC_RUN_ID_PREFIX = 'optimistic:run:';
 
 export function isOptimisticMessageId(id: string | undefined): boolean {
   return Boolean(id && id.startsWith(OPTIMISTIC_MESSAGE_ID_PREFIX));
 }
 
+export function isOptimisticRunId(id: string | undefined): boolean {
+  return Boolean(id && id.startsWith(OPTIMISTIC_RUN_ID_PREFIX));
+}
+
 export function makeOptimisticMessageId(clientRequestId: string): string {
   return `${OPTIMISTIC_MESSAGE_ID_PREFIX}${clientRequestId}`;
+}
+
+export function makeOptimisticRunId(clientRequestId: string): string {
+  return `${OPTIMISTIC_RUN_ID_PREFIX}${clientRequestId}`;
 }
 
 export interface OptimisticBotMessageEntry {

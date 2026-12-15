@@ -64,6 +64,7 @@ import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts
 import type { createScheduleDigestStore } from './schedule-digests';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
+import { materializeDeferredUserMessageIfNeeded } from './deferred-user-message';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
@@ -94,6 +95,7 @@ export interface BotRunLifecycleDeps {
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
+  onSessionChanged?: (botId: string, sessionId: string) => void;
   onProactiveSettle?: OnProactiveSettle;
   getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   turnContextSessions?: TurnContextSessionStore;
@@ -114,6 +116,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     aclStore,
     getUserProfile,
     onTurnSettled,
+    onSessionChanged,
     onProactiveSettle,
     getCapabilityProbes,
   } = deps;
@@ -140,6 +143,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         bot = getActiveBot(run.request.executor.id);
         session = getSession(bot.id, session.id, true);
       }
+    }
+    if (
+      materializeDeferredUserMessageIfNeeded(
+        { store, getSession, writeMessage, onSessionChanged },
+        bot.id,
+        session.id,
+        run,
+      )
+    ) {
+      session = getSession(bot.id, session.id, true);
     }
     const input = run.request.input ?? {};
     const instruction = input.text ?? input.instruction ?? input.request;

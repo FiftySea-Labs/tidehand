@@ -76,6 +76,7 @@ import {
   tryResolvePendingAskUserByMessage,
 } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
+import { rebindRetriedUserMessages } from './bots/deferred-user-message';
 import {
   applySessionMarkRead,
   applySessionMarkUnread,
@@ -98,6 +99,7 @@ import {
   ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
   forkBotConversation,
+  hasBlockingRunForBotSession,
   previewBotConversationDeletion,
   previewBotConversationRewind,
   resolveCallerOriginAndPolicy,
@@ -368,6 +370,7 @@ export function createBots(
           sessionId: previous.sessionId,
           messageId: previous.messageId,
           runId: previous.runId,
+          ...(previous.queued ? { queued: true } : {}),
           ...(previous.resolvedAttentionId ? { resolvedAttentionId: previous.resolvedAttentionId } : {}),
         };
       }
@@ -449,6 +452,9 @@ export function createBots(
       const runOrigin: Data | undefined = retry
         ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
         : explicitOrigin;
+      // Defer user message persistence when another non-paused run already owns this session so
+      // `U2` is materialized when `R2` actually starts (after `A1` settles), preventing `U1 -> U2 -> A1` seq inversion.
+      const deferUserMessage = !retry && hasBlockingRunForBotSession(store, botId, session.id);
       const run = runs.start({
         requestId: 'conversation:' + botId + ':' + key,
         trigger: 'bot_message',
@@ -457,6 +463,8 @@ export function createBots(
         input: {
           text: messageText,
           messageId,
+          ...(deferUserMessage ? { deferredUserMessage: true } : {}),
+          ...(deferUserMessage && persistedLocation ? { location: persistedLocation } : {}),
           ...(contextRefs.length ? { contextRefs } : {}),
           ...(cardAction ? { cardAction } : {}),
           ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
@@ -467,35 +475,20 @@ export function createBots(
       });
       if (effectiveClientContext) setEphemeralRunClientContext(run.id, effectiveClientContext);
       if (!retry) {
-        writeMessage(session, 'user', messageText, {
-          id: messageId,
-          runId: run.id,
-          ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-          ...(persistedLocation ? { location: persistedLocation } : {}),
-          ...(cardAction ? { cardAction } : {}),
-          ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
-        });
-      } else {
-        // Re-bind the retried user message and any companion/steered user messages from the failed
-        // attempt to the retried run so they stay grouped on the latest run across retries and future turns.
-        const currentSessionMsgs = sessionMessages(botId, session.id);
-        const retriedTarget = currentSessionMsgs.find((msg) => msg.id === messageId && msg.role === 'user');
-        const previousTargetRunId = retriedTarget?.runId;
-        const retriedUsers = currentSessionMsgs.filter(
-          (msg) =>
-            msg.role === 'user' &&
-            (msg.id === messageId ||
-              msg.runId === retry.id ||
-              (previousTargetRunId !== undefined && msg.runId === previousTargetRunId)),
-        );
-        for (const msg of retriedUsers) {
-          store.put<Message>('messages', {
-            ...msg,
+        if (!deferUserMessage) {
+          writeMessage(session, 'user', messageText, {
+            id: messageId,
             runId: run.id,
+            ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+            ...(persistedLocation ? { location: persistedLocation } : {}),
+            ...(cardAction ? { cardAction } : {}),
+            ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
           });
         }
+      } else {
+        rebindRetriedUserMessages(store, sessionMessages(botId, session.id), messageId, retry.id, run.id);
       }
-      const result = { sessionId: session.id, messageId, runId: run.id };
+      const result = { sessionId: session.id, messageId, runId: run.id, ...(deferUserMessage ? { queued: true } : {}) };
       store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
       return result;
     });
@@ -601,6 +594,7 @@ export function createBots(
           });
         }
       }
+      const deferUserMessage = hasBlockingRunForBotSession(store, params.botId, session.id);
       const run = runs.start({
         requestId: 'channel:' + params.botId + ':' + params.requestId,
         trigger: 'bot_message',
@@ -609,17 +603,20 @@ export function createBots(
         input: {
           text: messageText,
           messageId,
+          ...(deferUserMessage ? { deferredUserMessage: true } : {}),
           ...(params.silentByDefault === true ? { silentByDefault: true } : {}),
         },
         ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
         origin: params.origin,
       });
-      writeMessage(session, 'user', messageText, {
-        id: messageId,
-        runId: run.id,
-        ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-      });
-      const result = { sessionId: session.id, messageId, runId: run.id };
+      if (!deferUserMessage) {
+        writeMessage(session, 'user', messageText, {
+          id: messageId,
+          runId: run.id,
+          ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+        });
+      }
+      const result = { sessionId: session.id, messageId, runId: run.id, ...(deferUserMessage ? { queued: true } : {}) };
       store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
       return { ...result, deduped: false };
     });
@@ -1177,6 +1174,7 @@ export function createBots(
     aclStore: extras?.aclStore,
     getUserProfile: extras?.getUserProfile,
     onTurnSettled: extras?.onTurnSettled,
+    onSessionChanged: extras?.onSessionChanged,
     onProactiveSettle: extras?.onProactiveSettle,
     getCapabilityProbes: extras?.getCapabilityProbes,
     turnContextSessions,
@@ -1225,18 +1223,24 @@ export function createBots(
     runId: string,
     body: string,
     attachmentIds?: string[],
+    messageId?: string,
   ) {
-    return store.transaction(() => {
+    const written = store.transaction(() => {
       active(botId);
       const session = getSession(botId, sessionId, true);
       const boundAttachments =
         attachmentIds?.length && attachments ? attachments.bindToSession(botId, sessionId, attachmentIds) : [];
       return writeMessage(session, 'user', body, {
+        ...(messageId ? { id: messageId } : {}),
         runId,
         steered: true,
         ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
       });
     });
+    const notify = () => extras?.onSessionChanged?.(botId, sessionId);
+    if (typeof store.afterCommit === 'function') store.afterCommit(notify);
+    else notify();
+    return written;
   }
 
   /**

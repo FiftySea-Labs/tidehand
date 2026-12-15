@@ -122,6 +122,7 @@ export function SecondarySessionPane(props: {
     persistedTranscript,
     authoritativeRuns: () => props.runs,
     activeRun: () => activeRun(),
+    hasPendingAskUser: () => hasPendingAskUser(),
     draft,
     setDraft,
     stagedAttachments,
