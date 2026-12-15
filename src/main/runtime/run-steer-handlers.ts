@@ -88,19 +88,23 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     return run.request.trigger === 'bot_message' && run.request.input?.silentByDefault !== true;
   }
 
-  async function buildSteerPromptContent(run: Run, rawText: string): Promise<string> {
+  async function buildSteerPromptContent(run: Run, rawText: string, replyPreview?: string): Promise<string> {
     const displayText = renderMentionDisplayText(rawText);
+    const trimmedReply = replyPreview?.trim();
+    const bodyText = trimmedReply
+      ? `Replying to earlier message: "${renderMentionDisplayText(trimmedReply)}"\n\n${displayText}`
+      : displayText;
     const resolver = resolveSteerContext ?? getDomains()?.resolveSteerContext;
-    if (!resolver) return displayText;
+    if (!resolver) return bodyText;
     try {
       const contextBlock = (await resolver(run, rawText))?.trim();
-      return contextBlock ? `${contextBlock}\n\n${displayText}` : displayText;
+      return contextBlock ? `${contextBlock}\n\n${bodyText}` : bodyText;
     } catch (err) {
       steerLog.warn('Failed to resolve steer mention context; falling back to display text', {
         runId: run.id,
         error: err instanceof Error ? err.message : String(err),
       });
-      return displayText;
+      return bodyText;
     }
   }
 
@@ -348,6 +352,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         sessionId?: string;
         messageId?: string;
         runId?: string;
+        queued?: boolean;
         delivery?: 'steered' | 'queued' | 'answered_input';
         reason?: SteerFallbackReason;
         resolvedAttentionId?: string;
@@ -382,6 +387,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             runId: record.runId,
             ...(typeof record.messageId === 'string' ? { messageId: record.messageId } : {}),
             reason: record.reason ?? fallback,
+            queued: record.queued === true,
           } satisfies SteerDeliveryResult;
         }
         return undefined;
@@ -509,7 +515,13 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           text: steerText,
           ...(attachmentIds.length ? { attachmentIds } : {}),
           ...(explicitOrigin ? { origin: explicitOrigin } : {}),
-        })) as { sessionId: string; messageId: string; runId: string; resolvedAttentionId?: string };
+        })) as {
+          sessionId: string;
+          messageId: string;
+          runId: string;
+          queued?: boolean;
+          resolvedAttentionId?: string;
+        };
         if (submitted.resolvedAttentionId) {
           return {
             delivery: 'answered_input',
@@ -547,6 +559,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           runId: submitted.runId,
           messageId: submitted.messageId,
           reason: fallbackReason,
+          queued: submitted.queued === true,
         } satisfies SteerDeliveryResult;
       };
 
@@ -579,6 +592,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       let targetActiveRunId: string | undefined;
       let targetActiveRun: Run | undefined;
       let queuedText = '';
+      let queuedReplyPreview: string | undefined;
       let scopeKey = '';
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
 
@@ -620,10 +634,15 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           }
           const hasContextRefs =
             Array.isArray(queuedRun.request.input?.contextRefs) && queuedRun.request.input.contextRefs.length > 0;
-          if ((queuedRun.request.inputRefs?.length ?? 0) > 0 || hasContextRefs) {
+          const hasCardAction = Boolean(queuedRun.request.input?.cardAction);
+          if ((queuedRun.request.inputRefs?.length ?? 0) > 0 || hasContextRefs || hasCardAction) {
             fallbackReason = 'STEER_UNSUPPORTED';
             return;
           }
+          queuedReplyPreview =
+            typeof queuedRun.request.input?.replyPreview === 'string' && queuedRun.request.input.replyPreview.trim()
+              ? queuedRun.request.input.replyPreview.trim()
+              : undefined;
           lockToken = randomUUID();
           targetActiveRunId = activeRunId;
           targetActiveRun = currentRun;
@@ -643,8 +662,10 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         let steerThrew = false;
         try {
           const queuedPromptText = targetActiveRun
-            ? await buildSteerPromptContent(targetActiveRun, queuedText)
-            : renderMentionDisplayText(queuedText);
+            ? await buildSteerPromptContent(targetActiveRun, queuedText, queuedReplyPreview)
+            : queuedReplyPreview
+              ? `Replying to earlier message: "${renderMentionDisplayText(queuedReplyPreview)}"\n\n${renderMentionDisplayText(queuedText)}`
+              : renderMentionDisplayText(queuedText);
           const outcome = models?.steer
             ? await models.steer(targetActiveRunId, { role: 'user', content: queuedPromptText })
             : 'unsupported';
@@ -690,6 +711,29 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                   const existingMsg = store.get(STORE_TABLES.messages, msgId);
                   if (existingMsg) {
                     store.put(STORE_TABLES.messages, { ...existingMsg, runId: targetActiveRunId, steered: true });
+                  } else if (
+                    latestQueued.request.executor.kind === 'bot' &&
+                    typeof latestQueued.request.target.sessionId === 'string'
+                  ) {
+                    getDomains()?.appendSteeredMessage?.(
+                      latestQueued.request.executor.id,
+                      latestQueued.request.target.sessionId,
+                      targetActiveRunId!,
+                      queuedText,
+                      latestQueued.request.inputRefs,
+                      msgId,
+                      {
+                        replyToMessageId:
+                          typeof latestQueued.request.input?.replyToMessageId === 'string'
+                            ? latestQueued.request.input.replyToMessageId
+                            : undefined,
+                        replyPreview:
+                          typeof latestQueued.request.input?.replyPreview === 'string'
+                            ? latestQueued.request.input.replyPreview
+                            : undefined,
+                        location: latestQueued.request.input?.location,
+                      },
+                    );
                   }
                 }
               }

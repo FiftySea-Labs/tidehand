@@ -900,10 +900,13 @@ export interface NormalizedSteerDelivery<Reason = string> {
   runId?: string;
   resolvedAttentionId?: string;
   reason?: Reason;
+  queued?: boolean;
 }
 
 export function normalizeSteerDeliveryResult<Reason = string>(
-  res: { delivery?: string; runId?: string; resolvedAttentionId?: string; reason?: Reason } | undefined,
+  res:
+    | { delivery?: string; runId?: string; resolvedAttentionId?: string; reason?: Reason; queued?: boolean }
+    | undefined,
 ): NormalizedSteerDelivery<Reason> {
   const delivery: NormalizedSteerDelivery<Reason>['delivery'] =
     res?.delivery === 'answered_input' || res?.resolvedAttentionId
@@ -916,5 +919,6 @@ export function normalizeSteerDeliveryResult<Reason = string>(
     runId: res?.runId,
     ...(res?.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
     ...(res?.reason ? { reason: res.reason } : {}),
+    ...(typeof res?.queued === 'boolean' ? { queued: res.queued } : {}),
   };
 }

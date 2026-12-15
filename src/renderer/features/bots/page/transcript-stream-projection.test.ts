@@ -7,6 +7,7 @@ import {
   deterministicRunMessageId,
   isDeliverableSettledRun,
   isSilentNoReplyOutput,
+  orderBotTranscriptByTurnAnchor,
   projectBotTranscriptWithStream,
   projectGroupTranscriptWithStreams,
 } from './transcript-stream-projection';
@@ -250,4 +251,54 @@ test('projectBotTranscriptWithStream keeps held settled run mounted alongside a 
   assert.equal(projected[2]!.id, 'run:run-2');
   assert.equal(projected[2]!.streaming, true);
   assert.equal(projected[2]!.message.text, 'Streaming answer 2...');
+});
+
+test('orderBotTranscriptByTurnAnchor preserves identity when ordered and reorders legacy interleaved queued turns', () => {
+  const clean: ConversationMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'Q1', runId: 'r1', createdAt: 1_000 },
+    { id: 'run:r1', seq: 2, role: 'assistant', text: 'A1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+    { id: 'u2', seq: 3, role: 'user', text: 'Q2', runId: 'r2', createdAt: 2_000 },
+  ];
+  assert.equal(orderBotTranscriptByTurnAnchor(clean), clean, 'already-ordered transcript must keep array identity');
+
+  // Legacy DB row order where U2_queued took seq=2, late steer took seq=3, and A1 settled at seq=4.
+  const interleaved: ConversationMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'Q1', runId: 'r1', createdAt: 1_000 },
+    { id: 'u2', seq: 2, role: 'user', text: 'Q2 queued', runId: 'r2', createdAt: 1_200 },
+    { id: 's1', seq: 3, role: 'user', text: 'Steer Q1', runId: 'r1', steered: true, createdAt: 1_300 },
+    { id: 'run:r1', seq: 4, role: 'assistant', text: 'A1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+    { id: 'run:r2', seq: 5, role: 'assistant', text: 'A2', runId: 'r2', userMessageId: 'u2', createdAt: 2_000 },
+  ];
+  const reordered = orderBotTranscriptByTurnAnchor(interleaved);
+  assert.deepEqual(
+    reordered.map((m) => m.id),
+    ['u1', 's1', 'run:r1', 'u2', 'run:r2'],
+  );
+});
+
+test('projectBotTranscriptWithStream anchors activeRun after its originating user turn when legacy queued U2 exists', () => {
+  const u1: ConversationMessage = { id: 'u1', seq: 1, role: 'user', text: 'Q1', runId: 'r1', createdAt: 1_000 };
+  const u2: ConversationMessage = { id: 'u2', seq: 2, role: 'user', text: 'Q2 queued', runId: 'r2', createdAt: 1_200 };
+  const activeR1 = makeRun({
+    id: 'r1',
+    status: 'running',
+    text: 'Streaming A1...',
+    request: {
+      requestId: 'req-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: { text: 'Q1', messageId: 'u1' },
+    },
+  });
+  const projected = projectBotTranscriptWithStream({
+    transcript: [u1, u2],
+    runsById: new Map([[activeR1.id, activeR1]]),
+    activeRun: activeR1,
+    interim: activeR1.text,
+  });
+  assert.deepEqual(
+    projected.map((item) => item.id),
+    ['u1', 'run:r1', 'u2'],
+  );
 });

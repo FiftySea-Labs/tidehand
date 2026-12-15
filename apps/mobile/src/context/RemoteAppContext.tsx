@@ -735,6 +735,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         const isSettledEvent = ev.type === 'settled' || ev.type === 'run.settled';
         if (snap) {
           streamBatcherRef.current?.enqueue(runId, snap, isSettledEvent);
+          if (snap.status !== 'queued') {
+            removeQueuedRun(runId);
+          }
         }
         if (isSettledEvent) {
           useRunStreamStore.getState().removeActiveEntityRunByRunId(runId);

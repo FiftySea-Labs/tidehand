@@ -1,4 +1,5 @@
 import type { Run } from '../../../shared/host';
+import { isOptimisticRunId } from './page/optimistic-send';
 
 /**
  * Strips inline Markdown markers and collapses whitespace so single-line
@@ -38,7 +39,13 @@ export function isInternalProactiveReflectionRun(run: Run): boolean {
 export function selectActiveSessionRun(runs: readonly Run[], activeStatuses: ReadonlySet<string>): Run | undefined {
   return (
     runs.find((r) => !isInternalProactiveReflectionRun(r) && activeStatuses.has(r.status) && r.status !== 'queued') ??
-    runs.find((r) => !isInternalProactiveReflectionRun(r) && activeStatuses.has(r.status) && r.restorePaused !== true)
+    runs.find(
+      (r) =>
+        !isInternalProactiveReflectionRun(r) &&
+        activeStatuses.has(r.status) &&
+        r.restorePaused !== true &&
+        !isOptimisticRunId(r.id),
+    )
   );
 }
 

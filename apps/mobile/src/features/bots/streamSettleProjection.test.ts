@@ -5,6 +5,7 @@ import {
   buildDisplayGroupMessages,
   extractSettledRunActivity,
   isMobileDeliverableSettledStream,
+  orderMobileBotMessagesByTurnAnchor,
   upsertOptimisticSettledBotMessage,
   upsertOptimisticSettledGroupMessage,
 } from './streamSettleProjection';
@@ -106,6 +107,40 @@ test('buildDisplayBotMessages + upsertOptimisticSettledBotMessage + loadPage kee
   // 4. Late run.settled arriving AFTER authoritative loadPage must not overwrite seq.
   const lateUpsert = upsertOptimisticSettledBotMessage(reconciled, { runId: 'run-mob-1', snap });
   assert.equal(lateUpsert, reconciled);
+});
+
+test('orderMobileBotMessagesByTurnAnchor and buildDisplayBotMessages keep replies anchored to their turn on legacy interleaved history', () => {
+  const clean: MobileChatMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+    { id: 'run:r1', seq: 2, role: 'assistant', text: 'Reply 1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+    { id: 'u2', seq: 3, role: 'user', text: 'Second', runId: 'r2', createdAt: 2_000 },
+  ];
+  assert.equal(orderMobileBotMessagesByTurnAnchor(clean), clean);
+
+  // Legacy interleaved persisted history: U1(1), U2(2), S1(3, steered on r1), A1(4, userMessageId=u1)
+  const legacy: MobileChatMessage[] = [
+    { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+    { id: 'u2', seq: 2, role: 'user', text: 'Queued second', runId: 'r2', createdAt: 1_200 },
+    { id: 's1', seq: 3, role: 'user', text: 'Steer first', runId: 'r1', steered: true, createdAt: 1_300 },
+    { id: 'run:r1', seq: 4, role: 'assistant', text: 'Reply 1', runId: 'r1', userMessageId: 'u1', createdAt: 1_500 },
+  ];
+  assert.deepEqual(
+    orderMobileBotMessagesByTurnAnchor(legacy).map((m) => m.id),
+    ['u1', 's1', 'run:r1', 'u2'],
+  );
+
+  // Legacy Host streaming: U2 already exists in messages while r1 is still live -> placeholder anchors after U1, before U2.
+  const liveLegacy = buildDisplayBotMessages(
+    [
+      { id: 'u1', seq: 1, role: 'user', text: 'First', runId: 'r1', createdAt: 1_000 },
+      { id: 'u2', seq: 2, role: 'user', text: 'Queued second', runId: 'r2', createdAt: 1_200 },
+    ],
+    { runId: 'r1', startedAt: 1_100 },
+  );
+  assert.deepEqual(
+    liveLegacy.map((m) => m.id),
+    ['u1', 'run:r1', 'u2'],
+  );
 });
 
 test('buildDisplayGroupMessages + upsertOptimisticSettledGroupMessage keep stable key run:<runId>', () => {
@@ -361,5 +396,66 @@ test('projectStreamMessages and projectGroupMessages detect same-length uiBlocks
     projectedGroup[0],
     prevGroup[0],
     'same-length group uiBlocks recordedAction update must not be dropped',
+  );
+});
+
+test('orderMobileBotMessagesByTurnAnchor keeps no-seq pending and settled messages at tail on paged high-seq sessions', () => {
+  const pagedBase: MobileChatMessage[] = [
+    { id: 'u51', seq: 51, role: 'user', runId: 'r51', text: 'Turn 51', createdAt: 51_000 },
+    {
+      id: 'run:r51',
+      seq: 52,
+      role: 'assistant',
+      runId: 'r51',
+      userMessageId: 'u51',
+      text: 'Reply 51',
+      createdAt: 52_000,
+    },
+    { id: 'u52', seq: 53, role: 'user', runId: 'r52', text: 'Turn 52', createdAt: 53_000 },
+  ];
+
+  // 1) Pending user bubble (seq === undefined) on a paged session (seq 51..53) must stay at tail, never jump to index 0.
+  const withPendingUser: MobileChatMessage[] = [
+    ...pagedBase,
+    { id: 'local-new', role: 'user', text: 'Brand new prompt', pending: true, createdAt: 54_000 },
+  ];
+  const orderedWithPending = orderMobileBotMessagesByTurnAnchor(withPendingUser);
+  assert.equal(orderedWithPending, withPendingUser, 'ordered paged session with pending user preserves identity');
+  assert.deepEqual(
+    orderedWithPending.map((m) => m.id),
+    ['u51', 'run:r51', 'u52', 'local-new'],
+  );
+
+  // 2) Optimistically settled assistant reply (seq === undefined) on a paged session must anchor after u52 at tail.
+  const withSettledAssistant: MobileChatMessage[] = [
+    ...pagedBase,
+    { id: 'run:r52', role: 'assistant', runId: 'r52', text: 'Reply 52', createdAt: 54_000 },
+  ];
+  const orderedWithSettled = orderMobileBotMessagesByTurnAnchor(withSettledAssistant);
+  assert.equal(orderedWithSettled, withSettledAssistant, 'ordered paged session with settled reply preserves identity');
+  assert.deepEqual(
+    orderedWithSettled.map((m) => m.id),
+    ['u51', 'run:r51', 'u52', 'run:r52'],
+  );
+
+  // 3) Legacy interleaved high-seq history + trailing unpersisted pending message still reorders legacy turn cleanly.
+  const legacyInterleavedWithPending: MobileChatMessage[] = [
+    { id: 'u51', seq: 51, role: 'user', runId: 'r51', text: 'Turn 51', createdAt: 51_000 },
+    { id: 'u52', seq: 52, role: 'user', runId: 'r52', text: 'Queued 52', createdAt: 52_000 },
+    {
+      id: 'run:r51',
+      seq: 53,
+      role: 'assistant',
+      runId: 'r51',
+      userMessageId: 'u51',
+      text: 'Reply 51',
+      createdAt: 53_000,
+    },
+    { id: 'local-u53', role: 'user', text: 'Turn 53', pending: true, createdAt: 54_000 },
+  ];
+  const reordered = orderMobileBotMessagesByTurnAnchor(legacyInterleavedWithPending);
+  assert.deepEqual(
+    reordered.map((m) => m.id),
+    ['u51', 'run:r51', 'u52', 'local-u53'],
   );
 });

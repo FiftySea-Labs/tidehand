@@ -4,6 +4,7 @@ import {
   formatCardActionSingleLineSummary,
   normalizeMessageCardActionMeta,
   normalizeMobileClientContext,
+  normalizeMobileLocationSnapshot,
   resolveUserMessageCardActionView,
   type MessageCardActionMeta,
   type MobileClientContext,
@@ -284,6 +285,7 @@ export function finalizeSessionMobileLocation(params: {
   hasAttachments: boolean;
   hasContextRefs: boolean;
   retryMessageId: unknown;
+  retryDeferredInput?: Data;
   isRetry: boolean;
   existingMessages: () => Message[];
 }): ResolvedSendMobileLocation {
@@ -293,18 +295,28 @@ export function finalizeSessionMobileLocation(params: {
       ? params.existingMessages().find((msg) => msg.id === params.retryMessageId && msg.role === 'user')
       : undefined
     : undefined;
-  if (params.isRetry && !retriedUserMessage) {
+  const isUnmaterializedDeferredRetry =
+    params.isRetry && !retriedUserMessage && params.retryDeferredInput?.deferredUserMessage === true;
+  if (params.isRetry && !retriedUserMessage && !isUnmaterializedDeferredRetry) {
     throw new HostError('MESSAGE_NOT_FOUND');
   }
+  const deferredRetryLocation =
+    isUnmaterializedDeferredRetry && params.session.visibility !== 'shared'
+      ? (normalizeMobileLocationSnapshot(params.retryDeferredInput?.location) ?? undefined)
+      : undefined;
+  const effectivePersistedLocation = scoped.persistedLocation ?? deferredRetryLocation;
   assertEffectiveSendPayload({
     rawText: params.rawText,
     hasAttachments: params.hasAttachments,
     hasContextRefs: params.hasContextRefs,
-    persistedLocation: scoped.persistedLocation,
+    persistedLocation: effectivePersistedLocation,
     session: params.session,
-    retriedUserMessage,
+    retriedUserMessage: retriedUserMessage ?? (deferredRetryLocation ? { location: deferredRetryLocation } : undefined),
   });
-  return scoped;
+  return {
+    effectiveClientContext: scoped.effectiveClientContext,
+    persistedLocation: effectivePersistedLocation,
+  };
 }
 
 /**

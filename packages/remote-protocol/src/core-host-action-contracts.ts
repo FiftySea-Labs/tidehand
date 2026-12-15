@@ -342,7 +342,7 @@ export interface CoreHostActionSchemaMap {
       cardAction?: Record<string, unknown>;
       origin?: Record<string, unknown>;
     };
-    output: { sessionId: string; messageId: string; runId: string; [key: string]: unknown };
+    output: { sessionId: string; messageId: string; runId: string; queued?: boolean; [key: string]: unknown };
   };
   'conversations.retry': {
     input: {
@@ -748,6 +748,7 @@ export interface CoreHostActionSchemaMap {
       runId?: string;
       messageId?: string;
       reason?: string;
+      queued?: boolean;
       resolvedAttentionId?: string;
     };
   };

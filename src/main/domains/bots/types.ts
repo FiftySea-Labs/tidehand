@@ -151,6 +151,7 @@ export type ConversationRequest = Item & {
   sessionId: string;
   messageId: string;
   runId: string;
+  queued?: boolean;
   resolvedAttentionId?: string;
 };
 

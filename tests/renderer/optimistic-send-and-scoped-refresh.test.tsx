@@ -556,4 +556,341 @@ describe('Desktop scoped refreshHostScopes and optimistic message delivery', () 
     const matches = view.container.textContent?.match(/Mini dock optimistic hello/g) ?? [];
     expect(matches.length).toBe(1);
   });
+
+  it('BotPage projects follow-up sent while streaming into ComposerQueueCollar on frame 0 instead of inserting above active reply', async () => {
+    const queuedSend = createDeferred<{ sessionId: string; messageId: string; runId: string; queued: boolean }>();
+    const serverMessages = [
+      { id: 'msg-u1', seq: 1, role: 'user' as const, text: 'First prompt', runId: 'run-1', createdAt: 1_000 },
+    ];
+    const serverRuns: Array<Record<string, unknown>> = [
+      {
+        id: 'run-1',
+        status: 'running',
+        text: 'Streaming answer to first prompt...',
+        lastSeq: 3,
+        createdAt: 1_050,
+        startedAt: 1_060,
+        request: {
+          requestId: 'conversation:bot-relay-1:req-1',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: sampleBot.id },
+          target: { sessionId: 'sess-q' },
+          input: { text: 'First prompt', messageId: 'msg-u1' },
+        },
+      },
+    ];
+
+    view = renderWithProviders(
+      () => (
+        <BotPage
+          bot={sampleBot}
+          sessionId="sess-q"
+          panel={{ open: false, overlay: false, toggle: () => {}, width: 320, setWidth: () => {} }}
+        />
+      ),
+      {
+        handlers: {
+          'conversations.list': () => [
+            {
+              id: 'sess-q',
+              version: 1,
+              botId: sampleBot.id,
+              title: 'Queue test',
+              purpose: 'chat',
+              archived: false,
+              updatedAt: 1_000,
+            },
+          ],
+          'conversations.page': () => ({ items: [...serverMessages], hasMore: false }),
+          'runs.list': () => [...serverRuns],
+          'botTasks.list': () => [],
+          'models.list': () => ({
+            connections: [{ id: 'c1', name: 'Demo', provider: 'openai', enabled: true }],
+            models: [],
+            routes: [],
+          }),
+          'bots.list': () => [sampleBot],
+          'botGroups.list': () => [],
+          'attention.list': () => [],
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'runs.steerCapability': () => ({ mode: 'queue-only' }),
+          'skills.listForExecutor': () => ({ items: [] }),
+          'dictation.getState': () => ({ config: { enabled: false } }),
+          'conversations.context': () => ({ usedTokens: 0, maxTokens: 128000 }),
+          'conversations.markRead': () => ({ ok: true }),
+          'terminals.listBackground': () => [],
+          'conversations.send': () => queuedSend.promise,
+        },
+      },
+    );
+
+    await flushUi(6);
+    const editor = view.container.querySelector('[role="textbox"]') as HTMLElement;
+    expect(editor).toBeTruthy();
+
+    // Send a follow-up message while run-1 is actively streaming.
+    editor.textContent = 'Queued follow-up text';
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Queued follow-up text' }),
+    );
+    await flushUi(2);
+    const form = view.container.querySelector('form.composer') as HTMLFormElement;
+    expect(form).toBeTruthy();
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+
+    // Frame 0: follow-up MUST appear in ComposerQueueCollar and NEVER inside the transcript above the streaming reply!
+    const transcriptEl = view.container.querySelector('.transcript');
+    const queueStripEl = view.container.querySelector('.queue-strip');
+    expect(queueStripEl?.textContent).toContain('Queued follow-up text');
+    expect(transcriptEl?.textContent).toContain('Streaming answer to first prompt...');
+    expect(transcriptEl?.textContent).not.toContain('Queued follow-up text');
+
+    // Resolve RPC with `{ queued: true }` and authoritative queued run in runs.list.
+    serverRuns.push({
+      id: 'run-2',
+      status: 'queued',
+      text: '',
+      lastSeq: 1,
+      createdAt: 1_200,
+      request: {
+        requestId: 'conversation:bot-relay-1:req-2',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: sampleBot.id },
+        target: { sessionId: 'sess-q' },
+        input: { text: 'Queued follow-up text', messageId: 'msg-u2', deferredUserMessage: true },
+      },
+    });
+    queuedSend.resolve({ sessionId: 'sess-q', messageId: 'msg-u2', runId: 'run-2', queued: true });
+    await flushUi(6);
+
+    expect(view.container.querySelector('.queue-strip')?.textContent).toContain('Queued follow-up text');
+    expect(view.container.querySelector('.transcript')?.textContent).not.toContain('Queued follow-up text');
+  });
+
+  it('BotPage keeps optimistic queued stub out of activeRun when R1 settles mid-RTT, rolls back failed queued sends, and keeps direct ask_user replies inline', async () => {
+    const queuedSend1 = createDeferred<{ sessionId: string; messageId: string; runId: string; queued?: boolean }>();
+    const queuedSend2 = createDeferred<{ sessionId: string; messageId: string; runId: string; queued?: boolean }>();
+    const askReplySend = createDeferred<{
+      sessionId: string;
+      messageId: string;
+      runId: string;
+      resolvedAttentionId: string;
+    }>();
+    let sendCount = 0;
+
+    const serverMessages: Array<Record<string, unknown>> = [
+      { id: 'msg-u1', seq: 1, role: 'user', text: 'Turn 1', runId: 'run-1', createdAt: 1_000 },
+    ];
+    const serverRuns: Array<Record<string, unknown>> = [
+      {
+        id: 'run-1',
+        status: 'running',
+        text: 'Streaming turn 1...',
+        lastSeq: 2,
+        createdAt: 1_050,
+        startedAt: 1_060,
+        request: {
+          requestId: 'conversation:bot-relay-1:req-1',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: sampleBot.id },
+          target: { sessionId: 'sess-race' },
+          input: { text: 'Turn 1', messageId: 'msg-u1' },
+        },
+      },
+    ];
+    const serverAttentions: Array<Record<string, unknown>> = [];
+
+    view = renderWithProviders(
+      () => (
+        <BotPage
+          bot={sampleBot}
+          sessionId="sess-race"
+          panel={{ open: false, overlay: false, toggle: () => {}, width: 320, setWidth: () => {} }}
+        />
+      ),
+      {
+        handlers: {
+          'conversations.list': () => [
+            {
+              id: 'sess-race',
+              version: 1,
+              botId: sampleBot.id,
+              title: 'Race test',
+              purpose: 'chat',
+              archived: false,
+              updatedAt: 1_000,
+            },
+          ],
+          'conversations.page': () => ({ items: [...serverMessages], hasMore: false }),
+          'runs.list': () => [...serverRuns],
+          'botTasks.list': () => [],
+          'models.list': () => ({
+            connections: [{ id: 'c1', name: 'Demo', provider: 'openai', enabled: true }],
+            models: [],
+            routes: [],
+          }),
+          'bots.list': () => [sampleBot],
+          'botGroups.list': () => [],
+          'attention.list': () => [...serverAttentions],
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'runs.steerCapability': () => ({ mode: 'queue-only' }),
+          'skills.listForExecutor': () => ({ items: [] }),
+          'dictation.getState': () => ({ config: { enabled: false } }),
+          'conversations.context': () => ({ usedTokens: 0, maxTokens: 128000 }),
+          'conversations.markRead': () => ({ ok: true }),
+          'terminals.listBackground': () => [],
+          'conversations.send': () => {
+            sendCount += 1;
+            if (sendCount === 1) return queuedSend1.promise;
+            if (sendCount === 2) return queuedSend2.promise;
+            return askReplySend.promise;
+          },
+        },
+      },
+    );
+
+    await flushUi(6);
+    const editor = view.container.querySelector('[role="textbox"]') as HTMLElement;
+    const form = view.container.querySelector('form.composer') as HTMLFormElement;
+
+    // 1) Send U2 while R1 is running -> lands in ComposerQueueCollar.
+    editor.textContent = 'Follow-up during race';
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Follow-up during race' }),
+    );
+    await flushUi(2);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+    expect(view.container.querySelector('.queue-strip')?.textContent).toContain('Follow-up during race');
+
+    // R1 settles mid-RTT BEFORE U2's RPC returns -> optimistic stub must NOT become activeRun (no ghost empty assistant bubble).
+    serverRuns[0] = { ...serverRuns[0], status: 'completed', text: 'Final answer 1', endedAt: 1_150 };
+    serverMessages.push({
+      id: 'msg-a1',
+      seq: 2,
+      role: 'assistant',
+      text: 'Final answer 1',
+      runId: 'run-1',
+      userMessageId: 'msg-u1',
+      createdAt: 1_150,
+    });
+    refreshHostScopes(['runs', 'messages']);
+    await flushUi(8);
+    expect(view.container.querySelectorAll('[data-message-id^="run:optimistic:"]').length).toBe(0);
+    expect(view.container.querySelector('.queue-strip')?.textContent).toContain('Follow-up during race');
+
+    // Now U2's RPC fails -> queue stub disappears and draft is restored.
+    queuedSend1.reject(new Error('HOST_OFFLINE'));
+    await flushUi(6);
+    expect(view.container.querySelector('.queue-strip')).toBeFalsy();
+    expect(editor.textContent).toContain('Follow-up during race');
+
+    // 2) Start R2 with a pending ask_user attention -> direct reply goes into transcript immediately (not queue strip).
+    serverRuns.push({
+      id: 'run-2',
+      status: 'waiting_input',
+      text: 'Which environment?',
+      lastSeq: 2,
+      createdAt: 1_200,
+      startedAt: 1_210,
+      request: {
+        requestId: 'conversation:bot-relay-1:req-2',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: sampleBot.id },
+        target: { sessionId: 'sess-race' },
+        input: { text: 'Deploy please', messageId: 'msg-u2' },
+      },
+    });
+    serverMessages.push({
+      id: 'msg-u2',
+      seq: 3,
+      role: 'user',
+      text: 'Deploy please',
+      runId: 'run-2',
+      createdAt: 1_200,
+    });
+    serverAttentions.push({
+      id: 'att-ask-1',
+      version: 1,
+      kind: 'input',
+      status: 'pending',
+      runId: 'run-2',
+      botId: sampleBot.id,
+      sessionId: 'sess-race',
+      title: 'Choose environment',
+      details: { type: 'ask_user', question: 'Which environment?' },
+      createdAt: 1_220,
+    });
+    refreshHostScopes(['runs', 'messages', 'attention_requests']);
+    await flushUi(8);
+
+    editor.textContent = 'Staging please';
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Staging please' }));
+    await flushUi(2);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi(2);
+
+    // Direct ask_user reply stays inline in transcript (never pushed into queue-strip) and ahead of run-2's active stream.
+    expect(view.container.querySelector('.queue-strip')).toBeFalsy();
+    const transcriptText = view.container.querySelector('.transcript')?.textContent ?? '';
+    expect(transcriptText).toContain('Staging please');
+    expect(transcriptText.indexOf('Staging please')).toBeLessThan(transcriptText.indexOf('Which environment?'));
+
+    // Resolve cleanly (queuedSend2 is the 2nd send call here).
+    queuedSend2.resolve({ sessionId: 'sess-race', messageId: 'msg-ans-1', runId: 'run-2' });
+    await flushUi(4);
+    expect(askReplySend).toBeDefined();
+  });
+
+  it('OverlayMiniDock clears optimistic bubble immediately and shows queued notice when conversations.send returns queued: true', async () => {
+    const queuedRpc = createDeferred<{ sessionId: string; messageId: string; runId: string; queued: boolean }>();
+    view = renderWithProviders(
+      () => (
+        <OverlayMiniDock
+          state={{
+            statusIslandEnabled: true,
+            islandPinned: false,
+            islandExpanded: false,
+            miniDockOpen: true,
+            activeHostId: 'local',
+            activeHostName: 'This Mac',
+            activeRunCount: 0,
+            actionableCount: 0,
+            activeRunSummaries: [],
+            actionableItems: [],
+            updatedAt: 1_000,
+          }}
+        />
+      ),
+      {
+        handlers: {
+          'bots.list': () => [sampleBot],
+          'conversations.list': () => [{ id: 'sess-mini-q', title: 'Mini Queue', updatedAt: 100 }],
+          'conversations.page': () => ({
+            items: [{ id: 'm1', role: 'user', text: 'Existing turn', createdAt: 100 }],
+            hasMore: false,
+          }),
+          'runs.list': () => [],
+          'conversations.send': () => queuedRpc.promise,
+        },
+      },
+    );
+
+    await flushUi(6);
+    const textarea = view.container.querySelector('textarea') as HTMLTextAreaElement;
+    textarea.value = 'Mini queued follow-up';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(2);
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushUi(2);
+    expect(view.container.textContent).toContain('Mini queued follow-up');
+
+    queuedRpc.resolve({ sessionId: 'sess-mini-q', messageId: 'm2', runId: 'r2', queued: true });
+    await flushUi(6);
+    expect(view.container.textContent).not.toContain('Mini queued follow-up');
+    expect(view.container.querySelector('.mini-dock-notice')).toBeTruthy();
+  });
 });

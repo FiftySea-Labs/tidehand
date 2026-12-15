@@ -61,6 +61,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   editableScheduleIds?: ReadonlySet<string>;
   language: MobileLanguage;
   isStreaming: boolean;
+  activeRunId?: string;
   inlineAttentions: readonly MobileAttentionItem[];
   inlineAttentionOmitThroughRunIds?: ReadonlySet<string> | readonly string[];
   onRespondAttention: (
@@ -96,7 +97,11 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const { theme } = useMobileTheme();
   const rosterBots = useRosterStore((s) => s.bots);
   const failedRun = useSessionFailedRun(props.sessionId);
-  const queuedItems = useSessionQueued(props.sessionId);
+  const rawQueuedItems = useSessionQueued(props.sessionId);
+  const queuedItems = useMemo(
+    () => (props.activeRunId ? rawQueuedItems.filter((q) => q.runId !== props.activeRunId) : rawQueuedItems),
+    [props.activeRunId, rawQueuedItems],
+  );
   const lastNotifiedFailedRunRef = useRef<string | null>(null);
   const [editingQueuedRunId, setEditingQueuedRunId] = useState<string | null>(null);
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
@@ -324,7 +329,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                   <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }} numberOfLines={1}>
                     {q.text}
                   </Text>
-                  {props.sessionId ? (
+                  {props.sessionId && !q.runId.startsWith('optimistic:') ? (
                     <Pressable
                       onPress={() => {
                         setEditingQueuedRunId(q.runId);
@@ -337,7 +342,10 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {props.sessionId && q.restorePaused && props.onResumePausedQueue ? (
+                  {props.sessionId &&
+                  !q.runId.startsWith('optimistic:') &&
+                  q.restorePaused &&
+                  props.onResumePausedQueue ? (
                     <Pressable
                       onPress={() =>
                         void props.onResumePausedQueue!(props.sessionId!, q.runId).catch((err) =>
@@ -350,7 +358,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                         {tMobile(props.language, 'common.action.resume')}
                       </Text>
                     </Pressable>
-                  ) : props.sessionId ? (
+                  ) : props.sessionId && !q.runId.startsWith('optimistic:') ? (
                     <Pressable
                       onPress={() =>
                         void props
@@ -365,12 +373,16 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {qIdx > 0 && props.sessionId ? (
+                  {qIdx > 0 && props.sessionId && !q.runId.startsWith('optimistic:') ? (
                     <Pressable
                       onPress={() => {
-                        const nextOrder = queuedItems.map((item) => item.runId);
-                        const [moved] = nextOrder.splice(qIdx, 1);
-                        nextOrder.splice(qIdx - 1, 0, moved!);
+                        const nextOrder = queuedItems
+                          .filter((item) => !item.runId.startsWith('optimistic:'))
+                          .map((item) => item.runId);
+                        const idxInAuth = nextOrder.indexOf(q.runId);
+                        if (idxInAuth <= 0) return;
+                        const [moved] = nextOrder.splice(idxInAuth, 1);
+                        nextOrder.splice(idxInAuth - 1, 0, moved!);
                         void props.onReorderQueuedMessages(props.sessionId!, nextOrder).catch(() => {});
                       }}
                       hitSlop={6}
@@ -378,9 +390,11 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>↑</Text>
                     </Pressable>
                   ) : null}
-                  <Pressable onPress={() => void props.onCancelRun(q.runId)} hitSlop={8}>
-                    <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
-                  </Pressable>
+                  {!q.runId.startsWith('optimistic:') ? (
+                    <Pressable onPress={() => void props.onCancelRun(q.runId)} hitSlop={8}>
+                      <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
+                    </Pressable>
+                  ) : null}
                 </View>
               )}
             </View>
@@ -649,6 +663,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           editableScheduleIds={editableScheduleIds}
           language={props.language}
           isStreaming={props.isStreaming}
+          activeRunId={liveRowIdentity?.runId}
           inlineAttentions={props.inlineAttentions}
           inlineAttentionOmitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
           onRespondAttention={props.onRespondAttention}
@@ -677,6 +692,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       centeredColumnStyle,
       editableScheduleIds,
       lastMessage,
+      liveRowIdentity?.runId,
       props.botId,
       props.inlineAttentions,
       props.inlineAttentionOmitThroughRunIds,

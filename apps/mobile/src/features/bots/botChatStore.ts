@@ -120,6 +120,8 @@ export interface MobileChatMessage {
   pending?: boolean;
   requestId?: string;
   runId?: string;
+  userMessageId?: string;
+  steered?: boolean;
   attachmentIds?: string[];
   attachments?: MobileChatAttachment[];
   location?: MobileLocationSnapshot;
@@ -1083,7 +1085,13 @@ export function createBotChatController(
       cardAction?: MessageCardActionMeta;
       draftKey?: string;
       requestId?: string;
-    }): Promise<{ runId?: string; messageId?: string; requestId: string; resolvedAttentionId?: string }> {
+    }): Promise<{
+      runId?: string;
+      messageId?: string;
+      queued?: boolean;
+      requestId: string;
+      resolvedAttentionId?: string;
+    }> {
       const key = params.requestId ?? params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
       let entry = outbox.get(key);
       if (!entry) {
@@ -1102,19 +1110,21 @@ export function createBotChatController(
       const includeClientContext = Boolean(
         params.clientContext && client.hasNegotiatedCapability(MOBILE_CONTEXT_CAPABILITY),
       );
-      const result = await client.invoke<{ runId?: string; messageId?: string; resolvedAttentionId?: string }>(
-        'conversations.send',
-        {
-          botId: entry.botId,
-          sessionId: entry.sessionId,
-          text: entry.text,
-          requestId: entry.requestId,
-          ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
-          ...(includeClientContext ? { clientContext: params.clientContext } : {}),
-          ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
-          ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
-        },
-      );
+      const result = await client.invoke<{
+        runId?: string;
+        messageId?: string;
+        queued?: boolean;
+        resolvedAttentionId?: string;
+      }>('conversations.send', {
+        botId: entry.botId,
+        sessionId: entry.sessionId,
+        text: entry.text,
+        requestId: entry.requestId,
+        ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
+        ...(includeClientContext ? { clientContext: params.clientContext } : {}),
+        ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
+        ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
+      });
 
       outbox.delete(key);
       if (result?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
@@ -1356,6 +1366,7 @@ export function createBotChatController(
                 messageId?: string;
                 resolvedAttentionId?: string;
                 reason?: SteerFallbackReason | string;
+                queued?: boolean;
               }
             | undefined
           >('runs.steerActive', {
@@ -1389,6 +1400,7 @@ export function createBotChatController(
         delivery: 'queued',
         runId: sent.runId,
         resolvedAttentionId: sent.resolvedAttentionId,
+        ...(typeof sent.queued === 'boolean' ? { queued: sent.queued } : {}),
       });
       return typeof sent.messageId === 'string' ? { ...normalized, messageId: sent.messageId } : normalized;
     },

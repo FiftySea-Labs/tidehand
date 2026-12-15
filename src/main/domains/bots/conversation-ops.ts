@@ -23,6 +23,7 @@ import type { Attachments } from '../attachments';
 import { digest, heading, id, optionalText, requestId, terminal, text } from '../common';
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
+import { queryActiveRuns } from '../../storage/indexed-queries';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
 import { resolveLegacyMessageTrigger } from './session-history';
 import { sanitizeContextRefsInput, type Bot, type ConversationRequest, type Message, type Session } from './types';
@@ -116,6 +117,23 @@ export function ensureNoActiveRunForBotSession(store: Store, sessionId: string):
     .list<Run>(STORE_TABLES.runs)
     .some((run) => run.request.target.sessionId === sessionId && !terminal.has(run.status));
   if (busy) throw new HostError('CONVERSATION_BUSY');
+}
+
+/**
+ * Returns true when `(botId, sessionId)` already has a non-terminal BOT run that will
+ * block a newly submitted turn in `runs.ts` (excluding `restorePaused` queued runs,
+ * which `pump()` skips so fresh turns can start immediately).
+ * Uses `queryActiveRuns` (`idx_records_runs_status_created`) to guarantee O(log N) lookup
+ * with zero full-table scans regardless of historical run volume.
+ */
+export function hasBlockingRunForBotSession(store: Store, botId: string, sessionId: string): boolean {
+  return queryActiveRuns(store).some(
+    (run) =>
+      run.request.executor.kind === 'bot' &&
+      run.request.executor.id === botId &&
+      run.request.target.sessionId === sessionId &&
+      !(run.status === 'queued' && run.restorePaused === true),
+  );
 }
 
 export function formatConversationExportSlug(title: string): string {
