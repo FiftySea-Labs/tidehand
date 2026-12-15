@@ -714,6 +714,7 @@ export function ScheduleEditor(props: {
         label={t('desktop.base.modelOverride')}
         emptyLabel={t('desktop.base.noOverride')}
         selection={modelOverride()}
+        excludeOptInEfforts
         onChange={setModelOverride}
       />
       <ErrorNotice error={deleteAction.error()} />

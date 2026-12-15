@@ -140,6 +140,7 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'model_connections',
   'mcp_servers',
   'channels',
+  'schedules',
   'schedule_occurrences',
   'workspace_watchers',
   'proactive_configs',

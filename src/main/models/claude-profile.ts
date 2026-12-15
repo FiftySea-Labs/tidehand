@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,7 +13,7 @@ import { record, str, type Connection } from './types';
 
 const execute = promisify(execFile);
 const MAX_ISOLATED_CREDENTIALS_BYTES = 256 * 1024;
-const MAX_SESSION_JSONL_BYTES = 64 * 1024 * 1024;
+const JSONL_STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_PROJECT_DIRS_SCAN = 256;
 const SAFE_CLAUDE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u;
 
@@ -39,18 +39,17 @@ export type ClaudeSessionRepairResult =
       error: string;
     };
 
-async function readRegularFileLimited(filePath: string, maxBytes: number): Promise<string | undefined> {
+async function isRegularNonEmptyFile(filePath: string): Promise<boolean> {
   try {
     const fd = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const st = await fd.stat();
-      if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return undefined;
-      return await fd.readFile({ encoding: 'utf8' });
+      return st.isFile() && st.size > 0;
     } finally {
       await fd.close();
     }
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -58,7 +57,7 @@ async function locateClaudeSessionJsonl(
   configDir: string,
   sessionId: string,
   cwd?: string,
-): Promise<{ filePath: string; raw: string } | undefined> {
+): Promise<string | undefined> {
   if (!SAFE_CLAUDE_SESSION_ID_RE.test(sessionId) || sessionId.includes('..')) return undefined;
   const projectsRoot = join(configDir, 'projects');
   const fileName = `${sessionId}.jsonl`;
@@ -66,8 +65,7 @@ async function locateClaudeSessionJsonl(
   if (cwd) {
     const encodedCwd = cwd.replace(/[^A-Za-z0-9-]/gu, '-');
     const directPath = join(projectsRoot, encodedCwd, fileName);
-    const raw = await readRegularFileLimited(directPath, MAX_SESSION_JSONL_BYTES);
-    if (raw !== undefined) return { filePath: directPath, raw };
+    if (await isRegularNonEmptyFile(directPath)) return directPath;
   }
 
   let entries: string[];
@@ -79,8 +77,7 @@ async function locateClaudeSessionJsonl(
   for (const dirName of entries.slice(0, MAX_PROJECT_DIRS_SCAN)) {
     if (!dirName || dirName === '.' || dirName === '..') continue;
     const candidatePath = join(projectsRoot, dirName, fileName);
-    const raw = await readRegularFileLimited(candidatePath, MAX_SESSION_JSONL_BYTES);
-    if (raw !== undefined) return { filePath: candidatePath, raw };
+    if (await isRegularNonEmptyFile(candidatePath)) return candidatePath;
   }
   return undefined;
 }
@@ -116,70 +113,67 @@ function isHumanUserTurnLine(parsed: Record<string, unknown>, message: Record<st
 }
 
 /**
- * Inspects a persisted Claude CLI `.jsonl` transcript before resuming or compacting.
- * When an interrupted run leaves trailing orphaned `tool_use` blocks without matching
- * `tool_result` entries in the trailing non-sidechain active turn (or a truncated trailing
- * JSON line), writes a `.bak` backup and atomically repairs the file in place so the warm
- * session KV cache can resume cleanly instead of failing with a refused-session error.
+ * Inspects a persisted Claude CLI `.jsonl` transcript in a single streaming pass before
+ * resuming or compacting. Tracks exact UTF-8 byte offsets and retains parsed state only
+ * for the trailing active human turn so arbitrarily large transcripts never trigger V8
+ * string allocation limits or OOM. When an interrupted run leaves trailing orphaned
+ * `tool_use` blocks without matching `tool_result` entries (or a truncated trailing JSON
+ * line), copies a `.bak` backup and truncates safely in place.
  */
 export async function inspectAndRepairClaudeSessionJsonl(params: {
   configDir: string;
   sessionId: string;
   cwd?: string;
 }): Promise<ClaudeSessionRepairResult> {
-  const located = await locateClaudeSessionJsonl(params.configDir, params.sessionId, params.cwd);
-  if (!located) return { status: 'not_found' };
+  const filePath = await locateClaudeSessionJsonl(params.configDir, params.sessionId, params.cwd);
+  if (!filePath) return { status: 'not_found' };
 
-  const { filePath } = located;
   return withSessionRepairLock(filePath, async () => {
-    const raw = await readRegularFileLimited(filePath, MAX_SESSION_JSONL_BYTES);
-    if (raw === undefined) return { status: 'not_found' };
-
-    const lines = raw.split(/\r?\n/u);
-    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
-      lines.pop();
+    let readFd: Awaited<ReturnType<typeof open>>;
+    try {
+      readFd = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch {
+      return { status: 'not_found' };
     }
-    if (lines.length === 0) return { status: 'clean', filePath };
 
-    const parsedLines = new Map<number, Record<string, unknown>>();
-    let trailingCorruptStart: number | undefined;
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i]!.trim();
-      if (!line) continue;
+    const pendingToolUses = new Map<string, { line: number; byteOffset: number; messageId?: string }>();
+    const resolvedToolUses = new Map<string, { useLine: number; useByteOffset: number; resultLine: number }>();
+    let trailingCorrupt: { line: number; byteOffset: number } | undefined;
+    let totalNonBlankLines = 0;
+    let lastNonBlankLineIndex = -1;
+    let lastNonBlankEndOffset = 0;
+
+    const processLine = (lineIdx: number, lineStartOffset: number, lineEndOffset: number, rawLine: Buffer) => {
+      const trimmed = rawLine.toString('utf8').trim();
+      if (!trimmed) return;
+      totalNonBlankLines += 1;
+      lastNonBlankLineIndex = lineIdx;
+      lastNonBlankEndOffset = lineEndOffset;
+
+      let value: unknown;
       try {
-        const value = JSON.parse(line);
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-          if (trailingCorruptStart === undefined) trailingCorruptStart = i;
-          continue;
-        }
-        parsedLines.set(i, value as Record<string, unknown>);
-        trailingCorruptStart = undefined;
+        value = JSON.parse(trimmed);
       } catch {
-        if (trailingCorruptStart === undefined) trailingCorruptStart = i;
+        if (trailingCorrupt === undefined) trailingCorrupt = { line: lineIdx, byteOffset: lineStartOffset };
+        return;
       }
-    }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        if (trailingCorrupt === undefined) trailingCorrupt = { line: lineIdx, byteOffset: lineStartOffset };
+        return;
+      }
+      trailingCorrupt = undefined;
+      const parsed = value as Record<string, unknown>;
+      if (parsed.isSidechain === true) return;
 
-    const effectiveEnd = trailingCorruptStart ?? lines.length;
-
-    // Scope dangling tool_use inspection strictly to the trailing non-sidechain active turn
-    // so historical cancelled turns and sidechain transcripts are never truncated.
-    let trailingTurnStart = 0;
-    for (let i = effectiveEnd - 1; i >= 0; i -= 1) {
-      const parsed = parsedLines.get(i);
-      if (!parsed || parsed.isSidechain === true) continue;
       const message = record(parsed.message ?? parsed);
+      // Scope dangling tool_use inspection strictly to the trailing non-sidechain active turn
+      // so historical cancelled turns and sidechain transcripts are never truncated.
       if (isHumanUserTurnLine(parsed, message)) {
-        trailingTurnStart = i;
-        break;
+        pendingToolUses.clear();
+        resolvedToolUses.clear();
+        return;
       }
-    }
 
-    const pendingToolUses = new Map<string, { line: number; messageId?: string }>();
-    const resolvedToolUses = new Map<string, { useLine: number; resultLine: number }>();
-    for (let i = trailingTurnStart; i < effectiveEnd; i += 1) {
-      const parsed = parsedLines.get(i);
-      if (!parsed || parsed.isSidechain === true) continue;
-      const message = record(parsed.message ?? parsed);
       const role = str(message.role) ?? str(parsed.type);
       const content = message.content;
 
@@ -193,7 +187,7 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
               sawToolUse = true;
               const toolId = str(block.id);
               if (toolId && !pendingToolUses.has(toolId)) {
-                pendingToolUses.set(toolId, { line: i, messageId });
+                pendingToolUses.set(toolId, { line: lineIdx, byteOffset: lineStartOffset, messageId });
               }
             }
           }
@@ -208,42 +202,107 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
             }
           }
         }
-        continue;
+        return;
       }
 
-      if (!Array.isArray(content)) continue;
+      if (!Array.isArray(content)) return;
       for (const rawBlock of content) {
         const block = record(rawBlock);
-        const blockType = str(block.type);
-        if (blockType === 'tool_result') {
+        if (str(block.type) === 'tool_result') {
           const toolUseId = str(block.tool_use_id);
           if (toolUseId) {
             const pending = pendingToolUses.get(toolUseId);
             if (pending !== undefined) {
               pendingToolUses.delete(toolUseId);
-              resolvedToolUses.set(toolUseId, { useLine: pending.line, resultLine: i });
+              resolvedToolUses.set(toolUseId, {
+                useLine: pending.line,
+                useByteOffset: pending.byteOffset,
+                resultLine: lineIdx,
+              });
             }
           }
         }
       }
+    };
+
+    try {
+      const st = await readFd.stat();
+      if (!st.isFile() || st.size <= 0) {
+        return { status: 'not_found' };
+      }
+
+      let lineIdx = 0;
+      let lineStartOffset = 0;
+      let carryParts: Buffer[] = [];
+      let carryLen = 0;
+
+      const stream = readFd.createReadStream({ highWaterMark: JSONL_STREAM_CHUNK_BYTES, autoClose: false });
+      for await (const rawChunk of stream) {
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        let pos = 0;
+        let nlIdx: number;
+        while ((nlIdx = chunk.indexOf(0x0a, pos)) !== -1) {
+          const segment = chunk.subarray(pos, nlIdx + 1);
+          let lineBuf: Buffer;
+          if (carryParts.length > 0) {
+            carryParts.push(segment);
+            lineBuf = Buffer.concat(carryParts, carryLen + segment.length);
+            carryParts = [];
+            carryLen = 0;
+          } else {
+            lineBuf = segment;
+          }
+          const lineEndOffset = lineStartOffset + lineBuf.length;
+          processLine(lineIdx, lineStartOffset, lineEndOffset, lineBuf);
+          lineIdx += 1;
+          lineStartOffset = lineEndOffset;
+          pos = nlIdx + 1;
+        }
+        if (pos < chunk.length) {
+          const tail = Buffer.from(chunk.subarray(pos));
+          carryParts.push(tail);
+          carryLen += tail.length;
+        }
+      }
+      if (carryParts.length > 0) {
+        const finalBuf = carryParts.length === 1 ? carryParts[0]! : Buffer.concat(carryParts, carryLen);
+        processLine(lineIdx, lineStartOffset, lineStartOffset + finalBuf.length, finalBuf);
+      }
+    } catch (error) {
+      return {
+        status: 'failed',
+        filePath,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      await readFd.close().catch(() => {
+        // Best-effort close on stream exit.
+      });
     }
 
-    if (pendingToolUses.size === 0 && trailingCorruptStart === undefined) {
+    if (totalNonBlankLines === 0) return { status: 'clean', filePath };
+    if (pendingToolUses.size === 0 && trailingCorrupt === undefined) {
       return { status: 'clean', filePath };
     }
 
-    let truncateAt = trailingCorruptStart ?? lines.length;
+    const effectiveLineCount = lastNonBlankLineIndex + 1;
+    let truncateLine = trailingCorrupt ? trailingCorrupt.line : effectiveLineCount;
+    let truncateByteOffset = trailingCorrupt ? trailingCorrupt.byteOffset : lastNonBlankEndOffset;
     const danglingIds = new Set<string>(pendingToolUses.keys());
     for (const pending of pendingToolUses.values()) {
-      if (pending.line < truncateAt) truncateAt = pending.line;
+      if (pending.line < truncateLine) {
+        truncateLine = pending.line;
+        truncateByteOffset = pending.byteOffset;
+      }
     }
-    // Pull truncateAt back if slicing would orphan a resolved tool_use whose tool_result lies after truncateAt.
+    // Pull truncateLine back if slicing would orphan a resolved tool_use whose tool_result lies after truncateLine.
     let changed = true;
     while (changed) {
       changed = false;
       for (const [toolId, span] of resolvedToolUses.entries()) {
-        if (span.resultLine >= truncateAt && span.useLine < truncateAt) {
-          truncateAt = span.useLine;
+        if (span.resultLine >= truncateLine && span.useLine < truncateLine) {
+          truncateLine = span.useLine;
+          truncateByteOffset = span.useByteOffset;
           danglingIds.add(toolId);
           changed = true;
         }
@@ -251,39 +310,38 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
     }
 
     const danglingToolUseIds = [...danglingIds];
-    if (truncateAt <= 0) {
+    if (truncateLine <= 0 || truncateByteOffset <= 0) {
       return { status: 'unrepairable', filePath, danglingToolUseIds };
     }
 
     const backupPath = `${filePath}.bak`;
-    const repairedContent = `${lines.slice(0, truncateAt).join('\n')}\n`;
-    const tmpPath = `${filePath}.tmp-${randomUUID()}`;
-    let renamed = false;
     try {
-      await writeFile(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
-      await writeFile(tmpPath, repairedContent, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpPath, filePath);
-      renamed = true;
+      await copyFile(filePath, backupPath);
+      await chmod(backupPath, 0o600).catch(() => {
+        // Best-effort mode restriction on backup file.
+      });
+      const writeFd = await open(filePath, constants.O_RDWR | constants.O_NOFOLLOW);
+      try {
+        await writeFd.truncate(truncateByteOffset);
+        await writeFd.sync();
+      } finally {
+        await writeFd.close();
+      }
       return {
         status: 'repaired',
         filePath,
         backupPath,
-        removedLines: lines.length - truncateAt,
+        removedLines: effectiveLineCount - truncateLine,
         danglingToolUseIds,
       };
     } catch (error) {
-      // Leave the original file untouched if backup/temp write or rename fails;
-      // never overwrite the live transcript with a non-atomic writeFile fallback.
+      // Leave the original file untouched if backup copy or truncation fails.
       return {
         status: 'failed',
         filePath,
         backupPath,
         error: error instanceof Error ? error.message : String(error),
       };
-    } finally {
-      if (!renamed) {
-        await rm(tmpPath, { force: true }).catch(() => {});
-      }
     }
   });
 }

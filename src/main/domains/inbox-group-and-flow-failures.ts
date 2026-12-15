@@ -3,7 +3,7 @@
  * sessions, Flow model switch offers, and dedicated scheduled BOT sessions.
  */
 
-import { makeInboxItemId, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { clipInboxText as clip, formatInboxRunFailureText, type InboxSourceContext } from './inbox-types';
@@ -369,4 +369,75 @@ export function buildFlowSwitchOfferItem(flowId: string, flowName: string, run: 
       errorDetail: run.errorDetail,
     },
   };
+}
+
+export type AutoPausedScheduleRow = Item & {
+  name?: string;
+  mode?: 'bot' | 'flow';
+  targetId?: string;
+  sessionId?: string;
+  enabled?: boolean;
+  deleted?: boolean;
+  autoPausedAt?: number;
+  autoPausedReason?: string;
+  consecutiveUnattendedBlocks?: number;
+};
+
+/**
+ * Projects auto-paused schedules (paused after consecutive unattended blocks) into
+ * `fix`-tier `schedule_or_watcher_paused` Unified Inbox cards so desktop users see them directly.
+ */
+export function collectAutoPausedScheduleItems(
+  ctx: InboxSourceContext,
+  schedules: Iterable<AutoPausedScheduleRow>,
+): UnifiedInboxItem[] {
+  const items: UnifiedInboxItem[] = [];
+  for (const sched of schedules) {
+    if (sched.deleted || sched.enabled || typeof sched.autoPausedAt !== 'number') continue;
+    const targetId = sched.targetId ?? sched.id;
+    if (sched.mode === 'flow' && !ctx.activeFlowIds.has(targetId)) continue;
+    if (sched.mode !== 'flow' && !ctx.activeBotIds.has(targetId)) continue;
+    const entity: InboxEntityRef =
+      sched.mode === 'flow'
+        ? { kind: 'flow', id: targetId, name: ctx.flowNames.get(targetId) ?? sched.name ?? targetId }
+        : {
+            kind: 'bot',
+            id: targetId,
+            name: ctx.botNames.get(targetId) ?? sched.name ?? targetId,
+            ...(sched.sessionId ? { sessionId: sched.sessionId } : {}),
+          };
+    const reason =
+      typeof sched.autoPausedReason === 'string' && sched.autoPausedReason.trim()
+        ? sched.autoPausedReason.trim()
+        : 'UNATTENDED_BLOCKED';
+    const blocks =
+      typeof sched.consecutiveUnattendedBlocks === 'number' && sched.consecutiveUnattendedBlocks > 0
+        ? sched.consecutiveUnattendedBlocks
+        : 2;
+    const scheduleLabel = sched.name?.trim() || 'Scheduled task';
+    items.push({
+      id: makeInboxItemId('schedule_or_watcher_paused', `schedule_auto_paused:${sched.id}`),
+      kind: 'schedule_or_watcher_paused',
+      group: 'fix',
+      ref: `schedule_auto_paused:${sched.id}`,
+      createdAt: sched.autoPausedAt,
+      updatedAt: sched.autoPausedAt,
+      fingerprint: `sched_autopause:${sched.id}:${sched.autoPausedAt}:${reason}`,
+      availability: 'all',
+      blocking: false,
+      batchActions: ['dismiss'],
+      entity,
+      title: clip(`${scheduleLabel} auto-paused`),
+      summary: clip(`Auto-paused after ${blocks} consecutive blocked runs (${reason}).`),
+      payload: {
+        kind: 'schedule_auto_paused',
+        scheduleId: sched.id,
+        scheduleName: scheduleLabel,
+        autoPausedAt: sched.autoPausedAt,
+        reason,
+        consecutiveBlocks: blocks,
+      },
+    });
+  }
+  return items;
 }

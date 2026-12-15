@@ -16,7 +16,9 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { renderSystemSegments } from '../context/segments';
 import { computeSessionPromptCacheKey } from '../context/session-keys';
 import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
+import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { unwrapDeferredToolCall } from '../tools/redaction';
+import { clampAutomatedPersistentEffort } from './codex-effort';
 import type { ToolExecutionProfile } from './execution-profile';
 import {
   applyCliWorkspaceInstructionDedupe,
@@ -33,9 +35,77 @@ import {
 } from './dispatch-overflow';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import { providerDataDomain } from './provider-pools';
-import { destination, readQuota, resolve, type Candidate } from './routes';
+import { canonicalModelFamily, destination, readQuota, resolve, type Candidate } from './routes';
 import { buildStepRelayMessages, type StepRelaySnapshot } from './step-relay';
 import type { CandidateConfig, Connection, Model, OwnedSession } from './types';
+
+export function attachDispatchedWarmSnapshot(params: {
+  sessionId?: string;
+  run: Run;
+  prepared: PreparedRun;
+  emergencyOverrideMessages?: PromptMessage[];
+  changedDestination: boolean;
+  runtimeSystemSegments?: ReturnType<typeof resolveRuntimeSystemSegments>;
+  connection: Connection;
+  model: Model;
+  snapshot: ReturnType<typeof resolve>;
+  selection: ModelSelection;
+  promptCacheKey?: string;
+  tools: ToolDefinition[];
+  messages: PromptMessage[];
+}): void {
+  const {
+    sessionId,
+    run,
+    prepared,
+    emergencyOverrideMessages,
+    changedDestination,
+    runtimeSystemSegments,
+    connection,
+    model,
+    snapshot,
+    selection,
+    promptCacheKey,
+    tools,
+    messages,
+  } = params;
+  if (
+    !sessionId ||
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger !== 'bot_message' ||
+    prepared.metadata?.nonOwner === true ||
+    emergencyOverrideMessages ||
+    changedDestination ||
+    !runtimeSystemSegments
+  ) {
+    return;
+  }
+  prepared.metadata = {
+    ...(prepared.metadata ?? {}),
+    __dispatchedWarmSnapshot: {
+      connectionId: connection.id,
+      modelId: model.modelId,
+      ...(snapshot.route
+        ? {
+            routeId: snapshot.route.id,
+            routeVersion: snapshot.route.version,
+            ...(selection.kind === 'providerRoute' ? { routeModelKey: selection.modelKey } : {}),
+          }
+        : {}),
+      ...(promptCacheKey ? { promptCacheKey } : {}),
+      systemSegments: runtimeSystemSegments,
+      tools,
+      sentMessages: messages
+        .filter((msg) => msg.role === 'user' || msg.role === 'assistant')
+        .map((msg) => ({
+          role: msg.role as 'user' | 'assistant',
+          content: msg.content,
+          ...(msg.parts?.length ? { parts: msg.parts } : {}),
+        })),
+      capturedAt: Date.now(),
+    },
+  };
+}
 
 export const NON_SILENT_REPLAY_TOOLS = new Set([
   'ask_user',
@@ -285,6 +355,7 @@ export interface RouteFallbackContext {
   permitted: Set<string>;
   attempted: Set<string>;
   rejectedConnections: Set<string>;
+  excludedCanonicalModels?: Set<string>;
   connection: Connection;
   handoffPolicy: CrossProviderHandoffPolicy;
 }
@@ -345,6 +416,7 @@ export function peekNextRouteCandidatePolicy(
     permitted: ctx.permitted,
     excluded: ctx.attempted,
     rejectedConnections: ctx.rejectedConnections,
+    ...(ctx.excludedCanonicalModels?.size ? { excludedCanonicalModels: ctx.excludedCanonicalModels } : {}),
     preferredKind,
     preferredAccount: ctx.connection.id,
     reservations: false,
@@ -357,6 +429,11 @@ export function peekNextRouteCandidatePolicy(
         item.model &&
         !ctx.attempted.has(item.key) &&
         !ctx.rejectedConnections.has(item.connectionId) &&
+        !(
+          ctx.excludedCanonicalModels?.size &&
+          canonicalModelFamily(item) &&
+          ctx.excludedCanonicalModels.has(canonicalModelFamily(item)!)
+        ) &&
         item.status === 'needs_handoff' &&
         !item.retryAt,
     );
@@ -619,6 +696,18 @@ const CONNECTION_REJECTING_ERROR_CODES = new Set([
   'MODEL_ACCESS_REVOKED',
 ]);
 
+export function shouldRetryUpstreamTemporary(
+  effectiveCode: string,
+  outcome: string | undefined,
+  error: unknown,
+  retried: ReadonlySet<string>,
+  candidateKey: string,
+): boolean {
+  if (effectiveCode !== 'MODEL_UPSTREAM_TEMPORARY' || outcome !== 'unexecuted') return false;
+  if (error instanceof HostError && error.details?.retriesExhausted === true) return false;
+  return !retried.has(candidateKey);
+}
+
 export function isConnectionRejectingErrorCode(code: string): boolean {
   return code.startsWith('MODEL_RUNTIME_') || CONNECTION_REJECTING_ERROR_CODES.has(code);
 }
@@ -744,6 +833,7 @@ export function buildDispatchAttemptRecord(params: {
  * and route-binding metadata for a dispatch attempt.
  */
 export function resolveAttemptEffortAndRouting(params: {
+  run?: Run;
   selection: ModelSelection;
   candidate: Candidate;
   snapshot: ReturnType<typeof resolve>;
@@ -763,7 +853,17 @@ export function resolveAttemptEffortAndRouting(params: {
     params.persistedEffort,
     params.model.overrides?.defaultEffort,
   ].filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
-  const effort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const rawEffort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const disallowPersistent =
+    params.run !== undefined &&
+    (params.run.request.executor.kind === 'flow' ||
+      isUnattendedFailClosedRun(params.run) ||
+      params.run.request.trigger === 'follow_up' ||
+      params.run.request.trigger === 'memory_review' ||
+      params.run.request.trigger === 'memory_curation' ||
+      params.run.request.trigger === 'flow_retrospective' ||
+      params.run.request.trigger === 'flow_builder');
+  const effort = disallowPersistent ? clampAutomatedPersistentEffort(rawEffort, params.model.efforts) : rawEffort;
   const fastTier = params.selection.fast ? params.model.fastTier : undefined;
   const routing =
     params.snapshot.route && params.snapshot.effective

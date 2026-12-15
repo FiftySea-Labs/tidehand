@@ -64,6 +64,7 @@ export function ModelSelectionRow(props: {
               label={t('desktop.base.model')}
               emptyLabel={t('desktop.base.inheritDefault')}
               selection={props.selection}
+              excludeOptInEfforts={props.executor.kind === 'flow'}
               autoOpen
               onChange={(next) => props.onSave(next ?? null)}
             />

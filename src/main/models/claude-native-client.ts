@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { HostError, type Data, type SystemSegments } from '../../shared/host';
+import { redactText } from '../diagnostics/redact';
 import type { ToolExecutionProfile } from './execution-profile';
 import type { ChildProcesses } from './process';
 import { record, str } from './types';
@@ -21,7 +22,49 @@ export type NativeClaudeClientOptions = {
   defaultCwd: string;
   workDir: string;
   env: NodeJS.ProcessEnv;
+  isWaitingOnInteraction?: () => boolean;
 };
+
+type AnthropicStreamUsage = {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+};
+
+function mergeAnthropicStreamUsage(
+  base: AnthropicStreamUsage | undefined,
+  incomingRaw: unknown,
+): AnthropicStreamUsage | undefined {
+  if (!incomingRaw || typeof incomingRaw !== 'object') return base;
+  const incoming = record(incomingRaw);
+  const next: AnthropicStreamUsage = { ...(base ?? {}) };
+  let updated = false;
+  for (const key of ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) {
+    const val = incoming[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      if (val > 0 || next[key] === undefined) {
+        next[key] = val;
+        updated = true;
+      }
+    }
+  }
+  const outVal = incoming.output_tokens;
+  if (typeof outVal === 'number' && Number.isFinite(outVal) && outVal >= 0) {
+    next.output_tokens = Math.max(next.output_tokens ?? 0, outVal);
+    updated = true;
+  }
+  return updated ? next : base;
+}
+
+function formatChildTerminationError(code: number | null, signal: NodeJS.Signals | null, stderrRaw: string): string {
+  const stderrSummary = stderrRaw ? redactText(stderrRaw, { maxLength: 512 }) : '';
+  if (signal) {
+    const hint = signal === 'SIGKILL' ? ' (possible OOM / out-of-memory kill)' : '';
+    return `Claude CLI terminated by signal ${signal}${hint}${stderrSummary ? `: ${stderrSummary}` : ''}`;
+  }
+  return stderrSummary || `Claude CLI exited with code ${code ?? 'unknown'}`;
+}
 
 type NativeMcpHttpSpec = {
   url: string;
@@ -146,6 +189,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let child: ChildProcess | undefined;
   let closing = false;
   let closed = false;
+  let stopRequested = false;
   let sessionId: string | undefined;
   let streamedText = '';
   let turnStreamed = false;
@@ -157,10 +201,12 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let lastRootStopReason: string | undefined;
   let requestCounter = 0;
   let activePromptMode: 'run' | 'compact' = 'run';
-  let modelStep: 'idle' | 'working' | 'reply' = 'idle';
+  let modelStep: 'idle' | 'thinking' | 'tool_executing' | 'reply' = 'idle';
   let stepHasToolUse = false;
   let turnFinishing = false;
   let activeCompactContext: string | undefined;
+  let currentMessageUsage: AnthropicStreamUsage | undefined;
+  let currentMessageId: string | undefined;
   const pendingToolInputs = new Map<string, Data>();
   const pendingRequestKind = new Map<string, 'can_use_tool' | 'hook_callback'>();
 
@@ -187,6 +233,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (method === 'ready') return { ok: true };
       if (method === 'start') {
         activePromptMode = 'run';
+        stopRequested = false;
         modelStep = 'idle';
         stepHasToolUse = false;
         turnFinishing = false;
@@ -195,6 +242,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (method === 'compact') {
         activePromptMode = 'compact';
+        stopRequested = false;
         modelStep = 'idle';
         stepHasToolUse = false;
         turnFinishing = false;
@@ -209,7 +257,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         if (!prompt || !canWriteSteer() || modelStep === 'reply') {
           return { ok: false };
         }
-        sendSteerPrompt(prompt, modelStep === 'working');
+        // Only send priority: 'now' during pure thinking with no pending interactive approval;
+        // during tool execution or pending approval cards, omit priority so Claude queues cleanly.
+        const waitingOnInteraction = pendingRequestKind.size > 0 || options.isWaitingOnInteraction?.() === true;
+        sendSteerPrompt(prompt, modelStep === 'thinking' && !waitingOnInteraction);
         return { ok: true };
       }
       if (method === 'stop') {
@@ -291,6 +342,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   }
 
   function stopActiveChild() {
+    stopRequested = true;
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = true;
@@ -448,12 +500,29 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           turnStreamed = false;
           stepHasToolUse = false;
           turnFinishing = false;
+          modelStep = 'thinking';
+          const startMsg = record(event.message);
+          currentMessageId = str(startMsg.id);
+          currentMessageUsage = mergeAnthropicStreamUsage(undefined, startMsg.usage);
+          return;
+        }
+        if (event.type === 'message_delta') {
+          if (event.usage && typeof event.usage === 'object') {
+            currentMessageUsage = mergeAnthropicStreamUsage(currentMessageUsage, event.usage);
+            if (currentMessageUsage) {
+              client.notify?.({
+                type: 'usage',
+                usage: { ...currentMessageUsage },
+                ...(currentMessageId ? { messageId: currentMessageId } : {}),
+              });
+            }
+          }
           return;
         }
         if (event.type === 'message_stop') {
           if (stepHasToolUse) {
-            // Tool execution follows; keep modelStep in 'working' so mid-tool steers use priority: 'now'.
-            modelStep = 'working';
+            // Tool execution follows; transition to 'tool_executing' so steers omit priority: 'now'.
+            modelStep = 'tool_executing';
           } else {
             // Final assistant message finished; reject late steers so they queue cleanly for the next turn.
             modelStep = 'idle';
@@ -470,11 +539,11 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             return;
           }
           if (blockType === 'thinking' || blockType === 'redacted_thinking') {
-            modelStep = 'working';
+            modelStep = 'thinking';
             return;
           }
           if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
-            modelStep = 'working';
+            modelStep = 'tool_executing';
             stepHasToolUse = true;
             needsTurnParagraphBreak = false;
             const now = Date.now();
@@ -500,7 +569,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           client.notify?.({ type: 'delta', text: chunk });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           if (modelStep === 'idle') {
-            modelStep = 'working';
+            modelStep = 'thinking';
           }
           client.notify?.({ type: 'reasoning', text: delta.thinking });
         }
@@ -553,7 +622,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           return;
         }
         if (assistantMessage.usage && typeof assistantMessage.usage === 'object') {
-          client.notify?.({ type: 'usage', usage: assistantMessage.usage });
+          const msgId = str(assistantMessage.id);
+          const mergedUsage =
+            msgId && msgId === currentMessageId
+              ? mergeAnthropicStreamUsage(currentMessageUsage, assistantMessage.usage)
+              : mergeAnthropicStreamUsage(undefined, assistantMessage.usage);
+          if (msgId && msgId === currentMessageId) {
+            currentMessageUsage = mergedUsage;
+          }
+          client.notify?.({
+            type: 'usage',
+            usage: mergedUsage ?? assistantMessage.usage,
+            ...(msgId ? { messageId: msgId } : {}),
+          });
         }
         const content = assistantMessage.content;
         if (Array.isArray(content)) {
@@ -646,34 +727,53 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       modelStep = 'idle';
       stepHasToolUse = false;
       turnFinishing = true;
+      pendingToolInputs.clear();
+      pendingRequestKind.clear();
       if (!completedEmitted && !closing) {
         completedEmitted = true;
-        client.notify?.({ type: 'failed', error: error.message });
+        if (stopRequested) {
+          client.notify?.({ type: 'ended', stopped: true });
+        } else {
+          client.notify?.({ type: 'failed', error: error.message });
+        }
       }
-      client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
+      if (!stopRequested) {
+        client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
+      }
     });
 
-    proc.once('close', (code) => {
+    proc.once('close', (code, signal) => {
       rl.close();
       modelStep = 'idle';
       stepHasToolUse = false;
       turnFinishing = true;
+      currentMessageUsage = undefined;
+      currentMessageId = undefined;
+      pendingToolInputs.clear();
+      pendingRequestKind.clear();
       if (!completedEmitted && !closing) {
         completedEmitted = true;
-        const stderrText = stderrChunks.join('').trim();
-        if (code && code !== 0) {
-          client.notify?.({
-            type: 'failed',
-            error: stderrText || `Claude CLI exited with code ${code}`,
-          });
+        if (stopRequested) {
+          client.notify?.({ type: 'ended', stopped: true });
         } else {
-          client.notify?.({ type: 'ended' });
+          const stderrText = stderrChunks.join('').trim();
+          if ((code !== null && code !== 0) || Boolean(signal)) {
+            client.notify?.({
+              type: 'failed',
+              error: formatChildTerminationError(code, signal, stderrText),
+              ...(signal ? { signal } : {}),
+              ...(code !== null ? { exitCode: code } : {}),
+            });
+          } else {
+            client.notify?.({ type: 'ended' });
+          }
         }
       }
     });
   }
 
   async function startNativeTurn(params: Data) {
+    stopRequested = false;
     streamedText = '';
     turnStreamed = false;
     anyStreamed = false;
@@ -685,6 +785,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    currentMessageUsage = undefined;
+    currentMessageId = undefined;
+    pendingToolInputs.clear();
+    pendingRequestKind.clear();
     activeCompactContext = str(params.compactContext)?.trim();
     sessionId = str(params.resume);
 
@@ -796,6 +900,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   }
 
   async function startNativeCompact(params: Data) {
+    stopRequested = false;
     streamedText = '';
     turnStreamed = false;
     anyStreamed = false;
@@ -807,6 +912,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    currentMessageUsage = undefined;
+    currentMessageId = undefined;
+    pendingToolInputs.clear();
+    pendingRequestKind.clear();
     activeCompactContext = undefined;
     sessionId = str(params.resume);
 

@@ -1,8 +1,10 @@
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { extname } from 'node:path';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
-import { HostError, type Data } from '../../shared/host';
+import { HostError, type Data, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { ConnectionRetry } from './retry';
+import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
   ChannelBotIdentity,
@@ -17,6 +19,8 @@ import type {
 export const FEISHU_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
 export const FEISHU_MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const FEISHU_TEXT_MAX_UTF8_BYTES = 24 * 1024;
+const FEISHU_MAX_PERSISTED_THREAD_ROOTS = 2000;
 const FEISHU_RESOURCE_ID_RE = /^[A-Za-z0-9._-]{1,256}$/;
 
 function isSafeFeishuResourceId(value: string | undefined): value is string {
@@ -36,6 +40,7 @@ export interface FeishuDriverOptions {
   mediaDownloadTimeoutMs?: number;
   retryBaseMs?: number;
   retryMaxMs?: number;
+  store?: Store;
 }
 
 interface FeishuMention {
@@ -447,8 +452,108 @@ export class FeishuChannelDriver implements ChannelDriver {
     this.startContext = { appId, appSecret, domain, dispatcher, callbacks };
 
     await wsClient.start({ eventDispatcher: dispatcher });
+    this.hydrateThreadRootsFromStore();
     callbacks.onStatus('connected');
     return { botIdentity: this.bot };
+  }
+
+  private threadRootRecordId(threadId: string): string {
+    return `${this.channelId}:${threadId}`;
+  }
+
+  private hydrateThreadRootsFromStore(): void {
+    const store = this.options.store;
+    if (!store) return;
+    try {
+      const persisted = store
+        .list<{ id: string; channelId: string; threadId: string; rootMessageId: string; updatedAt: number }>(
+          STORE_TABLES.channel_thread_roots,
+        )
+        .filter((item) => item.channelId === this.channelId && item.threadId && item.rootMessageId)
+        .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+      const excess = persisted.length - FEISHU_MAX_PERSISTED_THREAD_ROOTS;
+      if (excess > 0) {
+        for (const stale of persisted.slice(0, excess)) {
+          store.remove(STORE_TABLES.channel_thread_roots, stale.id);
+        }
+      }
+      for (const entry of persisted.slice(Math.max(0, excess))) {
+        this.threadRoots.delete(entry.threadId);
+        this.threadRoots.set(entry.threadId, entry.rootMessageId);
+      }
+    } catch {
+      // Ignore storage read errors when hydrating optional thread roots.
+    }
+  }
+
+  private rememberThreadRoot(threadId: string, rootMessageId: string): void {
+    this.threadRoots.delete(threadId);
+    let evictedKey: string | undefined;
+    if (this.threadRoots.size >= FEISHU_MAX_PERSISTED_THREAD_ROOTS) {
+      evictedKey = this.threadRoots.keys().next().value;
+      if (evictedKey) this.threadRoots.delete(evictedKey);
+    }
+    this.threadRoots.set(threadId, rootMessageId);
+    const store = this.options.store;
+    if (!store) return;
+    try {
+      if (evictedKey) {
+        store.remove(STORE_TABLES.channel_thread_roots, this.threadRootRecordId(evictedKey));
+      }
+      store.put(STORE_TABLES.channel_thread_roots, {
+        id: this.threadRootRecordId(threadId),
+        channelId: this.channelId,
+        threadId,
+        rootMessageId,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // Best-effort persistence for thread roots.
+    }
+  }
+
+  private async resolveThreadRoot(threadId: string): Promise<string | undefined> {
+    const cached = this.threadRoots.get(threadId);
+    if (cached) {
+      // Refresh LRU recency.
+      this.threadRoots.delete(threadId);
+      this.threadRoots.set(threadId, cached);
+      return cached;
+    }
+    const store = this.options.store;
+    if (store) {
+      try {
+        const persisted = store.get<Item & { rootMessageId?: string }>(
+          STORE_TABLES.channel_thread_roots,
+          this.threadRootRecordId(threadId),
+        );
+        if (typeof persisted?.rootMessageId === 'string' && persisted.rootMessageId.trim()) {
+          this.threadRoots.set(threadId, persisted.rootMessageId.trim());
+          return persisted.rootMessageId.trim();
+        }
+      } catch {
+        // Ignore store lookup failures and continue to fallback.
+      }
+    }
+    if (!threadId.startsWith('omt_')) return threadId;
+    const listMessages = this.client?.im?.v1?.message?.list;
+    if (typeof listMessages === 'function') {
+      try {
+        const res = await listMessages.call(this.client!.im.v1.message, {
+          params: { container_id_type: 'thread', container_id: threadId, page_size: 1 },
+        });
+        const items = (res as { data?: { items?: Array<{ message_id?: string; root_id?: string }> } })?.data?.items;
+        const first = items?.[0];
+        const discovered = first?.root_id || first?.message_id;
+        if (typeof discovered === 'string' && discovered.trim()) {
+          this.rememberThreadRoot(threadId, discovered.trim());
+          return discovered.trim();
+        }
+      } catch {
+        // Best-effort fallback lookup when thread root was not locally cached.
+      }
+    }
+    return undefined;
   }
 
   /** @internal */
@@ -465,11 +570,7 @@ export class FeishuChannelDriver implements ChannelDriver {
     if (!parsed.text && parsed.mediaRefs.length === 0 && parsed.unsupportedMediaKinds.length === 0) return;
     const topicThreadId = msg.thread_id || undefined;
     if (topicThreadId) {
-      if (this.threadRoots.size >= 500) {
-        const oldestKey = this.threadRoots.keys().next().value;
-        if (oldestKey) this.threadRoots.delete(oldestKey);
-      }
-      this.threadRoots.set(topicThreadId, msg.root_id ?? msg.message_id);
+      this.rememberThreadRoot(topicThreadId, msg.root_id ?? msg.message_id);
     }
     await callbacks.onMessage({
       channelId: this.channelId,
@@ -606,7 +707,7 @@ export class FeishuChannelDriver implements ChannelDriver {
         return { messageId: reply?.data?.message_id };
       }
     } else if (threadId) {
-      const anchorMessageId = this.threadRoots.get(threadId) ?? (!threadId.startsWith('omt_') ? threadId : undefined);
+      const anchorMessageId = await this.resolveThreadRoot(threadId);
       if (anchorMessageId) {
         try {
           const reply = await this.client.im.v1.message.reply({
@@ -640,7 +741,23 @@ export class FeishuChannelDriver implements ChannelDriver {
     replyToMessageId?: string,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
-    return this.sendFeishuMessage(chatId, 'text', JSON.stringify({ text }), replyToMessageId, options?.threadId);
+    const parts = chunkChannelText(text, {
+      maxUtf8Bytes: FEISHU_TEXT_MAX_UTF8_BYTES,
+      maxJsonBytes: FEISHU_TEXT_MAX_UTF8_BYTES - 16,
+    });
+    const chunks = parts.length > 0 ? parts : [text];
+    let lastId: string | undefined;
+    for (const chunk of chunks) {
+      const sent = await this.sendFeishuMessage(
+        chatId,
+        'text',
+        JSON.stringify({ text: chunk }),
+        !lastId ? replyToMessageId : undefined,
+        options?.threadId,
+      );
+      lastId = sent.messageId ?? lastId;
+    }
+    return { messageId: lastId };
   }
 
   async downloadInboundMedia(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]> {
@@ -757,17 +874,19 @@ export class FeishuChannelDriver implements ChannelDriver {
     );
   }
 
-  async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
-    if (!this.client) throw new HostError('CHANNEL_NOT_CONNECTED');
-    const sent = await this.client.im.v1.message.create({
-      params: { receive_id_type: 'chat_id' },
-      data: {
-        receive_id: chatId,
-        msg_type: 'interactive',
-        content: buildFeishuApprovalCardJson(spec),
-      },
-    });
-    const messageId = sent?.data?.message_id;
+  async sendApprovalCard(
+    chatId: string,
+    spec: ApprovalCardSpec,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }> {
+    const sent = await this.sendFeishuMessage(
+      chatId,
+      'interactive',
+      buildFeishuApprovalCardJson(spec),
+      undefined,
+      options?.threadId,
+    );
+    const messageId = sent.messageId;
     if (messageId) this.cardSpecs.set(messageId, spec);
     return { messageId };
   }

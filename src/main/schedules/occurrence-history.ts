@@ -12,7 +12,7 @@ import {
 } from '../remote/acl/grants';
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl/types';
 import type { Runtime } from '../runtime/runs';
-import { listScheduleTrialRuns } from '../storage/indexed-queries';
+import { listScheduleOccurrencesByScheduleId, listScheduleTrialRuns } from '../storage/indexed-queries';
 import { formatNominalLocal } from './calendar';
 
 export type ScheduleOccurrenceTrigger = 'schedule' | 'schedule_trial';
@@ -29,6 +29,8 @@ export type ScheduleOccurrence = Item & {
   reason?: string;
   runId?: string;
   runStatus?: string;
+  missedCount?: number;
+  missedFromUtc?: number;
   channelDeliveries?: ScheduleChannelDeliveryReceipt[];
 };
 
@@ -221,9 +223,11 @@ export function listUnifiedScheduleOccurrences(
     return true;
   };
 
-  const persisted = store
-    .list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences)
-    .filter((item) => shouldIncludeSchedule(item.scheduleId));
+  const persisted = targetScheduleId
+    ? listScheduleOccurrencesByScheduleId<ScheduleOccurrence>(store, targetScheduleId)
+    : store
+        .list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences)
+        .filter((item) => shouldIncludeSchedule(item.scheduleId));
 
   const seenRunIds = new Set<string>();
   const merged: ScheduleOccurrence[] = [];

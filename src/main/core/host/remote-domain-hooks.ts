@@ -42,3 +42,124 @@ export function bindRemoteDomainHooks(
     deps.eventBus.emitSidebarChanged();
   };
 }
+
+export function createScheduleAutoPauseHandler(deps: {
+  notifyInbox: () => void;
+  onChange: () => void;
+  sendUrgentPush: (params: {
+    runId: string;
+    sessionId?: string;
+    entityName: string;
+    status: 'failed';
+    summary: string;
+    urgent: boolean;
+  }) => Promise<unknown>;
+}) {
+  return (ev: {
+    scheduleId: string;
+    scheduleName: string;
+    sessionId?: string;
+    reason: string;
+    consecutiveBlocks: number;
+    autoPausedAt: number;
+  }) => {
+    deps.notifyInbox();
+    deps.onChange();
+    void deps
+      .sendUrgentPush({
+        runId: `schedule-autopause:${ev.scheduleId}:${ev.autoPausedAt}`,
+        sessionId: ev.sessionId,
+        entityName: ev.scheduleName,
+        status: 'failed',
+        summary: `Auto-paused after ${ev.consecutiveBlocks} blocked runs (${ev.reason}).`,
+        urgent: true,
+      })
+      .catch(() => {
+        // Best-effort push notification on schedule auto-pause.
+      });
+  };
+}
+
+export function createBriefingDeliveredHandler(deps: {
+  notifyBriefing: (params: { key: string; botId: string; sessionId: string; title: string; body: string }) => void;
+  sendBriefingPush: (params: {
+    runId: string;
+    sessionId: string;
+    entityName: string;
+    status: 'succeeded';
+    summary: string;
+    isProactive: true;
+    botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+  }) => Promise<unknown>;
+}) {
+  return (info: {
+    botId: string;
+    botName: string;
+    sessionId: string;
+    title: string;
+    summary: string;
+    botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+  }) => {
+    if (info.botNotificationLevel === 'muted') return;
+    const key = `briefing:${info.botId}:${Date.now()}`;
+    deps.notifyBriefing({
+      key,
+      botId: info.botId,
+      sessionId: info.sessionId,
+      title: `${info.botName} · ${info.title}`,
+      body: info.summary,
+    });
+    void deps
+      .sendBriefingPush({
+        runId: key,
+        sessionId: info.sessionId,
+        entityName: info.botName,
+        status: 'succeeded',
+        summary: `${info.title}: ${info.summary}`.slice(0, 180),
+        isProactive: true,
+        botNotificationLevel: info.botNotificationLevel,
+      })
+      .catch(() => {
+        // Best-effort briefing push delivery.
+      });
+  };
+}
+
+export function createHostRetentionPruner(deps: {
+  pruneRetention?: () => { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number } | undefined;
+  isClosed: () => boolean;
+  onPruned: (res: { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number }) => void;
+  onError: (error: unknown) => void;
+}) {
+  let initTimer: ReturnType<typeof setTimeout> | undefined;
+  let intervalTimer: ReturnType<typeof setInterval> | undefined;
+  const runPrune = () => {
+    if (deps.isClosed()) return;
+    try {
+      const res = deps.pruneRetention?.();
+      if (res && (res.prunedRuns > 0 || res.deletedEvents > 0 || (res.prunedScheduleOccurrences ?? 0) > 0)) {
+        deps.onPruned(res);
+      }
+    } catch (error) {
+      deps.onError(error);
+    }
+  };
+  return {
+    start() {
+      if (!deps.pruneRetention || deps.isClosed() || initTimer || intervalTimer) return;
+      initTimer = setTimeout(() => {
+        initTimer = undefined;
+        runPrune();
+      }, 15_000);
+      initTimer.unref();
+      intervalTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
+      intervalTimer.unref();
+    },
+    stop() {
+      if (initTimer) clearTimeout(initTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      initTimer = undefined;
+      intervalTimer = undefined;
+    },
+  };
+}

@@ -221,6 +221,8 @@ export type RuntimeInput = {
   spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;
   /** Optional effect classifier used by Pi step-relay to mark confirmed external mutations accurately. */
   isMutatingTool?(name: string, input: Data): boolean;
+  /** Optional callback reporting whether the host is currently paused awaiting user approval or input. */
+  isWaitingOnInteraction?(): boolean;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
   ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
@@ -300,13 +302,13 @@ export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): 
 }
 
 const REFUSED_SESSION_RE =
-  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b|(?:`tool_use`|\btool_use\b)\s+ids?\s+(?:were|was)\s+found\s+without\s+(?:`tool_result`|\btool_result\b)/iu;
+  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b|(?:`tool_use`|\btool_use\b)\s+ids?\s+(?:were|was)\s+found\s+without\s+(?:`tool_result`|\btool_result\b)|unsupported\s+content\s+type\s+['"]?mcp_tool_(?:use|result)['"]?/iu;
 
 const CONTEXT_OVERFLOW_RE =
   /\b(?:context_length_exceeded|context_too_long|contextWindowExceeded|maximum\s+context\s+length|maximum\s+number\s+of\s+tokens|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceed(?:s|ed)?\s+(?:the\s+)?(?:available\s+|maximum\s+|model'?s\s+)?(?:context|token)\s*(?:length|limit|window|size)|context\s+size\s+(?:exceeded|has\s+been\s+exceeded|limit|overflow)|too\s+(?:long|large|big)\s+for\s+(?:the\s+)?context\s+size|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed|ran\s+out\s+of\s+room\s+in\s+(?:the\s+)?model'?s\s+context\s+window)/iu;
 
 const CONTENT_FILTERED_RE =
-  /\b(?:output|input)\s+new_sensitive\b|\bnew_sensitive\s*\(\s*102[67]\s*\)|\bcontent_filter(?:ed)?\b|\bcontent_policy_violation\b|\bcontent_moderation\b|\bsafety_filter\b|\bPROHIBITED_CONTENT\b|output\s+blocked\s+by\s+content\s+filtering\s+policy|blocked\s+by\s+(?:the\s+)?(?:provider'?s\s+)?(?:content|safety)\s+(?:filter|policy|moderation)|flagged\s+by\s+(?:our\s+)?(?:content|safety)\s+(?:filter|moderation)/iu;
+  /\b(?:output|input)\s+new_sensitive\b|\bnew_sensitive\s*\(\s*102[67]\s*\)|\bcontent_filter(?:ed)?\b|\bcontent_policy_violation\b|\bcontent_moderation\b|\bsafety_filter\b|\bPROHIBITED_CONTENT\b|output\s+blocked\s+by\s+content\s+filtering\s+policy|blocked\s+by\s+(?:the\s+)?(?:provider'?s\s+)?(?:content|safety)\s+(?:filter|policy|moderation)|flagged\s+by\s+(?:our\s+)?(?:content|safety)\s+(?:filter|moderation)|flagged\s+for\s+(?:possible\s+)?cybersecurity(?:\s+risk)?|\bcybersecurity\s+risk(?:\s+policy)?\b/iu;
 
 const QUOTA_EXHAUSTED_RE =
   /\b(?:insufficient[ _-]?(?:account\s+)?(?:quota|credits?|balance|funds)|out\s+of\s+(?:credits?|quota)|exceeded\s+(?:your\s+)?(?:current\s+)?quota|quota\s+(?:exceeded|exhausted|reached|depleted)|usage\s+limit\s+reached|used\s+up\s+(?!to\b)(?:all\s+(?:of\s+)?)?(?:your|the|my|our)?\s*(?:free\s+|monthly\s+|daily\s+|weekly\s+|api\s+|plan\s+|account\s+)?(?:quota|credits?|balance|allowance|usage\s+limit))\b|\u4f59\u989d\u4e0d\u8db3|\u989d\u5ea6\u5df2\u7528\u5b8c|\u914d\u989d\u5df2\u7528\u5b8c/iu;

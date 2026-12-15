@@ -13,6 +13,7 @@ import { catalogIdentity, modelRoutes, providerDataDomain } from './provider-poo
 import { selectRouteMembers, type DispatchPick } from './route-allocation';
 import {
   getRecentFailedCandidates,
+  getRefusalCooldownCandidates,
   pickRoute,
   quotaMetrics,
   routeCursor,
@@ -109,6 +110,7 @@ export type ResolveOptions = {
   allowFreshRoute?: boolean;
   dataRoot?: string;
   excluded?: ReadonlySet<string>;
+  excludedCanonicalModels?: ReadonlySet<string>;
   permitted?: ReadonlySet<string>;
   rejectedConnections?: ReadonlySet<string>;
   /** Connections known to be offline or unreachable; skipped in smart/automatic routes while direct selections fail closed. */
@@ -143,6 +145,15 @@ export function modelSupportsTools(connection: Connection | undefined, model: Mo
 
 export function destination(connection: Connection): string {
   return connection.id + ':' + connection.identityEpoch;
+}
+
+export function canonicalModelFamily(candidate: Pick<Candidate, 'modelId' | 'modelKey' | 'model'>): string | undefined {
+  const raw = (candidate.model?.modelKey ?? candidate.modelKey ?? candidate.model?.modelId ?? candidate.modelId)
+    ?.trim()
+    .toLowerCase();
+  if (!raw) return undefined;
+  const slash = raw.lastIndexOf('/');
+  return slash >= 0 ? raw.slice(slash + 1) : raw;
 }
 
 export function candidateIdentity(candidate: Candidate): string {
@@ -339,6 +350,11 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     (candidate) =>
       !options.excluded?.has(candidate.key) &&
       !options.rejectedConnections?.has(candidate.connectionId) &&
+      !(
+        options.excludedCanonicalModels?.size &&
+        canonicalModelFamily(candidate) &&
+        options.excludedCanonicalModels.has(canonicalModelFamily(candidate)!)
+      ) &&
       (!options.permitted || options.permitted.has(candidateIdentity(candidate))),
   );
   if (effective?.preferImages && options.images) {
@@ -401,11 +417,14 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
         : undefined))
     : undefined;
   const useFailureDemotion = Boolean(route?.autoFallback && strategy !== 'order' && strategy !== 'rotate');
-  const recentFailures = useFailureDemotion ? getRecentFailedCandidates(store, now) : undefined;
+  const recentFailures = new Set<string>(useFailureDemotion ? getRecentFailedCandidates(store, now) : []);
+  if (route?.autoFallback) {
+    for (const key of getRefusalCooldownCandidates(store, now)) recentFailures.add(key);
+  }
   const choice = route
     ? pickRoute(allocation.members, strategy, routeCursor(store, cursorId, options.reservations), now, {
-        ...(owned ? { keepKey: owned.key } : {}),
-        ...(recentFailures && recentFailures.size > 0 ? { recentFailures } : {}),
+        ...(owned && !recentFailures.has(owned.key) ? { keepKey: owned.key } : {}),
+        ...(recentFailures.size > 0 ? { recentFailures } : {}),
       })
     : undefined;
   const account = choice?.picked ? allocation.accounts.get(choice.picked) : undefined;

@@ -1,5 +1,5 @@
 import type { ModelSelection, Run, Store, SwitchOffer, SwitchOfferCandidate } from '../../shared/host';
-import { destination, resolve, type Candidate, type RouteResult } from './routes';
+import { canonicalModelFamily, destination, resolve, type Candidate, type RouteResult } from './routes';
 import type { Connection, OwnedSession } from './types';
 
 /**
@@ -50,6 +50,8 @@ export type SwitchOfferInput = {
   reservedDestination?: string;
   /** Connections already rejected earlier in this run (e.g. auth/offline failures). */
   rejectedConnections?: ReadonlySet<string>;
+  /** Canonical model families excluded after content-filter refusals. */
+  excludedCanonicalModels?: ReadonlySet<string>;
 };
 
 const ACCOUNT_LEVEL_ERRORS = new Set([
@@ -85,6 +87,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     attemptedKeys,
     reservedDestination,
     rejectedConnections: extraRejectedConnections,
+    excludedCanonicalModels: extraExcludedCanonicalModels,
   } = input;
   if (run && !canRetryWithSwitchOffer(run)) {
     return undefined;
@@ -100,8 +103,13 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
 
   const excluded = new Set<string>([failedCandidate.key, ...(attemptedKeys ?? [])]);
   const rejectedConnections = new Set<string>(extraRejectedConnections ?? []);
+  const excludedCanonicalModels = new Set<string>(extraExcludedCanonicalModels ?? []);
   if (ACCOUNT_LEVEL_ERRORS.has(failureCode) || failureCode.startsWith('MODEL_RUNTIME_')) {
     rejectedConnections.add(failedConnection.id);
+  }
+  if (failureCode === 'MODEL_CONTENT_FILTERED') {
+    const family = canonicalModelFamily(failedCandidate);
+    if (family) excludedCanonicalModels.add(family);
   }
 
   // Evaluate remaining candidates strictly read-only (`reservations: false`).
@@ -113,6 +121,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     reservations: false,
     excluded,
     rejectedConnections,
+    ...(excludedCanonicalModels.size > 0 ? { excludedCanonicalModels } : {}),
     ...(reservedDestination ? { reservedDestination } : {}),
     preferredKind: failedConnection.kind,
   });
@@ -125,6 +134,11 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
       candidate.model &&
       !excluded.has(candidate.key) &&
       !rejectedConnections.has(candidate.connectionId) &&
+      !(
+        excludedCanonicalModels.size > 0 &&
+        canonicalModelFamily(candidate) &&
+        excludedCanonicalModels.has(canonicalModelFamily(candidate)!)
+      ) &&
       (candidate.status === 'eligible' || candidate.status === 'needs_handoff') &&
       !candidate.retryAt,
   );

@@ -34,20 +34,29 @@ export function resolveChannelExecutorDisplayName(store: Store, executor: { kind
 }
 
 /**
- * Parses a channel DM session `purposeRef` (`channel:<channelId>:dm:<chatId>`).
+ * Parses a channel DM session `purposeRef` (`channel:<channelId>:dm:<chatId>` or
+ * `channel:<channelId>:dm:<chatId>:<threadId>`).
  * Returns `undefined` for group channel sessions or non-channel references.
  */
 export function parseChannelDmPurposeRef(
   purposeRef: string | undefined,
-): { channelId: string; chatId: string } | undefined {
+): { channelId: string; chatId: string; threadId?: string } | undefined {
   if (typeof purposeRef !== 'string' || !purposeRef.startsWith('channel:')) return undefined;
   const dmMarker = ':dm:';
   const dmIdx = purposeRef.indexOf(dmMarker, 'channel:'.length);
   if (dmIdx <= 'channel:'.length) return undefined;
   const channelId = purposeRef.slice('channel:'.length, dmIdx).trim();
-  const chatId = purposeRef.slice(dmIdx + dmMarker.length).trim();
-  if (!channelId || !chatId) return undefined;
-  return { channelId, chatId };
+  const rest = purposeRef.slice(dmIdx + dmMarker.length).trim();
+  if (!channelId || !rest) return undefined;
+  const colonIdx = rest.indexOf(':');
+  if (colonIdx === 0) return undefined;
+  if (colonIdx > 0) {
+    const chatId = rest.slice(0, colonIdx).trim();
+    const threadId = rest.slice(colonIdx + 1).trim();
+    if (!chatId) return undefined;
+    return { channelId, chatId, ...(threadId ? { threadId } : {}) };
+  }
+  return { channelId, chatId: rest };
 }
 
 /**
@@ -160,6 +169,8 @@ export interface ScheduledPushChannelCandidate {
 export interface ResolvedScheduledPushTarget {
   channel: ScheduledPushChannelCandidate;
   chatId: string;
+  /** Optional DM topic/thread identifier when bound to a threaded channel session. */
+  threadId?: string;
   /** True when the run's bound session is already this channel's DM session (no mirror needed). */
   isOriginSession: boolean;
 }
@@ -250,7 +261,12 @@ export function resolveScheduledPushTargetsWithDiagnostics(params: {
       const isOriginSession = Boolean(
         boundChannelDm && boundChannelDm.channelId === channel.id && boundChannelDm.chatId === channel.ownerDmChatId,
       );
-      targets.push({ channel, chatId: channel.ownerDmChatId, isOriginSession });
+      targets.push({
+        channel,
+        chatId: channel.ownerDmChatId,
+        ...(isOriginSession && boundChannelDm?.threadId ? { threadId: boundChannelDm.threadId } : {}),
+        isOriginSession,
+      });
     }
     return { targets, blocked: [] };
   }
@@ -265,7 +281,17 @@ export function resolveScheduledPushTargetsWithDiagnostics(params: {
         blocked: [{ channel, chatId: boundChannelDm.chatId, errorCode: 'CHANNEL_REBOUND' }],
       };
     }
-    return { targets: [{ channel, chatId: channel.ownerDmChatId, isOriginSession: true }], blocked: [] };
+    return {
+      targets: [
+        {
+          channel,
+          chatId: channel.ownerDmChatId,
+          ...(boundChannelDm.threadId ? { threadId: boundChannelDm.threadId } : {}),
+          isOriginSession: true,
+        },
+      ],
+      blocked: [],
+    };
   }
 
   // Legacy schedule with `channelDelivery === undefined` on a non-channel session:
@@ -437,7 +463,12 @@ export function fanOutScheduledChannelPushes(params: {
   getDriver: (channelId: string) =>
     | {
         supportsInteractiveCards?: boolean;
-        sendText: (chatId: string, text: string) => Promise<unknown>;
+        sendText: (
+          chatId: string,
+          text: string,
+          replyToMessageId?: string,
+          options?: { threadId?: string },
+        ) => Promise<unknown>;
       }
     | undefined;
   redactForChannel: (channelId: string, text: string) => string;
@@ -512,7 +543,7 @@ export function fanOutScheduledChannelPushes(params: {
   const prefix = isSchedule ? `[Scheduled · ${executorName}]` : `[Follow-up · ${executorName}]`;
 
   for (const target of targets) {
-    const { channel, chatId, isOriginSession } = target;
+    const { channel, chatId, threadId, isOriginSession } = target;
     const driver = getDriver(channel.id);
     if (!driver) continue;
     const rawPayload = buildScheduledPushPayload({
@@ -539,7 +570,8 @@ export function fanOutScheduledChannelPushes(params: {
       runId: run.id,
       scheduleId,
       payload,
-      sendText: (targetChatId, body) => driver.sendText(targetChatId, body),
+      sendText: (targetChatId, body) =>
+        driver.sendText(targetChatId, body, undefined, threadId ? { threadId } : undefined),
       onDelivered:
         isSchedule && !isOriginSession && mirrorToChannelSession && mirrorBotId
           ? () => {

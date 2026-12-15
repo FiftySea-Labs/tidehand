@@ -4,7 +4,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { HostError, type Data, type NativeCompactionResult, type PromptMessage } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type NativeCompactionResult,
+  type PromptMessage,
+  type RunUsage,
+} from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 const log = createLogger('models:claude');
@@ -28,14 +34,14 @@ import {
   normalizeClaudeEffort,
   type ClaudeControlClient,
 } from './claude-native-client';
-import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import {
-  evaluateNativeToolDecision,
-  isSensitivePath,
-  isTrustedOwnerExecutionProfile,
-  trustedSshAgentEnv,
-  type ToolExecutionProfile,
-} from './execution-profile';
+  buildClaudeSandboxSettings,
+  CLAUDE_ALWAYS_DISALLOWED,
+  classifyClaudeNativeTool,
+  isClaudeOfflineSandboxActive,
+} from './claude-policy';
+import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
+import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
@@ -57,122 +63,13 @@ import {
   type RuntimeOutput,
 } from './types';
 
-export { buildClaudePostCompactContext, normalizeClaudeEffort };
-
-const CLAUDE_READONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
-const CLAUDE_SAFE_STATEFUL_TOOLS = new Set(['TodoWrite', 'BashOutput', 'KillShell', 'KillBash']);
-const CLAUDE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const CLAUDE_SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
-
-export function classifyClaudeNativeTool(toolName: string): {
-  isWrite: boolean;
-  isShell: boolean;
-  isUnknownTool: boolean;
-} {
-  const isShell = CLAUDE_SHELL_TOOLS.has(toolName);
-  const isWrite = CLAUDE_WRITE_TOOLS.has(toolName);
-  const isKnownSafe =
-    CLAUDE_READONLY_TOOLS.has(toolName) ||
-    CLAUDE_SAFE_STATEFUL_TOOLS.has(toolName) ||
-    toolName.startsWith('mcp__tidehand__');
-  return {
-    isWrite,
-    isShell,
-    isUnknownTool: !isShell && !isWrite && !isKnownSafe,
-  };
-}
-const CLAUDE_ALWAYS_DISALLOWED = [
-  'EnterPlanMode',
-  'ExitPlanMode',
-  'AskUserQuestion',
-  'NotebookEdit',
-  'Task',
-  'Agent',
-  'CronCreate',
-  'CronDelete',
-  'CronList',
-  'ScheduleWakeup',
-  'RemoteTrigger',
-  'ListAgents',
-  'Workflow',
-  'WebFetch',
-];
-
-/**
- * Builds Claude Code's native OS sandbox settings for non-trusted native shell sessions.
- * Keeps `autoAllowBashIfSandboxed: false` so TideHand's permission policy remains authoritative.
- */
-export function buildClaudeSandboxSettings(
-  profile: ToolExecutionProfile | undefined,
-  options?: { platform?: NodeJS.Platform; dataRoot?: string },
-): Data | undefined {
-  if (
-    !profile ||
-    profile.nonOwner ||
-    profile.mode === 'host_controlled_strict' ||
-    !profile.allowNativeFileTools ||
-    !profile.allowNativeShell ||
-    !profile.workspacePath
-  ) {
-    return undefined;
-  }
-  if (isTrustedOwnerExecutionProfile(profile) && !profile.planMode && profile.allowNativeFileWrites !== false) {
-    return undefined;
-  }
-  const cwd = profile.workspacePath;
-  const effectiveDataRoot = options?.dataRoot ?? profile.dataRoot;
-  const allowWrite: string[] = [];
-  if (profile.allowNativeFileWrites !== false) {
-    const seen = new Set<string>();
-    const addPath = (raw: string | undefined) => {
-      const trimmed = raw?.trim();
-      if (!trimmed || seen.has(trimmed)) return;
-      if (trimmed !== cwd && (!isAbsolute(trimmed) || isSensitivePath(trimmed, effectiveDataRoot, cwd))) return;
-      seen.add(trimmed);
-      allowWrite.push(trimmed);
-    };
-    addPath(cwd);
-    for (const dir of profile.writableDirs ?? []) addPath(dir);
-  }
-  const platform = options?.platform ?? process.platform;
-  const offlineWorkspaceAuto = profile.permissionPolicy === 'workspace_auto';
-  return {
-    enabled: true,
-    autoAllowBashIfSandboxed: false,
-    allowUnsandboxedCommands: false,
-    failIfUnavailable: platform === 'darwin',
-    filesystem: {
-      allowWrite,
-    },
-    ...(offlineWorkspaceAuto ? { network: { allowedDomains: [] } } : {}),
-  };
-}
-
-/**
- * Returns true only when Claude Code's OS sandbox is configured fail-closed with
- * offline network denial (`network.allowedDomains: []`) for an owner `workspace_auto`
- * shell session.
- */
-export function isClaudeOfflineSandboxActive(
-  sandbox: Data | undefined,
-  profile: ToolExecutionProfile | undefined,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!sandbox || !profile) return false;
-  if (sandbox.enabled !== true || sandbox.allowUnsandboxedCommands !== false) return false;
-  if ((platform !== 'darwin' && platform !== 'linux') || sandbox.failIfUnavailable !== true) return false;
-  const network = record(sandbox.network);
-  const allowedDomains = Array.isArray(network.allowedDomains) ? network.allowedDomains : undefined;
-  if (!allowedDomains || allowedDomains.length > 0) return false;
-  return Boolean(
-    !profile.nonOwner &&
-      profile.mode !== 'host_controlled_strict' &&
-      profile.permissionPolicy === 'workspace_auto' &&
-      !profile.planMode &&
-      profile.allowNativeShell &&
-      profile.allowNativeFileWrites !== false,
-  );
-}
+export {
+  buildClaudePostCompactContext,
+  buildClaudeSandboxSettings,
+  classifyClaudeNativeTool,
+  isClaudeOfflineSandboxActive,
+  normalizeClaudeEffort,
+};
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   {
@@ -236,6 +133,35 @@ async function buildClaudeContentBlocks(
   return blocks;
 }
 
+function mergeClaudeMessageUsage(prev: RunUsage | undefined, next: RunUsage): RunUsage {
+  if (!prev) return next;
+  const inputTokens = Math.max(prev.inputTokens ?? 0, next.inputTokens ?? 0);
+  const outputTokens = Math.max(prev.outputTokens ?? 0, next.outputTokens ?? 0);
+  const cacheReadTokens = Math.max(
+    prev.cacheReadTokens ?? prev.cachedTokens ?? 0,
+    next.cacheReadTokens ?? next.cachedTokens ?? 0,
+  );
+  const cacheWriteTokens = Math.max(prev.cacheWriteTokens ?? 0, next.cacheWriteTokens ?? 0);
+  const reasoningTokens = Math.max(prev.reasoningTokens ?? 0, next.reasoningTokens ?? 0);
+  const contextTokens =
+    prev.contextTokens !== undefined || next.contextTokens !== undefined
+      ? Math.max(prev.contextTokens ?? 0, next.contextTokens ?? 0)
+      : undefined;
+  const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
+  return {
+    ...prev,
+    ...next,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    totalTokens,
+    ...(contextTokens !== undefined && contextTokens > 0 ? { contextTokens } : {}),
+  };
+}
+
 function tryResolveSdkPath(override: string | undefined): string | undefined {
   if (override && (override.endsWith('.mjs') || override.endsWith('.js') || override.endsWith('.cjs'))) {
     return override;
@@ -277,6 +203,7 @@ export function createClaude(
     executableOverride: string | undefined,
     extraEnv: NodeJS.ProcessEnv,
     signal: AbortSignal,
+    options?: { isWaitingOnInteraction?: () => boolean },
   ): Promise<ClaudeControlClient> {
     const realHome = homedir();
     const sdk = tryResolveSdkPath(executableOverride);
@@ -298,6 +225,7 @@ export function createClaude(
       defaultCwd: join(dir, 'work'),
       workDir: dir,
       env: processEnv(realHome, binary, extraEnv),
+      ...(options?.isWaitingOnInteraction ? { isWaitingOnInteraction: options.isWaitingOnInteraction } : {}),
     });
   }
 
@@ -501,13 +429,17 @@ export function createClaude(
       }
       return workspace(async (dir) => {
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
+        let activeBridgedToolCalls = 0;
+        let activeInteractionApprovals = 0;
         const bridgedInput: typeof input = {
           ...input,
           async callTool(callId, name, args, callOptions) {
             const releaseIdle = activeComplete?.hold();
+            activeBridgedToolCalls += 1;
             try {
               return await input.callTool(callId, name, args, callOptions);
             } finally {
+              activeBridgedToolCalls = Math.max(0, activeBridgedToolCalls - 1);
               releaseIdle?.();
             }
           },
@@ -576,6 +508,10 @@ export function createClaude(
           input.connection.executable,
           { ...proxyEnv, ...(bridgeUrl ? {} : (input.credentials.envVars ?? {})), ...extraEnv },
           input.signal,
+          {
+            isWaitingOnInteraction: () =>
+              activeInteractionApprovals > 0 || activeBridgedToolCalls > 0 || input.isWaitingOnInteraction?.() === true,
+          },
         );
         try {
           const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser', 'computer_use']);
@@ -627,7 +563,12 @@ export function createClaude(
           let needsParagraphBreakAfterUiTool = false;
           let handle: string | undefined;
           let lastStepContextTokens: number | undefined;
+          let lastStepInputTokens: number | undefined;
+          let lastStepCacheTokens = 0;
+          let lastUsageMessageId: string | undefined;
+          let distinctUsageSteps = 0;
           let claudeUsageSeq = 0;
+          const usageByMessageId = new Map<string, RunUsage>();
           const archiveClaudeInterim = () => {
             if (text.trim().length === 0) return;
             lastArchivedText = text;
@@ -710,6 +651,7 @@ export function createClaude(
                   return;
                 }
                 const releaseIdle = complete.hold();
+                activeInteractionApprovals += 1;
                 try {
                   const askFn = input.askApproval ?? input.ask;
                   const answer = await askFn({
@@ -736,6 +678,7 @@ export function createClaude(
                     message: 'Approval request failed or was cancelled.',
                   });
                 } finally {
+                  activeInteractionApprovals = Math.max(0, activeInteractionApprovals - 1);
                   releaseIdle();
                 }
               })();
@@ -846,13 +789,41 @@ export function createClaude(
             if (event.type === 'usage' && event.usage) {
               const stepUsage = normalizeAnthropicUsage(event.usage);
               if (stepUsage) {
-                if (typeof stepUsage.contextTokens === 'number' && stepUsage.contextTokens > 0) {
-                  lastStepContextTokens = stepUsage.contextTokens;
+                const msgId = str(event.messageId);
+                const sameMessage = Boolean(msgId && msgId === lastUsageMessageId);
+                if (!sameMessage) {
+                  distinctUsageSteps += 1;
+                  lastUsageMessageId = msgId;
                 }
-                input.reportUsage?.(stepUsage, {
-                  mode: 'step',
-                  receiptId: `claude:${++claudeUsageSeq}`,
-                });
+                const effectiveUsage = msgId
+                  ? mergeClaudeMessageUsage(usageByMessageId.get(msgId), stepUsage)
+                  : stepUsage;
+                if (msgId) {
+                  usageByMessageId.set(msgId, effectiveUsage);
+                }
+                if (typeof effectiveUsage.contextTokens === 'number' && effectiveUsage.contextTokens > 0) {
+                  lastStepContextTokens = sameMessage
+                    ? Math.max(lastStepContextTokens ?? 0, effectiveUsage.contextTokens)
+                    : effectiveUsage.contextTokens;
+                  const stepCache = (effectiveUsage.cacheReadTokens ?? 0) + (effectiveUsage.cacheWriteTokens ?? 0);
+                  lastStepCacheTokens = sameMessage ? Math.max(lastStepCacheTokens, stepCache) : stepCache;
+                  lastStepInputTokens = sameMessage
+                    ? Math.max(lastStepInputTokens ?? 0, effectiveUsage.inputTokens ?? 0)
+                    : effectiveUsage.inputTokens;
+                }
+                if (msgId) {
+                  // Use a stable per-message cumulative receipt key so late `message_delta` cache updates
+                  // overwrite the earlier `assistant` snapshot via ON CONFLICT DO UPDATE without double-billing.
+                  input.reportUsage?.(effectiveUsage, {
+                    mode: 'cumulative',
+                    receiptId: `claude:msg:${msgId}`,
+                  });
+                } else {
+                  input.reportUsage?.(effectiveUsage, {
+                    mode: 'step',
+                    receiptId: `claude:${++claudeUsageSeq}`,
+                  });
+                }
               }
             }
             if (event.type === 'completed') {
@@ -861,9 +832,22 @@ export function createClaude(
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
                 const rawUsage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const isSingleRequestLateCacheResult = Boolean(
+                  rawUsage &&
+                    distinctUsageSteps <= 1 &&
+                    lastStepCacheTokens === 0 &&
+                    lastStepInputTokens !== undefined &&
+                    (rawUsage.inputTokens ?? 0) <= lastStepInputTokens,
+                );
+                const resolvedContextTokens =
+                  lastStepContextTokens !== undefined
+                    ? isSingleRequestLateCacheResult
+                      ? Math.max(rawUsage?.contextTokens ?? 0, lastStepContextTokens)
+                      : lastStepContextTokens
+                    : rawUsage?.contextTokens;
                 const usage =
-                  rawUsage && lastStepContextTokens !== undefined
-                    ? { ...rawUsage, contextTokens: lastStepContextTokens }
+                  rawUsage && resolvedContextTokens !== undefined
+                    ? { ...rawUsage, contextTokens: resolvedContextTokens }
                     : rawUsage;
                 const resolvedText = text.trim().length > 0 ? text : (str(event.text) ?? lastArchivedText);
                 complete.resolve({
@@ -872,7 +856,9 @@ export function createClaude(
                   ...(usage ? { usage } : {}),
                   accountFingerprint: input.connection.accountFingerprint,
                 });
-              } else if (!stopRequested) {
+              } else if (stopRequested) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+              } else {
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
                 const stopReason = str(event.stopReason);
@@ -926,6 +912,10 @@ export function createClaude(
               }
             }
             if (event.type === 'ended' || event.type === 'failed') {
+              if (stopRequested || event.stopped === true) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+                return;
+              }
               const detail = str(event.error);
               if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
                 complete.reject(
@@ -944,7 +934,12 @@ export function createClaude(
               } else if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
                 complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
               } else {
-                complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+                complete.reject(
+                  new HostError(
+                    'MODEL_RUNTIME_DISCONNECTED',
+                    detail ? { message: redactText(detail, { maxLength: 512 }) } : undefined,
+                  ),
+                );
               }
             }
           };
@@ -1104,7 +1099,9 @@ export function createClaude(
         try {
           await client.call('ready');
           let updatedHandle: string | undefined;
+          let compactStopRequested = false;
           const complete = completion<NativeCompactionResult>(input.signal, () => {
+            compactStopRequested = true;
             void client.call('stop').catch(() => {});
           });
           client.disconnect = () => complete.resolve({ status: 'failed', reason: 'worker_disconnected' });
@@ -1146,6 +1143,10 @@ export function createClaude(
               }
             }
             if (event.type === 'failed') {
+              if (compactStopRequested || event.stopped === true) {
+                complete.resolve({ status: 'failed', reason: 'aborted' });
+                return;
+              }
               const detail = str(event.error);
               complete.resolve({
                 status: isRefusedSessionMessage(detail) ? 'session_missing' : 'failed',
@@ -1153,7 +1154,10 @@ export function createClaude(
               });
             }
             if (event.type === 'ended') {
-              complete.resolve({ status: 'failed', reason: 'ended_without_result' });
+              complete.resolve({
+                status: 'failed',
+                reason: compactStopRequested || event.stopped === true ? 'aborted' : 'ended_without_result',
+              });
             }
           };
           try {

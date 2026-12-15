@@ -21,6 +21,7 @@ import {
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
+import { resolveTurnStallTimeoutMs } from './codex-effort';
 import { resolveRuntimeHarnessKind } from './runtime-events';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
@@ -30,6 +31,7 @@ import type { ChatGptSiwcService } from './chatgpt-siwc';
 import { buildEmergencyOverflowMessages, estimatePromptPayloadTokens } from './dispatch-overflow';
 import {
   assembleDispatchAttemptMessages,
+  attachDispatchedWarmSnapshot,
   authorizeModelHandoffSwitch,
   buildBoundedHandoffMessages,
   buildDispatchAttemptRecord,
@@ -50,6 +52,7 @@ import {
   resolveMessageSequence,
   resolvePromptCacheKey,
   resolveReadOnlySafeMcpTools,
+  shouldRetryUpstreamTemporary,
 } from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -58,6 +61,7 @@ import { modelRoutes } from './provider-pools';
 import {
   candidateIdentity,
   candidateSummary,
+  canonicalModelFamily,
   destination,
   modelSupportsTools,
   parseSelection,
@@ -240,6 +244,7 @@ export async function dispatch(
   const initialDestination =
     initial?.status === 'eligible' && initial.connection ? destination(initial.connection) : undefined;
   const rejectedConnections = new Set<string>();
+  const excludedCanonicalModels = new Set<string>();
   let lastConnection: Connection | undefined;
   let lastFailedCandidate: Candidate | undefined;
   const attempted = new Set<string>();
@@ -267,6 +272,7 @@ export async function dispatch(
       ...(attempted.size > 0 ? { attemptedKeys: attempted } : {}),
       ...(reservedDestination ? { reservedDestination } : {}),
       ...(rejectedConnections.size > 0 ? { rejectedConnections } : {}),
+      ...(excludedCanonicalModels.size > 0 ? { excludedCanonicalModels } : {}),
     });
   const MAX_MID_TURN_FALLBACKS = 2;
   let midTurnFallbackCount = 0;
@@ -348,6 +354,7 @@ export async function dispatch(
             permitted,
             excluded: attempted,
             rejectedConnections,
+            ...(excludedCanonicalModels.size > 0 ? { excludedCanonicalModels } : {}),
             preferredKind: lastConnection?.kind,
             preferredAccount: lastConnection?.id,
           })
@@ -543,6 +550,7 @@ export async function dispatch(
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);
     const { effort, fastTier, routing } = resolveAttemptEffortAndRouting({
+      run,
       selection,
       candidate,
       snapshot,
@@ -618,11 +626,13 @@ export async function dispatch(
         ? AbortSignal.any([execution.signal, AbortSignal.timeout(45_000)])
         : execution.signal;
     const latestUserGoal = messages.findLast((msg) => msg.role === 'user')?.content;
+    const turnStallMs = resolveTurnStallTimeoutMs(effectiveHarness, effort);
     const attemptGuards = createAttemptGuards({
       baseSignal: effectiveSignal,
       sessionId: sessionId ?? run.id,
       modelId: model.modelId,
       harnessKind: resolveRuntimeHarnessKind(connection),
+      ...(turnStallMs !== undefined ? { turnStallMs } : {}),
       userGoal: typeof latestUserGoal === 'string' ? latestUserGoal : undefined,
       tools,
       readOnlySafeMcpTools,
@@ -750,6 +760,10 @@ export async function dispatch(
             toolName,
             toolInput,
           ) === 'external_mutation',
+        isWaitingOnInteraction: () =>
+          ['waiting_approval', 'waiting_input'].includes(
+            store.get<{ id: string; status?: string }>('runs', run.id)?.status ?? '',
+          ),
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
           onSteerReady?.(handler);
@@ -840,41 +854,21 @@ export async function dispatch(
       if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
       execution.phase(attemptId, 'terminal', { accepted, output, effect });
-      if (
-        sessionId &&
-        run.request.executor.kind === 'bot' &&
-        run.request.trigger === 'bot_message' &&
-        prepared.metadata?.nonOwner !== true &&
-        !emergencyOverrideMessages &&
-        !changedDestination &&
-        runtimeSystemSegments
-      ) {
-        prepared.metadata = {
-          ...(prepared.metadata ?? {}),
-          __dispatchedWarmSnapshot: {
-            connectionId: connection.id,
-            modelId: model.modelId,
-            ...(snapshot.route
-              ? {
-                  routeId: snapshot.route.id,
-                  routeVersion: snapshot.route.version,
-                  ...(selection.kind === 'providerRoute' ? { routeModelKey: selection.modelKey } : {}),
-                }
-              : {}),
-            ...(promptCacheKey ? { promptCacheKey } : {}),
-            systemSegments: runtimeSystemSegments,
-            tools,
-            sentMessages: messages
-              .filter((msg) => msg.role === 'user' || msg.role === 'assistant')
-              .map((msg) => ({
-                role: msg.role as 'user' | 'assistant',
-                content: msg.content,
-                ...(msg.parts?.length ? { parts: msg.parts } : {}),
-              })),
-            capturedAt: Date.now(),
-          },
-        };
-      }
+      attachDispatchedWarmSnapshot({
+        sessionId,
+        run,
+        prepared,
+        emergencyOverrideMessages,
+        changedDestination,
+        runtimeSystemSegments,
+        connection,
+        model,
+        snapshot,
+        selection,
+        promptCacheKey,
+        tools,
+        messages,
+      });
       if (sessionId && !isolatedPrincipalSession && run.request.origin?.switchOnce !== true) {
         const decoratorStamps = Array.isArray(prepared.metadata?.contextFingerprintStamps)
           ? (prepared.metadata.contextFingerprintStamps as unknown[]).filter(
@@ -979,6 +973,10 @@ export async function dispatch(
         : isSessionRefused
           ? 'MODEL_SESSION_REFUSED'
           : code;
+      if (effectiveCode === 'MODEL_CONTENT_FILTERED') {
+        const family = canonicalModelFamily(candidate);
+        if (family) excludedCanonicalModels.add(family);
+      }
       const effectiveDiagDetails = isContextOverflow
         ? {
             ...(diagDetails ?? {}),
@@ -997,7 +995,9 @@ export async function dispatch(
           effectiveCode !== 'MODEL_CONTENT_FILTERED' &&
           effectiveCode !== 'MODEL_CONTEXT_OVERFLOW'
         ) {
-          recordCandidateFailure(store, candidate.key);
+          recordCandidateFailure(store, candidate.key, Date.now(), {
+            refusal: effectiveCode === 'MODEL_NOT_FOUND',
+          });
         }
         if (sent && error instanceof RunError && !error.retryable) {
           if (!snapshot.autoFallback && selection.kind !== 'direct') {
@@ -1008,7 +1008,7 @@ export async function dispatch(
         }
         terminalCode = effectiveCode;
         lastErrorDetails = effectiveDiagDetails;
-        if (effectiveCode === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
+        if (shouldRetryUpstreamTemporary(effectiveCode, outcome, error, retried, candidate.key)) {
           retried.add(candidate.key);
           retry = next;
           continue;
@@ -1025,6 +1025,9 @@ export async function dispatch(
       }
       if (isConnectionRejectingErrorCode(effectiveCode)) {
         rejectedConnections.add(connection.id);
+      }
+      if (snapshot.autoFallback && effectiveCode === 'MODEL_NOT_FOUND') {
+        recordCandidateFailure(store, candidate.key, Date.now(), { refusal: true });
       }
       const effectSummary = attemptGuards.effectSummary();
       const requiresVerification =
@@ -1048,6 +1051,7 @@ export async function dispatch(
         permitted,
         attempted,
         rejectedConnections,
+        excludedCanonicalModels,
         connection,
         handoffPolicy,
         output,

@@ -42,7 +42,7 @@ import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { resolveSettledGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
-import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
+import { digest, object, optionalText, read, requestId, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';
 import { resolveFlowInputAttachments } from './flow-dag-attachments';
 import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
@@ -60,6 +60,7 @@ import {
   formatHostClockPromptLine,
   isScheduledOrWebhookFlowRun,
   normalizeExecutionMode,
+  normalizeFlowModelSelection,
   prepareFlowInputFields,
   readLayout,
   redactFlowInput,
@@ -178,7 +179,7 @@ export function createFlows(
   function start(input: Data, origin?: Data) {
     const flowId = text(input.id ?? input.flowId, 'flowId', 200);
     const raw = input.input === undefined ? {} : object(input.input, 'input');
-    const modelOverride = Object.hasOwn(input, 'modelOverride') ? selection(input.modelOverride) : undefined;
+    const modelOverride = normalizeFlowModelSelection(input.modelOverride);
     const fromStepId = optionalText(input.fromStepId, 'fromStepId', 120);
     const onlyStepId = optionalText(input.onlyStepId, 'onlyStepId', 120);
     const flow = active(flowId);

@@ -10,6 +10,7 @@ import {
   formatInboundMediaFailureNotice,
   formatPlatformMediaLimitLabel,
   formatQuotedChannelPrompt,
+  listConnectedChannelOutboundTargets,
   parseChannelGroupOverrides,
   parseChannelStringList,
   resolveOutboundMediaLimitBytes,
@@ -41,7 +42,6 @@ import {
   resolveChannelExecutorDisplayName,
 } from './schedule-delivery-helpers';
 import {
-  isChannelScheduleBroadcastEnabled,
   resolveChannelSchedulePushConfig,
   toPublicChannelRecord,
   type ChannelDriver,
@@ -117,7 +117,14 @@ export function createChannels(
   const resolveDriver: ChannelDriverFactory =
     driverFactory ??
     ((channel) =>
-      buildDefaultChannelDriver(channel, weixinRuntimeStore, weixinMediaCache, options, updateWeixinDeliveryError));
+      buildDefaultChannelDriver(
+        channel,
+        weixinRuntimeStore,
+        weixinMediaCache,
+        options,
+        updateWeixinDeliveryError,
+        store,
+      ));
 
   function get(channelId: string): ChannelRecord {
     const row = store.get<ChannelRecord>(table, channelId);
@@ -1234,6 +1241,11 @@ export function createChannels(
         weixinRuntimeStore.deleteChannelState(channel.id);
         weixinMediaCache.purgeChannel(channel.id);
       }
+      for (const root of store.list<{ id: string; channelId?: string }>(STORE_TABLES.channel_thread_roots)) {
+        if (root.channelId === channel.id || root.id.startsWith(`${channel.id}:`)) {
+          store.remove(STORE_TABLES.channel_thread_roots, root.id);
+        }
+      }
       store.remove(table, channel.id);
       secretCache.delete(channel.id);
       if (channel.secretRef) await secrets?.remove(channel.secretRef).catch(() => {});
@@ -1463,39 +1475,7 @@ export function createChannels(
 
   const outboundBridge: ChannelBridge = {
     listTargets(): ChannelOutboundTarget[] {
-      const out: ChannelOutboundTarget[] = [];
-      for (const ch of store.list<ChannelRecord>(table)) {
-        if (!ch.enabled) continue;
-        if (ch.status !== 'connected' && !liveDrivers.has(ch.id)) continue;
-        if (ch.ownerDmChatId) {
-          out.push({
-            channelId: ch.id,
-            channelName: ch.name,
-            platform: ch.platform,
-            status: ch.status,
-            chatId: ch.ownerDmChatId,
-            chatType: 'owner_dm',
-            label: `${ch.name} · Owner DM`,
-            pushSchedules: isChannelScheduleBroadcastEnabled(ch),
-          });
-        }
-        if (ch.groupBotOverrides && typeof ch.groupBotOverrides === 'object') {
-          for (const chatId of Object.keys(ch.groupBotOverrides)) {
-            if (!chatId.trim()) continue;
-            out.push({
-              channelId: ch.id,
-              channelName: ch.name,
-              platform: ch.platform,
-              status: ch.status,
-              chatId,
-              chatType: 'group',
-              label: `${ch.name} · Group (${chatId.slice(0, 24)})`,
-              pushSchedules: false,
-            });
-          }
-        }
-      }
-      return out;
+      return listConnectedChannelOutboundTargets(store.list<ChannelRecord>(table), new Set(liveDrivers.keys()));
     },
     async sendText(params) {
       const ch = get(params.channelId);
@@ -1503,7 +1483,12 @@ export function createChannels(
       const driver = liveDrivers.get(ch.id);
       if (!driver || ch.status !== 'connected') throw new HostError('CHANNEL_NOT_CONNECTED');
       const safeText = redactForChannel(ch.id, params.text);
-      const sent = await driver.sendText(params.chatId, safeText);
+      const sent = await driver.sendText(
+        params.chatId,
+        safeText,
+        undefined,
+        params.threadId ? { threadId: params.threadId } : undefined,
+      );
       const messageId =
         sent && typeof sent === 'object' && 'messageId' in sent && typeof sent.messageId === 'string'
           ? sent.messageId

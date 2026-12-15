@@ -615,6 +615,11 @@ export function normalizeExecutionMode(value: unknown): FlowExecutionMode | unde
   throw new HostError('INVALID_FIELD', { field: 'executionMode', allowedValues: ['single_turn', 'dag'] });
 }
 
+export function normalizeFlowModelSelection(value: unknown) {
+  const parsed = selection(value);
+  return parsed?.effort?.trim().toLowerCase() === 'persistent' ? { ...parsed, effort: 'xhigh' } : parsed;
+}
+
 export function normalizeFlowAvatar(value: unknown) {
   try {
     return normalizeEntityAvatarConfig(value, 'flow') ?? resolveDefaultFlowAvatar('');
@@ -714,11 +719,13 @@ export function validateFlowDefinition(
     : fallback && Object.hasOwn(fallback, 'inputPresets')
       ? readPresets(fallback.inputPresets, inputFields, fieldCtx)
       : previous?.inputPresets;
-  const resolvedSelection = Object.hasOwn(source, 'selection')
+  const rawSelection = Object.hasOwn(source, 'selection')
     ? selection(source.selection)
     : fallback && Object.hasOwn(fallback, 'selection')
       ? selection(fallback.selection)
       : previous?.selection;
+  const resolvedSelection =
+    rawSelection?.effort?.trim().toLowerCase() === 'persistent' ? { ...rawSelection, effort: 'xhigh' } : rawSelection;
   const stepIds = new Set(steps.map((s) => s.id));
   const stepKindById = new Map(steps.map((s) => [s.id, s.kind]));
   const edgeOpts = { stepKindById, strictBranchSource: options?.strictKeys === true };
