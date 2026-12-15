@@ -1,4 +1,8 @@
-import type { BotEventWaitPublic } from '@tidehand/remote-protocol';
+import {
+  type BotEventWaitPublic,
+  EXTENDED_CONTEXT_SOFT_CAP,
+  LEGACY_EXTENDED_CONTEXT_SOFT_CAP,
+} from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileScheduleSummary } from '../flows/flowStore';
 import type { MobileFollowUpRecord } from './controlAndInsightsStore';
@@ -83,7 +87,7 @@ export function computeContextMeter(percent?: number | null): { percent: number;
   return { percent: clamped, tone };
 }
 
-export const EXTENDED_CONTEXT_SOFT_CAP = 500_000;
+export { EXTENDED_CONTEXT_SOFT_CAP };
 
 export interface MobileContextGaugeDisplay {
   meterWindowTokens: number;
@@ -105,8 +109,10 @@ export function resolveMobileContextGauge(
     windowTokens: number;
     effectiveAutoCompactWindow?: number;
     autoCompactAtTokens?: number;
+    allowExtendedContextWindow?: boolean;
     percent?: number;
   } | null,
+  botAllowExtendedContextWindow?: boolean,
 ): MobileContextGaugeDisplay {
   if (!snap || snap.windowTokens <= 0) {
     return {
@@ -136,6 +142,10 @@ export function resolveMobileContextGauge(
       : null;
   const thresholdPercent =
     thresholdTokens !== null ? Math.min(100, Math.max(0, (thresholdTokens / meterWindowTokens) * 100)) : null;
+  const allowExtended =
+    typeof snap.allowExtendedContextWindow === 'boolean'
+      ? snap.allowExtendedContextWindow
+      : botAllowExtendedContextWindow === true;
   return {
     meterWindowTokens,
     percent: meter.percent,
@@ -143,7 +153,10 @@ export function resolveMobileContextGauge(
     thresholdTokens,
     thresholdPercent,
     isSoftCapped: snap.windowTokens > meterWindowTokens,
-    supportsExtendedContext: snap.windowTokens > EXTENDED_CONTEXT_SOFT_CAP || snap.windowTokens > meterWindowTokens,
+    supportsExtendedContext:
+      snap.windowTokens > EXTENDED_CONTEXT_SOFT_CAP ||
+      snap.windowTokens > meterWindowTokens ||
+      (allowExtended && snap.windowTokens > LEGACY_EXTENDED_CONTEXT_SOFT_CAP),
   };
 }
 

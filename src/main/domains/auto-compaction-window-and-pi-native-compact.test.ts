@@ -814,7 +814,7 @@ rl.on('line', async (line) => {
       ],
       tools: [],
       sessionMode: 'new_owned',
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       signal: AbortSignal.timeout(10_000),
       sent() {},
       accepted() {},
@@ -837,7 +837,7 @@ rl.on('line', async (line) => {
     assert.equal(observedAutoCompactEnabled, true);
     assert.deepEqual(observedSettings.compaction, {
       enabled: true,
-      reserveTokens: 1_048_576 - 160_000,
+      reserveTokens: 1_048_576 - 400_000,
     });
     assert.equal(out.text, 'Final answer after mid-turn compact.');
     assert.equal(out.nativeCompactions?.length, 1);
@@ -1237,7 +1237,7 @@ rl.on('line', async (line) => {
       modelId: 'deepseek-flash',
       protocol: 'openai-chat',
       contextWindow: 1_048_576,
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       sessionMode: 'resume_owned',
       handle,
       credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'overflow' } },
@@ -1263,7 +1263,7 @@ rl.on('line', async (line) => {
       modelId: 'deepseek-flash',
       protocol: 'openai-chat',
       contextWindow: 1_048_576,
-      autoCompactTargetTokens: 160_000,
+      autoCompactTargetTokens: 400_000,
       sessionMode: 'resume_owned',
       handle,
       credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'compact_fail' } },

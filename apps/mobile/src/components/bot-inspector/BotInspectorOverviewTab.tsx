@@ -40,7 +40,7 @@ export function BotInspectorOverviewTab(props: {
 }) {
   const { theme } = useMobileTheme();
   const modelMetaParts = buildBotModelMetaParts(props.resolvedModel, props.language);
-  const meter = resolveMobileContextGauge(props.contextSnap);
+  const meter = resolveMobileContextGauge(props.contextSnap, props.allowExtendedContextWindow);
   const contextBarColor =
     meter.tone === 'danger'
       ? theme.colors.danger

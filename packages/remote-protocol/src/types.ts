@@ -63,6 +63,19 @@ export const MAX_PAYLOAD_NODES = 15_000;
 /** Maximum aggregate string character length for incoming remote RPC inputs. */
 export const MAX_PAYLOAD_STRING_CHARS = 800_000;
 
+/**
+ * Default context-window soft cap shared across Desktop host, Desktop renderer, and Mobile.
+ * Models with physical context windows larger than this value default to this cap for
+ * auto-compaction and context metering unless the BOT enables `allowExtendedContextWindow`.
+ */
+export const EXTENDED_CONTEXT_SOFT_CAP = 500_000;
+
+/**
+ * Previous default soft cap preserved strictly for mixed-version UI compatibility when
+ * connecting to older hosts that still soft-cap models above 200K.
+ */
+export const LEGACY_EXTENDED_CONTEXT_SOFT_CAP = 200_000;
+
 /** Priority lanes preventing bulk file chunks from blocking interactive traffic. */
 export type RemoteLane = 'control' | 'bulk';
 

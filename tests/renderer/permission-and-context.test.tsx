@@ -9,6 +9,9 @@ import {
 } from '../../src/renderer/features/bots/ContextGauge';
 import { PermissionPolicyPill } from '../../src/renderer/features/bots/PermissionPolicyPill';
 import type { Bot, ContextBreakdown } from '../../src/renderer/features/bots/live-types';
+import { ModelCatalogPanel } from '../../src/renderer/features/settings/ModelCatalogPanel';
+import { ModelDetailModal } from '../../src/renderer/features/settings/ModelDetailModal';
+import type { ModelChoice, ModelConnection } from '../../src/renderer/features/settings/model-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
@@ -522,5 +525,75 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     const watched = inferWatchedScopes('conversations.context');
     expect(watched).toContain('runs:usage');
     expect(watched).not.toContain('runs:delta');
+  });
+
+  it('keeps mixed-version legacy 400K toggle visible when enabled and gates 500K cap copy in ModelCatalogPanel & ModelDetailModal', async () => {
+    const legacyEnabled400k = resolveContextGaugeMetrics({
+      usedTokens: 150_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
+      allowExtendedContextWindow: true,
+      estimated: false,
+      messageCount: 6,
+      compactedCount: 0,
+      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 135_000 },
+    });
+    expect(legacyEnabled400k.isSoftCapped).toBe(false);
+    expect(legacyEnabled400k.supportsExtendedContext).toBe(true);
+
+    const conn: ModelConnection = {
+      id: 'conn-cap-ui',
+      version: 1,
+      name: 'Direct API',
+      kind: 'pi',
+      enabled: true,
+      identityEpoch: 1,
+      hasCredential: true,
+    };
+    const model400k: ModelChoice = {
+      id: 'gpt-5.5',
+      connectionId: conn.id,
+      name: 'GPT-5.5',
+      modelKey: 'conn-cap-ui/gpt-5.5',
+      contextWindow: 400_000,
+      maxOutput: 128_000,
+    };
+    const model1m: ModelChoice = {
+      id: 'claude-opus-5',
+      connectionId: conn.id,
+      name: 'Claude Opus 5',
+      modelKey: 'conn-cap-ui/claude-opus-5',
+      contextWindow: 1_000_000,
+      maxOutput: 64_000,
+    };
+
+    view = renderWithProviders(
+      () => <ModelCatalogPanel connection={conn} models={[model400k, model1m]} onAddModel={() => {}} />,
+      { handlers: {} },
+    );
+    await flushUi();
+    const rows = [...view.container.querySelectorAll('.catalogue-row')];
+    const row400k = rows.find((el) => el.textContent?.includes('GPT-5.5'));
+    const row1m = rows.find((el) => el.textContent?.includes('Claude Opus 5'));
+    expect(row400k).toBeDefined();
+    expect(row1m).toBeDefined();
+    expect(row400k?.textContent).not.toContain('500K default cap');
+    expect(row1m?.textContent).toContain('500K default cap');
+    view.unmount();
+
+    // ModelDetailModal hides the 500K soft-cap hint for 400K models and displays it for 1M models.
+    view = renderWithProviders(() => <ModelDetailModal model={model400k} connectionEnabled onClose={() => {}} />, {
+      handlers: {},
+    });
+    await flushUi();
+    expect(view.container.textContent).not.toContain('500K soft cap');
+    view.unmount();
+
+    view = renderWithProviders(() => <ModelDetailModal model={model1m} connectionEnabled onClose={() => {}} />, {
+      handlers: {},
+    });
+    await flushUi();
+    expect(view.container.textContent).toContain('500K soft cap');
   });
 });

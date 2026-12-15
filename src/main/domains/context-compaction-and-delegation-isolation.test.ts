@@ -176,6 +176,113 @@ test('Item 1-2 (A2): rolling Group Chat compaction preserves priorCompaction.sum
       '3rd rolling compaction must include newly compacted turn 5 fact',
     );
 
+    // --- Part C: Behavioral check for 500K group soft cap on 1M window ---
+    const softCapSessionId = 'gs-500k-soft-cap';
+    const softCapTurns = [1, 2, 3, 4].map((idx) =>
+      makeGroupTurn({
+        groupChatId,
+        groupSessionId: softCapSessionId,
+        botId,
+        turnIndex: idx,
+        userFact: `TURN_${idx}`,
+        botReply: `REPLY_${idx}`,
+        paddingChars: 240_000, // ~60K tokens/message -> ~120K/turn; 4 turns ≈ 480K > 400K (500K * 0.8), < 800K (1M * 0.8)
+      }),
+    );
+    const softCapMessages = softCapTurns.flatMap((t) => t.messages);
+    store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      id: softCapSessionId,
+      version: 1,
+      groupChatId,
+      title: 'Group 500K soft cap check',
+      nextSeq: softCapMessages.length + 1,
+      completedSeq: softCapMessages.length,
+      archived: false,
+      botCursors: {
+        [botId]: {
+          lastDeliveredSeq: softCapMessages[softCapMessages.length - 1]!.seq,
+          deliveredTurns: softCapTurns.map((t) => t.turn),
+          summaryVersion: 0,
+          harnessEpoch: 0,
+        },
+      },
+      createdAt: 1_700_000_000_000,
+      updatedAt: Date.now(),
+    });
+    // 1. With allowExtendedContextWindow=true on a 1M window, ~480K (< 800K) must NOT compact.
+    const deferredOn1M = await fallbackCompactor.maybeCompactBeforeTurn({
+      groupSessionId: softCapSessionId,
+      botId,
+      botName: 'Planner',
+      allowExtendedContextWindow: true,
+      windowTokens: 1_000_000,
+      allMessages: softCapMessages,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'System',
+      currentUserText: 'Check 1M extended window',
+    });
+    assert.equal(deferredOn1M.compacted, false, 'allowExtendedContextWindow=true must defer compaction at ~480K on 1M');
+
+    // 2. Under default 500K soft cap, ~240K (2 turns) does NOT compact (> 160K old cap, < 400K new cap).
+    const midSessionId = 'gs-500k-mid';
+    const midTurns = [1, 2].map((idx) =>
+      makeGroupTurn({
+        groupChatId,
+        groupSessionId: midSessionId,
+        botId,
+        turnIndex: idx,
+        userFact: `MID_${idx}`,
+        botReply: `MID_REPLY_${idx}`,
+        paddingChars: 240_000,
+      }),
+    );
+    const midMessages = midTurns.flatMap((t) => t.messages);
+    store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      id: midSessionId,
+      version: 1,
+      groupChatId,
+      title: 'Group 500K mid check',
+      nextSeq: midMessages.length + 1,
+      completedSeq: midMessages.length,
+      archived: false,
+      botCursors: {
+        [botId]: {
+          lastDeliveredSeq: midMessages[midMessages.length - 1]!.seq,
+          deliveredTurns: midTurns.map((t) => t.turn),
+          summaryVersion: 0,
+          harnessEpoch: 0,
+        },
+      },
+      createdAt: 1_700_000_000_000,
+      updatedAt: Date.now(),
+    });
+    const below500kCap = await fallbackCompactor.maybeCompactBeforeTurn({
+      groupSessionId: midSessionId,
+      botId,
+      botName: 'Planner',
+      allowExtendedContextWindow: false,
+      windowTokens: 1_000_000,
+      allMessages: midMessages,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'System',
+      currentUserText: 'Check mid usage under 500K cap',
+    });
+    assert.equal(below500kCap.compacted, false, '~240K must NOT compact under default 500K soft cap (400K threshold)');
+
+    // 3. Under default 500K soft cap, ~480K (>= 400K) DOES trigger group compaction.
+    const compactedAt500kCap = await fallbackCompactor.maybeCompactBeforeTurn({
+      groupSessionId: softCapSessionId,
+      botId,
+      botName: 'Planner',
+      allowExtendedContextWindow: false,
+      windowTokens: 1_000_000,
+      allMessages: softCapMessages,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'System',
+      currentUserText: 'Check 500K default soft cap trigger',
+    });
+    assert.equal(compactedAt500kCap.compacted, true, '~480K must trigger compaction under default 500K soft cap');
+
     // --- Part B: Semantic prompt path (`buildCompactionPrompt` + `buildCompactionSummary` unit checks) ---
     const rollingMessages: ContextMessage[] = [
       {

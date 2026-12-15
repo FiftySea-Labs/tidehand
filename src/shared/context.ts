@@ -1,8 +1,5 @@
 /**
- * Shared context-window soft-cap constant across Desktop main/renderer layers.
- *
- * Models with physical context windows larger than this threshold default to this
- * soft cap for auto-compaction and context metering unless the BOT explicitly opts
- * into `allowExtendedContextWindow`.
+ * Shared context-window soft-cap constants re-exported from `@tidehand/remote-protocol`
+ * so Desktop main/renderer and Mobile share a single authoritative source of truth.
  */
-export const EXTENDED_CONTEXT_SOFT_CAP = 500_000;
+export { EXTENDED_CONTEXT_SOFT_CAP, LEGACY_EXTENDED_CONTEXT_SOFT_CAP } from '@tidehand/remote-protocol';

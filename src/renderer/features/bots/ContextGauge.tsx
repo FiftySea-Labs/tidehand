@@ -1,6 +1,6 @@
 import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
 import { createMemo, createSignal, onCleanup, Show } from 'solid-js';
-import { EXTENDED_CONTEXT_SOFT_CAP } from '../../../shared/context';
+import { EXTENDED_CONTEXT_SOFT_CAP, LEGACY_EXTENDED_CONTEXT_SOFT_CAP } from '../../../shared/context';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -64,7 +64,10 @@ export function resolveContextGaugeMetrics(data: ContextBreakdown | undefined): 
     thresholdTokens,
     thresholdPct,
     isSoftCapped: data.windowTokens > meterWindowTokens,
-    supportsExtendedContext: data.windowTokens > EXTENDED_CONTEXT_SOFT_CAP || data.windowTokens > meterWindowTokens,
+    supportsExtendedContext:
+      data.windowTokens > EXTENDED_CONTEXT_SOFT_CAP ||
+      data.windowTokens > meterWindowTokens ||
+      (data.allowExtendedContextWindow === true && data.windowTokens > LEGACY_EXTENDED_CONTEXT_SOFT_CAP),
   };
 }
 

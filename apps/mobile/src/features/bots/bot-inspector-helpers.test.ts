@@ -70,6 +70,40 @@ describe('bot-inspector-helpers', () => {
     assert.equal(legacySoftCapped400k.isSoftCapped, true);
     assert.equal(legacySoftCapped400k.supportsExtendedContext, true);
 
+    // Once toggled ON against an older 200K host, 400K returns effectiveAutoCompactWindow=400K;
+    // toggle must remain visible so the user can turn it back OFF without getting stuck.
+    const legacyExtended400k = resolveMobileContextGauge({
+      usedTokens: 150_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
+      allowExtendedContextWindow: true,
+    });
+    assert.equal(legacyExtended400k.isSoftCapped, false);
+    assert.equal(legacyExtended400k.supportsExtendedContext, true);
+
+    // Fallback to BOT-level allowExtendedContextWindow when snapshot omits the field.
+    const legacyExtended400kFallback = resolveMobileContextGauge(
+      {
+        usedTokens: 150_000,
+        windowTokens: 400_000,
+        effectiveAutoCompactWindow: 400_000,
+        autoCompactAtTokens: 320_000,
+      },
+      true,
+    );
+    assert.equal(legacyExtended400kFallback.supportsExtendedContext, true);
+
+    // A 200K model never triggers legacy or current soft-cap toggles even if the flag is true.
+    const standard200k = resolveMobileContextGauge({
+      usedTokens: 100_000,
+      windowTokens: 200_000,
+      effectiveAutoCompactWindow: 200_000,
+      autoCompactAtTokens: 160_000,
+      allowExtendedContextWindow: true,
+    });
+    assert.equal(standard200k.supportsExtendedContext, false);
+
     // Over-cap scenario (700K used after disabling extended context): clamps cleanly to 100% danger.
     const overCap = resolveMobileContextGauge({
       usedTokens: 700_000,
