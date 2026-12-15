@@ -276,4 +276,5 @@ export interface ChannelItem {
   weixinQuoteCacheEnabled?: boolean;
   bindingEpoch?: string;
   botIdentity?: { id: string; name?: string; username?: string };
+  secretNames?: string[];
 }

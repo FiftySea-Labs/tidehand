@@ -1,4 +1,10 @@
 import type { Data, Run, Store } from '../../shared/host';
+import { isSensitiveWorkspacePath } from '../domains/turn-changes';
+import {
+  formatPlatformMediaLimitLabel,
+  resolveOutboundMediaLimitBytes,
+  type ChannelAttachmentRef,
+} from './channel-helpers';
 import {
   extractInputPromptSpec,
   formatMultiQuestionNotice,
@@ -8,7 +14,7 @@ import {
   type NumericInteractionRouter,
 } from './numeric-interactions';
 import { resolveChannelExecutorDisplayName } from './schedule-delivery-helpers';
-import type { ChannelDriver, ChannelRecord, OutboundChannelMedia } from './types';
+import type { ChannelDriver, ChannelPlatform, ChannelRecord, OutboundChannelMedia } from './types';
 
 type ThreadAwareSendText = (
   chatId: string,
@@ -187,5 +193,112 @@ export function deliverImInputAttention(params: {
   const promptText = redactForChannel(channel.id, rawPromptText);
   void sendChannelText(driver, targetChatId, promptText, undefined, targetThreadId)
     .then(registerNumericSlot)
-    .catch(() => {});
+    .catch(() => {
+      // Best-effort numeric input prompt delivery.
+    });
+}
+
+/**
+ * Delivers outbound run attachments back to the originating external IM chat,
+ * enforcing sensitive-filename blocking and platform byte limits.
+ */
+export async function deliverRunMediaAttachments(params: {
+  driver: ChannelDriver;
+  platform: ChannelPlatform;
+  chatId: string;
+  replyToMessageId?: string;
+  threadId?: string;
+  executorId: string;
+  deliverables: readonly ChannelAttachmentRef[];
+  readAttachmentBytes: (attachmentId: string, botId: string) => { name: string; mimeType: string; bytes: Buffer };
+}): Promise<number> {
+  const { driver, platform, chatId, replyToMessageId, threadId, executorId, deliverables, readAttachmentBytes } =
+    params;
+  if (!driver.sendMedia || deliverables.length === 0) return 0;
+
+  const maxOutboundBytes = resolveOutboundMediaLimitBytes(platform, driver);
+  const oversizedNames: string[] = [];
+  const blockedSensitiveNames: string[] = [];
+  const failedMediaNames: string[] = [];
+  let mediaDelivered = 0;
+
+  for (const att of deliverables) {
+    if (isSensitiveWorkspacePath(att.name)) {
+      blockedSensitiveNames.push(att.name);
+      continue;
+    }
+    if (maxOutboundBytes !== undefined && att.bytes > maxOutboundBytes) {
+      oversizedNames.push(att.name);
+      continue;
+    }
+    let outboundName = att.name;
+    try {
+      const payload = readAttachmentBytes(att.id, executorId);
+      outboundName = payload.name || att.name;
+      if (isSensitiveWorkspacePath(outboundName)) {
+        blockedSensitiveNames.push(outboundName);
+        continue;
+      }
+      if (maxOutboundBytes !== undefined && payload.bytes.byteLength > maxOutboundBytes) {
+        oversizedNames.push(outboundName);
+        continue;
+      }
+      await sendChannelMedia(
+        driver,
+        chatId,
+        {
+          bytes: payload.bytes,
+          fileName: outboundName,
+          mimeType: payload.mimeType || att.mimeType,
+          kind: att.kind === 'image' ? 'image' : 'file',
+        },
+        replyToMessageId,
+        threadId,
+      );
+      mediaDelivered += 1;
+    } catch {
+      // Best-effort per-attachment delivery; continue sending remaining deliverables and report concisely.
+      failedMediaNames.push(outboundName);
+    }
+  }
+
+  if (blockedSensitiveNames.length > 0) {
+    const label = blockedSensitiveNames.map((n) => `"${n}"`).join(', ');
+    await sendChannelText(
+      driver,
+      chatId,
+      `[Security Notice] Blocked outbound file ${label} because it matches a sensitive credential or key filename. Open TideHand Desktop to view it locally.`,
+      replyToMessageId,
+      threadId,
+    ).catch(() => {
+      // Best-effort security notice delivery.
+    });
+  }
+  if (oversizedNames.length > 0) {
+    const label = oversizedNames.map((n) => `"${n}"`).join(', ');
+    const limitLabel = formatPlatformMediaLimitLabel(platform, maxOutboundBytes);
+    await sendChannelText(
+      driver,
+      chatId,
+      `${label} exceeded ${limitLabel}. Open TideHand Desktop or Mobile to view it.`,
+      replyToMessageId,
+      threadId,
+    ).catch(() => {
+      // Best-effort oversized file notice delivery.
+    });
+  }
+  if (failedMediaNames.length > 0) {
+    const label = failedMediaNames.map((n) => `"${n}"`).join(', ');
+    await sendChannelText(
+      driver,
+      chatId,
+      `Note: failed to send attachment ${label}. Open TideHand Desktop or Mobile to view it.`,
+      replyToMessageId,
+      threadId,
+    ).catch(() => {
+      // Best-effort attachment failure notice delivery.
+    });
+  }
+
+  return mediaDelivered;
 }

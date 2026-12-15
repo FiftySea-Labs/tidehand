@@ -1,18 +1,16 @@
-import { HostError, type Data, type Handlers, type Run, type Runs, type Store } from '../../shared/host';
+import { HostError, type Data, type Handlers, type Run, type RunEvent, type Runs, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { bool, digest, id, object, optionalText, text, version } from '../domains/common';
+import { bool, digest, id, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
 import type { ChannelBridge } from '../domains/channel-outbound-tools';
-import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   buildDefaultChannelDriver,
   cleanupStagedInboundAttachments,
   formatInboundMediaFailureNotice,
-  formatPlatformMediaLimitLabel,
   formatQuotedChannelPrompt,
+  parseChannelCredentials,
   parseChannelGroupOverrides,
   parseChannelStringList,
-  resolveOutboundMediaLimitBytes,
   SUPPORTED_CHANNEL_PLATFORMS,
   type ApprovalCardBinding,
   type ChannelAttachmentRef,
@@ -30,10 +28,11 @@ import {
   pruneChannelOutboundDeliveries,
 } from './delivery-ledger';
 import { FeishuQrRegistrationManager } from './feishu-registration';
-import { deliverImInputAttention, sendChannelMedia, sendChannelText } from './input-delivery';
+import { deliverImInputAttention, deliverRunMediaAttachments, sendChannelText } from './input-delivery';
 import { isSensitiveAttentionForIm, NumericInteractionRouter } from './numeric-interactions';
 import { formatImFailureNotice } from './offline-error-helpers';
 import { createChannelOutboundBridge } from './outbound-bridge';
+import { ChannelProgressStream } from './progress-stream';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
 import {
@@ -102,6 +101,19 @@ export function createChannels(
   const deliveryTracker = createInboundDeliveryTracker(store);
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
   const weixinMediaCache = new WeixinMediaCache(options?.mediaCacheRoot);
+  const progressStream = new ChannelProgressStream({
+    store,
+    getDriver: (channelId) => liveDrivers.get(channelId),
+    getChannel: (channelId) => store.get<ChannelRecord>(table, channelId),
+    redactForChannel,
+    sameOriginGuard,
+    onAuthorizedStop: (runId) => {
+      stopHandledRuns.add(runId);
+      runs.cancel(runId);
+    },
+    debounceMs: options?.progressDebounceMs,
+    platformThrottleMs: options?.progressThrottleMs,
+  });
   let mediaSweepTimer: ReturnType<typeof setInterval> | undefined;
 
   const updateWeixinDeliveryError = (channelId: string, errorCode?: string) => {
@@ -182,7 +194,11 @@ export function createChannels(
     const driver = liveDrivers.get(channelId);
     liveDrivers.delete(channelId);
     clearChannelInteractions(channelId);
-    if (driver) await driver.stop().catch(() => {});
+    progressStream.clearChannel(channelId);
+    if (driver)
+      await driver.stop().catch(() => {
+        /* Best-effort driver stop. */
+      });
   }
 
   async function startDriver(channelId: string): Promise<ChannelRecord> {
@@ -226,10 +242,16 @@ export function createChannels(
           },
           onMessage: (message) => handleInboundMessage(message),
           onAction: (action) => handleInboundAction(action),
+          onStopAction: async (action) => {
+            await progressStream.handleStopAction(action);
+          },
         },
       );
       updateStatus(channel.id, 'connected', undefined, {
         ...(started.botIdentity ? { botIdentity: started.botIdentity } : {}),
+      });
+      void progressStream.sweepOrphanedPosts(channel.id, driver).catch(() => {
+        // Best-effort crash-recovery orphan sweep on channel startup.
       });
       return get(channel.id);
     } catch (error) {
@@ -512,6 +534,26 @@ export function createChannels(
     }
     chatRuns.add(submitted.runId);
 
+    const liveSubmittedRun = typeof runs.get === 'function' ? runs.get(submitted.runId) : undefined;
+    progressStream.registerRun({
+      runId: submitted.runId,
+      channelId: channel.id,
+      platform: channel.platform,
+      chatId: message.chatId,
+      inboundMessageId: message.messageId,
+      replyToMessageId: groupReplyId,
+      threadId: message.threadId,
+      requesterId: message.senderId,
+      ownerUserId: latest.ownerUserId,
+      sessionId: submitted.sessionId,
+      alreadyStarted: Boolean(
+        liveSubmittedRun &&
+          (liveSubmittedRun.status === 'running' ||
+            liveSubmittedRun.status === 'dispatching' ||
+            liveSubmittedRun.status === 'preparing'),
+      ),
+    });
+
     let typingTimer: ReturnType<typeof setInterval> | undefined;
     if (driver.sendTyping) {
       void driver.sendTyping(message.chatId, true).catch(() => {});
@@ -546,15 +588,35 @@ export function createChannels(
           void activeDriver.sendTyping(message.chatId, false).catch(() => {});
         }
         // Same-Origin Outbound Isolation invariant: never leak replies back to external IM if non-IM input intervened.
-        if (
+        const blockedBySameOrigin =
           !canDeliver ||
-          (submitted.sessionId &&
-            hasNonImSessionIntervention(store, submitted.sessionId, settledRun.id, settledRun.createdAt))
-        ) {
+          Boolean(
+            submitted.sessionId &&
+              hasNonImSessionIntervention(store, submitted.sessionId, settledRun.id, settledRun.createdAt),
+          );
+        if (blockedBySameOrigin) {
+          await progressStream.finalizeRun({
+            runId: settledRun.id,
+            driver: activeDriver,
+            finalText: '',
+            outcome: 'stopped',
+            canDeliver: false,
+            sendOverflowText: async () => {},
+          });
           return;
         }
-        // Avoid duplicate confirmation when /stop already acknowledged cancellation.
-        if (settledRun.status === 'cancelled' && handledByStop) return;
+        // Avoid duplicate confirmation when /stop or Stop button already acknowledged cancellation.
+        if (settledRun.status === 'cancelled' && handledByStop) {
+          await progressStream.finalizeRun({
+            runId: settledRun.id,
+            driver: activeDriver,
+            finalText: 'Stopped.',
+            outcome: 'stopped',
+            canDeliver: true,
+            sendOverflowText: async () => {},
+          });
+          return;
+        }
 
         const isSuccess = settledRun.status === 'succeeded' || settledRun.status === 'partial';
         const deliverables =
@@ -582,98 +644,48 @@ export function createChannels(
         if (!deliveryTracker.claim(deliveryMeta)) return;
         deliveryClaimed = true;
 
+        const redactedFinalText = textToSend ? redactForChannel(channel.id, textToSend) : '';
+        const terminalOutcome = isSuccess ? 'done' : settledRun.status === 'cancelled' ? 'stopped' : 'failed';
         let textDelivered = !textToSend;
-        if (textToSend) {
-          try {
+        try {
+          const progressResult = await progressStream.finalizeRun({
+            runId: settledRun.id,
+            driver: activeDriver,
+            finalText: redactedFinalText,
+            outcome: terminalOutcome,
+            canDeliver: true,
+            sendOverflowText: async (chunk) => {
+              await sendChannelText(activeDriver, message.chatId, chunk, undefined, message.threadId);
+            },
+          });
+          if (progressResult.deliveredText) {
+            textDelivered = true;
+          } else if (textToSend) {
             await sendChannelText(
               activeDriver,
               message.chatId,
-              redactForChannel(channel.id, textToSend),
+              redactedFinalText,
               message.chatType === 'group' ? message.messageId : undefined,
               message.threadId,
             );
             textDelivered = true;
-          } catch {
-            textDelivered = false;
           }
+        } catch {
+          textDelivered = false;
         }
 
         let mediaDelivered = 0;
         if (textDelivered && deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
-          const maxOutboundBytes = resolveOutboundMediaLimitBytes(channel.platform, activeDriver);
-          const oversizedNames: string[] = [];
-          const blockedSensitiveNames: string[] = [];
-          const failedMediaNames: string[] = [];
-          for (const att of deliverables) {
-            if (isSensitiveWorkspacePath(att.name)) {
-              blockedSensitiveNames.push(att.name);
-              continue;
-            }
-            if (maxOutboundBytes !== undefined && att.bytes > maxOutboundBytes) {
-              oversizedNames.push(att.name);
-              continue;
-            }
-            let outboundName = att.name;
-            try {
-              const payload = hooks.readAttachmentBytes(att.id, settledRun.request.executor.id);
-              outboundName = payload.name || att.name;
-              if (isSensitiveWorkspacePath(outboundName)) {
-                blockedSensitiveNames.push(outboundName);
-                continue;
-              }
-              if (maxOutboundBytes !== undefined && payload.bytes.byteLength > maxOutboundBytes) {
-                oversizedNames.push(outboundName);
-                continue;
-              }
-              await sendChannelMedia(
-                activeDriver,
-                message.chatId,
-                {
-                  bytes: payload.bytes,
-                  fileName: outboundName,
-                  mimeType: payload.mimeType || att.mimeType,
-                  kind: att.kind === 'image' ? 'image' : 'file',
-                },
-                groupReplyId,
-                message.threadId,
-              );
-              mediaDelivered += 1;
-            } catch {
-              // Best-effort per-attachment delivery; continue sending remaining deliverables and report concisely.
-              failedMediaNames.push(outboundName);
-            }
-          }
-          if (blockedSensitiveNames.length > 0) {
-            const label = blockedSensitiveNames.map((n) => `"${n}"`).join(', ');
-            await sendChannelText(
-              activeDriver,
-              message.chatId,
-              `[Security Notice] Blocked outbound file ${label} because it matches a sensitive credential or key filename. Open TideHand Desktop to view it locally.`,
-              groupReplyId,
-              message.threadId,
-            ).catch(() => {});
-          }
-          if (oversizedNames.length > 0) {
-            const label = oversizedNames.map((n) => `"${n}"`).join(', ');
-            const limitLabel = formatPlatformMediaLimitLabel(channel.platform, maxOutboundBytes);
-            await sendChannelText(
-              activeDriver,
-              message.chatId,
-              `${label} exceeded ${limitLabel}. Open TideHand Desktop or Mobile to view it.`,
-              groupReplyId,
-              message.threadId,
-            ).catch(() => {});
-          }
-          if (failedMediaNames.length > 0) {
-            const label = failedMediaNames.map((n) => `"${n}"`).join(', ');
-            await sendChannelText(
-              activeDriver,
-              message.chatId,
-              `Note: failed to send attachment ${label}. Open TideHand Desktop or Mobile to view it.`,
-              groupReplyId,
-              message.threadId,
-            ).catch(() => {});
-          }
+          mediaDelivered = await deliverRunMediaAttachments({
+            driver: activeDriver,
+            platform: channel.platform,
+            chatId: message.chatId,
+            replyToMessageId: groupReplyId,
+            threadId: message.threadId,
+            executorId: settledRun.request.executor.id,
+            deliverables,
+            readAttachmentBytes: hooks.readAttachmentBytes,
+          });
         }
 
         const deliveredSuccessfully = textToSend ? textDelivered : mediaDelivered > 0;
@@ -1097,26 +1109,7 @@ export function createChannels(
       let secretRef = previous?.secretRef;
       let secretNames = previous?.secretNames ?? [];
       if (replacingCredentials) {
-        const creds = object(input.credentials, 'credentials');
-        const cleaned: Record<string, string> = {};
-        if (platform === 'feishu') {
-          cleaned.appId = text(creds.appId, 'appId', 200).trim();
-          cleaned.appSecret = text(creds.appSecret, 'appSecret', 400).trim();
-        } else if (platform === 'dingtalk') {
-          cleaned.webhookUrl = text(creds.webhookUrl, 'webhookUrl', 1000).trim();
-          const secretVal = optionalText(creds.secret, 'secret', 400);
-          if (secretVal) cleaned.secret = secretVal.trim();
-        } else if (platform === 'wecom') {
-          cleaned.webhookUrl = text(creds.webhookUrl, 'webhookUrl', 1000).trim();
-        } else if (platform === 'weixin') {
-          cleaned.botToken = text(creds.botToken, 'botToken', 600).trim();
-          const ilinkBotId = optionalText(creds.ilinkBotId, 'ilinkBotId', 200);
-          if (ilinkBotId) cleaned.ilinkBotId = ilinkBotId.trim();
-        } else {
-          cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
-          const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
-          if (signingSecret) cleaned.signingSecret = signingSecret.trim();
-        }
+        const cleaned = parseChannelCredentials(platform, input.credentials);
         if (!secrets) throw new HostError('CHANNEL_SECRET_UNAVAILABLE');
         secretRef = `channel-secret:${id()}`;
         secretNames = Object.keys(cleaned);
@@ -1237,6 +1230,7 @@ export function createChannels(
       const channel = requested(input);
       await stopDriver(channel.id);
       numericInteractions.clearChannel(channel.id);
+      progressStream.deleteChannelRecords(channel.id);
       if (channel.platform === 'weixin') {
         weixinRuntimeStore.deleteChannelState(channel.id);
         weixinMediaCache.purgeChannel(channel.id);
@@ -1451,8 +1445,13 @@ export function createChannels(
     }
     feishuQr.close();
     weixinQr.close();
+    progressStream.close();
     pendingInputThreads.clear();
     await Promise.allSettled([...liveDrivers.keys()].map((idKey) => stopDriver(idKey)));
+  }
+
+  function onRunEvent(event: RunEvent, run: Run): void {
+    progressStream.onRunEvent(event, run);
   }
 
   function sweepMediaCache(now?: number, ttlMs?: number): number {
@@ -1466,7 +1465,9 @@ export function createChannels(
   }
 
   function notifyNonImSessionActivity(sessionId: string): string[] {
-    return sameOriginGuard.revokeSession(sessionId);
+    const revoked = sameOriginGuard.revokeSession(sessionId);
+    if (revoked.length > 0) progressStream.onRunsRevoked(revoked);
+    return revoked;
   }
 
   function trackWakeupRun(sessionId: string, runId: string): void {
@@ -1489,6 +1490,7 @@ export function createChannels(
     outboundBridge,
     onAttentionCreated,
     onAttentionSettled,
+    onRunEvent,
     onRunSettled,
     onSystemResume,
     notifyNonImSessionActivity,

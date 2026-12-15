@@ -153,7 +153,7 @@ export function ChannelSettings() {
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>{t('desktop.settingsRemote.dingtalk2')}</strong>
-                      <span class="status-chip">{t('desktop.settingsRemote.hmacSha256Webhook')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.dingtalkStreamBadge')}</span>
                     </div>
                     <p class="muted">{t('desktop.settingsRemote.connectADingtalkCustomRobot')}</p>
                   </div>
@@ -165,7 +165,7 @@ export function ChannelSettings() {
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>{t('desktop.settingsRemote.wecom2')}</strong>
-                      <span class="status-chip">{t('desktop.settingsRemote.markdownWebhook')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.wecomWsBadge')}</span>
                     </div>
                     <p class="muted">{t('desktop.settingsRemote.connectAnEnterpriseWechatGroup')}</p>
                   </div>
@@ -481,6 +481,17 @@ function ChannelEditorModal(props: {
   const [appId, setAppId] = createSignal('');
   const [appSecret, setAppSecret] = createSignal('');
   const [botToken, setBotToken] = createSignal('');
+  const [slackAppToken, setSlackAppToken] = createSignal('');
+  const [dingtalkMode, setDingtalkMode] = createSignal<'stream' | 'webhook'>(
+    props.channel?.platform === 'dingtalk' && props.channel.secretNames?.includes('webhookUrl') ? 'webhook' : 'stream',
+  );
+  const [dingtalkClientId, setDingtalkClientId] = createSignal('');
+  const [dingtalkClientSecret, setDingtalkClientSecret] = createSignal('');
+  const [wecomMode, setWecomMode] = createSignal<'ws' | 'webhook'>(
+    props.channel?.platform === 'wecom' && props.channel.secretNames?.includes('webhookUrl') ? 'webhook' : 'ws',
+  );
+  const [wecomBotId, setWecomBotId] = createSignal('');
+  const [wecomSecret, setWecomSecret] = createSignal('');
   const [webhookUrl, setWebhookUrl] = createSignal('');
   const [webhookSecret, setWebhookSecret] = createSignal('');
   const [defaultBotId, setDefaultBotId] = createSignal(props.channel?.defaultBotId ?? props.bots[0]?.id ?? '');
@@ -532,15 +543,21 @@ function ChannelEditorModal(props: {
     },
   );
 
-  const isWebhookPlatform = () => platform() === 'dingtalk' || platform() === 'wecom';
+  const isDualModePlatform = () => platform() === 'dingtalk' || platform() === 'wecom';
   const hasCredentialsInput = () =>
     platform() === 'weixin'
       ? false
       : platform() === 'feishu'
         ? Boolean(appId().trim() && appSecret().trim())
-        : isWebhookPlatform()
-          ? Boolean(webhookUrl().trim())
-          : Boolean(botToken().trim());
+        : platform() === 'dingtalk'
+          ? dingtalkMode() === 'stream'
+            ? Boolean(dingtalkClientId().trim() && dingtalkClientSecret().trim())
+            : Boolean(webhookUrl().trim())
+          : platform() === 'wecom'
+            ? wecomMode() === 'ws'
+              ? Boolean(wecomBotId().trim() && wecomSecret().trim())
+              : Boolean(webhookUrl().trim())
+            : Boolean(botToken().trim());
   const canSubmit = () => Boolean(name().trim()) && (Boolean(props.channel) || hasCredentialsInput());
 
   return (
@@ -556,13 +573,22 @@ function ChannelEditorModal(props: {
             ? platform() === 'feishu'
               ? { appId: appId().trim(), appSecret: appSecret().trim() }
               : platform() === 'dingtalk'
-                ? {
-                    webhookUrl: webhookUrl().trim(),
-                    ...(webhookSecret().trim() ? { secret: webhookSecret().trim() } : {}),
-                  }
+                ? dingtalkMode() === 'stream'
+                  ? { clientId: dingtalkClientId().trim(), clientSecret: dingtalkClientSecret().trim() }
+                  : {
+                      webhookUrl: webhookUrl().trim(),
+                      ...(webhookSecret().trim() ? { secret: webhookSecret().trim() } : {}),
+                    }
                 : platform() === 'wecom'
-                  ? { webhookUrl: webhookUrl().trim() }
-                  : { botToken: botToken().trim() }
+                  ? wecomMode() === 'ws'
+                    ? { botId: wecomBotId().trim(), secret: wecomSecret().trim() }
+                    : { webhookUrl: webhookUrl().trim() }
+                  : platform() === 'slack'
+                    ? {
+                        botToken: botToken().trim(),
+                        ...(slackAppToken().trim() ? { appToken: slackAppToken().trim() } : {}),
+                      }
+                    : { botToken: botToken().trim() }
             : undefined;
           return invoke('channels.save', {
             id: props.channel?.id,
@@ -616,44 +642,138 @@ function ChannelEditorModal(props: {
               when={platform() === 'feishu'}
               fallback={
                 <Show
-                  when={isWebhookPlatform()}
+                  when={isDualModePlatform()}
                   fallback={
-                    <Field
-                      label={
-                        platform() === 'slack'
-                          ? 'Bot User OAuth Token (xoxb-…)'
-                          : platform() === 'discord'
-                            ? 'Discord Bot Token'
-                            : t('desktop.settingsRemote.botTokenBotfather')
-                      }
-                      type="password"
-                      required={!props.channel}
-                      value={botToken()}
-                      onInput={setBotToken}
-                      placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
-                    />
+                    <>
+                      <Field
+                        label={
+                          platform() === 'slack'
+                            ? 'Bot User OAuth Token (xoxb-…)'
+                            : platform() === 'discord'
+                              ? 'Discord Bot Token'
+                              : t('desktop.settingsRemote.botTokenBotfather')
+                        }
+                        type="password"
+                        required={!props.channel}
+                        value={botToken()}
+                        onInput={setBotToken}
+                        placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
+                      />
+                      <Show when={platform() === 'slack'}>
+                        <Field
+                          label={t('desktop.settingsRemote.slackAppTokenOptional')}
+                          type="password"
+                          value={slackAppToken()}
+                          onInput={setSlackAppToken}
+                          placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : 'xapp-...'}
+                        />
+                        <p class="muted">{t('desktop.settingsRemote.slackAppTokenHint')}</p>
+                      </Show>
+                    </>
                   }
                 >
-                  <Field
-                    label={t('desktop.settingsRemote.webhookUrlHttps')}
-                    type="url"
-                    required={!props.channel}
-                    value={webhookUrl()}
-                    onInput={setWebhookUrl}
-                    placeholder={
-                      platform() === 'dingtalk'
-                        ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
-                        : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
-                    }
-                  />
                   <Show when={platform() === 'dingtalk'}>
-                    <Field
-                      label={t('desktop.settingsRemote.signingSecretOptional')}
-                      type="password"
-                      value={webhookSecret()}
-                      onInput={setWebhookSecret}
-                      placeholder="SEC..."
-                    />
+                    <div class="field">
+                      <span>{t('desktop.settingsRemote.connectionMethod')}</span>
+                      <ChoiceGroup
+                        label={t('desktop.settingsRemote.connectionMethod')}
+                        value={dingtalkMode()}
+                        onChange={setDingtalkMode}
+                        items={[
+                          { value: 'stream', label: t('desktop.settingsRemote.dingtalkStreamMode') },
+                          { value: 'webhook', label: t('desktop.settingsRemote.legacyWebhookMode') },
+                        ]}
+                      />
+                    </div>
+                    <Show
+                      when={dingtalkMode() === 'stream'}
+                      fallback={
+                        <>
+                          <Field
+                            label={t('desktop.settingsRemote.webhookUrlHttps')}
+                            type="url"
+                            required={!props.channel}
+                            value={webhookUrl()}
+                            onInput={setWebhookUrl}
+                            placeholder={
+                              props.channel
+                                ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2')
+                                : 'https://oapi.dingtalk.com/robot/send?access_token=...'
+                            }
+                          />
+                          <Field
+                            label={t('desktop.settingsRemote.signingSecretOptional')}
+                            type="password"
+                            value={webhookSecret()}
+                            onInput={setWebhookSecret}
+                            placeholder="SEC..."
+                          />
+                        </>
+                      }
+                    >
+                      <Field
+                        label={t('desktop.settingsRemote.dingtalkClientId')}
+                        required={!props.channel}
+                        value={dingtalkClientId()}
+                        onInput={setDingtalkClientId}
+                        placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'ding...'}
+                      />
+                      <Field
+                        label={t('desktop.settingsRemote.dingtalkClientSecret')}
+                        type="password"
+                        required={!props.channel}
+                        value={dingtalkClientSecret()}
+                        onInput={setDingtalkClientSecret}
+                        placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
+                      />
+                    </Show>
+                  </Show>
+                  <Show when={platform() === 'wecom'}>
+                    <div class="field">
+                      <span>{t('desktop.settingsRemote.connectionMethod')}</span>
+                      <ChoiceGroup
+                        label={t('desktop.settingsRemote.connectionMethod')}
+                        value={wecomMode()}
+                        onChange={setWecomMode}
+                        items={[
+                          { value: 'ws', label: t('desktop.settingsRemote.wecomWsMode') },
+                          { value: 'webhook', label: t('desktop.settingsRemote.legacyWebhookMode') },
+                        ]}
+                      />
+                    </div>
+                    <Show
+                      when={wecomMode() === 'ws'}
+                      fallback={
+                        <Field
+                          label={t('desktop.settingsRemote.webhookUrlHttps')}
+                          type="url"
+                          required={!props.channel}
+                          value={webhookUrl()}
+                          onInput={setWebhookUrl}
+                          placeholder={
+                            props.channel
+                              ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2')
+                              : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
+                          }
+                        />
+                      }
+                    >
+                      <Field
+                        label={t('desktop.settingsRemote.wecomBotId')}
+                        required={!props.channel}
+                        value={wecomBotId()}
+                        onInput={setWecomBotId}
+                        placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : ''}
+                      />
+                      <Field
+                        label={t('desktop.settingsRemote.wecomSecret')}
+                        type="password"
+                        required={!props.channel}
+                        value={wecomSecret()}
+                        onInput={setWecomSecret}
+                        placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
+                      />
+                    </Show>
                   </Show>
                 </Show>
               }

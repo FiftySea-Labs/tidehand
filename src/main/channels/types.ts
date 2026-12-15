@@ -140,6 +140,13 @@ export interface InboundChannelMessage {
   unsupportedMediaKinds?: Array<'image' | 'file' | 'video' | 'voice'>;
 }
 
+export type ChannelReactionKind = 'seen' | 'done' | 'stopped' | 'failed';
+
+export interface ProgressPostHandle {
+  messageId?: string;
+  streamId?: string;
+}
+
 export interface InboundChannelAction {
   channelId: string;
   platform: ChannelPlatform;
@@ -149,6 +156,17 @@ export interface InboundChannelAction {
   operatorUserId: string;
   chatId: string;
   messageId?: string;
+}
+
+export interface InboundStopAction {
+  channelId: string;
+  platform: ChannelPlatform;
+  stopToken: string;
+  operatorUserId: string;
+  chatId: string;
+  messageId?: string;
+  threadId?: string;
+  respondEphemeral?: (text: string) => void | Promise<void>;
 }
 
 export interface ApprovalCardSpec {
@@ -174,37 +192,139 @@ export interface ChannelDriverCallbacks {
   onStatus(status: ChannelStatus, errorCode?: string): void;
   onMessage(message: InboundChannelMessage): void | Promise<void>;
   onAction(action: InboundChannelAction): void | Promise<void>;
+  onStopAction?(action: InboundStopAction): void | Promise<void>;
 }
+
+export type ChannelCallbacks = ChannelDriverCallbacks;
 
 export interface ChannelTargetCapabilities {
   supportsMedia: boolean;
   supportsThread: boolean;
+  supportsStreamingEdit: boolean;
+  supportsStopButton: boolean;
+  supportsReactions: boolean;
   maxTextChars: number;
   maxMediaBytes?: number;
 }
 
-const PLATFORM_DEFAULT_CAPABILITIES: Readonly<Record<ChannelPlatform, ChannelTargetCapabilities>> = {
-  feishu: { supportsMedia: true, supportsThread: true, maxTextChars: 30_000, maxMediaBytes: 20 * 1024 * 1024 },
-  weixin: { supportsMedia: true, supportsThread: false, maxTextChars: 4_000, maxMediaBytes: 20 * 1024 * 1024 },
-  telegram: { supportsMedia: true, supportsThread: true, maxTextChars: 4_096, maxMediaBytes: 50 * 1024 * 1024 },
-  slack: { supportsMedia: false, supportsThread: true, maxTextChars: 4_000 },
-  discord: { supportsMedia: false, supportsThread: true, maxTextChars: 2_000 },
-  dingtalk: { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 },
-  wecom: { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 },
+export type ChannelCapabilities = ChannelTargetCapabilities;
+
+export const PLATFORM_DEFAULT_CAPABILITIES: Readonly<Record<ChannelPlatform, ChannelTargetCapabilities>> = {
+  feishu: {
+    supportsMedia: true,
+    supportsThread: true,
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    supportsReactions: true,
+    maxTextChars: 30_000,
+    maxMediaBytes: 20 * 1024 * 1024,
+  },
+  weixin: {
+    supportsMedia: true,
+    supportsThread: false,
+    supportsStreamingEdit: false,
+    supportsStopButton: false,
+    supportsReactions: false,
+    maxTextChars: 4_000,
+    maxMediaBytes: 20 * 1024 * 1024,
+  },
+  telegram: {
+    supportsMedia: true,
+    supportsThread: true,
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    supportsReactions: true,
+    maxTextChars: 4_096,
+    maxMediaBytes: 50 * 1024 * 1024,
+  },
+  slack: {
+    supportsMedia: true,
+    supportsThread: true,
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    supportsReactions: true,
+    maxTextChars: 4_000,
+    maxMediaBytes: 20 * 1024 * 1024,
+  },
+  discord: {
+    supportsMedia: true,
+    supportsThread: true,
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    supportsReactions: true,
+    maxTextChars: 2_000,
+    maxMediaBytes: 25 * 1024 * 1024,
+  },
+  dingtalk: {
+    supportsMedia: true,
+    supportsThread: false,
+    supportsStreamingEdit: false,
+    supportsStopButton: false,
+    supportsReactions: false,
+    maxTextChars: 4_000,
+    maxMediaBytes: 20 * 1024 * 1024,
+  },
+  wecom: {
+    supportsMedia: true,
+    supportsThread: false,
+    supportsStreamingEdit: true,
+    supportsStopButton: true,
+    supportsReactions: false,
+    maxTextChars: 4_000,
+    maxMediaBytes: 20 * 1024 * 1024,
+  },
 };
 
 /**
  * Resolves outbound delivery capabilities for a channel platform, reflecting live
- * driver `sendMedia` and `maxOutboundMediaBytes` when a driver instance is available.
+ * driver `sendMedia`, progress streaming, reactions, and `maxOutboundMediaBytes`
+ * when a driver instance is available.
  */
 export function resolveChannelTargetCapabilities(
   platform: string,
-  driver?: Pick<ChannelDriver, 'sendMedia' | 'maxOutboundMediaBytes'>,
+  driver?: Pick<
+    ChannelDriver,
+    | 'sendMedia'
+    | 'maxOutboundMediaBytes'
+    | 'supportsMedia'
+    | 'supportsStreamingEdit'
+    | 'supportsStopButton'
+    | 'supportsReactions'
+    | 'createProgressPost'
+    | 'updateProgressPost'
+    | 'addReaction'
+  >,
 ): ChannelTargetCapabilities {
   const base = Object.hasOwn(PLATFORM_DEFAULT_CAPABILITIES, platform)
     ? PLATFORM_DEFAULT_CAPABILITIES[platform as ChannelPlatform]
-    : { supportsMedia: false, supportsThread: false, maxTextChars: 4_000 };
-  const supportsMedia = driver ? typeof driver.sendMedia === 'function' : base.supportsMedia;
+    : {
+        supportsMedia: false,
+        supportsThread: false,
+        supportsStreamingEdit: false,
+        supportsStopButton: false,
+        supportsReactions: false,
+        maxTextChars: 4_000,
+      };
+  const supportsMedia = driver
+    ? typeof driver.supportsMedia === 'boolean'
+      ? driver.supportsMedia
+      : typeof driver.sendMedia === 'function'
+    : base.supportsMedia;
+  const supportsStreamingEdit = driver
+    ? typeof driver.supportsStreamingEdit === 'boolean'
+      ? driver.supportsStreamingEdit
+      : typeof driver.createProgressPost === 'function' && typeof driver.updateProgressPost === 'function'
+    : base.supportsStreamingEdit;
+  const supportsStopButton = driver
+    ? typeof driver.supportsStopButton === 'boolean'
+      ? driver.supportsStopButton
+      : supportsStreamingEdit && base.supportsStopButton
+    : base.supportsStopButton;
+  const supportsReactions = driver
+    ? typeof driver.supportsReactions === 'boolean'
+      ? driver.supportsReactions
+      : typeof driver.addReaction === 'function'
+    : base.supportsReactions;
   const maxMediaBytes =
     typeof driver?.maxOutboundMediaBytes === 'number' && driver.maxOutboundMediaBytes > 0
       ? driver.maxOutboundMediaBytes
@@ -214,6 +334,9 @@ export function resolveChannelTargetCapabilities(
   return {
     supportsMedia,
     supportsThread: base.supportsThread,
+    supportsStreamingEdit,
+    supportsStopButton,
+    supportsReactions,
     maxTextChars: base.maxTextChars,
     ...(maxMediaBytes !== undefined ? { maxMediaBytes } : {}),
   };
@@ -221,6 +344,10 @@ export function resolveChannelTargetCapabilities(
 
 export interface ChannelDriver {
   readonly supportsInteractiveCards?: boolean;
+  readonly supportsMedia?: boolean;
+  readonly supportsStreamingEdit?: boolean;
+  readonly supportsStopButton?: boolean;
+  readonly supportsReactions?: boolean;
   readonly maxOutboundMediaBytes?: number;
   start(
     credentials: Record<string, string>,
@@ -246,6 +373,19 @@ export interface ChannelDriver {
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }>;
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
+  addReaction?(chatId: string, messageId: string, kind: ChannelReactionKind): Promise<void>;
+  removeReaction?(chatId: string, messageId: string, kind: 'seen'): Promise<void>;
+  createProgressPost?(
+    chatId: string,
+    text: string,
+    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+  ): Promise<ProgressPostHandle>;
+  updateProgressPost?(
+    chatId: string,
+    handle: ProgressPostHandle,
+    text: string,
+    options?: { stopToken?: string; final?: boolean },
+  ): Promise<void>;
   sendTyping?(chatId: string, active: boolean): Promise<void>;
   triggerReconnect?(): void;
   onAuthorizedInbound?(chatId: string, contextToken?: string): void;

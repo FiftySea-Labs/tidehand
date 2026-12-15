@@ -750,6 +750,7 @@ export function createCoreHost(
         channels.notifyNonImSessionActivity(run.request.target.sessionId);
       }
     }
+    channels.onRunEvent(event, run);
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
