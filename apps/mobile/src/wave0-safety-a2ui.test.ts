@@ -186,7 +186,9 @@ test('Mobile A2UI buildMobileA2uiSubmission clears prefilled defaults instead of
     tags: [],
   });
   assert.deepEqual(submitted.values, { mode: 'renew', note: '', tags: [] });
-  assert.equal(submitted.summary, 'confirm (mode=renew)');
+  assert.equal(submitted.summary, 'Confirm (Mode: renew)');
+  assert.equal(submitted.cardAction.actionLabel, 'Confirm');
+  assert.deepEqual(submitted.cardAction.fields, [{ id: 'mode', label: 'Mode', valueText: 'renew' }]);
 });
 
 test('Mobile A2UI v0.8 Button.child Text resolves button label without leaking into card description', () => {

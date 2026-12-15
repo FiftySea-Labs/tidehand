@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
+  buildMobileA2uiSubmission,
   createAttentionController,
   extractMobileA2uiCardSpec,
   formatMobileA2uiActionMessage,
+  resolveMobileA2uiSendPayload,
 } from './features/attention/attentionStore';
 import { resolveScheduleTargetMeta } from './features/schedules/schedulePresentation';
 
@@ -198,6 +200,68 @@ test('formatMobileA2uiActionMessage and submitA2uiAction forward full BOT/Group 
   assert.ok(msg.startsWith('[A2UI Action] confirm (mode=renew)\n```json\n'));
   assert.ok(msg.includes('"name": "confirm"'));
   assert.ok(msg.includes('"surfaceId": "card-meituan"'));
+
+  const structuredSend = resolveMobileA2uiSendPayload({
+    blockId: 'a2ui:card-1',
+    surfaceId: 'card-meituan',
+    sourceComponentId: 'action-confirm',
+    actionName: 'confirm',
+    actionLabel: '确认续费',
+    displayText: '确认续费\n续费周期：自动续费',
+    cardAction: {
+      version: 1,
+      kind: 'a2ui',
+      surfaceId: 'card-meituan',
+      sourceComponentId: 'action-confirm',
+      actionName: 'confirm',
+      actionLabel: '确认续费',
+      cardTitle: '续费确认',
+      fields: [{ id: 'mode', label: '续费周期', valueText: '自动续费' }],
+      context: { mode: ['renew'] },
+    },
+  });
+  assert.equal(structuredSend.text, '确认续费\n续费周期：自动续费');
+  assert.equal(structuredSend.cardAction.actionLabel, '确认续费');
+  assert.deepEqual(structuredSend.cardAction.context, { mode: ['renew'] });
+
+  const spec = extractMobileA2uiCardSpec(
+    {
+      id: 'a2ui:card-meituan-2',
+      kind: 'a2ui',
+      surfaceId: 'card-meituan',
+      messages: [
+        { createSurface: { surfaceId: 'card-meituan', title: 'Tracking Renewal', root: 'root' } },
+        {
+          updateComponents: {
+            surfaceId: 'card-meituan',
+            root: 'root',
+            components: [
+              { id: 'root', component: 'Column', children: ['field-mode', 'action-confirm'] },
+              {
+                id: 'field-mode',
+                component: 'ChoicePicker',
+                label: 'Renewal mode',
+                selections: { path: '/fields/mode' },
+                options: [{ value: 'renew', label: 'Auto-renew' }],
+              },
+              {
+                id: 'action-confirm',
+                component: 'Button',
+                label: 'Confirm renewal',
+                primary: true,
+                action: { name: 'confirm', context: { mode: { path: '/fields/mode' } } },
+              },
+            ],
+          },
+        },
+      ],
+    },
+    'Submit',
+  );
+  const sub = buildMobileA2uiSubmission(spec, spec.actions[0]!, { mode: ['renew'] }, 'en');
+  assert.equal(sub.displayText, 'Confirm renewal\nRenewal mode: Auto-renew');
+  assert.equal(sub.cardAction.cardTitle, 'Tracking Renewal');
+  assert.equal(sub.cardAction.actionLabel, 'Confirm renewal');
   ctrl.dispose();
 });
 

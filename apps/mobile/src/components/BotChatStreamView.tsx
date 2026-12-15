@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
+  collectA2uiBlocksFromMessages,
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
   type MessageTriggerMeta,
@@ -426,6 +427,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     () => buildDisplayBotMessages(props.messages, liveRowIdentity),
     [liveRowIdentity, props.messages],
   );
+  const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(displayMessages), [displayMessages]);
   const hasInlineAttentions = props.inlineAttentions.length > 0;
 
   const contentContainerStyle = useMemo(
@@ -528,6 +530,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onContentTopLayout={navController?.onContentTopLayout}
             onHeadingLayout={navController?.onHeadingLayout}
             onFoldChange={navController?.onMessageFoldChange}
+            sessionA2uiBlocks={sessionA2uiBlocks}
           />
         </View>
       );
@@ -700,6 +703,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onUpgradeTrusted,
       props.retryingFailedRunId,
       props.sessionId,
+      sessionA2uiBlocks,
     ],
   );
 

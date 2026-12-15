@@ -1,3 +1,4 @@
+import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
 import {
   detectComposerTrigger,
   filterSlashCommands,
@@ -1014,8 +1015,13 @@ export function BotComposer(props: {
               <div class="reply-quote-bar">
                 <Icon name="reply" size="sm" />
                 <span class="reply-quote-text">
-                  <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
-                  {(renderMentionDisplayText(reply().text).trim() || reply().location?.label || '').slice(0, 140)}
+                  <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong> {(() => {
+                    const cardMeta = reply().role === 'user' ? resolveUserMessageCardActionView(reply()) : null;
+                    const text = cardMeta
+                      ? formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true })
+                      : renderMentionDisplayText(reply().text).trim() || reply().location?.label || '';
+                    return text.slice(0, 140);
+                  })()}
                 </span>
                 <button
                   type="button"

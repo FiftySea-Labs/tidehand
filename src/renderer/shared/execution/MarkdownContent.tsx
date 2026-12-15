@@ -13,7 +13,7 @@ import { useResolvedTheme } from '../../theme/context';
 import { IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { parseInlineChartSpec } from '../../../shared/inline-chart';
-import { parseA2uiText, type A2uiUserAction } from './a2ui';
+import { parseA2uiText, type A2uiUserAction, type MessageCardActionMeta } from './a2ui';
 import { A2uiCard } from './A2uiCard';
 import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { InlineChartBlock } from './InlineChartBlock';
@@ -563,7 +563,13 @@ export function MarkdownContent(props: {
   disabled?: boolean;
   scopeKey?: string;
   workspaceOwner?: ObjectRef;
-  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
+  onA2uiAction?: (
+    action: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) => void | Promise<void>;
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;

@@ -1,4 +1,4 @@
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { HostError, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { canAccessSession, getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
@@ -110,7 +110,7 @@ export function searchBotSessionHistory(
   let hasMore = hits.length > cap;
   const lowerNeedle = needle.toLowerCase();
   for (const msg of hits.slice(0, cap)) {
-    const clean = redactSecretTokens(msg.text);
+    const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg));
     const pos = lowerNeedle ? clean.toLowerCase().indexOf(lowerNeedle) : -1;
     const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
     const excerpt = clean.slice(start, start + 420);
@@ -197,7 +197,7 @@ export function readBotSessionHistory(
     );
   let truncated = false;
   for (const msg of slice) {
-    const clean = redactSecretTokens(msg.text).slice(0, 4_000);
+    const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg)).slice(0, 4_000);
     const workSteps =
       includeWorkSteps && msg.role === 'assistant' && msg.runId
         ? projectRedactedWorkSteps(deps.store, botId, msg.runId)

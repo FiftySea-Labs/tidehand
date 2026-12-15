@@ -3,6 +3,7 @@ import { Keyboard, Platform, Share } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { isFileSharingAvailable, shareFileSafely } from '../media/safeSharing';
 import { buildConversationShareHtml, type ShareCardAttachment, type ShareCardMessage } from '@tidehand/composer-kit';
+import { collectA2uiBlocksFromMessages, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { isImageAttachment } from '../../components/ChatAttachmentGallery';
 import type { ConversationShareSvgHandle } from '../../components/bot-chat/ConversationShareSvg';
 import { writeConversationSharePngTemp } from '../../components/bot-chat/ConversationShareWebView';
@@ -378,11 +379,13 @@ export function useMobileGroupConversationShare(options: {
   onNotice: (text: string) => void;
 }) {
   const { messages, groupId, groupName, sessionTitle, sessionId, language, onNotice } = options;
+  const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(messages), [messages]);
   const shareableMessages = useMemo(
     () =>
       projectMobileGroupShareMessages(messages, {
         userLabel: tMobile(language, 'common.turnNav.you'),
         groupName,
+        language,
       }),
     [groupName, language, messages],
   );
@@ -395,13 +398,17 @@ export function useMobileGroupConversationShare(options: {
   });
   const handleShareMessage = useCallback(
     (targetMsg: MobileGroupMessage) => {
+      const text =
+        targetMsg.sender.kind === 'user'
+          ? resolveUserMessagePlainDisplayText(targetMsg, { surfaceBlocks: sessionA2uiBlocks, locale: language })
+          : targetMsg.text;
       controller.openShareChoice({
         id: targetMsg.id,
-        text: targetMsg.text,
+        text,
         shareTitle: targetMsg.sender.displayName,
       });
     },
-    [controller],
+    [controller, language, sessionA2uiBlocks],
   );
   return { controller, handleShareMessage };
 }

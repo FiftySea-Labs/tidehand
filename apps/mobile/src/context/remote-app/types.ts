@@ -13,6 +13,7 @@ import type {
   InboxDismissResponse,
   InboxMarkAllReadResponse,
   InboxUndoResponse,
+  MessageCardActionMeta,
   MobileLocationSnapshot,
   PairUriPayload,
   ProactiveConfigPublic,
@@ -280,6 +281,7 @@ export interface RemoteAppContextValue {
     attachmentPreviews?: MobileChatAttachment[],
     location?: MobileLocationSnapshot,
     contextRefs?: StructuredContextRef[],
+    cardAction?: MessageCardActionMeta,
   ) => Promise<void>;
   retryOutboxMessage: (entryId: string) => Promise<void>;
   cancelOutboxMessage: (entryId: string) => Promise<void>;
@@ -331,6 +333,7 @@ export interface RemoteAppContextValue {
     text: string,
     replyToMessageId?: string,
     contextRefs?: StructuredContextRef[],
+    cardAction?: MessageCardActionMeta,
   ) => Promise<void>;
   cancelGroupRound: (roundId: string) => Promise<void>;
   cancelGroupMemberRun: (runId: string) => Promise<void>;

@@ -1,3 +1,4 @@
+import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { ShareCardAttachment, ShareCardMessage, ShareCardThemeColors } from '@tidehand/composer-kit';
 import { DEFAULT_APPEARANCE_PREFERENCE, resolveAppearanceTokens } from '../../../shared/appearance';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
@@ -127,7 +128,7 @@ export async function buildDesktopShareCardMessages(
       id: msg.id,
       role: msg.role,
       senderName: msg.senderName,
-      text: msg.text,
+      text: msg.role === 'user' ? resolveUserMessagePlainDisplayText({ text: msg.text }) : msg.text,
       createdAt: msg.createdAt,
       attachments: cardAttachments,
     });

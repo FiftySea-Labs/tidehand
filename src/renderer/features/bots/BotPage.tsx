@@ -26,7 +26,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import type { A2uiUserAction, MessageCardActionMeta } from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
@@ -70,6 +70,8 @@ import {
   beginSplitPaneResize,
   dispatchBotA2uiAction,
   exportBotSessionMarkdown,
+  extractBotUserHistory,
+  findBotTranscriptMatches,
   isStepCommittedSelection,
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
@@ -100,7 +102,7 @@ import '../../shared/execution/execution.css';
 import './bots.css';
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const { sessions, selected, session, messages, turnChanges, controlActions } = createBotConversationQueries(
     remote,
@@ -350,20 +352,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     }
     return undefined;
   });
-  const userHistory = createMemo(() =>
-    [...transcript()]
-      .reverse()
-      .filter((item) => item.role === 'user' && item.text.trim())
-      .map((item) => item.text),
-  );
-
-  const findMatches = createMemo(() => {
-    const q = findQuery().trim().toLowerCase();
-    if (!q) return [] as string[];
-    return transcript()
-      .filter((msg) => msg.text.toLowerCase().includes(q))
-      .map((msg) => msg.id);
-  });
+  const userHistory = createMemo(() => extractBotUserHistory(transcript(), language()));
+  const findMatches = createMemo(() => findBotTranscriptMatches(transcript(), findQuery(), language()));
   const findMatchSet = createMemo(() => new Set(findMatches()));
   const activeMatchId = () => findMatches()[findIndex()];
 
@@ -889,7 +879,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     });
   }
 
-  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(
+    messageId: string,
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) {
     if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
     if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
     const result = await dispatchBotA2uiAction({
@@ -899,6 +896,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       act,
       summary,
       blockId,
+      cardAction,
+      displayText,
       requestId: requestId(),
       invoke,
     });

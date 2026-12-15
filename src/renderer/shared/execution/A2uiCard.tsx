@@ -1,4 +1,4 @@
-import type { HostErrorDetails } from '@tidehand/i18n';
+import { createCardActionDisplayOptions, type HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { A2uiSurfaceBlock, Data } from '../../../shared/host';
@@ -9,11 +9,12 @@ import { RemoteImageGate } from './RemoteImageGate';
 import {
   buildA2uiSurface,
   extractBindingPath,
-  resolveActionPayload,
+  resolveA2uiSurfaceSubmission,
   resolveBoundValue,
   setPointer,
   type A2uiComponentNode,
   type A2uiUserAction,
+  type MessageCardActionMeta,
 } from './a2ui';
 
 function safeImageUrl(raw: unknown): string | undefined {
@@ -27,23 +28,6 @@ function safeImageUrl(raw: unknown): string | undefined {
     return undefined;
   }
   return undefined;
-}
-
-function formatSummaryValue(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) {
-    const clean = value.filter((item) => item !== undefined && item !== null && item !== '').map(String);
-    return clean.length === 1 ? clean[0]! : clean.join(', ');
-  }
-  return JSON.stringify(value);
-}
-
-function summarizeAction(action: A2uiUserAction): string {
-  const entries = Object.entries(action.context)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
-    .slice(0, 6)
-    .map(([k, v]) => `${k}=${formatSummaryValue(v)}`);
-  return entries.length ? `${action.name} (${entries.join(', ')})` : action.name;
 }
 
 function isEmptyFieldValue(value: unknown): boolean {
@@ -91,9 +75,15 @@ export function A2uiCard(props: {
   scopeKey?: string;
   persistenceTarget?: A2uiPersistenceTarget;
   disabled?: boolean;
-  onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
+  onAction?: (
+    action: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) => void | Promise<void>;
 }) {
-  const { t, format, formatError } = useI18n();
+  const { t, language, format, formatError } = useI18n();
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
@@ -223,15 +213,29 @@ export function A2uiCard(props: {
       node.props.action && typeof node.props.action === 'object'
         ? (node.props.action as Data)
         : { name: typeof node.props.action === 'string' ? node.props.action : node.id };
-    const payload = resolveActionPayload(rawAction, surface().surfaceId, node.id, model());
-    const summary = summarizeAction(payload);
+    const submission = resolveA2uiSurfaceSubmission({
+      surface: surface(),
+      buttonNode: node,
+      actionSpec: rawAction,
+      sourceComponentId: node.id,
+      model: model(),
+      options: createCardActionDisplayOptions(language()),
+    });
+    const payload = submission.action;
+    const summary = submission.summary;
     const activeBlockId = props.block.id;
     const activeInstanceKey = instanceKey();
     setSubmitting(true);
     try {
-      await props.onAction?.(payload, summary, activeBlockId);
+      await props.onAction?.(payload, summary, activeBlockId, submission.cardAction, submission.displayText);
       if (initializedInstanceKey === activeInstanceKey) {
-        setSubmitted({ name: payload.name, submittedAt: Date.now(), summary, values: payload.context });
+        setSubmitted({
+          name: payload.name,
+          actionLabel: submission.cardAction.actionLabel,
+          submittedAt: Date.now(),
+          summary,
+          values: payload.context,
+        });
       }
     } catch (err) {
       if (initializedInstanceKey === activeInstanceKey) {
@@ -583,7 +587,7 @@ export function A2uiCard(props: {
                 <span class="a2ui-submitted-pill">
                   <Icon name="check" />
                   <span>
-                    {t('desktop.execution.submitted')} · {done().name}
+                    {t('desktop.execution.submitted')} · {done().actionLabel ?? done().summary ?? done().name}
                   </span>
                 </span>
               )}

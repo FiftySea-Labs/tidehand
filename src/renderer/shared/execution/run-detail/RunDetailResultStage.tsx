@@ -6,7 +6,7 @@ import type { Flow } from '../../../features/flows/live-types';
 import { useI18n } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { Status } from '../../../ui/live';
-import type { A2uiUserAction } from '../a2ui';
+import type { A2uiUserAction, MessageCardActionMeta } from '../a2ui';
 import { A2uiCard } from '../A2uiCard';
 import { formatBytes, type ArtifactPreviewTarget } from '../AttachmentPreviewModal';
 import { HtmlArtifactFrame } from '../HtmlArtifactFrame';
@@ -54,7 +54,13 @@ export interface RunDetailResultStageProps {
   artifacts: RunArtifactRow[];
   handoffLinks: RunHandoffLink[];
   onResultRef: (el: HTMLDivElement) => void;
-  onA2uiAction: (act: A2uiUserAction, summary: string, blockId: string) => Promise<void>;
+  onA2uiAction: (
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+    cardAction?: MessageCardActionMeta,
+    displayText?: string,
+  ) => Promise<void>;
   onSelectRun?: (runId: string) => void;
   onInspectDiff: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
   onPreviewAttachment: (att: AttachmentMeta) => void;

@@ -1,3 +1,4 @@
+import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
 import {
   detectComposerTrigger,
   filterSlashCommands,
@@ -538,8 +539,13 @@ export function GroupComposer(props: {
             <div class="group-reply-bar">
               <Icon name="chat" />
               <span>
-                {t('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>:{' '}
-                {renderMentionDisplayText(reply().text).slice(0, 100)}
+                {t('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>: {(() => {
+                  const cardMeta = reply().sender.kind === 'user' ? resolveUserMessageCardActionView(reply()) : null;
+                  const text = cardMeta
+                    ? formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true })
+                    : renderMentionDisplayText(reply().text);
+                  return text.slice(0, 100);
+                })()}
               </span>
               <button
                 type="button"

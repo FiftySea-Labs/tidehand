@@ -1,3 +1,4 @@
+import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, UiBlock } from '../../../shared/host';
 
 export type SidebarItemKind = 'bot' | 'group' | 'flow';
@@ -99,6 +100,7 @@ export interface GroupMessage {
     confidence?: number;
   };
   attachments?: AttachmentMeta[];
+  cardAction?: MessageCardActionMeta;
   uiBlocks?: UiBlock[];
   systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped';
   hiddenNoReply?: boolean;

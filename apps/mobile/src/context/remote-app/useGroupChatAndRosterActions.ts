@@ -1,9 +1,14 @@
 import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import { RemoteProtocolError, type RemoteRpcClient, type WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import {
-  formatMobileA2uiActionMessage,
+  RemoteProtocolError,
+  type MessageCardActionMeta,
+  type RemoteRpcClient,
+  type WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
+import {
+  resolveMobileA2uiSendPayload,
   type A2uiSurfaceActionInput,
   type createAttentionController,
 } from '../../features/attention/attentionStore';
@@ -45,7 +50,16 @@ export interface GroupChatAndRosterActionDeps {
     sessionId?: string,
     options?: { loadOlder?: boolean },
   ) => Promise<string | undefined>;
-  sendBotMessage: (botId: string, sessionId: string, text: string) => Promise<void>;
+  sendBotMessage: (
+    botId: string,
+    sessionId: string,
+    text: string,
+    attachmentIds?: string[],
+    attachmentPreviews?: never,
+    location?: never,
+    contextRefs?: never,
+    cardAction?: MessageCardActionMeta,
+  ) => Promise<void>;
   registerGroupRunStreams: (
     rpc: RemoteRpcClient,
     groupChatId: string,
@@ -347,6 +361,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       text: string,
       replyToMessageId?: string,
       contextRefs?: StructuredContextRef[],
+      cardAction?: MessageCardActionMeta,
     ) => {
       const rpc = requireOnlineHandle(getActiveRpc());
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -357,6 +372,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         text,
         ...(replyToMessageId ? { replyToMessageId } : {}),
         ...(contextRefs?.length ? { contextRefs } : {}),
+        ...(cardAction ? { cardAction } : {}),
       });
       const targetSid = res?.groupSessionId ?? sessionId;
       if (targetSid && Array.isArray(res?.runIds) && res.runIds.length > 0) {
@@ -387,11 +403,20 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         }
         return;
       }
-      const payload = formatMobileA2uiActionMessage(input);
+      const { text: payloadText, cardAction } = resolveMobileA2uiSendPayload(input);
 
       if (input.botId && input.sessionId) {
         if (!chatCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
-        await sendBotMessage(input.botId, input.sessionId, payload);
+        await sendBotMessage(
+          input.botId,
+          input.sessionId,
+          payloadText,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          cardAction,
+        );
         if (!blockId.startsWith('md-a2ui-')) {
           await attCtrl.submitA2uiAction(input).catch(() => {});
         }
@@ -400,7 +425,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       }
 
       if (input.groupChatId && input.groupSessionId) {
-        await sendGroupMessage(input.groupChatId, input.groupSessionId, payload);
+        await sendGroupMessage(input.groupChatId, input.groupSessionId, payloadText, undefined, undefined, cardAction);
         if (!blockId.startsWith('md-a2ui-')) {
           await attCtrl.submitA2uiAction(input).catch(() => {});
         }
@@ -415,7 +440,14 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
           .catch(() => null);
         const req = inspected?.request;
         if (req?.trigger === 'group_message' && req.target?.groupChatId && req.target?.groupSessionId) {
-          await sendGroupMessage(req.target.groupChatId, req.target.groupSessionId, payload);
+          await sendGroupMessage(
+            req.target.groupChatId,
+            req.target.groupSessionId,
+            payloadText,
+            undefined,
+            undefined,
+            cardAction,
+          );
           if (!blockId.startsWith('md-a2ui-')) {
             await attCtrl.submitA2uiAction(input).catch(() => {});
           }
@@ -424,7 +456,16 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         }
         if (req?.executor?.kind === 'bot' && req.executor.id && req.target?.sessionId) {
           if (!chatCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
-          await sendBotMessage(req.executor.id, req.target.sessionId, payload);
+          await sendBotMessage(
+            req.executor.id,
+            req.target.sessionId,
+            payloadText,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            cardAction,
+          );
           if (!blockId.startsWith('md-a2ui-')) {
             await attCtrl.submitA2uiAction(input).catch(() => {});
           }

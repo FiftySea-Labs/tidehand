@@ -27,6 +27,7 @@ export interface DirectReplyPayloadCheck {
   hasAttachments?: boolean;
   hasReplyToMessageId?: boolean;
   hasModelOverride?: boolean;
+  hasCardAction?: boolean;
   isRetry?: boolean;
   contextRefs?: readonly StructuredContextRef[];
   attachedLocation?: MobileLocationSnapshot;
@@ -58,6 +59,7 @@ export function isEligibleDirectReplyPayload(payload: DirectReplyPayloadCheck): 
   if (payload.hasAttachments) return false;
   if (payload.hasReplyToMessageId) return false;
   if (payload.hasModelOverride) return false;
+  if (payload.hasCardAction) return false;
   if (hasNonInlineContextRefs(payload.rawText, payload.contextRefs)) return false;
   const raw = typeof payload.rawText === 'string' ? payload.rawText.trim() : '';
   if (!raw) {

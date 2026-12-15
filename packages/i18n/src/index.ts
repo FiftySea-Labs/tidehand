@@ -52,6 +52,10 @@ export {
   type SystemNoticePayload,
 } from './execution-format';
 export {
+  createCardActionDisplayOptions,
+  type LocalizedCardActionDisplayOptions,
+} from './card-action-format';
+export {
   type ControlActionDomain,
   type ControlActionFormattable,
   type ControlActionGroupSummary,

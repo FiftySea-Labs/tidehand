@@ -310,9 +310,8 @@ export function createBots(
     const rawAttachments = Array.isArray(input.attachmentIds)
       ? input.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : (retry?.request.inputRefs ?? []);
-    const contextRefs = retry
-      ? sanitizeContextRefsInput(retry.request.input?.contextRefs)
-      : sanitizeContextRefsInput(input.contextRefs);
+    const sourceInput = retry?.request.input ?? input;
+    const contextRefs = sanitizeContextRefsInput(sourceInput.contextRefs);
     const {
       origin: explicitOrigin,
       principalId: callerPrincipalId,
@@ -320,12 +319,10 @@ export function createBots(
     } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
     const clientContext = messageLocation.parseIncomingMobileClientContext(input, explicitOrigin, Boolean(retry));
     const attachedLocation = clientContext?.location;
-    const inputText = retry ? retry.request.input?.text : input.text;
-    const rawText = optionalText(inputText, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
+    const cardAction = messageLocation.parseIncomingCardAction(input, retry?.request.input);
+    const rawText = optionalText(sourceInput.text, 'text', MAX_CONVERSATION_MESSAGE_CHARS);
     const requestedSession = optionalText(input.sessionId, 'sessionId', 200);
-    const replyToMessageId = retry
-      ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
-      : optionalText(input.replyToMessageId, 'replyToMessageId', 200);
+    const replyToMessageId = optionalText(sourceInput.replyToMessageId, 'replyToMessageId', 200);
     const modelOverride = Object.hasOwn(input, 'modelOverride') ? selection(input.modelOverride) : undefined;
     const sessionModelOverride =
       !requestedSession && Object.hasOwn(input, 'sessionModelOverride')
@@ -352,6 +349,7 @@ export function createBots(
       rawAttachments,
       contextRefs,
       attachedLocation,
+      cardAction,
       replyToMessageId,
     });
 
@@ -403,6 +401,7 @@ export function createBots(
         hasAttachments: rawAttachments.length > 0,
         hasReplyToMessageId: Boolean(replyToMessageId),
         hasModelOverride: Boolean(modelOverride),
+        hasCardAction: Boolean(cardAction),
         isRetry: Boolean(retry),
         contextRefs,
         attachedLocation: persistedLocation,
@@ -452,6 +451,7 @@ export function createBots(
           text: messageText,
           messageId,
           ...(contextRefs.length ? { contextRefs } : {}),
+          ...(cardAction ? { cardAction } : {}),
           ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         },
         ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
@@ -465,6 +465,7 @@ export function createBots(
           runId: run.id,
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
           ...(persistedLocation ? { location: persistedLocation } : {}),
+          ...(cardAction ? { cardAction } : {}),
           ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         });
       } else {

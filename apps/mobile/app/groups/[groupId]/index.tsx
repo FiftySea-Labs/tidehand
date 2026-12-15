@@ -19,7 +19,7 @@ import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { collectA2uiBlocksFromMessages, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { ArtifactPreviewModal } from '../../../src/components/ArtifactPreviewModal';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
@@ -619,6 +619,8 @@ export default function GroupChatScreen() {
     return buildDisplayGroupMessages(messages, liveEntries);
   }, [botsById, liveGroupRunSignature, messages]);
 
+  const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(messages), [messages]);
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
       const trackOutline =
@@ -651,6 +653,7 @@ export default function GroupChatScreen() {
             onContentTopLayout={chatNav.onContentTopLayout}
             onHeadingLayout={chatNav.onHeadingLayout}
             onFoldChange={chatNav.onMessageFoldChange}
+            sessionA2uiBlocks={sessionA2uiBlocks}
           />
         </View>
       );
@@ -673,6 +676,7 @@ export default function GroupChatScreen() {
       handleShareErrorMessage,
       handleShareGroupMessage,
       language,
+      sessionA2uiBlocks,
       submitA2uiAction,
       writable,
     ],

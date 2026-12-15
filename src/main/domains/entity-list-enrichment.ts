@@ -6,7 +6,13 @@
  * while preserving strict M18 principal/session visibility isolation.
  */
 
-import { type ActiveEntityRunSummary, isActiveRunStatus, stripMarkdownPreview } from '@tidehand/remote-protocol';
+import {
+  type ActiveEntityRunSummary,
+  formatCardActionSingleLineSummary,
+  isActiveRunStatus,
+  normalizeMessageCardActionMeta,
+  stripMarkdownPreview,
+} from '@tidehand/remote-protocol';
 import {
   type ActiveEntityRunInput,
   collectActiveEntityRunsFromList,
@@ -62,6 +68,7 @@ type MessageLike = Item & {
   sessionId?: string;
   role?: string;
   text?: string;
+  cardAction?: unknown;
   createdAt?: number;
 };
 
@@ -82,6 +89,7 @@ type GroupMessageLike = Item & {
   sender?: { kind?: string; botId?: string; displayName?: string };
   hiddenNoReply?: boolean;
   text?: string;
+  cardAction?: unknown;
   createdAt?: number;
 };
 
@@ -336,7 +344,10 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
       const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
       const prev = latestMsgByBot.get(botId);
       if (prev && createdAt < prev.createdAt) continue;
-      const preview = stripMarkdownPreview(msg.text, 120);
+      const cardMeta = normalizeMessageCardActionMeta(msg.cardAction);
+      const preview = cardMeta
+        ? stripMarkdownPreview(formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true }), 120)
+        : stripMarkdownPreview(msg.text, 120);
       if (!preview) continue;
       latestMsgByBot.set(botId, { createdAt, text: preview });
     }
@@ -415,7 +426,10 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
       const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
       const prev = latestMsgByGroup.get(groupId);
       if (prev && createdAt < prev.createdAt) continue;
-      const body = stripMarkdownPreview(msg.text, 100);
+      const cardMeta = normalizeMessageCardActionMeta(msg.cardAction);
+      const body = cardMeta
+        ? stripMarkdownPreview(formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true }), 100)
+        : stripMarkdownPreview(msg.text, 100);
       if (!body) continue;
       const prefix =
         msg.sender?.kind === 'bot' && msg.sender.displayName?.trim() ? `${msg.sender.displayName.trim()}: ` : '';

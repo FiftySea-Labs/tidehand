@@ -43,16 +43,20 @@ import {
   bindGroupUserAttachments,
   buildGroupHistoryTurns,
   buildGroupRosterLines,
+  buildGroupSendFingerprint,
   createGroupTurnContextManager,
   freezeGroupTurnSnapshots,
   isNoReplyText,
   normalizeDefaultResponder,
   parseGroupContextRefs,
+  parseGroupSendInputs,
   renderGroupUserMessageWithAttachments,
+  resolveGroupReplyTarget,
   resolveGroupTurnAttachments,
   resolveGroupUserDisplayName,
   resolveOriginData,
   resolveOriginPrincipal,
+  resolveTriggerCardAction,
   selectGroupDeltaWindow,
   stripInternalGroupSessionFields,
   type GroupBotCursor,
@@ -66,6 +70,7 @@ import { digest, heading, integer, optionalText, requestId, terminal, text, vers
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
 import { removeSessionMemorySnapshots } from './memory-prompt';
+import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -156,6 +161,7 @@ export interface GroupMessage extends Item {
     confidence?: number;
   };
   attachments?: AttachmentMeta[];
+  cardAction?: MessageCardActionMeta;
   uiBlocks?: UiBlock[];
   systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped';
   hiddenNoReply?: boolean;
@@ -571,6 +577,7 @@ export function createGroupChats(
         transcriptLines,
         siblingNames,
         rawInstruction,
+        cardAction: resolveTriggerCardAction(triggerMessage, run.request.input),
         replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
         referencedContextBlock: options?.referencedContextBlock,
         resolvedAttachments,
@@ -1426,9 +1433,7 @@ export function createGroupChats(
       const groupMode = callerPolicy ? getGroupGrantMode(callerPolicy, groupChatId) : 'chat_shared';
       const senderDisplayName = resolveGroupUserDisplayName(callerPolicy, origin);
       const replyToMessageId = optionalText(input.replyToMessageId, 'replyToMessageId', 200);
-      const attachmentIds = Array.isArray(input.attachmentIds)
-        ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-        : [];
+      const { cardAction, attachmentIds } = parseGroupSendInputs(input);
 
       const result = store.transaction(() => {
         const groupChat = getActiveGroupChat(groupChatId);
@@ -1444,7 +1449,13 @@ export function createGroupChats(
             ));
 
         const receiptKey = `${groupChatId}:${principalId}:${reqId}`;
-        const fingerprint = digest({ groupSessionId: session.id, rawText, replyToMessageId, attachmentIds });
+        const fingerprint = buildGroupSendFingerprint({
+          groupSessionId: session.id,
+          rawText,
+          replyToMessageId,
+          attachmentIds,
+          cardAction,
+        });
         const previous = store.get<GroupRequestReceipt>(GROUP_REQUESTS_TABLE, receiptKey);
         if (previous) {
           if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
@@ -1467,17 +1478,12 @@ export function createGroupChats(
           throw new HostError('AMBIGUOUS_BOT_MENTION', { names: parsedMentions.ambiguousNames });
         }
 
-        // Resolve reply target if provided.
-        let replyTargetMessage: GroupMessage | undefined;
-        let replyPreview: string | undefined;
-        if (replyToMessageId) {
-          const found = store.get<GroupMessage>(GROUP_MESSAGES_TABLE, replyToMessageId);
-          if (found && found.groupChatId === groupChatId && found.groupSessionId === session.id) {
-            replyTargetMessage = found;
-            const snippet = renderMentionDisplayText(found.text).replace(/\s+/g, ' ').trim();
-            replyPreview = snippet.slice(0, 120) + (snippet.length > 120 ? '…' : '');
-          }
-        }
+        const { replyTargetMessage, replyPreview } = resolveGroupReplyTarget(
+          store,
+          groupChatId,
+          session.id,
+          replyToMessageId,
+        );
 
         // Deterministic routing precedence (DEC-02 & DEC-03).
         let targets: Bot[] = [];
@@ -1524,6 +1530,7 @@ export function createGroupChats(
             ...(parsedMentions.mentionedAll ? { mentionedAll: true } : {}),
             ...(replyTargetMessage ? { replyToMessageId: replyTargetMessage.id, replyPreview } : {}),
             ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+            ...(cardAction ? { cardAction } : {}),
           },
         );
 

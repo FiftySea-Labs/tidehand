@@ -473,4 +473,13 @@ export const enCommon = defineMessages('common', {
   'common.media.artifactHtmlOmitted':
     'HTML preview exceeded the compact sync limit. Open this run on Desktop to inspect the full artifact.',
   'common.media.loadRemoteImage': 'Load image',
+  'common.cardAction.expandItems': 'Show all ({count})',
+  'common.cardAction.skip': 'Skip',
+  'common.cardAction.approve': 'Approve',
+  'common.cardAction.reject': 'Reject',
+  'common.cardAction.apply': 'Apply',
+  'common.cardAction.keep': 'Keep',
+  'common.cardAction.toggleOn': 'On',
+  'common.cardAction.toggleOff': 'Off',
+  'common.cardAction.genericTitle': 'Interactive card',
 });

@@ -339,6 +339,7 @@ export interface CoreHostActionSchemaMap {
       sessionModelOverride?: Record<string, unknown>;
       sessionTitle?: string;
       visibility?: 'private' | 'shared';
+      cardAction?: Record<string, unknown>;
       origin?: Record<string, unknown>;
     };
     output: { sessionId: string; messageId: string; runId: string; [key: string]: unknown };
@@ -361,6 +362,7 @@ export interface CoreHostActionSchemaMap {
       messageId: string;
       text: string;
       requestId: string;
+      cardAction?: Record<string, unknown>;
       [key: string]: unknown;
     };
     output: { sessionId: string; messageId: string; runId: string; [key: string]: unknown };
@@ -548,6 +550,7 @@ export interface CoreHostActionSchemaMap {
       sessionId?: string;
       text: string;
       requestId: string;
+      cardAction?: Record<string, unknown>;
       [key: string]: unknown;
     };
     output: { groupChatId: string; groupSessionId: string; messageId: string; roundId?: string; runIds: string[] };

@@ -1,6 +1,7 @@
-import type { A2uiUserAction } from '@tidehand/remote-protocol';
+import type { A2uiUserAction, MessageCardActionMeta } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { A2uiCard } from '../../src/renderer/shared/execution/A2uiCard';
+import { CardActionUserBubble } from '../../src/renderer/shared/execution/CardActionUserBubble';
 import type { A2uiSurfaceBlock } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -102,7 +103,9 @@ describe('A2uiCard', () => {
   });
 
   it('validates required fields before submission and locks inputs after successful action', async () => {
-    const onAction = vi.fn<(action: A2uiUserAction, summary: string, blockId: string) => Promise<void>>(async () => {});
+    const onAction = vi.fn<
+      (action: A2uiUserAction, summary: string, blockId: string, cardAction?: MessageCardActionMeta) => Promise<void>
+    >(async () => {});
     view = renderWithProviders(() => <A2uiCard block={makeFormBlock()} onAction={onAction} />);
     await flushUi();
 
@@ -136,24 +139,35 @@ describe('A2uiCard', () => {
     await flushUi();
 
     expect(onAction).toHaveBeenCalledTimes(1);
-    const [payload, summary, blockId] = onAction.mock.calls[0]!;
+    const [payload, summary, blockId, cardAction] = onAction.mock.calls[0]!;
     expect(payload.name).toBe('confirm_release');
     expect(payload.context).toEqual({
       branch: 'release/0.2.0',
       env: ['prod'],
       notify: true,
     });
-    expect(summary).toContain('confirm_release');
+    expect(summary).toBe(
+      'Confirm release (Release branch: release/0.2.0, Environment: Production, Notify team channel: On)',
+    );
     expect(blockId).toBe('block-a2ui-1');
+    expect(cardAction?.cardTitle).toBe('Release Checklist');
+    expect(cardAction?.actionLabel).toBe('Confirm release');
+    expect(cardAction?.fields).toEqual([
+      { id: 'branch', label: 'Release branch', valueText: 'release/0.2.0' },
+      { id: 'env', label: 'Environment', valueText: 'Production' },
+      { id: 'notify', label: 'Notify team channel', valueText: 'On' },
+    ]);
 
-    // Card transitions into submitted/locked state after resolution.
-    expect(view.container.querySelector('.a2ui-submitted-pill')?.textContent).toContain('confirm_release');
+    // Card transitions into submitted/locked state after resolution with readable button label.
+    expect(view.container.querySelector('.a2ui-submitted-pill')?.textContent).toContain('Confirm release');
     expect(textInput.disabled).toBe(true);
     expect(submitBtn.disabled).toBe(true);
   });
 
   it('renders A2UI v0.9 createSurface, updateComponents, and updateDataModel envelopes', async () => {
-    const onAction = vi.fn<(action: A2uiUserAction, summary: string, blockId: string) => Promise<void>>(async () => {});
+    const onAction = vi.fn<
+      (action: A2uiUserAction, summary: string, blockId: string, cardAction?: MessageCardActionMeta) => Promise<void>
+    >(async () => {});
     const v09Block: A2uiSurfaceBlock = {
       kind: 'a2ui',
       id: 'block-a2ui-v09',
@@ -209,11 +223,13 @@ describe('A2uiCard', () => {
     await flushUi();
 
     expect(onAction).toHaveBeenCalledTimes(1);
-    const [payload, summary, blockId] = onAction.mock.calls[0]!;
+    const [payload, summary, blockId, cardAction] = onAction.mock.calls[0]!;
     expect(payload.name).toBe('apply_rollout');
     expect(payload.context).toEqual({ tag: 'v0.9.1' });
-    expect(summary).toContain('apply_rollout');
+    expect(summary).toBe('Apply rollout (Tag: v0.9.1)');
     expect(blockId).toBe('block-a2ui-v09');
+    expect(cardAction?.cardTitle).toBe('Rollout Plan');
+    expect(cardAction?.actionLabel).toBe('Apply rollout');
   });
 
   it('fails closed on unknown untrusted components and surfaces submit failures cleanly', async () => {
@@ -263,5 +279,41 @@ describe('A2uiCard', () => {
     expect(view.container.querySelector('p.a2ui-error[role="alert"]')).not.toBeNull();
     expect(view.container.querySelector('.a2ui-submitted-pill')).toBeNull();
     expect(runBtn.disabled).toBe(false);
+  });
+
+  it('renders CardActionUserBubble with quiet eyebrow, action headline, and collapsible >4-field left rail', async () => {
+    const meta: MessageCardActionMeta = {
+      version: 1,
+      kind: 'a2ui',
+      surfaceId: 'deploy-config',
+      sourceComponentId: 'submit',
+      actionName: 'confirm_release',
+      actionLabel: 'Confirm release',
+      cardTitle: 'Release Checklist',
+      fields: [
+        { id: 'branch', label: 'Branch', valueText: 'release/0.2.0' },
+        { id: 'env', label: 'Environment', valueText: 'Production' },
+        { id: 'notify', label: 'Notify', valueText: 'On' },
+        { id: 'window', label: 'Window', valueText: 'Tonight 22:00' },
+        { id: 'owner', label: 'Owner', valueText: 'Ops' },
+      ],
+    };
+
+    view = renderWithProviders(() => <CardActionUserBubble meta={meta} />);
+    await flushUi();
+
+    expect(view.container.querySelector('.card-action-reply-eyebrow')?.textContent).toContain('Release Checklist');
+    expect(view.container.querySelector('.card-action-reply-headline')?.textContent).toBe('Confirm release');
+    expect(view.container.querySelectorAll('.card-action-reply-field').length).toBe(4);
+    expect(view.container.textContent).not.toContain('surfaceId');
+    expect(view.container.textContent).not.toContain('Owner');
+
+    const expandBtn = view.container.querySelector('.card-action-reply-fold-btn') as HTMLButtonElement;
+    expect(expandBtn).not.toBeNull();
+    expandBtn.click();
+    await flushUi();
+
+    expect(view.container.querySelectorAll('.card-action-reply-field').length).toBe(5);
+    expect(view.container.textContent).toContain('Owner');
   });
 });

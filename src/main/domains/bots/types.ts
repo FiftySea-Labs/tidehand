@@ -1,7 +1,12 @@
 import { isAbsolute } from 'node:path';
 import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import type { MemoryReadReceipt, MessageTriggerMeta, MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import type {
+  MemoryReadReceipt,
+  MessageCardActionMeta,
+  MessageTriggerMeta,
+  MobileLocationSnapshot,
+} from '@tidehand/remote-protocol';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import {
   HostError,
@@ -129,6 +134,7 @@ export type Message = Item & {
   answeredAttentionId?: string;
   attachments?: AttachmentMeta[];
   location?: MobileLocationSnapshot;
+  cardAction?: MessageCardActionMeta;
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];

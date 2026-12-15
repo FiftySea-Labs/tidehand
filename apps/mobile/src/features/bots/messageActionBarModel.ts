@@ -1,4 +1,5 @@
 import { renderMentionDisplayText, stripMarkdownForSpeech } from '@tidehand/composer-kit';
+import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { MobileChatMessage } from './botChatStore';
 import { canRegenerateMobileAssistantMessage } from './failedTurnRecovery';
 import type { MobileGroupMessage } from '../groups/groupChatStore';
@@ -44,7 +45,7 @@ export interface GroupMessageActionsPlan {
  */
 export function formatMobileMessageShareText(rawText: string | null | undefined): string {
   if (!rawText) return '';
-  return renderMentionDisplayText(rawText).trim();
+  return renderMentionDisplayText(resolveUserMessagePlainDisplayText({ text: rawText })).trim();
 }
 
 /**

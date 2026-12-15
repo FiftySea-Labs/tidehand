@@ -472,4 +472,13 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.media.pdfUnavailable': '无法打开 PDF 预览。',
   'common.media.artifactHtmlOmitted': '该 HTML 预览超出精简同步体积上限，请在桌面端打开此运行查看完整内容。',
   'common.media.loadRemoteImage': '加载图片',
+  'common.cardAction.expandItems': '展开全部（共 {count} 项）',
+  'common.cardAction.skip': '跳过',
+  'common.cardAction.approve': '同意',
+  'common.cardAction.reject': '拒绝',
+  'common.cardAction.apply': '应用',
+  'common.cardAction.keep': '保留',
+  'common.cardAction.toggleOn': '已开启',
+  'common.cardAction.toggleOff': '未开启',
+  'common.cardAction.genericTitle': '交互卡片',
 });
