@@ -507,7 +507,7 @@ for (let i = 0; i < 400; i += 1) {
   process.stderr.write('(node:999) Warning: noisy repeated warning padding line #' + i + ' ' + 'w'.repeat(40) + '\\n');
 }
 process.stderr.write('TypeError: TAIL_SENTINEL_CRASH_9981 cannot read property foo of undefined\\n');
-process.exit(1);
+process.exitCode = 1;
 `,
       'utf8',
     );
