@@ -1,13 +1,19 @@
 import { HostError, type Data, type Handlers, type Run, type RunEvent, type Runs, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { removeSecretGroup, replaceSecretGroup } from '../diagnostics/redact';
 import { bool, digest, id, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
 import type { ChannelBridge } from '../domains/channel-outbound-tools';
 import {
   buildDefaultChannelDriver,
+  buildInboundChannelOrigin,
   cleanupStagedInboundAttachments,
+  collectWeixinLocalTokens,
+  deleteChannelThreadRoots,
+  filterAuthorizedTextStopRuns,
   formatInboundMediaFailureNotice,
   formatQuotedChannelPrompt,
+  loadExistingChannelCredentials,
   parseChannelCredentials,
   parseChannelGroupOverrides,
   parseChannelStringList,
@@ -94,6 +100,7 @@ export function createChannels(
   const seenInbound = new Set<string>();
   const secretCache = new Map<string, string[]>();
   const activeRunsByChat = new Map<string, Set<string>>();
+  const runRequesters = new Map<string, string>();
   const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
   const pendingInputThreads = new Map<string, { channelId: string; threadId: string }>();
@@ -218,14 +225,15 @@ export function createChannels(
       throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
     }
     const credentials = JSON.parse(rawSecret) as Record<string, string>;
-    secretCache.set(
-      channel.id,
-      Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8),
-    );
+    const credSecrets = Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8);
+    secretCache.set(channel.id, credSecrets);
+    replaceSecretGroup(`channel:${channel.id}`, credSecrets);
 
     const driver = resolveDriver(channel);
     liveDrivers.set(channel.id, driver);
     try {
+      let driverReportedStatus: ChannelStatus | undefined;
+      let driverReportedError: string | undefined;
       const started = await driver.start(
         credentials,
         {
@@ -238,6 +246,8 @@ export function createChannels(
         {
           onStatus: (status, errorCode) => {
             if (liveDrivers.get(channel.id) !== driver) return;
+            driverReportedStatus = status;
+            driverReportedError = errorCode;
             updateStatus(channel.id, status, errorCode);
           },
           onMessage: (message) => handleInboundMessage(message),
@@ -247,7 +257,7 @@ export function createChannels(
           },
         },
       );
-      updateStatus(channel.id, 'connected', undefined, {
+      updateStatus(channel.id, driverReportedStatus ?? 'connected', driverReportedError, {
         ...(started.botIdentity ? { botIdentity: started.botIdentity } : {}),
       });
       void progressStream.sweepOrphanedPosts(channel.id, driver).catch(() => {
@@ -312,7 +322,7 @@ export function createChannels(
 
     // Notify driver ONLY after owner/allowlist authorization succeeds so unauthorized
     // senders can never persist context tokens, clear delivery errors, or trigger replies.
-    driver.onAuthorizedInbound?.(message.chatId, message.weixinContextToken);
+    driver.onAuthorizedInbound?.(message.chatId, message.weixinContextToken, message.messageId);
 
     const hasInboundMedia = Boolean(message.mediaRefs?.length);
     const groupReplyId = message.chatType === 'group' ? message.messageId : undefined;
@@ -338,16 +348,42 @@ export function createChannels(
       (normalizedText === EXPLICIT_STOP_COMMAND || (runningIds.length > 0 && ACTIVE_STOP_COMMANDS.has(normalizedText)))
     ) {
       if (runningIds.length > 0) {
-        for (const runId of runningIds) {
+        const authorizedIds = filterAuthorizedTextStopRuns({
+          runningIds,
+          senderId: message.senderId,
+          ownerUserId: latest.ownerUserId,
+          runRequesters,
+          getRunOriginSenderId: (rid) => {
+            const s = runs.get(rid)?.request.origin?.senderId;
+            return typeof s === 'string' ? s : undefined;
+          },
+        });
+        if (authorizedIds.length === 0) {
+          await sendChannelText(
+            driver,
+            message.chatId,
+            'Only the requester or channel owner can stop this task.',
+            groupReplyId,
+            message.threadId,
+          ).catch(() => {
+            /* Best-effort unauthorized stop reply. */
+          });
+          return;
+        }
+        for (const runId of authorizedIds) {
           stopHandledRuns.add(runId);
           runs.cancel(runId);
         }
         await sendChannelText(driver, message.chatId, 'Stopped active task.', groupReplyId, message.threadId).catch(
-          () => {},
+          () => {
+            /* Best-effort stop acknowledgement. */
+          },
         );
       } else {
         await sendChannelText(driver, message.chatId, 'No active task to stop.', groupReplyId, message.threadId).catch(
-          () => {},
+          () => {
+            /* Best-effort idle stop notice. */
+          },
         );
       }
       return;
@@ -459,22 +495,9 @@ export function createChannels(
         });
       }
 
-      const isOwner = message.senderId === latest.ownerUserId;
       const sessionKey = `channel:${channel.id}:${message.chatType}:${message.chatId}${message.threadId ? `:${message.threadId}` : ''}`;
       const sessionTitle = `${latest.name} · ${message.chatType === 'group' ? 'Group' : 'Direct'}`;
-      const origin: Data = {
-        kind: 'channel',
-        channelId: channel.id,
-        platform: channel.platform,
-        chatType: message.chatType,
-        chatId: message.chatId,
-        senderId: message.senderId,
-        isOwner,
-        replyToMessageId: message.messageId,
-        ...(message.threadId ? { threadId: message.threadId } : {}),
-        ...(latest.bindingEpoch ? { bindingEpoch: latest.bindingEpoch } : {}),
-        externalChat: true,
-      };
+      const origin = buildInboundChannelOrigin(latest, message);
 
       const promptText = message.text.trim()
         ? formatQuotedChannelPrompt(message)
@@ -533,6 +556,7 @@ export function createChannels(
       activeRunsByChat.set(chatKey, chatRuns);
     }
     chatRuns.add(submitted.runId);
+    runRequesters.set(submitted.runId, message.senderId);
 
     const liveSubmittedRun = typeof runs.get === 'function' ? runs.get(submitted.runId) : undefined;
     progressStream.registerRun({
@@ -574,6 +598,7 @@ export function createChannels(
         if (typingTimer) clearInterval(typingTimer);
         const canDeliver = sameOriginGuard.canDeliver(submitted.runId);
         sameOriginGuard.releaseRun(submitted.runId);
+        runRequesters.delete(submitted.runId);
         const handledByStop = stopHandledRuns.delete(submitted.runId);
         const runsSet = activeRunsByChat.get(chatKey);
         runsSet?.delete(submitted.runId);
@@ -581,6 +606,7 @@ export function createChannels(
 
         const activeDriver = liveDrivers.get(channel.id);
         if (!activeDriver) {
+          progressStream.releaseRun(submitted.runId, { keepPersistedPost: true });
           seenInbound.delete(dedupKey);
           return;
         }
@@ -641,7 +667,10 @@ export function createChannels(
           runId: settledRun.id,
           inboundMessageId: message.messageId,
         };
-        if (!deliveryTracker.claim(deliveryMeta)) return;
+        if (!deliveryTracker.claim(deliveryMeta)) {
+          progressStream.releaseRun(settledRun.id);
+          return;
+        }
         deliveryClaimed = true;
 
         const redactedFinalText = textToSend ? redactForChannel(channel.id, textToSend) : '';
@@ -700,6 +729,8 @@ export function createChannels(
       .catch(() => {
         if (typingTimer) clearInterval(typingTimer);
         sameOriginGuard.releaseRun(submitted.runId);
+        runRequesters.delete(submitted.runId);
+        progressStream.releaseRun(submitted.runId);
         stopHandledRuns.delete(submitted.runId);
         const runsSet = activeRunsByChat.get(chatKey);
         runsSet?.delete(submitted.runId);
@@ -900,7 +931,16 @@ export function createChannels(
           if (sent.messageId && driver.updateApprovalResult) {
             const resolved =
               live?.status === 'approved' ? 'approved' : live?.status === 'denied' ? 'denied' : 'expired';
-            void driver.updateApprovalResult(targetChatId, sent.messageId, resolved).catch(() => {});
+            void driver
+              .updateApprovalResult(
+                targetChatId,
+                sent.messageId,
+                resolved,
+                approvalThreadId ? { threadId: approvalThreadId } : undefined,
+              )
+              .catch(() => {
+                /* Best-effort approval card finalization. */
+              });
           }
           return;
         }
@@ -909,6 +949,7 @@ export function createChannels(
           attentionId: record.id,
           channelId: channel.id,
           chatId: targetChatId,
+          ...(approvalThreadId ? { threadId: approvalThreadId } : {}),
           messageId: sent.messageId,
           runId: run.id,
           groupOrigin: isGroup || !isOwnerDm,
@@ -944,7 +985,16 @@ export function createChannels(
       for (const binding of bindings) {
         const driver = liveDrivers.get(binding.channelId);
         if (binding.messageId && driver?.updateApprovalResult) {
-          void driver.updateApprovalResult(binding.chatId, binding.messageId, resolved).catch(() => {});
+          void driver
+            .updateApprovalResult(
+              binding.chatId,
+              binding.messageId,
+              resolved,
+              binding.threadId ? { threadId: binding.threadId } : undefined,
+            )
+            .catch(() => {
+              /* Best-effort settled approval card update. */
+            });
         }
         store.remove(cardsTable, binding.id);
       }
@@ -1109,7 +1159,8 @@ export function createChannels(
       let secretRef = previous?.secretRef;
       let secretNames = previous?.secretNames ?? [];
       if (replacingCredentials) {
-        const cleaned = parseChannelCredentials(platform, input.credentials);
+        const existingCredentials = await loadExistingChannelCredentials(secrets, previous?.secretRef);
+        const cleaned = parseChannelCredentials(platform, input.credentials, existingCredentials);
         if (!secrets) throw new HostError('CHANNEL_SECRET_UNAVAILABLE');
         secretRef = `channel-secret:${id()}`;
         secretNames = Object.keys(cleaned);
@@ -1235,13 +1286,10 @@ export function createChannels(
         weixinRuntimeStore.deleteChannelState(channel.id);
         weixinMediaCache.purgeChannel(channel.id);
       }
-      for (const root of store.list<{ id: string; channelId?: string }>(STORE_TABLES.channel_thread_roots)) {
-        if (root.channelId === channel.id || root.id.startsWith(`${channel.id}:`)) {
-          store.remove(STORE_TABLES.channel_thread_roots, root.id);
-        }
-      }
+      deleteChannelThreadRoots(store, channel.id);
       store.remove(table, channel.id);
       secretCache.delete(channel.id);
+      removeSecretGroup(`channel:${channel.id}`);
       if (channel.secretRef) await secrets?.remove(channel.secretRef).catch(() => {});
       return { id: channel.id };
     },
@@ -1346,24 +1394,7 @@ export function createChannels(
     fetchImpl: options?.weixinFetchImpl,
     qrPollTimeoutMs: options?.weixinQrPollTimeoutMs,
     renderQrDataUrl: options?.weixinRenderQrDataUrl,
-    getLocalTokens: async () => {
-      if (!secrets) return [];
-      const tokens: string[] = [];
-      for (const ch of store.list<ChannelRecord>(table)) {
-        if (ch.platform !== 'weixin' || !ch.secretRef) continue;
-        const raw = await secrets.get(ch.secretRef).catch(() => undefined);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as { botToken?: string };
-          if (typeof parsed.botToken === 'string' && parsed.botToken.trim()) {
-            tokens.push(parsed.botToken.trim());
-          }
-        } catch {
-          // Ignore malformed legacy entries.
-        }
-      }
-      return tokens.slice(-10);
-    },
+    getLocalTokens: () => collectWeixinLocalTokens(store, table, secrets),
     commitCredentials: async (commit) => {
       const existing = commit.channelId ? store.get<ChannelRecord>(table, commit.channelId) : undefined;
       const saved = (await handlers['channels.save']({

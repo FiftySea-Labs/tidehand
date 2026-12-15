@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import {
   type BaseMessage,
@@ -28,10 +28,22 @@ import type {
 } from './types';
 
 export const WECOM_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
+export const WECOM_MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 export const WECOM_STREAM_SAFE_TIMEOUT_MS = 165_000;
 export const WECOM_CARD_UPDATE_WINDOW_MS = 4_500;
 const WECOM_STREAM_MAX_UTF8_BYTES = 15_500;
 const WECOM_TEXT_MAX_CHARS = 3900;
+const WECOM_MAX_CHAT_FRAMES = 500;
+const WECOM_MAX_MSG_FRAMES = 200;
+const WECOM_MAX_ACTIVE_STREAMS = 200;
+const WECOM_MAX_APPROVAL_SPECS = 500;
+const WECOM_MAX_PENDING_CARD_EVENTS = 200;
+const WECOM_MAX_PENDING_INBOUND = 128;
+const WECOM_FRAME_TTL_MS = 10 * 60_000;
+const WECOM_ACTIVE_STREAM_TTL_MS = 30 * 60_000;
+const WECOM_APPROVAL_SPEC_TTL_MS = 60 * 60_000;
+const WECOM_CARD_EVENT_TTL_MS = 60_000;
+const WECOM_AIBOT_COS_HOST_RE = /^ww-aibot-[a-z0-9-]+\.cos\.[a-z0-9-]+\.myqcloud\.com$/u;
 
 type FetchFn = typeof fetch;
 
@@ -58,6 +70,7 @@ export interface WeComDriverOptions {
   fetchImpl?: FetchFn;
   wsClientFactory?: (opts: { botId: string; secret: string }) => WeComWsClientLike;
   streamSafeTimeoutMs?: number;
+  mediaDownloadTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -79,6 +92,165 @@ interface PendingCardEvent {
   frame: WsFrameHeaders;
   receivedAt: number;
   taskId: string;
+}
+
+interface StoredApprovalSpec {
+  spec: ApprovalCardSpec;
+  createdAt: number;
+}
+
+interface PendingInboundFrame {
+  chatId: string;
+  entry: PassiveInboundFrame;
+}
+
+/**
+ * Validates that an inbound WeCom AI Bot media URL uses HTTPS on an official
+ * WeCom / Tencent Cloud AI Bot media domain (blocking private IPs, HTTP, and
+ * arbitrary external SSRF targets).
+ */
+export function isAllowedWeComMediaUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'qyapi.weixin.qq.com' ||
+      host.endsWith('.weixin.qq.com') ||
+      host === 'qpic.cn' ||
+      host.endsWith('.qpic.cn') ||
+      WECOM_AIBOT_COS_HOST_RE.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decrypts a WeCom AI Bot media payload using AES-256-CBC with a 32-byte
+ * PKCS#7 padding block (IV = first 16 bytes of decoded AES key), matching the
+ * official `@wecom/aibot-node-sdk` wire format.
+ */
+export function decryptWeComMedia(encryptedBuffer: Buffer, aesKeyBase64: string): Buffer {
+  if (!encryptedBuffer || encryptedBuffer.byteLength === 0) {
+    throw new Error('WECOM_MEDIA_EMPTY');
+  }
+  const key = Buffer.from(aesKeyBase64.trim(), 'base64');
+  if (key.byteLength !== 32) {
+    throw new Error('WECOM_MEDIA_INVALID_AES_KEY');
+  }
+  const iv = key.subarray(0, 16);
+  const decipher = createDecipheriv('aes-256-cbc', key, iv);
+  decipher.setAutoPadding(false);
+  const decrypted = Buffer.concat([decipher.update(encryptedBuffer), decipher.final()]);
+  if (decrypted.byteLength === 0) {
+    throw new Error('WECOM_MEDIA_EMPTY');
+  }
+  const padLen = decrypted[decrypted.byteLength - 1]!;
+  if (padLen < 1 || padLen > 32 || padLen > decrypted.byteLength) {
+    throw new Error('WECOM_MEDIA_INVALID_PADDING');
+  }
+  for (let i = decrypted.byteLength - padLen; i < decrypted.byteLength; i += 1) {
+    if (decrypted[i] !== padLen) {
+      throw new Error('WECOM_MEDIA_INVALID_PADDING');
+    }
+  }
+  return decrypted.subarray(0, decrypted.byteLength - padLen);
+}
+
+function parseContentDispositionFilename(headerValue: string | null): string | undefined {
+  if (!headerValue) return undefined;
+  const utf8Match = /filename\*=UTF-8''([^;\s]+)/iu.exec(headerValue);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      return utf8Match[1];
+    }
+  }
+  const plainMatch = /filename="?([^";\s]+)"?/iu.exec(headerValue);
+  if (plainMatch?.[1]) {
+    try {
+      return decodeURIComponent(plainMatch[1]);
+    } catch {
+      return plainMatch[1];
+    }
+  }
+  return undefined;
+}
+
+async function readBoundedWeComResponse(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ ok: true; bytes: Buffer } | { ok: false; errorCode: string }> {
+  if (signal.aborted) return { ok: false, errorCode: 'WECOM_MEDIA_TIMEOUT' };
+  const rawLength = response.headers.get('content-length');
+  const contentLength = rawLength !== null ? Number(rawLength) : NaN;
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => {
+      // Best-effort cancel of oversized WeCom media response.
+    });
+    return { ok: false, errorCode: 'WECOM_MEDIA_TOO_LARGE' };
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) return { ok: false, errorCode: 'WECOM_MEDIA_TOO_LARGE' };
+    if (buf.byteLength === 0) return { ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED' };
+    return { ok: true, bytes: buf };
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      if (signal.aborted) {
+        await reader.cancel().catch(() => {
+          // Best-effort cancel on timeout.
+        });
+        return { ok: false, errorCode: 'WECOM_MEDIA_TIMEOUT' };
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {
+          // Best-effort cancel when streaming byte cap is exceeded.
+        });
+        return { ok: false, errorCode: 'WECOM_MEDIA_TOO_LARGE' };
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch {
+    if (signal.aborted) return { ok: false, errorCode: 'WECOM_MEDIA_TIMEOUT' };
+    return { ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED' };
+  }
+  if (total === 0) return { ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED' };
+  return { ok: true, bytes: Buffer.concat(chunks, total) };
+}
+
+function setBoundedMap<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number,
+  isExpired?: (entry: V) => boolean,
+): void {
+  if (isExpired) {
+    for (const [existingKey, existingValue] of map.entries()) {
+      if (isExpired(existingValue)) map.delete(existingKey);
+    }
+  }
+  map.delete(key);
+  while (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, value);
 }
 
 const SILENT_WECOM_LOGGER = {
@@ -225,17 +397,20 @@ export class WeComChannelDriver implements ChannelDriver {
   private mode: 'ws' | 'webhook' = 'webhook';
   private webhookUrl = '';
   private botId = '';
+  private secret = '';
   private wsClient?: WeComWsClientLike;
   private callbacks?: ChannelDriverCallbacks;
   private readonly fetchImpl: FetchFn;
   private readonly wsClientFactory?: WeComDriverOptions['wsClientFactory'];
   private readonly streamSafeTimeoutMs: number;
+  private readonly mediaDownloadTimeoutMs: number;
   private readonly now: () => number;
 
   private readonly latestFrameByChat = new Map<string, PassiveInboundFrame>();
   private readonly frameByMessageId = new Map<string, PassiveInboundFrame>();
+  private readonly pendingInboundFrames = new Map<string, PendingInboundFrame>();
   private readonly activeStreams = new Map<string, ActiveWeComStream>();
-  private readonly approvalSpecs = new Map<string, ApprovalCardSpec>();
+  private readonly approvalSpecs = new Map<string, StoredApprovalSpec>();
   private readonly pendingCardEvents = new Map<string, PendingCardEvent>();
 
   constructor(
@@ -245,6 +420,7 @@ export class WeComChannelDriver implements ChannelDriver {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.wsClientFactory = options.wsClientFactory;
     this.streamSafeTimeoutMs = options.streamSafeTimeoutMs ?? WECOM_STREAM_SAFE_TIMEOUT_MS;
+    this.mediaDownloadTimeoutMs = options.mediaDownloadTimeoutMs ?? WECOM_MEDIA_DOWNLOAD_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -264,6 +440,44 @@ export class WeComChannelDriver implements ChannelDriver {
     return this.mode === 'ws';
   }
 
+  private attachWsListeners(client: WeComWsClientLike, callbacks: ChannelDriverCallbacks): void {
+    client.on('authenticated', () => {
+      if (this.wsClient !== client) return;
+      callbacks.onStatus('connected');
+    });
+    client.on('disconnected', () => {
+      if (this.wsClient !== client) return;
+      callbacks.onStatus('connecting');
+    });
+    client.on('error', (err: unknown) => {
+      if (this.wsClient !== client) return;
+      const code =
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err as { code?: unknown }).code === 'WS_AUTH_FAILURE_EXHAUSTED'
+          ? 'CHANNEL_INVALID_TOKEN'
+          : 'CHANNEL_NETWORK_ERROR';
+      callbacks.onStatus('error', code);
+    });
+    client.on('event.disconnected_event', () => {
+      if (this.wsClient !== client) return;
+      callbacks.onStatus('conflict', 'CHANNEL_CONFLICT');
+    });
+    client.on('message', (rawFrame: unknown) => {
+      if (this.wsClient !== client) return;
+      void this.handleInboundFrame(rawFrame as WsFrame<BaseMessage>).catch(() => {
+        // Best-effort inbound WeCom message dispatch.
+      });
+    });
+    client.on('event.template_card_event', (rawFrame: unknown) => {
+      if (this.wsClient !== client) return;
+      void this.handleTemplateCardEvent(rawFrame as WsFrame<EventMessage>).catch(() => {
+        // Best-effort WeCom template_card_event dispatch.
+      });
+    });
+  }
+
   async start(
     credentials: Record<string, string>,
     _config: { feishuDomain?: FeishuDomainKind },
@@ -278,48 +492,14 @@ export class WeComChannelDriver implements ChannelDriver {
     if (botId && secret) {
       this.mode = 'ws';
       this.botId = botId;
+      this.secret = secret;
       callbacks.onStatus('connecting');
 
       const client: WeComWsClientLike = this.wsClientFactory
         ? this.wsClientFactory({ botId, secret })
         : (new WSClient({ botId, secret, logger: SILENT_WECOM_LOGGER }) as unknown as WeComWsClientLike);
       this.wsClient = client;
-
-      client.on('authenticated', () => {
-        if (this.wsClient !== client) return;
-        callbacks.onStatus('connected');
-      });
-      client.on('disconnected', () => {
-        if (this.wsClient !== client) return;
-        callbacks.onStatus('connecting');
-      });
-      client.on('error', (err: unknown) => {
-        if (this.wsClient !== client) return;
-        const code =
-          err &&
-          typeof err === 'object' &&
-          'code' in err &&
-          (err as { code?: unknown }).code === 'WS_AUTH_FAILURE_EXHAUSTED'
-            ? 'CHANNEL_INVALID_TOKEN'
-            : 'CHANNEL_NETWORK_ERROR';
-        callbacks.onStatus('error', code);
-      });
-      client.on('event.disconnected_event', () => {
-        if (this.wsClient !== client) return;
-        callbacks.onStatus('conflict', 'CHANNEL_CONFLICT');
-      });
-      client.on('message', (rawFrame: unknown) => {
-        if (this.wsClient !== client) return;
-        void this.handleInboundFrame(rawFrame as WsFrame<BaseMessage>).catch(() => {
-          // Best-effort inbound WeCom message dispatch.
-        });
-      });
-      client.on('event.template_card_event', (rawFrame: unknown) => {
-        if (this.wsClient !== client) return;
-        void this.handleTemplateCardEvent(rawFrame as WsFrame<EventMessage>).catch(() => {
-          // Best-effort WeCom template_card_event dispatch.
-        });
-      });
+      this.attachWsListeners(client, callbacks);
 
       client.connect();
       return {
@@ -340,18 +520,46 @@ export class WeComChannelDriver implements ChannelDriver {
     return { botIdentity: { id: 'wecom-robot', name: 'WeCom Robot' } };
   }
 
-  private rememberInboundFrame(chatId: string, messageId: string, frame: WsFrameHeaders): void {
-    const entry: PassiveInboundFrame = {
-      frame: { headers: { ...frame.headers } },
-      receivedAt: this.now(),
-      messageId,
-    };
-    this.latestFrameByChat.set(chatId, entry);
-    this.frameByMessageId.set(messageId, entry);
-    if (this.frameByMessageId.size > 200) {
-      const oldest = this.frameByMessageId.keys().next().value;
-      if (oldest) this.frameByMessageId.delete(oldest);
+  triggerReconnect(): void {
+    if (this.mode !== 'ws' || !this.botId || !this.secret || !this.callbacks) return;
+    const prev = this.wsClient;
+    if (prev) {
+      try {
+        prev.disconnect();
+      } catch {
+        // Ignore disconnect errors on stale WeCom WS client.
+      }
     }
+    this.callbacks.onStatus('connecting');
+    const client: WeComWsClientLike = this.wsClientFactory
+      ? this.wsClientFactory({ botId: this.botId, secret: this.secret })
+      : (new WSClient({
+          botId: this.botId,
+          secret: this.secret,
+          logger: SILENT_WECOM_LOGGER,
+        }) as unknown as WeComWsClientLike);
+    this.wsClient = client;
+    this.attachWsListeners(client, this.callbacks);
+    client.connect();
+  }
+
+  private rememberInboundFrame(chatId: string, entry: PassiveInboundFrame): void {
+    const nowMs = this.now();
+    const expired = (item: PassiveInboundFrame) => nowMs - item.receivedAt > WECOM_FRAME_TTL_MS;
+    setBoundedMap(this.latestFrameByChat, chatId, entry, WECOM_MAX_CHAT_FRAMES, expired);
+    setBoundedMap(this.frameByMessageId, entry.messageId, entry, WECOM_MAX_MSG_FRAMES, expired);
+  }
+
+  /**
+   * Commits a pending inbound passive frame ONLY after the channel orchestrator
+   * confirms the sender passed owner/allowlist authorization.
+   */
+  onAuthorizedInbound(chatId: string, _contextToken?: string, messageId?: string): void {
+    if (!messageId) return;
+    const pending = this.pendingInboundFrames.get(messageId);
+    if (!pending) return;
+    this.pendingInboundFrames.delete(messageId);
+    this.rememberInboundFrame(chatId || pending.chatId, pending.entry);
   }
 
   private async handleInboundFrame(frame: WsFrame<BaseMessage>): Promise<void> {
@@ -360,7 +568,11 @@ export class WeComChannelDriver implements ChannelDriver {
     const isGroup = body.chattype === 'group';
     const chatId = isGroup ? body.chatid || body.from.userid : body.from.userid;
     const senderId = body.from.userid;
-    this.rememberInboundFrame(chatId, body.msgid, frame);
+    const stagedFrame: PassiveInboundFrame = {
+      frame: { headers: { ...frame.headers } },
+      receivedAt: this.now(),
+      messageId: body.msgid,
+    };
 
     let text = '';
     const mediaRefs: InboundChannelMediaRef[] = [];
@@ -414,19 +626,24 @@ export class WeComChannelDriver implements ChannelDriver {
     if (!text && mediaRefs.length === 0 && unsupportedMediaKinds.length === 0) return;
 
     const quote = extractWeComQuote(body);
-    await this.callbacks?.onMessage({
-      channelId: this.channelId,
-      platform: 'wecom',
-      messageId: body.msgid,
-      chatId,
-      chatType: isGroup ? 'group' : 'dm',
-      senderId,
-      text,
-      mentionedBot: true,
-      ...(quote ? { quote } : {}),
-      ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
-      ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
-    });
+    setBoundedMap(this.pendingInboundFrames, body.msgid, { chatId, entry: stagedFrame }, WECOM_MAX_PENDING_INBOUND);
+    try {
+      await this.callbacks?.onMessage({
+        channelId: this.channelId,
+        platform: 'wecom',
+        messageId: body.msgid,
+        chatId,
+        chatType: isGroup ? 'group' : 'dm',
+        senderId,
+        text,
+        mentionedBot: true,
+        ...(quote ? { quote } : {}),
+        ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
+        ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
+      });
+    } finally {
+      this.pendingInboundFrames.delete(body.msgid);
+    }
   }
 
   private async handleTemplateCardEvent(frame: WsFrame<EventMessage>): Promise<void> {
@@ -459,11 +676,10 @@ export class WeComChannelDriver implements ChannelDriver {
         ephemeralText &&
         !/only the requester/iu.test(ephemeralText)
       ) {
-        await this.wsClient
-          .updateTemplateCard(frame, buildWeComStopCard(stopToken, ephemeralText), [operatorUserId])
-          .catch(() => {
-            // Best-effort template card status update within 4.5s window.
-          });
+        // Omit userids so authorized Stop updates the card for all members in group chats too.
+        await this.wsClient.updateTemplateCard(frame, buildWeComStopCard(stopToken, ephemeralText)).catch(() => {
+          // Best-effort template card status update within 4.5s window.
+        });
       }
       return;
     }
@@ -471,11 +687,18 @@ export class WeComChannelDriver implements ChannelDriver {
     const approvalMatch = /^tidehand:(allow_session|allow|deny):([A-Za-z0-9_-]+)$/.exec(eventKey);
     if (approvalMatch) {
       const attentionId = approvalMatch[2]!;
-      this.pendingCardEvents.set(attentionId, {
-        frame: { headers: { ...frame.headers } },
-        receivedAt: this.now(),
-        taskId: event?.task_id ?? attentionId,
-      });
+      const nowMs = this.now();
+      setBoundedMap(
+        this.pendingCardEvents,
+        attentionId,
+        {
+          frame: { headers: { ...frame.headers } },
+          receivedAt: nowMs,
+          taskId: event?.task_id ?? attentionId,
+        },
+        WECOM_MAX_PENDING_CARD_EVENTS,
+        (item) => nowMs - item.receivedAt > WECOM_CARD_EVENT_TTL_MS,
+      );
       await this.callbacks?.onAction({
         channelId: this.channelId,
         platform: 'wecom',
@@ -500,8 +723,10 @@ export class WeComChannelDriver implements ChannelDriver {
     }
     this.webhookUrl = '';
     this.botId = '';
+    this.secret = '';
     this.latestFrameByChat.clear();
     this.frameByMessageId.clear();
+    this.pendingInboundFrames.clear();
     this.activeStreams.clear();
     this.approvalSpecs.clear();
     this.pendingCardEvents.clear();
@@ -536,12 +761,12 @@ export class WeComChannelDriver implements ChannelDriver {
   async createProgressPost(
     chatId: string,
     text: string,
-    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+    options?: { replyToMessageId?: string; inboundMessageId?: string; threadId?: string; stopToken?: string },
   ): Promise<ProgressPostHandle> {
     if (this.mode !== 'ws' || !this.wsClient) return {};
+    const messageKey = options?.inboundMessageId || options?.replyToMessageId;
     const inbound =
-      (options?.replyToMessageId ? this.frameByMessageId.get(options.replyToMessageId) : undefined) ??
-      this.latestFrameByChat.get(chatId);
+      (messageKey ? this.frameByMessageId.get(messageKey) : undefined) ?? this.latestFrameByChat.get(chatId);
     if (!inbound || this.now() - inbound.receivedAt >= this.streamSafeTimeoutMs) {
       return {};
     }
@@ -556,13 +781,20 @@ export class WeComChannelDriver implements ChannelDriver {
       await this.wsClient.replyStream(inbound.frame, streamId, preview, false);
     }
 
-    this.activeStreams.set(streamId, {
+    const nowMs = this.now();
+    setBoundedMap(
+      this.activeStreams,
       streamId,
-      chatId,
-      frame: inbound.frame,
-      startedAt: inbound.receivedAt,
-      switchedToActive: false,
-    });
+      {
+        streamId,
+        chatId,
+        frame: inbound.frame,
+        startedAt: inbound.receivedAt,
+        switchedToActive: false,
+      },
+      WECOM_MAX_ACTIVE_STREAMS,
+      (item) => nowMs - item.startedAt > WECOM_ACTIVE_STREAM_TTL_MS,
+    );
     return { streamId };
   }
 
@@ -570,7 +802,7 @@ export class WeComChannelDriver implements ChannelDriver {
     chatId: string,
     handle: ProgressPostHandle,
     text: string,
-    options?: { stopToken?: string; final?: boolean },
+    options?: { stopToken?: string; final?: boolean; threadId?: string },
   ): Promise<void> {
     if (this.mode !== 'ws' || !this.wsClient) return;
     const streamId = handle.streamId;
@@ -592,15 +824,24 @@ export class WeComChannelDriver implements ChannelDriver {
       if (!active.switchedToActive) {
         active.switchedToActive = true;
         // Close the passive stream safely before WeCom's 3-minute hard window expires.
-        await this.wsClient
-          .replyStream(active.frame, active.streamId, isFinal ? clamped : `${clamped}\n\n_(Continuing…)_`, true)
-          .catch(() => {
-            // Best-effort passive stream close before switching to active sendMessage.
-          });
+        let passiveClosed = false;
+        try {
+          await this.wsClient.replyStream(
+            active.frame,
+            active.streamId,
+            isFinal ? clamped : `${clamped}\n\n_(Continuing…)_`,
+            true,
+          );
+          passiveClosed = true;
+        } catch {
+          // Best-effort passive stream close before switching to active sendMessage.
+        }
         if (isFinal) {
           this.activeStreams.delete(active.streamId);
-          // Also deliver via active sendMessage in case the passive close was close to expiry.
-          await this.sendText(chatId, text);
+          // Only fall back to active sendMessage if passive replyStream failed or truncated.
+          if (!passiveClosed || clamped !== (text || 'Working…')) {
+            await this.sendText(chatId, text);
+          }
         }
         return;
       }
@@ -647,31 +888,60 @@ export class WeComChannelDriver implements ChannelDriver {
     for (const ref of capped) {
       const fallbackName = ref.kind === 'image' ? 'image.png' : 'file';
       const url = typeof ref.downloadUrl === 'string' ? ref.downloadUrl.trim() : '';
-      if (!url) {
+      if (!url || !isAllowedWeComMediaUrl(url)) {
         results.push({ ok: false, errorCode: 'WECOM_MEDIA_INVALID_URL', fileName: ref.fileName });
         continue;
       }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.mediaDownloadTimeoutMs);
+      timer.unref?.();
       try {
-        const downloaded = await this.wsClient.downloadFile(url, ref.aesKeyBase64);
-        if (!downloaded?.buffer || downloaded.buffer.byteLength === 0) {
+        const res = await this.fetchImpl(url, {
+          method: 'GET',
+          redirect: 'error',
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {
+            // Best-effort cancel of failed WeCom media response.
+          });
           results.push({ ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED', fileName: ref.fileName });
           continue;
         }
-        if (downloaded.buffer.byteLength > WECOM_MEDIA_MAX_BYTES) {
+        // Allow up to 32 bytes PKCS#7 ciphertext padding when an AES key is present.
+        const streamLimit = ref.aesKeyBase64 ? WECOM_MEDIA_MAX_BYTES + 32 : WECOM_MEDIA_MAX_BYTES;
+        const payload = await readBoundedWeComResponse(res, streamLimit, controller.signal);
+        if (!payload.ok) {
+          results.push({ ok: false, errorCode: payload.errorCode, fileName: ref.fileName });
+          continue;
+        }
+        const bytes = ref.aesKeyBase64 ? decryptWeComMedia(payload.bytes, ref.aesKeyBase64) : payload.bytes;
+        if (bytes.byteLength === 0) {
+          results.push({ ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED', fileName: ref.fileName });
+          continue;
+        }
+        if (bytes.byteLength > WECOM_MEDIA_MAX_BYTES) {
           results.push({ ok: false, errorCode: 'WECOM_MEDIA_TOO_LARGE', fileName: ref.fileName });
           continue;
         }
-        const fileName = sanitizeWeComFileName(downloaded.filename ?? ref.fileName, fallbackName);
+        const headerFilename = parseContentDispositionFilename(res.headers.get('content-disposition'));
+        const fileName = sanitizeWeComFileName(headerFilename ?? ref.fileName, fallbackName);
         const mimeType = inferWeComMimeType(fileName, ref.kind === 'image');
         results.push({
           ok: true,
-          bytes: downloaded.buffer,
+          bytes,
           fileName,
           mimeType,
           isImage: ref.kind === 'image' || mimeType.startsWith('image/'),
         });
       } catch {
-        results.push({ ok: false, errorCode: 'WECOM_MEDIA_DOWNLOAD_FAILED', fileName: ref.fileName });
+        results.push({
+          ok: false,
+          errorCode: controller.signal.aborted ? 'WECOM_MEDIA_TIMEOUT' : 'WECOM_MEDIA_DOWNLOAD_FAILED',
+          fileName: ref.fileName,
+        });
+      } finally {
+        clearTimeout(timer);
       }
     }
     return results;
@@ -679,7 +949,14 @@ export class WeComChannelDriver implements ChannelDriver {
 
   async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
     if (this.mode === 'ws' && this.wsClient) {
-      this.approvalSpecs.set(spec.attentionId, spec);
+      const nowMs = this.now();
+      setBoundedMap(
+        this.approvalSpecs,
+        spec.attentionId,
+        { spec, createdAt: nowMs },
+        WECOM_MAX_APPROVAL_SPECS,
+        (item) => nowMs - item.createdAt > WECOM_APPROVAL_SPEC_TTL_MS,
+      );
       const card = buildWeComApprovalCard(spec);
       await this.wsClient.sendMessage(chatId, {
         msgtype: 'template_card',
@@ -697,7 +974,7 @@ export class WeComChannelDriver implements ChannelDriver {
     resolved: 'approved' | 'denied' | 'expired',
   ): Promise<void> {
     if (this.mode !== 'ws' || !this.wsClient) return;
-    const spec = this.approvalSpecs.get(messageId) ?? {
+    const spec = this.approvalSpecs.get(messageId)?.spec ?? {
       attentionId: messageId,
       title: 'Approval',
       summary: '',

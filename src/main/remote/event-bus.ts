@@ -13,6 +13,7 @@ import { createLogger } from '../diagnostics/logger';
 import {
   canAccessGroupSession,
   canAccessSession,
+  canPolicyAccessRunMemory,
   createRemoteAclEnforcer,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
@@ -20,9 +21,11 @@ import {
   getGroupGrantMode,
   isBotReadable,
   isGroupReadable,
+  isMemoryStepLike,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
+  redactMemoryStepRecord,
   type RemoteAclStore,
   resolveRunAccess,
   resolveRunPrincipalId,
@@ -393,15 +396,21 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       outboundPayload = { ...outboundPayload, status: candidateStatus };
     }
 
+    let redactedMemoryOutboundPayload: Record<string, unknown> | undefined;
+    const isMemoryStepEvent = mappedType === 'run.step' && isMemoryStepLike(outboundPayload);
+
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
-      if (options?.store) {
-        const policy = resolvePolicyForDevice(deviceId);
-        if (policy && !isOwnerPolicy(policy)) {
-          const rec = getRunRecord();
-          if (rec && !resolveRunAccess(options.store, policy, rec).readable) {
-            continue;
-          }
+      let payloadToSend = outboundPayload;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        const rec = getRunRecord();
+        if (options?.store && rec && !resolveRunAccess(options.store, policy, rec).readable) {
+          continue;
+        }
+        if (isMemoryStepEvent && !canPolicyAccessRunMemory(policy, rec)) {
+          redactedMemoryOutboundPayload ??= redactMemoryStepRecord(outboundPayload);
+          payloadToSend = redactedMemoryOutboundPayload;
         }
       }
       if (isTextDelta && typeof sanitizedPayload.text === 'string') {
@@ -438,7 +447,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         topic,
         seq,
         type: mappedType,
-        payload: outboundPayload,
+        payload: payloadToSend,
       });
       // Reclaim terminal `run:<id>` topic slot immediately after delivering `run.settled`
       // so long-lived mobile sessions never exhaust `MAX_TOPICS_PER_DEVICE`.

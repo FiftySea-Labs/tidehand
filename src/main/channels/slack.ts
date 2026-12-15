@@ -3,6 +3,7 @@ import { extname } from 'node:path';
 import WebSocket from 'ws';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
+import { fetchJsonWithRateLimitRetry } from './http-retry';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -41,6 +42,7 @@ export interface SlackDriverOptions {
   mediaDownloadTimeoutMs?: number;
   retryBaseMs?: number;
   retryMaxMs?: number;
+  rateLimitSleepImpl?: (ms: number) => Promise<void>;
 }
 
 interface SlackFileItem {
@@ -247,6 +249,7 @@ export class SlackChannelDriver implements ChannelDriver {
   private readonly wsFactory: (url: string) => SlackSocketLike;
   private readonly mediaDownloadTimeoutMs: number;
   private readonly retry: ConnectionRetry;
+  private readonly rateLimitSleepImpl?: (ms: number) => Promise<void>;
   private socket?: SlackSocketLike;
   private callbacks?: ChannelDriverCallbacks;
   private running = false;
@@ -261,6 +264,7 @@ export class SlackChannelDriver implements ChannelDriver {
     this.wsFactory = options.wsFactory ?? ((url) => new WebSocket(url));
     this.mediaDownloadTimeoutMs = options.mediaDownloadTimeoutMs ?? SLACK_MEDIA_DOWNLOAD_TIMEOUT_MS;
     this.retry = new ConnectionRetry(options.retryBaseMs, options.retryMaxMs);
+    this.rateLimitSleepImpl = options.rateLimitSleepImpl;
   }
 
   private async apiPost<T extends { ok?: boolean; error?: string }>(
@@ -268,21 +272,25 @@ export class SlackChannelDriver implements ChannelDriver {
     body: Record<string, unknown>,
     token = this.botToken,
   ): Promise<T> {
-    const res = await this.fetchImpl(`${this.apiBase}/${method}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json; charset=utf-8',
+    const { res, data } = await fetchJsonWithRateLimitRetry<T>(
+      this.fetchImpl,
+      `${this.apiBase}/${method}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
-    const data = (await res.json()) as T;
-    if (!res.ok || !data.ok) {
-      const errCode = data.error ?? `http_${res.status}`;
+      { sleep: this.rateLimitSleepImpl },
+    );
+    if (!res.ok || !data?.ok) {
+      const errCode = data?.error ?? `http_${res.status}`;
       if (errCode === 'invalid_auth' || errCode === 'token_revoked' || errCode === 'not_authed') {
         throw new HostError('CHANNEL_INVALID_TOKEN', { detail: errCode });
       }
-      throw new Error(data.error ?? `Slack ${method} failed (${res.status})`);
+      throw new Error(data?.error ?? `Slack ${method} failed (${res.status})`);
     }
     return data;
   }
@@ -305,23 +313,27 @@ export class SlackChannelDriver implements ChannelDriver {
     this.running = true;
     this.retry.arm();
 
-    const authRes = await this.fetchImpl(`${this.apiBase}/auth.test`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.botToken}`,
-        'Content-Type': 'application/json; charset=utf-8',
-      },
-    });
-    const data = (await authRes.json()) as {
+    const { res: authRes, data } = await fetchJsonWithRateLimitRetry<{
       ok?: boolean;
       user_id?: string;
       user?: string;
       bot_id?: string;
       error?: string;
-    };
-    if (!authRes.ok || !data.ok) {
+    }>(
+      this.fetchImpl,
+      `${this.apiBase}/auth.test`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.botToken}`,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      },
+      { sleep: this.rateLimitSleepImpl },
+    );
+    if (!authRes.ok || !data?.ok) {
       callbacks.onStatus('error', 'CHANNEL_AUTH_FAILED');
-      throw new Error(data.error ?? `Slack auth.test failed (${authRes.status})`);
+      throw new Error(data?.error ?? `Slack auth.test failed (${authRes.status})`);
     }
     this.botUserId = data.user_id ?? '';
     const botIdentity: ChannelBotIdentity = {

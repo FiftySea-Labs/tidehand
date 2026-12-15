@@ -2,6 +2,7 @@ import { extname } from 'node:path';
 import WebSocket from 'ws';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
+import { fetchJsonWithRateLimitRetry } from './http-retry';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -39,6 +40,7 @@ type FetchFn = typeof fetch;
 export interface DiscordSocketLike {
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  terminate?(): void;
   on(event: 'open', listener: () => void): unknown;
   on(event: 'message', listener: (data: unknown) => void): unknown;
   on(event: 'close', listener: (code: number, reason: Buffer) => void): unknown;
@@ -53,6 +55,7 @@ export interface DiscordDriverOptions {
   retryBaseMs?: number;
   retryMaxMs?: number;
   heartbeatJitterFactor?: number;
+  rateLimitSleepImpl?: (ms: number) => Promise<void>;
 }
 
 interface DiscordGatewayPayload {
@@ -216,6 +219,7 @@ export class DiscordChannelDriver implements ChannelDriver {
   private readonly mediaDownloadTimeoutMs: number;
   private readonly retry: ConnectionRetry;
   private readonly heartbeatJitterFactor?: number;
+  private readonly rateLimitSleepImpl?: (ms: number) => Promise<void>;
   private callbacks?: ChannelDriverCallbacks;
   private socket?: DiscordSocketLike;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
@@ -239,6 +243,16 @@ export class DiscordChannelDriver implements ChannelDriver {
     this.mediaDownloadTimeoutMs = options.mediaDownloadTimeoutMs ?? DISCORD_MEDIA_DOWNLOAD_TIMEOUT_MS;
     this.retry = new ConnectionRetry(options.retryBaseMs, options.retryMaxMs);
     this.heartbeatJitterFactor = options.heartbeatJitterFactor;
+    this.rateLimitSleepImpl = options.rateLimitSleepImpl;
+  }
+
+  private restRequest<T = Record<string, unknown>>(
+    path: string,
+    initOrFactory: RequestInit | (() => RequestInit),
+  ): Promise<{ res: Response; data: T | null }> {
+    return fetchJsonWithRateLimitRetry<T>(this.fetchImpl, `${this.apiBase}${path}`, initOrFactory, {
+      sleep: this.rateLimitSleepImpl,
+    });
   }
 
   private clearHeartbeat(): void {
@@ -275,12 +289,14 @@ export class DiscordChannelDriver implements ChannelDriver {
     this.intents = DISCORD_INTENTS_FULL;
     this.retry.arm();
 
-    const res = await this.fetchImpl(`${this.apiBase}/users/@me`, {
-      method: 'GET',
-      headers: { Authorization: `Bot ${this.botToken}` },
-    });
-    const data = (await res.json()) as { id?: string; username?: string; global_name?: string };
-    if (!res.ok || !data.id) {
+    const { res, data } = await this.restRequest<{ id?: string; username?: string; global_name?: string }>(
+      '/users/@me',
+      {
+        method: 'GET',
+        headers: { Authorization: `Bot ${this.botToken}` },
+      },
+    );
+    if (!res.ok || !data?.id) {
       const code = res.status === 401 ? 'CHANNEL_INVALID_TOKEN' : 'CHANNEL_AUTH_FAILED';
       callbacks.onStatus('error', code);
       throw new HostError(code);
@@ -293,7 +309,7 @@ export class DiscordChannelDriver implements ChannelDriver {
 
     // Query Discord Gateway URL; if a minimal REST-only test mock omits `url`, stay connected in REST mode.
     try {
-      const gwRes = await this.fetchImpl(`${this.apiBase}/gateway/bot`, {
+      const { res: gwRes, data: gwData } = await this.restRequest<{ url?: string }>('/gateway/bot', {
         method: 'GET',
         headers: { Authorization: `Bot ${this.botToken}` },
       });
@@ -302,8 +318,7 @@ export class DiscordChannelDriver implements ChannelDriver {
         throw new HostError('CHANNEL_INVALID_TOKEN');
       }
       if (gwRes.ok) {
-        const gwData = (await gwRes.json()) as { url?: string };
-        if (typeof gwData.url === 'string' && /^wss?:\/\//iu.test(gwData.url.trim())) {
+        if (typeof gwData?.url === 'string' && /^wss?:\/\//iu.test(gwData.url.trim())) {
           this.gatewayUrl = gwData.url.trim();
           callbacks.onStatus('connecting');
           const gen = ++this.generation;
@@ -433,6 +448,13 @@ export class DiscordChannelDriver implements ChannelDriver {
         this.callbacks?.onStatus('error', 'CHANNEL_INVALID_TOKEN');
         return;
       }
+      if (code === 4010 || code === 4011 || code === 4012 || code === 4013) {
+        // Fatal Discord Gateway configuration/intent error: stop reconnecting.
+        this.running = false;
+        this.clearSession();
+        this.callbacks?.onStatus('error', code === 4013 ? 'CHANNEL_INTENT_DISALLOWED' : 'CHANNEL_CONFIG_ERROR');
+        return;
+      }
       if (code === 4014) {
         // Disallowed intents: gracefully downgrade by dropping MessageContent intent once.
         if (this.intents !== DISCORD_INTENTS_FALLBACK) {
@@ -465,11 +487,19 @@ export class DiscordChannelDriver implements ChannelDriver {
     const sendBeat = () => {
       if (!this.running || this.generation !== gen || this.socket !== ws) return;
       if (!this.heartbeatAcked) {
-        // Zombie connection detected: close so reconnect/resume kicks in.
+        // Zombie connection detected: force-terminate TCP socket before falling back to close.
         try {
-          ws.close(4000, 'heartbeat_timeout');
+          if (typeof ws.terminate === 'function') {
+            ws.terminate();
+          } else {
+            ws.close(4000, 'heartbeat_timeout');
+          }
         } catch {
-          // Ignore close errors on zombie socket.
+          try {
+            ws.close(4000, 'heartbeat_timeout');
+          } catch {
+            // Ignore close errors on zombie socket.
+          }
         }
         return;
       }
@@ -702,22 +732,24 @@ export class DiscordChannelDriver implements ChannelDriver {
     const chunks = parts.length > 0 ? parts : [text.slice(0, DISCORD_TEXT_MAX_CHARS)];
     let lastId: string | undefined;
     for (const chunk of chunks) {
-      const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(targetChannelId)}/messages`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bot ${this.botToken}`,
-          'Content-Type': 'application/json',
+      const { res, data } = await this.restRequest<{ id?: string }>(
+        `/channels/${encodeURIComponent(targetChannelId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bot ${this.botToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            content: chunk,
+            ...(replyToMessageId && !lastId && !options?.threadId
+              ? { message_reference: { message_id: replyToMessageId } }
+              : {}),
+          }),
         },
-        body: JSON.stringify({
-          content: chunk,
-          ...(replyToMessageId && !lastId && !options?.threadId
-            ? { message_reference: { message_id: replyToMessageId } }
-            : {}),
-        }),
-      });
-      const data = (await res.json()) as { id?: string };
+      );
       if (!res.ok) throw new Error(`Discord send failed (${res.status})`);
-      lastId = data.id;
+      lastId = data?.id;
     }
     return { messageId: lastId };
   }
@@ -725,47 +757,53 @@ export class DiscordChannelDriver implements ChannelDriver {
   async createProgressPost(
     chatId: string,
     text: string,
-    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+    options?: { replyToMessageId?: string; inboundMessageId?: string; threadId?: string; stopToken?: string },
   ): Promise<ProgressPostHandle> {
     const targetChannelId = options?.threadId || chatId;
-    const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(targetChannelId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${this.botToken}`,
-        'Content-Type': 'application/json',
+    const { res, data } = await this.restRequest<{ id?: string }>(
+      `/channels/${encodeURIComponent(targetChannelId)}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${this.botToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          content: (text || 'Working…').slice(0, DISCORD_TEXT_MAX_CHARS),
+          ...(options?.replyToMessageId && !options?.threadId
+            ? { message_reference: { message_id: options.replyToMessageId } }
+            : {}),
+          ...(options?.stopToken
+            ? {
+                components: [
+                  {
+                    type: 1,
+                    components: [{ type: 2, style: 4, label: 'Stop', custom_id: `tidehand:stop:${options.stopToken}` }],
+                  },
+                ],
+              }
+            : {}),
+        }),
       },
-      body: JSON.stringify({
-        content: (text || 'Working…').slice(0, DISCORD_TEXT_MAX_CHARS),
-        ...(options?.replyToMessageId && !options?.threadId
-          ? { message_reference: { message_id: options.replyToMessageId } }
-          : {}),
-        ...(options?.stopToken
-          ? {
-              components: [
-                {
-                  type: 1,
-                  components: [{ type: 2, style: 4, label: 'Stop', custom_id: `tidehand:stop:${options.stopToken}` }],
-                },
-              ],
-            }
-          : {}),
-      }),
-    });
-    const data = (await res.json()) as { id?: string };
+    );
     if (!res.ok) throw new Error(`Discord progress post failed (${res.status})`);
-    return { messageId: data.id };
+    return {
+      messageId: data?.id,
+      ...(options?.threadId ? { threadId: options.threadId } : {}),
+    };
   }
 
   async updateProgressPost(
     chatId: string,
     handle: ProgressPostHandle,
     text: string,
-    options?: { stopToken?: string; final?: boolean },
+    options?: { stopToken?: string; final?: boolean; threadId?: string },
   ): Promise<void> {
     if (!this.botToken || !handle.messageId) return;
+    const targetChannelId = handle.threadId || options?.threadId || chatId;
     const isFinal = options?.final === true || !options?.stopToken;
-    const res = await this.fetchImpl(
-      `${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(handle.messageId)}`,
+    const { res } = await this.restRequest(
+      `/channels/${encodeURIComponent(targetChannelId)}/messages/${encodeURIComponent(handle.messageId)}`,
       {
         method: 'PATCH',
         headers: {
@@ -831,24 +869,27 @@ export class DiscordChannelDriver implements ChannelDriver {
     const targetChannelId = options?.threadId || chatId;
     const fileName = sanitizeDiscordFileName(media.fileName, media.kind === 'image' ? 'image.png' : 'attachment');
     const mimeType = inferDiscordMimeType(media.mimeType, null, fileName);
-    const form = new FormData();
     const payload: Record<string, unknown> = {
       attachments: [{ id: 0, filename: fileName }],
       ...(options?.replyToMessageId && !options?.threadId
         ? { message_reference: { message_id: options.replyToMessageId } }
         : {}),
     };
-    form.set('payload_json', JSON.stringify(payload));
-    form.set('files[0]', new Blob([new Uint8Array(media.bytes)], { type: mimeType }), fileName);
-
-    const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(targetChannelId)}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bot ${this.botToken}` },
-      body: form,
-    });
-    const data = (await res.json()) as { id?: string };
+    const { res, data } = await this.restRequest<{ id?: string }>(
+      `/channels/${encodeURIComponent(targetChannelId)}/messages`,
+      () => {
+        const form = new FormData();
+        form.set('payload_json', JSON.stringify(payload));
+        form.set('files[0]', new Blob([new Uint8Array(media.bytes)], { type: mimeType }), fileName);
+        return {
+          method: 'POST',
+          headers: { Authorization: `Bot ${this.botToken}` },
+          body: form,
+        };
+      },
+    );
     if (!res.ok) throw new Error(`Discord media send failed (${res.status})`);
-    return { messageId: data.id };
+    return { messageId: data?.id };
   }
 
   async downloadInboundMedia(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]> {
@@ -913,49 +954,53 @@ export class DiscordChannelDriver implements ChannelDriver {
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
     const targetChannelId = options?.threadId || chatId;
-    const res = await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(targetChannelId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${this.botToken}`,
-        'Content-Type': 'application/json',
+    const { res, data } = await this.restRequest<{ id?: string }>(
+      `/channels/${encodeURIComponent(targetChannelId)}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${this.botToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          content: `**${spec.title}** (${spec.executorName}${spec.sourceLabel ? ` · ${spec.sourceLabel}` : ''})\n${spec.summary}`,
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 3, label: 'Allow', custom_id: `tidehand:allow:${spec.attentionId}` },
+                ...(spec.sessionApprovalEligible
+                  ? [
+                      {
+                        type: 2,
+                        style: 1,
+                        label: 'Allow for session',
+                        custom_id: `tidehand:allow_session:${spec.attentionId}`,
+                      },
+                    ]
+                  : []),
+                { type: 2, style: 4, label: 'Deny', custom_id: `tidehand:deny:${spec.attentionId}` },
+              ],
+            },
+          ],
+        }),
       },
-      body: JSON.stringify({
-        content: `**${spec.title}** (${spec.executorName}${spec.sourceLabel ? ` · ${spec.sourceLabel}` : ''})\n${spec.summary}`,
-        components: [
-          {
-            type: 1,
-            components: [
-              { type: 2, style: 3, label: 'Allow', custom_id: `tidehand:allow:${spec.attentionId}` },
-              ...(spec.sessionApprovalEligible
-                ? [
-                    {
-                      type: 2,
-                      style: 1,
-                      label: 'Allow for session',
-                      custom_id: `tidehand:allow_session:${spec.attentionId}`,
-                    },
-                  ]
-                : []),
-              { type: 2, style: 4, label: 'Deny', custom_id: `tidehand:deny:${spec.attentionId}` },
-            ],
-          },
-        ],
-      }),
-    });
-    const data = (await res.json()) as { id?: string };
+    );
     if (!res.ok) throw new Error(`Discord approval send failed (${res.status})`);
-    return { messageId: data.id };
+    return { messageId: data?.id };
   }
 
   async updateApprovalResult(
     chatId: string,
     messageId: string,
     resolved: 'approved' | 'denied' | 'expired',
+    options?: { threadId?: string },
   ): Promise<void> {
     if (!this.botToken) return;
+    const targetChannelId = options?.threadId || chatId;
     const label = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : 'Expired';
-    await this.fetchImpl(
-      `${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+    await this.restRequest(
+      `/channels/${encodeURIComponent(targetChannelId)}/messages/${encodeURIComponent(messageId)}`,
       {
         method: 'PATCH',
         headers: {

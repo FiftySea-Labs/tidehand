@@ -51,7 +51,7 @@ export function SkillSettings() {
   );
   const learningSettings = createHostQuery<{ enabled: boolean; version: number }>(
     'skills.suggestions.settings',
-    () => ({}),
+    () => (remote.canManage() ? {} : undefined),
     true,
   );
   const pendingSuggestions = createHostQuery<Array<{ id: string }>>(

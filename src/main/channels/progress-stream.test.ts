@@ -618,5 +618,196 @@ test('FeishuChannelDriver supports progress card create/patch, stop card callbac
   assert.deepEqual(stops, ['fs_stop_12345678']);
   assert.ok(JSON.stringify(cardRes).includes('Stopping task'));
 
+  // Missing open_chat_id resolves chatId from progress card tracking (T3-P1-2)
+  const resolvedChats: string[] = [];
+  await driver.start(
+    { appId: 'cli_test', appSecret: 'sec_test' },
+    { feishuDomain: 'feishu' },
+    {
+      onStatus: () => {},
+      onMessage: () => {},
+      onAction: () => {},
+      onStopAction: (action) => {
+        resolvedChats.push(action.chatId);
+        action.respondEphemeral?.('Stopping task…');
+      },
+    },
+  );
+  await driver.createProgressPost('oc_fallback_chat', 'Working…', { stopToken: 'fs_stop_fallback99' });
+  await capturedDispatcher?.invoke?.({
+    schema: '2.0',
+    header: { event_type: 'card.action.trigger' },
+    event: {
+      operator: { open_id: 'ou_user_1' },
+      context: { open_message_id: 'om_prog_1' },
+      action: { value: { kind: 'tidehand_stop', stopToken: 'fs_stop_fallback99' } },
+    },
+  });
+  assert.deepEqual(resolvedChats, ['oc_fallback_chat']);
+
   await driver.stop();
+});
+
+test('ChannelProgressStream CR regressions (T3-P0-4, T3-P1-1, T3-P1-2, T3-P1-3, T3-P1-7): waiting/resumed, tool_start reset, thread Stop, fail-closed empty chatId, single takeover notice, releaseRun', async () => {
+  const store = createMemoryStore();
+  const guard = new SameOriginOutboundGuard();
+  const driver = new RecordingProgressDriver();
+  const cancelled: string[] = [];
+
+  const stream = new ChannelProgressStream({
+    store,
+    getDriver: () => driver,
+    getChannel: () => ({ id: 'ch-1', ownerUserId: 'U_OWNER' }) as ChannelRecord,
+    redactForChannel: (_id, text) => text,
+    sameOriginGuard: guard,
+    onAuthorizedStop: (runId) => cancelled.push(runId),
+    debounceMs: 0,
+    platformThrottleMs: { discord: 0 },
+  });
+
+  // 1. waiting/resumed events + tool_start clearing pre-tool narration (T3-P1-1)
+  guard.trackRun('sess-1', 'run-tool');
+  stream.registerRun({
+    runId: 'run-tool',
+    channelId: 'ch-1',
+    platform: 'discord',
+    chatId: 'parent-chan',
+    threadId: 'thread-chan',
+    inboundMessageId: 'msg-1',
+    requesterId: 'U_REQ',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Pre-tool narration
+  stream.onRunEvent(
+    { runId: 'run-tool', seq: 1, type: 'delta', payload: { text: 'Let me check that…' } },
+    makeFakeRun('run-tool', 'Let me check that…'),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(driver.progressUpdates.at(-1)?.text.includes('Let me check that…'));
+
+  // tool_start clears pre-tool narration so subsequent post-tool delta never concatenates onto it
+  stream.onRunEvent(
+    { runId: 'run-tool', seq: 2, type: 'tool_start', payload: { label: 'Read file' } },
+    makeFakeRun('run-tool', ''),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(driver.progressUpdates.at(-1)?.text, 'Working… (Read file)');
+
+  // Real runs.ts 'waiting' and 'resumed' events
+  stream.onRunEvent(
+    {
+      runId: 'run-tool',
+      seq: 3,
+      type: 'waiting',
+      payload: { kind: 'approval', status: 'waiting_approval', runStatus: 'waiting_approval' },
+    },
+    makeFakeRun('run-tool', ''),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(driver.progressUpdates.at(-1)?.text, 'Waiting for approval…');
+
+  stream.onRunEvent(
+    { runId: 'run-tool', seq: 4, type: 'resumed', payload: { status: 'running', runStatus: 'running' } },
+    makeFakeRun('run-tool', ''),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(driver.progressUpdates.at(-1)?.text, 'Working… (Read file)');
+
+  stream.onRunEvent(
+    { runId: 'run-tool', seq: 5, type: 'tool_end', payload: { label: 'Read file' } },
+    makeFakeRun('run-tool', ''),
+  );
+  stream.onRunEvent(
+    { runId: 'run-tool', seq: 6, type: 'delta', payload: { text: 'Clean final answer.' } },
+    makeFakeRun('run-tool', 'Clean final answer.'),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(driver.progressUpdates.at(-1)?.text, 'Clean final answer.');
+
+  // 2. Fail-closed on empty chatId, and allow Discord threadId match (T3-P0-4, T3-P1-2)
+  guard.trackRun('sess-2', 'run-thread');
+  const { stopToken: threadStopTok } = stream.registerRun({
+    runId: 'run-thread',
+    channelId: 'ch-1',
+    platform: 'discord',
+    chatId: 'parent-chan',
+    threadId: 'thread-chan',
+    inboundMessageId: 'msg-2',
+    requesterId: 'U_REQ',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  const emptyChatStop = await stream.handleStopAction({
+    channelId: 'ch-1',
+    platform: 'discord',
+    stopToken: threadStopTok,
+    operatorUserId: 'U_REQ',
+    chatId: '',
+  });
+  assert.equal(emptyChatStop.authorized, false);
+  assert.equal(emptyChatStop.reason, 'expired');
+
+  const threadChatStop = await stream.handleStopAction({
+    channelId: 'ch-1',
+    platform: 'discord',
+    stopToken: threadStopTok,
+    operatorUserId: 'U_REQ',
+    chatId: 'thread-chan',
+  });
+  assert.equal(threadChatStop.authorized, true);
+  assert.deepEqual(cancelled, ['run-thread']);
+
+  // 3. abortForTakeover + finalizeRun emits 'Continued in TideHand.' ONLY ONCE (T3-P1-3)
+  driver.progressUpdates.length = 0;
+  guard.trackRun('sess-3', 'run-takeover');
+  stream.registerRun({
+    runId: 'run-takeover',
+    channelId: 'ch-1',
+    platform: 'discord',
+    chatId: 'C1',
+    inboundMessageId: 'msg-3',
+    requesterId: 'U_REQ',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  stream.abortForTakeover('run-takeover');
+  await stream.finalizeRun({
+    runId: 'run-takeover',
+    driver,
+    finalText: 'Should be suppressed',
+    outcome: 'done',
+    canDeliver: false,
+    sendOverflowText: async () => {},
+  });
+  const takeoverNotices = driver.progressUpdates.filter((u) => u.text === 'Continued in TideHand.');
+  assert.equal(takeoverNotices.length, 1, 'must never emit duplicate Continued in TideHand. notices');
+
+  // 4. releaseRun immediately frees state and stopToken (T3-P1-7)
+  const { stopToken: relTok } = stream.registerRun({
+    runId: 'run-rel',
+    channelId: 'ch-1',
+    platform: 'discord',
+    chatId: 'C1',
+    inboundMessageId: 'msg-4',
+    requesterId: 'U_REQ',
+    ownerUserId: 'U_OWNER',
+    alreadyStarted: true,
+  });
+  stream.releaseRun('run-rel');
+  const afterRel = await stream.handleStopAction({
+    channelId: 'ch-1',
+    platform: 'discord',
+    stopToken: relTok,
+    operatorUserId: 'U_REQ',
+    chatId: 'C1',
+  });
+  assert.equal(afterRel.authorized, false);
+
+  stream.close();
 });

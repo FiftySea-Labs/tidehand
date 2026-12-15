@@ -23,6 +23,12 @@ import {
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
 } from './grants';
+import {
+  canPolicyAccessRunMemory,
+  isMemoryStepLike,
+  redactMemoryStepRecord,
+  redactMemoryStepsOnRun,
+} from './memory-step-redaction';
 import type { PrincipalAclPolicy } from './types';
 
 export interface RpcResultFilterContext {
@@ -486,11 +492,21 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       if (!Array.isArray(value)) return value;
       const botId = ctx.readBotId(input);
       const botMode = getBotGrantMode(policy, botId);
-      return value.filter((entry) => {
-        if (!entry || typeof entry !== 'object') return false;
-        const sess = (entry as { session?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' } }).session;
-        return Boolean(sess && canAccessSession(policy, botMode, sess));
-      });
+      const memoryAllowed = Boolean(botId && canAccessBotMemory(policy, botId));
+      return value
+        .filter((entry) => {
+          if (!entry || typeof entry !== 'object') return false;
+          const sess = (entry as { session?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' } })
+            .session;
+          return Boolean(sess && canAccessSession(policy, botMode, sess));
+        })
+        .map((entry) => {
+          if (memoryAllowed || !entry || typeof entry !== 'object') return entry;
+          const record = entry as { message?: unknown; [key: string]: unknown };
+          if (!record.message) return entry;
+          const stripped = stripMemoryReadsFromMessage(record.message);
+          return stripped === record.message ? entry : { ...record, message: stripped };
+        });
     },
   },
 
@@ -640,10 +656,79 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   'runs.list': {
     filter: (ctx, policy, _input, value) => {
       if (!Array.isArray(value)) return value;
-      return value.filter((item) => {
-        if (!item || typeof item !== 'object') return false;
-        return resolveRunAccess(ctx.store, policy, item as Run).readable;
+      return value
+        .filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          return resolveRunAccess(ctx.store, policy, item as Run).readable;
+        })
+        .map((item) => {
+          const run = item as Run;
+          return canPolicyAccessRunMemory(policy, run) ? item : redactMemoryStepsOnRun(item);
+        });
+    },
+  },
+
+  'runs.get': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const runId =
+        typeof input.runId === 'string' && input.runId.trim()
+          ? input.runId.trim()
+          : typeof input.id === 'string' && input.id.trim()
+            ? input.id.trim()
+            : typeof (value as { id?: unknown }).id === 'string'
+              ? String((value as { id: string }).id)
+              : '';
+      const storedRun = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+      const runForPolicy = storedRun ?? (value as Run);
+      if (canPolicyAccessRunMemory(policy, runForPolicy)) return value;
+      return redactMemoryStepsOnRun(value);
+    },
+  },
+
+  'runs.events': {
+    filter: (ctx, policy, input, value) => {
+      if (!Array.isArray(value)) return value;
+      const inputRunId =
+        typeof input.runId === 'string' && input.runId.trim()
+          ? input.runId.trim()
+          : typeof input.id === 'string' && input.id.trim()
+            ? input.id.trim()
+            : '';
+      const firstRunId =
+        !inputRunId && value.length > 0 && value[0] && typeof value[0] === 'object'
+          ? String((value[0] as { runId?: unknown }).runId ?? '')
+          : inputRunId;
+      const storedRun = firstRunId ? ctx.store.get<Run>(STORE_TABLES.runs, firstRunId) : undefined;
+      if (canPolicyAccessRunMemory(policy, storedRun)) return value;
+      return value.map((ev) => {
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
+        const record = ev as { type?: unknown; payload?: unknown; [key: string]: unknown };
+        if (
+          (record.type === 'tool_start' || record.type === 'tool_end' || record.type === 'step') &&
+          isMemoryStepLike(record.payload)
+        ) {
+          return { ...record, payload: redactMemoryStepRecord(record.payload) };
+        }
+        return ev;
       });
+    },
+  },
+
+  'runs.listAllSteps': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const runId =
+        typeof input.runId === 'string' && input.runId.trim()
+          ? input.runId.trim()
+          : typeof input.id === 'string' && input.id.trim()
+            ? input.id.trim()
+            : '';
+      const storedRun = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+      if (canPolicyAccessRunMemory(policy, storedRun)) return value;
+      const record = value as { steps?: unknown[]; [key: string]: unknown };
+      if (!Array.isArray(record.steps)) return value;
+      return { ...record, steps: record.steps.map(redactMemoryStepRecord) };
     },
   },
 
@@ -798,6 +883,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
         const runId = typeof row.runId === 'string' ? row.runId.trim() : '';
         if (!botId) continue;
+        const kind = typeof row.kind === 'string' ? row.kind : '';
+        if ((kind === 'save_memory' || kind === 'forget_memory') && !canAccessBotMemory(policy, botId)) {
+          continue;
+        }
         const mode = getBotGrantMode(policy, botId);
         if (!isBotReadable(mode)) continue;
         let verified = false;

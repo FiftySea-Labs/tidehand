@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { HostError, type Item, type Runs, type Store } from '../../../shared/host';
+import { HostError, type Item, type Run, type Runs, type Store } from '../../../shared/host';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import type { SessionCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
@@ -162,6 +162,84 @@ test('exportBotConversationMarkdown hides host owner displayName from non-owner 
   });
   assert.equal(memberExport.markdown.includes('Alice Lin'), false);
   assert.match(memberExport.markdown, /## User \(/);
+});
+
+test('exportBotConversationMarkdown redacts memory tool steps for non-owners and shared sessions (T3-P0-2)', () => {
+  const store = createMemoryStore();
+  seedFixtures(store);
+  store.put<Session>('bot_sessions', {
+    ...store.get<Session>('bot_sessions', 'sess-1')!,
+    visibility: 'shared',
+  });
+  store.put<Message>('messages', {
+    ...store.get<Message>('messages', 'm-2')!,
+    runId: 'run-mem-export',
+  });
+  const fakeRun: Run = {
+    id: 'run-mem-export',
+    status: 'succeeded',
+    lastSeq: 2,
+    createdAt: 1001,
+    text: 'Replied',
+    request: {
+      requestId: 'rq-exp',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: { text: 'hello' },
+    },
+    steps: [
+      {
+        id: 'st-mem',
+        kind: 'tool',
+        name: 'memory_search',
+        label: 'Search memory: OWNER_PRIVATE_NOTE_42',
+        status: 'confirmed',
+        startedAt: 1001,
+      },
+      {
+        id: 'st-web',
+        kind: 'tool',
+        name: 'web_search',
+        label: 'Search docs',
+        status: 'confirmed',
+        startedAt: 1002,
+      },
+    ],
+  };
+  const deps = makeDeps(store, {
+    runs: {
+      get: (id: string) => (id === 'run-mem-export' ? fakeRun : undefined),
+    } as unknown as ConversationOpsDeps['runs'],
+  });
+
+  // Non-owner exporting shared session with includeSteps:true must NOT see memory step plaintext
+  const guestExport = exportBotConversationMarkdown(deps, {
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    includeSteps: true,
+    origin: { principalId: 'member-guest-1' },
+  });
+  assert.equal(guestExport.markdown.includes('OWNER_PRIVATE_NOTE_42'), false);
+  assert.ok(guestExport.markdown.includes('- [confirmed] Memory'));
+  assert.ok(guestExport.markdown.includes('- [confirmed] Search docs'));
+
+  // Owner exporting shared session without includeMemory:true also redacts memory step plaintext
+  const ownerSharedDefault = exportBotConversationMarkdown(deps, {
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    includeSteps: true,
+  });
+  assert.equal(ownerSharedDefault.markdown.includes('OWNER_PRIVATE_NOTE_42'), false);
+
+  // Owner explicitly opting into includeMemory:true sees full step label
+  const ownerSharedOptIn = exportBotConversationMarkdown(deps, {
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    includeSteps: true,
+    includeMemory: true,
+  });
+  assert.ok(ownerSharedOptIn.markdown.includes('OWNER_PRIVATE_NOTE_42'));
 });
 
 test('forkBotConversation clones prefix messages and remaps session_compactions boundary and sourceIds', () => {

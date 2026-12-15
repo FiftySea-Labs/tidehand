@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Run, RunEvent, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { SameOriginOutboundGuard } from './same-origin-guard';
@@ -94,6 +94,7 @@ interface ActiveProgressState {
   inFlight: Promise<void>;
   stoppedByButton: boolean;
   abortedForTakeover: boolean;
+  takeoverNotified: boolean;
   finalized: boolean;
 }
 
@@ -240,6 +241,7 @@ export class ChannelProgressStream {
           const preview = this.buildRedactedPreview(state);
           const handle = await liveDriver.createProgressPost(state.chatId, preview, {
             ...(state.replyToMessageId ? { replyToMessageId: state.replyToMessageId } : {}),
+            ...(state.inboundMessageId ? { inboundMessageId: state.inboundMessageId } : {}),
             ...(state.threadId ? { threadId: state.threadId } : {}),
             ...(liveDriver.supportsStopButton !== false ? { stopToken: state.stopToken } : {}),
           });
@@ -281,6 +283,7 @@ export class ChannelProgressStream {
         if (preview === state.lastSentPreview) return;
         await liveDriver.updateProgressPost(state.chatId, state.handle, preview, {
           ...(liveDriver.supportsStopButton !== false ? { stopToken: state.stopToken } : {}),
+          ...(state.threadId ? { threadId: state.threadId } : {}),
           final: false,
         });
         state.lastEditAt = Date.now();
@@ -320,6 +323,7 @@ export class ChannelProgressStream {
       inFlight: Promise.resolve(),
       stoppedByButton: false,
       abortedForTakeover: false,
+      takeoverNotified: false,
       finalized: false,
     };
     this.byRunId.set(params.runId, state);
@@ -365,6 +369,8 @@ export class ChannelProgressStream {
                 : typeof event.payload.name === 'string' && event.payload.name.trim()
                   ? event.payload.name.trim()
                   : undefined;
+        // Clear pre-tool narration to match runs.ts stream text reset on tool_start.
+        state.latestText = '';
         state.waitingNote = undefined;
         state.activeToolLabel = label;
         this.scheduleThrottledUpdate(state);
@@ -387,6 +393,33 @@ export class ChannelProgressStream {
           state.latestText += deltaText;
         }
         this.scheduleThrottledUpdate(state);
+        break;
+      }
+      case 'waiting': {
+        const waitStatus =
+          typeof event.payload.runStatus === 'string'
+            ? event.payload.runStatus
+            : typeof event.payload.status === 'string'
+              ? event.payload.status
+              : event.payload.kind === 'approval'
+                ? 'waiting_approval'
+                : event.payload.kind === 'input'
+                  ? 'waiting_input'
+                  : '';
+        if (waitStatus === 'waiting_approval') {
+          state.waitingNote = 'Waiting for approval…';
+          this.scheduleThrottledUpdate(state);
+        } else if (waitStatus === 'waiting_input') {
+          state.waitingNote = 'Waiting for input…';
+          this.scheduleThrottledUpdate(state);
+        }
+        break;
+      }
+      case 'resumed': {
+        if (state.waitingNote !== undefined) {
+          state.waitingNote = undefined;
+          this.scheduleThrottledUpdate(state);
+        }
         break;
       }
       case 'waiting_approval': {
@@ -412,9 +445,11 @@ export class ChannelProgressStream {
     this.byStopToken.delete(state.stopToken);
     this.enqueue(state, async () => {
       const liveDriver = this.options.getDriver(state.channelId);
-      if (state.handle && liveDriver?.updateProgressPost) {
+      if (state.handle && !state.takeoverNotified && liveDriver?.updateProgressPost) {
+        state.takeoverNotified = true;
         await liveDriver.updateProgressPost(state.chatId, state.handle, 'Continued in TideHand.', {
           final: true,
+          ...(state.threadId ? { threadId: state.threadId } : {}),
         });
       }
       this.removePersistedPost(state);
@@ -428,19 +463,37 @@ export class ChannelProgressStream {
     }
   }
 
+  private findStateByStopToken(providedToken: string): ActiveProgressState | undefined {
+    if (!providedToken) return undefined;
+    const providedBuf = Buffer.from(providedToken, 'utf8');
+    let matched: ActiveProgressState | undefined;
+    for (const [token, state] of this.byStopToken.entries()) {
+      const expectedBuf = Buffer.from(token, 'utf8');
+      if (expectedBuf.byteLength === providedBuf.byteLength && timingSafeEqual(expectedBuf, providedBuf)) {
+        matched = state;
+      }
+    }
+    return matched;
+  }
+
   async handleStopAction(action: InboundStopAction): Promise<{
     authorized: boolean;
     runId?: string;
     reason?: 'expired' | 'unauthorized';
   }> {
-    const state = this.byStopToken.get(action.stopToken);
+    const state = this.findStateByStopToken(action.stopToken);
+    const providedChatId = typeof action.chatId === 'string' ? action.chatId.trim() : '';
+    const chatMatches =
+      Boolean(state) &&
+      Boolean(providedChatId) &&
+      (providedChatId === state!.chatId || (Boolean(state!.threadId) && providedChatId === state!.threadId));
     if (
       !state ||
       state.finalized ||
       state.abortedForTakeover ||
       state.stoppedByButton ||
       state.channelId !== action.channelId ||
-      (action.chatId && action.chatId !== state.chatId)
+      !chatMatches
     ) {
       await action.respondEphemeral?.('This task has already finished.');
       return { authorized: false, reason: 'expired' };
@@ -464,7 +517,10 @@ export class ChannelProgressStream {
     this.enqueue(state, async () => {
       const liveDriver = this.options.getDriver(state.channelId);
       if (state.handle && liveDriver?.updateProgressPost) {
-        await liveDriver.updateProgressPost(state.chatId, state.handle, 'Stopped.', { final: true });
+        await liveDriver.updateProgressPost(state.chatId, state.handle, 'Stopped.', {
+          final: true,
+          ...(state.threadId ? { threadId: state.threadId } : {}),
+        });
       }
       this.removePersistedPost(state);
       this.swapReaction(liveDriver, state, 'stopped');
@@ -494,9 +550,13 @@ export class ChannelProgressStream {
     this.byRunId.delete(params.runId);
 
     if (state.abortedForTakeover || !params.canDeliver) {
-      if (state.handle && params.driver?.updateProgressPost) {
+      if (state.handle && !state.takeoverNotified && params.driver?.updateProgressPost) {
+        state.takeoverNotified = true;
         await params.driver
-          .updateProgressPost(state.chatId, state.handle, 'Continued in TideHand.', { final: true })
+          .updateProgressPost(state.chatId, state.handle, 'Continued in TideHand.', {
+            final: true,
+            ...(state.threadId ? { threadId: state.threadId } : {}),
+          })
           .catch(() => {
             // Best-effort settle on Same-Origin takeover.
           });
@@ -521,7 +581,10 @@ export class ChannelProgressStream {
       const firstChunk = chunks[0] ?? params.finalText;
       let edited = false;
       try {
-        await driver.updateProgressPost(state.chatId, state.handle, firstChunk, { final: true });
+        await driver.updateProgressPost(state.chatId, state.handle, firstChunk, {
+          final: true,
+          ...(state.threadId ? { threadId: state.threadId } : {}),
+        });
         edited = true;
       } catch {
         edited = false;
@@ -539,13 +602,30 @@ export class ChannelProgressStream {
     }
 
     if (state.handle && driver?.updateProgressPost && !params.finalText) {
-      await driver.updateProgressPost(state.chatId, state.handle, 'Done.', { final: true }).catch(() => {
-        // Best-effort clear of progress post when reply only contains media.
-      });
+      await driver
+        .updateProgressPost(state.chatId, state.handle, 'Done.', {
+          final: true,
+          ...(state.threadId ? { threadId: state.threadId } : {}),
+        })
+        .catch(() => {
+          // Best-effort clear of progress post when reply only contains media.
+        });
     }
     this.removePersistedPost(state);
     this.swapReaction(driver, state, params.outcome);
     return { deliveredText: false, handledByStopOrTakeover: false };
+  }
+
+  releaseRun(runId: string, options?: { keepPersistedPost?: boolean }): void {
+    const state = this.byRunId.get(runId);
+    if (!state) return;
+    state.finalized = true;
+    this.clearTimers(state);
+    this.byStopToken.delete(state.stopToken);
+    this.byRunId.delete(runId);
+    if (!options?.keepPersistedPost) {
+      this.removePersistedPost(state);
+    }
   }
 
   async sweepOrphanedPosts(channelId: string, driver: ChannelDriver): Promise<number> {
@@ -558,6 +638,7 @@ export class ChannelProgressStream {
         runId: string;
         messageId?: string;
         streamId?: string;
+        threadId?: string;
       }>(STORE_TABLES.channel_status_posts)
       .filter((row) => row.channelId === channelId);
 
@@ -570,9 +651,13 @@ export class ChannelProgressStream {
             {
               ...(row.messageId ? { messageId: row.messageId } : {}),
               ...(row.streamId ? { streamId: row.streamId } : {}),
+              ...(row.threadId ? { threadId: row.threadId } : {}),
             },
             'Interrupted.',
-            { final: true },
+            {
+              final: true,
+              ...(row.threadId ? { threadId: row.threadId } : {}),
+            },
           )
           .catch(() => {
             // Best-effort orphan status post cleanup on startup.
