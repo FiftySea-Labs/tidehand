@@ -11,6 +11,26 @@ export type DictationDownloadStage = 'runtime' | 'extracting' | 'model' | 'verif
 export const MAX_DICTATION_SECONDS = 300;
 export const DICTATION_SAMPLE_RATE = 16_000;
 export const MAX_DICTATION_PCM_BYTES = DICTATION_SAMPLE_RATE * 2 * MAX_DICTATION_SECONDS; // ~9.6 MB
+export const MIN_FAILED_AUDIO_DURATION_MS = 120;
+export const MIN_FAILED_AUDIO_RMS = 0.008;
+
+export type DictationFailedAudioMeta = {
+  available: boolean;
+  durationMs: number;
+  sampleRate: number;
+  mode: DictationMode;
+  language: DictationLanguage;
+  failedAt: number;
+  expiresAt: number;
+  canRetryWithLocal: boolean;
+  canRetryWithCloud: boolean;
+};
+
+export type DictationFailedAudioWavResult = {
+  wavBase64: string;
+  durationMs: number;
+  sampleRate: number;
+};
 
 export type DictationConfig = {
   enabled: boolean;
@@ -178,4 +198,31 @@ export function downsampleFloat32ToPcm16(
     out[i] = sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
   }
   return out;
+}
+
+/**
+ * Computes duration and normalized RMS energy for 16-bit signed little-endian mono PCM bytes.
+ * Used to filter silent or ultra-short recordings (< 120 ms) before retaining failed-audio replay buffers.
+ */
+export function measurePcm16AudioStats(
+  pcm16Bytes: Uint8Array,
+  sampleRate = DICTATION_SAMPLE_RATE,
+): { durationMs: number; rms: number; hasSound: boolean } {
+  const sampleCount = Math.floor(pcm16Bytes.byteLength / 2);
+  if (sampleCount <= 0 || sampleRate <= 0) {
+    return { durationMs: 0, rms: 0, hasSound: false };
+  }
+  const view = new DataView(pcm16Bytes.buffer, pcm16Bytes.byteOffset, sampleCount * 2);
+  let sumSq = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const normalized = view.getInt16(i * 2, true) / 32768;
+    sumSq += normalized * normalized;
+  }
+  const rms = Math.sqrt(sumSq / sampleCount);
+  const durationMs = Math.round((sampleCount / sampleRate) * 1000);
+  return {
+    durationMs,
+    rms,
+    hasSound: rms >= MIN_FAILED_AUDIO_RMS && durationMs >= MIN_FAILED_AUDIO_DURATION_MS,
+  };
 }

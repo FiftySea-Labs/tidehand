@@ -29,6 +29,13 @@ import { toast } from '../../ui/toast';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { jumpToVirtualizedMessage, registerActiveChatJumpHandler } from '../../shared/execution/chat-virtual-jump';
+import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
+import {
+  calculateChatScrollMargin,
+  createChatVirtualizer,
+  estimateChatMessageHeight,
+} from '../../shared/execution/createChatVirtualizer';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import {
@@ -138,8 +145,31 @@ export function GroupChatPage(props: {
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
   const [foldedBotIds, setFoldedBotIds] = createSignal<Record<string, boolean>>({});
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
-  const scrollController = createChatScrollController({ thresholdPx: 120 });
-  onCleanup(() => scrollController.dispose());
+  const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
+  const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
+  const [pinnedJumpId, setPinnedJumpId] = createSignal<string | undefined>(undefined);
+  const [virtualScrollMargin, setVirtualScrollMargin] = createSignal(0);
+  let virtualRootEl: HTMLDivElement | undefined;
+  let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
+  const scrollController = createChatScrollController({ thresholdPx: 120, onPinnedChange: setPinnedAtBottom });
+  onCleanup(() => {
+    if (pinClearTimer) clearTimeout(pinClearTimer);
+    scrollController.dispose();
+  });
+
+  function pinJumpTarget(id: string | undefined) {
+    if (pinClearTimer) {
+      clearTimeout(pinClearTimer);
+      pinClearTimer = undefined;
+    }
+    setPinnedJumpId(id);
+    if (id) {
+      pinClearTimer = setTimeout(() => {
+        pinClearTimer = undefined;
+        setPinnedJumpId((cur) => (cur === id ? undefined : cur));
+      }, 2500);
+    }
+  }
 
   const botsById = createMemo(() => new Map(props.allBots.map((b) => [b.id, b])));
   const memberBots = createMemo(() =>
@@ -163,6 +193,12 @@ export function GroupChatPage(props: {
     sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
     turns: navTurns,
     scrollController,
+    adapter: createVirtualConversationNavAdapter({
+      resolveIndex: (msgId, fallback) => unifiedIndexById().get(msgId) ?? fallback,
+      getItemStart: (index) => groupVirtualizer.itemStart(index) ?? null,
+      scrollToIndex: (index, opts) => groupVirtualizer.scrollToIndex(index, opts),
+      onKeepMessageChange: setNavKeepMessageId,
+    }),
     refreshKey: () => {
       const items = transcript();
       const tail = items.at(-1);
@@ -227,12 +263,102 @@ export function GroupChatPage(props: {
     return undefined;
   });
 
+  const unifiedIndexById = createMemo(() => {
+    const map = new Map<string, number>();
+    const items = unifiedTranscript();
+    for (let i = 0; i < items.length; i += 1) {
+      map.set(items[i]!.id, i);
+    }
+    return map;
+  });
+
+  const unifiedById = createMemo(() => {
+    const map = new Map<string, ReturnType<typeof unifiedTranscript>[number]>();
+    const items = unifiedTranscript();
+    for (let i = 0; i < items.length; i += 1) {
+      map.set(items[i]!.id, items[i]!);
+    }
+    return map;
+  });
+
+  const groupKeptIndexes = createMemo(() => {
+    const items = unifiedTranscript();
+    if (items.length === 0) return [] as number[];
+    const idxMap = unifiedIndexById();
+    const kept = new Set<number>();
+    const addId = (id: string | null | undefined) => {
+      if (!id) return;
+      const idx = idxMap.get(id);
+      if (idx !== undefined) kept.add(idx);
+    };
+    addId(scrollController.getTurnAnchorId());
+    addId(navKeepMessageId());
+    addId(pinnedJumpId());
+    for (let i = 0; i < items.length; i += 1) {
+      const entry = items[i]!;
+      if (entry.streaming || entry.run?.status === 'waiting_approval' || entry.run?.status === 'waiting_input') {
+        kept.add(i);
+      }
+    }
+    return [...kept];
+  });
+
   let groupScrollEl: HTMLDivElement | undefined;
+
+  const groupVirtualizer = createChatVirtualizer<HTMLElement, HTMLDivElement>({
+    count: () => unifiedTranscript().length,
+    getScrollElement: () => groupScrollEl ?? null,
+    estimateSize: (index) => {
+      const entry = unifiedTranscript()[index];
+      if (!entry) return 120;
+      const msg = entry.message;
+      const role = msg.sender.kind === 'user' ? 'user' : msg.sender.kind === 'system' ? 'system' : 'assistant';
+      return estimateChatMessageHeight({
+        role,
+        textLength: msg.text.length,
+        attachmentCount: msg.attachments?.length ?? 0,
+        uiBlockCount: msg.uiBlocks?.length ?? entry.run?.uiBlocks?.length ?? 0,
+        hasSteps: Boolean(entry.run?.steps?.length || entry.run?.reasoning),
+      });
+    },
+    getItemKey: (index) => unifiedTranscript()[index]?.id ?? `group-row:${index}`,
+    scrollMargin: virtualScrollMargin,
+    keptIndexes: groupKeptIndexes,
+    stickToLatest: () => pinnedAtBottom(),
+    adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+  });
+
+  scrollController.setVirtualOffsetResolver((msgId) => {
+    const idx = unifiedIndexById().get(msgId) ?? -1;
+    return idx >= 0 ? groupVirtualizer.itemStart(idx) : undefined;
+  });
+
+  function syncGroupScrollMargin() {
+    setVirtualScrollMargin(calculateChatScrollMargin(groupScrollEl, virtualRootEl));
+  }
+
   function bindScrollRef(el: HTMLDivElement) {
     groupScrollEl = el;
     scrollController.attach(el);
     navGuide.bindScroller(el);
+    groupVirtualizer.notifyScrollElementChanged();
+    queueMicrotask(syncGroupScrollMargin);
   }
+
+  const unregisterGroupJump = registerActiveChatJumpHandler((messageId, options) =>
+    jumpToVirtualizedMessage({
+      scroller: groupScrollEl,
+      messageId,
+      index: unifiedIndexById().get(messageId) ?? -1,
+      isVirtualized: groupVirtualizer.isVirtualized(),
+      pinMessageId: pinJumpTarget,
+      scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+      unpinForNavigation: () => scrollController.unpinForNavigation(),
+      highlight: options?.highlight,
+      behavior: options?.behavior,
+    }),
+  );
+  onCleanup(unregisterGroupJump);
 
   createEffect(
     () => transcript().length,
@@ -240,14 +366,15 @@ export function GroupChatPage(props: {
       if (count === 0 || !groupScrollEl) return;
       const targetMsgId = consumeJumpMessage();
       if (!targetMsgId) return;
-      requestAnimationFrame(() => {
-        const node = groupScrollEl?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
-        if (node) {
-          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          node.classList.remove('library-jump-highlight');
-          node.classList.add('library-jump-highlight');
-          setTimeout(() => node.classList.remove('library-jump-highlight'), 1700);
-        }
+      jumpToVirtualizedMessage({
+        scroller: groupScrollEl,
+        messageId: targetMsgId,
+        index: unifiedIndexById().get(targetMsgId) ?? -1,
+        isVirtualized: groupVirtualizer.isVirtualized(),
+        pinMessageId: pinJumpTarget,
+        scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+        unpinForNavigation: () => scrollController.unpinForNavigation(),
+        highlight: true,
       });
     },
   );
@@ -435,6 +562,411 @@ export function GroupChatPage(props: {
     onNotice: (text) => toast.neutral(text),
   });
 
+  const renderGroupMessageRow = (item: () => ReturnType<typeof unifiedTranscript>[number]) => {
+    const kind = untrack(() => item().message.sender.kind);
+    if (kind === 'system') {
+      return (
+        <div class="group-system-event" data-message-id={item().id}>
+          <div class="group-system-pill">{item().message.text}</div>
+        </div>
+      );
+    }
+
+    if (kind === 'user') {
+      const msg = () => item().message;
+      const foldInfo = createMemo(() =>
+        shouldAutoCollapseUserMessage(renderMentionDisplayText(msg().text), {
+          platform: 'desktop',
+        }),
+      );
+      const isExpanded = () => Boolean(expandedUserIds()[msg().id]);
+      const isCollapsed = () => foldInfo().shouldCollapse && !isExpanded();
+      const canShareUser = () => Boolean(msg().text.trim() || msg().attachments?.length);
+      const isShareSelecting = () => groupShare.selectMode() && canShareUser();
+      const isShareSelected = () => groupShare.selectedSet().has(msg().id);
+      return (
+        <div
+          class={[
+            'message-user-row',
+            {
+              'is-menu-open': shareMenuMsgId() === msg().id,
+              'is-share-selecting': isShareSelecting(),
+              'is-share-selected': isShareSelecting() && isShareSelected(),
+              'is-share-unselectable': groupShare.selectMode() && !canShareUser(),
+            },
+          ]}
+          data-message-id={msg().id}
+          onClick={(e) => {
+            if (!isShareSelecting()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            groupShare.toggleMessage(msg().id);
+          }}
+        >
+          <Show when={isShareSelecting()}>
+            <span
+              class={['share-select-check', { 'is-checked': isShareSelected() }]}
+              role="checkbox"
+              aria-checked={isShareSelected() ? 'true' : 'false'}
+            >
+              <Show when={isShareSelected()}>
+                <Icon name="check" size="xs" />
+              </Show>
+            </span>
+          </Show>
+          <div class="share-row-content" inert={groupShare.selectMode() ? true : undefined}>
+            <div class="message-user">
+              <Show when={msg().replyPreview}>
+                {(quote) => (
+                  <div class="message-quote-ref">
+                    <Icon name="chat" />
+                    <span>{quote()}</span>
+                  </div>
+                )}
+              </Show>
+              <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
+                <p class="live-wrap">
+                  <MentionInlineText text={msg().text} highlightAllBroadcast botsById={botsById()} />
+                </p>
+                <Show when={isCollapsed()}>
+                  <div class="user-msg-fold-mask" aria-hidden="true" />
+                </Show>
+              </div>
+              <Show when={foldInfo().shouldCollapse}>
+                <div class="user-msg-fold-bar">
+                  <button
+                    type="button"
+                    class="user-msg-fold-btn"
+                    onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg().id]: !prev[msg().id] }))}
+                  >
+                    <span>
+                      {isExpanded()
+                        ? t('common.longMsg.collapse')
+                        : t('common.longMsg.expandAll', { lines: foldInfo().estimatedLines })}
+                    </span>
+                    <Icon name={isExpanded() ? 'up' : 'down'} />
+                  </button>
+                </div>
+              </Show>
+              <Show when={msg().attachments?.length}>
+                <MessageAttachmentGallery
+                  attachments={msg().attachments ?? []}
+                  compact
+                  onPreviewAttachment={setPreviewAttachment}
+                />
+              </Show>
+            </div>
+            <Show when={!groupShare.selectMode()}>
+              <div class="message-actions message-actions-user">
+                <button
+                  type="button"
+                  class="msg-action-btn"
+                  title={t('common.action.copy')}
+                  onClick={() => void copyMessage(msg())}
+                >
+                  <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
+                </button>
+                <Show when={!readOnly()}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    title={t('desktop.bots.reply')}
+                    onClick={() => setReplyTo(msg())}
+                  >
+                    <Icon name="chat" />
+                  </button>
+                </Show>
+                <Show when={canShareUser()}>
+                  <MessageSharePopoverButton
+                    alignEnd
+                    onOpenChange={(open) =>
+                      setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
+                    }
+                    onShareText={() => groupShare.shareText(msg().text)}
+                    onShareLongImage={() => groupShare.startLongImage(msg().id)}
+                  />
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </div>
+      );
+    }
+
+    const msg = () => item().message;
+    const isStreaming = () => item().streaming;
+    const run = () => item().run;
+    const senderBot = createMemo(() => {
+      const m = msg();
+      return (
+        (m.sender.botId ? botsById().get(m.sender.botId) : undefined) ?? {
+          id: m.sender.botId ?? 'bot',
+          name: m.sender.displayName,
+        }
+      );
+    });
+    const badge = () => routingReasonLabel(msg().routingMeta?.reason, t);
+    const canFoldBot = createMemo(() => !isStreaming() && isAssistantMessageCollapsible(msg().text));
+    const isFoldedBot = () => canFoldBot() && Boolean(foldedBotIds()[msg().id]);
+    const botSummary = createMemo(() => (canFoldBot() ? buildAssistantFoldSummary(msg().text) : undefined));
+    const canShareBot = () => !isStreaming() && Boolean(msg().text.trim() || msg().attachments?.length);
+    const isShareSelecting = () => groupShare.selectMode() && canShareBot();
+    const isShareSelected = () => groupShare.selectedSet().has(msg().id);
+    const renderableUiBlocks = createMemo(() =>
+      (msg().uiBlocks ?? run()?.uiBlocks ?? []).filter(
+        (block) => block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
+      ),
+    );
+    const keyedUiBlocks = createMemo<Array<{ key: string; block: UiBlock }>>((prev) => {
+      const blocks = renderableUiBlocks();
+      if (blocks.length === 0) return [];
+      const prevByKey = prev?.length ? new Map(prev.map((entry) => [entry.key, entry])) : undefined;
+      return blocks.map((block, idx) => {
+        const key = block.id || `${block.kind}:${idx}`;
+        const existing = prevByKey?.get(key);
+        return existing && existing.block === block ? existing : { key, block };
+      });
+    });
+    const showStreamingWait = () =>
+      Boolean(
+        isStreaming() &&
+          !msg().text.trim() &&
+          !renderableUiBlocks().some((block) => block.kind === 'image_generation') &&
+          !run()?.reasoning?.trim() &&
+          !(run()?.steps?.length ?? 0),
+      );
+
+    return (
+      <article
+        class={[
+          'message-bot',
+          {
+            'is-streaming': isStreaming(),
+            'is-latest-assistant': isStreaming() || item().id === lastBotItemId(),
+            'is-folded': isFoldedBot(),
+            'is-menu-open': shareMenuMsgId() === msg().id,
+            'is-share-selecting': isShareSelecting(),
+            'is-share-selected': isShareSelecting() && isShareSelected(),
+            'is-share-unselectable': groupShare.selectMode() && !canShareBot(),
+          },
+        ]}
+        data-message-id={msg().id}
+        data-run-id={isStreaming() ? run()?.id : undefined}
+        onClick={(e) => {
+          if (!isShareSelecting()) return;
+          e.preventDefault();
+          e.stopPropagation();
+          groupShare.toggleMessage(msg().id);
+        }}
+      >
+        <Show when={isShareSelecting()}>
+          <span
+            class={['share-select-check', { 'is-checked': isShareSelected() }]}
+            role="checkbox"
+            aria-checked={isShareSelected() ? 'true' : 'false'}
+          >
+            <Show when={isShareSelected()}>
+              <Icon name="check" size="xs" />
+            </Show>
+          </span>
+        </Show>
+        <div class="message-copy" inert={groupShare.selectMode() ? true : undefined}>
+          <Show
+            when={isFoldedBot() && botSummary()}
+            fallback={
+              <>
+                <div class="message-author">
+                  <Avatar bot={senderBot()} size="small" />
+                  <strong>{senderBot().name}</strong>
+                  <Show
+                    when={isStreaming()}
+                    fallback={
+                      <>
+                        <Show when={badge()}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
+                        <time>{timestamp(msg().createdAt, language())}</time>
+                      </>
+                    }
+                  >
+                    <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
+                  </Show>
+                  <Show when={canFoldBot()}>
+                    <button
+                      type="button"
+                      class="assistant-fold-pill"
+                      onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: true }))}
+                    >
+                      <Icon name="up" size="xs" />
+                      <span>{t('common.longMsg.collapseReply')}</span>
+                    </button>
+                  </Show>
+                </div>
+                <MessageSteps
+                  run={run()}
+                  active={isStreaming()}
+                  hasFinalText={isStreaming() ? Boolean(msg().text.trim()) : undefined}
+                />
+                <Show
+                  when={Boolean(msg().text.trim())}
+                  fallback={
+                    <Show when={showStreamingWait()}>
+                      <div class="message-streaming-wait">
+                        <StreamingIndicator />
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="message-bubble">
+                    <MarkdownContent
+                      text={msg().text}
+                      streaming={isStreaming()}
+                      scopeKey={msg().id}
+                      workspaceOwner={{ kind: 'bot', id: senderBot().id }}
+                      disabled={readOnly() || isStreaming()}
+                      onA2uiAction={(act, summary, blockId) =>
+                        handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                      }
+                    />
+                  </div>
+                </Show>
+              </>
+            }
+          >
+            {(summary) => (
+              <div
+                class="assistant-folded-card"
+                role="button"
+                tabindex={0}
+                onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
+                  }
+                }}
+              >
+                <Avatar bot={senderBot()} size="small" />
+                <div class="assistant-folded-copy">
+                  <strong>{summary().headline}</strong>
+                  <span>
+                    {summary().codeBlockCount > 0
+                      ? t('common.longMsg.foldedMetaWithCode', {
+                          chars: summary().charCount.toLocaleString(),
+                          blocks: summary().codeBlockCount,
+                        })
+                      : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="assistant-expand-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
+                  }}
+                >
+                  <span>{t('common.longMsg.expandReply')}</span>
+                  <Icon name="down" size="xs" />
+                </button>
+              </div>
+            )}
+          </Show>
+          <Show when={msg().attachments?.length}>
+            <MessageAttachmentGallery
+              attachments={msg().attachments ?? []}
+              botId={senderBot().id}
+              onPreviewAttachment={setPreviewAttachment}
+            />
+          </Show>
+          <Show when={keyedUiBlocks().length > 0}>
+            <div class="message-ui-blocks">
+              <For each={keyedUiBlocks()} keyed={(entry) => entry.key}>
+                {(entryAccessor) => {
+                  const blockAccessor = () => entryAccessor().block;
+                  return (
+                    <Switch>
+                      <Match when={blockAccessor().kind === 'image_generation'}>
+                        <ImageGenerationBlock
+                          block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
+                          botId={senderBot().id}
+                          onPreviewAttachment={setPreviewAttachment}
+                        />
+                      </Match>
+                      <Match when={blockAccessor().kind === 'html_artifact'}>
+                        <HtmlArtifactFrame
+                          title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
+                          html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
+                          initialHeight={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height}
+                          defaultView="preview"
+                        />
+                      </Match>
+                      <Match when={blockAccessor().kind === 'a2ui'}>
+                        <A2uiCard
+                          block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
+                          scopeKey={msg().id}
+                          persistenceTarget={{
+                            runId: msg().runId,
+                            messageId: msg().id,
+                            groupChatId: props.groupChat.id,
+                            groupSessionId: selectedSessionId(),
+                          }}
+                          disabled={readOnly() || isStreaming()}
+                          onAction={(act, summary, blockId) =>
+                            handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
+                          }
+                        />
+                      </Match>
+                    </Switch>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+          <Show when={!groupShare.selectMode() && !isStreaming()}>
+            <div class="message-actions">
+              <button
+                type="button"
+                class="msg-action-btn"
+                title={t('common.action.copy')}
+                onClick={() => void copyMessage(msg())}
+              >
+                <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
+              </button>
+              <Show when={!readOnly()}>
+                <button
+                  type="button"
+                  class="msg-action-btn"
+                  title={t('desktop.nav.replyToThisBot')}
+                  onClick={() => setReplyTo(msg())}
+                >
+                  <Icon name="chat" />
+                </button>
+              </Show>
+              <Show when={!readOnly() && run() && (run()!.status === 'failed' || run()!.status === 'cancelled')}>
+                <button
+                  type="button"
+                  class="msg-action-btn"
+                  title={t('common.action.retry')}
+                  onClick={() => retryMemberRun(run()!.id)}
+                >
+                  <Icon name="refresh" />
+                </button>
+              </Show>
+              <Show when={canShareBot()}>
+                <MessageSharePopoverButton
+                  onOpenChange={(open) =>
+                    setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
+                  }
+                  onShareText={() => groupShare.shareText(msg().text)}
+                  onShareLongImage={() => groupShare.startLongImage(msg().id)}
+                />
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <WorkspaceLayout
       name={`${props.groupChat.name} · ${memberBots().length}`}
@@ -533,7 +1065,7 @@ export function GroupChatPage(props: {
         </Show>
       }
     >
-      <div class="transcript">
+      <div class={['transcript', { 'is-virtualized': groupVirtualizer.isVirtualized() }]}>
         <Loading active={messages.loading() && transcript().length === 0} />
         <ErrorNotice error={action.error() ?? messages.error()} onRetry={messages.refresh} />
 
@@ -551,419 +1083,45 @@ export function GroupChatPage(props: {
             </div>
           }
         >
-          <For each={unifiedTranscript()} keyed={(item) => item.id}>
-            {(item) => {
-              const kind = untrack(() => item().message.sender.kind);
-              if (kind === 'system') {
-                return (
-                  <div class="group-system-event" data-message-id={item().id}>
-                    <div class="group-system-pill">{item().message.text}</div>
-                  </div>
-                );
-              }
-
-              if (kind === 'user') {
-                const msg = () => item().message;
-                const foldInfo = createMemo(() =>
-                  shouldAutoCollapseUserMessage(renderMentionDisplayText(msg().text), {
-                    platform: 'desktop',
-                  }),
-                );
-                const isExpanded = () => Boolean(expandedUserIds()[msg().id]);
-                const isCollapsed = () => foldInfo().shouldCollapse && !isExpanded();
-                const canShareUser = () => Boolean(msg().text.trim() || msg().attachments?.length);
-                const isShareSelecting = () => groupShare.selectMode() && canShareUser();
-                const isShareSelected = () => groupShare.selectedSet().has(msg().id);
-                return (
-                  <div
-                    class={[
-                      'message-user-row',
-                      {
-                        'is-menu-open': shareMenuMsgId() === msg().id,
-                        'is-share-selecting': isShareSelecting(),
-                        'is-share-selected': isShareSelecting() && isShareSelected(),
-                        'is-share-unselectable': groupShare.selectMode() && !canShareUser(),
-                      },
-                    ]}
-                    data-message-id={msg().id}
-                    onClick={(e) => {
-                      if (!isShareSelecting()) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      groupShare.toggleMessage(msg().id);
-                    }}
-                  >
-                    <Show when={isShareSelecting()}>
-                      <span
-                        class={['share-select-check', { 'is-checked': isShareSelected() }]}
-                        role="checkbox"
-                        aria-checked={isShareSelected() ? 'true' : 'false'}
-                      >
-                        <Show when={isShareSelected()}>
-                          <Icon name="check" size="xs" />
-                        </Show>
-                      </span>
-                    </Show>
-                    <div class="share-row-content" inert={groupShare.selectMode() ? true : undefined}>
-                      <div class="message-user">
-                        <Show when={msg().replyPreview}>
-                          {(quote) => (
-                            <div class="message-quote-ref">
-                              <Icon name="chat" />
-                              <span>{quote()}</span>
-                            </div>
-                          )}
-                        </Show>
-                        <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
-                          <p class="live-wrap">
-                            <MentionInlineText text={msg().text} highlightAllBroadcast botsById={botsById()} />
-                          </p>
-                          <Show when={isCollapsed()}>
-                            <div class="user-msg-fold-mask" aria-hidden="true" />
-                          </Show>
-                        </div>
-                        <Show when={foldInfo().shouldCollapse}>
-                          <div class="user-msg-fold-bar">
-                            <button
-                              type="button"
-                              class="user-msg-fold-btn"
-                              onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg().id]: !prev[msg().id] }))}
-                            >
-                              <span>
-                                {isExpanded()
-                                  ? t('common.longMsg.collapse')
-                                  : t('common.longMsg.expandAll', { lines: foldInfo().estimatedLines })}
-                              </span>
-                              <Icon name={isExpanded() ? 'up' : 'down'} />
-                            </button>
-                          </div>
-                        </Show>
-                        <Show when={msg().attachments?.length}>
-                          <MessageAttachmentGallery
-                            attachments={msg().attachments ?? []}
-                            compact
-                            onPreviewAttachment={setPreviewAttachment}
-                          />
-                        </Show>
-                      </div>
-                      <Show when={!groupShare.selectMode()}>
-                        <div class="message-actions message-actions-user">
-                          <button
-                            type="button"
-                            class="msg-action-btn"
-                            title={t('common.action.copy')}
-                            onClick={() => void copyMessage(msg())}
-                          >
-                            <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
-                          </button>
-                          <Show when={!readOnly()}>
-                            <button
-                              type="button"
-                              class="msg-action-btn"
-                              title={t('desktop.bots.reply')}
-                              onClick={() => setReplyTo(msg())}
-                            >
-                              <Icon name="chat" />
-                            </button>
-                          </Show>
-                          <Show when={canShareUser()}>
-                            <MessageSharePopoverButton
-                              alignEnd
-                              onOpenChange={(open) =>
-                                setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
-                              }
-                              onShareText={() => groupShare.shareText(msg().text)}
-                              onShareLongImage={() => groupShare.startLongImage(msg().id)}
-                            />
-                          </Show>
-                        </div>
-                      </Show>
-                    </div>
-                  </div>
-                );
-              }
-
-              const msg = () => item().message;
-              const isStreaming = () => item().streaming;
-              const run = () => item().run;
-              const senderBot = createMemo(() => {
-                const m = msg();
-                return (
-                  (m.sender.botId ? botsById().get(m.sender.botId) : undefined) ?? {
-                    id: m.sender.botId ?? 'bot',
-                    name: m.sender.displayName,
-                  }
-                );
-              });
-              const badge = () => routingReasonLabel(msg().routingMeta?.reason, t);
-              const canFoldBot = createMemo(() => !isStreaming() && isAssistantMessageCollapsible(msg().text));
-              const isFoldedBot = () => canFoldBot() && Boolean(foldedBotIds()[msg().id]);
-              const botSummary = createMemo(() => (canFoldBot() ? buildAssistantFoldSummary(msg().text) : undefined));
-              const canShareBot = () => !isStreaming() && Boolean(msg().text.trim() || msg().attachments?.length);
-              const isShareSelecting = () => groupShare.selectMode() && canShareBot();
-              const isShareSelected = () => groupShare.selectedSet().has(msg().id);
-              const renderableUiBlocks = createMemo(() =>
-                (msg().uiBlocks ?? run()?.uiBlocks ?? []).filter(
-                  (block) =>
-                    block.kind === 'image_generation' || block.kind === 'a2ui' || block.kind === 'html_artifact',
-                ),
-              );
-              const keyedUiBlocks = createMemo<Array<{ key: string; block: UiBlock }>>((prev) => {
-                const blocks = renderableUiBlocks();
-                if (blocks.length === 0) return [];
-                const prevByKey = prev?.length ? new Map(prev.map((entry) => [entry.key, entry])) : undefined;
-                return blocks.map((block, idx) => {
-                  const key = block.id || `${block.kind}:${idx}`;
-                  const existing = prevByKey?.get(key);
-                  return existing && existing.block === block ? existing : { key, block };
-                });
-              });
-              const showStreamingWait = () =>
-                Boolean(
-                  isStreaming() &&
-                    !msg().text.trim() &&
-                    !renderableUiBlocks().some((block) => block.kind === 'image_generation') &&
-                    !run()?.reasoning?.trim() &&
-                    !(run()?.steps?.length ?? 0),
-                );
-
-              return (
-                <article
-                  class={[
-                    'message-bot',
-                    {
-                      'is-streaming': isStreaming(),
-                      'is-latest-assistant': isStreaming() || item().id === lastBotItemId(),
-                      'is-folded': isFoldedBot(),
-                      'is-menu-open': shareMenuMsgId() === msg().id,
-                      'is-share-selecting': isShareSelecting(),
-                      'is-share-selected': isShareSelecting() && isShareSelected(),
-                      'is-share-unselectable': groupShare.selectMode() && !canShareBot(),
-                    },
-                  ]}
-                  data-message-id={msg().id}
-                  data-run-id={isStreaming() ? run()?.id : undefined}
-                  onClick={(e) => {
-                    if (!isShareSelecting()) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    groupShare.toggleMessage(msg().id);
-                  }}
-                >
-                  <Show when={isShareSelecting()}>
-                    <span
-                      class={['share-select-check', { 'is-checked': isShareSelected() }]}
-                      role="checkbox"
-                      aria-checked={isShareSelected() ? 'true' : 'false'}
-                    >
-                      <Show when={isShareSelected()}>
-                        <Icon name="check" size="xs" />
-                      </Show>
-                    </span>
-                  </Show>
-                  <div class="message-copy" inert={groupShare.selectMode() ? true : undefined}>
-                    <Show
-                      when={isFoldedBot() && botSummary()}
-                      fallback={
-                        <>
-                          <div class="message-author">
-                            <Avatar bot={senderBot()} size="small" />
-                            <strong>{senderBot().name}</strong>
-                            <Show
-                              when={isStreaming()}
-                              fallback={
-                                <>
-                                  <Show when={badge()}>
-                                    {(label) => <span class="group-routing-badge">{label()}</span>}
-                                  </Show>
-                                  <time>{timestamp(msg().createdAt, language())}</time>
-                                </>
-                              }
-                            >
-                              <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
-                            </Show>
-                            <Show when={canFoldBot()}>
-                              <button
-                                type="button"
-                                class="assistant-fold-pill"
-                                onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: true }))}
-                              >
-                                <Icon name="up" size="xs" />
-                                <span>{t('common.longMsg.collapseReply')}</span>
-                              </button>
-                            </Show>
-                          </div>
-                          <MessageSteps
-                            run={run()}
-                            active={isStreaming()}
-                            hasFinalText={isStreaming() ? Boolean(msg().text.trim()) : undefined}
-                          />
-                          <Show
-                            when={Boolean(msg().text.trim())}
-                            fallback={
-                              <Show when={showStreamingWait()}>
-                                <div class="message-streaming-wait">
-                                  <StreamingIndicator />
-                                </div>
-                              </Show>
-                            }
-                          >
-                            <div class="message-bubble">
-                              <MarkdownContent
-                                text={msg().text}
-                                streaming={isStreaming()}
-                                scopeKey={msg().id}
-                                workspaceOwner={{ kind: 'bot', id: senderBot().id }}
-                                disabled={readOnly() || isStreaming()}
-                                onA2uiAction={(act, summary, blockId) =>
-                                  handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
-                                }
-                              />
-                            </div>
-                          </Show>
-                        </>
-                      }
-                    >
-                      {(summary) => (
+          <Show
+            when={groupVirtualizer.isVirtualized()}
+            fallback={
+              <For each={unifiedTranscript()} keyed={(item) => item.id}>
+                {(item) => renderGroupMessageRow(item)}
+              </For>
+            }
+          >
+            <div
+              ref={(el) => {
+                virtualRootEl = el;
+                queueMicrotask(syncGroupScrollMargin);
+              }}
+              class="transcript-virtual-list"
+              style={{ height: `${groupVirtualizer.getTotalSize()}px` }}
+            >
+              <For each={groupVirtualizer.getVirtualItems()} keyed={(vItem) => vItem.key}>
+                {(vItem) => {
+                  const resolved = () => unifiedById().get(String(vItem().key)) ?? unifiedTranscript()[vItem().index];
+                  return (
+                    <Show when={resolved()}>
+                      {(item) => (
                         <div
-                          class="assistant-folded-card"
-                          role="button"
-                          tabindex={0}
-                          onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }))}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
-                            }
+                          class="transcript-virtual-row"
+                          data-index={vItem().index}
+                          ref={(el) => groupVirtualizer.measureElement(el)}
+                          style={{
+                            transform: `translateY(${Math.max(0, vItem().start - groupVirtualizer.scrollMargin())}px)`,
                           }}
                         >
-                          <Avatar bot={senderBot()} size="small" />
-                          <div class="assistant-folded-copy">
-                            <strong>{summary().headline}</strong>
-                            <span>
-                              {summary().codeBlockCount > 0
-                                ? t('common.longMsg.foldedMetaWithCode', {
-                                    chars: summary().charCount.toLocaleString(),
-                                    blocks: summary().codeBlockCount,
-                                  })
-                                : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            class="assistant-expand-pill"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setFoldedBotIds((prev) => ({ ...prev, [msg().id]: false }));
-                            }}
-                          >
-                            <span>{t('common.longMsg.expandReply')}</span>
-                            <Icon name="down" size="xs" />
-                          </button>
+                          {renderGroupMessageRow(item)}
                         </div>
                       )}
                     </Show>
-                    <Show when={msg().attachments?.length}>
-                      <MessageAttachmentGallery
-                        attachments={msg().attachments ?? []}
-                        botId={senderBot().id}
-                        onPreviewAttachment={setPreviewAttachment}
-                      />
-                    </Show>
-                    <Show when={keyedUiBlocks().length > 0}>
-                      <div class="message-ui-blocks">
-                        <For each={keyedUiBlocks()} keyed={(entry) => entry.key}>
-                          {(entryAccessor) => {
-                            const blockAccessor = () => entryAccessor().block;
-                            return (
-                              <Switch>
-                                <Match when={blockAccessor().kind === 'image_generation'}>
-                                  <ImageGenerationBlock
-                                    block={blockAccessor() as Extract<UiBlock, { kind: 'image_generation' }>}
-                                    botId={senderBot().id}
-                                    onPreviewAttachment={setPreviewAttachment}
-                                  />
-                                </Match>
-                                <Match when={blockAccessor().kind === 'html_artifact'}>
-                                  <HtmlArtifactFrame
-                                    title={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).title}
-                                    html={(blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).html}
-                                    initialHeight={
-                                      (blockAccessor() as Extract<UiBlock, { kind: 'html_artifact' }>).height
-                                    }
-                                    defaultView="preview"
-                                  />
-                                </Match>
-                                <Match when={blockAccessor().kind === 'a2ui'}>
-                                  <A2uiCard
-                                    block={blockAccessor() as Extract<UiBlock, { kind: 'a2ui' }>}
-                                    scopeKey={msg().id}
-                                    persistenceTarget={{
-                                      runId: msg().runId,
-                                      messageId: msg().id,
-                                      groupChatId: props.groupChat.id,
-                                      groupSessionId: selectedSessionId(),
-                                    }}
-                                    disabled={readOnly() || isStreaming()}
-                                    onAction={(act, summary, blockId) =>
-                                      handleA2uiAction(msg().id, msg().runId, act, summary, blockId)
-                                    }
-                                  />
-                                </Match>
-                              </Switch>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </Show>
-                    <Show when={!groupShare.selectMode() && !isStreaming()}>
-                      <div class="message-actions">
-                        <button
-                          type="button"
-                          class="msg-action-btn"
-                          title={t('common.action.copy')}
-                          onClick={() => void copyMessage(msg())}
-                        >
-                          <Icon name={copiedId() === msg().id ? 'check' : 'copy'} />
-                        </button>
-                        <Show when={!readOnly()}>
-                          <button
-                            type="button"
-                            class="msg-action-btn"
-                            title={t('desktop.nav.replyToThisBot')}
-                            onClick={() => setReplyTo(msg())}
-                          >
-                            <Icon name="chat" />
-                          </button>
-                        </Show>
-                        <Show
-                          when={!readOnly() && run() && (run()!.status === 'failed' || run()!.status === 'cancelled')}
-                        >
-                          <button
-                            type="button"
-                            class="msg-action-btn"
-                            title={t('common.action.retry')}
-                            onClick={() => retryMemberRun(run()!.id)}
-                          >
-                            <Icon name="refresh" />
-                          </button>
-                        </Show>
-                        <Show when={canShareBot()}>
-                          <MessageSharePopoverButton
-                            onOpenChange={(open) =>
-                              setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
-                            }
-                            onShareText={() => groupShare.shareText(msg().text)}
-                            onShareLongImage={() => groupShare.startLongImage(msg().id)}
-                          />
-                        </Show>
-                      </div>
-                    </Show>
-                  </div>
-                </article>
-              );
-            }}
-          </For>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
 
           {/* Inline F10 approval & input cards scoped to this group session's active runs */}
           <InlineAttentionCard

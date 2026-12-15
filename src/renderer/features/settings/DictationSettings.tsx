@@ -14,6 +14,7 @@ import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchControl } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { SpeechSettingsSection } from './SpeechSettingsSection';
 
 function formatMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -522,6 +523,8 @@ export function DictationSettings() {
           );
         }}
       </Show>
+
+      <SpeechSettingsSection />
     </div>
   );
 }

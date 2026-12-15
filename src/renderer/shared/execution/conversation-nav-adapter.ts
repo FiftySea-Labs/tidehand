@@ -98,6 +98,8 @@ export function createDomConversationNavAdapter(): ConversationNavAdapter {
 }
 
 export interface VirtualConversationBridge {
+  /** Optional mapper translating a turn's message ID into its unified virtual-list index. */
+  resolveIndex?(messageId: string, fallbackIndex: number): number;
   /** Returns virtual scroll-content top offset (px) for `index`, or `null` if unknown. */
   getItemStart(index: number): number | null;
   /** Scrolls the virtualizer to `index` aligned near the top of the scroller. */
@@ -120,7 +122,9 @@ export function createVirtualConversationNavAdapter(bridge: VirtualConversationB
       if (mounted) {
         return mounted.getBoundingClientRect().top;
       }
-      const itemStart = bridge.getItemStart(messageIndex);
+      const targetIndex = bridge.resolveIndex ? bridge.resolveIndex(messageId, messageIndex) : messageIndex;
+      if (targetIndex < 0) return null;
+      const itemStart = bridge.getItemStart(targetIndex);
       if (itemStart === null || !Number.isFinite(itemStart)) {
         return null;
       }
@@ -140,10 +144,11 @@ export function createVirtualConversationNavAdapter(bridge: VirtualConversationB
         scrollContainerByDelta(scroller, mounted.getBoundingClientRect().top - desiredTop);
         return true;
       }
-      if (messageIndex < 0) return false;
+      const targetIndex = bridge.resolveIndex ? bridge.resolveIndex(messageId, messageIndex) : messageIndex;
+      if (targetIndex < 0) return false;
       // Dynamic-height virtualizers (e.g. @tanstack/virtual-core) require instant ('auto') jumps
       // for unmounted items so row measurement settles cleanly before post-jump alignment checks.
-      bridge.scrollToIndex(messageIndex, {
+      bridge.scrollToIndex(targetIndex, {
         align: 'start',
         behavior: 'auto',
       });

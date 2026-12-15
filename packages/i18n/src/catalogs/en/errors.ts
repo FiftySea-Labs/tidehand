@@ -372,6 +372,22 @@ export const enErrors = defineMessages('errors', {
     'No cloud transcription service is configured yet. Choose a provider or enter a custom endpoint.',
   'errors.host.DICTATION_INSECURE_ENDPOINT': 'Use an HTTPS URL or localhost address for the speech endpoint.',
   'errors.host.DICTATION_AUDIO_INVALID': 'The recording is empty or exceeds the 5-minute limit. Please record again.',
+  'errors.host.TTS_LOCAL_NOT_INSTALLED':
+    'The selected local neural TTS model is not downloaded yet. Download it in Voice settings first.',
+  'errors.host.TTS_LOCAL_BINARY_MISSING': 'The local TTS runtime is missing. Download it again in Voice settings.',
+  'errors.host.TTS_LOCAL_SYNTHESIS_FAILED':
+    'Local neural speech synthesis failed. Try again or reinstall the voice model.',
+  'errors.host.TTS_CLOUD_NOT_CONFIGURED':
+    'No cloud TTS service is configured yet. Choose a provider or enter an API key in Voice settings.',
+  'errors.host.TTS_AUTH_FAILED': 'Cloud TTS authentication failed. Check your API key in Voice settings.',
+  'errors.host.TTS_RATE_LIMITED': 'Cloud TTS rate limit reached. Please wait a moment and try again.',
+  'errors.host.TTS_QUOTA_EXCEEDED': 'Cloud TTS quota exceeded. Check your provider billing or switch engines.',
+  'errors.host.TTS_INSECURE_ENDPOINT': 'Use an HTTPS URL or localhost address for the speech endpoint.',
+  'errors.host.TTS_RESPONSE_TOO_LARGE': 'The synthesized audio response exceeded the 16 MiB safety limit.',
+  'errors.host.TTS_CLOUD_FAILED': 'Cloud speech synthesis failed. Please try again or switch engines.',
+  'errors.host.TTS_PLATFORM_UNSUPPORTED': 'Local offline neural TTS is not supported on this platform.',
+  'errors.host.TTS_INSTALL_IN_PROGRESS': 'A local TTS download is already in progress.',
+  'errors.host.TTS_DOWNLOAD_FAILED': 'Failed to download local TTS files. Check your network and try again.',
   'errors.host.TOOL_PERMISSION_REQUIRED': 'Review the tool grant in Settings before trying again.',
   'errors.host.NOT_FOUND': 'This item is no longer available.',
   'errors.host.RPC_TIMEOUT':

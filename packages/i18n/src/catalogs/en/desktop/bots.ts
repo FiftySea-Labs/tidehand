@@ -356,4 +356,9 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.sessionModelResetDone': 'Conversation restored to default model',
   'desktop.bots.sessionModelResetNextTurn': 'Restored to default model — applies on the next message',
   'desktop.bots.botDefaultUpdated': 'Saved as BOT default model',
+  'desktop.bots.playFailedAudio': 'Listen',
+  'desktop.bots.stopFailedAudioReplay': 'Stop',
+  'desktop.bots.retryDictationWithLocal': 'Retry with Local',
+  'desktop.bots.retryDictationWithCloud': 'Retry with Cloud',
+  'desktop.bots.speechPlaybackSpeed': 'Playback speed',
 });

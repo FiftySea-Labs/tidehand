@@ -29,6 +29,7 @@ import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { DesktopShareSelectionBar } from '../../shared/execution/ConversationShareOverlay';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
@@ -62,11 +63,13 @@ import { BotFindBar } from './page/BotFindBar';
 import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
 import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
-import { BotTranscriptBody } from './page/BotTranscriptBody';
+import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import {
+  beginSplitPaneResize,
   dispatchBotA2uiAction,
   exportBotSessionMarkdown,
+  isStepCommittedSelection,
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
@@ -171,12 +174,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   let outerStage: HTMLDivElement | undefined;
   let innerStage: HTMLDivElement | undefined;
   const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
+  const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
+  let virtualHandle: BotTranscriptVirtualHandle | undefined;
   const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  scrollController.setVirtualOffsetResolver((msgId) => {
+    const idx = virtualHandle?.resolveIndex(msgId) ?? -1;
+    return idx >= 0 ? virtualHandle?.getItemStart(idx) : undefined;
+  });
   const olderReclaim = createBotOlderPagesReclaim(
     () => scroll,
     () => {
       setOlder([]);
       setOlderCursor(undefined);
+      queueMicrotask(() => virtualHandle?.reconcileAfterReclaim());
     },
     (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
   );
@@ -264,6 +274,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     onLoadOlder: () => showOlder(),
     scrollController,
     findBarOpen: findOpen,
+    adapter: createVirtualConversationNavAdapter({
+      resolveIndex: (msgId, fallback) => virtualHandle?.resolveIndex(msgId) ?? fallback,
+      getItemStart: (index) => virtualHandle?.getItemStart(index) ?? null,
+      scrollToIndex: (index, opts) => virtualHandle?.scrollToIndex(index, opts),
+      onKeepMessageChange: setNavKeepMessageId,
+    }),
     refreshKey: () => {
       const items = transcript();
       const tail = items.at(-1);
@@ -428,16 +444,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     ({ loading, items }) => {
       if (loading || items.length === 0 || !scroll) return;
       const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
-      if (!targetMsgId) return;
-      requestAnimationFrame(() => {
-        const node = scroll?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
-        if (node) {
-          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          node.classList.remove('library-jump-highlight');
-          node.classList.add('library-jump-highlight');
-          setTimeout(() => node.classList.remove('library-jump-highlight'), 1700);
-        }
-      });
+      if (targetMsgId) virtualHandle?.jumpToMessage(targetMsgId, { highlight: true });
     },
   );
 
@@ -446,23 +453,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     return Boolean(dir && Array.isArray(dir.connections) && dir.connections.length === 0);
   };
 
-  const isStepCommittedConnection = createMemo(() => {
-    const dir = models.data();
-    if (!dir) return false;
-    const sel = session()?.modelOverride ?? props.bot.selection ?? dir.botSelection ?? dir.selection;
-    if (!sel) return false;
-    if (sel.kind === 'direct') {
-      return (
-        dir.connections.find((c) => c.id === sel.connectionId)?.pluginCapabilities?.streamingMode === 'step-committed'
-      );
-    }
-    const route = dir.routes.find((r) => r.id === sel.routeId);
-    const firstCandidateId = route?.candidates.find((c) => c.enabled !== false)?.connectionId;
-    if (!firstCandidateId) return false;
-    return (
-      dir.connections.find((c) => c.id === firstCandidateId)?.pluginCapabilities?.streamingMode === 'step-committed'
-    );
-  });
+  const isStepCommittedConnection = createMemo(() =>
+    isStepCommittedSelection(models.data(), session()?.modelOverride, props.bot.selection),
+  );
 
   createEffect(
     () => ({ q: findQuery(), total: findMatches().length }),
@@ -474,9 +467,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   createEffect(
     () => activeMatchId(),
     (targetId) => {
-      if (!targetId || !scroll) return;
-      const node = scroll.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
-      node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (targetId && scroll) virtualHandle?.jumpToMessage(targetId, { behavior: 'smooth' });
     },
   );
 
@@ -510,24 +501,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   }
 
   function startSplitResize(event: PointerEvent) {
-    if (!splitContainerEl) return;
-    event.preventDefault();
-    setDraggingSplit(true);
-    const rect = splitContainerEl.getBoundingClientRect();
-    const onMove = (e: PointerEvent) => {
-      if (rect.width <= 0) return;
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitRatio(Math.max(35, Math.min(65, Math.round(pct * 10) / 10)));
-    };
-    const onUp = () => {
-      setDraggingSplit(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    beginSplitPaneResize({
+      container: splitContainerEl,
+      event,
+      onDragging: setDraggingSplit,
+      onRatio: setSplitRatio,
+    });
   }
 
   createEffect(
@@ -555,6 +534,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         scroll = target;
         scrollController.attach(target);
         navGuide.bindScroller(target);
+        virtualHandle?.notifyScrollElementChanged();
       }
       if (targetStage) {
         navGuide.bindStage(targetStage);
@@ -574,6 +554,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         olderCount: older().length,
         totalMessageCount: items.length,
         isPinnedAtBottom: pinnedAtBottom(),
+        isVirtualized: virtualHandle?.isVirtualized() ?? false,
         hasActiveRun: Boolean(run),
         loadingOlder: loadOlder.pending(),
         hasJumpOrSearchHighlight: Boolean(findOpen() || activeMatchId()),
@@ -938,7 +919,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setOlder((current) => [...result.items, ...current]);
         setOlderCursor(result.nextBeforeSeq ?? null);
         requestAnimationFrame(() => {
-          scroll.scrollTop += scroll.scrollHeight - previousHeight;
+          scrollController.adjustScrollTopProgrammatically(
+            (target) => target.scrollTop + (target.scrollHeight - previousHeight),
+          );
         });
       },
     );
@@ -1120,6 +1103,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         needsModelSetup={needsModelSetup()}
         share={share}
         onStepsCollapse={() => scrollController.restoreFollowTailIfAtBottom()}
+        getScrollElement={() => scroll}
+        scrollController={scrollController}
+        pinnedAtBottom={pinnedAtBottom()}
+        navKeepMessageId={navKeepMessageId()}
+        hasActiveDecision={hasPendingAskUser()}
+        onVirtualizerReady={(handle) => {
+          virtualHandle = handle;
+        }}
       />
     </>
   );
@@ -1297,6 +1288,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               scroll = element;
               scrollController.attach(element);
               navGuide.bindScroller(element);
+              virtualHandle?.notifyScrollElementChanged();
             }
           }}
           scrollOverlay={
@@ -1338,6 +1330,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                         scroll = element;
                         scrollController.attach(element);
                         navGuide.bindScroller(element);
+                        virtualHandle?.notifyScrollElementChanged();
                       }
                     }}
                   >

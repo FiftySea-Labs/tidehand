@@ -1,0 +1,130 @@
+import { clampSpeechSpeed, type SpeechSynthesizeResult } from '../../../shared/speech';
+
+/**
+ * Decodes base64 audio bytes into a `Uint8Array`.
+ */
+export function decodeAudioBase64(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Decodes a `SpeechSynthesizeResult` (raw 16-bit signed LE PCM, WAV, or MP3) into a Web Audio `AudioBuffer`.
+ */
+export async function decodeSpeechResultToAudioBuffer(
+  ctx: AudioContext,
+  result: SpeechSynthesizeResult,
+): Promise<AudioBuffer> {
+  const bytes = decodeAudioBase64(result.audioBase64);
+  if (result.format === 'pcm') {
+    const channels = Math.max(1, Math.min(2, result.channels || 1));
+    const totalSamples = Math.floor(bytes.byteLength / 2);
+    const frameCount = Math.max(1, Math.floor(totalSamples / channels));
+    const sampleRate = result.sampleRate >= 8000 && result.sampleRate <= 96000 ? result.sampleRate : 24_000;
+    const buffer = ctx.createBuffer(channels, frameCount, sampleRate);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, totalSamples * 2);
+    for (let ch = 0; ch < channels; ch += 1) {
+      const channelData = buffer.getChannelData(ch);
+      for (let i = 0; i < frameCount; i += 1) {
+        const sampleIndex = i * channels + ch;
+        const int16 = view.getInt16(sampleIndex * 2, true);
+        channelData[i] = int16 < 0 ? int16 / 0x8000 : int16 / 0x7fff;
+      }
+    }
+    return buffer;
+  }
+
+  // Copy into a standalone ArrayBuffer because decodeAudioData detaches its input buffer.
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return await ctx.decodeAudioData(copy);
+}
+
+export interface SpeechWebAudioSession {
+  playBuffer: (buffer: AudioBuffer, playbackRate: number, onEnded: () => void) => void;
+  setPlaybackRate: (rate: number) => void;
+  pause: () => Promise<void>;
+  resume: () => Promise<void>;
+  stop: () => void;
+  dispose: () => void;
+}
+
+/**
+ * Lightweight Web Audio `AudioContext` + `AudioBufferSourceNode` wrapper supporting
+ * instantaneous `suspend()` / `resume()` pause and live playback-rate changes (`0.75x–2.0x`).
+ */
+export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSession {
+  let activeSource: AudioBufferSourceNode | null = null;
+  let disposed = false;
+
+  function stopSource() {
+    if (!activeSource) return;
+    activeSource.onended = null;
+    try {
+      activeSource.stop();
+    } catch {
+      // Source may already be stopped.
+    }
+    try {
+      activeSource.disconnect();
+    } catch {
+      // Best-effort node disconnect.
+    }
+    activeSource = null;
+  }
+
+  return {
+    playBuffer(buffer, playbackRate, onEnded) {
+      if (disposed) return;
+      stopSource();
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = clampSpeechSpeed(playbackRate);
+      source.connect(ctx.destination);
+      source.onended = () => {
+        if (activeSource === source) {
+          activeSource = null;
+          onEnded();
+        }
+      };
+      activeSource = source;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {
+          // Best-effort resume before starting playback.
+        });
+      }
+      source.start(0);
+    },
+    setPlaybackRate(rate) {
+      if (activeSource) {
+        activeSource.playbackRate.value = clampSpeechSpeed(rate);
+      }
+    },
+    async pause() {
+      if (disposed || ctx.state !== 'running') return;
+      await ctx.suspend().catch(() => {
+        // Ignore suspend failures on closed audio contexts.
+      });
+    },
+    async resume() {
+      if (disposed || ctx.state !== 'suspended') return;
+      await ctx.resume().catch(() => {
+        // Ignore resume failures on closed audio contexts.
+      });
+    },
+    stop() {
+      stopSource();
+    },
+    dispose() {
+      disposed = true;
+      stopSource();
+      void ctx.close().catch(() => {
+        // Best-effort AudioContext teardown.
+      });
+    },
+  };
+}

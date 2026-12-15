@@ -176,8 +176,12 @@ export interface ChatScrollController {
   restoreFollowTailIfAtBottom(): void;
   /** Adjusts `scrollTop` inside the programmatic-scroll guard so scroll anchoring never trips user-scroll detection. */
   adjustScrollTopProgrammatically(computeNextTop: (target: HTMLElement) => number): void;
+  /** Registers an optional virtual-offset resolver used when an anchored prompt is currently unmounted. */
+  setVirtualOffsetResolver(resolver: ((messageId: string) => number | undefined) | undefined): void;
   /** True while the controller is currently pinned near the bottom edge. */
   isPinned(): boolean;
+  /** Returns the currently turn-top-anchored prompt message ID, if any. */
+  getTurnAnchorId(): string | undefined;
   dispose(): void;
 }
 
@@ -203,6 +207,7 @@ export function createChatScrollController(options?: {
   let rafIds: number[] = [];
   let timerIds: ReturnType<typeof setTimeout>[] = [];
   let detachListeners: (() => void) | undefined;
+  let virtualOffsetResolver: ((messageId: string) => number | undefined) | undefined;
   let lastNotifiedPinned = state.isPinned();
 
   function notifyPinned() {
@@ -240,12 +245,26 @@ export function createChatScrollController(options?: {
     return userNodes.length > 0 ? userNodes[userNodes.length - 1]! : null;
   }
 
-  function scrollToTurnTopNow(target: HTMLElement, turnId?: string) {
+  function resolveTurnPromptTopInScroll(target: HTMLElement, turnId?: string): number | undefined {
     const promptEl = findTurnPromptElement(target, turnId);
-    if (!promptEl) return;
-    const containerRect = target.getBoundingClientRect();
-    const promptRect = promptEl.getBoundingClientRect();
-    const nextTop = Math.max(0, target.scrollTop + (promptRect.top - containerRect.top) - 16);
+    if (promptEl) {
+      const containerRect = target.getBoundingClientRect();
+      const promptRect = promptEl.getBoundingClientRect();
+      return target.scrollTop + (promptRect.top - containerRect.top);
+    }
+    if (turnId && virtualOffsetResolver) {
+      const virtualTop = virtualOffsetResolver(turnId);
+      if (typeof virtualTop === 'number' && Number.isFinite(virtualTop)) {
+        return virtualTop;
+      }
+    }
+    return undefined;
+  }
+
+  function scrollToTurnTopNow(target: HTMLElement, turnId?: string) {
+    const promptTopInScroll = resolveTurnPromptTopInScroll(target, turnId);
+    if (promptTopInScroll === undefined) return;
+    const nextTop = Math.max(0, promptTopInScroll - 16);
     programmaticDepth += 1;
     programmaticUntil = Date.now() + 120;
     try {
@@ -257,11 +276,8 @@ export function createChatScrollController(options?: {
 
   function measureReplyExceedsViewport(target: HTMLElement, turnId?: string): boolean {
     if (target.clientHeight <= 0) return false;
-    const promptEl = findTurnPromptElement(target, turnId);
-    if (!promptEl) return false;
-    const containerRect = target.getBoundingClientRect();
-    const promptRect = promptEl.getBoundingClientRect();
-    const promptTopInScroll = target.scrollTop + (promptRect.top - containerRect.top);
+    const promptTopInScroll = resolveTurnPromptTopInScroll(target, turnId);
+    if (promptTopInScroll === undefined) return false;
     const activeTurnHeight = target.scrollHeight - promptTopInScroll;
     return activeTurnHeight > target.clientHeight * 0.92;
   }
@@ -441,8 +457,16 @@ export function createChatScrollController(options?: {
       }
     },
 
+    setVirtualOffsetResolver(resolver) {
+      virtualOffsetResolver = resolver;
+    },
+
     isPinned() {
       return state.isPinned();
+    },
+
+    getTurnAnchorId() {
+      return state.getTurnAnchorId();
     },
 
     dispose() {
@@ -450,6 +474,7 @@ export function createChatScrollController(options?: {
       clearScheduled();
       detachListeners?.();
       detachListeners = undefined;
+      virtualOffsetResolver = undefined;
       element = undefined;
     },
   };

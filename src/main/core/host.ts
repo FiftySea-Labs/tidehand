@@ -25,6 +25,7 @@ import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
+import { createSpeech } from '../domains/speech';
 import { createUnifiedInbox } from '../domains/inbox';
 import { INBOX_WATCHED_SCOPES, type UnifiedInboxDomain } from '../domains/inbox-types';
 import { createOnboardingDomain } from '../domains/onboarding';
@@ -412,6 +413,7 @@ export function createCoreHost(
     probeMicPermission: platform.probeMicPermission ?? (() => 'unsupported'),
     requestMicPermission: platform.requestMicPermission ?? (async () => 'unsupported'),
   });
+  const speech = createSpeech(store, secrets, { root, fetchRuntime, onChange });
 
   const usage = createUsageService(store, {
     root,
@@ -675,7 +677,9 @@ export function createCoreHost(
     getActiveRunCount: countUpdateBlockingRuns,
     getActiveFileTransferCount: () => remoteGateway.transfers.activeTransferCount(),
     getActiveRuntimeDownloadCount: () =>
-      (models.activeRuntimeDownloadCount?.() ?? 0) + (dictation.isDownloading() ? 1 : 0),
+      (models.activeRuntimeDownloadCount?.() ?? 0) +
+      (dictation.isDownloading() ? 1 : 0) +
+      (speech.isDownloading() ? 1 : 0),
     isRemoteInteractiveActive: () => {
       const connected = new Set<string>([
         ...(remoteService.lanServer?.activeDeviceIds() ?? []),
@@ -1005,6 +1009,7 @@ export function createCoreHost(
       ...onboarding.handlers,
       ...sideQuestion.handlers,
       ...dictation.handlers,
+      ...speech.handlers,
       ...channels.handlers,
       ...localApi.handlers,
       ...remoteService.handlers,
@@ -1186,6 +1191,7 @@ export function createCoreHost(
           domains.close?.(),
           models.close?.(),
           Promise.resolve(dictation.close()),
+          Promise.resolve(speech.close()),
         ]);
         await shutdown;
         const traceSnap = diagnostics.trace.summarize();

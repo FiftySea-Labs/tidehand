@@ -1,10 +1,21 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostViews } from '../../../app/host';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
 import type { A2uiUserAction } from '../../../shared/execution/a2ui';
+import type { ChatScrollController } from '../../../shared/execution/chat-scroll';
+import {
+  jumpToVirtualizedMessage,
+  registerActiveChatJumpHandler,
+  type ChatMessageJumpOptions,
+} from '../../../shared/execution/chat-virtual-jump';
+import {
+  calculateChatScrollMargin,
+  createChatVirtualizer,
+  estimateChatMessageHeight,
+} from '../../../shared/execution/createChatVirtualizer';
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
 import type { DesktopConversationShareController } from '../../../shared/execution/ConversationShareOverlay';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
@@ -15,7 +26,24 @@ import { ErrorNotice, Loading } from '../../../ui/live';
 import { Avatar } from '../Avatar';
 import { MessageItem } from '../MessageItem';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, TurnChangeSetSummary } from '../live-types';
-import { createDesktopBotRunStreamHold, projectBotTranscriptWithStream } from './transcript-stream-projection';
+import {
+  createDesktopBotRunStreamHold,
+  projectBotTranscriptWithStream,
+  type UnifiedBotTranscriptItem,
+} from './transcript-stream-projection';
+
+export interface BotTranscriptVirtualHandle {
+  isVirtualized: () => boolean;
+  resolveIndex: (messageId: string) => number;
+  getItemStart: (index: number) => number | undefined;
+  scrollToIndex: (
+    index: number,
+    options?: { align?: 'start' | 'center' | 'end' | 'auto'; behavior?: 'auto' | 'smooth' },
+  ) => void;
+  jumpToMessage: (messageId: string, options?: ChatMessageJumpOptions) => boolean;
+  reconcileAfterReclaim: () => void;
+  notifyScrollElementChanged: () => void;
+}
 
 export interface BotTranscriptBodyProps {
   bot: Bot;
@@ -67,6 +95,12 @@ export interface BotTranscriptBodyProps {
   needsModelSetup?: boolean;
   share?: DesktopConversationShareController;
   onStepsCollapse?: () => void;
+  getScrollElement?: () => HTMLElement | undefined;
+  scrollController?: ChatScrollController;
+  pinnedAtBottom?: boolean;
+  navKeepMessageId?: string | null;
+  hasActiveDecision?: boolean;
+  onVirtualizerReady?: (handle: BotTranscriptVirtualHandle | undefined) => void;
 }
 
 export function BotTranscriptBody(props: BotTranscriptBodyProps) {
@@ -101,6 +135,209 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     return props.lastAssistantMessageId;
   });
 
+  const itemIndexById = createMemo(() => {
+    const map = new Map<string, number>();
+    const items = unifiedItems();
+    for (let i = 0; i < items.length; i += 1) {
+      map.set(items[i]!.id, i);
+    }
+    return map;
+  });
+
+  const itemById = createMemo(() => {
+    const map = new Map<string, UnifiedBotTranscriptItem>();
+    const items = unifiedItems();
+    for (let i = 0; i < items.length; i += 1) {
+      map.set(items[i]!.id, items[i]!);
+    }
+    return map;
+  });
+
+  const [pinnedJumpId, setPinnedJumpId] = createSignal<string | undefined>(undefined);
+  const [scrollMargin, setScrollMargin] = createSignal(0);
+  let virtualRootEl: HTMLDivElement | undefined;
+  let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function pinJumpTarget(id: string | undefined) {
+    if (pinClearTimer) {
+      clearTimeout(pinClearTimer);
+      pinClearTimer = undefined;
+    }
+    setPinnedJumpId(id);
+    if (id) {
+      pinClearTimer = setTimeout(() => {
+        pinClearTimer = undefined;
+        setPinnedJumpId((cur) => (cur === id ? undefined : cur));
+      }, 2500);
+    }
+  }
+
+  onCleanup(() => {
+    if (pinClearTimer) clearTimeout(pinClearTimer);
+  });
+
+  const keptIndexes = createMemo(() => {
+    const items = unifiedItems();
+    if (items.length === 0) return [] as number[];
+    const idxById = itemIndexById();
+    const kept = new Set<number>();
+    const addId = (id: string | null | undefined) => {
+      if (!id) return;
+      const idx = idxById.get(id);
+      if (idx !== undefined) kept.add(idx);
+    };
+
+    // Pin turn-top-anchor user prompt and active streaming rows.
+    addId(props.scrollController?.getTurnAnchorId());
+    if (props.inProgress) {
+      addId(props.lastUserMessageId);
+    }
+    addId(props.activeMatchId);
+    addId(props.navKeepMessageId);
+    addId(pinnedJumpId());
+    if (props.hasActiveDecision) {
+      addId(effectiveLastAssistantId());
+    }
+
+    for (let i = 0; i < items.length; i += 1) {
+      const entry = items[i]!;
+      if (entry.streaming || entry.run?.status === 'waiting_approval' || entry.run?.status === 'waiting_input') {
+        kept.add(i);
+      }
+    }
+    return [...kept];
+  });
+
+  const virtualizer = createChatVirtualizer<HTMLElement, HTMLDivElement>({
+    count: () => unifiedItems().length,
+    getScrollElement: () => props.getScrollElement?.() ?? null,
+    estimateSize: (index) => {
+      const entry = unifiedItems()[index];
+      if (!entry) return 120;
+      const msg = entry.message;
+      const role = msg.role === 'user' ? 'user' : msg.role === 'assistant' ? 'assistant' : 'compaction';
+      return estimateChatMessageHeight({
+        role,
+        textLength: msg.text.length,
+        attachmentCount: msg.attachments?.length ?? 0,
+        uiBlockCount: msg.uiBlocks?.length ?? entry.run?.uiBlocks?.length ?? 0,
+        hasSteps: Boolean(entry.run?.steps?.length || entry.run?.reasoning),
+      });
+    },
+    getItemKey: (index) => unifiedItems()[index]?.id ?? `row:${index}`,
+    scrollMargin,
+    keptIndexes,
+    stickToLatest: () => props.pinnedAtBottom !== false,
+    adjustScrollTop: props.scrollController
+      ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
+      : undefined,
+  });
+
+  function syncScrollMargin() {
+    const scroller = props.getScrollElement?.();
+    if (!scroller || !virtualRootEl) {
+      setScrollMargin(0);
+      return;
+    }
+    setScrollMargin(calculateChatScrollMargin(scroller, virtualRootEl));
+  }
+
+  createEffect(
+    () =>
+      [virtualizer.isVirtualized(), props.hasOlder, props.loading, props.needsModelSetup, props.splitActive] as const,
+    () => {
+      queueMicrotask(syncScrollMargin);
+    },
+  );
+
+  const virtualHandle: BotTranscriptVirtualHandle = {
+    isVirtualized: () => virtualizer.isVirtualized(),
+    resolveIndex: (messageId) => itemIndexById().get(messageId) ?? -1,
+    getItemStart: (index) => virtualizer.itemStart(index),
+    scrollToIndex: (index, options) => virtualizer.scrollToIndex(index, options),
+    jumpToMessage: (messageId, options) =>
+      jumpToVirtualizedMessage({
+        scroller: props.getScrollElement?.(),
+        messageId,
+        index: itemIndexById().get(messageId) ?? -1,
+        isVirtualized: virtualizer.isVirtualized(),
+        pinMessageId: pinJumpTarget,
+        scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
+        unpinForNavigation: () => props.scrollController?.unpinForNavigation(),
+        highlight: options?.highlight,
+        behavior: options?.behavior,
+      }),
+    reconcileAfterReclaim: () => {
+      const valid = new Set(unifiedItems().map((item) => item.id));
+      virtualizer.reconcileAfterReclaim(valid);
+    },
+    notifyScrollElementChanged: () => {
+      virtualizer.notifyScrollElementChanged();
+      queueMicrotask(syncScrollMargin);
+    },
+  };
+
+  props.onVirtualizerReady?.(virtualHandle);
+  const unregisterJump = registerActiveChatJumpHandler((messageId, options) =>
+    virtualHandle.jumpToMessage(messageId, options),
+  );
+  onCleanup(() => {
+    unregisterJump();
+    props.onVirtualizerReady?.(undefined);
+  });
+
+  const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => (
+    <MessageItem
+      bot={props.bot}
+      botsById={props.botsById}
+      sessionId={props.sessionId}
+      message={item().message}
+      run={item().run}
+      streaming={item().streaming}
+      settledFromStream={item().settledFromStream}
+      botLiveState={props.botLiveState}
+      isStepCommittedConnection={props.isStepCommittedConnection}
+      turnChangeSet={
+        !item().streaming && item().message.role === 'assistant' && item().message.runId
+          ? props.changeSetsByRunId.get(item().message.runId!)
+          : undefined
+      }
+      controlActions={
+        !item().streaming && item().message.role === 'assistant' && item().message.runId
+          ? props.controlActionsByRunId.get(item().message.runId!)
+          : undefined
+      }
+      isLastUser={item().id === props.lastUserMessageId}
+      isLatestAssistant={item().id === effectiveLastAssistantId()}
+      busy={props.inProgress}
+      archived={props.bot.archived || props.session?.archived}
+      searchHit={!item().streaming && props.findMatchSet.has(item().id)}
+      searchActive={!item().streaming && props.activeMatchId === item().id}
+      onReply={props.onReply}
+      onFork={props.onFork}
+      onRewind={props.onRewind}
+      onRetry={props.onRetryRun}
+      onEditResend={props.onEditResend}
+      onDelete={props.onDelete}
+      onPreviewAttachment={props.onPreviewAttachment}
+      onInspectDiff={props.onInspectDiff}
+      onSideQuestion={props.onSideQuestion}
+      onA2uiAction={props.onA2uiAction}
+      onMcpAppMessage={props.onSendMessage}
+      onReadyContinue={props.onSendMessage}
+      onOpenMemoryPanel={props.onOpenMemoryPanel}
+      onInsertDraft={props.onInsertDraft}
+      onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+      onNotice={props.onNotice}
+      shareSelectMode={props.share?.selectMode()}
+      shareSelected={props.share?.selectedSet().has(item().id)}
+      onToggleShareSelect={props.share?.toggleMessage}
+      onShareText={props.share?.shareText}
+      onStartShareImage={props.share?.startLongImage}
+      onStepsCollapse={props.onStepsCollapse}
+    />
+  );
+
   createEffect(
     () => resetRetryAction.error(),
     (err) => {
@@ -124,7 +361,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
           </a>
         </div>
       </Show>
-      <div class={['transcript', { 'split-transcript': props.splitActive }]}>
+      <div
+        class={['transcript', { 'split-transcript': props.splitActive, 'is-virtualized': virtualizer.isVirtualized() }]}
+      >
         <ErrorNotice error={props.queryError} onRetry={props.onRetryQueries} />
         <Loading active={props.loading} />
         <Show when={props.hasOlder}>
@@ -164,59 +403,45 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
             </Show>
           }
         >
-          <For each={unifiedItems()} keyed={(item) => item.id}>
-            {(item) => (
-              <MessageItem
-                bot={props.bot}
-                botsById={props.botsById}
-                sessionId={props.sessionId}
-                message={item().message}
-                run={item().run}
-                streaming={item().streaming}
-                settledFromStream={item().settledFromStream}
-                botLiveState={props.botLiveState}
-                isStepCommittedConnection={props.isStepCommittedConnection}
-                turnChangeSet={
-                  !item().streaming && item().message.role === 'assistant' && item().message.runId
-                    ? props.changeSetsByRunId.get(item().message.runId!)
-                    : undefined
-                }
-                controlActions={
-                  !item().streaming && item().message.role === 'assistant' && item().message.runId
-                    ? props.controlActionsByRunId.get(item().message.runId!)
-                    : undefined
-                }
-                isLastUser={item().id === props.lastUserMessageId}
-                isLatestAssistant={item().id === effectiveLastAssistantId()}
-                busy={props.inProgress}
-                archived={props.bot.archived || props.session?.archived}
-                searchHit={!item().streaming && props.findMatchSet.has(item().id)}
-                searchActive={!item().streaming && props.activeMatchId === item().id}
-                onReply={props.onReply}
-                onFork={props.onFork}
-                onRewind={props.onRewind}
-                onRetry={props.onRetryRun}
-                onEditResend={props.onEditResend}
-                onDelete={props.onDelete}
-                onPreviewAttachment={props.onPreviewAttachment}
-                onInspectDiff={props.onInspectDiff}
-                onSideQuestion={props.onSideQuestion}
-                onA2uiAction={props.onA2uiAction}
-                onMcpAppMessage={props.onSendMessage}
-                onReadyContinue={props.onSendMessage}
-                onOpenMemoryPanel={props.onOpenMemoryPanel}
-                onInsertDraft={props.onInsertDraft}
-                onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
-                onNotice={props.onNotice}
-                shareSelectMode={props.share?.selectMode()}
-                shareSelected={props.share?.selectedSet().has(item().id)}
-                onToggleShareSelect={props.share?.toggleMessage}
-                onShareText={props.share?.shareText}
-                onStartShareImage={props.share?.startLongImage}
-                onStepsCollapse={props.onStepsCollapse}
-              />
-            )}
-          </For>
+          <Show
+            when={virtualizer.isVirtualized()}
+            fallback={
+              <For each={unifiedItems()} keyed={(item) => item.id}>
+                {(item) => renderMessageItem(item)}
+              </For>
+            }
+          >
+            <div
+              ref={(el) => {
+                virtualRootEl = el;
+                queueMicrotask(syncScrollMargin);
+              }}
+              class="transcript-virtual-list"
+              style={{ height: `${virtualizer.getTotalSize()}px` }}
+            >
+              <For each={virtualizer.getVirtualItems()} keyed={(vItem) => vItem.key}>
+                {(vItem) => {
+                  const resolved = () => itemById().get(String(vItem().key)) ?? unifiedItems()[vItem().index];
+                  return (
+                    <Show when={resolved()}>
+                      {(item) => (
+                        <div
+                          class="transcript-virtual-row"
+                          data-index={vItem().index}
+                          ref={(el) => virtualizer.measureElement(el)}
+                          style={{
+                            transform: `translateY(${Math.max(0, vItem().start - virtualizer.scrollMargin())}px)`,
+                          }}
+                        >
+                          {renderMessageItem(item)}
+                        </div>
+                      )}
+                    </Show>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
         </Show>
 
         <Show
