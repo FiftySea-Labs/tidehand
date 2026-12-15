@@ -30,10 +30,27 @@ export type RichContentBlock =
 const STANDALONE_LINKED_IMAGE_RE =
   /^\s*\[!\[([^\]\n]*)\]\(((?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)\]\(((?:[^\s()]|\([^\s()]*\))+)\)\s*$/;
 const STANDALONE_IMAGE_RE = /^\s*!\[([^\]\n]*)\]\(((?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)\s*$/;
-const FENCE_OPEN_RE = /^(`{3,}|~{3,})([^\n]*)$/;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})([^\n]*)$/;
 const UNORDERED_ITEM_RE = /^([ \t]*)[-*+]\s+(.+)$/;
 const ORDERED_ITEM_RE = /^([ \t]*)(\d+)[.)]\s+(.+)$/;
 const TASK_PREFIX_RE = /^\[([ xX])\]\s+([\s\S]+)$/;
+
+function matchFenceOpen(line: string): RegExpExecArray | null {
+  const m = FENCE_OPEN_RE.exec(line);
+  if (!m) return null;
+  // CommonMark: backtick fence info strings cannot contain backticks (prevents matching inline ```code```).
+  if (m[1]![0] === '`' && (m[2] ?? '').includes('`')) return null;
+  return m;
+}
+
+function isDisplayMathStart(line: string): boolean {
+  return (
+    /^\s*\$\$\s*$/.test(line) ||
+    /^\s*\$\$(.+)\$\$\s*$/.test(line) ||
+    /^\s*\\\[\s*$/.test(line) ||
+    /^\s*\\\[(.+)\\\]\s*$/.test(line)
+  );
+}
 
 function computeIndentDepth(indent: string): number {
   let spaces = 0;
@@ -101,7 +118,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       continue;
     }
 
-    const fence = FENCE_OPEN_RE.exec(line);
+    const fence = matchFenceOpen(line);
     if (fence) {
       const marker = fence[1]!;
       const markerChar = marker[0]!;
@@ -109,7 +126,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       const info = (fence[2] ?? '').trim();
       const rawLang = (info.split(/\s+/)[0] ?? '').toLowerCase();
       const language = rawLang || 'text';
-      const closeRe = new RegExp(`^${markerChar === '~' ? '~' : '`'}{${markerLen},}\\s*$`);
+      const closeRe = new RegExp(`^[ \\t]*${markerChar === '~' ? '~' : '`'}{${markerLen},}\\s*$`);
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !closeRe.test(lines[i]!)) {
@@ -290,9 +307,8 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
         // allowing standalone block constructs (fences, math, quotes, headings, tables, hrs, images)
         // to break out cleanly.
         const isBlockStart =
-          FENCE_OPEN_RE.test(cur.trimStart()) ||
-          /^\s*\$\$/.test(cur) ||
-          /^\s*\\\[/.test(cur) ||
+          Boolean(matchFenceOpen(cur)) ||
+          isDisplayMathStart(cur) ||
           /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(cur) ||
           STANDALONE_LINKED_IMAGE_RE.test(cur) ||
           STANDALONE_IMAGE_RE.test(cur) ||
@@ -317,9 +333,8 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
     while (
       i < lines.length &&
       lines[i]!.trim().length > 0 &&
-      !FENCE_OPEN_RE.test(lines[i]!) &&
-      !/^\s*\$\$/.test(lines[i]!) &&
-      !/^\s*\\\[/.test(lines[i]!) &&
+      !matchFenceOpen(lines[i]!) &&
+      !isDisplayMathStart(lines[i]!) &&
       !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
       !STANDALONE_LINKED_IMAGE_RE.test(lines[i]!) &&
       !STANDALONE_IMAGE_RE.test(lines[i]!) &&

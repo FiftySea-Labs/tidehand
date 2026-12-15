@@ -3,6 +3,8 @@ import test from 'node:test';
 import { extractMobileA2uiCardSpec } from '../attention/attentionStore';
 import { parseInlineSpans } from './inlineMarkdownSpans';
 import {
+  resolveBodyTextTypography,
+  resolveInlineChipTextLayout,
   resolveInlineMarkdownTextLayout,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
@@ -287,4 +289,111 @@ test('inlineTextLayout normalizes Android text measurement props and integer-dp 
 
   assert.deepEqual(resolveListMarkerTextLayout('android', 24), { lineHeight: 24, includeFontPadding: false });
   assert.deepEqual(resolveListMarkerTextLayout('ios', 24), { lineHeight: 24 });
+
+  // Body paragraphs and list items share identical typography across all 4 font-size presets.
+  for (const base of [13, 14, 15, 16]) {
+    assert.deepEqual(resolveBodyTextTypography(base), resolveListItemTypography(base));
+  }
+  assert.deepEqual(resolveBodyTextTypography(15), { fontSize: 16, lineHeight: 25 });
+  assert.deepEqual(resolveBodyTextTypography(16), { fontSize: 17, lineHeight: 26 });
+
+  // Inline link chip <Text> nodes get Android includeFontPadding: false and scaled lineHeight.
+  assert.deepEqual(resolveInlineChipTextLayout('android', 13), {
+    fontSize: 13,
+    lineHeight: 16,
+    includeFontPadding: false,
+  });
+  assert.deepEqual(resolveInlineChipTextLayout('android', 15), {
+    fontSize: 15,
+    lineHeight: 18,
+    includeFontPadding: false,
+  });
+  assert.deepEqual(resolveInlineChipTextLayout('ios', 15), {
+    fontSize: 15,
+    lineHeight: 18,
+  });
+});
+
+test('parseRichBlocks handles indented fences, non-math $$/\\[ continuations, loose tasks, and paren ordered lists', () => {
+  // 1. Indented code fence inside list must parse cleanly as a code block (not heading/list).
+  const indentedFence = ['- Step 1', '  ```bash', '  # install deps', '  - flag', '  ```', '- Step 2'].join('\n');
+  const fenceBlocks = parseRichBlocks(indentedFence);
+  assert.deepEqual(
+    fenceBlocks.map((b) => b.kind),
+    ['list', 'code', 'list'],
+  );
+  if (fenceBlocks[1]?.kind === 'code') {
+    assert.equal(fenceBlocks[1].language, 'bash');
+    assert.ok(fenceBlocks[1].code.includes('# install deps'));
+    assert.ok(fenceBlocks[1].code.includes('- flag'));
+  }
+
+  // 2. Inline triple-backtick code span and non-display-math $$/\[ continuations stay attached (never dropped).
+  const safeContinuations = [
+    '- Example:',
+    '  ```foo``` bar',
+    '- Price:',
+    '  $$100 or $200',
+    '- Brackets:',
+    '  \\[foo\\] bar',
+    '',
+    '- Next after blank',
+  ].join('\n');
+  const contBlocks = parseRichBlocks(safeContinuations);
+  assert.equal(contBlocks.length, 1);
+  assert.equal(contBlocks[0]?.kind, 'list');
+  if (contBlocks[0]?.kind === 'list') {
+    assert.deepEqual(contBlocks[0].items, [
+      'Example:\n```foo``` bar',
+      'Price:\n$$100 or $200',
+      'Brackets:\n\\[foo\\] bar',
+      'Next after blank',
+    ]);
+  }
+
+  // 3. Indented display math, table, horizontal rule, and standalone image break out cleanly.
+  const indentedBlocks = [
+    '- Math follows:',
+    '  $$',
+    '  x^2 + y^2',
+    '  $$',
+    '- Table follows:',
+    '  | A | B |',
+    '  | --- | --- |',
+    '  | 1 | 2 |',
+    '- Rule follows:',
+    '  ---',
+    '- Image follows:',
+    '  ![Plot](plot.png)',
+  ].join('\n');
+  assert.deepEqual(
+    parseRichBlocks(indentedBlocks).map((b) => b.kind),
+    ['list', 'math', 'list', 'table', 'list', 'hr', 'list', 'image'],
+  );
+
+  // 4. Loose task lists and 1) loose ordered lists merge into single list blocks.
+  const looseTasks = ['- [x] Done task', '', '- [ ] Pending task'].join('\n');
+  const taskBlocks = parseRichBlocks(looseTasks);
+  assert.equal(taskBlocks.length, 1);
+  if (taskBlocks[0]?.kind === 'list') {
+    assert.deepEqual(
+      taskBlocks[0].richItems.map((it) => ({ text: it.text, checked: it.checked })),
+      [
+        { text: 'Done task', checked: true },
+        { text: 'Pending task', checked: false },
+      ],
+    );
+  }
+
+  const parenOrdered = ['1) First item', '  continuation', '', '2) Second item'].join('\n');
+  const parenBlocks = parseRichBlocks(parenOrdered);
+  assert.equal(parenBlocks.length, 1);
+  if (parenBlocks[0]?.kind === 'list') {
+    assert.equal(parenBlocks[0].ordered, true);
+    assert.deepEqual(parenBlocks[0].items, ['First item\ncontinuation', 'Second item']);
+    assert.deepEqual(
+      parenBlocks[0].richItems.map((it) => it.index),
+      [1, 2],
+    );
+  }
 });

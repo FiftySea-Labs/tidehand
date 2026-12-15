@@ -20,6 +20,8 @@ import {
 } from '../features/bots/botChatStore';
 import { tableToCsv } from '../features/bots/codeHighlight';
 import {
+  resolveBodyTextTypography,
+  resolveInlineChipTextLayout,
   resolveInlineMarkdownTextLayout,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
@@ -283,6 +285,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           }
 
           const monoChip = isMonoLinkKind(classified.kind);
+          const chipTextLayout = resolveInlineChipTextLayout(Platform.OS, textLayout.inlineCodeFontSize);
           return (
             <Text key={idx} onPress={handleLinkPress}>
               <View
@@ -305,10 +308,9 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
                   style={{
                     flexShrink: 1,
                     color: theme.colors.text,
-                    fontSize: textLayout.inlineCodeFontSize,
                     fontWeight: '500',
                     fontFamily: monoChip ? theme.typography.fontMono : undefined,
-                    lineHeight: 16,
+                    ...chipTextLayout,
                   }}
                 >
                   {classified.displayText}
@@ -504,7 +506,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
               >
                 <InlineMarkdownText
                   text={header}
-                  fontSize={12.5}
+                  fontSize={13}
                   lineHeight={18}
                   color={theme.colors.text}
                   fontWeight="600"
@@ -534,7 +536,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                 >
                   <InlineMarkdownText
                     text={row[cIdx] ?? ''}
-                    fontSize={12.5}
+                    fontSize={13}
                     lineHeight={18}
                     color={theme.colors.textSecondary}
                     tabularNums
@@ -914,6 +916,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         // Paragraph: split out inline image spans so images render as full visual frames.
+        const bodyTypography = resolveBodyTextTypography(theme.typography.base);
         const paraSpans = parseInlineSpansCached(block.text);
         const hasInlineImage = paraSpans.some((s) => s.kind === 'image');
         if (hasInlineImage) {
@@ -955,8 +958,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                     key={cIdx}
                     text=""
                     spans={chunk.spans}
-                    fontSize={theme.typography.base + 1}
-                    lineHeight={24}
+                    fontSize={bodyTypography.fontSize}
+                    lineHeight={bodyTypography.lineHeight}
                     color={theme.colors.text}
                     selectable={selectable}
                     blockKey={`para-${bIdx}-${cIdx}`}
@@ -975,8 +978,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
             key={bIdx}
             text={block.text}
             spans={paraSpans}
-            fontSize={theme.typography.base + 1}
-            lineHeight={24}
+            fontSize={bodyTypography.fontSize}
+            lineHeight={bodyTypography.lineHeight}
             color={theme.colors.text}
             selectable={selectable}
             blockKey={`para-${bIdx}`}

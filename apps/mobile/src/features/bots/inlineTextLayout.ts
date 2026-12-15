@@ -54,15 +54,23 @@ export function resolveInlineMarkdownTextLayout(input: InlineMarkdownTextLayoutI
 }
 
 /**
- * Integer-dp list item typography aligned with Mobile body paragraphs and Desktop `--text-chat`,
- * avoiding `.5dp` ceil-rounding drift across Android display densities.
+ * Integer-dp body prose & list item typography aligned across all 4 Mobile font-size presets
+ * (`small`, `default`, `large`, `xlarge`) and Desktop `--text-chat`, avoiding `.5dp` ceil-rounding
+ * drift across Android display densities.
  */
-export function resolveListItemTypography(baseFontSize: number): ListItemTypography {
+export function resolveBodyTextTypography(baseFontSize: number): ListItemTypography {
   const fontSize = Math.round(baseFontSize) + 1;
   return {
     fontSize,
     lineHeight: Math.max(24, fontSize + 9),
   };
+}
+
+/**
+ * Alias retained for list-item callers sharing the unified body prose typography scale.
+ */
+export function resolveListItemTypography(baseFontSize: number): ListItemTypography {
+  return resolveBodyTextTypography(baseFontSize);
 }
 
 /**
@@ -73,4 +81,19 @@ export function resolveListMarkerTextLayout(
   lineHeight: number,
 ): { lineHeight: number; includeFontPadding?: false } {
   return platform === 'android' ? { lineHeight, includeFontPadding: false } : { lineHeight };
+}
+
+/**
+ * Resolves typography props for inline link chip labels rendered inside a nested `<View>`,
+ * which creates an independent Fabric `ParagraphShadowNode` that does not inherit outer
+ * Android `includeFontPadding` settings.
+ */
+export function resolveInlineChipTextLayout(
+  platform: string,
+  inlineCodeFontSize: number,
+): { fontSize: number; lineHeight: number; includeFontPadding?: false } {
+  const lineHeight = Math.max(16, inlineCodeFontSize + 3);
+  return platform === 'android'
+    ? { fontSize: inlineCodeFontSize, lineHeight, includeFontPadding: false }
+    : { fontSize: inlineCodeFontSize, lineHeight };
 }

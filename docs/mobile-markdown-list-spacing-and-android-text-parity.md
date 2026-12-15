@@ -26,9 +26,9 @@ Introduce a pure, platform-parameterized helper module consumed by `RichMessageC
   - On `android`: sets `textBreakStrategy: 'simple'` (eliminating `BREAK_STRATEGY_HIGH_QUALITY` global-optimizer divergence and premature CJK line breaks) and `includeFontPadding: false` (eliminating Android default ascent/descent inflation across mixed sans-serif + monospace + CJK runs).
   - Across platforms: defaults `fontWeight` to `'400'` whenever not explicitly overridden so React Native Android's `TextLayoutManager` attaches `CustomStyleSpan` (`isSubpixelText = true`) to base prose runs as well as nested `monospace` code spans, aligning Yoga measurement with `ReactTextView` drawing.
   - Computes integer-dp `inlineCodeFontSize = Math.max(12, Math.floor(fontSize - 1.5))` so neither body text nor inline code introduces `.5dp` ceil-rounding drift across display densities.
-- **`resolveListItemTypography(baseFontSize)`**:
-  - Uses integer-dp `fontSize: baseFontSize + 1` and `lineHeight: 24`, matching Mobile paragraphs and mirroring Desktop where list items share `--text-chat` with prose paragraphs.
-  - Applies the same `lineHeight` and Android `includeFontPadding: false` to list bullet/index markers, and enforces `minWidth: 0` on the flex-1 list item text wrapper.
+- **`resolveBodyTextTypography` / `resolveListItemTypography(baseFontSize)`**:
+  - Uses integer-dp `fontSize: Math.round(baseFontSize) + 1` and `lineHeight: Math.max(24, fontSize + 9)` across both body paragraphs and list items, keeping paragraph and list line-height aligned across all 4 font-size presets (`small`, `default`, `large`, `xlarge`) and mirroring Desktop where list items share `--text-chat` with prose paragraphs.
+  - Applies the same `lineHeight` and Android `includeFontPadding: false` to list bullet/index markers, enforces `minWidth: 0` on the flex-1 list item text wrapper, integer-aligns Markdown table cell `fontSize` to `13`, and gives inline link chip `<Text>` nodes (separate `ParagraphShadowNode` inside inline `<View>`) `includeFontPadding: false` on Android with `lineHeight: Math.max(16, inlineCodeFontSize + 3)`.
 
 ### 2. Loose-List & Continuation-Line Parity (`apps/mobile/src/features/bots/richMarkdownBlocks.ts`)
 
@@ -36,7 +36,7 @@ Update `parseRichBlocks`'s list parser so CommonMark loose lists and indented co
 
 - **Loose-list merging**: When scanning a list block and hitting one or more blank lines, look ahead to the next non-blank line. If it is a list item that continues the active list (either nested `depth > 0` or a root-level item with the same `ordered` kind as `rootOrdered`), advance to that item and keep accumulating into the same `{ kind: 'list' }` block.
 - **Boundary preservation**: Switching root list kind (`- item\n\n1. item`) or encountering any non-list block (paragraph, heading, code fence, table, blockquote, hr, display math, standalone image) after blank lines still terminates the list block cleanly without consuming the following block.
-- **Indented continuation lines**: Immediately following a list item (without an intervening blank line), indented plain text lines (`^[ \t]+\S`) that do not start another standalone block construct (fence, heading, table, blockquote, math, hr, standalone image, or list item) append to the active list item with `\n` so soft breaks stay aligned under the bullet marker (matching Desktop `marked({ breaks: true })`).
+- **Indented continuation lines & shared block-starter helpers**: Immediately following a list item (without an intervening blank line), indented plain text lines (`^[ \t]+\S`) that do not start another standalone block construct append to the active list item with `\n` so soft breaks stay aligned under the bullet marker (matching Desktop `marked({ breaks: true })`). Shared `matchFenceOpen(line)` (supporting indented fences with matching indented closing fences and rejecting backtick info strings containing `` ` ``) and exact `isDisplayMathStart(line)` helpers are reused across main parsing, list continuation, and paragraph scanning so indented code blocks parse cleanly and non-math lines starting with `$$` or `\[` are never dropped.
 
 ## Impact & Failure Handling
 
