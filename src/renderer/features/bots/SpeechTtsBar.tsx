@@ -2,8 +2,17 @@ import { Show } from 'solid-js';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { highlightMessageElement, tryActiveChatJump } from '../../shared/execution/chat-virtual-jump';
 import { scheduleJumpMessage } from '../library/library-helpers';
-import { hasInlineSpeechHost, stopSpeechTts, togglePauseSpeechTts, useSpeechTtsState } from './useSpeechTts';
+import {
+  hasInlineSpeechHost,
+  setSpeechTtsSpeed,
+  stopSpeechTts,
+  togglePauseSpeechTts,
+  useSpeechTtsState,
+} from './useSpeechTts';
+
+const SPEED_CYCLE: readonly number[] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 /**
  * Calm Read Aloud playback control rendered either:
@@ -23,12 +32,14 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
     const current = state();
     if (!current.messageId) return;
 
+    if (tryActiveChatJump(current.messageId, { highlight: true, behavior: 'smooth' })) {
+      return;
+    }
+
     const existing = document.querySelector(`[data-message-id="${CSS.escape(current.messageId)}"]`);
     if (existing) {
       existing.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      existing.classList.remove('library-jump-highlight');
-      existing.classList.add('library-jump-highlight');
-      setTimeout(() => existing.classList.remove('library-jump-highlight'), 1700);
+      highlightMessageElement(existing);
       return;
     }
 
@@ -81,6 +92,20 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
       </button>
 
       <div class="speech-tts-actions">
+        <button
+          type="button"
+          class="speech-tts-speed-btn"
+          title={t('desktop.bots.speechPlaybackSpeed')}
+          aria-label={t('desktop.bots.speechPlaybackSpeed')}
+          onClick={() => {
+            const cur = state().speed;
+            const idx = SPEED_CYCLE.findIndex((v) => Math.abs(v - cur) < 0.05);
+            const next = SPEED_CYCLE[(idx + 1) % SPEED_CYCLE.length]!;
+            setSpeechTtsSpeed(next);
+          }}
+        >
+          {`${state().speed}×`}
+        </button>
         <button
           type="button"
           class="speech-tts-icon-btn"

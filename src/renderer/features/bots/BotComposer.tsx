@@ -28,7 +28,6 @@ import type { DictationStateSnapshot } from '../../../shared/dictation';
 import type { ModelSelection, Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
-import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
@@ -48,6 +47,7 @@ import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
 import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { SpeechTtsBar } from './SpeechTtsBar';
+import { DictationStatusBar } from './DictationStatusBar';
 import { createDictationController } from './useDictation';
 import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import { ComposerAttachmentsStrip } from './composer/ComposerAttachmentsStrip';
@@ -473,15 +473,6 @@ export function BotComposer(props: {
   };
   document.addEventListener('keydown', onOptionSpace);
   onCleanup(() => document.removeEventListener('keydown', onOptionSpace));
-
-  function formatDictationError(code: string): string {
-    if (code.includes('DICTATION_MIC_DENIED')) return t('desktop.bots.microphoneAccessDeniedEnableIt');
-    if (code.includes('DICTATION_CLOUD_NOT_CONFIGURED')) return t('desktop.bots.configureASpeechApiOr');
-    if (code.includes('DICTATION_LOCAL_NOT_INSTALLED')) return t('desktop.bots.offlineSpeechModelNotDownloaded');
-    if (code.includes('DICTATION_AUTH_FAILED')) return t('desktop.bots.speechApiAuthenticationFailedCheck');
-    if (code.includes('DICTATION_EMPTY')) return t('desktop.bots.noSpeechDetected');
-    return t('desktop.bots.transcriptionFailedYouCanRetry');
-  }
 
   async function stageFile(file: File) {
     setAttachError(undefined);
@@ -1127,52 +1118,7 @@ export function BotComposer(props: {
             </div>
           </Show>
 
-          <Show when={dictation.recording() || dictation.transcribing() || dictation.errorCode()}>
-            <div class="dictation-bar" role="status" aria-live="polite">
-              <Show when={dictation.recording()}>
-                <span class="dictation-dot is-recording" aria-hidden="true" />
-                <div class="dictation-meter" aria-hidden="true">
-                  <div
-                    class="dictation-meter-fill"
-                    style={{ width: `${Math.max(8, Math.round(dictation.level() * 100))}%` }}
-                  />
-                </div>
-                <span class="dictation-time">{`${Math.floor(dictation.elapsedSec() / 60)}:${String(dictation.elapsedSec() % 60).padStart(2, '0')}`}</span>
-                <button type="button" class="side-q-text-btn" onClick={dictation.cancel}>
-                  {t('desktop.base.cancel')}
-                </button>
-                <button type="button" class="dictation-stop-pill" onClick={() => void dictation.stopAndTranscribe()}>
-                  {t('desktop.bots.finish')}
-                </button>
-              </Show>
-              <Show when={dictation.transcribing()}>
-                <StreamingIndicator compact label={t('desktop.bots.transcribingSpeech')} />
-              </Show>
-              <Show when={!dictation.recording() && !dictation.transcribing() && dictation.errorCode()}>
-                {(code) => (
-                  <>
-                    <span class="dictation-err-text">{formatDictationError(code())}</span>
-                    <Show when={dictation.hasRetry()}>
-                      <button type="button" class="dictation-retry-btn" onClick={() => void dictation.retryLast()}>
-                        {t('common.action.retry')}
-                      </button>
-                    </Show>
-                    <a class="text-link dictation-settings-link" href={href('settings/voice')}>
-                      {t('desktop.bots.voiceSettings')}
-                    </a>
-                    <button
-                      type="button"
-                      class="mini-icon-btn"
-                      aria-label={t('desktop.base.close')}
-                      onClick={dictation.dismissRetry}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </>
-                )}
-              </Show>
-            </div>
-          </Show>
+          <DictationStatusBar dictation={dictation} />
 
           <div class="composer-tools">
             <div class="composer-start">

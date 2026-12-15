@@ -13,7 +13,11 @@ import {
   DICTATION_LOCAL_MODELS,
   encodePcm16ToWav,
   MAX_DICTATION_PCM_BYTES,
+  measurePcm16AudioStats,
+  MIN_FAILED_AUDIO_DURATION_MS,
   type DictationConfig,
+  type DictationFailedAudioMeta,
+  type DictationFailedAudioWavResult,
   type DictationLanguage,
   type DictationLocalModelId,
   type DictationMode,
@@ -36,6 +40,48 @@ const CONFIG_ID = 'default';
 const CUSTOM_API_KEY_SECRET_ID = 'dictation:cloudApiKey';
 const FAILED_AUDIO_TTL_MS = 10 * 60_000;
 const DICTATION_DRIFT_GRACE_BYTES = 160_000; // 5s @ 16kHz 16-bit mono timer drift tolerance
+const NON_RETAINABLE_ERROR_CODES = new Set([
+  'DICTATION_ABORTED',
+  'DICTATION_MIC_DENIED',
+  'DICTATION_MIC_UNAVAILABLE',
+  'DICTATION_AUDIO_REQUIRED',
+  'DICTATION_AUDIO_INVALID',
+  'DICTATION_AUDIO_TOO_LARGE',
+]);
+
+/**
+ * Extracts raw 16-bit PCM bytes and sample rate from a standard RIFF WAV buffer so failed-audio
+ * retention always stores a single raw PCM16 copy without duplicating WAV header overhead.
+ */
+function extractPcm16FromWav(wav: Uint8Array): { pcm16: Uint8Array; sampleRate: number } | undefined {
+  if (wav.byteLength < 44) return undefined;
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  const wave = String.fromCharCode(view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11));
+  if (riff !== 'RIFF' || wave !== 'WAVE') return undefined;
+  const sampleRate = view.getUint32(24, true);
+  // Scan chunks to find `data` cleanly even if extra metadata chunks are present.
+  let offset = 12;
+  while (offset + 8 <= wav.byteLength) {
+    const idStr = String.fromCharCode(
+      view.getUint8(offset),
+      view.getUint8(offset + 1),
+      view.getUint8(offset + 2),
+      view.getUint8(offset + 3),
+    );
+    const chunkSize = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    if (idStr === 'data') {
+      const dataEnd = Math.min(wav.byteLength, dataStart + chunkSize);
+      return {
+        pcm16: wav.subarray(dataStart, dataEnd),
+        sampleRate: sampleRate >= 8000 && sampleRate <= 48000 ? sampleRate : 16_000,
+      };
+    }
+    offset = dataStart + chunkSize + (chunkSize % 2);
+  }
+  return undefined;
+}
 
 type StoredDictationConfig = Item & Omit<DictationConfig, 'hasCustomApiKey'>;
 
@@ -101,9 +147,11 @@ export function createDictation(
     assetOptions?: LocalDictationAssetsOptions;
     localRunner?: LocalRunner;
     idleMs?: number;
+    failedAudioTtlMs?: number;
     onChange?: () => void;
   },
 ) {
+  const failedAudioTtlMs = options.failedAudioTtlMs ?? FAILED_AUDIO_TTL_MS;
   const assets = createLocalDictationAssets(options.root, {
     ...options.assetOptions,
     ...(options.fetchAsset ? { fetchBytes: options.fetchAsset } : {}),
@@ -115,25 +163,103 @@ export function createDictation(
     onStateChange: options.onChange,
   });
 
-  // In-memory-only buffer for one-click retry after transient ASR failure (never written to disk).
+  // Single-source in-memory-only PCM16 buffer for replay & cross-engine retry (never written to disk).
+  // WAV headers are synthesized on demand so peak retention stays <= 9.6 MB.
   let lastFailedAudio:
     | {
-        pcm16?: Uint8Array;
+        pcm16: Uint8Array;
         sampleRate: number;
-        wavBytes: Uint8Array;
+        durationMs: number;
         mode: DictationMode;
         language: DictationLanguage;
         failedAt: number;
+        expiresAt: number;
       }
     | undefined;
+  let failedAudioTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearLastFailedAudio() {
+    if (failedAudioTimer !== undefined) {
+      clearTimeout(failedAudioTimer);
+      failedAudioTimer = undefined;
+    }
+    lastFailedAudio = undefined;
+  }
+
+  function storeLastFailedAudio(entry: {
+    pcm16: Uint8Array;
+    sampleRate: number;
+    mode: DictationMode;
+    language: DictationLanguage;
+  }) {
+    clearLastFailedAudio();
+    const stats = measurePcm16AudioStats(entry.pcm16, entry.sampleRate);
+    if (!stats.hasSound || stats.durationMs < MIN_FAILED_AUDIO_DURATION_MS) {
+      return;
+    }
+    const failedAt = Date.now();
+    const expiresAt = failedAt + failedAudioTtlMs;
+    lastFailedAudio = {
+      pcm16: new Uint8Array(entry.pcm16),
+      sampleRate: entry.sampleRate,
+      durationMs: stats.durationMs,
+      mode: entry.mode,
+      language: entry.language,
+      failedAt,
+      expiresAt,
+    };
+    failedAudioTimer = setTimeout(() => {
+      failedAudioTimer = undefined;
+      lastFailedAudio = undefined;
+      options.onChange?.();
+    }, failedAudioTtlMs);
+    failedAudioTimer.unref?.();
+  }
 
   function readValidLastFailed(now = Date.now()) {
     if (!lastFailedAudio) return undefined;
-    if (now - lastFailedAudio.failedAt > FAILED_AUDIO_TTL_MS) {
-      lastFailedAudio = undefined;
+    if (now >= lastFailedAudio.expiresAt) {
+      clearLastFailedAudio();
       return undefined;
     }
     return lastFailedAudio;
+  }
+
+  function hasConfiguredCloudEndpoint(cfg: Omit<DictationConfig, 'hasCustomApiKey'>): boolean {
+    if (cfg.cloudSource === 'custom') {
+      return Boolean(cfg.cloudBaseUrl?.trim());
+    }
+    const reusable = listReusableConnections();
+    const connId = cfg.cloudConnectionId ?? reusable[0]?.id;
+    return Boolean(connId && reusable.some((c) => c.id === connId));
+  }
+
+  function getLastFailedMeta(): DictationFailedAudioMeta | null {
+    const cached = readValidLastFailed();
+    if (!cached) return null;
+    const cfg = readStoredConfig();
+    return {
+      available: true,
+      durationMs: cached.durationMs,
+      sampleRate: cached.sampleRate,
+      mode: cached.mode,
+      language: cached.language,
+      failedAt: cached.failedAt,
+      expiresAt: cached.expiresAt,
+      canRetryWithLocal: Boolean(assets.resolvePaths(cfg.localModelId)),
+      canRetryWithCloud: hasConfiguredCloudEndpoint(cfg),
+    };
+  }
+
+  function getLastFailedAudioWav(): DictationFailedAudioWavResult {
+    const cached = readValidLastFailed();
+    if (!cached) throw new HostError('DICTATION_NO_FAILED_AUDIO');
+    const wav = encodePcm16ToWav(cached.pcm16, cached.sampleRate);
+    return {
+      wavBase64: Buffer.from(wav).toString('base64'),
+      durationMs: cached.durationMs,
+      sampleRate: cached.sampleRate,
+    };
   }
 
   function readStoredConfig(): Omit<DictationConfig, 'hasCustomApiKey'> {
@@ -308,37 +434,15 @@ export function createDictation(
     return cleaned || rawText;
   }
 
-  async function transcribe(input: Data): Promise<DictationTranscribeResult> {
-    const startedAt = Date.now();
-    const cfg = readStoredConfig();
-    const mode: DictationMode = isValidMode(input.mode) ? input.mode : cfg.mode;
-    const language: DictationLanguage = isValidLanguage(input.language) ? input.language : cfg.language;
-
-    let wavBytes: Uint8Array;
-    let rawPcm16: Uint8Array | undefined;
-    let sampleRate = 16_000;
-    if (typeof input.wavBase64 === 'string' && input.wavBase64.trim()) {
-      const raw = Buffer.from(input.wavBase64.trim(), 'base64');
-      if (raw.byteLength < 44 || raw.byteLength > MAX_DICTATION_PCM_BYTES + 1024) {
-        throw new HostError('DICTATION_AUDIO_INVALID');
-      }
-      wavBytes = raw;
-    } else if (typeof input.pcm16Base64 === 'string' && input.pcm16Base64.trim()) {
-      const decoded = Buffer.from(input.pcm16Base64.trim(), 'base64');
-      if (decoded.byteLength === 0 || decoded.byteLength > MAX_DICTATION_PCM_BYTES + DICTATION_DRIFT_GRACE_BYTES) {
-        throw new HostError('DICTATION_AUDIO_TOO_LARGE');
-      }
-      const pcm = decoded.byteLength > MAX_DICTATION_PCM_BYTES ? decoded.subarray(0, MAX_DICTATION_PCM_BYTES) : decoded;
-      sampleRate =
-        typeof input.sampleRate === 'number' && input.sampleRate >= 8000 && input.sampleRate <= 48000
-          ? Math.round(input.sampleRate)
-          : 16_000;
-      rawPcm16 = pcm;
-      wavBytes = encodePcm16ToWav(pcm, sampleRate);
-    } else {
-      throw new HostError('DICTATION_AUDIO_REQUIRED');
-    }
-
+  async function transcribePcm16(params: {
+    pcm16: Uint8Array;
+    sampleRate: number;
+    mode: DictationMode;
+    language: DictationLanguage;
+    cfg: Omit<DictationConfig, 'hasCustomApiKey'>;
+    startedAt: number;
+  }): Promise<DictationTranscribeResult> {
+    const { pcm16, sampleRate, mode, language, cfg, startedAt } = params;
     let rawText = '';
     let usedModel = '';
 
@@ -361,6 +465,7 @@ export function createDictation(
         }
         if (!baseUrl) throw new HostError('DICTATION_CLOUD_NOT_CONFIGURED');
         usedModel = cfg.cloudModel;
+        const wavBytes = encodePcm16ToWav(pcm16, sampleRate);
         const out = await transcribeCloudOpenAi({
           wavBytes,
           baseUrl,
@@ -374,7 +479,7 @@ export function createDictation(
         const paths = assets.resolvePaths(cfg.localModelId);
         if (!paths) throw new HostError('DICTATION_LOCAL_NOT_INSTALLED', { modelId: cfg.localModelId });
         usedModel = cfg.localModelId;
-        const slices = rawPcm16 ? planDecodeSegments(rawPcm16, sampleRate) : [];
+        const slices = planDecodeSegments(pcm16, sampleRate);
         if (slices.length > 1) {
           const decodedPieces: string[] = [];
           for (const slice of slices) {
@@ -389,7 +494,7 @@ export function createDictation(
           rawText = joinDecodedPieces(decodedPieces);
         } else {
           const out = await worker.transcribe({
-            wavBytes,
+            wavBytes: encodePcm16ToWav(pcm16, sampleRate),
             paths,
             modelId: cfg.localModelId,
             language,
@@ -397,16 +502,12 @@ export function createDictation(
           rawText = out.text;
         }
       }
-      lastFailedAudio = undefined;
+      clearLastFailedAudio();
     } catch (error) {
-      lastFailedAudio = {
-        pcm16: rawPcm16 ? new Uint8Array(rawPcm16) : undefined,
-        sampleRate,
-        wavBytes: new Uint8Array(wavBytes),
-        mode,
-        language,
-        failedAt: Date.now(),
-      };
+      const nonRetainable = error instanceof HostError && NON_RETAINABLE_ERROR_CODES.has(error.code);
+      if (!nonRetainable) {
+        storeLastFailedAudio({ pcm16, sampleRate, mode, language });
+      }
       throw error;
     }
 
@@ -430,6 +531,53 @@ export function createDictation(
       durationMs: Math.max(1, Date.now() - startedAt),
       ...(polished ? { polished: true } : {}),
     };
+  }
+
+  async function transcribe(input: Data): Promise<DictationTranscribeResult> {
+    const startedAt = Date.now();
+    const cfg = readStoredConfig();
+    const mode: DictationMode = isValidMode(input.mode) ? input.mode : cfg.mode;
+    const language: DictationLanguage = isValidLanguage(input.language) ? input.language : cfg.language;
+
+    // A fresh dictation attempt clears any previous failed buffer immediately.
+    clearLastFailedAudio();
+
+    let rawPcm16: Uint8Array;
+    let sampleRate = 16_000;
+    if (typeof input.wavBase64 === 'string' && input.wavBase64.trim()) {
+      const raw = Buffer.from(input.wavBase64.trim(), 'base64');
+      if (raw.byteLength < 44 || raw.byteLength > MAX_DICTATION_PCM_BYTES + 1024) {
+        throw new HostError('DICTATION_AUDIO_INVALID');
+      }
+      const extracted = extractPcm16FromWav(raw);
+      if (!extracted) throw new HostError('DICTATION_AUDIO_INVALID');
+      rawPcm16 =
+        extracted.pcm16.byteLength > MAX_DICTATION_PCM_BYTES
+          ? extracted.pcm16.subarray(0, MAX_DICTATION_PCM_BYTES)
+          : extracted.pcm16;
+      sampleRate = extracted.sampleRate;
+    } else if (typeof input.pcm16Base64 === 'string' && input.pcm16Base64.trim()) {
+      const decoded = Buffer.from(input.pcm16Base64.trim(), 'base64');
+      if (decoded.byteLength === 0 || decoded.byteLength > MAX_DICTATION_PCM_BYTES + DICTATION_DRIFT_GRACE_BYTES) {
+        throw new HostError('DICTATION_AUDIO_TOO_LARGE');
+      }
+      rawPcm16 = decoded.byteLength > MAX_DICTATION_PCM_BYTES ? decoded.subarray(0, MAX_DICTATION_PCM_BYTES) : decoded;
+      sampleRate =
+        typeof input.sampleRate === 'number' && input.sampleRate >= 8000 && input.sampleRate <= 48000
+          ? Math.round(input.sampleRate)
+          : 16_000;
+    } else {
+      throw new HostError('DICTATION_AUDIO_REQUIRED');
+    }
+
+    return transcribePcm16({
+      pcm16: rawPcm16,
+      sampleRate,
+      mode,
+      language,
+      cfg,
+      startedAt,
+    });
   }
 
   const handlers: Handlers = {
@@ -466,28 +614,25 @@ export function createDictation(
       return { runtime };
     },
     'dictation.transcribe': (input) => transcribe(input),
+    'dictation.getLastFailedMeta': () => getLastFailedMeta(),
+    'dictation.getLastFailedAudioWav': () => getLastFailedAudioWav(),
     'dictation.retryLastFailed': (input) => {
       const cached = readValidLastFailed();
       if (!cached) throw new HostError('DICTATION_NO_FAILED_AUDIO');
+      const cfg = readStoredConfig();
       const overrideMode = isValidMode(input.mode) ? input.mode : cached.mode;
       const overrideLang = isValidLanguage(input.language) ? input.language : cached.language;
-      return transcribe(
-        cached.pcm16
-          ? {
-              pcm16Base64: Buffer.from(cached.pcm16).toString('base64'),
-              sampleRate: cached.sampleRate,
-              mode: overrideMode,
-              language: overrideLang,
-            }
-          : {
-              wavBase64: Buffer.from(cached.wavBytes).toString('base64'),
-              mode: overrideMode,
-              language: overrideLang,
-            },
-      );
+      return transcribePcm16({
+        pcm16: cached.pcm16,
+        sampleRate: cached.sampleRate,
+        mode: overrideMode,
+        language: overrideLang,
+        cfg,
+        startedAt: Date.now(),
+      });
     },
     'dictation.clearLastFailed': () => {
-      lastFailedAudio = undefined;
+      clearLastFailedAudio();
       return { cleared: true };
     },
   };
@@ -497,6 +642,9 @@ export function createDictation(
     getState,
     saveConfig,
     transcribe,
+    getLastFailedMeta,
+    getLastFailedAudioWav,
+    clearLastFailed: clearLastFailedAudio,
     hasRetryableFailure: () => Boolean(readValidLastFailed()),
     installLocal: assets.installLocalModel,
     cancelInstall: assets.cancelInstall,
@@ -504,7 +652,7 @@ export function createDictation(
     isWorkerRunning: worker.isRunning,
     isDownloading: () => Boolean(assets.getStatus(worker.isRunning()).downloading),
     close: () => {
-      lastFailedAudio = undefined;
+      clearLastFailedAudio();
       assets.cancelInstall();
       worker.unload();
     },

@@ -1,10 +1,12 @@
 export const OLDER_PAGES_RECLAIM_DELAY_MS = 1_500;
 export const OLDER_PAGES_RECLAIM_MIN_MESSAGES = 150;
+export const OLDER_PAGES_RECLAIM_VIRTUALIZED_MIN_MESSAGES = 400;
 
 export interface OlderPagesReclaimState {
   olderCount: number;
   totalMessageCount: number;
   isPinnedAtBottom: boolean;
+  isVirtualized?: boolean;
   hasActiveRun: boolean;
   loadingOlder: boolean;
   hasJumpOrSearchHighlight: boolean;
@@ -31,10 +33,13 @@ export function hasNonCollapsedWindowSelection(): boolean {
  * release prepended older history pages back to disk pagination without disrupting reading.
  */
 export function canReclaimOlderPages(state: OlderPagesReclaimState): boolean {
+  const minMessages = state.isVirtualized
+    ? OLDER_PAGES_RECLAIM_VIRTUALIZED_MIN_MESSAGES
+    : OLDER_PAGES_RECLAIM_MIN_MESSAGES;
   return (
     state.isPinnedAtBottom &&
     state.olderCount > 0 &&
-    state.totalMessageCount > OLDER_PAGES_RECLAIM_MIN_MESSAGES &&
+    state.totalMessageCount > minMessages &&
     !state.hasActiveRun &&
     !state.loadingOlder &&
     !state.hasJumpOrSearchHighlight &&

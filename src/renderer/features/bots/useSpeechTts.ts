@@ -5,6 +5,20 @@ import {
   stripMarkdownForSpeech,
 } from '@tidehand/composer-kit';
 import { createSignal } from 'solid-js';
+import {
+  clampSpeechSpeed,
+  DEFAULT_SPEECH_SPEED,
+  type SpeechEngineMode,
+  type SpeechSettingsSnapshot,
+  type SpeechSynthesizeResult,
+} from '../../../shared/speech';
+import { invoke } from '../../app/host';
+import { toast } from '../../ui/toast/toast-store';
+import {
+  createSpeechWebAudioSession,
+  decodeSpeechResultToAudioBuffer,
+  type SpeechWebAudioSession,
+} from './speech-audio-player';
 
 export { buildSpeechExcerpt, detectSpeechLanguage, splitSpeechChunks, stripMarkdownForSpeech };
 
@@ -26,6 +40,8 @@ export interface SpeechTtsState {
   excerpt: string;
   chunkIndex: number;
   chunkCount: number;
+  engine: SpeechEngineMode;
+  speed: number;
 }
 
 export interface SpeechUtteranceLike {
@@ -54,12 +70,26 @@ export interface SpeechTtsRuntime {
   clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
   setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval: (handle: ReturnType<typeof setInterval>) => void;
+  /** Optional override hooks for testing local/cloud Web Audio synthesis playback. */
+  getSettings?: () => Promise<{ mode: SpeechEngineMode; speed: number }>;
+  synthesize?: (params: {
+    text: string;
+    mode: Exclude<SpeechEngineMode, 'system'>;
+    language: string;
+    speed: number;
+  }) => Promise<SpeechSynthesizeResult>;
+  createAudioSession?: () => {
+    decode: (result: SpeechSynthesizeResult) => Promise<AudioBuffer>;
+    session: SpeechWebAudioSession;
+  } | null;
+  onFallbackNotice?: (mode: Exclude<SpeechEngineMode, 'system'>, reason: string) => void;
 }
 
 const REPLACE_SPEAK_DELAY_MS = 40;
 const RESUME_VERIFY_DELAY_MS = 300;
 const WATCHDOG_INTERVAL_MS = 1000;
 const WATCHDOG_GRACE_MS = 1500;
+const SETTINGS_CACHE_TTL_MS = 5_000;
 
 const IDLE_STATE: SpeechTtsState = {
   status: 'idle',
@@ -70,6 +100,8 @@ const IDLE_STATE: SpeechTtsState = {
   excerpt: '',
   chunkIndex: 0,
   chunkCount: 0,
+  engine: 'system',
+  speed: DEFAULT_SPEECH_SPEED,
 };
 
 const defaultRuntime: SpeechTtsRuntime = {
@@ -90,11 +122,23 @@ let playbackSeq = 0;
 let activeUtterance: SpeechUtteranceLike | null = null;
 let pendingChunks: string[] = [];
 let activeLang = 'en-US';
+let activeEngine: SpeechEngineMode = 'system';
+let activeSpeed = DEFAULT_SPEECH_SPEED;
 let speakDelayTimer: ReturnType<typeof setTimeout> | null = null;
 let resumeVerifyTimer: ReturnType<typeof setTimeout> | null = null;
 let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 let lastSpeakStartedAt = 0;
 let lifecycleListenersBound = false;
+
+let cachedEngineMode: SpeechEngineMode = 'system';
+let cachedSpeed = DEFAULT_SPEECH_SPEED;
+let cachedSettingsFetchedAt = 0;
+
+let activeAudioSession: {
+  decode: (result: SpeechSynthesizeResult) => Promise<AudioBuffer>;
+  session: SpeechWebAudioSession;
+} | null = null;
+let prefetchCache = new Map<number, Promise<SpeechSynthesizeResult>>();
 
 const [ttsState, setTtsState] = createSignal<SpeechTtsState>(IDLE_STATE);
 const [inlineHostCount, setInlineHostCount] = createSignal(0);
@@ -111,6 +155,37 @@ export function registerInlineSpeechHost(): () => void {
 
 export function hasInlineSpeechHost(): boolean {
   return inlineHostCount() > 0;
+}
+
+/**
+ * Updates the in-memory speech engine config cache (called by Voice settings after save).
+ */
+export function updateCachedSpeechTtsConfig(config: { mode?: SpeechEngineMode; speed?: number }): void {
+  if (config.mode) cachedEngineMode = config.mode;
+  if (typeof config.speed === 'number') {
+    cachedSpeed = clampSpeechSpeed(config.speed);
+    activeSpeed = cachedSpeed;
+    activeAudioSession?.session.setPlaybackRate(cachedSpeed);
+    setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, speed: cachedSpeed }));
+  }
+  cachedSettingsFetchedAt = runtime.now();
+}
+
+export function setSpeechTtsSpeed(nextSpeed: number): void {
+  const clamped = clampSpeechSpeed(nextSpeed);
+  cachedSpeed = clamped;
+  activeSpeed = clamped;
+  activeAudioSession?.session.setPlaybackRate(clamped);
+  setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, speed: clamped }));
+  if (runtime === defaultRuntime) {
+    void invoke('speech.updateSettings', { speed: clamped }).catch(() => {
+      // Best-effort persist speed change.
+    });
+  }
+}
+
+export function getSpeechTtsSpeed(): number {
+  return cachedSpeed;
 }
 
 function clearTimers(): void {
@@ -136,6 +211,13 @@ function detachActiveUtterance(): void {
   activeUtterance = null;
 }
 
+function disposeActiveAudioSession(): void {
+  prefetchCache.clear();
+  if (!activeAudioSession) return;
+  activeAudioSession.session.dispose();
+  activeAudioSession = null;
+}
+
 function bindWindowLifecycleOnce(): void {
   if (lifecycleListenersBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
     return;
@@ -148,7 +230,7 @@ function bindWindowLifecycleOnce(): void {
   window.addEventListener('pagehide', handleUnload);
 }
 
-export function isSpeechTtsSupported(): boolean {
+function hasSystemSpeechSynthesis(): boolean {
   if (runtime !== defaultRuntime) {
     return Boolean(runtime.getSynthesis());
   }
@@ -157,6 +239,15 @@ export function isSpeechTtsSupported(): boolean {
     typeof window.speechSynthesis !== 'undefined' &&
     typeof SpeechSynthesisUtterance !== 'undefined'
   );
+}
+
+function hasWebAudioSupport(): boolean {
+  if (runtime.createAudioSession) return true;
+  return typeof window !== 'undefined' && typeof AudioContext !== 'undefined';
+}
+
+export function isSpeechTtsSupported(): boolean {
+  return hasSystemSpeechSynthesis() || hasWebAudioSupport();
 }
 
 function safeCancelSynthesis(synth: SpeechSynthesisLike | undefined): void {
@@ -179,8 +270,10 @@ function safeCancelSynthesis(synth: SpeechSynthesisLike | undefined): void {
 function resetToIdle(): void {
   clearTimers();
   detachActiveUtterance();
+  disposeActiveAudioSession();
   pendingChunks = [];
-  setTtsState(IDLE_STATE);
+  activeEngine = 'system';
+  setTtsState({ ...IDLE_STATE, speed: cachedSpeed });
 }
 
 function startWatchdog(seq: number): void {
@@ -194,7 +287,7 @@ function startWatchdog(seq: number): void {
       return;
     }
     const current = ttsState();
-    if (current.status !== 'speaking') return;
+    if (current.status !== 'speaking' || current.engine !== 'system') return;
     const synth = runtime.getSynthesis();
     if (!synth) {
       resetToIdle();
@@ -202,12 +295,12 @@ function startWatchdog(seq: number): void {
     }
     if (runtime.now() - lastSpeakStartedAt < WATCHDOG_GRACE_MS) return;
     if (!synth.speaking && !synth.pending && !synth.paused) {
-      advanceAfterChunk(seq, current.chunkIndex);
+      advanceAfterSystemChunk(seq, current.chunkIndex);
     }
   }, WATCHDOG_INTERVAL_MS);
 }
 
-function advanceAfterChunk(seq: number, completedIndex: number): void {
+function advanceAfterSystemChunk(seq: number, completedIndex: number): void {
   if (seq !== playbackSeq) return;
   const current = ttsState();
   if (current.status !== 'speaking') return;
@@ -217,10 +310,10 @@ function advanceAfterChunk(seq: number, completedIndex: number): void {
     return;
   }
   setTtsState((prev) => ({ ...prev, chunkIndex: nextIndex }));
-  speakChunk(seq, nextIndex, false);
+  speakSystemChunk(seq, nextIndex, false);
 }
 
-function speakChunk(seq: number, index: number, deferAfterCancel: boolean): void {
+function speakSystemChunk(seq: number, index: number, deferAfterCancel: boolean): void {
   if (seq !== playbackSeq) return;
   const synth = runtime.getSynthesis();
   const text = pendingChunks[index];
@@ -239,26 +332,23 @@ function speakChunk(seq: number, index: number, deferAfterCancel: boolean): void
     detachActiveUtterance();
     const utterance = runtime.createUtterance(text);
     utterance.lang = activeLang;
-    utterance.rate = 1.05;
+    utterance.rate = clampSpeechSpeed(activeSpeed === 1.0 ? 1.05 : activeSpeed);
     utterance.onstart = () => {
       if (seq !== playbackSeq) return;
       lastSpeakStartedAt = runtime.now();
     };
     utterance.onend = () => {
       if (seq !== playbackSeq) return;
-      advanceAfterChunk(seq, index);
+      advanceAfterSystemChunk(seq, index);
     };
     utterance.onerror = () => {
       if (seq !== playbackSeq) return;
-      // If an engine emits a transient error while paused (e.g., audio route change),
-      // keep the paused state and chunkIndex intact so Resume replays cleanly.
       if (ttsState().status === 'paused') {
         detachActiveUtterance();
         return;
       }
       resetToIdle();
     };
-    // Retain reference at module scope so the utterance is not garbage-collected mid-speech.
     activeUtterance = utterance;
     lastSpeakStartedAt = runtime.now();
     startWatchdog(seq);
@@ -279,19 +369,196 @@ function speakChunk(seq: number, index: number, deferAfterCancel: boolean): void
   }
 }
 
+function ensureAudioSession(): {
+  decode: (result: SpeechSynthesizeResult) => Promise<AudioBuffer>;
+  session: SpeechWebAudioSession;
+} | null {
+  if (activeAudioSession) return activeAudioSession;
+  if (runtime.createAudioSession) {
+    activeAudioSession = runtime.createAudioSession();
+    return activeAudioSession;
+  }
+  if (typeof AudioContext === 'undefined') return null;
+  const ctx = new AudioContext();
+  activeAudioSession = {
+    decode: (result) => decodeSpeechResultToAudioBuffer(ctx, result),
+    session: createSpeechWebAudioSession(ctx),
+  };
+  return activeAudioSession;
+}
+
+function synthesizeChunkPromise(
+  mode: Exclude<SpeechEngineMode, 'system'>,
+  text: string,
+  language: string,
+  speed: number,
+): Promise<SpeechSynthesizeResult> {
+  if (runtime.synthesize) {
+    return runtime.synthesize({ text, mode, language, speed });
+  }
+  return invoke<SpeechSynthesizeResult>('speech.synthesize', {
+    text,
+    mode,
+    language,
+    speed,
+  });
+}
+
+function fetchOrPrefetchChunk(
+  seq: number,
+  index: number,
+  mode: Exclude<SpeechEngineMode, 'system'>,
+): Promise<SpeechSynthesizeResult> | null {
+  if (seq !== playbackSeq || index < 0 || index >= pendingChunks.length) return null;
+  const existing = prefetchCache.get(index);
+  if (existing) return existing;
+  const text = pendingChunks[index];
+  if (!text) return null;
+  const promise = synthesizeChunkPromise(mode, text, activeLang, activeSpeed);
+  // Prevent unhandled rejection warnings if a prefetched chunk fails before it is awaited.
+  promise.catch(() => {
+    // Handled when chunk playback consumes the promise.
+  });
+  prefetchCache.set(index, promise);
+  return promise;
+}
+
+function notifyFallbackToSystem(mode: Exclude<SpeechEngineMode, 'system'>, error: unknown): void {
+  const code = error instanceof Error ? error.message : String(error ?? 'TTS_FAILED');
+  if (runtime.onFallbackNotice) {
+    runtime.onFallbackNotice(mode, code);
+    return;
+  }
+  const message =
+    mode === 'local'
+      ? code.includes('TTS_LOCAL_NOT_INSTALLED')
+        ? 'Local neural voice model is not downloaded. Switched to System voice.'
+        : 'Local neural voice failed. Switched to System voice.'
+      : 'Cloud voice failed. Switched to System voice.';
+  toast.warning(message);
+}
+
+async function playSynthesizedChunk(
+  seq: number,
+  index: number,
+  mode: Exclude<SpeechEngineMode, 'system'>,
+): Promise<void> {
+  if (seq !== playbackSeq) return;
+  if (index >= pendingChunks.length) {
+    resetToIdle();
+    return;
+  }
+
+  const audio = ensureAudioSession();
+  if (!audio) {
+    fallbackToSystemFrom(seq, index, mode, new Error('WEB_AUDIO_UNAVAILABLE'));
+    return;
+  }
+
+  // Trigger 1-chunk lookahead prefetch for chunk `index + 1` while playing chunk `index`.
+  if (index + 1 < pendingChunks.length) {
+    void fetchOrPrefetchChunk(seq, index + 1, mode);
+  }
+
+  try {
+    const chunkPromise = fetchOrPrefetchChunk(seq, index, mode);
+    if (!chunkPromise) {
+      resetToIdle();
+      return;
+    }
+    const result = await chunkPromise;
+    prefetchCache.delete(index);
+    if (seq !== playbackSeq) return;
+
+    const buffer = await audio.decode(result);
+    if (seq !== playbackSeq) return;
+
+    // If user paused while chunk was synthesizing, suspend context before starting playback.
+    if (ttsState().status === 'paused') {
+      await audio.session.pause();
+    }
+    if (seq !== playbackSeq) return;
+
+    setTtsState((prev) => ({ ...prev, chunkIndex: index }));
+    audio.session.playBuffer(buffer, activeSpeed, () => {
+      if (seq !== playbackSeq) return;
+      const current = ttsState();
+      if (current.status !== 'speaking' && current.status !== 'paused') return;
+      const nextIndex = index + 1;
+      if (nextIndex >= pendingChunks.length) {
+        resetToIdle();
+        return;
+      }
+      void playSynthesizedChunk(seq, nextIndex, mode);
+    });
+  } catch (err) {
+    if (seq !== playbackSeq) return;
+    fallbackToSystemFrom(seq, index, mode, err);
+  }
+}
+
+function fallbackToSystemFrom(
+  seq: number,
+  index: number,
+  failedMode: Exclude<SpeechEngineMode, 'system'>,
+  error: unknown,
+): void {
+  if (seq !== playbackSeq) return;
+  disposeActiveAudioSession();
+  notifyFallbackToSystem(failedMode, error);
+  if (!hasSystemSpeechSynthesis()) {
+    resetToIdle();
+    return;
+  }
+  activeEngine = 'system';
+  setTtsState((prev) => ({ ...prev, engine: 'system', chunkIndex: index }));
+  speakSystemChunk(seq, index, false);
+}
+
+/**
+ * Plays a single synthesized preview clip (used by the Settings "Test voice" button).
+ */
+export async function playSynthesizedAudioPreview(result: SpeechSynthesizeResult, speed = 1.0): Promise<void> {
+  stopSpeechTts();
+  const audio = ensureAudioSession();
+  if (!audio) return;
+  const seq = ++playbackSeq;
+  try {
+    const buffer = await audio.decode(result);
+    if (seq !== playbackSeq) return;
+    await new Promise<void>((resolve) => {
+      audio.session.playBuffer(buffer, speed, () => {
+        if (seq === playbackSeq) disposeActiveAudioSession();
+        resolve();
+      });
+    });
+  } catch {
+    if (seq === playbackSeq) disposeActiveAudioSession();
+  }
+}
+
 export function stopSpeechTts(): void {
   playbackSeq += 1;
   const synth = runtime.getSynthesis();
   clearTimers();
   detachActiveUtterance();
+  disposeActiveAudioSession();
   pendingChunks = [];
-  setTtsState(IDLE_STATE);
+  activeEngine = 'system';
+  setTtsState({ ...IDLE_STATE, speed: cachedSpeed });
   safeCancelSynthesis(synth);
 }
 
 export function pauseSpeechTts(): void {
   const current = ttsState();
   if (current.status !== 'speaking') return;
+
+  if (current.engine !== 'system') {
+    setTtsState((prev) => ({ ...prev, status: 'paused' }));
+    void activeAudioSession?.session.pause();
+    return;
+  }
+
   const synth = runtime.getSynthesis();
   if (!synth) {
     stopSpeechTts();
@@ -315,6 +582,13 @@ export function pauseSpeechTts(): void {
 export function resumeSpeechTts(): void {
   const current = ttsState();
   if (current.status !== 'paused') return;
+
+  if (current.engine !== 'system') {
+    setTtsState((prev) => ({ ...prev, status: 'speaking' }));
+    void activeAudioSession?.session.resume();
+    return;
+  }
+
   const synth = runtime.getSynthesis();
   if (!synth) {
     stopSpeechTts();
@@ -329,8 +603,6 @@ export function resumeSpeechTts(): void {
     try {
       synth.resume();
       startWatchdog(resumeSeq);
-      // Verify that native resume actually unstuck playback; some desktop engines silently
-      // keep paused=true or drop the utterance without firing an event.
       resumeVerifyTimer = runtime.setTimeout(() => {
         resumeVerifyTimer = null;
         if (resumeSeq !== playbackSeq || ttsState().status !== 'speaking') return;
@@ -343,7 +615,7 @@ export function resumeSpeechTts(): void {
           const replaySeq = ++playbackSeq;
           const needsDelay = Boolean(activeSynth.speaking || activeSynth.pending || activeSynth.paused);
           safeCancelSynthesis(activeSynth);
-          speakChunk(replaySeq, chunkToReplay, needsDelay);
+          speakSystemChunk(replaySeq, chunkToReplay, needsDelay);
         }
       }, RESUME_VERIFY_DELAY_MS);
       return;
@@ -352,17 +624,38 @@ export function resumeSpeechTts(): void {
     }
   }
 
-  // Native engine dropped or does not support pause/resume; continue cleanly from current chunk.
   const nextSeq = ++playbackSeq;
   const needsDelay = Boolean(synth.speaking || synth.pending);
   safeCancelSynthesis(synth);
-  speakChunk(nextSeq, Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1)), needsDelay);
+  speakSystemChunk(nextSeq, Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1)), needsDelay);
 }
 
 export function togglePauseSpeechTts(): void {
   const status = ttsState().status;
   if (status === 'speaking') pauseSpeechTts();
   else if (status === 'paused') resumeSpeechTts();
+}
+
+async function resolveSpeechConfigForStart(): Promise<{ mode: SpeechEngineMode; speed: number }> {
+  if (runtime.getSettings) {
+    return runtime.getSettings();
+  }
+  if (runtime !== defaultRuntime) {
+    return { mode: 'system', speed: cachedSpeed };
+  }
+  const now = runtime.now();
+  if (cachedSettingsFetchedAt > 0 && now - cachedSettingsFetchedAt < SETTINGS_CACHE_TTL_MS) {
+    return { mode: cachedEngineMode, speed: cachedSpeed };
+  }
+  try {
+    const snap = await invoke<SpeechSettingsSnapshot>('speech.getSettings');
+    cachedEngineMode = snap.settings.mode;
+    cachedSpeed = clampSpeechSpeed(snap.settings.speed);
+    cachedSettingsFetchedAt = runtime.now();
+  } catch {
+    // Keep cached/default system mode if host settings are unreachable.
+  }
+  return { mode: cachedEngineMode, speed: cachedSpeed };
 }
 
 export function toggleSpeakMessage(messageId: string, rawText: string, meta?: SpeechTtsMetadata): void {
@@ -386,6 +679,9 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
   const seq = ++playbackSeq;
   pendingChunks = chunks;
   activeLang = detectSpeechLanguage(cleaned);
+  activeSpeed = cachedSpeed;
+  activeEngine = cachedEngineMode;
+
   setTtsState({
     status: 'speaking',
     messageId,
@@ -395,9 +691,27 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
     excerpt: buildSpeechExcerpt(cleaned, meta?.excerpt),
     chunkIndex: 0,
     chunkCount: chunks.length,
+    engine: activeEngine,
+    speed: activeSpeed,
   });
 
-  speakChunk(seq, 0, wasActive);
+  // Fast synchronous path for unit tests running with a system synthesis mock (no custom getSettings hook).
+  if (runtime !== defaultRuntime && !runtime.getSettings) {
+    speakSystemChunk(seq, 0, wasActive);
+    return;
+  }
+
+  void resolveSpeechConfigForStart().then((cfg) => {
+    if (seq !== playbackSeq) return;
+    activeEngine = cfg.mode;
+    activeSpeed = clampSpeechSpeed(cfg.speed);
+    setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, engine: activeEngine, speed: activeSpeed }));
+    if (cfg.mode === 'system') {
+      speakSystemChunk(seq, 0, wasActive);
+      return;
+    }
+    void playSynthesizedChunk(seq, 0, cfg.mode);
+  });
 }
 
 export function useSpeechTtsState() {
@@ -405,13 +719,16 @@ export function useSpeechTtsState() {
 }
 
 export function useSpeakingMessageId() {
-  return () => ttsState().messageId;
+  return () => (ttsState().status === 'idle' ? null : ttsState().messageId);
 }
 
 /**
- * Test-only runtime override for deterministic unit testing of Web Speech lifecycles.
+ * Replaces the speech synthesis runtime for deterministic unit testing. Pass `null` to restore browser defaults.
  */
 export function setSpeechTtsRuntimeForTest(override: SpeechTtsRuntime | null): void {
   stopSpeechTts();
   runtime = override ?? defaultRuntime;
+  cachedEngineMode = 'system';
+  cachedSpeed = DEFAULT_SPEECH_SPEED;
+  cachedSettingsFetchedAt = 0;
 }

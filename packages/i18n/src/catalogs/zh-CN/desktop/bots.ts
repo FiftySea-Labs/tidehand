@@ -349,4 +349,9 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.sessionModelResetDone': '当前对话已恢复默认模型',
   'desktop.bots.sessionModelResetNextTurn': '已恢复默认模型，将在下条消息生效',
   'desktop.bots.botDefaultUpdated': '已设为助手默认模型',
+  'desktop.bots.playFailedAudio': '试听录音',
+  'desktop.bots.stopFailedAudioReplay': '停止试听',
+  'desktop.bots.retryDictationWithLocal': '切换本地重试',
+  'desktop.bots.retryDictationWithCloud': '切换云端重试',
+  'desktop.bots.speechPlaybackSpeed': '朗读倍速',
 });

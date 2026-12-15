@@ -3,6 +3,9 @@ import {
   DICTATION_SAMPLE_RATE,
   downsampleFloat32ToPcm16,
   MAX_DICTATION_SECONDS,
+  type DictationFailedAudioMeta,
+  type DictationFailedAudioWavResult,
+  type DictationMode,
   type DictationTranscribeResult,
 } from '../../../shared/dictation';
 import { invoke } from '../../app/host';
@@ -104,13 +107,23 @@ function pcm16ChunksToBase64(chunks: Int16Array[]): string {
   return btoa(binary);
 }
 
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 /**
  * Web Audio 16kHz mono PCM capture hook for BotComposer dictation.
  * Prefers `AudioWorkletNode` (off-main-thread capture via inline Blob processor)
  * with timeout-guarded fallback to `ScriptProcessorNode`, caps samples at the
  * 5-minute PCM limit, guards async setup/transcription with a monotonic
- * cancellation epoch, computes live RMS amplitude, retains failed audio in
- * memory for one-click retry, and supports Option+Space toggling.
+ * cancellation epoch, computes live RMS amplitude, relies on the main-process
+ * single-source failed-audio buffer for local replay and cross-engine retry
+ * (zero duplicate base64 retention in renderer memory), and supports Option+Space toggling.
  */
 export function createDictationController(options: {
   disabled: () => boolean;
@@ -122,7 +135,8 @@ export function createDictationController(options: {
   const [level, setLevel] = createSignal(0);
   const [elapsedSec, setElapsedSec] = createSignal(0);
   const [errorCode, setErrorCode] = createSignal<string>();
-  const [retryBuffer, setRetryBuffer] = createSignal<string>();
+  const [failedMeta, setFailedMeta] = createSignal<DictationFailedAudioMeta | null>(null);
+  const [replaying, setReplaying] = createSignal(false);
   const [captureEngine, setCaptureEngine] = createSignal<'worklet' | 'script-processor'>('worklet');
 
   let mediaStream: MediaStream | undefined;
@@ -132,12 +146,33 @@ export function createDictationController(options: {
   let silentGain: GainNode | undefined;
   let sourceNode: MediaStreamAudioSourceNode | undefined;
   let workletBlobUrl: string | undefined;
+  let replayAudio: HTMLAudioElement | undefined;
+  let replayBlobUrl: string | undefined;
   let pcmChunks: Int16Array[] = [];
   let pcmSampleCount = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let startedAt = 0;
   let captureEpoch = 0;
   let starting = false;
+
+  function stopReplay() {
+    if (replayAudio) {
+      replayAudio.onended = null;
+      replayAudio.onerror = null;
+      try {
+        replayAudio.pause();
+        replayAudio.src = '';
+      } catch {
+        // Best-effort HTMLAudioElement teardown.
+      }
+      replayAudio = undefined;
+    }
+    if (replayBlobUrl) {
+      URL.revokeObjectURL(replayBlobUrl);
+      replayBlobUrl = undefined;
+    }
+    setReplaying(false);
+  }
 
   function ingestAudioFrame(input: Float32Array, sampleRate: number, epoch: number) {
     if (epoch !== captureEpoch) return;
@@ -207,19 +242,27 @@ export function createDictationController(options: {
     starting = false;
     pcmChunks = [];
     pcmSampleCount = 0;
+    stopReplay();
     stopCaptureHandles();
   });
+
+  async function refreshFailedMeta(epoch: number) {
+    const meta = await invoke<DictationFailedAudioMeta | null>('dictation.getLastFailedMeta').catch(() => null);
+    if (epoch !== captureEpoch) return;
+    setFailedMeta(meta && meta.available ? meta : null);
+  }
 
   async function submitPcmBase64(pcm16Base64: string, epoch: number) {
     setTranscribing(true);
     setErrorCode(undefined);
+    stopReplay();
     try {
       const res = await invoke<DictationTranscribeResult>('dictation.transcribe', {
         pcm16Base64,
         sampleRate: DICTATION_SAMPLE_RATE,
       });
       if (epoch !== captureEpoch) return;
-      setRetryBuffer(undefined);
+      setFailedMeta(null);
       if (res.text.trim()) {
         options.onTranscript(res.text.trim());
       } else {
@@ -227,8 +270,8 @@ export function createDictationController(options: {
       }
     } catch (err) {
       if (epoch !== captureEpoch) return;
-      setRetryBuffer(pcm16Base64);
       setErrorCode(err instanceof Error ? err.message : 'DICTATION_FAILED');
+      await refreshFailedMeta(epoch);
     } finally {
       if (epoch === captureEpoch) {
         setTranscribing(false);
@@ -241,6 +284,8 @@ export function createDictationController(options: {
     starting = true;
     const epoch = ++captureEpoch;
     stopSpeechTts();
+    stopReplay();
+    setFailedMeta(null);
     setErrorCode(undefined);
 
     let localStream: MediaStream | undefined;
@@ -436,21 +481,79 @@ export function createDictationController(options: {
     starting = false;
     pcmChunks = [];
     pcmSampleCount = 0;
+    stopReplay();
     stopCaptureHandles();
     setTranscribing(false);
     setErrorCode(undefined);
   }
 
-  async function retryLast() {
-    const cached = retryBuffer();
-    if (!cached || transcribing()) return;
+  async function retryLast(overrideMode?: DictationMode) {
+    if (!failedMeta()?.available || transcribing()) return;
     const epoch = ++captureEpoch;
-    await submitPcmBase64(cached, epoch);
+    stopReplay();
+    setTranscribing(true);
+    setErrorCode(undefined);
+    try {
+      const res = await invoke<DictationTranscribeResult>(
+        'dictation.retryLastFailed',
+        overrideMode ? { mode: overrideMode } : {},
+      );
+      if (epoch !== captureEpoch) return;
+      setFailedMeta(null);
+      if (res.text.trim()) {
+        options.onTranscript(res.text.trim());
+      } else {
+        setErrorCode('DICTATION_EMPTY');
+      }
+    } catch (err) {
+      if (epoch !== captureEpoch) return;
+      setErrorCode(err instanceof Error ? err.message : 'DICTATION_FAILED');
+      await refreshFailedMeta(epoch);
+    } finally {
+      if (epoch === captureEpoch) {
+        setTranscribing(false);
+      }
+    }
+  }
+
+  async function toggleReplay() {
+    if (replaying()) {
+      stopReplay();
+      return;
+    }
+    if (!failedMeta()?.available || transcribing() || recording()) return;
+    stopSpeechTts();
+    try {
+      const wav = await invoke<DictationFailedAudioWavResult>('dictation.getLastFailedAudioWav');
+      const bytes = base64ToUint8Array(wav.wavBase64);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      stopReplay();
+      replayBlobUrl = url;
+      const audio = new Audio(url);
+      replayAudio = audio;
+      audio.onended = () => {
+        stopReplay();
+      };
+      audio.onerror = () => {
+        stopReplay();
+      };
+      setReplaying(true);
+      await audio.play();
+    } catch {
+      stopReplay();
+    }
   }
 
   function dismissRetry() {
-    setRetryBuffer(undefined);
+    stopReplay();
+    setFailedMeta(null);
     setErrorCode(undefined);
+    void invoke('dictation.clearLastFailed').catch(() => {
+      // Best-effort clear on host.
+    });
   }
 
   function toggle() {
@@ -465,11 +568,15 @@ export function createDictationController(options: {
     elapsedSec,
     errorCode,
     captureEngine,
-    hasRetry: () => Boolean(retryBuffer()),
+    failedMeta,
+    replaying,
+    hasRetry: () => Boolean(failedMeta()?.available),
     start,
     stopAndTranscribe,
     cancel,
     retryLast,
+    toggleReplay,
+    stopReplay,
     dismissRetry,
     toggle,
   };

@@ -54,6 +54,7 @@
     "@larksuiteoapi/node-sdk": "^1.77.0",
     "@solidjs/web": "2.0.4",
     "@speed-highlight/core": "^2.2.3",
+    "@tanstack/virtual-core": "^3.21.0",
     "@tidehand/avatar-kit": "workspace:*",
     "@tidehand/composer-kit": "workspace:*",
     "@tidehand/i18n": "workspace:*",

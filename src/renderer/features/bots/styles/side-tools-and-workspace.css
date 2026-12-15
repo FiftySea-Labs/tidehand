@@ -467,6 +467,9 @@
   color: var(--status-danger-fg);
 }
 .dictation-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--field-line);
   padding: 2px 10px;
   border-radius: 99px;
@@ -474,6 +477,7 @@
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .dictation-retry-btn:hover {

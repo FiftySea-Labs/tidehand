@@ -1,6 +1,8 @@
+import type { ModelSelection } from '../../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../../shared/execution/a2ui';
 import { annotatedFileName, burnAnnotationsToPng } from '../../../shared/execution/annotation-burn-in';
+import type { ModelDirectory } from '../../settings/model-types';
 import type { AttachmentMeta } from '../live-types';
 
 export type HostInvoker = <T = unknown>(action: string, input?: Record<string, unknown>) => Promise<T>;
@@ -113,4 +115,56 @@ export async function dispatchBotA2uiAction(params: {
       .catch(() => {});
   }
   return result;
+}
+
+/**
+ * Resolves whether the active model selection routes to a step-committed streaming plugin.
+ */
+export function isStepCommittedSelection(
+  dir: ModelDirectory | undefined,
+  sessionOverride: ModelSelection | undefined,
+  botSelection: ModelSelection | undefined,
+): boolean {
+  if (!dir) return false;
+  const sel = sessionOverride ?? botSelection ?? dir.botSelection ?? dir.selection;
+  if (!sel) return false;
+  if (sel.kind === 'direct') {
+    return (
+      dir.connections.find((c) => c.id === sel.connectionId)?.pluginCapabilities?.streamingMode === 'step-committed'
+    );
+  }
+  const route = dir.routes.find((r) => r.id === sel.routeId);
+  const firstCandidateId = route?.candidates.find((c) => c.enabled !== false)?.connectionId;
+  if (!firstCandidateId) return false;
+  return dir.connections.find((c) => c.id === firstCandidateId)?.pluginCapabilities?.streamingMode === 'step-committed';
+}
+
+/**
+ * Begins interactive pointer drag resizing between primary and secondary split-view panes.
+ */
+export function beginSplitPaneResize(params: {
+  container: HTMLDivElement | undefined;
+  event: PointerEvent;
+  onDragging: (active: boolean) => void;
+  onRatio: (pct: number) => void;
+}): void {
+  const { container, event, onDragging, onRatio } = params;
+  if (!container) return;
+  event.preventDefault();
+  onDragging(true);
+  const rect = container.getBoundingClientRect();
+  const onMove = (e: PointerEvent) => {
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    onRatio(Math.max(35, Math.min(65, Math.round(pct * 10) / 10)));
+  };
+  const onUp = () => {
+    onDragging(false);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
 }

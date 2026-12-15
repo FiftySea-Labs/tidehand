@@ -50,6 +50,18 @@
 .transcript > .action {
   align-self: flex-start;
 }
+.transcript-virtual-list {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.transcript-virtual-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  min-width: 0;
+}
 .message-date {
   display: flex;
   align-items: center;
@@ -70,6 +82,8 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+}
+.transcript:not(.is-virtualized) .message-user-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
 }
@@ -133,7 +147,7 @@
 .message-bot.is-streaming {
   animation: messageEnter var(--motion-enter) var(--ease-out) both;
 }
-.message-bot:not(.is-streaming):not(.is-latest-assistant) {
+.transcript:not(.is-virtualized) .message-bot:not(.is-streaming):not(.is-latest-assistant) {
   content-visibility: auto;
   contain-intrinsic-size: auto 128px;
 }
