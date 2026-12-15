@@ -347,6 +347,11 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.memoryMoreActions': 'Memory actions',
   'desktop.bots.memoryExpand': 'Show more',
   'desktop.bots.memoryCollapse': 'Show less',
+  'desktop.bots.memoryDeletedToast': 'Memory deleted',
+  'desktop.bots.memoryPinnedToast': 'Pinned to always-on memory',
+  'desktop.bots.memoryUnpinnedToast': 'Unpinned memory',
+  'desktop.bots.memoryMovedToOnDemandToast': 'Moved to on-demand memory',
+  'desktop.bots.memoryMovedToAlwaysOnToast': 'Moved to always-on memory',
   'desktop.bots.policyMenuScopeHint': 'Applies to all chats & schedules of this BOT',
   'desktop.bots.policyMenuPlanModeHint': 'Plan mode active for this session (read-only)',
   'desktop.bots.trustedElevationScheduleImpact':

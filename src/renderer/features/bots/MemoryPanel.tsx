@@ -2,11 +2,13 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
-import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
-import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
+import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
+import { ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { CheckField, CommandButton, ErrorNotice, LiveForm, Loading, Status, timestamp } from '../../ui/live';
+import { CheckField, CommandButton, ErrorNotice, LiveForm, Loading, timestamp } from '../../ui/live';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { toast } from '../../ui/toast';
 import type {
   Bot,
   Conversation,
@@ -19,9 +21,19 @@ import type {
 import { CurationHistoryModal } from './memory/CurationHistoryModal';
 import { MemoryCurationBanner } from './memory/MemoryCurationBanner';
 import { MemoryEditorModal } from './memory/MemoryEditorModal';
+import {
+  filterVisibleMemorySourceRefs,
+  formatKb,
+  isCollapsibleMemoryText,
+  isMacPlatform,
+  localTodayIso,
+} from './memory/memory-format';
+import { type MemoryFilter, MemoryListItem } from './memory/MemoryListItem';
+import { MemorySuggestionsStrip } from './memory/MemorySuggestionsStrip';
+
+export { filterVisibleMemorySourceRefs, isCollapsibleMemoryText };
 
 type Revision = { id: string; version: number; text: string; updatedAt: number };
-type MemoryFilter = 'active' | 'essential' | 'searchable' | 'retired';
 type ReviewSettings = {
   version?: number;
   enabled?: boolean;
@@ -30,29 +42,27 @@ type ReviewSettings = {
   timezone?: string;
   sessionIds?: string[];
 };
+type RowMenuState = {
+  memory: Memory;
+  anchorEl?: HTMLElement;
+  anchorPoint?: AnchorPoint;
+};
+type PendingDeleteEntry = {
+  memory: Memory;
+  commit: () => void;
+  undo: () => void;
+};
 
-const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DELETE_UNDO_MS = 5_000;
 
-export function filterVisibleMemorySourceRefs(refs?: readonly string[]): string[] {
-  if (!refs?.length) return [];
-  return refs.map((ref) => ref.trim()).filter((ref) => ref.length > 0 && !OPAQUE_UUID_RE.test(ref));
-}
-
-export function isCollapsibleMemoryText(text: string): boolean {
-  return text.length > 130 || text.split('\n').length > 3;
-}
-
-function formatKb(bytes: number): string {
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-function localTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
 export function MemoryPanel(props: { bot: Bot }) {
-  const { t, language } = usePreferences();
+  const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
   const lifecycleSupported = () =>
     !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('memory-lifecycle-v1'));
@@ -62,30 +72,63 @@ export function MemoryPanel(props: { bot: Bot }) {
   const [editor, setEditor] = createSignal<Memory | 'new'>();
   const [history, setHistory] = createSignal<Memory>();
   const [candidate, setCandidate] = createSignal<MemorySuggestion>();
-  const [deleteTarget, setDeleteTarget] = createSignal<Memory>();
   const [review, setReview] = createSignal(false);
   const [curationHistory, setCurationHistory] = createSignal(false);
-  const [actionError, setActionError] = createSignal<unknown>();
   const [curating, setCurating] = createSignal(false);
-  const [curateNotice, setCurateNotice] = createSignal<string>();
   const [toolbarMenuOpen, setToolbarMenuOpen] = createSignal(false);
-  const [rowMenu, setRowMenu] = createSignal<{ memory: Memory; anchorEl: HTMLElement }>();
+  const [rowMenu, setRowMenu] = createSignal<RowMenuState>();
   const [expandedIds, setExpandedIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [hiddenDeleteIds, setHiddenDeleteIds] = createSignal<ReadonlyMap<string, Memory>>(new Map());
+  const [pendingUndoCount, setPendingUndoCount] = createSignal(0);
   let toolbarMoreRef: HTMLButtonElement | undefined;
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const pendingDeletes = new Map<string, PendingDeleteEntry>();
+
+  function syncPendingUndoCount() {
+    setPendingUndoCount(pendingDeletes.size);
+  }
+
+  function flushPendingDeletes() {
+    for (const entry of [...pendingDeletes.values()]) {
+      entry.commit();
+    }
+  }
 
   onCleanup(() => {
-    if (noticeTimer) clearTimeout(noticeTimer);
+    flushPendingDeletes();
   });
 
-  function showNotice(msg: string) {
-    setCurateNotice(msg);
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      noticeTimer = undefined;
-      setCurateNotice(undefined);
-    }, 4_000);
-  }
+  createKeyedEffect(
+    () => props.bot.id,
+    () => {
+      setRowMenu(undefined);
+      setExpandedIds(new Set<string>());
+      setQuery('');
+      setDebouncedQuery('');
+      setFilter('active');
+      flushPendingDeletes();
+      setHiddenDeleteIds(new Map<string, Memory>());
+    },
+  );
+
+  // Support Cmd+Z / Ctrl+Z only while at least one undoable delete toast is active.
+  createEffect(
+    () => pendingUndoCount() > 0,
+    (hasPending) => {
+      if (!hasPending || typeof window === 'undefined') return;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || isEditableElement(event.target)) return;
+        if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+        if (event.key.toLowerCase() !== 'z') return;
+        const latest = [...pendingDeletes.values()].at(-1);
+        if (!latest) return;
+        event.preventDefault();
+        latest.undo();
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    },
+  );
 
   createEffect(
     () => query(),
@@ -104,14 +147,86 @@ export function MemoryPanel(props: { bot: Bot }) {
     });
   }
 
-  async function runRowAction(fn: () => Promise<unknown>) {
-    setActionError(undefined);
+  function setPendingHidden(memory: Memory, hide: boolean) {
+    setHiddenDeleteIds((prev) => {
+      const next = new Map(prev);
+      if (hide) next.set(memory.id, memory);
+      else next.delete(memory.id);
+      return next;
+    });
+  }
+
+  async function runRowAction(fn: () => Promise<unknown>, successMessage?: string) {
     try {
       await fn();
       refreshHostViews();
+      if (successMessage) toast.info(successMessage);
     } catch (err) {
-      setActionError(err);
+      toast.error(formatError(err).message);
     }
+  }
+
+  function scheduleDelete(memory: Memory) {
+    if (pendingDeletes.has(memory.id)) return;
+    const targetBotId = props.bot.id;
+    const toastId = `memory-delete-${targetBotId}-${memory.id}`;
+    setPendingHidden(memory, true);
+
+    let settled = false;
+    function settle(): boolean {
+      if (settled) return false;
+      settled = true;
+      pendingDeletes.delete(memory.id);
+      syncPendingUndoCount();
+      return true;
+    }
+
+    function undo() {
+      if (!settle()) return;
+      setPendingHidden(memory, false);
+      toast.dismiss(toastId);
+    }
+
+    async function commit() {
+      if (!settle()) return;
+      // Immediately dismiss the Undo toast once an irreversible delete is committed
+      // (for example on tab switch, inspector close, or BOT switch).
+      toast.dismiss(toastId);
+      try {
+        await invoke('memory.delete', {
+          botId: targetBotId,
+          id: memory.id,
+          expectedVersion: memory.version,
+        });
+        // Keep the item hidden until `list.data()` refreshes without it to avoid a flash-back.
+        refreshHostViews();
+      } catch (err) {
+        if (props.bot.id === targetBotId) {
+          setPendingHidden(memory, false);
+        }
+        toast.error(formatError(err).message);
+      }
+    }
+
+    pendingDeletes.set(memory.id, {
+      memory,
+      commit: () => void commit(),
+      undo,
+    });
+    syncPendingUndoCount();
+
+    toast.info(t('desktop.bots.memoryDeletedToast'), {
+      id: toastId,
+      duration: DELETE_UNDO_MS,
+      dismissible: true,
+      action: {
+        label: t('common.action.undo'),
+        accent: true,
+        shortcut: isMacPlatform() ? '⌘Z' : 'Ctrl+Z',
+        onClick: undo,
+      },
+      onDismiss: () => void commit(),
+    });
   }
 
   const list = createHostQuery<Memory[]>(
@@ -127,12 +242,60 @@ export function MemoryPanel(props: { bot: Bot }) {
   const budget = createHostQuery<MemoryBudget>('memory.budget', () => ({ botId: props.bot.id }), true);
   const suggestions = createHostQuery<MemorySuggestion[]>('memory.candidates', () => ({ botId: props.bot.id }), true);
 
+  // Prune committed delete IDs once the refreshed server snapshot no longer contains them.
+  createEffect(
+    () => list.data(),
+    (rows) => {
+      if (!rows) return;
+      const hidden = hiddenDeleteIds();
+      if (hidden.size === 0) return;
+      const liveIds = new Set(rows.map((row) => row.id));
+      let changed = false;
+      const next = new Map(hidden);
+      for (const id of hidden.keys()) {
+        if (!pendingDeletes.has(id) && !liveIds.has(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) setHiddenDeleteIds(next);
+    },
+  );
+
+  const pendingSuggestions = createMemo(() => (suggestions.data() ?? []).filter((item) => item.status === 'pending'));
+
   const filteredItems = createMemo(() => {
-    const rows = list.data() ?? [];
+    const hidden = hiddenDeleteIds();
+    const rows = (list.data() ?? []).filter((row) => !hidden.has(row.id));
     const currentFilter = filter();
     if (currentFilter === 'essential') return rows.filter((row) => (row.tier ?? 'essential') === 'essential');
     if (currentFilter === 'searchable') return rows.filter((row) => row.tier === 'searchable');
     return rows;
+  });
+
+  const filterCounts = createMemo(() => {
+    const info = budget.data();
+    if (!info) return undefined;
+    let hiddenActive = 0;
+    let hiddenEssential = 0;
+    let hiddenSearchable = 0;
+    let hiddenRetired = 0;
+    for (const mem of hiddenDeleteIds().values()) {
+      if (mem.status === 'retired') {
+        hiddenRetired += 1;
+      } else if (mem.status !== 'paused' && mem.enabled) {
+        // Backend memory.budget only counts active (non-paused) entries in these buckets.
+        hiddenActive += 1;
+        if (mem.tier === 'searchable') hiddenSearchable += 1;
+        else hiddenEssential += 1;
+      }
+    }
+    return {
+      active: Math.max(0, info.totalActiveCount - hiddenActive),
+      essential: Math.max(0, info.essentialCount - hiddenEssential),
+      searchable: Math.max(0, info.searchableCount - hiddenSearchable),
+      retired: Math.max(0, (info.retiredCount ?? 0) - hiddenRetired),
+    };
   });
 
   const pinnedPct = () => {
@@ -149,24 +312,22 @@ export function MemoryPanel(props: { bot: Bot }) {
   };
 
   async function togglePin(memory: Memory) {
-    setActionError(undefined);
-    try {
-      await invoke('memory.setPinned', {
-        botId: props.bot.id,
-        id: memory.id,
-        expectedVersion: memory.version,
-        pinned: !memory.pinned,
-      });
-      refreshHostViews();
-    } catch (err) {
-      setActionError(err);
-    }
+    const nextPinned = !memory.pinned;
+    await runRowAction(
+      () =>
+        invoke('memory.setPinned', {
+          botId: props.bot.id,
+          id: memory.id,
+          expectedVersion: memory.version,
+          pinned: nextPinned,
+        }),
+      t(nextPinned ? 'desktop.bots.memoryPinnedToast' : 'desktop.bots.memoryUnpinnedToast'),
+    );
   }
 
   async function runCurateNow() {
     if (curating() || !lifecycleSupported()) return;
     setCurating(true);
-    setActionError(undefined);
     try {
       const res = await invoke<{
         queued?: boolean;
@@ -176,29 +337,25 @@ export function MemoryPanel(props: { bot: Bot }) {
       }>('memory.curateNow', { botId: props.bot.id });
       refreshHostViews();
       if (res?.queued) {
-        showNotice(t('desktop.bots.memoryCurateQueued'));
+        toast.info(t('desktop.bots.memoryCurateQueued'));
       } else if (res?.alreadyQueued) {
-        showNotice(t('desktop.bots.memoryCurateAlreadyQueued'));
+        toast.info(t('desktop.bots.memoryCurateAlreadyQueued'));
       } else if (res?.expiryOnly && (res.batch?.counts?.expired ?? 0) > 0) {
-        showNotice(t('desktop.bots.memoryCurateExpiredSwept', { count: res.batch?.counts?.expired ?? 0 }));
+        toast.success(t('desktop.bots.memoryCurateExpiredSwept', { count: res.batch?.counts?.expired ?? 0 }));
       } else {
-        showNotice(t('desktop.bots.memoryCurateNothingToDo'));
+        toast.info(t('desktop.bots.memoryCurateNothingToDo'));
       }
     } catch (err) {
-      setActionError(err);
+      toast.error(formatError(err).message);
     } finally {
       setCurating(false);
     }
   }
 
-  function retiredReasonLabel(reason?: Memory['retiredReason']): string {
-    if (reason === 'expired') return t('desktop.bots.memoryRetiredReasonExpired');
-    if (reason === 'merged') return t('desktop.bots.memoryRetiredReasonMerged');
-    if (reason === 'contradicted') return t('desktop.bots.memoryRetiredReasonContradicted');
-    return t('desktop.bots.memoryRetiredReasonObsolete');
-  }
-
-  const today = localTodayIso();
+  const today = createMemo(() => {
+    list.data();
+    return localTodayIso();
+  });
 
   return (
     <>
@@ -223,7 +380,17 @@ export function MemoryPanel(props: { bot: Bot }) {
                   </Show>
                 </span>
               </div>
-              <div class="memory-budget-track">
+              <div
+                class="memory-budget-track"
+                title={
+                  (info().pinnedBytes ?? 0) > 0
+                    ? t('desktop.bots.memoryPinnedBudget', {
+                        pinnedBytes: formatKb(info().pinnedBytes ?? 0),
+                        pinnedLimit: formatKb(info().pinnedLimit ?? 6_144),
+                      })
+                    : undefined
+                }
+              >
                 <div class="memory-budget-pinned" style={{ width: `${pinnedPct()}%` }} />
                 <div class="memory-budget-fill" style={{ width: `${unpinnedEssentialPct()}%` }} />
               </div>
@@ -327,17 +494,23 @@ export function MemoryPanel(props: { bot: Bot }) {
               ['searchable', t('desktop.bots.memoryFilterSearchable')],
               ...(lifecycleSupported() ? ([['retired', t('desktop.bots.memoryFilterRetired')]] as const) : []),
             ] as ReadonlyArray<readonly [MemoryFilter, string]>
-          ).map(([value, label]) => (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter() === value ? 'true' : 'false'}
-              class={`memory-filter-chip${filter() === value ? ' is-active' : ''}`}
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([value, label]) => {
+            const count = () => filterCounts()?.[value] ?? 0;
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter() === value ? 'true' : 'false'}
+                class={`memory-filter-chip${filter() === value ? ' is-active' : ''}`}
+                onClick={() => setFilter(value)}
+              >
+                <span>{label}</span>
+                <Show when={count() > 0}>
+                  <span class="memory-filter-count">{count()}</span>
+                </Show>
+              </button>
+            );
+          })}
         </div>
 
         <Show when={lifecycleSupported() && budget.data()?.latestUndoableBatch} keyed>
@@ -350,15 +523,16 @@ export function MemoryPanel(props: { bot: Bot }) {
           </div>
         </Show>
 
-        <Show when={curateNotice()}>
-          {(msg) => (
-            <p class="muted memory-notice-line" role="status" aria-live="polite">
-              {msg()}
-            </p>
-          )}
-        </Show>
+        <MemorySuggestionsStrip
+          botId={props.bot.id}
+          suggestions={pendingSuggestions()}
+          error={suggestions.error()}
+          onRetry={suggestions.refresh}
+          onReview={setCandidate}
+        />
+
         <Loading active={list.loading()} />
-        <ErrorNotice error={list.error() ?? actionError()} onRetry={list.refresh} />
+        <ErrorNotice error={list.error()} onRetry={list.refresh} />
         <Show
           when={filteredItems().length}
           fallback={
@@ -367,98 +541,36 @@ export function MemoryPanel(props: { bot: Bot }) {
             </Show>
           }
         >
-          <ul class="live-rows memory-list">
+          <ul class="memory-list">
             <For each={filteredItems()}>
-              {(memory) => {
-                const tier = (): MemoryTier => (memory.tier === 'searchable' ? 'searchable' : 'essential');
-                const isRetired = () => memory.status === 'retired';
-                const isExpired = () => Boolean(memory.until && today > memory.until);
-                const collapsible = () => isCollapsibleMemoryText(memory.text);
-                const expanded = () => expandedIds().has(memory.id);
-                const visibleRefs = () => filterVisibleMemorySourceRefs(memory.sourceRefs);
-                const menuOpenForRow = () => rowMenu()?.memory.id === memory.id;
-                return (
-                  <li class={['live-row', 'memory-item', { 'is-menu-open': menuOpenForRow() }]}>
-                    <div class="memory-row-head">
-                      <div class="memory-row-body">
-                        <p class={['memory-row-text', { 'is-clamped': collapsible() && !expanded() }]}>{memory.text}</p>
-                        <Show when={collapsible()}>
-                          <button
-                            type="button"
-                            class="memory-expand-btn"
-                            aria-expanded={expanded() ? 'true' : 'false'}
-                            onClick={() => toggleExpanded(memory.id)}
-                          >
-                            {expanded() ? t('desktop.bots.memoryCollapse') : t('desktop.bots.memoryExpand')}
-                          </button>
-                        </Show>
-                      </div>
-                      <div class="memory-row-controls">
-                        <Show when={!isRetired() && lifecycleSupported()}>
-                          <button
-                            type="button"
-                            class={`memory-pin-toggle${memory.pinned ? ' is-pinned' : ''}`}
-                            title={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
-                            aria-label={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
-                            onClick={() => void togglePin(memory)}
-                          >
-                            <Icon name="pin" filled={Boolean(memory.pinned)} size="sm" />
-                          </button>
-                        </Show>
-                        <button
-                          type="button"
-                          class="memory-row-more-btn"
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpenForRow() ? 'true' : 'false'}
-                          aria-label={t('common.action.moreActions')}
-                          title={t('common.action.moreActions')}
-                          onClick={(event) => {
-                            const target = event.currentTarget;
-                            setRowMenu((prev) =>
-                              prev?.memory.id === memory.id ? undefined : { memory, anchorEl: target },
-                            );
-                          }}
-                        >
-                          <Icon name="more" size="sm" />
-                        </button>
-                      </div>
-                    </div>
-                    <div class="memory-row-meta">
-                      <Show
-                        when={!isRetired()}
-                        fallback={<span class="memory-meta-pill">{retiredReasonLabel(memory.retiredReason)}</span>}
-                      >
-                        <span class={`memory-tier-pill is-${tier()}`}>
-                          {tier() === 'essential' ? t('desktop.bots.alwaysOn2') : t('desktop.bots.onDemand2')}
-                        </span>
-                      </Show>
-                      <Show when={memory.pinned && !isExpired()}>
-                        <span class="memory-meta-pill">{t('desktop.bots.memoryPinned')}</span>
-                      </Show>
-                      <Show when={isExpired() && memory.pinned}>
-                        <span class="memory-meta-pill is-expired">{t('desktop.bots.memoryExpiredPinned')}</span>
-                      </Show>
-                      <Show when={!isRetired() && memory.until && (!isExpired() || !memory.pinned)}>
-                        <span class={`memory-meta-pill${isExpired() ? ' is-expired' : ''}`}>
-                          {isExpired()
-                            ? t('desktop.bots.memoryExpiredTag')
-                            : t('desktop.bots.memoryUntilTag', { date: memory.until ?? '' })}
-                        </span>
-                      </Show>
-                      <span class="muted memory-meta-time">
-                        <Show when={!isRetired() && !memory.enabled}>{t('desktop.base.paused')} · </Show>
-                        {timestamp(memory.retiredAt ?? memory.updatedAt, language())}
-                      </span>
-                    </div>
-                    <Show when={memory.retiredNote}>
-                      <small class="muted">{memory.retiredNote}</small>
-                    </Show>
-                    <Show when={visibleRefs().length > 0}>
-                      <small class="muted live-wrap">{visibleRefs().join(', ')}</small>
-                    </Show>
-                  </li>
-                );
-              }}
+              {(memory) => (
+                <MemoryListItem
+                  memory={memory}
+                  filter={filter()}
+                  today={today()}
+                  lifecycleSupported={lifecycleSupported()}
+                  expanded={expandedIds().has(memory.id)}
+                  menuOpen={rowMenu()?.memory.id === memory.id}
+                  onToggleExpand={() => toggleExpanded(memory.id)}
+                  onTogglePin={() => void togglePin(memory)}
+                  onEdit={() => setEditor(memory)}
+                  onRestore={() =>
+                    void runRowAction(
+                      () =>
+                        invoke('memory.restoreRetired', {
+                          botId: props.bot.id,
+                          id: memory.id,
+                          expectedVersion: memory.version,
+                        }),
+                      t('desktop.execution.memoryReads.resumedNotice'),
+                    )
+                  }
+                  onOpenMenu={(anchorEl) =>
+                    setRowMenu((prev) => (prev?.memory.id === memory.id ? undefined : { memory, anchorEl }))
+                  }
+                  onContextMenu={(anchorPoint) => setRowMenu({ memory, anchorPoint })}
+                />
+              )}
             </For>
           </ul>
         </Show>
@@ -466,6 +578,7 @@ export function MemoryPanel(props: { bot: Bot }) {
         <AnchoredMenuPortal
           open={Boolean(rowMenu())}
           anchorEl={rowMenu()?.anchorEl}
+          anchorPoint={rowMenu()?.anchorPoint}
           align="end"
           minWidth={168}
           onClose={() => setRowMenu(undefined)}
@@ -486,16 +599,18 @@ export function MemoryPanel(props: { bot: Bot }) {
                         onClick={() => {
                           const target = mem();
                           setRowMenu(undefined);
-                          void runRowAction(() =>
-                            invoke('memory.restoreRetired', {
-                              botId: props.bot.id,
-                              id: target.id,
-                              expectedVersion: target.version,
-                            }),
+                          void runRowAction(
+                            () =>
+                              invoke('memory.restoreRetired', {
+                                botId: props.bot.id,
+                                id: target.id,
+                                expectedVersion: target.version,
+                              }),
+                            t('desktop.execution.memoryReads.resumedNotice'),
                           );
                         }}
                       >
-                        <Icon name="history" size="sm" />
+                        <Icon name="restore" size="sm" />
                         <span>{t('desktop.bots.memoryRestore')}</span>
                       </button>
                       <button
@@ -504,7 +619,7 @@ export function MemoryPanel(props: { bot: Bot }) {
                         onClick={() => {
                           const target = mem();
                           setRowMenu(undefined);
-                          setDeleteTarget(target);
+                          scheduleDelete(target);
                         }}
                       >
                         <Icon name="trash" size="sm" />
@@ -525,19 +640,40 @@ export function MemoryPanel(props: { bot: Bot }) {
                     <Icon name="edit" size="sm" />
                     <span>{t('desktop.base.edit')}</span>
                   </button>
+                  <Show when={lifecycleSupported()}>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        const target = mem();
+                        setRowMenu(undefined);
+                        void togglePin(target);
+                      }}
+                    >
+                      <Icon name="pin" filled={Boolean(mem().pinned)} size="sm" />
+                      <span>{mem().pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}</span>
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="nav-link"
                     onClick={() => {
                       const target = mem();
+                      const next = nextTier();
                       setRowMenu(undefined);
-                      void runRowAction(() =>
-                        invoke('memory.setTier', {
-                          botId: props.bot.id,
-                          id: target.id,
-                          expectedVersion: target.version,
-                          tier: nextTier(),
-                        }),
+                      void runRowAction(
+                        () =>
+                          invoke('memory.setTier', {
+                            botId: props.bot.id,
+                            id: target.id,
+                            expectedVersion: target.version,
+                            tier: next,
+                          }),
+                        t(
+                          next === 'searchable'
+                            ? 'desktop.bots.memoryMovedToOnDemandToast'
+                            : 'desktop.bots.memoryMovedToAlwaysOnToast',
+                        ),
                       );
                     }}
                   >
@@ -563,14 +699,21 @@ export function MemoryPanel(props: { bot: Bot }) {
                     class="nav-link"
                     onClick={() => {
                       const target = mem();
+                      const nextEnabled = !target.enabled;
                       setRowMenu(undefined);
-                      void runRowAction(() =>
-                        invoke('memory.setEnabled', {
-                          botId: props.bot.id,
-                          id: target.id,
-                          expectedVersion: target.version,
-                          enabled: !target.enabled,
-                        }),
+                      void runRowAction(
+                        () =>
+                          invoke('memory.setEnabled', {
+                            botId: props.bot.id,
+                            id: target.id,
+                            expectedVersion: target.version,
+                            enabled: nextEnabled,
+                          }),
+                        t(
+                          nextEnabled
+                            ? 'desktop.execution.memoryReads.resumedNotice'
+                            : 'desktop.execution.memoryReads.pausedNotice',
+                        ),
                       );
                     }}
                   >
@@ -584,7 +727,7 @@ export function MemoryPanel(props: { bot: Bot }) {
                     onClick={() => {
                       const target = mem();
                       setRowMenu(undefined);
-                      setDeleteTarget(target);
+                      scheduleDelete(target);
                     }}
                   >
                     <Icon name="trash" size="sm" />
@@ -596,58 +739,7 @@ export function MemoryPanel(props: { bot: Bot }) {
           </Show>
         </AnchoredMenuPortal>
       </section>
-      <section class="detail-section">
-        <h3>{t('desktop.base.memoryCandidates')}</h3>
-        <Loading active={suggestions.loading()} />
-        <ErrorNotice error={suggestions.error()} onRetry={suggestions.refresh} />
-        <Show when={suggestions.data()?.length} fallback={<p class="muted">{t('desktop.base.noSuggestions')}</p>}>
-          <ul class="live-rows">
-            <For each={suggestions.data()}>
-              {(item) => {
-                const visibleRefs = () => filterVisibleMemorySourceRefs(item.sourceRefs);
-                return (
-                  <li class="live-row">
-                    <p>{item.text}</p>
-                    <Status value={item.status} />
-                    <Show when={visibleRefs().length > 0}>
-                      <small class="muted live-wrap">{visibleRefs().join(', ')}</small>
-                    </Show>
-                    <Show when={item.status === 'pending'}>
-                      <div class="live-actions row-secondary">
-                        <Action onClick={() => setCandidate(item)}>{t('desktop.bots.reviewSuggestion')}</Action>
-                        <CommandButton
-                          action="memory.rejectCandidate"
-                          label={t('desktop.base.deny')}
-                          input={() => ({ botId: props.bot.id, candidateId: item.id, expectedVersion: item.version })}
-                        />
-                      </div>
-                    </Show>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-      </section>
-      <Show when={deleteTarget()} keyed>
-        {(target) => (
-          <Modal title={t('common.action.delete')} onClose={() => setDeleteTarget(undefined)}>
-            <div class="live-stack">
-              <p>{t('desktop.bots.deleteThisMemory')}</p>
-              <div class="dialog-footer-actions">
-                <Action onClick={() => setDeleteTarget(undefined)}>{t('desktop.base.cancel')}</Action>
-                <CommandButton
-                  primary
-                  action="memory.delete"
-                  label={t('common.action.delete')}
-                  input={() => ({ botId: props.bot.id, id: target.id, expectedVersion: target.version })}
-                  onSuccess={() => setDeleteTarget(undefined)}
-                />
-              </div>
-            </div>
-          </Modal>
-        )}
-      </Show>
+
       <Show when={editor()} keyed>
         {(item) => (
           <MemoryEditorModal
