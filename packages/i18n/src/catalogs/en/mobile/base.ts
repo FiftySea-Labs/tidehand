@@ -181,5 +181,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.workspaceFilesSearch': 'Filter files…',
   'mobile.base.tabRuns': 'Runs',
   'mobile.base.tabletSelectRunPrompt': 'Select a run on the left to inspect its steps, result, and changes',
+  'mobile.base.scrollToBottom': 'Scroll to bottom',
+  'mobile.base.scrollToBottomNewActivity': 'New messages, scroll to bottom',
   'mobile.base.workspaceFilesTitle': 'Workspace files',
 });

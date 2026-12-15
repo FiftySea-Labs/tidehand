@@ -36,7 +36,9 @@ import { groupChatScreenStyles as styles } from '../../../src/components/group-c
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
+import { MobileScrollToBottomButton } from '../../../src/components/MobileScrollToBottomButton';
 import { MobileChatTopScrim } from '../../../src/components/MobileChatTopScrim';
+import { useMobileScrollToBottom } from '../../../src/features/chat/useMobileScrollToBottom';
 import { resolveMobileChatTopScrimHeight } from '../../../src/features/bots/mobileChatChromeLayers';
 import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import { Reicon } from '../../../src/components/Reicon';
@@ -271,6 +273,18 @@ export default function GroupChatScreen() {
   const activeRoundId = useRunStreamStore((s) =>
     activeSessionId ? s.activeRunsByGroupSession[activeSessionId]?.find((entry) => entry.roundId)?.roundId : undefined,
   );
+  // Subscribe only to active member run identities (never text/reasoning/steps) so per-token
+  // streaming deltas never re-render GroupChatScreen or historical message rows.
+  const liveGroupRunSignature = useRunStreamStore((s) => {
+    const entries = activeSessionId ? s.activeRunsByGroupSession[activeSessionId] : undefined;
+    if (!entries || entries.length === 0) return '';
+    return entries
+      .map(
+        (entry) =>
+          `${entry.stream.runId}\u0001${entry.botId ?? ''}\u0001${entry.roundId ?? ''}\u0001${entry.stream.startedAt ?? ''}`,
+      )
+      .join('\u0000');
+  });
 
   const fallbackMentionItems = useMemo(
     () => buildGroupFallbackMentionItems(memberBots, groupChat?.leadBotId),
@@ -471,7 +485,12 @@ export default function GroupChatScreen() {
           },
         });
         if (sent) {
-          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+          scrollToBottomRef.current?.onUserSend();
+          setTimeout(() => {
+            if (nearBottomRef.current) {
+              listRef.current?.scrollToEnd({ animated: !theme.reduceMotion });
+            }
+          }, 80);
         }
       } finally {
         setSending(false);
@@ -570,10 +589,26 @@ export default function GroupChatScreen() {
     [messages],
   );
 
+  const tailMessageKey = messages.length > 0 ? messages[messages.length - 1]!.id : undefined;
+  const scrollToBottom = useMobileScrollToBottom({
+    sessionKey: groupScrollKey,
+    tailKey: tailMessageKey,
+    isStreaming: Boolean(liveGroupRunSignature || activeRoundId),
+    suppressed: Boolean(anyModalOpen || composerKit.trigger || groupShare.selectMode || messages.length === 0),
+    reduceMotion: theme.reduceMotion,
+    nearBottomThresholdPx: 120,
+    listRef,
+    nearBottomRef,
+    initialScrollRef,
+  });
+  const scrollToBottomRef = useRef(scrollToBottom);
+  scrollToBottomRef.current = scrollToBottom;
+
   const handleBeforeGroupNavigate = useCallback(() => {
     initialScrollRef.current.onUserDrag();
     nearBottomRef.current = false;
-  }, []);
+    scrollToBottom.onProgrammaticJumpAway();
+  }, [scrollToBottom]);
 
   const chatNav = useMobileChatNavigation({
     sessionKey: groupScrollKey,
@@ -591,27 +626,29 @@ export default function GroupChatScreen() {
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
+        scrollToBottom.onScroll(e);
         chatNav.onScroll(e, { wake: false });
         return;
       }
-      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-      nearBottomRef.current = distanceFromBottom < 120;
+      const { nearBottom } = scrollToBottom.onScroll(e);
+      nearBottomRef.current = nearBottom;
       chatNav.onScroll(e);
     },
-    [chatNav],
+    [chatNav, scrollToBottom],
   );
 
   const handleListScrollBeginDrag = useCallback(() => {
     initialScrollRef.current.onUserDrag();
+    scrollToBottom.onScrollBeginDrag();
     chatNav.onScrollBeginDrag();
-  }, [chatNav]);
+  }, [chatNav, scrollToBottom]);
 
   const handleListContentSizeChange = useCallback(() => {
+    scrollToBottom.onContentSizeChange();
     if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
     nearBottomRef.current = true;
     listRef.current?.scrollToEnd({ animated: false });
-  }, [messages.length]);
+  }, [messages.length, scrollToBottom]);
 
   const handleCopiedMessage = useCallback(
     () => flashNotice(tMobile(language, 'mobile.bots.messageCopied')),
@@ -663,19 +700,6 @@ export default function GroupChatScreen() {
   const handleReadAloudUnavailable = useCallback(() => {
     flashNotice(tMobile(language, 'mobile.bots.readAloudUnavailable'));
   }, [flashNotice, language]);
-
-  // Subscribe only to active member run identities (never text/reasoning/steps) so per-token
-  // streaming deltas never re-render GroupChatScreen or historical message rows.
-  const liveGroupRunSignature = useRunStreamStore((s) => {
-    const entries = activeSessionId ? s.activeRunsByGroupSession[activeSessionId] : undefined;
-    if (!entries || entries.length === 0) return '';
-    return entries
-      .map(
-        (entry) =>
-          `${entry.stream.runId}\u0001${entry.botId ?? ''}\u0001${entry.roundId ?? ''}\u0001${entry.stream.startedAt ?? ''}`,
-      )
-      .join('\u0000');
-  });
 
   const displayMessages = useMemo(() => {
     if (!liveGroupRunSignature) return messages;
@@ -980,6 +1004,16 @@ export default function GroupChatScreen() {
         </View>
 
         <MobileChatNavPill controller={chatNav} topOffset={topChromeHeight} language={language} />
+
+        <MobileScrollToBottomButton
+          controller={scrollToBottom}
+          language={language}
+          composerClosedBottom={composerClosedBottom}
+          keyboardOpenedOffset={Math.max(insets.bottom - 10, 0)}
+          keyboardTrackingEnabled={!anyModalOpen}
+          testID="group.scrollToBottomButton"
+          dotTestID="group.scrollToBottomDot"
+        />
 
         {/* Floating composer dock — hidden while selecting messages for long-image sharing */}
         {groupShare.selectMode ? null : (
