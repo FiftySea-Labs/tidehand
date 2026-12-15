@@ -1,0 +1,272 @@
+package com.fiftysea.tidehand.mobile.composerpaste
+
+import android.content.ClipData
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.MimeTypeMap
+import android.widget.EditText
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.OnReceiveContentListener
+import androidx.core.view.ViewCompat
+import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.viewevent.EventDispatcher
+import expo.modules.kotlin.views.ExpoView
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class TideHandComposerPasteModule : Module() {
+  override fun definition() = ModuleDefinition {
+    Name("TideHandComposerPaste")
+
+    View(TideHandComposerPasteView::class) {
+      Prop("enabled") { view: TideHandComposerPasteView, enabled: Boolean? ->
+        view.setPasteEnabled(enabled ?: true)
+      }
+
+      Prop("maxBytes") { view: TideHandComposerPasteView, maxBytes: Double? ->
+        view.setMaxBytes(if (maxBytes != null && maxBytes > 0) maxBytes.toLong() else DEFAULT_MAX_BYTES)
+      }
+
+      Events("onPasteFiles", "onPasteError")
+    }
+  }
+
+  companion object {
+    const val DEFAULT_MAX_BYTES = 20L * 1024L * 1024L
+  }
+}
+
+class TideHandComposerPasteView(
+  context: Context,
+  appContext: AppContext,
+) : ExpoView(context, appContext) {
+  private val onPasteFiles by EventDispatcher()
+  private val onPasteError by EventDispatcher()
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val ioExecutor = Executors.newSingleThreadExecutor()
+
+  private var pasteEnabled: Boolean = true
+  private var maxBytes: Long = TideHandComposerPasteModule.DEFAULT_MAX_BYTES
+  private var boundEditText: EditText? = null
+
+  private val contentListener = OnReceiveContentListener { _, payload ->
+    if (!pasteEnabled) {
+      return@OnReceiveContentListener payload
+    }
+    val split = payload.partition { item: ClipData.Item ->
+      val uri = item.uri
+      uri != null && "content".equals(uri.scheme, ignoreCase = true)
+    }
+    val mediaContent: ContentInfoCompat? = split.first
+    val remaining: ContentInfoCompat? = split.second
+
+    if (mediaContent != null) {
+      val uris = extractContentUris(mediaContent)
+      if (uris.isNotEmpty()) {
+        copyUrisInBackground(uris, maxBytes)
+      }
+    }
+    // Always return remaining text/URLs so plain-text paste works untouched.
+    remaining
+  }
+
+  fun setPasteEnabled(enabled: Boolean) {
+    pasteEnabled = enabled
+    if (enabled) {
+      attachToDescendantEditText()
+    } else {
+      detachFromEditText()
+    }
+  }
+
+  fun setMaxBytes(limit: Long) {
+    maxBytes = limit.coerceAtLeast(1024L)
+  }
+
+  override fun onViewAdded(child: View?) {
+    super.onViewAdded(child)
+    if (pasteEnabled) {
+      attachToDescendantEditText()
+    }
+  }
+
+  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+    super.onLayout(changed, left, top, right, bottom)
+    if (pasteEnabled && boundEditText == null) {
+      attachToDescendantEditText()
+    }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    if (pasteEnabled) {
+      attachToDescendantEditText()
+    }
+  }
+
+  override fun onDetachedFromWindow() {
+    detachFromEditText()
+    super.onDetachedFromWindow()
+  }
+
+  private fun findFirstEditText(root: View): EditText? {
+    if (root is EditText) return root
+    if (root is ViewGroup) {
+      for (i in 0 until root.childCount) {
+        val found = findFirstEditText(root.getChildAt(i))
+        if (found != null) return found
+      }
+    }
+    return null
+  }
+
+  private fun attachToDescendantEditText() {
+    val editText = findFirstEditText(this) ?: return
+    if (boundEditText === editText) return
+    detachFromEditText()
+    boundEditText = editText
+    ViewCompat.setOnReceiveContentListener(editText, SUPPORTED_MIME_TYPES, contentListener)
+  }
+
+  private fun detachFromEditText() {
+    val existing = boundEditText ?: return
+    boundEditText = null
+    ViewCompat.setOnReceiveContentListener(existing, null, null)
+  }
+
+  private fun extractContentUris(info: ContentInfoCompat): List<Uri> {
+    val clip = info.clip
+    val out = ArrayList<Uri>(clip.itemCount)
+    for (i in 0 until clip.itemCount) {
+      val uri = clip.getItemAt(i)?.uri
+      if (uri != null && "content".equals(uri.scheme, ignoreCase = true)) {
+        out.add(uri)
+      }
+    }
+    return out
+  }
+
+  private fun resolveDisplayName(uri: Uri, fallbackExt: String): String {
+    var displayName: String? = null
+    try {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) displayName = cursor.getString(idx)
+        }
+      }
+    } catch (_: Throwable) {
+      // Fall back to generated name.
+    }
+    val raw = displayName?.trim().orEmpty()
+    val safe = (if (raw.isNotEmpty()) raw else "pasted-${System.currentTimeMillis()}.$fallbackExt")
+      .replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return if (safe.contains('.')) safe else "$safe.$fallbackExt"
+  }
+
+  private fun copyUrisInBackground(uris: List<Uri>, limitBytes: Long) {
+    ioExecutor.execute {
+      val resolver = context.contentResolver
+      val copied = ArrayList<Map<String, Any>>()
+      var firstError: Map<String, Any>? = null
+
+      for (uri in uris) {
+        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+          ?: if (mimeType.startsWith("image/")) "png" else "bin"
+        val fileName = resolveDisplayName(uri, ext)
+
+        val destDir = File(File(context.cacheDir, "tidehand-paste"), UUID.randomUUID().toString())
+        destDir.mkdirs()
+        val destFile = File(destDir, fileName)
+
+        try {
+          val inputStream = resolver.openInputStream(uri)
+          if (inputStream == null) {
+            destDir.deleteRecursively()
+            if (firstError == null) {
+              firstError = mapOf(
+                "code" to "READ_FAILED",
+                "message" to "Unable to open pasted content URI.",
+                "fileName" to fileName,
+              )
+            }
+            continue
+          }
+
+          var totalRead = 0L
+          var overflow = false
+          val buffer = ByteArray(16 * 1024)
+          inputStream.use { input ->
+            FileOutputStream(destFile).use { output ->
+              while (true) {
+                val n = input.read(buffer)
+                if (n <= 0) break
+                totalRead += n
+                if (totalRead > limitBytes) {
+                  overflow = true
+                  break
+                }
+                output.write(buffer, 0, n)
+              }
+            }
+          }
+
+          if (overflow) {
+            destDir.deleteRecursively()
+            if (firstError == null) {
+              firstError = mapOf(
+                "code" to "FILE_TOO_LARGE",
+                "message" to "Pasted file exceeds size limit.",
+                "fileName" to fileName,
+                "bytes" to totalRead,
+                "maxBytes" to limitBytes,
+              )
+            }
+            continue
+          }
+
+          copied.add(
+            mapOf(
+              "uri" to Uri.fromFile(destFile).toString(),
+              "name" to fileName,
+              "mimeType" to mimeType,
+              "bytes" to totalRead,
+            ),
+          )
+        } catch (err: Throwable) {
+          destDir.deleteRecursively()
+          if (firstError == null) {
+            firstError = mapOf(
+              "code" to "READ_FAILED",
+              "message" to (err.message ?: "Failed to read pasted file."),
+              "fileName" to fileName,
+            )
+          }
+        }
+      }
+
+      mainHandler.post {
+        if (copied.isNotEmpty()) {
+          onPasteFiles(mapOf("files" to copied))
+        }
+        if (firstError != null) {
+          onPasteError(firstError)
+        }
+      }
+    }
+  }
+
+  companion object {
+    private val SUPPORTED_MIME_TYPES = arrayOf("image/*", "video/*", "audio/*", "application/*")
+  }
+}

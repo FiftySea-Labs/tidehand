@@ -1,0 +1,15 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.fiftysea.tidehand.mobile.landiscovery'
+version = '0.1.0'
+
+android {
+  namespace "com.fiftysea.tidehand.mobile.landiscovery"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}

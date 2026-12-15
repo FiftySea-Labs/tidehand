@@ -431,6 +431,8 @@ export default function BotChatScreen() {
     handleAttachLocation,
     handleAttachRecentScreenshot,
     handlePickAndUpload,
+    handlePastedFiles,
+    handlePasteError,
     retryAttachment,
     removeAttachment,
     handleVoiceToggle,
@@ -1298,6 +1300,8 @@ export default function BotChatScreen() {
                 onOpenModelPicker={() => void handleOpenModelPicker()}
                 onOpenInspector={() => void handleOpenInspector()}
                 onOpenAttachSheet={() => setShowAttachSheet(true)}
+                onPasteFiles={(files) => void handlePastedFiles(files)}
+                onPasteError={handlePasteError}
                 onComposerFocusChange={setComposerFocused}
                 onSend={() => void handleSend()}
               />

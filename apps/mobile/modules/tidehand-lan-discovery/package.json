@@ -1,0 +1,7 @@
+{
+  "name": "tidehand-lan-discovery",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "description": "Cross-platform native mDNS (_tidehand._tcp) LAN discovery module for TideHand mobile."
+}

@@ -540,4 +540,6 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryTierSearchable': 'On-demand search',
   'mobile.bots.memoryPinLabel': 'Pin in always-on memory',
   'mobile.bots.memoryRetiredHint': 'This memory is retired. Restore it in the Memory tab or save to update.',
+  'mobile.bots.pastedFileTooLarge': 'Pasted file exceeds the {maxMb} MB limit.',
+  'mobile.bots.pasteReadFailed': 'Could not read the pasted image or file.',
 });

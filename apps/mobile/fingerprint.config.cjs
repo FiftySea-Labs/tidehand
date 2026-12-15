@@ -106,6 +106,51 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-live-activity/ios',
+      reasons: ['TideHand iOS Live Activities (ActivityKit) native Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-live-activity/android',
+      reasons: ['TideHand Android Live Updates native Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-live-activity/expo-module.config.json',
+      reasons: ['TideHand Live Activity native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-lan-discovery/ios',
+      reasons: ['TideHand iOS Bonjour/mDNS LAN discovery native Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-lan-discovery/android',
+      reasons: ['TideHand Android NsdManager LAN discovery native Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-lan-discovery/expo-module.config.json',
+      reasons: ['TideHand mDNS LAN discovery native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-composer-paste/ios',
+      reasons: ['TideHand iOS native TextInput media paste wrapper Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-composer-paste/android',
+      reasons: ['TideHand Android native OnReceiveContent media paste wrapper Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-composer-paste/expo-module.config.json',
+      reasons: ['TideHand native composer paste wrapper module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },
@@ -113,6 +158,11 @@ module.exports = {
       type: 'dir',
       filePath: 'plugins/notification-service',
       reasons: ['TideHand sealed push iOS NotificationServiceExtension native source'],
+    },
+    {
+      type: 'dir',
+      filePath: 'plugins/live-activity-widget',
+      reasons: ['TideHand iOS WidgetKit Live Activity extension SwiftUI source'],
     },
   ],
 };

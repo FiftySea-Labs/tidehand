@@ -13,6 +13,7 @@ import { AppLockProvider } from '../src/components/AppLockGate';
 import { DemoModeBanner } from '../src/components/DemoModeBanner';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
+import { LiveActivitySyncBridge } from '../src/components/LiveActivitySyncBridge';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { MobileSpeechTtsBar } from '../src/components/MobileSpeechTtsBar';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
@@ -26,6 +27,7 @@ import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mo
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
 import { KATEX_FONT_ASSETS } from '../src/features/media/katexFonts';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
+import { hydrateLiveActivityPreference } from '../src/features/notifications/liveActivityController';
 import {
   hydrateMobileTelemetry,
   recordMobileFeatureUsed,
@@ -113,6 +115,7 @@ function RootNavigator() {
         {/* Mounted outside ForcedUpdateGate so update verification/permission toasts stay visible on the forced-update screen. */}
         <MobileToastHost language={language} />
         <MermaidRendererHost />
+        <LiveActivitySyncBridge />
       </View>
     </MobileErrorBoundary>
   );
@@ -143,6 +146,7 @@ export default function RootLayout() {
     });
     void hydrateLocationPreferences();
     void hydrateScreenshotQuickAttachPreference();
+    void hydrateLiveActivityPreference();
     void ensureLocalReminderNotificationSetup();
   }, []);
   return (

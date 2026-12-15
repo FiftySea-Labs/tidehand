@@ -7,6 +7,7 @@ import {
   type MobileLocationPrecision,
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
+import type { PastedNativeError, PastedNativeFile } from '../../../modules/tidehand-composer-paste';
 import { cacheAttachmentThumbnailUri } from '../../components/ChatAttachmentGallery';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileLanguage } from '../../i18n';
@@ -15,6 +16,13 @@ import { consumeLibraryComposerHandoffForBot, subscribeLibraryComposerHandoff } 
 import { readCurrentDeviceLocation } from '../location/locationClient';
 import { useLocationPreferences } from '../location/locationPreferences';
 import { selectImageFromClipboard } from '../media/clipboardImage';
+import {
+  cleanupPastedTempUri,
+  isOversizedPasteError,
+  isPastedTempUri,
+  MAX_PASTED_FILE_BYTES,
+  normalizePastedNativeFiles,
+} from '../media/composerPasteHelpers';
 import {
   readPickedFileBytes,
   selectDocumentFile,
@@ -106,6 +114,9 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       mountedRef.current = false;
       for (const item of attachmentsRef.current) {
         item.abort?.abort();
+        if (isPastedTempUri(item.uri)) {
+          void cleanupPastedTempUri(item.uri);
+        }
       }
       voiceSessionRef.current?.stop();
       voiceSessionRef.current = null;
@@ -121,6 +132,9 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     if (activeBotIdRef.current === botId) return;
     for (const item of attachmentsRef.current) {
       item.abort?.abort();
+      if (isPastedTempUri(item.uri)) {
+        void cleanupPastedTempUri(item.uri);
+      }
     }
     activeBotIdRef.current = botId;
     setAttachments([]);
@@ -162,6 +176,8 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         }
         if (asset.mimeType?.startsWith('image/') && asset.uri) {
           cacheAttachmentThumbnailUri(uploaded.id, asset.uri, activeHostId);
+        } else if (isPastedTempUri(asset.uri)) {
+          void cleanupPastedTempUri(asset.uri);
         }
         setAttachments((prev) =>
           prev.map((item) =>
@@ -359,6 +375,47 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     };
   }, [canChat, screenshotQuickAttachEnabled]);
 
+  const handlePastedFiles = useCallback(
+    async (files: readonly PastedNativeFile[]) => {
+      if (!botId || !mountedRef.current) return;
+      const normalized = normalizePastedNativeFiles(files, { maxBytes: MAX_PASTED_FILE_BYTES });
+      for (const oversized of normalized.rejectedOversized) {
+        void cleanupPastedTempUri(oversized.uri);
+      }
+      if (normalized.rejectedOversized.length > 0) {
+        flashNotice(
+          tMobile(language, 'mobile.bots.pastedFileTooLarge', {
+            maxMb: Math.round(MAX_PASTED_FILE_BYTES / (1024 * 1024)),
+          }),
+        );
+      }
+      if (normalized.accepted.length === 0) return;
+      const remaining = computeRemainingAttachmentSlots(attachmentsRef.current.length);
+      if (remaining < normalized.accepted.length) {
+        for (const dropped of normalized.accepted.slice(Math.max(0, remaining))) {
+          void cleanupPastedTempUri(dropped.uri);
+        }
+      }
+      await enqueuePickedAssets(normalized.accepted);
+    },
+    [botId, enqueuePickedAssets, flashNotice, language],
+  );
+
+  const handlePasteError = useCallback(
+    (err: PastedNativeError) => {
+      if (isOversizedPasteError(err)) {
+        flashNotice(
+          tMobile(language, 'mobile.bots.pastedFileTooLarge', {
+            maxMb: Math.round(MAX_PASTED_FILE_BYTES / (1024 * 1024)),
+          }),
+        );
+        return;
+      }
+      flashNotice(tMobile(language, 'mobile.bots.pasteReadFailed'));
+    },
+    [flashNotice, language],
+  );
+
   const handlePickAndUpload = useCallback(
     async (kind: 'camera' | 'library' | 'file' | 'clipboard') => {
       setShowAttachSheet(false);
@@ -517,6 +574,9 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     setAttachments((prev) => {
       const target = prev.find((a) => a.localId === localId);
       target?.abort?.abort();
+      if (isPastedTempUri(target?.uri)) {
+        void cleanupPastedTempUri(target?.uri);
+      }
       return prev.filter((a) => a.localId !== localId);
     });
   }, []);
@@ -611,6 +671,8 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     handleAttachLocation,
     handleAttachRecentScreenshot,
     handlePickAndUpload,
+    handlePastedFiles,
+    handlePasteError,
     retryAttachment,
     removeAttachment,
     handleVoiceToggle,
