@@ -438,7 +438,7 @@ export default function GroupChatScreen() {
       const replyId = replyTo?.id;
       setSending(true);
       try {
-        const sent = await sendGroupMessageWithRollback({
+        await sendGroupMessageWithRollback({
           snapshot: rollbackSnapshot,
           sessionIdAtSend,
           getCurrentSessionId: () => activeSessionIdRef.current,
@@ -455,6 +455,7 @@ export default function GroupChatScreen() {
             trayContextRefsCountRef.current = 0;
             composerKit.clearComposerState();
             setReplyTo(null);
+            scrollToBottomRef.current?.onUserSend();
             releaseCommit();
           },
           getCurrentDraft: () => draftRef.current,
@@ -484,14 +485,6 @@ export default function GroupChatScreen() {
             flashNotice(formatRemoteErrorMessage(err, language));
           },
         });
-        if (sent) {
-          scrollToBottomRef.current?.onUserSend();
-          setTimeout(() => {
-            if (nearBottomRef.current) {
-              listRef.current?.scrollToEnd({ animated: !theme.reduceMotion });
-            }
-          }, 80);
-        }
       } finally {
         setSending(false);
       }
@@ -542,7 +535,20 @@ export default function GroupChatScreen() {
     const controller = modalTransitionRef.current;
     return () => controller.cancel();
   }, []);
-  const anyModalOpen = showInspector || groupShare.choiceVisible || showShortcutSheet;
+  const {
+    artifactPreview,
+    setArtifactPreview,
+    resolveImageUri: handleResolveGroupImageUri,
+    openAttachment: handleOpenGroupAttachment,
+  } = useGroupAttachmentPreview({
+    activeHostId,
+    allowDownloadAttach,
+    language,
+    downloadAttachment,
+    flashNotice,
+  });
+
+  const anyModalOpen = showInspector || groupShare.choiceVisible || showShortcutSheet || Boolean(artifactPreview);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
   const showGroupShortcutStrip = writable && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
 
@@ -553,6 +559,7 @@ export default function GroupChatScreen() {
   }, [anyModalOpen, composerFocused]);
   useEffect(() => {
     if (chatKeyboardHeight > 0 && nearBottomRef.current) {
+      scrollToBottomRef.current?.onKeyboardOpenFollow();
       const t1 = setTimeout(() => {
         if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
       }, 90);
@@ -643,12 +650,15 @@ export default function GroupChatScreen() {
     chatNav.onScrollBeginDrag();
   }, [chatNav, scrollToBottom]);
 
-  const handleListContentSizeChange = useCallback(() => {
-    scrollToBottom.onContentSizeChange();
-    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-    nearBottomRef.current = true;
-    listRef.current?.scrollToEnd({ animated: false });
-  }, [messages.length, scrollToBottom]);
+  const handleListContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollToBottom.onContentSizeChange(width, height);
+      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+      nearBottomRef.current = true;
+      listRef.current?.scrollToEnd({ animated: false });
+    },
+    [messages.length, scrollToBottom],
+  );
 
   const handleCopiedMessage = useCallback(
     () => flashNotice(tMobile(language, 'mobile.bots.messageCopied')),
@@ -677,19 +687,6 @@ export default function GroupChatScreen() {
     }),
     [adaptive.isWide, adaptive.readingMaxWidth],
   );
-
-  const {
-    artifactPreview,
-    setArtifactPreview,
-    resolveImageUri: handleResolveGroupImageUri,
-    openAttachment: handleOpenGroupAttachment,
-  } = useGroupAttachmentPreview({
-    activeHostId,
-    allowDownloadAttach,
-    language,
-    downloadAttachment,
-    flashNotice,
-  });
 
   const handleOpenGroupAttachmentRow = useCallback(
     (att: MobileChatAttachment, uri?: string, siblingImages?: readonly MobileChatAttachment[]) => {

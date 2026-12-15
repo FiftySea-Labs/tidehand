@@ -4,7 +4,9 @@ import {
   createMobileScrollToBottomTracker,
   MOBILE_SCROLL_TO_BOTTOM_HIDE_THRESHOLD_PX,
   MOBILE_SCROLL_TO_BOTTOM_JUMP_GUARD_MS,
+  MOBILE_SCROLL_TO_BOTTOM_KEYBOARD_GUARD_MS,
   MOBILE_SCROLL_TO_BOTTOM_MAX_VERIFY_RETRIES,
+  MOBILE_SCROLL_TO_BOTTOM_POST_LAND_SETTLE_MS,
   MOBILE_SCROLL_TO_BOTTOM_SETTLE_TOLERANCE_PX,
   MOBILE_SCROLL_TO_BOTTOM_SHOW_THRESHOLD_PX,
 } from './mobileScrollToBottomModel';
@@ -122,61 +124,131 @@ test('new activity dot triggers on tail append or live streaming while away, nev
   assert.equal(tracker.getSnapshot().hasNewActivity, true);
 });
 
-test('jump-to-bottom guard suppresses mid-animation flicker, verifies landing, and yields to user drag or nav jump', () => {
+test('in-flight smooth scroll ignores early content size changes without consuming retries or flashing button', () => {
   const tracker = createMobileScrollToBottomTracker();
   tracker.onSessionChange('bot-1:sess-1');
   tracker.onTailUpdate({ tailKey: 'msg-20', isStreaming: true });
-  tracker.onScroll({ offsetY: 600, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 2000 });
+  tracker.onScroll({ offsetY: 400, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 2000 });
   assert.equal(tracker.getSnapshot().visible, true);
-  assert.equal(tracker.getSnapshot().hasNewActivity, true);
 
-  // Click jump-to-bottom: hides immediately and arms guard.
-  assert.equal(tracker.onJumpToBottom(2100), true);
+  // Click jump-to-bottom with 260ms earliest verify delay.
+  assert.equal(tracker.onJumpToBottom(2100, { verifyDelayMs: 260 }), true);
   assert.equal(tracker.getSnapshot().visible, false);
   assert.equal(tracker.getSnapshot().hasNewActivity, false);
-  assert.equal(tracker.isJumpGuardActive(2200), true);
 
-  // Intermediate scroll event while smooth scroll is in flight does not flash button back.
-  tracker.onScroll({ offsetY: 1800, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 2250 });
+  // Early content size changes during smooth scroll (at +20ms, +40ms, +60ms) must return 'wait'
+  // without consuming retries or clearing the guard.
+  for (const offsetMs of [20, 40, 60]) {
+    tracker.onContentSizeChange(3640 + offsetMs, 2100 + offsetMs);
+    assert.equal(tracker.evaluateJumpVerify(2100 + offsetMs), 'wait');
+    assert.equal(tracker.isJumpGuardActive(2100 + offsetMs), true);
+  }
+
+  // Mid-flight scroll event at +80ms must not flash the button back.
+  tracker.onScroll({ offsetY: 1800, contentHeight: 3700, viewportHeight: 800 }, { nowMs: 2180 });
   assert.equal(tracker.getSnapshot().visible, false);
 
-  // Bounded post-jump verification retries up to MAX_VERIFY_RETRIES when still short of bottom.
+  // After verifyDelayMs elapses and list is still short of bottom, bounded retries fire up to MAX_VERIFY_RETRIES.
   for (let i = 0; i < MOBILE_SCROLL_TO_BOTTOM_MAX_VERIFY_RETRIES; i += 1) {
-    assert.equal(tracker.evaluateJumpVerify(2400 + i * 50), 'retry');
+    assert.equal(tracker.evaluateJumpVerify(2460 + i * 140), 'retry');
   }
-  assert.equal(tracker.evaluateJumpVerify(2600), 'done');
-  assert.equal(tracker.isJumpGuardActive(2600), false);
+  assert.equal(tracker.evaluateJumpVerify(2780), 'done');
+  assert.equal(tracker.isJumpGuardActive(2780), false);
+});
 
-  // Trigger another jump, then user starts dragging upward mid-flight: guard cancels immediately.
-  tracker.onScroll({ offsetY: 500, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 3000 });
+test('post-landing tail expansion recomputes distance and triggers bounded retry, while user drag cancels immediately', () => {
+  const tracker = createMobileScrollToBottomTracker();
+  tracker.onSessionChange('bot-1:sess-1');
+  tracker.onScroll({ offsetY: 500, contentHeight: 3000, viewportHeight: 800 }, { nowMs: 1000 });
   assert.equal(tracker.getSnapshot().visible, true);
-  tracker.onJumpToBottom(3100);
-  assert.equal(tracker.isJumpGuardActive(3150), true);
-  tracker.onUserDragStart();
-  assert.equal(tracker.isJumpGuardActive(3160), false);
-  assert.equal(tracker.evaluateJumpVerify(3160), 'done');
 
-  // Programmatic navigation jump away also cancels any in-flight bottom guard cleanly.
-  tracker.onScroll({ offsetY: 500, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 3500 });
-  tracker.onJumpToBottom(3600);
-  assert.equal(tracker.isJumpGuardActive(3650), true);
-  tracker.onProgrammaticJumpAway();
-  assert.equal(tracker.isJumpGuardActive(3660), false);
-
-  // Trigger another jump and arrive within settle tolerance: guard clears early.
-  tracker.onScroll({ offsetY: 500, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 4000 });
-  tracker.onJumpToBottom(4100);
+  // Jump to bottom and reach the estimated end (offsetY = 2200, distance = 0).
+  tracker.onJumpToBottom(1100, { verifyDelayMs: 260 });
   tracker.onScroll(
-    { offsetY: 2800 - MOBILE_SCROLL_TO_BOTTOM_SETTLE_TOLERANCE_PX, contentHeight: 3600, viewportHeight: 800 },
-    { nowMs: 4200 },
+    { offsetY: 2200 - MOBILE_SCROLL_TO_BOTTOM_SETTLE_TOLERANCE_PX, contentHeight: 3000, viewportHeight: 800 },
+    { nowMs: 1250 },
   );
-  assert.equal(tracker.isJumpGuardActive(4200), false);
-  assert.equal(tracker.evaluateJumpVerify(4200), 'done');
+  // Guard stays quietly active during the brief post-landing settle window.
+  assert.equal(tracker.isJumpGuardActive(1300), true);
+  assert.equal(tracker.evaluateJumpVerify(1300), 'wait');
 
-  // Guard also expires automatically after JUMP_GUARD_MS.
-  tracker.onScroll({ offsetY: 500, contentHeight: 3600, viewportHeight: 800 }, { nowMs: 5000 });
-  tracker.onJumpToBottom(5100);
+  // A tall tail code block / image expands contentHeight from 3000 -> 3900 right after landing.
+  tracker.onContentSizeChange(3900, 1320);
+  assert.equal(tracker.isJumpGuardActive(1320), true);
+  assert.equal(tracker.evaluateJumpVerify(1320), 'retry');
+
+  // After retry reaches the true bottom (offsetY = 3100) and settles past POST_LAND_SETTLE_MS, guard clears.
+  tracker.onScroll({ offsetY: 3100, contentHeight: 3900, viewportHeight: 800 }, { nowMs: 1360 });
+  assert.equal(tracker.evaluateJumpVerify(1360 + MOBILE_SCROLL_TO_BOTTOM_POST_LAND_SETTLE_MS), 'done');
+  assert.equal(tracker.isJumpGuardActive(1360 + MOBILE_SCROLL_TO_BOTTOM_POST_LAND_SETTLE_MS), false);
+
+  // User drag mid-flight immediately cancels guard and retries.
+  tracker.onScroll({ offsetY: 500, contentHeight: 3900, viewportHeight: 800 }, { nowMs: 3000 });
+  tracker.onJumpToBottom(3100, { verifyDelayMs: 260 });
+  tracker.onUserDragStart();
+  assert.equal(tracker.isJumpGuardActive(3120), false);
+  assert.equal(tracker.evaluateJumpVerify(3120), 'done');
+
+  // Programmatic nav jump away also cancels guard.
+  tracker.onScroll({ offsetY: 500, contentHeight: 3900, viewportHeight: 800 }, { nowMs: 3500 });
+  tracker.onJumpToBottom(3600, { verifyDelayMs: 260 });
+  tracker.onProgrammaticJumpAway();
+  assert.equal(tracker.isJumpGuardActive(3620), false);
+
+  // Guard expires after JUMP_GUARD_MS even if scroll never lands.
+  tracker.onScroll({ offsetY: 500, contentHeight: 3900, viewportHeight: 800 }, { nowMs: 5000 });
+  tracker.onJumpToBottom(5100, { verifyDelayMs: 260 });
   assert.equal(tracker.isJumpGuardActive(5100 + MOBILE_SCROLL_TO_BOTTOM_JUMP_GUARD_MS + 1), false);
+});
+
+test('keyboard open follow guard prevents transient viewport-shrink flash and yields to user drag', () => {
+  const tracker = createMobileScrollToBottomTracker({ nearBottomThresholdPx: 120 });
+  tracker.onSessionChange('group-1:sess-1');
+
+  // User is resting at bottom (distance = 0).
+  tracker.onScroll({ offsetY: 2000, contentHeight: 2800, viewportHeight: 800 }, { nowMs: 1000 });
+  assert.equal(tracker.getSnapshot().visible, false);
+
+  // Keyboard rises and shrinks viewportHeight from 800 -> 464 before 90ms scrollToEnd fires.
+  tracker.onKeyboardOpenFollow(1010);
+  const shrink = tracker.onScroll({ offsetY: 2000, contentHeight: 2800, viewportHeight: 464 }, { nowMs: 1030 });
+  assert.equal(shrink.nearBottom, true);
+  assert.equal(tracker.getSnapshot().visible, false);
+
+  // If the user drags upward while the keyboard guard is active, guard clears immediately.
+  tracker.onUserDragStart();
+  const dragged = tracker.onScroll({ offsetY: 1600, contentHeight: 2800, viewportHeight: 464 }, { nowMs: 1060 });
+  assert.equal(dragged.nearBottom, false);
+  assert.equal(tracker.getSnapshot().visible, true);
+
+  // Keyboard guard also expires cleanly after KEYBOARD_GUARD_MS.
+  tracker.onScroll({ offsetY: 2336, contentHeight: 2800, viewportHeight: 464 }, { nowMs: 2000 });
+  tracker.onKeyboardOpenFollow(2010);
+  const afterExpire = tracker.onScroll(
+    { offsetY: 1800, contentHeight: 2800, viewportHeight: 464 },
+    { nowMs: 2010 + MOBILE_SCROLL_TO_BOTTOM_KEYBOARD_GUARD_MS + 10 },
+  );
+  assert.equal(afterExpire.nearBottom, false);
+  assert.equal(tracker.getSnapshot().visible, true);
+});
+
+test('shouldScrollOnUserSend handles both >200px away and 72-200px dead zone without arming idle guard at bottom', () => {
+  const tracker = createMobileScrollToBottomTracker();
+  tracker.onSessionChange('bot-1:sess-1');
+
+  // At bottom (distance = 20px <= 72px): no jump needed.
+  tracker.onScroll({ offsetY: 1980, contentHeight: 2800, viewportHeight: 800 }, { nowMs: 1000 });
+  assert.equal(tracker.shouldScrollOnUserSend(), false);
+
+  // Inside 72-200px dead zone (distance = 150px): button is still hidden, but sending should settle to bottom.
+  tracker.onScroll({ offsetY: 1850, contentHeight: 2800, viewportHeight: 800 }, { nowMs: 1100 });
+  assert.equal(tracker.getSnapshot().visible, false);
+  assert.equal(tracker.shouldScrollOnUserSend(), true);
+
+  // Above 200px (distance = 300px): button visible and sending scrolls to bottom.
+  tracker.onScroll({ offsetY: 1700, contentHeight: 2800, viewportHeight: 800 }, { nowMs: 1200 });
+  assert.equal(tracker.getSnapshot().visible, true);
+  assert.equal(tracker.shouldScrollOnUserSend(), true);
 });
 
 test('temporary overlay suppression preserves away-from-bottom and activity state across dismiss', () => {

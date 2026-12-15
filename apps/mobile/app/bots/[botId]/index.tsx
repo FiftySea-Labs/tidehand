@@ -539,11 +539,12 @@ export default function BotChatScreen() {
   // Keep bottom messages visible above the composer when the software keyboard rises.
   useEffect(() => {
     if (chatKeyboardHeight > 0 && nearBottomRef.current) {
+      scrollToBottomRef.current?.onKeyboardOpenFollow();
       const t1 = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: false });
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
       }, 90);
       const t2 = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: true });
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: true });
       }, 240);
       return () => {
         clearTimeout(t1);
@@ -766,6 +767,8 @@ export default function BotChatScreen() {
     nearBottomRef,
     initialScrollRef,
   });
+  const scrollToBottomRef = useRef(scrollToBottom);
+  scrollToBottomRef.current = scrollToBottom;
 
   const handleBeforeChatNavigate = useCallback(() => {
     initialScrollRef.current.onUserDrag();
@@ -818,12 +821,15 @@ export default function BotChatScreen() {
     chatNav.onScrollBeginDrag();
   }, [chatNav, scrollToBottom]);
 
-  const handleContentSizeChange = useCallback(() => {
-    scrollToBottom.onContentSizeChange();
-    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-    nearBottomRef.current = true;
-    listRef.current?.scrollToEnd({ animated: false });
-  }, [messages.length, scrollToBottom]);
+  const handleContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollToBottom.onContentSizeChange(width, height);
+      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+      nearBottomRef.current = true;
+      listRef.current?.scrollToEnd({ animated: false });
+    },
+    [messages.length, scrollToBottom],
+  );
 
   const handleLoadOlder = useCallback(async () => {
     if (!botId || !resolvedSessionId || loadingOlder || !hasMore) return;
@@ -1018,6 +1024,16 @@ export default function BotChatScreen() {
     isFocused && !anyModalOpen,
   );
 
+  const handleHeaderBackOrToggleSidebar = useCallback(() => {
+    if (shell.geometry.showRail) {
+      shell.toggleSidebar();
+    } else {
+      router.back();
+    }
+  }, [router, shell]);
+  const handleOpenSessions = useCallback(() => setShowSessions(true), []);
+  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
       <View style={{ flex: 1 }}>
@@ -1136,15 +1152,9 @@ export default function BotChatScreen() {
           connectionState={connectionState}
           isStreaming={isStreaming}
           isWaiting={activeStreamState.isWaiting}
-          onBackOrToggleSidebar={() => {
-            if (shell.geometry.showRail) {
-              shell.toggleSidebar();
-            } else {
-              router.back();
-            }
-          }}
-          onOpenSessions={() => setShowSessions(true)}
-          onOpenMoreMenu={() => setShowHeaderMenu(true)}
+          onBackOrToggleSidebar={handleHeaderBackOrToggleSidebar}
+          onOpenSessions={handleOpenSessions}
+          onOpenMoreMenu={handleOpenHeaderMenu}
         />
 
         <MobileChatNavPill controller={chatNav} topOffset={topChromeHeight} language={language} />

@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import type { InitialBottomScrollTracker } from '../bots/initialScrollBottom';
 import {
   createMobileScrollToBottomTracker,
+  EMPTY_MOBILE_SCROLL_TO_BOTTOM_SNAPSHOT,
   MOBILE_SCROLL_TO_BOTTOM_DEFAULT_NEAR_BOTTOM_PX,
   type MobileScrollToBottomSnapshot,
 } from './mobileScrollToBottomModel';
@@ -16,13 +17,15 @@ export interface MobileScrollToBottomController {
   readonly getSnapshot: () => MobileScrollToBottomSnapshot;
   /** Feed LegendList scroll events without triggering React state updates on the screen. */
   readonly onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>) => { readonly nearBottom: boolean };
-  /** Cancel any in-flight scroll-to-bottom guard as soon as the user drags the list. */
+  /** Cancel any in-flight scroll-to-bottom or keyboard guard as soon as the user drags the list. */
   readonly onScrollBeginDrag: () => void;
   /** Re-verify landing position when variable-height items measure during an explicit jump. */
-  readonly onContentSizeChange: () => void;
+  readonly onContentSizeChange: (width?: number, height?: number) => void;
   /** Notify when another navigation control programmatically jumps away from the bottom. */
   readonly onProgrammaticJumpAway: () => void;
-  /** Reset button state and scroll to bottom if the user sends a message while scrolled up. */
+  /** Suppress transient viewport-shrink scroll events while the keyboard lifts from the bottom. */
+  readonly onKeyboardOpenFollow: () => void;
+  /** Reset button state and scroll to bottom when the user sends a message while scrolled up. */
   readonly onUserSend: () => void;
   /** Smoothly scroll back to the latest message and restore bottom auto-follow. */
   readonly jumpToBottom: () => void;
@@ -40,8 +43,11 @@ export interface UseMobileScrollToBottomOptions {
   readonly initialScrollRef: React.RefObject<InitialBottomScrollTracker>;
 }
 
-const VERIFY_DELAY_ANIMATED_MS = 360;
-const VERIFY_DELAY_REDUCED_MS = 60;
+const VERIFY_EARLIEST_ANIMATED_MS = 260;
+const VERIFY_EARLIEST_REDUCED_MS = 40;
+const VERIFY_TIMER_ANIMATED_MS = 360;
+const VERIFY_TIMER_REDUCED_MS = 60;
+const RETRY_FOLLOWUP_DELAY_MS = 140;
 
 /**
  * Scroll-isolated controller for the floating "Scroll to bottom" button in Mobile
@@ -95,25 +101,34 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
     }
   }, []);
 
-  const runVerifyCheck = useCallback(() => {
-    const tracker = trackerRef.current;
-    if (!tracker) return;
-    if (tracker.evaluateJumpVerify(Date.now()) === 'retry') {
-      envRef.current.nearBottomRef.current = true;
-      envRef.current.listRef.current?.scrollToEnd({ animated: false });
-    }
-  }, []);
-
   const scheduleVerifyCheck = useCallback(
     (delayMs: number) => {
       clearVerifyTimer();
       verifyTimerRef.current = setTimeout(() => {
         verifyTimerRef.current = null;
-        runVerifyCheck();
+        const tracker = trackerRef.current;
+        if (!tracker) return;
+        const decision = tracker.evaluateJumpVerify(Date.now());
+        if (decision === 'retry') {
+          envRef.current.nearBottomRef.current = true;
+          envRef.current.listRef.current?.scrollToEnd({ animated: false });
+          scheduleVerifyCheck(RETRY_FOLLOWUP_DELAY_MS);
+        }
       }, delayMs);
     },
-    [clearVerifyTimer, runVerifyCheck],
+    [clearVerifyTimer],
   );
+
+  const runVerifyCheck = useCallback(() => {
+    const tracker = trackerRef.current;
+    if (!tracker) return;
+    const decision = tracker.evaluateJumpVerify(Date.now());
+    if (decision === 'retry') {
+      envRef.current.nearBottomRef.current = true;
+      envRef.current.listRef.current?.scrollToEnd({ animated: false });
+      scheduleVerifyCheck(RETRY_FOLLOWUP_DELAY_MS);
+    }
+  }, [scheduleVerifyCheck]);
 
   // Reset state on conversation or session switch.
   useEffect(() => {
@@ -154,13 +169,14 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
   }, []);
 
   const getSnapshot = useCallback(
-    () => trackerRef.current?.getSnapshot() ?? createMobileScrollToBottomTracker().getSnapshot(),
+    () => trackerRef.current?.getSnapshot() ?? EMPTY_MOBILE_SCROLL_TO_BOTTOM_SNAPSHOT,
     [],
   );
 
   const onScroll = useCallback(
     (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
       const tracker = trackerRef.current!;
+      const nowMs = Date.now();
       const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
       const isInitialSettling = envRef.current.initialScrollRef.current.isSettling();
       const result = tracker.onScroll(
@@ -169,9 +185,9 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
           contentHeight: contentSize.height,
           viewportHeight: layoutMeasurement.height,
         },
-        { isInitialSettling, nowMs: Date.now() },
+        { isInitialSettling, nowMs },
       );
-      if (!tracker.isJumpGuardActive(Date.now())) {
+      if (!tracker.isJumpGuardActive(nowMs)) {
         clearVerifyTimer();
       }
       if (result.changed) {
@@ -189,11 +205,19 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
     }
   }, [clearVerifyTimer, emit]);
 
-  const onContentSizeChange = useCallback(() => {
-    const tracker = trackerRef.current;
-    if (!tracker || !tracker.isJumpGuardActive(Date.now())) return;
-    runVerifyCheck();
-  }, [runVerifyCheck]);
+  const onContentSizeChange = useCallback(
+    (_width?: number, height?: number) => {
+      const tracker = trackerRef.current;
+      if (!tracker) return;
+      const nowMs = Date.now();
+      if (typeof height === 'number' && Number.isFinite(height) && height > 0) {
+        tracker.onContentSizeChange(height, nowMs);
+      }
+      if (!tracker.isJumpGuardActive(nowMs)) return;
+      runVerifyCheck();
+    },
+    [runVerifyCheck],
+  );
 
   const onProgrammaticJumpAway = useCallback(() => {
     clearVerifyTimer();
@@ -201,6 +225,12 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
       emit();
     }
   }, [clearVerifyTimer, emit]);
+
+  const onKeyboardOpenFollow = useCallback(() => {
+    if (trackerRef.current?.onKeyboardOpenFollow(Date.now())) {
+      emit();
+    }
+  }, [emit]);
 
   const performJumpToBottom = useCallback(
     (withHaptic: boolean) => {
@@ -218,12 +248,13 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
 
       activeInitialRef.current.onLoadOlder();
       activeNearBottomRef.current = true;
-      if (tracker.onJumpToBottom(Date.now())) {
+      const verifyDelayMs = reduced ? VERIFY_EARLIEST_REDUCED_MS : VERIFY_EARLIEST_ANIMATED_MS;
+      if (tracker.onJumpToBottom(Date.now(), { verifyDelayMs })) {
         emit();
       }
 
       activeListRef.current?.scrollToEnd({ animated: !reduced });
-      scheduleVerifyCheck(reduced ? VERIFY_DELAY_REDUCED_MS : VERIFY_DELAY_ANIMATED_MS);
+      scheduleVerifyCheck(reduced ? VERIFY_TIMER_REDUCED_MS : VERIFY_TIMER_ANIMATED_MS);
     },
     [emit, scheduleVerifyCheck],
   );
@@ -235,11 +266,10 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
   const onUserSend = useCallback(() => {
     const tracker = trackerRef.current;
     if (!tracker) return;
-    const wasAway = tracker.getSnapshot().awayFromBottom;
     envRef.current.nearBottomRef.current = true;
-    if (wasAway) {
+    if (tracker.shouldScrollOnUserSend()) {
       performJumpToBottom(false);
-    } else if (tracker.onJumpToBottom(Date.now())) {
+    } else if (tracker.onClearActivity()) {
       emit();
     }
   }, [emit, performJumpToBottom]);
@@ -252,6 +282,7 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
       onScrollBeginDrag,
       onContentSizeChange,
       onProgrammaticJumpAway,
+      onKeyboardOpenFollow,
       onUserSend,
       jumpToBottom,
     }),
@@ -259,6 +290,7 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
       getSnapshot,
       jumpToBottom,
       onContentSizeChange,
+      onKeyboardOpenFollow,
       onProgrammaticJumpAway,
       onScroll,
       onScrollBeginDrag,

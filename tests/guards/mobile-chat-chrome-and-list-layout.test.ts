@@ -59,3 +59,33 @@ test('MobilePinnedDock stays frameless on Phone and Phone/iPad roster rows use c
   assert.ok(botRowSection.length > 0);
   assert.doesNotMatch(botRowSection, /name="chevronRight"/);
 });
+
+test('Mobile BOT and Group chat screens wire shared scroll-to-bottom controller, keyboard guard, and Android-safe button', () => {
+  const botScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/bots/[botId]/index.tsx'), 'utf8');
+  const groupScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/groups/[groupId]/index.tsx'), 'utf8');
+  const buttonSrc = readFileSync(resolve(root, 'apps/mobile/src/components/MobileScrollToBottomButton.tsx'), 'utf8');
+
+  assert.match(botScreenSrc, /useMobileScrollToBottom\(/);
+  assert.match(botScreenSrc, /<MobileScrollToBottomButton/);
+  assert.match(botScreenSrc, /scrollToBottom\.onScrollBeginDrag\(\)/);
+  assert.match(botScreenSrc, /scrollToBottom\.onContentSizeChange\(width, height\)/);
+  assert.match(botScreenSrc, /scrollToBottomRef\.current\?\.onKeyboardOpenFollow\(\)/);
+  assert.match(botScreenSrc, /onUserSend:\s*scrollToBottom\.onUserSend/);
+
+  assert.match(groupScreenSrc, /useMobileScrollToBottom\(/);
+  assert.match(groupScreenSrc, /<MobileScrollToBottomButton/);
+  assert.match(groupScreenSrc, /scrollToBottom\.onScrollBeginDrag\(\)/);
+  assert.match(groupScreenSrc, /scrollToBottom\.onContentSizeChange\(width, height\)/);
+  assert.match(groupScreenSrc, /scrollToBottomRef\.current\?\.onKeyboardOpenFollow\(\)/);
+  assert.match(groupScreenSrc, /scrollToBottomRef\.current\?\.onUserSend\(\)/);
+  assert.match(groupScreenSrc, /Boolean\(artifactPreview\)/);
+
+  assert.match(buttonSrc, /zIndex:\s*MOBILE_CHAT_CHROME_Z\.scrollToBottom/);
+  assert.match(buttonSrc, /alignItems:\s*'flex-end'/);
+  assert.match(buttonSrc, /<LiquidGlassSurface/);
+  assert.match(buttonSrc, /<KeyboardStickyView/);
+  assert.match(buttonSrc, /useMobileSpeechTtsStore/);
+  assert.match(buttonSrc, /name="arrowDown"/);
+  assert.match(buttonSrc, /elevation:\s*5/);
+  assert.match(buttonSrc, /const TOUCH_TARGET_SIZE = BUTTON_SIZE \+ TOUCH_PADDING \* 2/);
+});
