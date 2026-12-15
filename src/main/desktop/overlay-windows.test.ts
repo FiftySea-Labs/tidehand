@@ -1395,3 +1395,69 @@ test('Top Status Island CR regressions: centered hit bounds, immediate post-rece
 
   controller.dispose();
 });
+
+test('OverlayWindowsController never touches screen before app ready, attaches idempotently on start(), and detaches on dispose()', () => {
+  let ready = false;
+  const attached: Array<{ event: string; fn: (...args: unknown[]) => void }> = [];
+  const detached: Array<{ event: string; fn: (...args: unknown[]) => void }> = [];
+
+  const screenApi = {
+    on(event: string, fn: (...args: unknown[]) => void) {
+      if (!ready) {
+        throw new Error("The 'screen' module can't be used before the app 'ready' event");
+      }
+      attached.push({ event, fn });
+      return this;
+    },
+    removeListener(event: string, fn: (...args: unknown[]) => void) {
+      if (!ready) {
+        throw new Error("The 'screen' module can't be used before the app 'ready' event");
+      }
+      detached.push({ event, fn });
+      return this;
+    },
+  } as unknown as Pick<Electron.Screen, 'on' | 'removeListener'>;
+
+  // Construction before app.isReady() MUST NOT throw or access screen.
+  const controller = new OverlayWindowsController({
+    rendererFile: '/tmp/renderer.html',
+    preloadPath: '/tmp/preload.cjs',
+    readStatus: () => ({
+      statusIslandEnabled: true,
+      statusIslandQuietOnFocusedRoute: true,
+      activeHostId: 'local',
+      activeRunCount: 0,
+      activeRunSummaries: [],
+      actionableItems: [],
+    }),
+    invokeActiveHost: async () => ({ ok: true, value: {} }),
+    focusMainWindow: () => {},
+    hasFocusedPrimaryWindow: () => false,
+    sanitizeRoute: (raw) => (typeof raw === 'string' ? raw : undefined),
+    isQuitting: () => false,
+    isAppReady: () => ready,
+    screenApi,
+  });
+
+  assert.equal(attached.length, 0);
+
+  // Calling start() prior to ready stays safe and defers registration.
+  controller.start();
+  assert.equal(attached.length, 0);
+
+  // Once app is ready, start() attaches all three display listeners exactly once.
+  ready = true;
+  controller.start();
+  controller.start();
+  assert.deepEqual(
+    attached.map((item) => item.event),
+    ['display-metrics-changed', 'display-added', 'display-removed'],
+  );
+
+  controller.dispose();
+  assert.deepEqual(
+    detached.map((item) => item.event),
+    ['display-metrics-changed', 'display-added', 'display-removed'],
+  );
+  assert.equal(detached[0]?.fn, attached[0]?.fn);
+});

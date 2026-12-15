@@ -27,6 +27,7 @@ import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandb
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { parseTideHandDeepLink } from './desktop/deep-link';
 import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
+import { installMainProcessFaultGuards } from './desktop/bootstrap-fatal';
 import { disposeElectronMediaCodecs, registerElectronMediaCodecs } from './desktop/media-codecs';
 import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdog';
 import { createDesktopHost } from './desktop/host';
@@ -140,33 +141,17 @@ try {
   // Non-fatal in headless or unsupported test environments.
 }
 
-armPosixExitWatchdog(join(app.getPath('userData'), 'logs'));
-
-process.on('uncaughtException', (error) => {
-  processLog.fatal('Uncaught exception in main process', { error }, { errRef: 'process/UNCAUGHT_EXCEPTION' });
-  void host?.telemetry.captureException(error, {
-    mechanism: 'main.uncaught_exception',
-    handled: false,
-    level: 'fatal',
-    errRef: 'process/UNCAUGHT_EXCEPTION',
-  });
-  startAttempts?.markFailed('exception', error instanceof HostError ? error.code : 'UNCAUGHT_EXCEPTION');
-});
-process.on('unhandledRejection', (reason) => {
-  processLog.error(
-    'Unhandled promise rejection in main process',
-    { error: reason },
-    { errRef: 'process/UNHANDLED_REJECTION' },
-  );
-  void host?.telemetry.captureException(reason, {
-    mechanism: 'main.unhandled_rejection',
-    handled: false,
-    level: 'error',
-    errRef: 'process/UNHANDLED_REJECTION',
-  });
-});
-process.on('exit', (code) => {
-  host?.diagnostics.markExited(code);
+const bootstrapLogsDir = join(app.getPath('userData'), 'logs');
+armPosixExitWatchdog(bootstrapLogsDir);
+installMainProcessFaultGuards({
+  logsDir: bootstrapLogsDir,
+  processLog,
+  getHost: () => host,
+  getStartAttempts: () => startAttempts,
+  resolveErrorCode: (error) => (error instanceof HostError ? error.code : 'UNCAUGHT_EXCEPTION'),
+  showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+  exit: (code) => app.exit(code),
+  suppressDialog: process.env.TIDEHAND_NO_ERROR_DIALOG === '1',
 });
 
 let mainWindow: BrowserWindow | null = null;

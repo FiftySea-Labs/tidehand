@@ -74,6 +74,10 @@ export interface OverlayWindowsControllerDeps {
   isQuitting: () => boolean;
   completionReceiptMs?: number;
   onLog?: (level: 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
+  /** Optional readiness predicate override for deterministic unit testing. */
+  isAppReady?: () => boolean;
+  /** Optional `screen` event emitter override for deterministic unit testing. */
+  screenApi?: Pick<Electron.Screen, 'on' | 'removeListener'>;
 }
 
 /**
@@ -123,6 +127,14 @@ export class OverlayWindowsController {
     this.islandVisibility = new StatusIslandVisibilityController({
       onVisibilityChange: (visible) => this.applyIslandWindowVisibility(visible),
     });
+  }
+
+  /**
+   * Attaches Electron display-metrics listeners once the Electron app is ready.
+   * Safe to call multiple times; never touches `screen` prior to `app.isReady()`.
+   */
+  start(): void {
+    if (this.disposed) return;
     this.attachDisplayListeners();
   }
 
@@ -569,8 +581,20 @@ export class OverlayWindowsController {
     this.completionReceiptTimer.unref?.();
   }
 
+  private canUseScreen(): boolean {
+    if (this.deps.isAppReady) return this.deps.isAppReady();
+    return typeof app?.isReady === 'function' ? app.isReady() : true;
+  }
+
+  private getScreenApi(): Pick<Electron.Screen, 'on' | 'removeListener'> | undefined {
+    if (this.deps.screenApi) return this.deps.screenApi;
+    return screen;
+  }
+
   private attachDisplayListeners(): void {
-    if (!screen || typeof screen.on !== 'function') return;
+    if (this.disposed || this.displayChangeListener || !this.canUseScreen()) return;
+    const screenApi = this.getScreenApi();
+    if (!screenApi || typeof screenApi.on !== 'function') return;
     const onMetrics = () => {
       if (this.disposed) return;
       if (this.islandWindow && !this.islandWindow.isDestroyed() && this.islandWindow.isVisible()) {
@@ -578,17 +602,21 @@ export class OverlayWindowsController {
       }
     };
     this.displayChangeListener = onMetrics;
-    screen.on('display-metrics-changed', onMetrics);
-    screen.on('display-added', onMetrics);
-    screen.on('display-removed', onMetrics);
+    screenApi.on('display-metrics-changed', onMetrics);
+    screenApi.on('display-added', onMetrics);
+    screenApi.on('display-removed', onMetrics);
   }
 
   private detachDisplayListeners(): void {
-    if (!this.displayChangeListener || !screen || typeof screen.removeListener !== 'function') return;
-    screen.removeListener('display-metrics-changed', this.displayChangeListener);
-    screen.removeListener('display-added', this.displayChangeListener);
-    screen.removeListener('display-removed', this.displayChangeListener);
+    if (!this.displayChangeListener) return;
+    const listener = this.displayChangeListener;
     this.displayChangeListener = null;
+    if (!this.canUseScreen()) return;
+    const screenApi = this.getScreenApi();
+    if (!screenApi || typeof screenApi.removeListener !== 'function') return;
+    screenApi.removeListener('display-metrics-changed', listener);
+    screenApi.removeListener('display-added', listener);
+    screenApi.removeListener('display-removed', listener);
   }
 
   private resolveFocusedMainRoute(): string | undefined {
@@ -713,6 +741,7 @@ export class OverlayWindowsController {
   }
 
   private ensureIslandWindow(): BrowserWindow {
+    this.attachDisplayListeners();
     if (this.islandWindow && !this.islandWindow.isDestroyed()) {
       return this.islandWindow;
     }
