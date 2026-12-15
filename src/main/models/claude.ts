@@ -4,7 +4,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { HostError, type Data, type NativeCompactionResult, type PromptMessage } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type NativeCompactionResult,
+  type PromptMessage,
+  type RunUsage,
+} from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 const log = createLogger('models:claude');
@@ -127,6 +133,35 @@ async function buildClaudeContentBlocks(
   return blocks;
 }
 
+function mergeClaudeMessageUsage(prev: RunUsage | undefined, next: RunUsage): RunUsage {
+  if (!prev) return next;
+  const inputTokens = Math.max(prev.inputTokens ?? 0, next.inputTokens ?? 0);
+  const outputTokens = Math.max(prev.outputTokens ?? 0, next.outputTokens ?? 0);
+  const cacheReadTokens = Math.max(
+    prev.cacheReadTokens ?? prev.cachedTokens ?? 0,
+    next.cacheReadTokens ?? next.cachedTokens ?? 0,
+  );
+  const cacheWriteTokens = Math.max(prev.cacheWriteTokens ?? 0, next.cacheWriteTokens ?? 0);
+  const reasoningTokens = Math.max(prev.reasoningTokens ?? 0, next.reasoningTokens ?? 0);
+  const contextTokens =
+    prev.contextTokens !== undefined || next.contextTokens !== undefined
+      ? Math.max(prev.contextTokens ?? 0, next.contextTokens ?? 0)
+      : undefined;
+  const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
+  return {
+    ...prev,
+    ...next,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    totalTokens,
+    ...(contextTokens !== undefined && contextTokens > 0 ? { contextTokens } : {}),
+  };
+}
+
 function tryResolveSdkPath(override: string | undefined): string | undefined {
   if (override && (override.endsWith('.mjs') || override.endsWith('.js') || override.endsWith('.cjs'))) {
     return override;
@@ -168,6 +203,7 @@ export function createClaude(
     executableOverride: string | undefined,
     extraEnv: NodeJS.ProcessEnv,
     signal: AbortSignal,
+    options?: { isWaitingOnInteraction?: () => boolean },
   ): Promise<ClaudeControlClient> {
     const realHome = homedir();
     const sdk = tryResolveSdkPath(executableOverride);
@@ -189,6 +225,7 @@ export function createClaude(
       defaultCwd: join(dir, 'work'),
       workDir: dir,
       env: processEnv(realHome, binary, extraEnv),
+      ...(options?.isWaitingOnInteraction ? { isWaitingOnInteraction: options.isWaitingOnInteraction } : {}),
     });
   }
 
@@ -392,13 +429,17 @@ export function createClaude(
       }
       return workspace(async (dir) => {
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
+        let activeBridgedToolCalls = 0;
+        let activeInteractionApprovals = 0;
         const bridgedInput: typeof input = {
           ...input,
           async callTool(callId, name, args, callOptions) {
             const releaseIdle = activeComplete?.hold();
+            activeBridgedToolCalls += 1;
             try {
               return await input.callTool(callId, name, args, callOptions);
             } finally {
+              activeBridgedToolCalls = Math.max(0, activeBridgedToolCalls - 1);
               releaseIdle?.();
             }
           },
@@ -467,6 +508,10 @@ export function createClaude(
           input.connection.executable,
           { ...proxyEnv, ...(bridgeUrl ? {} : (input.credentials.envVars ?? {})), ...extraEnv },
           input.signal,
+          {
+            isWaitingOnInteraction: () =>
+              activeInteractionApprovals > 0 || activeBridgedToolCalls > 0 || input.isWaitingOnInteraction?.() === true,
+          },
         );
         try {
           const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser', 'computer_use']);
@@ -523,6 +568,7 @@ export function createClaude(
           let lastUsageMessageId: string | undefined;
           let distinctUsageSteps = 0;
           let claudeUsageSeq = 0;
+          const usageByMessageId = new Map<string, RunUsage>();
           const archiveClaudeInterim = () => {
             if (text.trim().length === 0) return;
             lastArchivedText = text;
@@ -605,6 +651,7 @@ export function createClaude(
                   return;
                 }
                 const releaseIdle = complete.hold();
+                activeInteractionApprovals += 1;
                 try {
                   const askFn = input.askApproval ?? input.ask;
                   const answer = await askFn({
@@ -631,6 +678,7 @@ export function createClaude(
                     message: 'Approval request failed or was cancelled.',
                   });
                 } finally {
+                  activeInteractionApprovals = Math.max(0, activeInteractionApprovals - 1);
                   releaseIdle();
                 }
               })();
@@ -747,20 +795,35 @@ export function createClaude(
                   distinctUsageSteps += 1;
                   lastUsageMessageId = msgId;
                 }
-                if (typeof stepUsage.contextTokens === 'number' && stepUsage.contextTokens > 0) {
+                const effectiveUsage = msgId
+                  ? mergeClaudeMessageUsage(usageByMessageId.get(msgId), stepUsage)
+                  : stepUsage;
+                if (msgId) {
+                  usageByMessageId.set(msgId, effectiveUsage);
+                }
+                if (typeof effectiveUsage.contextTokens === 'number' && effectiveUsage.contextTokens > 0) {
                   lastStepContextTokens = sameMessage
-                    ? Math.max(lastStepContextTokens ?? 0, stepUsage.contextTokens)
-                    : stepUsage.contextTokens;
-                  const stepCache = (stepUsage.cacheReadTokens ?? 0) + (stepUsage.cacheWriteTokens ?? 0);
+                    ? Math.max(lastStepContextTokens ?? 0, effectiveUsage.contextTokens)
+                    : effectiveUsage.contextTokens;
+                  const stepCache = (effectiveUsage.cacheReadTokens ?? 0) + (effectiveUsage.cacheWriteTokens ?? 0);
                   lastStepCacheTokens = sameMessage ? Math.max(lastStepCacheTokens, stepCache) : stepCache;
                   lastStepInputTokens = sameMessage
-                    ? Math.max(lastStepInputTokens ?? 0, stepUsage.inputTokens ?? 0)
-                    : stepUsage.inputTokens;
+                    ? Math.max(lastStepInputTokens ?? 0, effectiveUsage.inputTokens ?? 0)
+                    : effectiveUsage.inputTokens;
                 }
-                input.reportUsage?.(stepUsage, {
-                  mode: 'step',
-                  receiptId: `claude:${++claudeUsageSeq}`,
-                });
+                if (msgId) {
+                  // Use a stable per-message cumulative receipt key so late `message_delta` cache updates
+                  // overwrite the earlier `assistant` snapshot via ON CONFLICT DO UPDATE without double-billing.
+                  input.reportUsage?.(effectiveUsage, {
+                    mode: 'cumulative',
+                    receiptId: `claude:msg:${msgId}`,
+                  });
+                } else {
+                  input.reportUsage?.(effectiveUsage, {
+                    mode: 'step',
+                    receiptId: `claude:${++claudeUsageSeq}`,
+                  });
+                }
               }
             }
             if (event.type === 'completed') {
@@ -793,7 +856,9 @@ export function createClaude(
                   ...(usage ? { usage } : {}),
                   accountFingerprint: input.connection.accountFingerprint,
                 });
-              } else if (!stopRequested) {
+              } else if (stopRequested) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+              } else {
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
                 const stopReason = str(event.stopReason);
@@ -847,6 +912,10 @@ export function createClaude(
               }
             }
             if (event.type === 'ended' || event.type === 'failed') {
+              if (stopRequested || event.stopped === true) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+                return;
+              }
               const detail = str(event.error);
               if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
                 complete.reject(
@@ -1030,7 +1099,9 @@ export function createClaude(
         try {
           await client.call('ready');
           let updatedHandle: string | undefined;
+          let compactStopRequested = false;
           const complete = completion<NativeCompactionResult>(input.signal, () => {
+            compactStopRequested = true;
             void client.call('stop').catch(() => {});
           });
           client.disconnect = () => complete.resolve({ status: 'failed', reason: 'worker_disconnected' });
@@ -1072,6 +1143,10 @@ export function createClaude(
               }
             }
             if (event.type === 'failed') {
+              if (compactStopRequested || event.stopped === true) {
+                complete.resolve({ status: 'failed', reason: 'aborted' });
+                return;
+              }
               const detail = str(event.error);
               complete.resolve({
                 status: isRefusedSessionMessage(detail) ? 'session_missing' : 'failed',
@@ -1079,7 +1154,10 @@ export function createClaude(
               });
             }
             if (event.type === 'ended') {
-              complete.resolve({ status: 'failed', reason: 'ended_without_result' });
+              complete.resolve({
+                status: 'failed',
+                reason: compactStopRequested || event.stopped === true ? 'aborted' : 'ended_without_result',
+              });
             }
           };
           try {

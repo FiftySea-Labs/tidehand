@@ -6,10 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import type { Data } from '../../shared/host';
+import type { Data, Execution, Run } from '../../shared/host';
+import { createFlows } from '../domains/flows';
+import { openWorkspace } from '../storage/sqlite';
 import { createCodex } from './codex';
+import { parseSemver, resolveCodexTurnEffort } from './codex-effort';
+import { dispatch } from './dispatch';
+import { TABLE } from './routes';
 import type { ChildProcesses } from './process';
-import type { Connection } from './types';
+import type { Connection, Model, RuntimeInput } from './types';
 
 function createFakeCodexServer(options: {
   serverVersion: string;
@@ -278,5 +283,135 @@ test('Codex persistent effort relaxes idle timeout to 24h while normal effort ti
   } finally {
     t.mock.timers.reset();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('M1: parseSemver and resolveCodexTurnEffort handle v-prefix and prerelease versions properly', () => {
+  assert.deepEqual(parseSemver('v0.176.5'), { major: 0, minor: 176, patch: 5 });
+  assert.deepEqual(parseSemver('codex-cli/v0.176.5'), { major: 0, minor: 176, patch: 5 });
+  assert.deepEqual(parseSemver('0.177.0-rc.1'), { major: 0, minor: 177, patch: 0, prerelease: 'rc.1' });
+
+  assert.equal(resolveCodexTurnEffort('persistent', 'v0.176.5'), 'ultra', 'v0.176.5 must clamp persistent to ultra');
+  assert.equal(
+    resolveCodexTurnEffort('persistent', '0.177.0-rc.1'),
+    'ultra',
+    'prerelease 0.177.0-rc.1 is < 0.177.0 per semver and must clamp persistent to ultra',
+  );
+  assert.equal(
+    resolveCodexTurnEffort('persistent', 'v0.177.0-beta.2'),
+    'ultra',
+    'v0.177.0-beta.2 must clamp persistent to ultra',
+  );
+  assert.equal(resolveCodexTurnEffort('persistent', 'v0.177.0'), 'persistent');
+  assert.equal(resolveCodexTurnEffort('persistent', '0.178.0-rc.1'), 'persistent');
+});
+
+test('M1: flows.save and dispatch clamp persistent effort for Flows and scheduled runs while preserving it for interactive BOT runs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-m1-persistent-clamp-'));
+  const store = openWorkspace(dir);
+  try {
+    // 1. flows.save clamps selection.effort = 'persistent' -> 'xhigh'
+    const flows = createFlows(store, {
+      start: () => ({ id: 'run-x' }),
+    } as unknown as Parameters<typeof createFlows>[1]);
+    const savedFlow = flows.handlers['flows.save']!({
+      name: 'Automated Flow',
+      goal: 'Summarize repo',
+      steps: [{ id: 's1', kind: 'instruction', instruction: 'Summarize', required: true }],
+      output: 'Summary',
+      selection: { kind: 'direct', connectionId: 'conn-codex-1', modelId: 'gpt-5.4', effort: 'persistent' },
+    }) as { selection?: { effort?: string } };
+    assert.equal(savedFlow.selection?.effort, 'xhigh', 'flows.save must clamp persistent effort down to xhigh');
+
+    // 2. dispatch clamps persistent for flow & schedule runs, preserves persistent for interactive bot_message
+    const conn: Connection = {
+      id: 'conn-codex-1',
+      version: 1,
+      name: 'Codex',
+      kind: 'codex',
+      enabled: true,
+      identityEpoch: 1,
+      authMode: 'subscription',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const model: Model = {
+      id: 'm-codex-1',
+      connectionId: 'conn-codex-1',
+      identityEpoch: 1,
+      modelId: 'gpt-5.4',
+      modelKey: 'openai/gpt-5.4',
+      name: 'GPT-5.4',
+      source: 'catalog',
+      available: true,
+      verified: true,
+      tools: true,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'persistent'],
+    };
+    store.put(TABLE.connection, conn);
+    store.put(TABLE.model, model);
+
+    const runWith = async (
+      executorKind: 'bot' | 'flow',
+      trigger: Run['request']['trigger'],
+    ): Promise<string | undefined> => {
+      let seenEffort: string | undefined;
+      await dispatch(
+        store,
+        { get: async () => undefined, set: async () => {}, remove: async () => {} },
+        {
+          codex: {
+            tools: true,
+            run: async (input: RuntimeInput) => {
+              seenEffort = input.effort;
+              input.sent();
+              input.accepted();
+              return { text: 'ok' };
+            },
+          },
+        } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run: {
+            id: `run-${executorKind}-${trigger}`,
+            status: 'running',
+            lastSeq: 0,
+            createdAt: Date.now(),
+            text: '',
+            request: {
+              requestId: `req-${executorKind}-${trigger}`,
+              trigger,
+              executor: { kind: executorKind, id: `${executorKind}-1` },
+              target: executorKind === 'flow' ? { flowId: 'flow-1' } : { sessionId: 'sess-1' },
+              input: {},
+            },
+          },
+          prepared: {
+            messages: [{ role: 'user', content: 'hi' }],
+            selection: { kind: 'direct', connectionId: 'conn-codex-1', modelId: 'gpt-5.4', effort: 'persistent' },
+            sessionMode: 'new_ephemeral',
+            tools: [],
+          },
+          signal: new AbortController().signal,
+          attempt: () => 'att-1',
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'deny' }),
+        } satisfies Execution,
+      );
+      return seenEffort;
+    };
+
+    assert.equal(await runWith('flow', 'flow_manual'), 'xhigh', 'dispatch must clamp persistent effort for Flow runs');
+    assert.equal(await runWith('bot', 'schedule'), 'xhigh', 'dispatch must clamp persistent effort for scheduled runs');
+    assert.equal(
+      await runWith('bot', 'bot_message'),
+      'persistent',
+      'dispatch must preserve persistent effort for interactive BOT chat runs',
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

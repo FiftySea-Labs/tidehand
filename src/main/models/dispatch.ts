@@ -52,6 +52,7 @@ import {
   resolveMessageSequence,
   resolvePromptCacheKey,
   resolveReadOnlySafeMcpTools,
+  shouldRetryUpstreamTemporary,
 } from './dispatch-handoff';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -549,6 +550,7 @@ export async function dispatch(
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);
     const { effort, fastTier, routing } = resolveAttemptEffortAndRouting({
+      run,
       selection,
       candidate,
       snapshot,
@@ -758,6 +760,10 @@ export async function dispatch(
             toolName,
             toolInput,
           ) === 'external_mutation',
+        isWaitingOnInteraction: () =>
+          ['waiting_approval', 'waiting_input'].includes(
+            store.get<{ id: string; status?: string }>('runs', run.id)?.status ?? '',
+          ),
         onSteerReady: (handler) => {
           activeSteerHandler = handler;
           onSteerReady?.(handler);
@@ -1002,7 +1008,7 @@ export async function dispatch(
         }
         terminalCode = effectiveCode;
         lastErrorDetails = effectiveDiagDetails;
-        if (effectiveCode === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
+        if (shouldRetryUpstreamTemporary(effectiveCode, outcome, error, retried, candidate.key)) {
           retried.add(candidate.key);
           retry = next;
           continue;

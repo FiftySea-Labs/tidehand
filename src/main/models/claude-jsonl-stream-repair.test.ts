@@ -86,3 +86,56 @@ test('inspectAndRepairClaudeSessionJsonl streams files > 64 MiB and repairs trai
     rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test('Minor: inspectAndRepairClaudeSessionJsonl handles multi-chunk single lines (> 1 MiB) cleanly via Buffer[] carry', async () => {
+  const configDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-jsonl-longline-'));
+  try {
+    const projectDir = join(configDir, 'projects', '-workspace');
+    mkdirSync(projectDir, { recursive: true });
+    const sessionId = 'session-long-single-line';
+    const filePath = join(projectDir, `${sessionId}.jsonl`);
+
+    // Single JSONL line > 1 MiB (spans > 4 x 256 KiB read chunks) followed by dangling tool_use
+    const hugeLine = `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: `HUGE_PAYLOAD_${'a'.repeat(1_200_000)}_END` },
+    })}\n`;
+    const danglingLine = `${JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'msg-dangling-long',
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'toolu_long_orphan', name: 'Read', input: { file_path: 'b.txt' } }],
+      },
+    })}\n`;
+
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      const ws = createWriteStream(filePath, { encoding: 'utf8' });
+      ws.on('error', rejectPromise);
+      ws.on('finish', () => resolvePromise());
+      ws.write(hugeLine);
+      ws.write(danglingLine);
+      ws.end();
+    });
+
+    const result = await inspectAndRepairClaudeSessionJsonl({
+      configDir,
+      sessionId,
+      cwd: '/workspace',
+    });
+    assert.equal(result.status, 'repaired');
+    if (result.status === 'repaired') {
+      assert.equal(result.removedLines, 1);
+      assert.deepEqual(result.danglingToolUseIds, ['toolu_long_orphan']);
+      const repaired = readFileSync(filePath, 'utf8');
+      assert.ok(repaired.includes('_END'), 'multi-chunk huge line must remain completely intact');
+      assert.equal(
+        repaired.includes('toolu_long_orphan'),
+        false,
+        'dangling tool_use must be truncated at exact byte offset',
+      );
+    }
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});

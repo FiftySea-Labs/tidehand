@@ -124,3 +124,42 @@ export function createBriefingDeliveredHandler(deps: {
       });
   };
 }
+
+export function createHostRetentionPruner(deps: {
+  pruneRetention?: () => { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number } | undefined;
+  isClosed: () => boolean;
+  onPruned: (res: { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number }) => void;
+  onError: (error: unknown) => void;
+}) {
+  let initTimer: ReturnType<typeof setTimeout> | undefined;
+  let intervalTimer: ReturnType<typeof setInterval> | undefined;
+  const runPrune = () => {
+    if (deps.isClosed()) return;
+    try {
+      const res = deps.pruneRetention?.();
+      if (res && (res.prunedRuns > 0 || res.deletedEvents > 0 || (res.prunedScheduleOccurrences ?? 0) > 0)) {
+        deps.onPruned(res);
+      }
+    } catch (error) {
+      deps.onError(error);
+    }
+  };
+  return {
+    start() {
+      if (!deps.pruneRetention || deps.isClosed() || initTimer || intervalTimer) return;
+      initTimer = setTimeout(() => {
+        initTimer = undefined;
+        runPrune();
+      }, 15_000);
+      initTimer.unref();
+      intervalTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
+      intervalTimer.unref();
+    },
+    stop() {
+      if (initTimer) clearTimeout(initTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      initTimer = undefined;
+      intervalTimer = undefined;
+    },
+  };
+}

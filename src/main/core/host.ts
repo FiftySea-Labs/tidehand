@@ -69,6 +69,7 @@ import { createHostCompactionSummarizer } from './host/compaction-summarizer';
 import {
   bindRemoteDomainHooks,
   createBriefingDeliveredHandler,
+  createHostRetentionPruner,
   createScheduleAutoPauseHandler,
   type RemoteDomainHooks,
 } from './host/remote-domain-hooks';
@@ -201,9 +202,8 @@ export function createCoreHost(
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let awake = false;
+  let networkResumed = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-  let retentionInitTimer: ReturnType<typeof setTimeout> | undefined;
-  let retentionIntervalTimer: ReturnType<typeof setInterval> | undefined;
   let recoveryPending = false;
   let unifiedInbox: UnifiedInboxDomain | undefined;
 
@@ -1062,6 +1062,7 @@ export function createCoreHost(
 
   function pause() {
     awake = false;
+    networkResumed = false;
     awakeEpoch++;
     if (recoveryTimer) clearTimeout(recoveryTimer);
     hostLog.info('Host pausing');
@@ -1073,39 +1074,38 @@ export function createCoreHost(
     void remoteService.pause();
   }
 
-  function scheduleRetentionPruner() {
-    if (!store.pruneRetention || closed || retentionInitTimer || retentionIntervalTimer) return;
-    const runPrune = () => {
-      if (closed) return;
-      try {
-        const res = store.pruneRetention?.();
-        if (res && (res.prunedRuns > 0 || res.deletedEvents > 0)) {
-          hostLog.info('Pruned expired run_events retention batch', res);
-        }
-      } catch (error) {
-        hostLog.warn('Retention pruner pass failed', { error });
-      }
-    };
-    retentionInitTimer = setTimeout(() => {
-      retentionInitTimer = undefined;
-      runPrune();
-    }, 15_000);
-    retentionInitTimer.unref();
-    retentionIntervalTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
-    retentionIntervalTimer.unref();
+  const retentionPruner = createHostRetentionPruner({
+    pruneRetention: store.pruneRetention ? () => store.pruneRetention?.() : undefined,
+    isClosed: () => closed,
+    onPruned: (res) => hostLog.info('Pruned expired retention batch', res),
+    onError: (error) => hostLog.warn('Retention pruner pass failed', { error }),
+  });
+
+  function resumeNetwork() {
+    if (closed) return;
+    if (networkResumed) {
+      channels.onSystemResume();
+      remoteService.onNetworkResume();
+      return;
+    }
+    networkResumed = true;
+    hostLog.info('Host resuming network services');
+    void channels.startAll();
+    void localApi.startIfEnabled();
+    void remoteService.resume();
   }
 
-  function resume(cold = false) {
+  function resumeSchedulerInternal(cold = false, alsoResumeNetwork = false) {
     const epoch = ++awakeEpoch;
     if (closed || awake) return;
-    hostLog.info('Host resuming', { cold });
+    hostLog.info('Host resuming', { cold, alsoResumeNetwork });
     if (cold) {
       runtime.recover();
-      scheduleRetentionPruner();
+      retentionPruner.start();
     }
     recoveryPending = processes.blocksRecovery();
     if (recoveryPending) {
-      recoveryTimer = setTimeout(() => resume(), 1500);
+      recoveryTimer = setTimeout(() => resumeSchedulerInternal(false, alsoResumeNetwork), 1500);
       onChange();
       return;
     }
@@ -1115,13 +1115,14 @@ export function createCoreHost(
     scheduler.resume();
     runtime.resume();
     reconcileRunPowerBlocker();
-    void channels.startAll();
-    void localApi.startIfEnabled();
-    void remoteService.resume();
+    if (alsoResumeNetwork && !networkResumed) resumeNetwork();
     void domains.startComputerUseIfEnabled?.();
     settings.deliver();
     onChange();
   }
+
+  const resumeScheduler = (cold = false) => resumeSchedulerInternal(cold, false);
+  const resume = (cold = false) => resumeSchedulerInternal(cold, true);
 
   return {
     invoke,
@@ -1130,6 +1131,8 @@ export function createCoreHost(
     setLanguage: settings.setLanguage,
     pause,
     resume,
+    resumeNetwork,
+    resumeScheduler,
     onChannelsSystemResume: () => channels.onSystemResume(),
     onNetworkOnlineResume: () => {
       channels.onSystemResume();
@@ -1168,10 +1171,7 @@ export function createCoreHost(
         closed = true;
         shutdownAbort.abort(new Error('host_shutdown'));
         if (updateTimer) clearTimeout(updateTimer);
-        if (retentionInitTimer) clearTimeout(retentionInitTimer);
-        if (retentionIntervalTimer) clearInterval(retentionIntervalTimer);
-        retentionInitTimer = undefined;
-        retentionIntervalTimer = undefined;
+        retentionPruner.stop();
         releaseRunPowerBlocker();
         updates.dispose();
         remotePush.close();

@@ -24,9 +24,13 @@ export type RouteDecision =
 const stateTable = 'model_route_cursor';
 const active = new WeakMap<Store, Map<string, number>>();
 const recentFailuresByStore = new WeakMap<Store, Map<string, number>>();
-const refusalCooldownByStore = new WeakMap<Store, Map<string, { strikes: number; cooldownUntil: number }>>();
+const refusalCooldownByStore = new WeakMap<
+  Store,
+  Map<string, { strikes: number; cooldownUntil: number; lastStrikeAt: number }>
+>();
 const FAILURE_COOLDOWN_MS = 15 * 60_000;
 const REFUSAL_COOLDOWN_STRIKE_THRESHOLD = 2;
+const REFUSAL_STRIKE_DECAY_MS = 30 * 60_000;
 const REFUSAL_COOLDOWN_BASE_MS = 10 * 60_000;
 const REFUSAL_COOLDOWN_MAX_MS = 60 * 60_000;
 const KEEP_HEADROOM_GAP = 20;
@@ -42,17 +46,20 @@ export function recordCandidateFailure(
   map.set(candidateKey, now);
   if (options?.refusal) {
     const refusalMap =
-      refusalCooldownByStore.get(store) ?? new Map<string, { strikes: number; cooldownUntil: number }>();
+      refusalCooldownByStore.get(store) ??
+      new Map<string, { strikes: number; cooldownUntil: number; lastStrikeAt: number }>();
     refusalCooldownByStore.set(store, refusalMap);
     const prev = refusalMap.get(candidateKey);
-    const strikes = (prev?.strikes ?? 0) + 1;
-    let cooldownUntil = prev?.cooldownUntil ?? 0;
+    const prevExpired =
+      prev !== undefined && prev.cooldownUntil <= now && now - prev.lastStrikeAt > REFUSAL_STRIKE_DECAY_MS;
+    const strikes = (prevExpired ? 0 : (prev?.strikes ?? 0)) + 1;
+    let cooldownUntil = prevExpired ? 0 : (prev?.cooldownUntil ?? 0);
     if (strikes >= REFUSAL_COOLDOWN_STRIKE_THRESHOLD) {
       const exponent = strikes - REFUSAL_COOLDOWN_STRIKE_THRESHOLD;
       const durationMs = Math.min(REFUSAL_COOLDOWN_MAX_MS, REFUSAL_COOLDOWN_BASE_MS * 2 ** exponent);
       cooldownUntil = now + durationMs;
     }
-    refusalMap.set(candidateKey, { strikes, cooldownUntil });
+    refusalMap.set(candidateKey, { strikes, cooldownUntil, lastStrikeAt: now });
   }
 }
 
@@ -68,6 +75,8 @@ export function getRefusalCooldownCandidates(store: Store, now = Date.now()): Se
   for (const [key, entry] of map.entries()) {
     if (entry.cooldownUntil > now) {
       out.add(key);
+    } else if (entry.cooldownUntil === 0 && now - entry.lastStrikeAt > REFUSAL_STRIKE_DECAY_MS) {
+      map.delete(key);
     } else if (entry.cooldownUntil > 0 && now - entry.cooldownUntil > REFUSAL_COOLDOWN_MAX_MS) {
       map.delete(key);
     }

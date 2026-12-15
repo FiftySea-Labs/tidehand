@@ -202,6 +202,7 @@ const sdk = cliMode ? null : await import(pathToFileURL(process.argv[2]).href);
 let query;
 let activeChild;
 let running = false;
+let stopRequested = false;
 let pushSteer;
 let closePrompt;
 const pendingCanUse = new Map();
@@ -417,11 +418,16 @@ async function runCliSession(frame, opts) {
 
   await new Promise((resolve) => {
     child.once('error', (err) => {
-      if (!resultEmitted) emit({ type: 'failed', error: err instanceof Error ? err.message : 'Claude CLI failed' });
+      if (!resultEmitted) {
+        if (stopRequested) emit({ type: 'ended', stopped: true });
+        else emit({ type: 'failed', error: err instanceof Error ? err.message : 'Claude CLI failed' });
+      }
       resolve();
     });
     child.once('close', (code, signal) => {
-      if (!resultEmitted && ((code !== null && code !== 0) || Boolean(signal))) {
+      if (!resultEmitted && stopRequested) {
+        emit({ type: 'ended', stopped: true });
+      } else if (!resultEmitted && ((code !== null && code !== 0) || Boolean(signal))) {
         const stderrSummary = stderrTail.trim();
         const error = signal
           ? `Claude CLI terminated by signal ${signal}${signal === 'SIGKILL' ? ' (possible OOM / out-of-memory kill)' : ''}${stderrSummary ? `: ${stderrSummary}` : ''}`
@@ -471,6 +477,7 @@ lines.on('line', async (line) => {
     return reply(cliMode ? Boolean(claudeBinaryPath) : typeof sdk?.query === 'function', {});
   }
   if (frame.type === 'stop') {
+    stopRequested = true;
     closePrompt?.();
     for (const waiter of pendingCanUse.values()) waiter({ behavior: 'deny', message: 'Run stopped' });
     pendingCanUse.clear();
@@ -502,6 +509,7 @@ lines.on('line', async (line) => {
   if (frame.type === 'compact') {
     if (running || typeof frame.resume !== 'string' || !frame.resume.trim()) return reply(false, {});
     running = true;
+    stopRequested = false;
     reply(true, {});
     try {
       if (cliMode) {
@@ -549,10 +557,11 @@ lines.on('line', async (line) => {
             });
           }
         }
-        emit({ type: 'ended' });
+        emit(stopRequested ? { type: 'ended', stopped: true } : { type: 'ended' });
       }
     } catch (error) {
-      emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK compact failed' });
+      if (stopRequested) emit({ type: 'ended', stopped: true });
+      else emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK compact failed' });
     } finally {
       running = false;
       query = undefined;
@@ -561,6 +570,7 @@ lines.on('line', async (line) => {
   }
   if (frame.type !== 'start' || running) return reply(false, {});
   running = true;
+  stopRequested = false;
   reply(true, {});
 
   try {
@@ -765,9 +775,10 @@ lines.on('line', async (line) => {
       }
     }
     closePrompt?.();
-    emit({ type: 'ended' });
+    emit(stopRequested ? { type: 'ended', stopped: true } : { type: 'ended' });
   } catch (error) {
-    emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK failed' });
+    if (stopRequested) emit({ type: 'ended', stopped: true });
+    else emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK failed' });
   } finally {
     running = false;
     query = undefined;

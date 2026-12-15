@@ -8,6 +8,8 @@ export interface WakeCoordinatorOptions {
   isOnline: () => boolean;
   platform?: NodeJS.Platform;
   getSystemIdleTimeSec?: () => number;
+  /** Optional live screen-lock probe (e.g. `powerMonitor.getSystemIdleState(1) === 'locked'`). */
+  isScreenLocked?: () => boolean;
   pollMs?: number;
   requiredOnlineReads?: number;
   maxWaitMs?: number;
@@ -59,6 +61,15 @@ export function createWakeCoordinator(options: WakeCoordinatorOptions) {
   let lostResumeDeferredWhileLocked = false;
   let schedulerHeldForDarkWake = false;
 
+  function isCurrentlyScreenLocked(): boolean {
+    if (screenLocked) return true;
+    try {
+      return options.isScreenLocked?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
   function clearTimers(): void {
     if (pollTimer) {
       clearTimeout(pollTimer);
@@ -95,12 +106,13 @@ export function createWakeCoordinator(options: WakeCoordinatorOptions) {
     }
     schedulerHeldForDarkWake = true;
     let lastMono = monotonicNow();
+    let lastWall = now();
     let stableElapsedMs = 0;
 
     const sample = () => {
       darkWakeTimer = undefined;
       if (disposed || !schedulerHeldForDarkWake) return;
-      if (!screenLocked) {
+      if (!isCurrentlyScreenLocked()) {
         releaseScheduler();
         return;
       }
@@ -110,13 +122,18 @@ export function createWakeCoordinator(options: WakeCoordinatorOptions) {
         return;
       }
       const currentMono = monotonicNow();
-      const delta = currentMono - lastMono;
+      const currentWall = now();
+      const monoDelta = currentMono - lastMono;
+      const wallDelta = currentWall - lastWall;
       lastMono = currentMono;
-      // A monotonic jump > 3s indicates the host slept back down during a Dark Wake burst; reset stability.
-      if (delta > darkWakeJumpThresholdMs) {
+      lastWall = currentWall;
+      // On macOS, `performance.now()` pauses during sleep while `Date.now()` jumps forward;
+      // check both clocks so a Dark Wake sleep-back burst always resets the stability window.
+      if (Math.max(wallDelta, monoDelta) > darkWakeJumpThresholdMs) {
         stableElapsedMs = 0;
       } else {
-        stableElapsedMs += Math.max(0, delta);
+        const elapsed = monoDelta > 0 ? monoDelta : Math.max(0, wallDelta);
+        stableElapsedMs += elapsed;
         if (stableElapsedMs >= darkWakeStabilityMs) {
           releaseScheduler();
           return;
@@ -159,7 +176,7 @@ export function createWakeCoordinator(options: WakeCoordinatorOptions) {
       lostResumeTimer = undefined;
       if (disposed) return;
       // On macOS, never let the lost-resume fallback wake schedules while the screen is locked (e.g. lid closed).
-      if (platform === 'darwin' && screenLocked) {
+      if (platform === 'darwin' && isCurrentlyScreenLocked()) {
         lostResumeDeferredWhileLocked = true;
         return;
       }
@@ -182,7 +199,7 @@ export function createWakeCoordinator(options: WakeCoordinatorOptions) {
       consecutiveOnline = options.isOnline() ? consecutiveOnline + 1 : 0;
       if (consecutiveOnline >= requiredOnlineReads || now() >= deadline) {
         pollTimer = undefined;
-        if (platform === 'darwin' && screenLocked) {
+        if (platform === 'darwin' && isCurrentlyScreenLocked()) {
           if (hasSplitHooks) {
             options.onNetworkResume?.();
           }
@@ -235,6 +252,8 @@ export function createDesktopWakeCoordinator(deps: {
         diagnostics: { markSuspended(): void; markResumed(): void };
         pause(): void;
         resume(): void;
+        resumeNetwork?(): void;
+        resumeScheduler?(): void;
         onChannelsSystemResume(): void;
         onNetworkOnlineResume(): void;
         updates: { onSystemResume(): void };
@@ -245,6 +264,7 @@ export function createDesktopWakeCoordinator(deps: {
   syncTrayState: () => void;
   isOnline: () => boolean;
   getSystemIdleTimeSec: () => number;
+  isScreenLocked?: () => boolean;
   platform?: NodeJS.Platform;
 }): WakeCoordinator {
   return createWakeCoordinator({
@@ -268,18 +288,27 @@ export function createDesktopWakeCoordinator(deps: {
     onNetworkResume: () => {
       const host = deps.getHost();
       deps.resetModelProxyCache();
-      host?.onNetworkOnlineResume();
+      if (host?.resumeNetwork) {
+        host.resumeNetwork();
+      } else {
+        host?.onNetworkOnlineResume();
+      }
       host?.updates.onSystemResume();
       void deps.getRemoteClients()?.onSystemResume();
     },
     onSchedulerResume: () => {
       const host = deps.getHost();
       host?.diagnostics.markResumed();
-      host?.resume();
+      if (host?.resumeScheduler) {
+        host.resumeScheduler();
+      } else {
+        host?.resume();
+      }
       deps.syncTrayState();
     },
     isOnline: deps.isOnline,
     platform: deps.platform ?? process.platform,
     getSystemIdleTimeSec: deps.getSystemIdleTimeSec,
+    isScreenLocked: deps.isScreenLocked,
   });
 }

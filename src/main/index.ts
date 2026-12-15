@@ -1060,6 +1060,13 @@ async function startDesktopApp() {
     syncTrayState,
     isOnline: () => net.isOnline(),
     getSystemIdleTimeSec: () => powerMonitor.getSystemIdleTime(),
+    isScreenLocked: () => {
+      try {
+        return powerMonitor.getSystemIdleState(1) === 'locked';
+      } catch {
+        return false;
+      }
+    },
   });
 
   app.on('child-process-gone', (_event, details) => {

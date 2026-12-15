@@ -1241,6 +1241,11 @@ export function createChannels(
         weixinRuntimeStore.deleteChannelState(channel.id);
         weixinMediaCache.purgeChannel(channel.id);
       }
+      for (const root of store.list<{ id: string; channelId?: string }>(STORE_TABLES.channel_thread_roots)) {
+        if (root.channelId === channel.id || root.id.startsWith(`${channel.id}:`)) {
+          store.remove(STORE_TABLES.channel_thread_roots, root.id);
+        }
+      }
       store.remove(table, channel.id);
       secretCache.delete(channel.id);
       if (channel.secretRef) await secrets?.remove(channel.secretRef).catch(() => {});

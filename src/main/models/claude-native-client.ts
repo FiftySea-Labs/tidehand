@@ -189,6 +189,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let child: ChildProcess | undefined;
   let closing = false;
   let closed = false;
+  let stopRequested = false;
   let sessionId: string | undefined;
   let streamedText = '';
   let turnStreamed = false;
@@ -232,6 +233,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (method === 'ready') return { ok: true };
       if (method === 'start') {
         activePromptMode = 'run';
+        stopRequested = false;
         modelStep = 'idle';
         stepHasToolUse = false;
         turnFinishing = false;
@@ -240,6 +242,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (method === 'compact') {
         activePromptMode = 'compact';
+        stopRequested = false;
         modelStep = 'idle';
         stepHasToolUse = false;
         turnFinishing = false;
@@ -339,6 +342,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   }
 
   function stopActiveChild() {
+    stopRequested = true;
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = true;
@@ -723,11 +727,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       modelStep = 'idle';
       stepHasToolUse = false;
       turnFinishing = true;
+      pendingToolInputs.clear();
+      pendingRequestKind.clear();
       if (!completedEmitted && !closing) {
         completedEmitted = true;
-        client.notify?.({ type: 'failed', error: error.message });
+        if (stopRequested) {
+          client.notify?.({ type: 'ended', stopped: true });
+        } else {
+          client.notify?.({ type: 'failed', error: error.message });
+        }
       }
-      client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
+      if (!stopRequested) {
+        client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
+      }
     });
 
     proc.once('close', (code, signal) => {
@@ -737,24 +749,31 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       turnFinishing = true;
       currentMessageUsage = undefined;
       currentMessageId = undefined;
+      pendingToolInputs.clear();
+      pendingRequestKind.clear();
       if (!completedEmitted && !closing) {
         completedEmitted = true;
-        const stderrText = stderrChunks.join('').trim();
-        if ((code !== null && code !== 0) || Boolean(signal)) {
-          client.notify?.({
-            type: 'failed',
-            error: formatChildTerminationError(code, signal, stderrText),
-            ...(signal ? { signal } : {}),
-            ...(code !== null ? { exitCode: code } : {}),
-          });
+        if (stopRequested) {
+          client.notify?.({ type: 'ended', stopped: true });
         } else {
-          client.notify?.({ type: 'ended' });
+          const stderrText = stderrChunks.join('').trim();
+          if ((code !== null && code !== 0) || Boolean(signal)) {
+            client.notify?.({
+              type: 'failed',
+              error: formatChildTerminationError(code, signal, stderrText),
+              ...(signal ? { signal } : {}),
+              ...(code !== null ? { exitCode: code } : {}),
+            });
+          } else {
+            client.notify?.({ type: 'ended' });
+          }
         }
       }
     });
   }
 
   async function startNativeTurn(params: Data) {
+    stopRequested = false;
     streamedText = '';
     turnStreamed = false;
     anyStreamed = false;
@@ -768,6 +787,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     turnFinishing = false;
     currentMessageUsage = undefined;
     currentMessageId = undefined;
+    pendingToolInputs.clear();
+    pendingRequestKind.clear();
     activeCompactContext = str(params.compactContext)?.trim();
     sessionId = str(params.resume);
 
@@ -879,6 +900,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   }
 
   async function startNativeCompact(params: Data) {
+    stopRequested = false;
     streamedText = '';
     turnStreamed = false;
     anyStreamed = false;
@@ -892,6 +914,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     turnFinishing = false;
     currentMessageUsage = undefined;
     currentMessageId = undefined;
+    pendingToolInputs.clear();
+    pendingRequestKind.clear();
     activeCompactContext = undefined;
     sessionId = str(params.resume);
 

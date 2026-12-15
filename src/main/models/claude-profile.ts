@@ -233,26 +233,40 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
 
       let lineIdx = 0;
       let lineStartOffset = 0;
-      let carry: Buffer = Buffer.alloc(0);
+      let carryParts: Buffer[] = [];
+      let carryLen = 0;
 
       const stream = readFd.createReadStream({ highWaterMark: JSONL_STREAM_CHUNK_BYTES, autoClose: false });
       for await (const rawChunk of stream) {
         const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-        const buf = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
         let pos = 0;
         let nlIdx: number;
-        while ((nlIdx = buf.indexOf(0x0a, pos)) !== -1) {
-          const slice = buf.subarray(pos, nlIdx + 1);
-          const lineEndOffset = lineStartOffset + slice.length;
-          processLine(lineIdx, lineStartOffset, lineEndOffset, slice);
+        while ((nlIdx = chunk.indexOf(0x0a, pos)) !== -1) {
+          const segment = chunk.subarray(pos, nlIdx + 1);
+          let lineBuf: Buffer;
+          if (carryParts.length > 0) {
+            carryParts.push(segment);
+            lineBuf = Buffer.concat(carryParts, carryLen + segment.length);
+            carryParts = [];
+            carryLen = 0;
+          } else {
+            lineBuf = segment;
+          }
+          const lineEndOffset = lineStartOffset + lineBuf.length;
+          processLine(lineIdx, lineStartOffset, lineEndOffset, lineBuf);
           lineIdx += 1;
           lineStartOffset = lineEndOffset;
           pos = nlIdx + 1;
         }
-        carry = pos < buf.length ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0);
+        if (pos < chunk.length) {
+          const tail = Buffer.from(chunk.subarray(pos));
+          carryParts.push(tail);
+          carryLen += tail.length;
+        }
       }
-      if (carry.length > 0) {
-        processLine(lineIdx, lineStartOffset, lineStartOffset + carry.length, carry);
+      if (carryParts.length > 0) {
+        const finalBuf = carryParts.length === 1 ? carryParts[0]! : Buffer.concat(carryParts, carryLen);
+        processLine(lineIdx, lineStartOffset, lineStartOffset + finalBuf.length, finalBuf);
       }
     } catch (error) {
       return {

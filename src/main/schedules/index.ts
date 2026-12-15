@@ -100,61 +100,86 @@ function detectUnattendedBlockReason(run: Run): string | undefined {
   return undefined;
 }
 
-function collapseOfflineMissedSlots(
-  rule: Rule,
+export function collapseOfflineMissedSlots(
+  rule: Timing,
   firstPoint: TimePoint,
   timestamp: number,
   cold: boolean,
 ): { missedCount: number; lastMissedPoint: TimePoint; nextValidPoint: TimePoint | undefined } {
   const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
   const missBefore = cold ? timestamp - coldGraceWindow : timestamp - tolerance;
-  const fixedStepMs =
-    rule.frequency === 'interval'
-      ? (rule.intervalMinutes ?? 60) * 60_000
-      : rule.frequency === 'hourly'
-        ? 60 * 60_000
-        : rule.frequency === 'daily'
-          ? oneDay
-          : rule.frequency === 'weekly'
-            ? 7 * oneDay
-            : undefined;
 
-  if (fixedStepMs !== undefined && missBefore > firstPoint.at) {
-    const steps = Math.max(0, Math.floor((missBefore - 1 - firstPoint.at) / fixedStepMs));
-    const missedCount = steps + 1;
-    const lastMissedAt = firstPoint.at + steps * fixedStepMs;
-    const lastMissedPoint: TimePoint =
-      steps === 0
-        ? firstPoint
-        : {
-            at: lastMissedAt,
-            scheduledForUtc: lastMissedAt,
-            nominalLocal: formatNominalLocal(lastMissedAt, rule.timeZone),
-          };
-    const nextValidPoint = nextPoint(rule, lastMissedAt);
-    return { missedCount, lastMissedPoint, nextValidPoint };
+  // Fixed UTC millisecond stepping is strictly valid for `interval` rules only.
+  // Calendar frequencies (`hourly`, `daily`, `weekly`, etc.) must step via timezone-aware
+  // `nextPoint` so spring/fall DST transitions never fabricate ghost slots or drift.
+  if (rule.frequency === 'interval') {
+    const fixedStepMs = (rule.intervalMinutes ?? 60) * 60_000;
+    if (missBefore > firstPoint.at) {
+      const steps = Math.max(0, Math.floor((missBefore - 1 - firstPoint.at) / fixedStepMs));
+      const missedCount = steps + 1;
+      const lastMissedAt = firstPoint.at + steps * fixedStepMs;
+      const lastMissedPoint: TimePoint =
+        steps === 0
+          ? firstPoint
+          : {
+              at: lastMissedAt,
+              scheduledForUtc: lastMissedAt,
+              nominalLocal: formatNominalLocal(lastMissedAt, rule.timeZone),
+            };
+      const nextValidPoint = nextPoint(rule, lastMissedAt);
+      return { missedCount, lastMissedPoint, nextValidPoint };
+    }
+    return {
+      missedCount: 1,
+      lastMissedPoint: firstPoint,
+      nextValidPoint: nextPoint(rule, firstPoint.at),
+    };
   }
 
-  // Bounded walk for non-fixed-step calendars (weekdays, monthly, cron) with O(1) tail jump.
+  // Timezone- and DST-aware walk for all calendar frequencies (`hourly`, `daily`,
+  // `weekdays`, `weekly`, `monthly`, `cron`) with a bounded real-slot tail jump.
   let missedCount = 1;
   let lastMissedPoint = firstPoint;
   let cursor = nextPoint(rule, firstPoint.at);
-  const MAX_COUNT_STEPS = 256;
-  while (cursor && cursor.at < missBefore && missedCount < MAX_COUNT_STEPS) {
-    lastMissedPoint = cursor;
-    missedCount += 1;
+  const MAX_COUNT_STEPS = 512;
+  let walked = 0;
+  while (cursor && cursor.at < missBefore && walked < MAX_COUNT_STEPS) {
+    if (cursor.scheduledForUtc !== undefined) {
+      lastMissedPoint = cursor;
+      missedCount += 1;
+    }
+    walked += 1;
     cursor = nextPoint(rule, cursor.at);
   }
   if (cursor && cursor.at < missBefore) {
-    const jumped = nextPoint(rule, missBefore - 1);
+    const lookbackMs =
+      rule.frequency === 'hourly'
+        ? 3 * 60 * 60_000
+        : rule.frequency === 'daily'
+          ? 3 * oneDay
+          : rule.frequency === 'weekdays'
+            ? 5 * oneDay
+            : rule.frequency === 'weekly'
+              ? 10 * oneDay
+              : rule.frequency === 'monthly'
+                ? 35 * oneDay
+                : 3 * oneDay;
+    const probeAfter = Math.max(lastMissedPoint.at, missBefore - lookbackMs);
+    let tailCursor = nextPoint(rule, probeAfter);
+    let tailLastMissed = lastMissedPoint;
+    let tailWalked = 0;
+    while (tailCursor && tailCursor.at < missBefore && tailWalked < MAX_COUNT_STEPS) {
+      if (tailCursor.scheduledForUtc !== undefined) {
+        tailLastMissed = tailCursor;
+      }
+      tailWalked += 1;
+      tailCursor = nextPoint(rule, tailCursor.at);
+    }
+    const nextValidPoint = tailCursor && tailCursor.at >= missBefore ? tailCursor : nextPoint(rule, missBefore - 1);
     return {
       missedCount,
-      lastMissedPoint: {
-        at: missBefore - 1,
-        scheduledForUtc: missBefore - 1,
-        nominalLocal: formatNominalLocal(missBefore - 1, rule.timeZone),
-      },
-      nextValidPoint: jumped,
+      lastMissedPoint: tailLastMissed,
+      nextValidPoint,
     };
   }
   return { missedCount, lastMissedPoint, nextValidPoint: cursor };
@@ -266,9 +291,12 @@ export function createScheduler(
     const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : undefined;
     if (input.mode === 'bot' && (!instruction || instruction.length > 16_000))
       throw new HostError('MISSING_SCHEDULE_INSTRUCTION');
-    const selection = object(input.modelOverride);
+    let selection = object(input.modelOverride) as ModelSelection | undefined;
     if (selection && !['direct', 'modelRoute', 'providerRoute'].includes(String(selection.kind))) {
       throw new HostError('INVALID_MODEL_SELECTION');
+    }
+    if (selection?.effort?.trim().toLowerCase() === 'persistent') {
+      selection = { ...selection, effort: 'xhigh' };
     }
     const preRunGuard =
       input.mode === 'bot' && input.preRunGuard !== undefined
@@ -317,6 +345,7 @@ export function createScheduler(
       });
       channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
     }
+    const enabled = input.enabled !== false;
     return {
       id,
       name,
@@ -330,14 +359,23 @@ export function createScheduler(
       sessionId,
       instruction,
       input: input.mode === 'flow' ? (object(input.input) ?? {}) : undefined,
-      enabled: input.enabled !== false,
+      enabled,
+      ...(!enabled && previous?.autoPausedAt !== undefined
+        ? {
+            autoPausedAt: previous.autoPausedAt,
+            ...(previous.autoPausedReason ? { autoPausedReason: previous.autoPausedReason } : {}),
+            ...(previous.consecutiveUnattendedBlocks !== undefined
+              ? { consecutiveUnattendedBlocks: previous.consecutiveUnattendedBlocks }
+              : {}),
+          }
+        : {}),
       catchUp: input.catchUp === true && timing.frequency === 'once',
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...(preRunGuard && preRunGuard.mode !== 'none' ? { preRunGuard } : {}),
       ...(silentByDefault ? { silentByDefault: true } : {}),
       ...(urgent ? { urgent: true } : {}),
       ...(channelDelivery ? { channelDelivery } : {}),
-      modelOverride: selection as ModelSelection | undefined,
+      modelOverride: selection,
       ...timing,
     };
   }

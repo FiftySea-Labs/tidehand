@@ -34,8 +34,10 @@ import { createInboxTranslator, summarizeAttention } from './inbox-attention-sum
 import { resolveRunEntity } from './inbox-entity-resolver';
 import {
   buildFlowSwitchOfferItem,
+  collectAutoPausedScheduleItems,
   collectGroupAndScheduleRunFailures,
   extractRunGuardrailSignals,
+  type AutoPausedScheduleRow,
 } from './inbox-group-and-flow-failures';
 import {
   boundInboxDetailText,
@@ -138,12 +140,7 @@ type ScheduleOccurrenceRow = Item & {
   runId?: string;
 };
 
-type ScheduleRow = Item & {
-  name?: string;
-  mode?: 'bot' | 'flow';
-  targetId?: string;
-  enabled?: boolean;
-};
+type ScheduleRow = AutoPausedScheduleRow;
 
 type MessageRow = Item & {
   botId: string;
@@ -667,8 +664,10 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Recent missed/blocked schedule occurrences (last 24h, deduplicated per schedule)
+    // Auto-paused schedules (paused after consecutive unattended blocks) and recent missed/blocked occurrences
     const scheduleMap = new Map(ctx.store.list<ScheduleRow>('schedules').map((s) => [s.id, s]));
+    items.push(...collectAutoPausedScheduleItems(ctx, scheduleMap.values()));
+
     const latestBadOcc = new Map<string, ScheduleOccurrenceRow>();
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
     for (const occ of ctx.store.list<ScheduleOccurrenceRow>('schedule_occurrences')) {

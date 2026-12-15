@@ -747,14 +747,25 @@ export async function evaluateCheckScriptGuard(params: CheckScriptGuardParams): 
     });
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrBytes >= MAX_CHECK_SCRIPT_STDERR_BYTES) return;
-      const remaining = MAX_CHECK_SCRIPT_STDERR_BYTES - stderrBytes;
-      if (chunk.length > remaining) {
-        stderrChunks.push(chunk.subarray(0, remaining));
-        stderrBytes += remaining;
-      } else {
-        stderrChunks.push(chunk);
-        stderrBytes += chunk.length;
+      if (chunk.length === 0) return;
+      if (chunk.length >= MAX_CHECK_SCRIPT_STDERR_BYTES) {
+        stderrChunks.length = 0;
+        stderrChunks.push(chunk.subarray(chunk.length - MAX_CHECK_SCRIPT_STDERR_BYTES));
+        stderrBytes = MAX_CHECK_SCRIPT_STDERR_BYTES;
+        return;
+      }
+      stderrChunks.push(chunk);
+      stderrBytes += chunk.length;
+      while (stderrBytes > MAX_CHECK_SCRIPT_STDERR_BYTES && stderrChunks.length > 0) {
+        const excess = stderrBytes - MAX_CHECK_SCRIPT_STDERR_BYTES;
+        const head = stderrChunks[0]!;
+        if (head.length <= excess) {
+          stderrChunks.shift();
+          stderrBytes -= head.length;
+        } else {
+          stderrChunks[0] = head.subarray(excess);
+          stderrBytes -= excess;
+        }
       }
     });
 

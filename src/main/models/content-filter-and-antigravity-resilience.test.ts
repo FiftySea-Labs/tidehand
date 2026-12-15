@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { Execution, Run } from '../../shared/host';
 import { openWorkspace } from '../storage/sqlite';
-import { classifyAntigravityError } from './antigravity';
+import { classifyAntigravityError, createAntigravity, isAntigravityTransientInvalidArgument } from './antigravity';
 import { dispatch } from './dispatch';
 import { resolve, TABLE } from './routes';
+import { getRefusalCooldownCandidates, recordCandidateFailure } from './strategy';
 import { computeSwitchOffer } from './switch-offer';
 import {
   isContentFilteredErrorMessage,
@@ -372,6 +373,126 @@ test('Two consecutive MODEL_NOT_FOUND failures on a route candidate trigger cool
       ['ag-2'],
       'after 2 consecutive MODEL_NOT_FOUND refusals, candidate must be in cooldown and skipped on next turn',
     );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M2: Antigravity classifies overflow, content filter, and permanent MIME/param errors ahead of transient 400', () => {
+  const overflowMsg =
+    'HTTP 400 INVALID_ARGUMENT: Request contains an invalid argument. maximum context length exceeded';
+  assert.equal(isAntigravityTransientInvalidArgument(overflowMsg), false);
+  assert.equal(classifyAntigravityError(overflowMsg), 'MODEL_CONTEXT_OVERFLOW');
+
+  const contentFilterMsg = 'HTTP 400 INVALID_ARGUMENT: Request contains an invalid argument. PROHIBITED_CONTENT';
+  assert.equal(isAntigravityTransientInvalidArgument(contentFilterMsg), false);
+  assert.equal(classifyAntigravityError(contentFilterMsg), 'MODEL_CONTENT_FILTERED');
+
+  const mimeMsg = 'HTTP 400 INVALID_ARGUMENT: Request contains an invalid argument. Unsupported MIME type image/tiff';
+  assert.equal(isAntigravityTransientInvalidArgument(mimeMsg), false);
+  assert.equal(classifyAntigravityError(mimeMsg), 'MODEL_PROVIDER_FAILED');
+
+  const paramMsg = 'HTTP 400 INVALID_ARGUMENT: Request contains an invalid argument. invalid parameter temperature';
+  assert.equal(isAntigravityTransientInvalidArgument(paramMsg), false);
+  assert.equal(classifyAntigravityError(paramMsg), 'MODEL_PROVIDER_FAILED');
+});
+
+test('M2: Antigravity inner + outer dispatch retry caps total attempts on one candidate (never 6x) and single refusal strike decays after 30m', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-m2-retry-and-decay-'));
+  const store = openWorkspace(dir);
+  try {
+    // Part A: Refusal strike decay after 30 minutes
+    const t0 = 1_700_000_000_000;
+    recordCandidateFailure(store, 'cand-decay', t0, { refusal: true });
+    assert.equal(getRefusalCooldownCandidates(store, t0 + 1_000).has('cand-decay'), false);
+    // 31 minutes later (> 30m decay window): 1st strike has expired, so a 2nd isolated refusal must NOT trigger cooldown
+    recordCandidateFailure(store, 'cand-decay', t0 + 31 * 60_000, { refusal: true });
+    assert.equal(
+      getRefusalCooldownCandidates(store, t0 + 31 * 60_000 + 1_000).has('cand-decay'),
+      false,
+      'single refusal strike must decay after 30m without triggering cooldown',
+    );
+    // Another refusal 5 minutes later (within 30m) MUST trigger cooldown
+    recordCandidateFailure(store, 'cand-decay', t0 + 36 * 60_000, { refusal: true });
+    assert.equal(
+      getRefusalCooldownCandidates(store, t0 + 36 * 60_000 + 1_000).has('cand-decay'),
+      true,
+      'two refusals within 30m must enter cooldown',
+    );
+
+    // Part B: Combined inner + outer retry cap on MODEL_UPSTREAM_TEMPORARY (retriesExhausted prevents 6x multiplication)
+    const conn: Connection = {
+      id: 'ag-cap-1',
+      version: 1,
+      name: 'AG Cap',
+      kind: 'antigravity',
+      authMode: 'api-key',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const model: Model = {
+      id: 'm-ag-cap-1',
+      connectionId: 'ag-cap-1',
+      identityEpoch: 1,
+      modelId: 'gemini-3-pro-high',
+      modelKey: 'antigravity/gemini-3-pro-high',
+      name: 'Gemini 3 Pro',
+      source: 'catalog',
+      available: true,
+      verified: true,
+      tools: true,
+      efforts: [],
+    };
+    store.put(TABLE.connection, conn);
+    store.put(TABLE.model, model);
+
+    // Simulate a runtime whose internal evict+retry ran once (2 attempts total) and tags retriesExhausted: true
+    let outerCalls = 0;
+    const antigravityWrapped = {
+      tools: true,
+      run: async (input: RuntimeInput) => {
+        outerCalls += 1;
+        input.sent();
+        throw new RunError('MODEL_UPSTREAM_TEMPORARY', 'unexecuted', true, {
+          protocolMessage: 'HTTP 400 INVALID_ARGUMENT: Request contains an invalid argument.',
+          retriesExhausted: true,
+        });
+      },
+    };
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'gemini-key', set: async () => {}, remove: async () => {} },
+        { antigravity: antigravityWrapped } as unknown as Parameters<typeof dispatch>[2],
+        {
+          run: makeRun('run-ag-cap'),
+          prepared: {
+            messages: [{ role: 'user', content: 'hi' }],
+            selection: { kind: 'direct', connectionId: 'ag-cap-1', modelId: 'gemini-3-pro-high' },
+            sessionMode: 'new_ephemeral',
+            tools: [],
+          },
+          signal: new AbortController().signal,
+          attempt: () => `att-${outerCalls + 1}`,
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'deny' }),
+        } satisfies Execution,
+      ),
+      /MODEL_UPSTREAM_TEMPORARY/,
+    );
+    assert.equal(
+      outerCalls,
+      1,
+      'dispatch must not multiply retries when antigravity already exhausted its internal retry',
+    );
+    // Confirm createAntigravity still constructs cleanly
+    assert.equal(typeof createAntigravity, 'function');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { Domains, Run, RunRequest } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { createWakeCoordinator } from '../desktop/wake-coordinator';
+import { createDesktopWakeCoordinator, createWakeCoordinator } from '../desktop/wake-coordinator';
+import { createUnifiedInbox } from '../domains/inbox';
 import { openWorkspace } from '../storage/sqlite';
-import { createScheduler } from './index';
+import { collapseOfflineMissedSlots, createScheduler } from './index';
 import { listUnifiedScheduleOccurrences, type ScheduleOccurrence } from './occurrence-history';
 
 function makeMinimalRuntime(store: ReturnType<typeof openWorkspace>) {
@@ -346,6 +347,273 @@ test('2 consecutive unattended-blocked scheduled runs auto-pause rule and reset 
     assert.equal(reenabled.consecutiveUnattendedBlocks, undefined);
     assert.equal(reenabled.autoPausedAt, undefined);
     assert.equal(reenabled.autoPausedReason, undefined);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('B3: macOS Dark Wake gate detects initial locked state, resets on wall-clock jump while monotonic freezes, and splits resumeNetwork/resumeScheduler', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    // 1. Initial locked state via isScreenLocked() (without lock-screen event) + wall-clock jump while monotonic stays steady
+    let locked = true;
+    let nowMs = 1_000_000;
+    let monoMs = 1_000_000;
+    let networkResumed = 0;
+    let schedulerResumed = 0;
+
+    const coord = createWakeCoordinator({
+      onPause: () => {},
+      onResume: () => {},
+      onNetworkResume: () => {
+        networkResumed += 1;
+      },
+      onSchedulerResume: () => {
+        schedulerResumed += 1;
+      },
+      isOnline: () => true,
+      platform: 'darwin',
+      isScreenLocked: () => locked,
+      getSystemIdleTimeSec: () => 300,
+      pollMs: 100,
+      requiredOnlineReads: 1,
+      lostResumeMs: 600_000,
+      now: () => nowMs,
+      monotonicNow: () => monoMs,
+    });
+
+    // App started while already locked: lostResumeTimer must NOT wake schedules
+    coord.suspend();
+    nowMs += 15 * 60_000;
+    monoMs += 15 * 60_000;
+    t.mock.timers.tick(15 * 60_000);
+    assert.equal(
+      schedulerResumed,
+      0,
+      'isScreenLocked() === true must gate lostResumeTimer even without lock-screen event',
+    );
+
+    // Dark Wake resume: network resumes, scheduler stays held
+    coord.resume();
+    assert.equal(networkResumed, 1);
+    assert.equal(schedulerResumed, 0);
+
+    // Advance 60s smoothly
+    for (let i = 0; i < 60; i += 1) {
+      nowMs += 1_000;
+      monoMs += 1_000;
+      t.mock.timers.tick(1_000);
+    }
+    assert.equal(schedulerResumed, 0);
+
+    // Simulate macOS sleep-back: performance.now() freezes (+1s), Date.now() jumps (+60s)
+    nowMs += 60_000;
+    monoMs += 1_000;
+    t.mock.timers.tick(1_000);
+
+    // Advance another 80s (total 140s elapsed, but only 80s since wall-clock jump) -> MUST still be held!
+    for (let i = 0; i < 80; i += 1) {
+      nowMs += 1_000;
+      monoMs += 1_000;
+      t.mock.timers.tick(1_000);
+    }
+    assert.equal(
+      schedulerResumed,
+      0,
+      'wall-clock jump > 3s while monotonic clock froze must reset 120s stability timer',
+    );
+
+    // Screen unlocks via probe -> next tick releases scheduler immediately
+    locked = false;
+    nowMs += 1_000;
+    monoMs += 1_000;
+    t.mock.timers.tick(1_000);
+    assert.equal(schedulerResumed, 1, 'clearing isScreenLocked() must release scheduler');
+    coord.dispose();
+
+    // 2. createDesktopWakeCoordinator invokes host.resumeNetwork() during Dark Wake and host.resumeScheduler() on unlock
+    const calls: string[] = [];
+    const desktopCoord = createDesktopWakeCoordinator({
+      getHost: () => ({
+        diagnostics: {
+          markSuspended: () => calls.push('diag:suspend'),
+          markResumed: () => calls.push('diag:resume'),
+        },
+        pause: () => calls.push('host:pause'),
+        resume: () => calls.push('host:resume'),
+        resumeNetwork: () => calls.push('host:resumeNetwork'),
+        resumeScheduler: () => calls.push('host:resumeScheduler'),
+        onChannelsSystemResume: () => calls.push('host:channels'),
+        onNetworkOnlineResume: () => calls.push('host:networkOnline'),
+        updates: { onSystemResume: () => calls.push('updates:resume') },
+      }),
+      getRemoteClients: () => ({
+        onSystemSuspend: async () => {
+          calls.push('remote:suspend');
+        },
+        onSystemResume: async () => {
+          calls.push('remote:resume');
+        },
+      }),
+      resetModelProxyCache: () => {},
+      syncTrayState: () => {},
+      isOnline: () => true,
+      getSystemIdleTimeSec: () => 500,
+      isScreenLocked: () => true,
+      platform: 'darwin',
+    });
+
+    desktopCoord.suspend();
+    calls.length = 0;
+    desktopCoord.resume();
+    t.mock.timers.tick(2_500);
+    assert.ok(calls.includes('host:resumeNetwork'), 'Dark Wake must invoke host.resumeNetwork()');
+    assert.equal(calls.includes('host:resumeScheduler'), false, 'Dark Wake must NOT invoke host.resumeScheduler()');
+    assert.equal(calls.includes('host:resume'), false, 'Dark Wake must NOT invoke full host.resume()');
+
+    desktopCoord.unlockScreen();
+    assert.ok(calls.includes('host:resumeScheduler'), 'unlockScreen must invoke host.resumeScheduler()');
+    desktopCoord.dispose();
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test('B4: collapseOfflineMissedSlots preserves calendar wall-clock times across America/New_York spring & fall DST transitions', () => {
+  // 1. Fall-back DST (2026-11-01, 25h day: EDT -4 -> EST -5)
+  // Daily 09:00 America/New_York: 2026-10-31 09:00 EDT = 13:00Z; 2026-11-01 09:00 EST = 14:00Z.
+  // Wake at 2026-11-01 08:30 EST (13:30Z) — BEFORE the 09:00 EST slot!
+  {
+    const rule = {
+      frequency: 'daily' as const,
+      time: '09:00',
+      timeZone: 'America/New_York',
+    };
+    const oct31Utc = Date.UTC(2026, 9, 31, 13, 0, 0);
+    const firstPoint = { at: oct31Utc, scheduledForUtc: oct31Utc, nominalLocal: '2026-10-31T09:00' };
+    const wakeAt = Date.UTC(2026, 10, 1, 13, 30, 0); // 08:30 EST
+    const res = collapseOfflineMissedSlots(rule, firstPoint, wakeAt, false);
+    assert.equal(res.missedCount, 1, 'must not fabricate a ghost 08:00 EST slot on fall-back day');
+    assert.equal(res.lastMissedPoint.nominalLocal, '2026-10-31T09:00');
+    assert.equal(res.nextValidPoint?.nominalLocal, '2026-11-01T09:00');
+    assert.equal(res.nextValidPoint?.scheduledForUtc, Date.UTC(2026, 10, 1, 14, 0, 0));
+    assert.ok((res.nextValidPoint?.at ?? 0) >= wakeAt - 90_000, 'nextValidPoint.at must be >= missBefore');
+  }
+
+  // 2. Spring-forward DST (2026-03-08, 23h day: EST -5 -> EDT -4)
+  // Daily 09:00 America/New_York: 2026-03-07 09:00 EST = 14:00Z; 2026-03-08 09:00 EDT = 13:00Z.
+  // Wake at 2026-03-08 09:30 EDT (13:30Z) — AFTER the 09:00 EDT slot!
+  {
+    const rule = {
+      frequency: 'daily' as const,
+      time: '09:00',
+      timeZone: 'America/New_York',
+    };
+    const mar7Utc = Date.UTC(2026, 2, 7, 14, 0, 0);
+    const firstPoint = { at: mar7Utc, scheduledForUtc: mar7Utc, nominalLocal: '2026-03-07T09:00' };
+    const wakeAt = Date.UTC(2026, 2, 8, 13, 30, 0); // 09:30 EDT
+    const res = collapseOfflineMissedSlots(rule, firstPoint, wakeAt, false);
+    assert.equal(res.missedCount, 2, 'must count both Mar 7 09:00 EST and Mar 8 09:00 EDT across 23h spring-forward');
+    assert.equal(res.lastMissedPoint.nominalLocal, '2026-03-08T09:00');
+    assert.equal(res.lastMissedPoint.scheduledForUtc, Date.UTC(2026, 2, 8, 13, 0, 0));
+    assert.equal(res.nextValidPoint?.nominalLocal, '2026-03-09T09:00');
+    assert.ok((res.nextValidPoint?.at ?? 0) >= wakeAt - 90_000, 'nextValidPoint.at must be >= missBefore');
+  }
+
+  // 3. Weekly across Spring-forward DST: 2026-03-01 09:00 EST (Sun) -> 2026-03-08 09:00 EDT (Sun) -> wake 09:30 EDT
+  {
+    const rule = {
+      frequency: 'weekly' as const,
+      weekday: 0,
+      time: '09:00',
+      timeZone: 'America/New_York',
+    };
+    const mar1Utc = Date.UTC(2026, 2, 1, 14, 0, 0);
+    const firstPoint = { at: mar1Utc, scheduledForUtc: mar1Utc, nominalLocal: '2026-03-01T09:00' };
+    const wakeAt = Date.UTC(2026, 2, 8, 13, 30, 0);
+    const res = collapseOfflineMissedSlots(rule, firstPoint, wakeAt, false);
+    assert.equal(res.missedCount, 2);
+    assert.equal(res.lastMissedPoint.nominalLocal, '2026-03-08T09:00');
+    assert.equal(res.nextValidPoint?.nominalLocal, '2026-03-15T09:00');
+    assert.ok((res.nextValidPoint?.at ?? 0) >= wakeAt - 90_000);
+  }
+});
+
+test('M3: Auto-paused schedule surfaces a Needs a fix item in Unified Inbox and clears when manually re-enabled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-autopause-inbox-'));
+  const store = openWorkspace(dir);
+  try {
+    store.put(STORE_TABLES.bots, { id: 'bot-inbox-1', name: 'Ops Monitor' });
+    const now = Date.UTC(2026, 11, 14, 15, 0, 0);
+    const { runtime } = makeMinimalRuntime(store);
+    const domains = makeMinimalDomains(store);
+    const scheduler = createScheduler(
+      store,
+      runtime as unknown as Parameters<typeof createScheduler>[1],
+      domains,
+      () => now,
+    );
+    const inbox = createUnifiedInbox({ store, now: () => now });
+
+    const saved = (await scheduler.handlers['schedules.save']!({
+      name: 'Hourly Health Check',
+      owner: { kind: 'bot', id: 'bot-inbox-1' },
+      mode: 'bot',
+      targetId: 'bot-inbox-1',
+      instruction: 'Check services',
+      timeZone: 'UTC',
+      frequency: 'hourly',
+      minute: 0,
+    })) as { id: string; version: number };
+
+    const makeBlockedRun = (runId: string): Run => ({
+      id: runId,
+      status: 'failed',
+      lastSeq: 1,
+      createdAt: now,
+      endedAt: now + 500,
+      text: '',
+      error: 'UNATTENDED_APPROVAL_REQUIRED',
+      request: {
+        requestId: `req-${runId}`,
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'bot-inbox-1' },
+        target: { sessionId: 'sess-1' },
+        origin: { scheduleId: saved.id, scheduleVersion: saved.version },
+        input: {},
+      },
+    });
+
+    scheduler.onRunSettled(makeBlockedRun('run-ap-1'));
+    assert.equal(
+      inbox.collectSnapshot().items.some((item) => item.payload.kind === 'schedule_auto_paused'),
+      false,
+      'single unattended block must not yet produce auto-paused Inbox item',
+    );
+
+    scheduler.onRunSettled(makeBlockedRun('run-ap-2'));
+    const snapAfterPause = inbox.collectSnapshot();
+    const pauseItem = snapAfterPause.items.find((item) => item.payload.kind === 'schedule_auto_paused');
+    assert.ok(pauseItem, 'auto-paused schedule must surface in Unified Inbox');
+    assert.equal(pauseItem.kind, 'schedule_or_watcher_paused');
+    assert.equal(pauseItem.group, 'fix', 'auto-paused schedule must appear under Needs a fix');
+    assert.equal(pauseItem.payload.scheduleId, saved.id);
+    assert.match(pauseItem.summary, /UNATTENDED_APPROVAL_REQUIRED/);
+
+    // Manually re-enabling clears the Inbox item automatically
+    const updated = store.get<{ id: string; version: number }>(STORE_TABLES.schedules, saved.id)!;
+    await scheduler.handlers['schedules.setEnabled']!({
+      id: saved.id,
+      expectedVersion: updated.version,
+      enabled: true,
+    });
+    const snapAfterResume = inbox.collectSnapshot();
+    assert.equal(
+      snapAfterResume.items.some((item) => item.payload.kind === 'schedule_auto_paused'),
+      false,
+      're-enabling schedule must clear auto-paused Inbox item',
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

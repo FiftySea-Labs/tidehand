@@ -6,9 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import type { Data } from '../../shared/host';
+import type { Data, Run, RunUsage } from '../../shared/host';
+import { createLiveRunUsageTracker } from '../runtime/live-run-usage';
+import { openWorkspace } from '../storage/sqlite';
+import { aggregateRunUsageReceipts, recordRunUsageReceipt } from '../usage/receipts';
+import { createClaude } from './claude';
 import { createNativeClaudeClient } from './claude-native-client';
 import type { ChildProcesses } from './process';
+import { RunError, type Connection } from './types';
 
 function createFakeChildProcess() {
   const proc = new EventEmitter() as EventEmitter & {
@@ -220,6 +225,354 @@ test('Claude native client merges late message_delta cache usage and reports SIG
         events.some((e) => e.type === 'ended'),
         false,
         'SIGKILL must not emit silent ended event',
+      );
+      client.close();
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('B1: Claude deduplicates assistant + message_delta usage for the same msgId without double-billing while preserving late cache', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-b1-dedup-'));
+  const store = openWorkspace(workDir);
+  try {
+    const { proc, emitStdout, processes } = createFakeChildProcess();
+    const claude = createClaude(processes, workDir, undefined, async () => '/usr/bin/claude');
+    const conn: Connection = {
+      id: 'conn-claude-b1',
+      version: 1,
+      name: 'Claude API',
+      kind: 'claude',
+      executable: '/usr/bin/claude',
+      authMode: 'api-key',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const runRecord: Run = {
+      id: 'run-b1-1',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+      request: {
+        requestId: 'req-b1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: {},
+      },
+    };
+    const liveTracker = createLiveRunUsageTracker({
+      getRun: () => runRecord,
+      isTerminal: () => false,
+      now: Date.now,
+      emitUsageChange: () => {},
+    });
+    const reportedMeta: Array<{ mode?: string; receiptId?: string; usage: RunUsage }> = [];
+
+    const runPromise = claude.run({
+      connection: conn,
+      modelId: 'claude-sonnet-5',
+      credentials: { apiKey: 'sk-ant-test' },
+      messages: [{ role: 'user', content: 'Check usage' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      reportUsage: (usage, meta) => {
+        reportedMeta.push({ mode: meta?.mode, receiptId: meta?.receiptId, usage });
+        liveTracker.record(runRecord.id, usage, meta?.mode ?? 'cumulative', meta?.receiptId);
+        recordRunUsageReceipt(store.db, {
+          runId: runRecord.id,
+          settlementId: 'settle-1',
+          receiptId: meta?.receiptId ?? 'fallback',
+          mode: meta?.mode,
+          usage,
+          recordedAt: Date.now(),
+        });
+      },
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Message 1: `assistant` emits 0 cache, then `message_delta` emits late 12_000 cache read + 800 cache write
+    emitStdout({
+      type: 'stream_event',
+      event: {
+        type: 'message_start',
+        message: {
+          id: 'msg_dup_1',
+          usage: { input_tokens: 500, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      },
+    });
+    emitStdout({
+      type: 'assistant',
+      message: {
+        id: 'msg_dup_1',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Step 1' }],
+        usage: { input_tokens: 500, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    });
+    emitStdout({
+      type: 'stream_event',
+      event: {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use' },
+        usage: {
+          input_tokens: 0,
+          output_tokens: 120,
+          cache_read_input_tokens: 12_000,
+          cache_creation_input_tokens: 800,
+        },
+      },
+    });
+
+    // Message 2 (distinct msgId): must still accumulate on top of Message 1
+    emitStdout({
+      type: 'stream_event',
+      event: {
+        type: 'message_start',
+        message: {
+          id: 'msg_dup_2',
+          usage: {
+            input_tokens: 300,
+            output_tokens: 1,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      },
+    });
+    emitStdout({
+      type: 'stream_event',
+      event: {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 0, output_tokens: 50, cache_read_input_tokens: 2_000, cache_creation_input_tokens: 0 },
+      },
+    });
+    emitStdout({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done',
+    });
+    proc.emit('close', 0, null);
+
+    await runPromise;
+
+    assert.ok(
+      reportedMeta.some((entry) => entry.mode === 'cumulative' && entry.receiptId === 'claude:msg:msg_dup_1'),
+      'msg_dup_1 usage must use stable cumulative receiptId claude:msg:<msgId>',
+    );
+
+    const dbTotals = aggregateRunUsageReceipts(store.db, runRecord.id);
+    assert.ok(dbTotals, 'SQLite usage receipts must aggregate cleanly');
+    assert.equal(dbTotals.inputTokens, 800, 'inputTokens must equal 500 + 300 (never double-counted)');
+    assert.equal(dbTotals.outputTokens, 170, 'outputTokens must equal 120 + 50 (never double-counted)');
+    assert.equal(dbTotals.cacheReadTokens, 14_000, 'late cacheReadTokens must equal 12000 + 2000');
+    assert.equal(dbTotals.cacheWriteTokens, 800, 'late cacheWriteTokens must equal 800');
+
+    const liveSnap = liveTracker.snapshot(runRecord.id);
+    assert.equal(liveSnap?.inputTokens, 800, 'live usage tracker must not double-count inputTokens');
+    assert.equal(liveSnap?.outputTokens, 170, 'live usage tracker must not double-count outputTokens');
+    assert.equal(liveSnap?.cacheReadTokens, 14_000, 'live usage tracker must retain late cacheReadTokens');
+  } finally {
+    store.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('B2: User abort/stop sending SIGTERM or SIGKILL settles as EXECUTION_CANCELLED instead of failed/OOM', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-b2-stop-'));
+  try {
+    for (const termSignal of ['SIGTERM', 'SIGKILL'] as const) {
+      const { proc, processes } = createFakeChildProcess();
+      proc.kill = () => {
+        setImmediate(() => proc.emit('close', null, termSignal));
+        return true;
+      };
+      const claude = createClaude(processes, workDir, undefined, async () => '/usr/bin/claude');
+      const ac = new AbortController();
+      const conn: Connection = {
+        id: `conn-claude-stop-${termSignal}`,
+        version: 1,
+        name: 'Claude Stop Test',
+        kind: 'claude',
+        executable: '/usr/bin/claude',
+        authMode: 'api-key',
+        enabled: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      };
+
+      const runPromise = claude.run({
+        connection: conn,
+        modelId: 'claude-sonnet-5',
+        credentials: { apiKey: 'sk-ant-test' },
+        messages: [{ role: 'user', content: 'Long running task' }],
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        signal: ac.signal,
+        sent: () => {
+          setTimeout(() => ac.abort(), 15);
+        },
+        accepted: () => {},
+        delta: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      });
+
+      await assert.rejects(
+        runPromise,
+        (err: unknown) => {
+          assert.ok(err instanceof RunError, `expected RunError on ${termSignal}, got ${String(err)}`);
+          assert.equal(err.code, 'EXECUTION_CANCELLED');
+          assert.equal(err.outcome, 'cancelled');
+          return true;
+        },
+        `aborting via ${termSignal} must settle as EXECUTION_CANCELLED`,
+      );
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('M5: createClaude wires isWaitingOnInteraction to native client and clears pendingRequestKind on child close', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-m5-interaction-'));
+  try {
+    // Part A: createClaude forwards isWaitingOnInteraction so steering omits priority:now while waiting
+    {
+      const { proc, writtenLines, emitStdout, processes } = createFakeChildProcess();
+      const claude = createClaude(processes, workDir, undefined, async () => '/usr/bin/claude');
+      let waiting = true;
+      let steerFn: ((msg: { role: 'user'; content: string }) => Promise<boolean>) | undefined;
+      const runPromise = claude.run({
+        connection: {
+          id: 'conn-claude-m5',
+          version: 1,
+          name: 'Claude M5',
+          kind: 'claude',
+          executable: '/usr/bin/claude',
+          authMode: 'api-key',
+          enabled: true,
+          identityEpoch: 1,
+          configStatus: 'passed',
+          catalogStatus: 'passed',
+          authStatus: 'passed',
+        },
+        modelId: 'claude-sonnet-5',
+        credentials: { apiKey: 'sk-ant-test' },
+        messages: [{ role: 'user', content: 'Wait for input' }],
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        signal: new AbortController().signal,
+        sent: () => {},
+        accepted: () => {},
+        delta: () => {},
+        isWaitingOnInteraction: () => waiting,
+        onSteerReady: (fn) => {
+          steerFn = fn;
+        },
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      });
+
+      await new Promise((r) => setTimeout(r, 30));
+      writtenLines.length = 0;
+
+      emitStdout({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg_m5', usage: { input_tokens: 50 } } },
+      });
+      emitStdout({
+        type: 'stream_event',
+        event: { type: 'content_block_start', content_block: { type: 'thinking' } },
+      });
+      await new Promise((r) => setImmediate(r));
+
+      assert.ok(steerFn, 'steer handler should be registered');
+      const ok1 = await steerFn!({ role: 'user', content: 'Queue gently while interaction open' });
+      assert.equal(ok1, true);
+      assert.equal(
+        writtenLines.at(-1)?.priority,
+        undefined,
+        'steer must omit priority:now when isWaitingOnInteraction() returns true',
+      );
+
+      waiting = false;
+      const ok2 = await steerFn!({ role: 'user', content: 'Now steer immediately' });
+      assert.equal(ok2, true);
+      assert.equal(
+        writtenLines.at(-1)?.priority,
+        'now',
+        'steer must restore priority:now once isWaitingOnInteraction() clears',
+      );
+
+      emitStdout({ type: 'result', subtype: 'success', is_error: false, result: 'Done' });
+      proc.emit('close', 0, null);
+      await runPromise;
+    }
+
+    // Part B: pendingRequestKind clears on unexpected close so subsequent turn does not stay stuck
+    {
+      const proc1 = createFakeChildProcess();
+      const proc2 = createFakeChildProcess();
+      let spawnCount = 0;
+      const processes = {
+        start: () => {
+          spawnCount += 1;
+          return (spawnCount === 1 ? proc1.proc : proc2.proc) as unknown as ChildProcessWithoutNullStreams;
+        },
+      } as unknown as ChildProcesses;
+      const client = createNativeClaudeClient({
+        processes,
+        binary: '/usr/bin/true',
+        defaultCwd: workDir,
+        workDir,
+        env: {},
+      });
+
+      await client.call('start', { prompt: 'First turn', nativeToolsEnabled: true });
+      proc1.emitStdout({
+        type: 'control_request',
+        request_id: 'req-stale-1',
+        request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } },
+      });
+      await new Promise((r) => setImmediate(r));
+      proc1.proc.emit('close', 1, null);
+      await new Promise((r) => setImmediate(r));
+
+      await client.call('start', { prompt: 'Second turn', nativeToolsEnabled: true });
+      proc2.writtenLines.length = 0;
+      proc2.emitStdout({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg_2', usage: { input_tokens: 10 } } },
+      });
+      proc2.emitStdout({
+        type: 'stream_event',
+        event: { type: 'content_block_start', content_block: { type: 'thinking' } },
+      });
+      await new Promise((r) => setImmediate(r));
+      const steered = await client.call('steer', { prompt: 'Fresh turn steer' });
+      assert.equal(steered.ok, true);
+      assert.equal(
+        proc2.writtenLines.at(-1)?.priority,
+        'now',
+        'pendingRequestKind cleared on previous child close must not suppress priority:now on next turn',
       );
       client.close();
     }

@@ -49,6 +49,7 @@ export function parseChannelDmPurposeRef(
   const rest = purposeRef.slice(dmIdx + dmMarker.length).trim();
   if (!channelId || !rest) return undefined;
   const colonIdx = rest.indexOf(':');
+  if (colonIdx === 0) return undefined;
   if (colonIdx > 0) {
     const chatId = rest.slice(0, colonIdx).trim();
     const threadId = rest.slice(colonIdx + 1).trim();

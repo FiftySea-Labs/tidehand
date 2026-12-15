@@ -20,6 +20,7 @@ import type { ResolveRuntime } from './runtimes/manager';
 import { buildModelProxyEnv } from './proxy-env';
 import { executablePath, processEnv, ProtocolClient, ProtocolError, workspace, type ChildProcesses } from './process';
 import {
+  isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
@@ -166,10 +167,18 @@ function withGoogleAccountChooser(rawUrl: string): string | undefined {
   return url.toString();
 }
 
+const PERMANENT_INVALID_ARGUMENT_RE =
+  /\b(?:fieldViolations?|badRequest|invalid\s+(?:field|parameter|param|mime|media|image|audio|video|file|schema|json|tool|function)|unsupported\s+(?:mime|media|content|file|format|type)|mime[_ -]?type|must\s+be|cannot\s+be\s+(?:empty|null)|missing\s+required|contents\[\d+\]|parts\[\d+\]|tools\[\d+\]|functionDeclarations?)\b/iu;
+
 export function isAntigravityTransientInvalidArgument(message: string): boolean {
   if (!/\bINVALID_ARGUMENT\b/iu.test(message)) return false;
   if (!/Request contains an invalid argument\.?/iu.test(message)) return false;
-  if (/\b(?:fieldViolations?|badRequest|invalid\s+field|must\s+be|contents\[\d+\]|parts\[\d+\])\b/iu.test(message)) {
+  if (
+    isContextOverflowErrorMessage(message) ||
+    isContentFilteredErrorMessage(message) ||
+    isRefusedSessionMessage(message) ||
+    PERMANENT_INVALID_ARGUMENT_RE.test(message)
+  ) {
     return false;
   }
   return true;
@@ -202,6 +211,15 @@ export function classifyAntigravityError(message: string, code?: number): string
   ) {
     return 'MODEL_RATE_LIMITED';
   }
+  if (isContextOverflowErrorMessage(message)) {
+    return 'MODEL_CONTEXT_OVERFLOW';
+  }
+  if (isContentFilteredErrorMessage(message)) {
+    return 'MODEL_CONTENT_FILTERED';
+  }
+  if (isRefusedSessionMessage(message)) {
+    return 'MODEL_SESSION_REFUSED';
+  }
   if (isAntigravityEvictAndRetryError(message)) {
     return 'MODEL_UPSTREAM_TEMPORARY';
   }
@@ -211,12 +229,6 @@ export function classifyAntigravityError(message: string, code?: number): string
     )
   ) {
     return 'MODEL_NOT_FOUND';
-  }
-  if (isContextOverflowErrorMessage(message)) {
-    return 'MODEL_CONTEXT_OVERFLOW';
-  }
-  if (isRefusedSessionMessage(message)) {
-    return 'MODEL_SESSION_REFUSED';
   }
   if (
     /\b(?:network issue connecting to the server|connection reset by peer|unexpected EOF|forcibly closed by the remote host|ECONNRESET|ETIMEDOUT)\b/iu.test(
@@ -834,7 +846,9 @@ export function createAntigravity(
         },
       };
 
-      const MAX_TRANSIENT_EVICT_RETRIES = 2;
+      // Cap to 1 fresh-session retry (2 total attempts on the same candidate) and signal
+      // `retriesExhausted` to dispatch so outer retry does not multiply total attempts.
+      const MAX_TRANSIENT_EVICT_RETRIES = 1;
       for (let retryAttempt = 0; ; retryAttempt += 1) {
         hadSideEffect = false;
         let shouldEvictAndRetry = false;
@@ -915,10 +929,6 @@ export function createAntigravity(
                 if (error instanceof RunError) return error;
                 if (error instanceof ProtocolError) {
                   const detail = error.protocolMessage ?? error.message;
-                  if (detail && isAntigravityEvictAndRetryError(detail)) {
-                    pool.evictConnection(input.connection.id);
-                    shouldEvictAndRetry = true;
-                  }
                   const code = classifyAntigravityError(detail, error.protocolCode);
                   if (code === 'MODEL_CONTEXT_OVERFLOW') {
                     return new RunError(code, 'unexecuted', true, {
@@ -926,10 +936,20 @@ export function createAntigravity(
                       ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
                     });
                   }
+                  if (code === 'MODEL_CONTENT_FILTERED') {
+                    return new RunError(code, 'failed', false, {
+                      reason: 'CONTENT_FILTERED',
+                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                    });
+                  }
                   if (code === 'MODEL_SESSION_REFUSED') {
                     return new RunError(code, 'unexecuted', true);
                   }
                   if (code === 'MODEL_UPSTREAM_TEMPORARY') {
+                    if (detail && isAntigravityEvictAndRetryError(detail)) {
+                      pool.evictConnection(input.connection.id);
+                      shouldEvictAndRetry = true;
+                    }
                     return new RunError(
                       code,
                       hadSideEffect ? 'failed' : 'unexecuted',
@@ -959,11 +979,26 @@ export function createAntigravity(
                   return new RunError(error.code, 'failed', false);
                 }
                 const fallbackDetail = error instanceof Error ? error.message : String(error ?? '');
-                if (fallbackDetail && isAntigravityEvictAndRetryError(fallbackDetail)) {
-                  pool.evictConnection(input.connection.id);
-                  shouldEvictAndRetry = true;
+                const fallbackCode = fallbackDetail
+                  ? classifyAntigravityError(fallbackDetail)
+                  : 'MODEL_PROVIDER_FAILED';
+                if (fallbackCode === 'MODEL_CONTEXT_OVERFLOW') {
+                  return new RunError(fallbackCode, 'unexecuted', true, {
+                    reason: 'CONTEXT_LENGTH_EXCEEDED',
+                    protocolMessage: redactText(fallbackDetail, { maxLength: 512 }),
+                  });
                 }
-                if (fallbackDetail && classifyAntigravityError(fallbackDetail) === 'MODEL_UPSTREAM_TEMPORARY') {
+                if (fallbackCode === 'MODEL_CONTENT_FILTERED') {
+                  return new RunError(fallbackCode, 'failed', false, {
+                    reason: 'CONTENT_FILTERED',
+                    protocolMessage: redactText(fallbackDetail, { maxLength: 512 }),
+                  });
+                }
+                if (fallbackCode === 'MODEL_UPSTREAM_TEMPORARY') {
+                  if (isAntigravityEvictAndRetryError(fallbackDetail)) {
+                    pool.evictConnection(input.connection.id);
+                    shouldEvictAndRetry = true;
+                  }
                   return new RunError(
                     'MODEL_UPSTREAM_TEMPORARY',
                     hadSideEffect ? 'failed' : 'unexecuted',
@@ -997,6 +1032,12 @@ export function createAntigravity(
           ) {
             pool.evictConnection(input.connection.id);
             continue;
+          }
+          if (shouldEvictAndRetry && retryAttempt >= MAX_TRANSIENT_EVICT_RETRIES && err instanceof RunError) {
+            throw new RunError(err.code, err.outcome, err.retryable, {
+              ...(err.details ?? {}),
+              retriesExhausted: true,
+            });
           }
           throw err;
         }

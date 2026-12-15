@@ -741,7 +741,10 @@ export class FeishuChannelDriver implements ChannelDriver {
     replyToMessageId?: string,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
-    const parts = chunkChannelText(text, { maxUtf8Bytes: FEISHU_TEXT_MAX_UTF8_BYTES });
+    const parts = chunkChannelText(text, {
+      maxUtf8Bytes: FEISHU_TEXT_MAX_UTF8_BYTES,
+      maxJsonBytes: FEISHU_TEXT_MAX_UTF8_BYTES - 16,
+    });
     const chunks = parts.length > 0 ? parts : [text];
     let lastId: string | undefined;
     for (const chunk of chunks) {
@@ -871,17 +874,19 @@ export class FeishuChannelDriver implements ChannelDriver {
     );
   }
 
-  async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
-    if (!this.client) throw new HostError('CHANNEL_NOT_CONNECTED');
-    const sent = await this.client.im.v1.message.create({
-      params: { receive_id_type: 'chat_id' },
-      data: {
-        receive_id: chatId,
-        msg_type: 'interactive',
-        content: buildFeishuApprovalCardJson(spec),
-      },
-    });
-    const messageId = sent?.data?.message_id;
+  async sendApprovalCard(
+    chatId: string,
+    spec: ApprovalCardSpec,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }> {
+    const sent = await this.sendFeishuMessage(
+      chatId,
+      'interactive',
+      buildFeishuApprovalCardJson(spec),
+      undefined,
+      options?.threadId,
+    );
+    const messageId = sent.messageId;
     if (messageId) this.cardSpecs.set(messageId, spec);
     return { messageId };
   }

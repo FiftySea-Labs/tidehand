@@ -16,7 +16,9 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { renderSystemSegments } from '../context/segments';
 import { computeSessionPromptCacheKey } from '../context/session-keys';
 import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
+import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { unwrapDeferredToolCall } from '../tools/redaction';
+import { clampAutomatedPersistentEffort } from './codex-effort';
 import type { ToolExecutionProfile } from './execution-profile';
 import {
   applyCliWorkspaceInstructionDedupe,
@@ -694,6 +696,18 @@ const CONNECTION_REJECTING_ERROR_CODES = new Set([
   'MODEL_ACCESS_REVOKED',
 ]);
 
+export function shouldRetryUpstreamTemporary(
+  effectiveCode: string,
+  outcome: string | undefined,
+  error: unknown,
+  retried: ReadonlySet<string>,
+  candidateKey: string,
+): boolean {
+  if (effectiveCode !== 'MODEL_UPSTREAM_TEMPORARY' || outcome !== 'unexecuted') return false;
+  if (error instanceof HostError && error.details?.retriesExhausted === true) return false;
+  return !retried.has(candidateKey);
+}
+
 export function isConnectionRejectingErrorCode(code: string): boolean {
   return code.startsWith('MODEL_RUNTIME_') || CONNECTION_REJECTING_ERROR_CODES.has(code);
 }
@@ -819,6 +833,7 @@ export function buildDispatchAttemptRecord(params: {
  * and route-binding metadata for a dispatch attempt.
  */
 export function resolveAttemptEffortAndRouting(params: {
+  run?: Run;
   selection: ModelSelection;
   candidate: Candidate;
   snapshot: ReturnType<typeof resolve>;
@@ -838,7 +853,17 @@ export function resolveAttemptEffortAndRouting(params: {
     params.persistedEffort,
     params.model.overrides?.defaultEffort,
   ].filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
-  const effort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const rawEffort = effortChain.find((tier) => params.model.efforts.includes(tier));
+  const disallowPersistent =
+    params.run !== undefined &&
+    (params.run.request.executor.kind === 'flow' ||
+      isUnattendedFailClosedRun(params.run) ||
+      params.run.request.trigger === 'follow_up' ||
+      params.run.request.trigger === 'memory_review' ||
+      params.run.request.trigger === 'memory_curation' ||
+      params.run.request.trigger === 'flow_retrospective' ||
+      params.run.request.trigger === 'flow_builder');
+  const effort = disallowPersistent ? clampAutomatedPersistentEffort(rawEffort, params.model.efforts) : rawEffort;
   const fastTier = params.selection.fast ? params.model.fastTier : undefined;
   const routing =
     params.snapshot.route && params.snapshot.effective
