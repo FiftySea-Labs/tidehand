@@ -338,6 +338,29 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
       },
     );
   } catch (error) {
+    if (error instanceof HostError && error.code === 'MCP_RESULT_UNKNOWN') {
+      const latestFound = mcp.find(name) ?? found;
+      const readOnlySafeNow =
+        isReadOnlyMcp &&
+        isReadOnlySafeMcpTool(latestFound.tool.name, latestFound.tool.annotations) &&
+        latestFound.tool.riskEscalated !== true;
+      if (readOnlySafeNow) {
+        // Read-only MCP inspection cannot produce unverified external writes; avoid
+        // permanently tainting the entire run attempt as `unknown`.
+        const { needsVerification: _drop, ...safeDetails } = (error.details ?? {}) as Data & {
+          needsVerification?: unknown;
+        };
+        const mappedCode =
+          safeDetails.rpcCode !== undefined || typeof safeDetails.status === 'number'
+            ? 'MCP_TOOL_ERROR'
+            : 'MCP_TIMEOUT';
+        throw new HostError(mappedCode, {
+          toolName: latestFound.tool.name,
+          serverName: latestFound.server.name,
+          ...safeDetails,
+        });
+      }
+    }
     if (error instanceof HostError && (error.code === 'MCP_AUTH_REQUIRED' || error.code === 'MCP_AUTH_EXPIRED')) {
       const authRecord = mcp.recordAuthRequired?.(found.server.id, error.code, execution.run.id) ?? {
         serverId: found.server.id,

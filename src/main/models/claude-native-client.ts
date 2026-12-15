@@ -504,6 +504,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           const startMsg = record(event.message);
           currentMessageId = str(startMsg.id);
           currentMessageUsage = mergeAnthropicStreamUsage(undefined, startMsg.usage);
+          client.notify?.({ type: 'assistant_turn_start' });
           return;
         }
         if (event.type === 'message_delta') {

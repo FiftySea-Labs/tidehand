@@ -1,16 +1,83 @@
-import type { Data, Run, RunRequest } from '../../shared/host';
+import type { Data, Run, RunRequest, RunStep } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactText } from '../diagnostics/redact';
 import type { WorkspaceStore } from '../storage/sqlite';
 
 export const STALE_RESTORE_QUEUE_MS = 60 * 60_000;
 
+function collectUnknownSteps(run: Run | undefined, store?: WorkspaceStore): RunStep[] {
+  const inlineUnknown = (run?.steps ?? []).filter((step) => step.status === 'unknown');
+  if (inlineUnknown.length > 0 || !run || !store?.db) {
+    return inlineUnknown;
+  }
+  const rows = store.db
+    .prepare(
+      `SELECT payload FROM run_events
+       WHERE run_id = ? AND type = 'tool_end'
+       ORDER BY seq ASC`,
+    )
+    .all(run.id) as Array<{ payload: unknown }>;
+  if (rows.length === 0) return [];
+  const latestById = new Map<string, RunStep>();
+  const orderedIds: string[] = [];
+  for (const row of rows) {
+    if (typeof row.payload !== 'string') continue;
+    let payload: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.payload);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const id =
+      typeof payload.stepId === 'string' && payload.stepId
+        ? payload.stepId
+        : typeof payload.id === 'string' && payload.id
+          ? payload.id
+          : '';
+    if (!id) continue;
+    if (!latestById.has(id)) orderedIds.push(id);
+    const status =
+      payload.status === 'confirmed' || payload.status === 'failed' || payload.status === 'unknown'
+        ? payload.status
+        : 'running';
+    const name = typeof payload.name === 'string' && payload.name ? payload.name : 'tool';
+    const label =
+      typeof payload.label === 'string' && payload.label
+        ? payload.label
+        : typeof payload.title === 'string' && payload.title
+          ? payload.title
+          : name;
+    latestById.set(id, {
+      id,
+      kind: payload.kind === 'child_run' || payload.kind === 'memory' ? payload.kind : 'tool',
+      name,
+      label,
+      status,
+      startedAt:
+        typeof payload.startedAt === 'number' && Number.isFinite(payload.startedAt)
+          ? payload.startedAt
+          : (run.startedAt ?? run.createdAt),
+      ...(typeof payload.endedAt === 'number' && Number.isFinite(payload.endedAt) ? { endedAt: payload.endedAt } : {}),
+      ...(typeof payload.error === 'string' && payload.error ? { error: payload.error } : {}),
+    });
+  }
+  const out: RunStep[] = [];
+  for (const id of orderedIds) {
+    const step = latestById.get(id);
+    if (step?.status === 'unknown') out.push(step);
+  }
+  return out;
+}
+
 export function buildInDoubtSettlementPatch(
   run: Run | undefined,
   endedAt: number,
   buildTiming: (runNow: Run, endedAt: number) => Run['timing'],
+  options?: { store?: WorkspaceStore },
 ): Partial<Run> {
-  const unknownSteps = (run?.steps ?? []).filter((step) => step.status === 'unknown');
+  const unknownSteps = collectUnknownSteps(run, options?.store);
   const rawReason =
     unknownSteps.length > 0
       ? `Unverified tool step(s): ${unknownSteps

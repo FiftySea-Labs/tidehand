@@ -19,8 +19,8 @@ Production failure forensics on desktop `v0.1.8` identified four interacting run
 
 ### 2. Model-Turn-Scoped Contract Error Batching
 
-- `RuntimeObservationEvent` adds `{ readonly kind: 'assistant_turn_start' }`.
-- `pi` emits `{ kind: 'assistant_turn_start' }` on each assistant `message_start` (and other harness adapters can emit it whenever a new assistant turn begins).
+- `RuntimeObservationEvent` adds `{ readonly kind: 'assistant_turn_start'; readonly authoritative?: boolean }`.
+- `pi` and `claude` emit authoritative `{ kind: 'assistant_turn_start' }` on each assistant `message_start`; ACP (`AcpUpdateTranslator`) emits soft `{ kind: 'assistant_turn_start', authoritative: false }` on non-empty thought/message transitions paired with bounded fast-burst wave coalescing (see `docs/readonly-mcp-unknown-and-acp-turn-boundary-fix.md`).
 - In `AttemptGuards`:
   - Once a pinned root scope observes `assistant_turn_start`, `createAttemptGuards` records `rootTurnBoundaryDriven` and `rootModelTurnSeq` (inherited by lazily created `NATIVE_ROOT_SCOPE_ID` as well) and uses `turn:${modelTurnSeq}` instead of `wave:${waveBatchSeq}` so sequential or fast-failing tool calls emitted inside the same assistant response deduplicate to at most 1 contract strike per model turn.
   - Across 3 consecutive distinct assistant turns repeating the same contract error without correction, `ToolLoopGuard` MUST still trip `MODEL_TOOL_LOOP_DETECTED` (`kind: 'contract', count: 3`).

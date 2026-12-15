@@ -88,6 +88,7 @@ export function isProvenPreExecutionToolError(error: unknown): boolean {
 }
 const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;
 const CODEX_BURST_REPEAT_GAP_MS = 2_000;
+const SAME_TURN_WAVE_COALESCE_MS = 250;
 const MAX_LOOP_MONITOR_SCOPES = 32;
 const ROOT_SCOPE_ID = '__root__';
 const NATIVE_ROOT_SCOPE_ID = '__native_root__';
@@ -99,6 +100,9 @@ interface ScopeLoopState {
   waveBatchSeq: number;
   modelTurnSeq: number;
   turnBoundaryDriven: boolean;
+  softTurnBoundaryDriven: boolean;
+  pendingWaveAdvance: boolean;
+  lastWaveEndedAt: number | null;
 }
 
 function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
@@ -244,9 +248,11 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       ? createAuxiliaryToolLoopReviewer(options.reviewerDeps)
       : undefined);
 
+  const now = options.now ?? (() => Date.now());
   const sharedReviewBudget = { used: 0 };
   const scopes = new Map<string, ScopeLoopState>();
   let rootTurnBoundaryDriven = false;
+  let rootSoftTurnBoundaryDriven = false;
   let rootModelTurnSeq = 0;
 
   const isPinnedScope = (id: string): boolean => id === ROOT_SCOPE_ID || id === NATIVE_ROOT_SCOPE_ID;
@@ -287,6 +293,9 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       waveBatchSeq: 0,
       modelTurnSeq: isPinnedScope(scopeId) ? rootModelTurnSeq : 0,
       turnBoundaryDriven: isPinnedScope(scopeId) ? rootTurnBoundaryDriven : false,
+      softTurnBoundaryDriven: isPinnedScope(scopeId) ? rootSoftTurnBoundaryDriven : false,
+      pendingWaveAdvance: false,
+      lastWaveEndedAt: null,
     };
     if (!isPinnedScope(scopeId) && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
       // Evict only the least-recently-used *idle* child scope so active subagents are never orphaned.
@@ -329,7 +338,16 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   ): void => {
     const state = getScopeState(scopeId);
     if (state.activeCallIds.size === 0) {
-      state.waveBatchSeq += 1;
+      const shouldAdvanceWave =
+        state.waveBatchSeq === 0 ||
+        !state.softTurnBoundaryDriven ||
+        state.pendingWaveAdvance ||
+        state.lastWaveEndedAt === null ||
+        now() - state.lastWaveEndedAt >= SAME_TURN_WAVE_COALESCE_MS;
+      if (shouldAdvanceWave) {
+        state.waveBatchSeq += 1;
+      }
+      state.pendingWaveAdvance = false;
     }
     state.activeCallIds.add(callId);
     allActiveCallIds.add(callId);
@@ -349,6 +367,9 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     const batchId = state.callBatchById.get(callId);
     state.callBatchById.delete(callId);
     state.activeCallIds.delete(callId);
+    if (state.activeCallIds.size === 0) {
+      state.lastWaveEndedAt = now();
+    }
     allActiveCallIds.delete(callId);
     watchdog.untrackActiveTool(callId);
     const verdict = state.monitor.onToolResult(callId, serializeToolOutputForGuard(output), isError, batchId);
@@ -478,12 +499,22 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       }
       if (event.kind === 'assistant_turn_start') {
         watchdog.noteActivity('assistant_turn_start');
+        const root = getScopeState(ROOT_SCOPE_ID);
+        const nativeRoot = scopes.get(NATIVE_ROOT_SCOPE_ID);
+        if (event.authoritative === false) {
+          rootSoftTurnBoundaryDriven = true;
+          root.softTurnBoundaryDriven = true;
+          root.pendingWaveAdvance = true;
+          if (nativeRoot) {
+            nativeRoot.softTurnBoundaryDriven = true;
+            nativeRoot.pendingWaveAdvance = true;
+          }
+          return;
+        }
         rootTurnBoundaryDriven = true;
         rootModelTurnSeq += 1;
-        const root = getScopeState(ROOT_SCOPE_ID);
         root.turnBoundaryDriven = true;
         root.modelTurnSeq = rootModelTurnSeq;
-        const nativeRoot = scopes.get(NATIVE_ROOT_SCOPE_ID);
         if (nativeRoot) {
           nativeRoot.turnBoundaryDriven = true;
           nativeRoot.modelTurnSeq = rootModelTurnSeq;

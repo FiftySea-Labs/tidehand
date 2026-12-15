@@ -56,8 +56,15 @@ export type RuntimeObservationEvent =
       readonly details?: OutputLimitDetails;
     }
   | {
-      /** Signals the start of a new assistant response turn so same-turn tool calls share one contract batch. */
+      /**
+       * Signals the start of a new assistant response turn so same-turn tool calls share one contract batch.
+       * - `authoritative !== false` (default): exact per-response boundary emitted on every assistant message
+       *   (including tool-only turns), such as Pi and Claude `message_start`.
+       * - `authoritative === false`: signal-assisted boundary (e.g. ACP thought/message transitions) that advances
+       *   the active wave and enables bounded same-turn fast-burst coalescing without disabling silent-turn detection.
+       */
       readonly kind: 'assistant_turn_start';
+      readonly authoritative?: boolean;
     };
 
 const CODEX_READONLY_NATIVE_TOOLS = new Set([

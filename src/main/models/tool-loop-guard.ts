@@ -432,6 +432,7 @@ export class ToolLoopGuard {
     };
 
     const contractCategory = isError && output !== null ? classifyToolContractError(output) : null;
+    let sameBatchContractDuplicate = false;
     if (toolResultBatchId !== undefined) {
       this.beginContractBatch(toolResultBatchId);
       if (contractCategory !== null && output !== null) {
@@ -463,6 +464,7 @@ export class ToolLoopGuard {
             hadStall: isStalled,
           });
         } else if (streak) {
+          sameBatchContractDuplicate = true;
           const batchEntry = this.activeBatchContractData.get(contractKey);
           if (batchEntry) {
             if (batchEntry.callFingerprints.size < MAX_TRACKED_CONTRACT_SIGNATURES) {
@@ -583,9 +585,13 @@ export class ToolLoopGuard {
       this.stableReadWindow = [];
     }
 
-    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true);
+    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, !sameBatchContractDuplicate);
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
+
+    if (sameBatchContractDuplicate) {
+      return { kind: 'ok' };
+    }
 
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       const repeatedInvalidArgs =

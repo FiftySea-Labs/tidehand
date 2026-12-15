@@ -322,11 +322,13 @@ export async function executeAcpTurn(
   });
   const turnLogContext = getLogContext();
   let bridgeCallsSinceLastRejection = 0;
+  let activeTranslator: AcpUpdateTranslator | undefined;
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
     holdTurnWait,
     async callTool(callId: string, name: string, args: Data, callOptions?: { signal?: AbortSignal }) {
+      activeTranslator?.noteToolActivity();
       const callSignal = callOptions?.signal;
       if (input.signal.aborted || callSignal?.aborted) {
         throw new HostError('EXECUTION_CANCELLED');
@@ -704,6 +706,7 @@ export async function executeAcpTurn(
         bridge,
       },
     );
+    activeTranslator = translator;
 
     activeClient.disconnect = complete.reject;
     activeClient.notify = (frame) => {
