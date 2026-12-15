@@ -133,6 +133,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.loadingRunDetails': '正在加载执行记录…',
   'mobile.bots.locationAttachedCity': '仅城市 · {label}',
   'mobile.bots.locationAttachedPrecise': '精确 · {label}',
+  'mobile.bots.locationOpenInMaps': '在地图中打开',
   'mobile.bots.locationDisabledInSettings': '已在设置中关闭定位共享',
   'mobile.bots.locationFailed': '暂时无法获取当前位置',
   'mobile.bots.locationShareCity': '发送城市位置',

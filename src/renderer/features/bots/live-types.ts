@@ -1,6 +1,6 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
-import type { MemoryReadReceipt, MessageTriggerMeta } from '@tidehand/remote-protocol';
+import type { MemoryReadReceipt, MessageTriggerMeta, MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
   A2uiSurfaceBlock,
@@ -129,6 +129,7 @@ export interface ConversationMessage {
   userMessageId?: string;
   steered?: boolean;
   attachments?: AttachmentMeta[];
+  location?: MobileLocationSnapshot;
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];

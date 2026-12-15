@@ -8,6 +8,8 @@
  * - Arbitrary URL schemes, shell commands, or unbounded payloads are rejected.
  */
 
+import { normalizeMobileLocationSnapshot, type MobileLocationSnapshot } from './mobile-context';
+
 export const MOBILE_ACTION_HANDOFF_CAPABILITY = 'mobile-action-handoff-v1';
 
 export const MAX_MOBILE_ACTIONS_PER_CARD = 4;
@@ -216,6 +218,43 @@ export function normalizeMobileActionCard(raw: unknown): MobileActionCardBlock |
 
 function encodeGeoLabel(value: string): string {
   return encodeURIComponent(value).replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+/**
+ * Converts a validated `MobileLocationSnapshot` into a safe `open_maps` action.
+ * City snapshots strictly omit coordinates; precise snapshots include validated
+ * latitude and longitude for exact navigation.
+ */
+export function buildOpenMapsActionForLocation(
+  rawLocation: MobileLocationSnapshot | null | undefined,
+  id = 'message-location',
+): MobileMapsAction | null {
+  const location = normalizeMobileLocationSnapshot(rawLocation);
+  if (!location) return null;
+  const safeId = SAFE_ACTION_ID_RE.test(id) ? id : 'message-location';
+  const query = cleanString(location.label, 200);
+  if (!query) return null;
+  const label = cleanString(location.label, 80) ?? query.slice(0, 80);
+  if (
+    location.precision === 'precise' &&
+    isBoundedCoord(location.latitude, -90, 90) &&
+    isBoundedCoord(location.longitude, -180, 180)
+  ) {
+    return {
+      id: safeId,
+      kind: 'open_maps',
+      label,
+      query,
+      latitude: location.latitude,
+      longitude: location.longitude,
+    };
+  }
+  return {
+    id: safeId,
+    kind: 'open_maps',
+    label,
+    query,
+  };
 }
 
 /**

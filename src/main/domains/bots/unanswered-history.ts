@@ -299,7 +299,12 @@ export function buildCoalescedBotHistory(params: {
     if (unansweredRun && message.seq > lastCompletedInteractiveSeq) {
       hasTrailingUnansweredTurns = true;
     }
-    const content = renderMentionDisplayText(message.text);
+    const rawContent = renderMentionDisplayText(message.text);
+    const content =
+      rawContent ||
+      (role === 'user' && message.location
+        ? `[Shared location (${message.location.precision}): ${message.location.label}]`
+        : '');
     let imageParts: PromptPart[] | undefined;
     if (role === 'user' && attachments && message.attachments?.length) {
       const imgIds = message.attachments

@@ -248,6 +248,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         isStreaming={props.isStreaming}
         hasBotAndSession={hasBotAndSession}
         onCopied={handleCopiedNotice}
+        onNotice={props.onNotice}
         onQuoteMessage={props.onQuoteMessage}
         onEditMessage={props.onEditMessage}
         onOpenMore={props.onOpenMessageMore}

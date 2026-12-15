@@ -284,7 +284,13 @@ export interface RemoteAppContextValue {
   retryOutboxMessage: (entryId: string) => Promise<void>;
   cancelOutboxMessage: (entryId: string) => Promise<void>;
   retryBotMessage: (botId: string, sessionId: string, messageId?: string, runId?: string) => Promise<void>;
-  editAndResendBotMessage: (botId: string, sessionId: string, messageId: string, text: string) => Promise<void>;
+  editAndResendBotMessage: (
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    text: string,
+    options?: { allowEmpty?: boolean },
+  ) => Promise<void>;
   steerOrQueueBotMessage: (
     botId: string,
     sessionId: string,

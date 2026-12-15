@@ -179,6 +179,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
         ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
         ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+        ...(msg.location && source.visibility !== 'shared' ? { location: msg.location } : {}),
         ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
         ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
         ...(msg.kind ? { kind: msg.kind } : {}),
@@ -280,6 +281,9 @@ export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: 
     lines.push(`## ${speaker} (${new Date(msg.createdAt).toLocaleString()})`, '');
     if (msg.attachments?.length) {
       lines.push(`*Attachments*: ${msg.attachments.map((a) => `\`${a.name}\``).join(', ')}`, '');
+    }
+    if (msg.location && session.visibility !== 'shared') {
+      lines.push(`*Location*: ${msg.location.label}`, '');
     }
     if (includeSteps && msg.runId) {
       const run = runs.get(msg.runId);
@@ -507,12 +511,17 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
         ? explicitContextRefs
         : sanitizeContextRefsInput(previousRun?.request.input?.contextRefs);
     const attachmentIds = normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? [];
-    if (!rawNextText && !attachmentIds.length && !effectiveContextRefs.length) {
+    const preservedLocation = session.visibility !== 'shared' ? targetUser.location : undefined;
+    if (!rawNextText && !attachmentIds.length && !effectiveContextRefs.length && !preservedLocation) {
       throw new HostError('INVALID_FIELD', { field: 'text' });
     }
     const nextText =
       rawNextText ??
-      (attachmentIds.length ? 'Please inspect the attached files.' : 'Please inspect the referenced context.');
+      (attachmentIds.length
+        ? 'Please inspect the attached files.'
+        : effectiveContextRefs.length
+          ? 'Please inspect the referenced context.'
+          : '');
 
     const { origin: editOrigin, policy: editPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
     const toRemove = messages.filter((msg) => msg.seq > targetUser.seq);
@@ -576,6 +585,9 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       nextTargetUser.attachments = boundAttachments;
     } else {
       delete nextTargetUser.attachments;
+    }
+    if (!preservedLocation) {
+      delete nextTargetUser.location;
     }
     store.put<Message>(STORE_TABLES.messages, nextTargetUser);
     bumpSessionHistoryEpoch(store, session, deps.now?.() ?? Date.now());

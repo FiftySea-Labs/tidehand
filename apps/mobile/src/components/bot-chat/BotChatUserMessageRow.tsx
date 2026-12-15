@@ -1,11 +1,14 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import {
   COLLAPSED_USER_LINES_MOBILE,
   LONG_USER_LINES_MOBILE,
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
+import { buildOpenMapsActionForLocation } from '@tidehand/remote-protocol';
+import { executeMobileHandoffAction } from '../../features/actions/mobileActionExecutor';
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
@@ -29,6 +32,7 @@ export interface BotChatUserMessageRowProps {
   isStreaming: boolean;
   hasBotAndSession: boolean;
   onCopied: () => void;
+  onNotice?: (text: string) => void;
   onQuoteMessage: (msg: MobileChatMessage) => void;
   onEditMessage: (msg: MobileChatMessage) => void;
   onOpenMore: (msg: MobileChatMessage) => void;
@@ -79,11 +83,32 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
   const onQuoteMessage = props.onQuoteMessage;
   const onEditMessage = props.onEditMessage;
   const onOpenMore = props.onOpenMore;
+  const onNotice = props.onNotice;
   const handleReplyPress = useCallback(() => onQuoteMessage(msg), [msg, onQuoteMessage]);
   const handleEditPress = useCallback(() => onEditMessage(msg), [msg, onEditMessage]);
   const handleMorePress = useCallback(() => onOpenMore(msg), [msg, onOpenMore]);
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
+  const location = msg.location;
+  const hasBubbleBody = Boolean(msg.attachments?.length || msg.text.trim().length > 0);
+  const locationLabel = location
+    ? tMobile(
+        language,
+        location.precision === 'precise' ? 'mobile.bots.locationAttachedPrecise' : 'mobile.bots.locationAttachedCity',
+        { label: location.label },
+      )
+    : '';
+  const handleOpenLocation = useCallback(() => {
+    if (!location || isShareSelecting) return;
+    const action = buildOpenMapsActionForLocation(location, `msg-loc-${msg.id}`);
+    if (!action) return;
+    void Haptics.selectionAsync().catch(() => {});
+    void executeMobileHandoffAction(action).then((res) => {
+      if (!res.ok) {
+        onNotice?.(tMobile(language, 'mobile.bots.mobileActionFailed'));
+      }
+    });
+  }, [isShareSelecting, language, location, msg.id, onNotice]);
   const canShareSelect =
     !msg.pending &&
     !msg.outboxEntryId &&
@@ -93,75 +118,133 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
   return (
     <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>
       <View style={styles.messageRow}>
-        <View style={styles.rowAlign}>
-          <View
-            style={[
-              styles.userBubble,
-              { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
-            ]}
-          >
-            {msg.attachments?.length ? (
-              <ChatAttachmentGallery
-                attachments={msg.attachments}
-                canDownload={props.allowDownloadAttach}
-                onResolveImageUri={props.onResolveImageUri}
-                onOpenAttachment={props.onOpenAttachment}
-              />
-            ) : null}
-            {msg.text.trim().length > 0 ? (
-              <>
-                <View style={styles.textWrap}>
-                  {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
-                    <Text
-                      pointerEvents="none"
-                      accessibilityElementsHidden
-                      importantForAccessibility="no-hide-descendants"
-                      numberOfLines={LONG_USER_LINES_MOBILE + 1}
-                      onTextLayout={(e) => {
-                        const count = e.nativeEvent.lines?.length ?? 0;
-                        if (count > 0) setMeasuredUserLines(count);
-                      }}
-                      style={[styles.measureText, { fontSize: theme.typography.base + 1 }]}
-                    >
-                      {plainUserText}
-                    </Text>
-                  ) : null}
-                  <MobileMentionText
-                    text={msg.text}
-                    selectable={!isUserCollapsed && !isShareSelecting}
-                    numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                    style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
-                  />
-                </View>
-                {canFoldUser && !isShareSelecting ? (
-                  <Pressable
-                    onPress={() => setUserExpanded((v) => !v)}
-                    hitSlop={6}
-                    style={[
-                      styles.foldPill,
-                      { borderColor: theme.colors.border, backgroundColor: theme.colors.raised },
-                    ]}
-                  >
-                    <Text
-                      style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
-                      numberOfLines={1}
-                    >
-                      {userExpanded
-                        ? tMobile(language, 'common.longMsg.collapse')
-                        : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-                    </Text>
-                    <Reicon
-                      name={userExpanded ? 'chevronUp' : 'chevronDown'}
-                      color={theme.colors.textSecondary}
-                      size={12}
-                      boxSize={14}
+        {hasBubbleBody ? (
+          <View style={styles.rowAlign}>
+            <View
+              style={[
+                styles.userBubble,
+                { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
+              ]}
+            >
+              {msg.attachments?.length ? (
+                <ChatAttachmentGallery
+                  attachments={msg.attachments}
+                  canDownload={props.allowDownloadAttach}
+                  onResolveImageUri={props.onResolveImageUri}
+                  onOpenAttachment={props.onOpenAttachment}
+                />
+              ) : null}
+              {msg.text.trim().length > 0 ? (
+                <>
+                  <View style={styles.textWrap}>
+                    {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
+                      <Text
+                        pointerEvents="none"
+                        accessibilityElementsHidden
+                        importantForAccessibility="no-hide-descendants"
+                        numberOfLines={LONG_USER_LINES_MOBILE + 1}
+                        onTextLayout={(e) => {
+                          const count = e.nativeEvent.lines?.length ?? 0;
+                          if (count > 0) setMeasuredUserLines(count);
+                        }}
+                        style={[styles.measureText, { fontSize: theme.typography.base + 1 }]}
+                      >
+                        {plainUserText}
+                      </Text>
+                    ) : null}
+                    <MobileMentionText
+                      text={msg.text}
+                      selectable={!isUserCollapsed && !isShareSelecting}
+                      numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                      style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
                     />
-                  </Pressable>
-                ) : null}
-              </>
-            ) : null}
+                  </View>
+                  {canFoldUser && !isShareSelecting ? (
+                    <Pressable
+                      onPress={() => setUserExpanded((v) => !v)}
+                      hitSlop={6}
+                      style={[
+                        styles.foldPill,
+                        { borderColor: theme.colors.border, backgroundColor: theme.colors.raised },
+                      ]}
+                    >
+                      <Text
+                        style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
+                        numberOfLines={1}
+                      >
+                        {userExpanded
+                          ? tMobile(language, 'common.longMsg.collapse')
+                          : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                      </Text>
+                      <Reicon
+                        name={userExpanded ? 'chevronUp' : 'chevronDown'}
+                        color={theme.colors.textSecondary}
+                        size={12}
+                        boxSize={14}
+                      />
+                    </Pressable>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
           </View>
-        </View>
+        ) : location ? (
+          <View style={styles.rowAlign}>
+            <Pressable
+              testID={`botUserLocationBubble.${msg.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`${locationLabel} · ${tMobile(language, 'mobile.bots.locationOpenInMaps')}`}
+              disabled={isShareSelecting}
+              onPress={handleOpenLocation}
+              style={({ pressed }) => [
+                styles.userBubble,
+                styles.locationOnlyBubble,
+                {
+                  backgroundColor: theme.colors.selected,
+                  borderRadius: 20,
+                  maxWidth: props.userBubbleMaxWidth,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              <Reicon name="mapPin" color={theme.colors.textSecondary} size={14} boxSize={16} />
+              <Text
+                style={{
+                  color: theme.colors.text,
+                  fontSize: theme.typography.base,
+                  lineHeight: 20,
+                  fontWeight: '500',
+                  flexShrink: 1,
+                }}
+                numberOfLines={2}
+              >
+                {locationLabel}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={12} boxSize={14} />
+            </Pressable>
+          </View>
+        ) : null}
+        {hasBubbleBody && location && !isShareSelecting ? (
+          <View style={styles.locationRowWrap}>
+            <Pressable
+              testID={`botUserLocationRow.${msg.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`${locationLabel} · ${tMobile(language, 'mobile.bots.locationOpenInMaps')}`}
+              hitSlop={6}
+              onPress={handleOpenLocation}
+              style={({ pressed }) => [
+                styles.locationRow,
+                { maxWidth: props.userBubbleMaxWidth, opacity: pressed ? 0.65 : 1 },
+              ]}
+            >
+              <Reicon name="mapPin" color={theme.colors.textSecondary} size={12} boxSize={14} />
+              <Text style={[styles.locationRowText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                {locationLabel}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={11} boxSize={12} />
+            </Pressable>
+          </View>
+        ) : null}
         {msg.outboxStatus ? (
           <OutboxMessageStatus
             message={msg}
@@ -174,7 +257,7 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
           <MessageActionBar
             actions={primaryActions}
             align="right"
-            rawText={msg.text}
+            rawText={msg.text.trim() ? msg.text : (location?.label ?? '')}
             language={language}
             testIDPrefix={`botUserAction.${msg.id}`}
             onCopied={props.onCopied}
@@ -197,6 +280,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 11,
     gap: 8,
+  },
+  locationOnlyBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  locationRowWrap: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginTop: 5,
+    paddingRight: 4,
+  },
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 20,
+    paddingVertical: 1,
+  },
+  locationRowText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '500',
+    flexShrink: 1,
   },
   textWrap: { position: 'relative' },
   measureText: {

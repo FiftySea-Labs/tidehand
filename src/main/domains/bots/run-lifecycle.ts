@@ -32,7 +32,7 @@ import { resolveEffectiveExecutorPolicy } from '../../policy/trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
-import { MAX_CONVERSATION_MESSAGE_CHARS, text } from '../common';
+import { text } from '../common';
 import {
   estimateTokens,
   latestCompaction,
@@ -41,11 +41,8 @@ import {
   resolveContextWindow,
   selectHistoryWithinBudget,
 } from '../context';
-import {
-  clearEphemeralRunClientContext,
-  formatMobileTurnContextLines,
-  getEphemeralRunClientContext,
-} from '../device-location-tool';
+import { clearEphemeralRunClientContext, getEphemeralRunClientContext } from '../device-location-tool';
+import { buildMobileTurnContextSection, resolveRunTurnInstruction } from './message-location';
 import { formatCheckScriptPromptBlock, recordGuardBaseline } from '../flow-guard';
 import { buildScheduleReportedFailurePatch, consumeScheduleFailureStage } from '../tools/flow-runtime-tools';
 import { localDateString, type Memory } from '../memory-model';
@@ -159,10 +156,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
     const input = run.request.input ?? {};
     const instruction = input.text ?? input.instruction ?? input.request;
-    let current =
-      typeof instruction === 'string'
-        ? renderMentionDisplayText(text(instruction, 'instruction', MAX_CONVERSATION_MESSAGE_CHARS))
-        : JSON.stringify(input);
+    let current = resolveRunTurnInstruction({
+      instruction,
+      input,
+      session,
+      ephemeralClientContext: getEphemeralRunClientContext(run.id),
+      store,
+    });
     if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
       current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
     }
@@ -586,10 +586,12 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ],
       });
     }
-    const mobileClientContext = getEphemeralRunClientContext(run.id);
-    if (mobileClientContext) {
-      turnContextSections.push({ kind: 'mobile_context', lines: formatMobileTurnContextLines(mobileClientContext) });
-    }
+    const mobileContextSection = buildMobileTurnContextSection({
+      session,
+      ephemeralClientContext: getEphemeralRunClientContext(run.id),
+      ownMessage,
+    });
+    if (mobileContextSection) turnContextSections.push(mobileContextSection);
     current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
 
     const allowHostAttachmentPaths = !isGroupChannel && !nonOwnerRun;

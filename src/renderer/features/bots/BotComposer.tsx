@@ -1008,7 +1008,7 @@ export function BotComposer(props: {
                   <Icon name="reply" size="sm" />
                   <span class="reply-quote-text">
                     <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
-                    {renderMentionDisplayText(reply().text).slice(0, 140)}
+                    {(renderMentionDisplayText(reply().text).trim() || reply().location?.label || '').slice(0, 140)}
                   </span>
                   <button
                     type="button"

@@ -8,6 +8,7 @@
  */
 
 import { parseMentionTokens, renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
+import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { Data, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import {
@@ -16,6 +17,7 @@ import {
   type AskUserDirectReplyResolution,
   type AskUserDirectReplyTarget,
 } from '../../runtime/attention';
+import { formatLocationDirectReplyAnnotation } from '../device-location-tool';
 import type { ConversationRequest } from './types';
 
 const MAX_DIRECT_REPLY_CHARS = 16_000;
@@ -27,6 +29,7 @@ export interface DirectReplyPayloadCheck {
   hasModelOverride?: boolean;
   isRetry?: boolean;
   contextRefs?: readonly StructuredContextRef[];
+  attachedLocation?: MobileLocationSnapshot;
 }
 
 /**
@@ -57,7 +60,9 @@ export function isEligibleDirectReplyPayload(payload: DirectReplyPayloadCheck): 
   if (payload.hasModelOverride) return false;
   if (hasNonInlineContextRefs(payload.rawText, payload.contextRefs)) return false;
   const raw = typeof payload.rawText === 'string' ? payload.rawText.trim() : '';
-  if (!raw) return false;
+  if (!raw) {
+    return Boolean(payload.attachedLocation);
+  }
   const rendered = renderMentionDisplayText(raw).trim();
   return rendered.length > 0 && rendered.length <= MAX_DIRECT_REPLY_CHARS;
 }
@@ -94,11 +99,16 @@ export function tryResolvePendingAskUserByMessage(
     requestId: string;
     messageId: string;
     rawText: string;
+    attachedLocation?: MobileLocationSnapshot;
     callerPrincipalId: string;
     callerOrigin?: Data;
   },
 ): AskUserDirectReplyResolution | undefined {
-  const renderedText = renderMentionDisplayText(params.rawText).trim();
+  const baseText = renderMentionDisplayText(params.rawText).trim();
+  const locationAnnotation = params.attachedLocation
+    ? formatLocationDirectReplyAnnotation(params.attachedLocation)
+    : '';
+  const renderedText = [baseText, locationAnnotation].filter(Boolean).join('\n\n').trim();
   if (!renderedText || renderedText.length > MAX_DIRECT_REPLY_CHARS) return undefined;
   return resolveAskUserByMessageForStore(store, {
     botId: params.botId,
@@ -108,7 +118,7 @@ export function tryResolvePendingAskUserByMessage(
     requestId: `direct-reply:${params.botId}:${params.requestId}`,
     messageId: params.messageId,
     renderedText,
-    rawText: params.rawText,
+    rawText: params.rawText || locationAnnotation,
   });
 }
 
@@ -135,6 +145,7 @@ export function tryHandleDirectReplyInSend(
     requestId: params.requestKey,
     messageId: directMessageId,
     rawText: params.messageText,
+    attachedLocation: params.attachedLocation,
     callerPrincipalId: params.callerPrincipalId,
     callerOrigin: params.callerOrigin,
   });
