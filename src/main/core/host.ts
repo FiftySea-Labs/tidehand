@@ -73,6 +73,7 @@ import {
   createHostRetentionPruner,
   createScheduleAutoPauseHandler,
   shouldEmitBotSessionsChangedForRunEvent,
+  shouldEmitGroupSessionsChangedForRunEvent,
   type RemoteDomainHooks,
 } from './host/remote-domain-hooks';
 import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
@@ -756,8 +757,10 @@ export function createCoreHost(
     }
     channels.onRunEvent(event, run);
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
-    if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
-      remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
+    if (run.request.trigger === 'group_message') {
+      if (run.request.target.groupChatId && shouldEmitGroupSessionsChangedForRunEvent(run, event.type)) {
+        remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
+      }
     } else if (shouldEmitBotSessionsChangedForRunEvent(run, event.type)) {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
       if (event.type === 'settled' && run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {

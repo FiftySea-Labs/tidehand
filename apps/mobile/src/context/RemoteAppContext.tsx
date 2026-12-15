@@ -477,6 +477,19 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [clearRunTarget, setProjectedGroupMessages, setProjectedSessionMessages],
   );
 
+  const deleteBatchedRun = useCallback((runId: string) => {
+    streamBatcherRef.current?.delete(runId);
+  }, []);
+
+  const reconcileActiveCaughtTerminalRun = useCallback(
+    (hostId: string, rpc: RemoteRpcClient, runId: string, caught: MobileActiveRunStream) => {
+      if (chatCtrlRef.current) {
+        reconcileCaughtTerminalRun(hostId, rpc, chatCtrlRef.current, flowCtrlRef.current, runId, caught);
+      }
+    },
+    [reconcileCaughtTerminalRun],
+  );
+
   const removeQueuedRun = useCallback((runId: string) => {
     setQueuedBySession((prev) => {
       let changed = false;
@@ -659,6 +672,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         workspaceCache,
         ...resilienceDeps,
         hydrateBotActiveRuns,
+        deleteBatchedRun,
+        reconcileCaughtTerminalRun: (rid, caught) => {
+          reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, rid, caught);
+        },
         setEffectiveAcl,
         setConversationsByBot,
         setProjectedBotConversations,
@@ -839,7 +856,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
       void flushHostOutboxRef.current?.(hostId);
     },
-    [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
+    [
+      clearRunTarget,
+      deleteBatchedRun,
+      hydrateBotActiveRuns,
+      reconcileCaughtTerminalRun,
+      removeQueuedRun,
+      runPageCacheWrite,
+    ],
   );
 
   const { rebuildMultiHostPool } = useMultiHostPool({
@@ -912,6 +936,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     activeBotSessionRef,
     registerRunTarget,
     refreshBotSessionPage,
+    deleteBatchedRun,
+    reconcileCaughtTerminalRun: reconcileActiveCaughtTerminalRun,
     getActiveRpc,
     rebuildMultiHostPool,
     clearActiveWorkspaceView,
@@ -1247,6 +1273,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     getActiveRpc,
     resolveHostRpc,
     activeHostRef,
+    chatCtrlRef,
     registerRunTarget,
     refreshBotSessionPage,
     setFlows,
@@ -1259,6 +1286,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     refreshWorkspace,
     loadBotConversation,
     registerRunTarget,
+    refreshBotSessionPage,
     setConversationsByBot,
     chatCtrlRef,
   });

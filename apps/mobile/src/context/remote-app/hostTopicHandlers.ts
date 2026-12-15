@@ -50,6 +50,7 @@ import {
   useRunStreamStore,
 } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { catchUpAndReconcileRun } from './activeRunSyncHelpers';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
@@ -74,6 +75,8 @@ export interface HostTopicEventContext {
     fallbackSessionId?: string,
     rpcOverride?: RemoteRpcClient | null,
   ) => void;
+  deleteBatchedRun?: (runId: string) => void;
+  reconcileCaughtTerminalRun?: (runId: string, caught: MobileActiveRunStream) => void;
   setEffectiveAcl: (v: EffectiveAclView | null) => void;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
   setProjectedBotConversations?: (botId: string, incoming: MobileConversationItem[]) => void;
@@ -257,6 +260,17 @@ export function handleBotSessionsChangedTopicEvent(
             })
             .catch(() => {});
           continue;
+        }
+        const localActiveRun = activeBySession[sid];
+        if (sessionMeta && !looksRunning && localActiveRun && isRunStatusActive(localActiveRun.status)) {
+          void catchUpAndReconcileRun({
+            runId: localActiveRun.runId,
+            hostId: ctx.hostId,
+            chatCtrl: ctx.chatCtrl,
+            getCurrentHostId: () => ctx.activeHostRef.current?.hostId,
+            deleteBatchedRun: ctx.deleteBatchedRun,
+            reconcileCaughtTerminalRun: ctx.reconcileCaughtTerminalRun,
+          }).catch(() => {});
         }
         const prevEtag = ctx.pageEtagBySessionRef.current.get(sid);
         void ctx.chatCtrl

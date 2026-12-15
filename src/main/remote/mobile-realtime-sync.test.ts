@@ -5,10 +5,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { ProactiveFeedbackUiBlock, RemoteMessage } from '@tidehand/remote-protocol';
 import { createDomains } from '../domains';
-import { shouldEmitBotSessionsChangedForRunEvent } from '../core/host/remote-domain-hooks';
+import {
+  shouldEmitBotSessionsChangedForRunEvent,
+  shouldEmitGroupSessionsChangedForRunEvent,
+} from '../core/host/remote-domain-hooks';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { createRemoteAclStore } from './acl';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from './acl';
 import { createRemoteEventBus } from './event-bus';
 import { createRemoteGateway, type RemoteDeviceContext } from './gateway';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -268,13 +271,36 @@ test('RemoteEventBus evicts oldest idle session topic when at cap while preservi
     assert.equal(afterNewBot.includes('host:status'), true);
     assert.equal(afterNewBot.includes('run:active-1'), true);
 
+    // Explicit subscribe() must also evict the oldest idle session topic when at cap instead of throwing.
+    const afterExplicitGroup = bus.subscribe(devId, () => {}, ['group:grp-1:sessions']);
+    assert.equal(afterExplicitGroup.includes('group:grp-1:sessions'), true);
+    assert.equal(afterExplicitGroup.includes('bot:bot-2:sessions'), false, 'oldest idle session topic must be evicted');
+    assert.equal(afterExplicitGroup.includes('run:active-1'), true);
+
+    // When all 32 slots are occupied by core + active runs, explicit subscribe() must throw atomically.
+    const activeOnlyDev = 'dev-cap-active-runs';
+    const activeOnlyTopics: Array<'host:status' | 'attention:inbox' | 'flows:overview' | `run:${string}`> = [
+      'host:status',
+      'attention:inbox',
+      'flows:overview',
+    ];
+    for (let i = 0; activeOnlyTopics.length < 32; i += 1) {
+      activeOnlyTopics.push(`run:live-${i}`);
+    }
+    bus.subscribe(activeOnlyDev, () => {}, activeOnlyTopics);
+    assert.throws(
+      () => bus.subscribe(activeOnlyDev, () => {}, ['group:grp-blocked:sessions']),
+      (err: unknown) => (err as { code?: string })?.code === 'SUBSCRIPTION_LIMIT_EXCEEDED',
+    );
+    assert.equal(bus.subscriberCount('run:live-0'), 1, 'failed subscribe must not mutate existing active topics');
+
     bus.close();
   } finally {
     cleanup();
   }
 });
 
-test('shouldEmitBotSessionsChangedForRunEvent broadcasts BOT start/resume/steer/settle and skips internal reflections', () => {
+test('shouldEmitBotSessionsChangedForRunEvent excludes group runs and emitBotSessionsChanged fails closed for unknown sessionIds', async () => {
   const normalBotRun = {
     request: {
       requestId: 'req-normal',
@@ -300,4 +326,198 @@ test('shouldEmitBotSessionsChangedForRunEvent broadcasts BOT start/resume/steer/
   };
   assert.equal(shouldEmitBotSessionsChangedForRunEvent(internalReflectionRun, 'started'), false);
   assert.equal(shouldEmitBotSessionsChangedForRunEvent(internalReflectionRun, 'settled'), false);
+
+  const groupRun = {
+    request: {
+      requestId: 'req-group',
+      trigger: 'group_message' as const,
+      executor: { kind: 'bot' as const, id: 'bot-cat' },
+      target: { sessionId: 'gsess-secret', groupChatId: 'grp-secret', groupSessionId: 'gsess-secret' },
+    },
+  };
+  for (const eventType of ['queued', 'preparing', 'started', 'resumed', 'steer_injected', 'settled']) {
+    assert.equal(shouldEmitBotSessionsChangedForRunEvent(groupRun, eventType), false, `bot must skip ${eventType}`);
+    assert.equal(shouldEmitGroupSessionsChangedForRunEvent(groupRun, eventType), true, `group must emit ${eventType}`);
+  }
+
+  // Defense-in-depth: even if emitBotSessionsChanged is called with an unknown/cross-scope sessionId,
+  // a non-owner guest with read access to bot-cat must never receive that sessionId.
+  const { store, cleanup } = createTempStore();
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const guestPolicy = aclStore.savePrincipal({
+      displayName: 'Guest',
+      preset: 'family',
+      bots: { grants: { 'bot-cat': 'read_only' } },
+      flows: { grants: {} },
+    });
+    const principals = new Map<string, string>([
+      ['dev-owner', OWNER_PRINCIPAL_ID],
+      ['dev-guest', guestPolicy.id],
+    ]);
+    const bus = createRemoteEventBus({
+      store,
+      aclStore,
+      getDevicePrincipal: (deviceId) => principals.get(deviceId) ?? OWNER_PRINCIPAL_ID,
+    });
+    store.put(STORE_TABLES.bots, { id: 'bot-cat', name: 'Cat Boss', role: 'Helper', version: 1 } as never);
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-shared',
+      botId: 'bot-cat',
+      title: 'Shared',
+      visibility: 'shared',
+      version: 1,
+    } as never);
+
+    const guestEvents: Array<Extract<RemoteMessage, { kind: 'topic.event' }>> = [];
+    const ownerEvents: Array<Extract<RemoteMessage, { kind: 'topic.event' }>> = [];
+    bus.subscribe('dev-guest', (ev) => guestEvents.push(ev), ['bot:bot-cat:sessions']);
+    bus.subscribe('dev-owner', (ev) => ownerEvents.push(ev), ['bot:bot-cat:sessions']);
+
+    bus.emitBotSessionsChanged('bot-cat', 'gsess-secret-not-in-bot-sessions');
+    bus.emitBotSessionsChanged('bot-cat', 'sess-shared');
+    // real-wait: wait for event-bus 150ms sessions.changed coalescing window
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const guestSessionIds = guestEvents.flatMap((e) => (e.payload.sessionIds as string[]) ?? []);
+    assert.deepEqual(guestSessionIds, ['sess-shared']);
+    assert.equal(guestSessionIds.includes('gsess-secret-not-in-bot-sessions'), false);
+
+    bus.close();
+  } finally {
+    cleanup();
+  }
+});
+
+test('RemoteGateway enforces ACL on attention.respond auto-subscribe and skips terminal run:* for non-blocking ask_user', async () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const guestPolicy = aclStore.savePrincipal({
+      displayName: 'Guest Limited',
+      preset: 'family',
+      bots: { grants: { 'bot-allowed': 'chat_isolated' } },
+      flows: { grants: {} },
+    });
+    const ownerDev = makeDevice('dev-owner-nb', OWNER_PRINCIPAL_ID);
+    const guestDev = makeDevice('dev-guest-nb', guestPolicy.id);
+    const principals = new Map<string, string>([
+      [ownerDev.deviceId, OWNER_PRINCIPAL_ID],
+      [guestDev.deviceId, guestPolicy.id],
+    ]);
+    const eventBus = createRemoteEventBus({
+      store,
+      aclStore,
+      getDevicePrincipal: (deviceId) => principals.get(deviceId) ?? OWNER_PRINCIPAL_ID,
+    });
+    eventBus.registerSink(ownerDev.deviceId, () => {}, 'relay', ownerDev.capabilities);
+    eventBus.registerSink(guestDev.deviceId, () => {}, 'relay', guestDev.capabilities);
+
+    store.put(STORE_TABLES.bots, { id: 'bot-allowed', name: 'Allowed', role: 'Helper', version: 1 } as never);
+    store.put(STORE_TABLES.bots, { id: 'bot-secret', name: 'Secret', role: 'Helper', version: 1 } as never);
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-secret',
+      botId: 'bot-secret',
+      title: 'Private',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      version: 1,
+    } as never);
+    store.put(STORE_TABLES.runs, {
+      id: 'run-secret',
+      status: 'waiting_approval',
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-secret' },
+        target: { sessionId: 'sess-secret' },
+        origin: { principalId: 'owner' },
+      },
+      createdAt: Date.now(),
+    } as never);
+    store.put(STORE_TABLES.attention_requests, {
+      id: 'att-secret',
+      runId: 'run-secret',
+      kind: 'approval',
+      status: 'pending',
+      version: 1,
+      details: { botId: 'bot-secret', sessionId: 'sess-secret' },
+      createdAt: Date.now(),
+    } as never);
+
+    // Non-blocking ask_user on a delegated child run whose rootBotId is bot-allowed
+    store.put(STORE_TABLES.runs, {
+      id: 'run-nonblocking-done',
+      status: 'succeeded',
+      request: {
+        trigger: 'object_call',
+        executor: { kind: 'flow', id: 'flow-child' },
+        target: { sessionId: 'sess-nb' },
+      },
+      createdAt: Date.now(),
+    } as never);
+    store.put(STORE_TABLES.attention_requests, {
+      id: 'att-nb',
+      runId: 'run-nonblocking-done',
+      kind: 'input',
+      status: 'pending',
+      version: 1,
+      details: { nonBlocking: true, rootBotId: 'bot-allowed', rootSessionId: 'sess-nb' },
+      createdAt: Date.now(),
+    } as never);
+
+    const gateway = createRemoteGateway({
+      store,
+      aclStore,
+      eventBus,
+      hostVersion: '0.1.0',
+      getHostIdentity: async () => ({ hostId: 'host-1', hostName: 'Mac' }),
+      isEnabled: () => true,
+      invokeHostAction: async (action) => {
+        if (action === 'attention.respond') return { ok: true, value: { id: 'att', version: 2 } };
+        if (action === 'followUps.respond') {
+          return { ok: true, value: { runId: 'run-fu-1', sessionId: 'sess-fu' } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN_ACTION' } };
+      },
+    });
+
+    // Non-owner attempting to respond to another principal's secret bot attention must be blocked and never auto-subscribed.
+    const denied = await gateway.dispatchInvoke(guestDev, 'attention.respond', {
+      attentionId: 'att-secret',
+      expectedVersion: 1,
+      requestId: 'req-sec-1',
+      decision: 'allow',
+    });
+    assert.equal(denied.ok, false);
+    assert.equal(eventBus.subscriberCount('run:run-secret'), 0);
+    assert.equal(eventBus.subscriberCount('bot:bot-secret:sessions'), 0);
+
+    // Owner answering a non-blocking ask_user subscribes to rootBotId sessions without wasting a slot on terminal run:*.
+    const nbRes = await gateway.dispatchInvoke(ownerDev, 'attention.respond', {
+      attentionId: 'att-nb',
+      expectedVersion: 1,
+      requestId: 'req-nb-1',
+      decision: 'allow',
+      answer: 'Proceed with option A',
+    });
+    assert.equal(nbRes.ok, true);
+    assert.equal(eventBus.subscriberCount('run:run-nonblocking-done'), 0);
+    assert.equal(eventBus.subscriberCount('bot:bot-allowed:sessions'), 1);
+
+    // followUps.respond auto-subscribes both run:* and bot:*:sessions.
+    const fuRes = await gateway.dispatchInvoke(ownerDev, 'followUps.respond', {
+      botId: 'bot-allowed',
+      id: 'fu-1',
+      expectedVersion: 1,
+      requestId: 'req-fu-1',
+      text: 'Go ahead',
+    });
+    assert.equal(fuRes.ok, true);
+    assert.equal(eventBus.subscriberCount('run:run-fu-1'), 1);
+    assert.equal(eventBus.subscriberCount('bot:bot-allowed:sessions'), 1);
+
+    gateway.close();
+  } finally {
+    cleanup();
+  }
 });

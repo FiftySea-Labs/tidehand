@@ -20,7 +20,7 @@ import type {
   MobileSideQuestionResult,
 } from '../../features/bots/controlAndInsightsStore';
 import { useRunStreamStore } from '../../stores/remoteStores';
-import { shouldSeedOptimisticRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
+import { seedOptimisticActiveRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
 import type { RunTarget } from './types';
 
 export interface BotMemoryAndFollowUpDeps {
@@ -32,13 +32,21 @@ export interface BotMemoryAndFollowUpDeps {
     options?: { loadOlder?: boolean },
   ) => Promise<string | undefined>;
   registerRunTarget: (runId: string, target: RunTarget) => void;
+  refreshBotSessionPage?: (botId: string, sessionId: string) => Promise<void>;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
 }
 
 export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
-  const { getActiveRpc, refreshWorkspace, loadBotConversation, registerRunTarget, setConversationsByBot, chatCtrlRef } =
-    deps;
+  const {
+    getActiveRpc,
+    refreshWorkspace,
+    loadBotConversation,
+    registerRunTarget,
+    refreshBotSessionPage,
+    setConversationsByBot,
+    chatCtrlRef,
+  } = deps;
 
   const getBotMemory = useCallback(
     async (
@@ -353,17 +361,12 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
           runId: res.runId,
           registerRunTarget,
           clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
-          seedActiveRun: (rid, snap) =>
-            useRunStreamStore
-              .getState()
-              .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
-          refreshSessionPage: async (bid, sid) => {
-            await loadBotConversation(bid, sid);
-          },
+          seedActiveRun: (rid, snap) => seedOptimisticActiveRun(chatCtrlRef.current, rid, snap),
+          refreshSessionPage: refreshBotSessionPage,
         });
       }
     },
-    [getActiveRpc, loadBotConversation, registerRunTarget],
+    [chatCtrlRef, getActiveRpc, refreshBotSessionPage, registerRunTarget],
   );
 
   const ignoreFollowUp = useCallback(

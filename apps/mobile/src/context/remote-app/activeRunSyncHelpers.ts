@@ -91,7 +91,13 @@ export function resolveTargetContextForAttention(params: {
   conversationsByBot: Readonly<Record<string, readonly MobileConversationItem[]>>;
   runTargets: Readonly<Record<string, RunTarget>>;
   activeBotSessions?: ReadonlyMap<string, string | undefined>;
-}): { botId?: string; sessionId?: string; groupChatId?: string; groupSessionId?: string } {
+}): {
+  botId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
+  groupRoundId?: string;
+} {
   const { item, conversationsByBot, runTargets, activeBotSessions } = params;
   if (!item) return {};
   const existingTarget = runTargets[item.runId];
@@ -99,14 +105,29 @@ export function resolveTargetContextForAttention(params: {
     return { botId: existingTarget.botId, sessionId: existingTarget.sessionId };
   }
   if (existingTarget?.kind === 'group') {
-    return { groupChatId: existingTarget.groupChatId, groupSessionId: existingTarget.groupSessionId };
+    return {
+      groupChatId: existingTarget.groupChatId,
+      groupSessionId: existingTarget.groupSessionId,
+      ...(existingTarget.botId ? { botId: existingTarget.botId } : {}),
+      ...(existingTarget.roundId ? { groupRoundId: existingTarget.roundId } : {}),
+    };
   }
 
   const d = item.details ?? {};
   const groupChatId = nonEmptyString(d.groupChatId) ?? nonEmptyString(d.targetGroupChatId);
   const groupSessionId = nonEmptyString(d.groupSessionId) ?? nonEmptyString(d.targetGroupSessionId);
   if (groupChatId && groupSessionId) {
-    return { groupChatId, groupSessionId };
+    const speakerBotId =
+      nonEmptyString(d.botId) ??
+      nonEmptyString(d.executorId) ??
+      (nonEmptyString(d.entityKind) === 'bot' ? nonEmptyString(d.entityId) : undefined);
+    const groupRoundId = nonEmptyString(d.groupRoundId) ?? nonEmptyString(d.roundId);
+    return {
+      groupChatId,
+      groupSessionId,
+      ...(speakerBotId ? { botId: speakerBotId } : {}),
+      ...(groupRoundId ? { groupRoundId } : {}),
+    };
   }
 
   let botId =
@@ -190,6 +211,48 @@ export function shouldSeedOptimisticRun(existing: MobileActiveRunStream | undefi
 }
 
 /**
+ * Seeds an optimistic active run snapshot into both `chatCtrl` (preserving internal
+ * stream cursors) and `useRunStreamStore` without overwriting an active stream.
+ */
+export function seedOptimisticActiveRun(
+  ctrl: Pick<ReturnType<typeof createBotChatController>, 'seedActiveRun'> | null | undefined,
+  runId: string,
+  snapshot: MobileActiveRunStream,
+): void {
+  const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
+  useRunStreamStore
+    .getState()
+    .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[runId]) ? { ...prev, [runId]: merged } : prev));
+}
+
+/**
+ * Catches up a tracked run from the host (`runs.events` + `runs.get`), updates
+ * `useRunStreamStore`, and reconciles terminal states so fast-settled or fast-failed
+ * runs never remain stuck in `running`.
+ */
+export async function catchUpAndReconcileRun(params: {
+  runId: string;
+  hostId: string | undefined;
+  chatCtrl: Pick<ReturnType<typeof createBotChatController>, 'catchUpRun'> | null | undefined;
+  getCurrentHostId: () => string | undefined;
+  deleteBatchedRun?: (runId: string) => void;
+  reconcileCaughtTerminalRun?: (runId: string, caught: MobileActiveRunStream) => void;
+}): Promise<MobileActiveRunStream | undefined> {
+  const { runId, hostId, chatCtrl, getCurrentHostId, deleteBatchedRun, reconcileCaughtTerminalRun } = params;
+  if (!hostId || !chatCtrl || !runId) return undefined;
+  const caught = await chatCtrl.catchUpRun(runId);
+  if (!caught || getCurrentHostId() !== hostId) return undefined;
+  deleteBatchedRun?.(runId);
+  useRunStreamStore
+    .getState()
+    .updateActiveRuns((prev) => (shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev));
+  if (!isRunStatusActive(caught.status)) {
+    reconcileCaughtTerminalRun?.(runId, caught);
+  }
+  return caught;
+}
+
+/**
  * Fetches the latest page for a BOT session and commits projected messages, ETag,
  * pagination cursor, and offline cache snapshot when the host/controller remain current.
  */
@@ -253,20 +316,14 @@ export function runForegroundSessionCatchUp(params: {
     .filter(([runId, stream]) => isRunStatusActive(stream.status) || params.runTargets.has(runId))
     .map(([runId]) => runId);
   for (const runId of trackedIds) {
-    void chatCtrl
-      .catchUpRun(runId)
-      .then((caught) => {
-        if (!caught || params.getCurrentHostId() !== hostId) return;
-        params.deleteBatchedRun(runId);
-        useRunStreamStore
-          .getState()
-          .updateActiveRuns((prev) =>
-            shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
-          );
-        if (isRunStatusActive(caught.status)) return;
-        params.reconcileCaughtTerminalRun(runId, caught);
-      })
-      .catch(() => {});
+    void catchUpAndReconcileRun({
+      runId,
+      hostId,
+      chatCtrl,
+      getCurrentHostId: params.getCurrentHostId,
+      deleteBatchedRun: params.deleteBatchedRun,
+      reconcileCaughtTerminalRun: params.reconcileCaughtTerminalRun,
+    }).catch(() => {});
   }
   for (const [viewedBotId, viewedSessionId] of params.viewedBotSessions.entries()) {
     void params.loadBotConversation(viewedBotId, viewedSessionId).catch(() => {});

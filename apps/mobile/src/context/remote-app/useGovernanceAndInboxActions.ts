@@ -25,7 +25,7 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
-import type { MobileBotSummary } from '../../features/bots/botChatStore';
+import type { createBotChatController, MobileBotSummary } from '../../features/bots/botChatStore';
 import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
 import { normalizeMobileFlowList, type MobileFlowSummary } from '../../features/flows/flowStore';
 import type { MobileGroupChat } from '../../features/groups/groupChatStore';
@@ -38,13 +38,14 @@ import {
   useRunStreamStore,
 } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { shouldSeedOptimisticRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
+import { seedOptimisticActiveRun, trackTriggeredBotRun } from './activeRunSyncHelpers';
 import type { RunTarget } from './types';
 
 export interface GovernanceAndInboxDeps {
   getActiveRpc: () => RemoteRpcClient | null;
   resolveHostRpc: (targetHostId?: string) => { rpc: RemoteRpcClient; resolvedHostId: string } | null;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  chatCtrlRef?: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
   registerRunTarget?: (runId: string, target: RunTarget) => void;
   refreshBotSessionPage?: (botId: string, sessionId: string) => Promise<void>;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
@@ -57,6 +58,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     getActiveRpc,
     resolveHostRpc,
     activeHostRef,
+    chatCtrlRef,
     registerRunTarget,
     refreshBotSessionPage,
     setFlows,
@@ -258,17 +260,14 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           runId,
           registerRunTarget,
           clearFailedRun: (sid) => useRunStreamStore.getState().setSessionFailedRun(sid, null),
-          seedActiveRun: (rid, snap) =>
-            useRunStreamStore
-              .getState()
-              .updateActiveRuns((prev) => (shouldSeedOptimisticRun(prev[rid]) ? { ...prev, [rid]: snap } : prev)),
+          seedActiveRun: (rid, snap) => seedOptimisticActiveRun(chatCtrlRef?.current, rid, snap),
           refreshSessionPage: refreshBotSessionPage,
         });
       } else if (resolvedSessionId && refreshBotSessionPage) {
         void refreshBotSessionPage(input.botId, resolvedSessionId).catch(() => {});
       }
     },
-    [getActiveRpc, refreshBotSessionPage, registerRunTarget],
+    [chatCtrlRef, getActiveRpc, refreshBotSessionPage, registerRunTarget],
   );
 
   const fetchUnifiedInbox = useCallback(
