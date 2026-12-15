@@ -178,5 +178,7 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.workspaceFilesSearch': '搜索相对路径…',
   'mobile.base.tabRuns': '运行记录',
   'mobile.base.tabletSelectRunPrompt': '在左侧选择一条运行记录，查看执行步骤、结果与变更',
+  'mobile.base.scrollToBottom': '回到底部',
+  'mobile.base.scrollToBottomNewActivity': '有新消息，回到底部',
   'mobile.base.workspaceFilesTitle': '工作区文件（只读）',
 });

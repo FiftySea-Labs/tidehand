@@ -17,6 +17,7 @@ export type ReiconName =
   | 'back'
   | 'plus'
   | 'arrowUp'
+  | 'arrowDown'
   | 'stop'
   | 'play'
   | 'pause'
@@ -188,6 +189,15 @@ export const Reicon = React.memo(function Reicon({
         {name === 'arrowUp' && (
           <Path
             d="M12 18.5V6M6.5 11.2 12 5.7l5.5 5.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'arrowDown' && (
+          <Path
+            d="M12 5.5V18M6.5 12.8 12 18.3l5.5-5.5"
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"

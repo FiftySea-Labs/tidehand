@@ -47,6 +47,7 @@ export function useBotChatSlashAndSend(params: {
   attachedLocation: MobileLocationSnapshot | null;
   composerKit: ReturnType<typeof useMobileComposerKit>;
   nearBottomRef: { current: boolean };
+  onUserSend?: () => void;
   inputRef: React.RefObject<TextInput | null>;
   postSendGuard?: PostSendClearGuard;
   stopVoiceDictation?: () => void;
@@ -92,6 +93,7 @@ export function useBotChatSlashAndSend(params: {
     attachedLocation,
     composerKit,
     nearBottomRef,
+    onUserSend,
     inputRef,
     postSendGuard: externalPostSendGuard,
     stopVoiceDictation,
@@ -373,6 +375,7 @@ export function useBotChatSlashAndSend(params: {
       setQuotedMessage(null);
       setEditingMessageId(null);
       nearBottomRef.current = true;
+      onUserSend?.();
       if (committedDraftText) {
         setSendCommitState((prev) => ({ seq: prev.seq + 1, text: committedDraftText }));
       }

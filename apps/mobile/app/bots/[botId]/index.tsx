@@ -1,22 +1,11 @@
-import { BotHeaderAvatar } from '../../../src/components/avatar/BotHeaderAvatar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  Text,
-  type TextInput,
-  View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from 'react-native';
+import { Platform, type TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
-import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { formatEntityHeaderTitle, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { MentionCandidate } from '@tidehand/composer-kit';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -24,9 +13,9 @@ import type { MobileArtifactPreviewPayload } from '../../../src/components/Artif
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
 import type { MobileMemoryReceiptSheetRequest } from '../../../src/components/MemoryReadsFooter';
 import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotChatComposerAttachmentsBar';
+import { BotChatFloatingHeader } from '../../../src/components/bot-chat/BotChatFloatingHeader';
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
-import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { mobileToast, useMobileToastKeyboardAnchor } from '../../../src/components/toast';
 import {
   collectScopedSessionRunIds,
@@ -40,10 +29,10 @@ import { useMobileChatNavigation } from '../../../src/features/bots/useMobileCha
 import { useBotChatKeyCommands } from '../../../src/features/bots/useBotChatKeyCommands';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
+import { MobileScrollToBottomButton } from '../../../src/components/MobileScrollToBottomButton';
+import { useMobileScrollToBottom } from '../../../src/features/chat/useMobileScrollToBottom';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
-import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { useBotTrustUpgradeHandler } from '../../../src/components/PermissionPolicyPicker';
-import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
@@ -78,7 +67,6 @@ import type {
 import { formatEffortLabel } from '../../../src/features/bots/modelSelection';
 import { useMobileBotModelState } from '../../../src/features/bots/sessionModelPickerLogic';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
-import { computeBotHeaderRunSummary } from '../../../src/features/bots/bot-chat-helpers';
 import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachmentMedia';
 import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
 import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
@@ -551,11 +539,12 @@ export default function BotChatScreen() {
   // Keep bottom messages visible above the composer when the software keyboard rises.
   useEffect(() => {
     if (chatKeyboardHeight > 0 && nearBottomRef.current) {
+      scrollToBottomRef.current?.onKeyboardOpenFollow();
       const t1 = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: false });
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
       }, 90);
       const t2 = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: true });
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: true });
       }, 240);
       return () => {
         clearTimeout(t1);
@@ -766,10 +755,26 @@ export default function BotChatScreen() {
     [messages],
   );
 
+  const tailMessageKey = messages.length > 0 ? messages[messages.length - 1]!.id : undefined;
+  const scrollToBottom = useMobileScrollToBottom({
+    sessionKey: sessionScrollKey,
+    tailKey: tailMessageKey,
+    isStreaming,
+    suppressed: Boolean(anyModalOpen || composerKit.trigger || msgActions.share.selectMode || messages.length === 0),
+    reduceMotion: theme.reduceMotion,
+    nearBottomThresholdPx: 96,
+    listRef,
+    nearBottomRef,
+    initialScrollRef,
+  });
+  const scrollToBottomRef = useRef(scrollToBottom);
+  scrollToBottomRef.current = scrollToBottom;
+
   const handleBeforeChatNavigate = useCallback(() => {
     initialScrollRef.current.onUserDrag();
     nearBottomRef.current = false;
-  }, []);
+    scrollToBottom.onProgrammaticJumpAway();
+  }, [scrollToBottom]);
 
   const topChromeHeight = insets.top + 56;
   const showComposerStatusStrip = canChat && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
@@ -799,27 +804,32 @@ export default function BotChatScreen() {
     (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
+        scrollToBottom.onScroll(ev);
         chatNav.onScroll(ev, { wake: false });
         return;
       }
-      const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
-      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-      nearBottomRef.current = distanceFromBottom < 96;
+      const { nearBottom } = scrollToBottom.onScroll(ev);
+      nearBottomRef.current = nearBottom;
       chatNav.onScroll(ev);
     },
-    [chatNav],
+    [chatNav, scrollToBottom],
   );
 
   const handleScrollBeginDrag = useCallback(() => {
     initialScrollRef.current.onUserDrag();
+    scrollToBottom.onScrollBeginDrag();
     chatNav.onScrollBeginDrag();
-  }, [chatNav]);
+  }, [chatNav, scrollToBottom]);
 
-  const handleContentSizeChange = useCallback(() => {
-    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-    nearBottomRef.current = true;
-    listRef.current?.scrollToEnd({ animated: false });
-  }, [messages.length]);
+  const handleContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollToBottom.onContentSizeChange(width, height);
+      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+      nearBottomRef.current = true;
+      listRef.current?.scrollToEnd({ animated: false });
+    },
+    [messages.length, scrollToBottom],
+  );
 
   const handleLoadOlder = useCallback(async () => {
     if (!botId || !resolvedSessionId || loadingOlder || !hasMore) return;
@@ -932,6 +942,7 @@ export default function BotChatScreen() {
     attachedLocation,
     composerKit,
     nearBottomRef,
+    onUserSend: scrollToBottom.onUserSend,
     inputRef,
     stopVoiceDictation,
     ensureActiveSessionId: async () => {
@@ -1012,6 +1023,16 @@ export default function BotChatScreen() {
     },
     isFocused && !anyModalOpen,
   );
+
+  const handleHeaderBackOrToggleSidebar = useCallback(() => {
+    if (shell.geometry.showRail) {
+      shell.toggleSidebar();
+    } else {
+      router.back();
+    }
+  }, [router, shell]);
+  const handleOpenSessions = useCallback(() => setShowSessions(true), []);
+  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -1119,108 +1140,34 @@ export default function BotChatScreen() {
         <MobileChatTopScrim height={resolveMobileChatTopScrimHeight(topChromeHeight)} />
 
         {/* Floating iOS Liquid Glass top bar: back + geometrically centered BOT pill + right actions (P2) */}
-        <View pointerEvents="box-none" style={[styles.floatingHeader, { top: insets.top + 8 }]}>
-          <Pressable
-            onPress={() => {
-              if (Platform.OS === 'ios') {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-              }
-              if (shell.geometry.showRail) {
-                shell.toggleSidebar();
-              } else {
-                router.back();
-              }
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={
-              shell.geometry.showRail ? tMobile(language, 'mobile.base.tabletToggleSidebar') : undefined
-            }
-            style={styles.headerEdgeControl}
-          >
-            <LiquidGlassSurface
-              cornerRadius={22}
-              glassStyle="regular"
-              tintColor={theme.glass.tint}
-              contentStyle={styles.circleGlassBtn}
-            >
-              <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
-            </LiquidGlassSurface>
-          </Pressable>
-
-          <View pointerEvents="box-none" style={[styles.titlePillCenterLayer, { paddingHorizontal: 56 }]}>
-            <Pressable onPress={() => setShowSessions(true)} style={styles.titlePillWrap}>
-              <LiquidGlassSurface
-                cornerRadius={999}
-                glassStyle="regular"
-                tintColor={theme.glass.tintStrong}
-                contentStyle={styles.titlePillContent}
-              >
-                {(() => {
-                  const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
-                  const connIndicator = resolveClientConnectionIndicator(connectionState);
-                  const headerTitle = formatEntityHeaderTitle(
-                    bot?.name,
-                    activeConversation?.title,
-                    botId ?? 'BOT',
-                    conversations.length > 1,
-                  );
-                  return (
-                    <>
-                      {bot ? (
-                        <BotHeaderAvatar
-                          bot={bot}
-                          running={isStreaming || runningCount > 0}
-                          waiting={hasAwaiting || activeStreamState.isWaiting}
-                          failed={hasErr}
-                        />
-                      ) : null}
-                      <ConnectionDot status={connIndicator.status} size={8} />
-                      <Text
-                        style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
-                        numberOfLines={1}
-                      >
-                        {headerTitle}
-                      </Text>
-                      {runningCount > 0 ? (
-                        <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                          · {tMobile(language, 'common.session.runningCount', { count: runningCount })}
-                        </Text>
-                      ) : null}
-                    </>
-                  );
-                })()}
-                <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
-              </LiquidGlassSurface>
-            </Pressable>
-          </View>
-
-          <View style={[styles.headerRightActions, styles.headerEdgeControl]}>
-            <Pressable
-              onPress={() => {
-                if (Platform.OS === 'ios') {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                }
-                setShowHeaderMenu(true);
-              }}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-              testID="chat.headerMoreButton"
-            >
-              <LiquidGlassSurface
-                cornerRadius={20}
-                glassStyle="regular"
-                tintColor={theme.glass.tint}
-                contentStyle={styles.circleGlassBtn}
-              >
-                <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
-              </LiquidGlassSurface>
-            </Pressable>
-          </View>
-        </View>
+        <BotChatFloatingHeader
+          topOffset={insets.top + 8}
+          showRail={shell.geometry.showRail}
+          leadingIcon={shell.geometry.showRail ? 'sidebar' : 'back'}
+          language={language}
+          bot={bot}
+          botId={botId}
+          activeConversation={activeConversation}
+          conversations={conversations}
+          connectionState={connectionState}
+          isStreaming={isStreaming}
+          isWaiting={activeStreamState.isWaiting}
+          onBackOrToggleSidebar={handleHeaderBackOrToggleSidebar}
+          onOpenSessions={handleOpenSessions}
+          onOpenMoreMenu={handleOpenHeaderMenu}
+        />
 
         <MobileChatNavPill controller={chatNav} topOffset={topChromeHeight} language={language} />
+
+        <MobileScrollToBottomButton
+          controller={scrollToBottom}
+          language={language}
+          composerClosedBottom={composerClosedBottom}
+          keyboardOpenedOffset={Math.max(insets.bottom - 10, 0)}
+          keyboardTrackingEnabled={!anyModalOpen}
+          testID="bot.scrollToBottomButton"
+          dotTestID="bot.scrollToBottomDot"
+        />
 
         {/* Floating iOS Liquid Glass composer capsule — keep KeyboardStickyView mounted and toggle `enabled`
             so opening menus or modals never unmounts/remounts the LiquidGlassSurface. */}
