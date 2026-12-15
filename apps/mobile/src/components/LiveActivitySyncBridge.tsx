@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { cacheLiveActivityAvatarImage } from '../../modules/tidehand-live-activity';
+import { resolveMobileAvatarImageUri } from '../features/media/avatarCache';
 import {
   createLiveActivityController,
   createLiveActivitySyncScheduler,
@@ -18,14 +20,40 @@ import {
 
 /**
  * Headless runtime bridge subscribing to run streams, pending attentions,
- * and the Live Activity user toggle to drive iOS Live Activities and
- * Android Live Updates cleanly with zero UI overhead.
+ * entity rosters, and the Live Activity user toggle to drive iOS Live Activities
+ * and Android Live Updates cleanly with zero UI overhead.
  */
 export function LiveActivitySyncBridge() {
   useEffect(() => {
+    let disposed = false;
+    const cachedAvatarFiles: Record<string, string> = {};
+    const inflightAvatars = new Set<string>();
+
     const controller = createLiveActivityController({
       isEnabled: getLiveActivityEnabled,
     });
+
+    const warmAvatarImage = (assetId: string, onCached: () => void) => {
+      const normalized = assetId.trim().toLowerCase();
+      if (!normalized || cachedAvatarFiles[normalized] || inflightAvatars.has(normalized)) return;
+      inflightAvatars.add(normalized);
+      void (async () => {
+        try {
+          const uri = await resolveMobileAvatarImageUri(normalized);
+          if (!uri || disposed) return;
+          const fileName = `avatar-${normalized.slice(0, 16)}.png`;
+          const saved = await cacheLiveActivityAvatarImage(fileName, uri);
+          if (saved && !disposed) {
+            cachedAvatarFiles[normalized] = saved;
+            onCached();
+          }
+        } catch {
+          // Best-effort App Group cache; WidgetKit falls back smoothly to initials/brand.
+        } finally {
+          inflightAvatars.delete(normalized);
+        }
+      })();
+    };
 
     const syncNow = () => {
       const runs = useRunStreamStore.getState();
@@ -33,6 +61,23 @@ export function LiveActivitySyncBridge() {
       const roster = useRosterStore.getState();
       const flow = useFlowStore.getState();
       const host = useHostSessionStore.getState();
+
+      // Lazily mirror active entity custom avatar images into the shared App Group cache.
+      for (const [runId, stream] of Object.entries(runs.activeRuns)) {
+        if (!isRunStatusActive(stream.status)) continue;
+        const target = runs.runTargets[runId];
+        if (target?.kind === 'bot') {
+          const bot = roster.bots.find((b) => b.id === target.botId);
+          if (bot?.avatar?.kind === 'image') {
+            warmAvatarImage(bot.avatar.assetId, () => scheduler.scheduleRunning());
+          }
+        } else if (target?.kind === 'flow') {
+          const flowItem = flow.flows.find((f) => f.id === target.flowId);
+          if (flowItem?.avatar?.kind === 'image') {
+            warmAvatarImage(flowItem.avatar.assetId, () => scheduler.scheduleRunning());
+          }
+        }
+      }
 
       controller.reconcile({
         activeRuns: runs.activeRuns,
@@ -47,6 +92,7 @@ export function LiveActivitySyncBridge() {
         activeHostId: host.activeHost?.hostId ?? null,
         connectionState: host.connectionState,
         language: host.language,
+        avatarFilesByAssetId: cachedAvatarFiles,
       });
     };
 
@@ -96,6 +142,7 @@ export function LiveActivitySyncBridge() {
     scheduler.flushNow();
 
     return () => {
+      disposed = true;
       unsubRuns();
       unsubAttention();
       unsubRoster();

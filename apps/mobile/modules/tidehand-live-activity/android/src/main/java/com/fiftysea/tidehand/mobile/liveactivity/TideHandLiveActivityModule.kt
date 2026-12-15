@@ -17,7 +17,13 @@ class TideHandLiveActivityModule : Module() {
       else -> "running"
     }
     val entityName = ((raw["entityName"] as? String) ?: "TideHand").take(64)
+    val phaseLabel = ((raw["phaseLabel"] as? String) ?: "").take(24)
     val detail = ((raw["detail"] as? String) ?: "").take(120)
+    val rawProgressMode = (raw["progressMode"] as? String) ?: "indeterminate"
+    val progressMode = when (rawProgressMode) {
+      "none", "indeterminate", "determinate" -> rawProgressMode
+      else -> "indeterminate"
+    }
     val runningCount = ((raw["runningCount"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
     val attentionCount = ((raw["attentionCount"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
     val stepCompleted = ((raw["stepCompleted"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
@@ -33,8 +39,10 @@ class TideHandLiveActivityModule : Module() {
     return LiveActivityState(
       cycleId = cycleId,
       status = status,
+      phaseLabel = phaseLabel,
       entityName = entityName,
       detail = detail,
+      progressMode = progressMode,
       runningCount = runningCount,
       attentionCount = attentionCount,
       stepCompleted = stepCompleted,
@@ -97,6 +105,10 @@ class TideHandLiveActivityModule : Module() {
       val immediate = (payload?.get("immediate") as? Boolean) ?: true
       val state = parseState(payload)
       LiveActivityDelivery.end(ctx, state, immediate)
+    }
+
+    AsyncFunction("cacheAvatarImage") { _: String, _: String ->
+      null
     }
 
     Function("openPromotionSettings") {

@@ -1,14 +1,62 @@
 import ExpoModulesCore
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
 
+private let defaultAppGroupIdentifier = "group.com.fiftysea.tidehand.mobile"
+private let avatarCacheDirName = "live-activity-avatars"
+private let maxCachedAvatarFiles = 24
+private let avatarTargetPixelSize: CGFloat = 88
+
+private func sanitizeAvatarFileName(_ raw: String?) -> String? {
+  guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+    return nil
+  }
+  let base = (raw as NSString).lastPathComponent
+  guard base == raw, base.count <= 48 else { return nil }
+  let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+  guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }), base.hasSuffix(".png") else {
+    return nil
+  }
+  return base
+}
+
+private func resolveAppGroupAvatarDirectory() -> URL? {
+  let groupId =
+    (Bundle.main.object(forInfoDictionaryKey: "TideHandAppGroup") as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .nilIfEmpty ?? defaultAppGroupIdentifier
+  guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId) else {
+    return nil
+  }
+  let dir = container.appendingPathComponent(avatarCacheDirName, isDirectory: true)
+  try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  return dir
+}
+
+private extension String {
+  var nilIfEmpty: String? {
+    isEmpty ? nil : self
+  }
+}
+
 private struct LiveActivityInput: Sendable {
   let cycleId: String
   let status: String
+  let phase: String
+  let phaseLabel: String
+  let entityKind: String
   let entityName: String
+  let avatarKind: String
+  let avatarTone: String
+  let avatarGlyph: String
+  let avatarFileName: String?
   let detail: String
+  let progressMode: String
   let runningCount: Int
   let attentionCount: Int
   let stepCompleted: Int
@@ -23,10 +71,29 @@ private struct LiveActivityInput: Sendable {
     }
     let rawStatus = (dict["status"] as? String) ?? "running"
     let validStatuses: Set<String> = ["running", "attention", "completed", "failed"]
+    let rawPhase = (dict["phase"] as? String) ?? rawStatus
+    let validPhases: Set<String> = ["starting", "thinking", "tool", "responding", "attention", "completed", "failed", "stale"]
+    let rawEntityKind = (dict["entityKind"] as? String) ?? "bot"
+    let validEntityKinds: Set<String> = ["bot", "flow", "group"]
+    let rawAvatarKind = (dict["avatarKind"] as? String) ?? "initials"
+    let validAvatarKinds: Set<String> = ["image", "emoji", "initials", "brand"]
+    let rawTone = (dict["avatarTone"] as? String) ?? "coral"
+    let validTones: Set<String> = ["coral", "cobalt", "sage", "amber", "violet", "teal", "rose", "ink"]
+    let rawProgressMode = (dict["progressMode"] as? String) ?? "indeterminate"
+    let validProgressModes: Set<String> = ["none", "indeterminate", "determinate"]
+
     self.cycleId = cycleId
     self.status = validStatuses.contains(rawStatus) ? rawStatus : "running"
+    self.phase = validPhases.contains(rawPhase) ? rawPhase : "tool"
+    self.phaseLabel = String(((dict["phaseLabel"] as? String) ?? "").prefix(24))
+    self.entityKind = validEntityKinds.contains(rawEntityKind) ? rawEntityKind : "bot"
     self.entityName = String(((dict["entityName"] as? String) ?? "TideHand").prefix(64))
+    self.avatarKind = validAvatarKinds.contains(rawAvatarKind) ? rawAvatarKind : "initials"
+    self.avatarTone = validTones.contains(rawTone) ? rawTone : "coral"
+    self.avatarGlyph = String(((dict["avatarGlyph"] as? String) ?? "T").prefix(4))
+    self.avatarFileName = sanitizeAvatarFileName(dict["avatarFileName"] as? String)
     self.detail = String(((dict["detail"] as? String) ?? "").prefix(120))
+    self.progressMode = validProgressModes.contains(rawProgressMode) ? rawProgressMode : "indeterminate"
     self.runningCount = max(0, (dict["runningCount"] as? NSNumber)?.intValue ?? 0)
     self.attentionCount = max(0, (dict["attentionCount"] as? NSNumber)?.intValue ?? 0)
     self.stepCompleted = max(0, (dict["stepCompleted"] as? NSNumber)?.intValue ?? 0)
@@ -37,6 +104,78 @@ private struct LiveActivityInput: Sendable {
     self.isStale = (dict["isStale"] as? Bool) ?? false
   }
 }
+
+#if canImport(UIKit)
+private func writeDownscaledAvatarToAppGroup(fileName: String, sourceUri: String) -> String? {
+  guard let safeName = sanitizeAvatarFileName(fileName),
+        let dir = resolveAppGroupAvatarDirectory() else {
+    return nil
+  }
+
+  let filePath: String
+  if sourceUri.hasPrefix("file://"), let parsed = URL(string: sourceUri) {
+    filePath = parsed.path
+  } else if sourceUri.hasPrefix("/") {
+    filePath = sourceUri
+  } else {
+    return nil
+  }
+
+  guard let rawData = FileManager.default.contents(atPath: filePath),
+        let image = UIImage(data: rawData) else {
+    return nil
+  }
+
+  let targetSize = CGSize(width: avatarTargetPixelSize, height: avatarTargetPixelSize)
+  let format = UIGraphicsImageRendererFormat()
+  format.scale = 1
+  format.opaque = false
+  let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+  let resized = renderer.image { _ in
+    let srcSize = image.size
+    guard srcSize.width > 0 && srcSize.height > 0 else { return }
+    let scale = max(targetSize.width / srcSize.width, targetSize.height / srcSize.height)
+    let drawW = srcSize.width * scale
+    let drawH = srcSize.height * scale
+    let rect = CGRect(
+      x: (targetSize.width - drawW) / 2,
+      y: (targetSize.height - drawH) / 2,
+      width: drawW,
+      height: drawH
+    )
+    image.draw(in: rect)
+  }
+
+  guard let pngData = resized.pngData() else { return nil }
+  let destination = dir.appendingPathComponent(safeName)
+  do {
+    try pngData.write(to: destination, options: .atomic)
+    pruneAvatarCache(in: dir)
+    return safeName
+  } catch {
+    return nil
+  }
+}
+
+private func pruneAvatarCache(in dir: URL) {
+  let keys: [URLResourceKey] = [.contentModificationDateKey]
+  guard let files = try? FileManager.default.contentsOfDirectory(
+    at: dir,
+    includingPropertiesForKeys: keys,
+    options: [.skipsHiddenFiles]
+  ), files.count > maxCachedAvatarFiles else {
+    return
+  }
+  let sorted = files.sorted { lhs, rhs in
+    let lDate = (try? lhs.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+    let rDate = (try? rhs.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+    return lDate > rDate
+  }
+  for stale in sorted.dropFirst(maxCachedAvatarFiles) {
+    try? FileManager.default.removeItem(at: stale)
+  }
+}
+#endif
 
 #if canImport(ActivityKit)
 @available(iOS 16.2, *)
@@ -66,8 +205,16 @@ private actor LiveActivityCoordinator {
   private func makeContentState(from input: LiveActivityInput) -> TideHandLiveActivityAttributes.ContentState {
     return TideHandLiveActivityAttributes.ContentState(
       status: input.status,
+      phase: input.phase,
+      phaseLabel: input.phaseLabel,
+      entityKind: input.entityKind,
       entityName: input.entityName,
+      avatarKind: input.avatarKind,
+      avatarTone: input.avatarTone,
+      avatarGlyph: input.avatarGlyph,
+      avatarFileName: input.avatarFileName,
       detail: input.detail,
+      progressMode: input.progressMode,
       runningCount: input.runningCount,
       attentionCount: input.attentionCount,
       stepCompleted: input.stepCompleted,
@@ -302,6 +449,17 @@ public final class TideHandLiveActivityModule: Module {
       }
       #endif
       promise.resolve(false)
+    }
+
+    AsyncFunction("cacheAvatarImage") { (fileName: String, sourceUri: String, promise: Promise) in
+      #if canImport(UIKit)
+      DispatchQueue.global(qos: .utility).async {
+        let saved = writeDownscaledAvatarToAppGroup(fileName: fileName, sourceUri: sourceUri)
+        promise.resolve(saved)
+      }
+      #else
+      promise.resolve(nil)
+      #endif
     }
 
     Function("openPromotionSettings") { () -> Bool in

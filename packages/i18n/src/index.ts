@@ -51,6 +51,16 @@ export {
   formatSemanticToolName,
   type SystemNoticePayload,
 } from './execution-format';
+export { summarizeShellCommandIntent } from './shell-intent';
+export {
+  clipToVisualColumns,
+  formatLiveActivityStepAction,
+  looksLikeRawProtocolPayload,
+  redactLiveActivitySecretsAndPaths,
+  sanitizeLiveActivityCopy,
+  stripMarkdownForLiveActivity,
+  tryExtractShellCommandFromRawJson,
+} from './live-activity-format';
 export {
   createCardActionDisplayOptions,
   type LocalizedCardActionDisplayOptions,

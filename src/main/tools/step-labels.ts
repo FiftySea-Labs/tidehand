@@ -1,3 +1,4 @@
+import { summarizeShellCommandIntent } from '@tidehand/i18n';
 import type { Data } from '../../shared/host';
 import type { ToolStepLabelFormatter } from './types';
 
@@ -292,9 +293,22 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['docs_render_pdf', () => 'Render PDF document'],
   ['code_outline', () => 'Extract code outline'],
   ['code_references', () => 'Find code references'],
+  [
+    'run_shell',
+    (input) => {
+      const cmd = typeof input.command === 'string' ? input.command : '';
+      return summarizeShellCommandIntent(cmd, 'en') ?? 'Run shell command';
+    },
+  ],
   ['ssh_list_hosts', () => 'List SSH hosts'],
   ['ssh_manage_host', () => 'Manage SSH host'],
-  ['ssh_exec', () => 'Run SSH command'],
+  [
+    'ssh_exec',
+    (input) => {
+      const cmd = typeof input.command === 'string' ? input.command : '';
+      return summarizeShellCommandIntent(cmd, 'en') ?? 'Run SSH command';
+    },
+  ],
   ['android_list_devices', () => 'List Android devices'],
   ['android_device_state', () => 'Inspect Android screen'],
   ['android_act', () => 'Control Android device'],

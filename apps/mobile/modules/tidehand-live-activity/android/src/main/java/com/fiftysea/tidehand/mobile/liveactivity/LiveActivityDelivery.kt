@@ -17,8 +17,10 @@ import androidx.core.app.NotificationCompat
 internal data class LiveActivityState(
   val cycleId: String,
   val status: String,
+  val phaseLabel: String = "",
   val entityName: String,
   val detail: String,
+  val progressMode: String = "indeterminate",
   val runningCount: Int,
   val attentionCount: Int,
   val stepCompleted: Int,
@@ -163,8 +165,10 @@ internal object LiveActivityDelivery {
     val staleState = LiveActivityState(
       cycleId = cycleId,
       status = "running",
+      phaseLabel = "Stale",
       entityName = entityName.ifBlank { "TideHand" },
       detail = "Status may be out of date",
+      progressMode = "none",
       runningCount = 0,
       attentionCount = 0,
       stepCompleted = 0,
@@ -229,7 +233,7 @@ internal object LiveActivityDelivery {
       state.entityName
     }
 
-    val hasDeterminateSteps = state.stepTotal > 0
+    val hasDeterminateSteps = state.progressMode == "determinate" && state.stepTotal > 0
     val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
 
     if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {

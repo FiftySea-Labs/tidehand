@@ -202,6 +202,18 @@ export function formatToolStepSummary(name: string, input: Data): string | undef
   if (effectiveName === 'web_search' && typeof effectiveInput.query === 'string') {
     return clipSingleLineSummary(effectiveInput.query, MAX_SCRIPT_SUMMARY_CHARS);
   }
+  if ((effectiveName === 'run_shell' || effectiveName === 'ssh_exec') && typeof effectiveInput.command === 'string') {
+    return clipSingleLineSummary(effectiveInput.command, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (
+    (effectiveName === 'schedule_create' || effectiveName === 'create_bot' || effectiveName === 'create_skill') &&
+    typeof effectiveInput.name === 'string'
+  ) {
+    return clipSingleLineSummary(effectiveInput.name, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (effectiveName === 'ask_user' && typeof effectiveInput.question === 'string') {
+    return clipSingleLineSummary(effectiveInput.question, MAX_SCRIPT_SUMMARY_CHARS);
+  }
   return redactSummary(effectiveInput);
 }
 

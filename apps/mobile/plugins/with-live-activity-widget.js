@@ -69,16 +69,17 @@ function buildWidgetEntitlements(groupIdentifier) {
 `;
 }
 
-function applyLiveActivitiesInfoPlist(infoPlist) {
+function applyLiveActivitiesInfoPlist(infoPlist, groupIdentifier) {
   return {
     ...infoPlist,
     NSSupportsLiveActivities: true,
+    ...(groupIdentifier ? { TideHandAppGroup: groupIdentifier } : {}),
   };
 }
 
-function withMainAppLiveActivityPlist(config) {
+function withMainAppLiveActivityPlist(config, { groupIdentifier }) {
   return withInfoPlist(config, (mod) => {
-    mod.modResults = applyLiveActivitiesInfoPlist(mod.modResults);
+    mod.modResults = applyLiveActivitiesInfoPlist(mod.modResults, groupIdentifier);
     return mod;
   });
 }
@@ -211,7 +212,10 @@ function withTideHandLiveActivityWidget(config, props) {
   };
   return withWidgetExtensionXcodeTarget(
     withWidgetExtensionFiles(
-      withEasWidgetSigning(withMainAppGroupEntitlement(withMainAppLiveActivityPlist(config), resolved), resolved),
+      withEasWidgetSigning(
+        withMainAppGroupEntitlement(withMainAppLiveActivityPlist(config, resolved), resolved),
+        resolved,
+      ),
       resolved,
     ),
     resolved,
