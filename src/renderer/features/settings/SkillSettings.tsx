@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { go } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
@@ -53,6 +54,12 @@ export function SkillSettings() {
     () => ({}),
     true,
   );
+  const pendingSuggestions = createHostQuery<Array<{ id: string }>>(
+    'skills.suggestions.list',
+    () => (remote.canManage() ? { status: 'pending', limit: 20 } : undefined),
+    true,
+  );
+  const pendingSuggestionsCount = () => pendingSuggestions.data()?.length ?? 0;
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
   const [installingZip, setInstallingZip] = createSignal(false);
@@ -277,6 +284,23 @@ export function SkillSettings() {
               <span class="muted skill-sync-meta">
                 {t('desktop.settingsCapabilities.skillLearningAutoSuggestHint')}
               </span>
+              <Show when={pendingSuggestionsCount() > 0}>
+                <button
+                  type="button"
+                  class="skill-learning-pending-link"
+                  data-testid="skill-learning-pending-inbox-link"
+                  onClick={() => go('inbox')}
+                >
+                  <span>
+                    {pendingSuggestionsCount() === 1
+                      ? t('desktop.settingsCapabilities.skillLearningPendingSingle')
+                      : t('desktop.settingsCapabilities.skillLearningPendingMany', {
+                          count: pendingSuggestionsCount(),
+                        })}
+                  </span>
+                  <Icon name="next" size="xs" />
+                </button>
+              </Show>
             </div>
             <SwitchControl
               label={t('desktop.settingsCapabilities.skillLearningAutoSuggestTitle')}

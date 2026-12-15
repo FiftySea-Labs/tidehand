@@ -42,6 +42,36 @@ export interface RpcResultFilterSpec {
   filter: (ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, input: Data, value: unknown) => unknown;
 }
 
+function stripMemoryReadsFromMessage(entry: unknown): unknown {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const record = entry as Record<string, unknown>;
+  if (!Object.hasOwn(record, 'memoryReads')) return entry;
+  const { memoryReads: _stripped, ...rest } = record;
+  return rest;
+}
+
+function stripMemoryReadsFromPage(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const page = value as { items?: unknown[]; messages?: unknown[]; [key: string]: unknown };
+  let changed = false;
+  const next: Record<string, unknown> = { ...page };
+  if (Array.isArray(page.items)) {
+    const strippedItems = page.items.map(stripMemoryReadsFromMessage);
+    if (strippedItems.some((item, idx) => item !== page.items![idx])) {
+      next.items = strippedItems;
+      changed = true;
+    }
+  }
+  if (Array.isArray(page.messages)) {
+    const strippedMessages = page.messages.map(stripMemoryReadsFromMessage);
+    if (strippedMessages.some((item, idx) => item !== page.messages![idx])) {
+      next.messages = strippedMessages;
+      changed = true;
+    }
+  }
+  return changed ? next : value;
+}
+
 function isTurnChangeSetReadable(
   ctx: RpcResultFilterContext,
   policy: PrincipalAclPolicy,
@@ -383,14 +413,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
       const page = value as { items?: unknown[]; nextBeforeSeq?: number };
       const filteredItems = Array.isArray(page.items)
-        ? page.items.filter((entry) => {
-            if (!entry || typeof entry !== 'object') return false;
-            const sender = (entry as { sender?: { kind?: string; botId?: string } }).sender;
-            if (sender?.kind === 'bot' && sender.botId && !isBotReadable(getBotGrantMode(policy, sender.botId))) {
-              return false;
-            }
-            return true;
-          })
+        ? page.items
+            .filter((entry) => {
+              if (!entry || typeof entry !== 'object') return false;
+              const sender = (entry as { sender?: { kind?: string; botId?: string } }).sender;
+              if (sender?.kind === 'bot' && sender.botId && !isBotReadable(getBotGrantMode(policy, sender.botId))) {
+                return false;
+              }
+              return true;
+            })
+            .map(stripMemoryReadsFromMessage)
         : [];
       return { ...page, items: filteredItems };
     },
@@ -402,6 +434,38 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
 
   'groupChats.cancelRound': {
     filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx, policy, value),
+  },
+
+  'conversations.page': {
+    filter: (ctx, policy, input, value) => {
+      const botId = ctx.readBotId(input);
+      if (botId && canAccessBotMemory(policy, botId)) return value;
+      return stripMemoryReadsFromPage(value);
+    },
+  },
+
+  'conversations.openBot': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      if (botId && canAccessBotMemory(policy, botId)) return value;
+      const obj = value as { page?: unknown; [key: string]: unknown };
+      if (!obj.page) return value;
+      const strippedPage = stripMemoryReadsFromPage(obj.page);
+      return strippedPage === obj.page ? value : { ...obj, page: strippedPage };
+    },
+  },
+
+  'conversations.exportMarkdown': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      if (botId && canAccessBotMemory(policy, botId)) return value;
+      const record = value as Record<string, unknown>;
+      if (!Object.hasOwn(record, 'memoryReads')) return value;
+      const { memoryReads: _stripped, ...rest } = record;
+      return rest;
+    },
   },
 
   'conversations.list': {

@@ -34,10 +34,21 @@ import {
   type StoredSkill,
   validateSkillRevisionQuality,
 } from './skill-learning-tools';
+import {
+  countUserCorrectionMessages,
+  extractSubstantiveToolChainCount,
+  extractToolFailureRecoveryCount,
+  SKILL_LEARNING_SUBSTANTIVE_TOOL_CHAIN_THRESHOLD,
+} from './skill-learning-trigger';
 import type { createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
 
-export { buildCompactSkillDiffPreview, computeSuggestionDedupeFingerprint, markSkillLearningSuggestionsStaleForSkill };
+export {
+  buildCompactSkillDiffPreview,
+  computeSuggestionDedupeFingerprint,
+  markSkillLearningSuggestionsStaleForSkill,
+  SKILL_LEARNING_SUBSTANTIVE_TOOL_CHAIN_THRESHOLD,
+};
 
 const log = createLogger('domains:skill-learning-suggestions');
 
@@ -59,12 +70,6 @@ export type SkillLearningSynthesizer = (params: {
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-const USER_CORRECTION_PATTERNS: readonly RegExp[] = [
-  /\b(instead|don't|do not|wrong|actually|stop doing|never use|switch to|use .+ instead|not like that)\b/i,
-  // CJK correction phrases encoded with Unicode escapes to satisfy source-level i18n guardrails.
-  /(\u4e0d\u5bf9|\u4e0d\u662f\u8fd9\u6837|\u4e0d\u8981\u8fd9\u6837|\u522b\u518d|\u6539\u6210|\u6539\u4e3a|\u6362\u6210|\u5e94\u8be5\u7528|\u9519\u4e86|\u4e0b\u6b21\u4e0d\u8981|\u4e0b\u6b21\u8bb0\u5f97)/,
-];
-
 export type SkillLearningSuggestionRecord = Item & SkillLearningSuggestionDto;
 
 export interface SkillLearningSettingsRecord extends Item {
@@ -76,6 +81,7 @@ export interface SkillLearningSettingsRecord extends Item {
 export interface SkillLearningTriggerSignals {
   readonly toolFailureRecoveryCount: number;
   readonly userCorrectionCount: number;
+  readonly substantiveToolChainCount: number;
   readonly activeManagedSkillIds: readonly string[];
 }
 
@@ -212,26 +218,6 @@ function isNonOwnerOrNonPrivateRun(run: Run): boolean {
   return false;
 }
 
-function extractToolFailureRecoveryCount(runs: readonly Run[]): number {
-  let recoveries = 0;
-  for (const run of runs) {
-    const steps = Array.isArray(run.steps) ? run.steps : [];
-    let failedCount = 0;
-    let recovered = false;
-    for (const step of steps) {
-      if (step.status === 'failed' || step.error) {
-        failedCount += 1;
-      } else if (failedCount > 0 && step.status === 'confirmed') {
-        recovered = true;
-      }
-    }
-    if (failedCount > 0 && (recovered || run.status === 'succeeded')) {
-      recoveries += failedCount;
-    }
-  }
-  return recoveries;
-}
-
 function collectActiveManagedSkillIds(store: Store, botId: string, dataRoot?: string): string[] {
   const seen = new Set<string>();
   const skills = store.list<StoredSkill>(STORE_TABLES.skills);
@@ -286,6 +272,7 @@ export function evaluateSkillLearningTrigger(params: {
   const emptySignals: SkillLearningTriggerSignals = {
     toolFailureRecoveryCount: 0,
     userCorrectionCount: 0,
+    substantiveToolChainCount: 0,
     activeManagedSkillIds: [],
   };
 
@@ -352,23 +339,20 @@ export function evaluateSkillLearningTrigger(params: {
   const sessionRuns = allSessionRuns.filter((run) => run.request.trigger === 'bot_message');
 
   const toolFailureRecoveryCount = extractToolFailureRecoveryCount(sessionRuns);
-  let userCorrectionCount = 0;
-  for (const msg of sessionMessages) {
-    if (msg.role !== 'user' || typeof msg.text !== 'string') continue;
-    if (USER_CORRECTION_PATTERNS.some((pattern) => pattern.test(msg.text!))) {
-      userCorrectionCount += 1;
-    }
-  }
+  const substantiveToolChainCount = extractSubstantiveToolChainCount(sessionRuns);
+  const userCorrectionCount = countUserCorrectionMessages(sessionMessages);
   const activeManagedSkillIds = collectActiveManagedSkillIds(store, botId, dataRoot);
   const signals: SkillLearningTriggerSignals = {
     toolFailureRecoveryCount,
     userCorrectionCount,
+    substantiveToolChainCount,
     activeManagedSkillIds,
   };
 
   const hasSignal =
     toolFailureRecoveryCount >= 2 ||
     userCorrectionCount >= 2 ||
+    substantiveToolChainCount >= SKILL_LEARNING_SUBSTANTIVE_TOOL_CHAIN_THRESHOLD ||
     (activeManagedSkillIds.length > 0 && (toolFailureRecoveryCount >= 1 || userCorrectionCount >= 1));
 
   return {
@@ -610,7 +594,12 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         trigger: {
           eligible: false,
           reason: 'disabled',
-          signals: { toolFailureRecoveryCount: 0, userCorrectionCount: 0, activeManagedSkillIds: [] },
+          signals: {
+            toolFailureRecoveryCount: 0,
+            userCorrectionCount: 0,
+            substantiveToolChainCount: 0,
+            activeManagedSkillIds: [],
+          },
         },
         enqueued: false,
         reason: 'closed',

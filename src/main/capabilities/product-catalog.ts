@@ -55,9 +55,9 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     key: 'skills',
     title: 'Local & Workspace Skills',
     oneLiner:
-      'Reusable SKILL.md instruction folders active by default (opt-out per BOT/Flow), readable progressively via read_skill and read_skill_file.',
+      'Reusable SKILL.md instruction folders active by default (opt-out per BOT/Flow), readable progressively via read_skill and read_skill_file, with optional auto-suggested Skill refinements.',
     detail:
-      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for local managed Skills, search_skill_registry / install_skill for GitHub and online registries (with preview, owner confirmation, and Undo), or open_settings_link({ scope: "settings", page: "skills" }) for deletions or visual browsing.',
+      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for local managed Skills, search_skill_registry / install_skill for GitHub and online registries (with preview, owner confirmation, and Undo), or open_settings_link({ scope: "settings", page: "skills" }) for deletions, visual browsing, or managing auto-suggested Skill improvements (which trigger after owner 1:1 corrections, tool recoveries, or smooth multi-step workflows following a 15-minute idle flush and land in Inbox for review without auto-applying).',
   },
   {
     key: 'flows-vs-schedules',
@@ -162,7 +162,8 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     content: [
       '1. Open Settings -> Skills to browse curated/registry Skills, install from GitHub or a local .zip archive, or enable ~/.agents/skills sync.',
       '2. Enabled Skills are active across all BOTs by default (opt-out model). To disable a specific Skill for one BOT, open BOT Inspector -> Apps & Skills.',
-      '3. Inside a 1:1 owner BOT chat, the assistant can also author or update managed Skills directly using create_skill and update_skill with owner confirmation.',
+      '3. Inside a 1:1 owner BOT chat, the assistant can also author or update managed Skills directly using create_skill and update_skill with owner confirmation, and background auto-learning can draft optional Skill suggestions into Inbox after corrections, tool recoveries, or smooth multi-step workflows (following a 15-minute idle flush).',
+      '4. Settled owner 1:1 BOT replies also display a collapsed "Referenced N memories" inline receipt rail on Desktop and Mobile so owners can inspect, edit, pause, or delete referenced memories in place via memory.get (strictly stripped for guests and shared sessions without memory access).',
     ].join('\n'),
   },
   {

@@ -517,6 +517,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onPreviewArtifact={props.onPreviewArtifact}
             onOpenDiff={props.onOpenDiff}
             onUndoControlAction={props.onUndoControlAction}
+            onOpenMemoryReads={props.onOpenMemoryReads}
+            onInspectMemory={props.onInspectMemory}
             onOpenExecutorInspector={props.onOpenExecutorInspector}
             onRetryOutboxMessage={props.onRetryOutboxMessage}
             onCancelOutboxMessage={props.onCancelOutboxMessage}
@@ -565,6 +567,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onResolveLocalImage,
       props.onSubmitA2ui,
       props.onUndoControlAction,
+      props.onOpenMemoryReads,
+      props.onInspectMemory,
       props.onOpenExecutorInspector,
       props.onRetryOutboxMessage,
       props.onCancelOutboxMessage,

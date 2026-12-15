@@ -5,6 +5,7 @@ import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand
 import {
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
+  type MemoryReadReceipt,
   type MessageTriggerMeta,
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
@@ -19,6 +20,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from '../AppliedActionList';
+import { MemoryReadsFooter } from '../MemoryReadsFooter';
 import { InteractiveUiBlockCard } from '../AttentionCard';
 import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { Reicon } from '../Reicon';
@@ -84,6 +86,8 @@ export interface BotChatMessageRowProps {
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
+  onOpenMemoryReads?: (reads: readonly MemoryReadReceipt[]) => void;
+  onInspectMemory?: (botId: string, memoryId: string) => void;
   onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onRetryOutboxMessage?: (entryId: string) => void;
   onCancelOutboxMessage?: (entryId: string) => void;
@@ -469,10 +473,15 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
             actions={msgActions}
             language={language}
             canUndo={props.ownerAccess}
+            canInspectMemory={props.allowManageV1 && Boolean(props.onInspectMemory)}
             onUndo={props.onUndoControlAction}
+            onInspectMemory={props.onInspectMemory}
             onOpenExecutorInspector={props.onOpenExecutorInspector}
             onNotice={props.onNotice}
           />
+        ) : null}
+        {!isLiveRow && msg.memoryReads && msg.memoryReads.length > 0 && props.onOpenMemoryReads ? (
+          <MemoryReadsFooter reads={msg.memoryReads} language={language} onPress={props.onOpenMemoryReads} />
         ) : null}
         {!isLiveRow && !assistantSummary && !isShareSelecting ? (
           <MessageActionBar

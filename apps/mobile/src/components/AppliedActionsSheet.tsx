@@ -29,6 +29,8 @@ export function AppliedActionsSheet(props: {
   groupSummary: ControlActionGroupSummary;
   language: MobileLanguage;
   canUndo: boolean;
+  canInspectMemory?: boolean;
+  onInspectMemory?: (botId: string, memoryId: string) => void;
   pendingId: string | null;
   feedback?: { text: string; tone: 'info' | 'error' } | null;
   resolveNavigation: (action: MobileControlActionRecord) => AppliedActionNavigationInfo | null;
@@ -156,6 +158,27 @@ export function AppliedActionsSheet(props: {
                         hitSlop={4}
                       >
                         <Text style={[styles.actionChipText, { color: theme.colors.text }]}>{nav.label}</Text>
+                      </Pressable>
+                    ) : null}
+
+                    {action.kind === 'save_memory' &&
+                    !action.undone &&
+                    props.canInspectMemory &&
+                    props.onInspectMemory ? (
+                      <Pressable
+                        onPress={() =>
+                          props.onScheduleNavigate(() => props.onInspectMemory!(action.botId, action.targetId))
+                        }
+                        accessibilityRole="button"
+                        style={[
+                          styles.actionChip,
+                          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                        ]}
+                        hitSlop={4}
+                      >
+                        <Text style={[styles.actionChipText, { color: theme.colors.text }]}>
+                          {tMobile(props.language, 'mobile.bots.memoryViewEdit')}
+                        </Text>
                       </Pressable>
                     ) : null}
 

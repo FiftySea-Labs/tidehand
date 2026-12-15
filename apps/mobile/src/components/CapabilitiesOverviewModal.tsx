@@ -72,10 +72,12 @@ export interface CapabilitiesOverviewContentProps {
     trusted: boolean,
   ) => Promise<{ trusted: boolean }>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
+  onGetPendingSkillSuggestionsCount?: () => Promise<number>;
   onSaveSkillLearningSettings?: (
     enabled: boolean,
     expectedVersion?: number,
   ) => Promise<{ enabled: boolean; version: number }>;
+  onOpenInbox?: () => void;
 }
 
 const SYSTEM_SKILLS_FOLD_THRESHOLD = 5;
@@ -104,6 +106,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [skillLearningSettings, setSkillLearningSettings] = useState<{ enabled: boolean; version: number } | null>(
     null,
   );
+  const [pendingSkillSuggestionsCount, setPendingSkillSuggestionsCount] = useState(0);
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
@@ -141,6 +144,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
             onListExecutorSkills: props.onListExecutorSkills,
             onListSystemSkills: props.onListSystemSkills,
             onGetSkillLearningSettings: props.onGetSkillLearningSettings,
+            onGetPendingSkillSuggestionsCount: props.onGetPendingSkillSuggestionsCount,
           },
           scope,
         );
@@ -160,6 +164,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
           if (outcome.skills.systemSkills !== undefined) setSystemSkills(outcome.skills.systemSkills);
           if ('skillLearningSettings' in outcome.skills) {
             setSkillLearningSettings(outcome.skills.skillLearningSettings ?? null);
+          }
+          if (typeof outcome.skills.pendingSkillSuggestionsCount === 'number') {
+            setPendingSkillSuggestionsCount(outcome.skills.pendingSkillSuggestionsCount);
           }
           setSkillsError(outcome.skills.error ? formatRemoteErrorMessage(outcome.skills.error, props.language) : null);
         }
@@ -182,6 +189,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       props.onListSkills,
       props.onListSystemSkills,
       props.onGetSkillLearningSettings,
+      props.onGetPendingSkillSuggestionsCount,
     ],
   );
 
@@ -207,6 +215,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setSkillDetailsById({});
       setFailedSkillIds({});
       setSkillLearningSettings(null);
+      setPendingSkillSuggestionsCount(0);
       setBusyKey(null);
       setNotice(null);
       setMcpError(null);
@@ -672,6 +681,37 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                   <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
                     {tMobile(props.language, 'mobile.settings.skillLearningAutoSuggestHint')}
                   </Text>
+                  {pendingSkillSuggestionsCount > 0 && props.onOpenInbox ? (
+                    <Pressable
+                      testID="capabilities.skillLearning.pendingInboxLink"
+                      accessibilityRole="button"
+                      onPress={props.onOpenInbox}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 3,
+                        marginTop: 2,
+                        alignSelf: 'flex-start',
+                      }}
+                      hitSlop={6}
+                    >
+                      <Text
+                        style={{
+                          color: theme.colors.accent,
+                          fontSize: 12.5,
+                          fontWeight: '600',
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {pendingSkillSuggestionsCount === 1
+                          ? tMobile(props.language, 'mobile.settings.skillLearningPendingSingle')
+                          : tMobile(props.language, 'mobile.settings.skillLearningPendingMany', {
+                              count: pendingSkillSuggestionsCount,
+                            })}
+                      </Text>
+                      <Reicon name="chevronRight" color={theme.colors.accent} size={13} boxSize={14} />
+                    </Pressable>
+                  ) : null}
                 </View>
                 <Switch
                   testID="capabilities.skillLearning.toggle"

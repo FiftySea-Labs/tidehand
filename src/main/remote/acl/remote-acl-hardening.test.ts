@@ -854,3 +854,103 @@ test('shared group chat ACL blocks non-owners from deleting owner sessions or ca
     cleanup();
   }
 });
+
+test('ACL result filters strip historical owner memoryReads on conversations.page, conversations.openBot, conversations.exportMarkdown, and groupChats.messages.page for guests', () => {
+  const { store, aclStore, enforcer, cleanup } = createHardeningEnv();
+  try {
+    store.put('bots', { id: 'bot-shared', name: 'Shared Helper', archived: false });
+    store.put('bot_sessions', {
+      id: 'sess-shared',
+      botId: 'bot-shared',
+      title: 'Shared Session',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+    });
+    const guest = aclStore.savePrincipal({
+      displayName: 'Guest',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_shared' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: { 'gc-1': 'chat_shared' } },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: { memoryAccess: 'none' },
+    });
+    const owner = aclStore.resolvePolicy(OWNER_PRINCIPAL_ID);
+
+    const sampleMessage = {
+      id: 'msg-1',
+      botId: 'bot-shared',
+      sessionId: 'sess-shared',
+      seq: 1,
+      role: 'assistant',
+      text: 'Summary ready.',
+      memoryReads: [
+        {
+          memoryId: 'mem-1',
+          preview: 'Confidential owner memory',
+          tier: 'essential',
+          source: 'prompt',
+        },
+      ],
+    };
+
+    const filteredPage = enforcer.filterRpcResult(
+      guest,
+      'conversations.page',
+      { botId: 'bot-shared' },
+      {
+        items: [sampleMessage],
+      },
+    ) as { items: Array<Record<string, unknown>> };
+    assert.equal('memoryReads' in filteredPage.items[0]!, false);
+
+    const ownerPage = enforcer.filterRpcResult(
+      owner,
+      'conversations.page',
+      { botId: 'bot-shared' },
+      {
+        items: [sampleMessage],
+      },
+    ) as { items: Array<Record<string, unknown>> };
+    assert.equal(Array.isArray(ownerPage.items[0]?.memoryReads), true);
+
+    const filteredOpenBot = enforcer.filterRpcResult(
+      guest,
+      'conversations.openBot',
+      { botId: 'bot-shared' },
+      {
+        sessions: [],
+        activeSessionId: 'sess-shared',
+        page: { items: [sampleMessage] },
+      },
+    ) as { page: { items: Array<Record<string, unknown>> } };
+    assert.equal('memoryReads' in filteredOpenBot.page.items[0]!, false);
+
+    const filteredExport = enforcer.filterRpcResult(
+      guest,
+      'conversations.exportMarkdown',
+      { botId: 'bot-shared' },
+      {
+        fileName: 'shared.md',
+        markdown: '# Shared',
+        memoryReads: sampleMessage.memoryReads,
+      },
+    ) as Record<string, unknown>;
+    assert.equal('memoryReads' in filteredExport, false);
+
+    const filteredGroupPage = enforcer.filterRpcResult(
+      guest,
+      'groupChats.messages.page',
+      { groupChatId: 'gc-1' },
+      {
+        items: [{ ...sampleMessage, sender: { kind: 'bot', botId: 'bot-shared' } }],
+      },
+    ) as { items: Array<Record<string, unknown>> };
+    assert.equal('memoryReads' in filteredGroupPage.items[0]!, false);
+
+    // memory.get requires canAccessBotMemory
+    assert.equal(enforcer.authorizeRpc(guest, 'memory.get', { botId: 'bot-shared', id: 'mem-1' }).allowed, false);
+    assert.equal(enforcer.authorizeRpc(owner, 'memory.get', { botId: 'bot-shared', id: 'mem-1' }).allowed, true);
+  } finally {
+    cleanup();
+  }
+});

@@ -107,6 +107,7 @@ import {
   resolveExecutorWorkspace,
   SEARCH_FILES_SPEC,
 } from './workspace-tools';
+import { clearRunMemoryReads } from './bots/memory-read-collector';
 import { dispatchDomainBuiltinTool } from './tools/dispatch-domain-tools';
 import { assembleRunTools } from './tools/register-tools';
 import {
@@ -1045,6 +1046,7 @@ export function createTools(
     preparedIndicesByRunId.delete(run.id);
     toolResultCache.clearRun(run.id);
     primedBrowserRuns.delete(run.id);
+    clearRunMemoryReads(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
     if (store.get(SCHEDULE_FAILURE_STAGE_TABLE, run.id)) store.remove(SCHEDULE_FAILURE_STAGE_TABLE, run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(

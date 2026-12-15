@@ -264,6 +264,7 @@ export function createDomains(
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId, sessionId, meta) => {
         reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+        reviews.scheduleIdleFlush(botId);
         if (meta?.isOwnerPrivateInteractive) {
           proactive?.onInteractiveTurnSettled(botId, sessionId);
         }
@@ -278,6 +279,7 @@ export function createDomains(
       },
       onProactiveSettle: (run, settleOptions) => proactive?.settleRun(run, settleOptions) ?? {},
       onBotDeleted: (botId) => {
+        reviews.cancelIdleFlush(botId);
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
         groupChatsRef?.onBotDeleted(botId);
@@ -333,6 +335,7 @@ export function createDomains(
     onReviewSucceeded: (info) => {
       skillLearningSuggestionsRef?.onMemoryReviewSettled(info);
     },
+    ...(options.now ? { now: options.now } : {}),
   });
   proactive = createProactiveDomain(store, runs, bots, {
     getGlobalQuietHours: () =>
@@ -777,6 +780,7 @@ export function createDomains(
     startComputerUseIfEnabled: computer.startIfEnabled,
     async close() {
       bots.close();
+      reviews.close();
       tools.close();
       flowBuilder.dispose();
       watchers.close();

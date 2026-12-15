@@ -504,6 +504,17 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
     }
   }, [getActiveRpc]);
 
+  const getPendingSkillSuggestionsCount = useCallback(async (): Promise<number> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return 0;
+    try {
+      const res = await rpc.invoke<unknown>('skills.suggestions.list', { status: 'pending', limit: 20 });
+      return Array.isArray(res) ? res.length : 0;
+    } catch {
+      return 0;
+    }
+  }, [getActiveRpc]);
+
   const saveSkillLearningSettings = useCallback(
     async (enabled: boolean, expectedVersion?: number): Promise<{ enabled: boolean; version: number }> => {
       const rpc = getActiveRpc();
@@ -692,6 +703,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       unbindSkillFromBot,
       trustWorkspaceSkills,
       getSkillLearningSettings,
+      getPendingSkillSuggestionsCount,
       saveSkillLearningSettings,
       listWorkspaceTree,
       fetchModelReadiness,
@@ -737,6 +749,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       unbindSkillFromBot,
       trustWorkspaceSkills,
       getSkillLearningSettings,
+      getPendingSkillSuggestionsCount,
       saveSkillLearningSettings,
       listWorkspaceTree,
       fetchModelReadiness,

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CapabilitiesOverviewContent } from '../../src/components/CapabilitiesOverviewModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
@@ -16,6 +16,7 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function SettingsCapabilitiesScreen() {
   const { theme } = useMobileTheme();
+  const router = useRouter();
   const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
   const initialTab = tabParam === 'skills' ? 'skills' : tabParam === 'mcp' ? 'mcp' : undefined;
   const language = useHostSessionStore((s) => s.language);
@@ -33,6 +34,7 @@ export default function SettingsCapabilitiesScreen() {
     inspectSkill,
     setSkillEnabled,
     getSkillLearningSettings,
+    getPendingSkillSuggestionsCount,
     saveSkillLearningSettings,
   } = useRemoteActions();
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -82,7 +84,9 @@ export default function SettingsCapabilitiesScreen() {
           onInspectSkill={inspectSkill}
           onSetSkillEnabled={setSkillEnabled}
           onGetSkillLearningSettings={getSkillLearningSettings}
+          onGetPendingSkillSuggestionsCount={getPendingSkillSuggestionsCount}
           onSaveSkillLearningSettings={saveSkillLearningSettings}
+          onOpenInbox={() => router.navigate('/(tabs)/inbox' as never)}
         />
       ) : (
         <SettingsSection>

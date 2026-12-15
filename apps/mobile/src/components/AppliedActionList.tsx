@@ -37,7 +37,9 @@ export function AppliedActionList(props: {
   actions: readonly MobileControlActionRecord[];
   language: MobileLanguage;
   canUndo: boolean;
+  canInspectMemory?: boolean;
   onUndo: (actionId: string) => Promise<void>;
+  onInspectMemory?: (botId: string, memoryId: string) => void;
   onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onNotice?: (message: string) => void;
 }) {
@@ -222,6 +224,19 @@ export function AppliedActionList(props: {
             </Pressable>
           ) : null}
 
+          {action.kind === 'save_memory' && !action.undone && props.canInspectMemory && props.onInspectMemory ? (
+            <Pressable
+              onPress={() => props.onInspectMemory!(action.botId, action.targetId)}
+              accessibilityRole="button"
+              style={[styles.pill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              hitSlop={6}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.memoryViewEdit')}
+              </Text>
+            </Pressable>
+          ) : null}
+
           {!isLinkOnly && !action.undone && props.canUndo ? (
             <Pressable
               disabled={busy}
@@ -302,6 +317,8 @@ export function AppliedActionList(props: {
         groupSummary={groupSummary}
         language={props.language}
         canUndo={props.canUndo}
+        canInspectMemory={props.canInspectMemory}
+        onInspectMemory={props.onInspectMemory}
         pendingId={pendingId}
         feedback={sheetFeedback}
         resolveNavigation={resolveNavigation}

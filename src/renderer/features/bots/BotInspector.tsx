@@ -25,6 +25,7 @@ import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 import type { Bot, Conversation, Memory } from './live-types';
 
 export type BotInspectorSubpage = 'none' | 'capabilities' | 'workspace' | 'proactive';
+export type BotInspectorTab = 'overview' | 'files' | 'memory' | 'activity';
 
 /**
  * Quiet BOT Inspector:
@@ -36,13 +37,20 @@ export function BotInspector(props: {
   bot: Bot;
   session?: Conversation;
   liveState?: AvatarLiveState;
+  tab?: BotInspectorTab;
+  onTabChange?: (next: BotInspectorTab) => void;
   subpage?: BotInspectorSubpage;
   onSubpageChange?: (next: BotInspectorSubpage) => void;
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const shortcutOverrides = useShortcutOverrides();
-  const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
+  const [localTab, setLocalTab] = createSignal<BotInspectorTab>('overview');
+  const tab = () => props.tab ?? localTab();
+  const setTab = (next: BotInspectorTab) => {
+    setLocalTab(next);
+    props.onTabChange?.(next);
+  };
   const [localSubpage, setLocalSubpage] = createSignal<BotInspectorSubpage>('none');
   const subpage = () => props.subpage ?? localSubpage();
   const setSubpage = (next: BotInspectorSubpage) => {

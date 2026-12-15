@@ -1,8 +1,9 @@
-import { createSignal } from 'solid-js';
-import { invoke } from '../../../app/host';
+import { createSignal, Show } from 'solid-js';
+import { invoke, refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Field, Modal } from '../../../ui/components';
 import { CheckField, LiveForm } from '../../../ui/live';
+import { toast } from '../../../ui/toast';
 import type { Memory, MemorySuggestion, MemoryTier } from '../live-types';
 
 function addDaysLocalIso(days: number): string {
@@ -18,14 +19,23 @@ export function MemoryEditorModal(props: {
   memory?: Memory;
   candidate?: MemorySuggestion;
   lifecycleSupported?: boolean;
+  showQuickActions?: boolean;
+  isRemote?: boolean;
+  onOpenMemoryPanel?: () => void;
   onClose: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const lifecycle = () => props.lifecycleSupported !== false;
   const [body, setBody] = createSignal(props.memory?.text ?? props.candidate?.text ?? '');
   const [tier, setTier] = createSignal<MemoryTier>(props.memory?.tier === 'searchable' ? 'searchable' : 'essential');
   const [pinned, setPinned] = createSignal(Boolean(props.memory?.pinned));
   const [until, setUntil] = createSignal(props.memory?.until ?? props.candidate?.until ?? '');
+  const [quickBusy, setQuickBusy] = createSignal(false);
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
+
+  const isRetired = () => props.memory?.status === 'retired';
+  const isPaused = () =>
+    props.memory !== undefined && (props.memory.status === 'paused' || props.memory.enabled === false) && !isRetired();
 
   function handlePinToggle(next: boolean) {
     setPinned(next);
@@ -37,6 +47,68 @@ export function MemoryEditorModal(props: {
     if (next === 'searchable') setPinned(false);
   }
 
+  async function handlePauseOrResume() {
+    const memory = props.memory;
+    if (!memory || quickBusy()) return;
+    setQuickBusy(true);
+    try {
+      if (isRetired()) {
+        await invoke('memory.restoreRetired', {
+          botId: props.botId,
+          id: memory.id,
+          expectedVersion: memory.version,
+        });
+        toast.info(t('desktop.execution.memoryReads.resumedNotice'));
+      } else {
+        const nextEnabled = isPaused();
+        await invoke('memory.setEnabled', {
+          botId: props.botId,
+          id: memory.id,
+          expectedVersion: memory.version,
+          enabled: nextEnabled,
+        });
+        toast.info(
+          t(nextEnabled ? 'desktop.execution.memoryReads.resumedNotice' : 'desktop.execution.memoryReads.pausedNotice'),
+        );
+      }
+      refreshHostViews();
+      props.onClose();
+    } catch (err) {
+      toast.error(formatError(err).message);
+    } finally {
+      setQuickBusy(false);
+    }
+  }
+
+  async function handleDelete() {
+    const memory = props.memory;
+    if (!memory || quickBusy()) return;
+    if (!confirmDelete()) {
+      setConfirmDelete(true);
+      return;
+    }
+    setQuickBusy(true);
+    try {
+      await invoke('memory.delete', {
+        botId: props.botId,
+        id: memory.id,
+        expectedVersion: memory.version,
+      });
+      toast.info(t('desktop.execution.memoryReads.deletedNotice'));
+      refreshHostViews();
+      props.onClose();
+    } catch (err) {
+      toast.error(formatError(err).message);
+    } finally {
+      setQuickBusy(false);
+    }
+  }
+
+  function handleOpenPanel() {
+    props.onClose();
+    props.onOpenMemoryPanel?.();
+  }
+
   return (
     <Modal
       title={
@@ -46,8 +118,11 @@ export function MemoryEditorModal(props: {
       }
       onClose={props.onClose}
     >
+      <Show when={isRetired()}>
+        <p class="muted memory-editor-status-note">{t('desktop.execution.memoryReads.retiredNotice')}</p>
+      </Show>
       <LiveForm
-        disabled={!body().trim()}
+        disabled={!body().trim() || quickBusy()}
         label={props.candidate ? t('desktop.bots.applySuggestion') : undefined}
         onSubmit={() => {
           const cleanUntil = until().trim() || undefined;
@@ -101,6 +176,37 @@ export function MemoryEditorModal(props: {
           </>
         ) : null}
       </LiveForm>
+      <Show when={props.showQuickActions && props.memory}>
+        <div class="memory-editor-quick-actions">
+          <div class="memory-editor-quick-left">
+            <Show when={isRetired() || !props.isRemote}>
+              <button
+                type="button"
+                class="memory-editor-quick-btn"
+                disabled={quickBusy()}
+                onClick={() => void handlePauseOrResume()}
+              >
+                {isRetired() || isPaused()
+                  ? t('desktop.execution.memoryReads.resume')
+                  : t('desktop.execution.memoryReads.pause')}
+              </button>
+            </Show>
+            <button
+              type="button"
+              class={['memory-editor-quick-btn', { 'is-danger': confirmDelete() }]}
+              disabled={quickBusy()}
+              onClick={() => void handleDelete()}
+            >
+              {confirmDelete() ? t('desktop.execution.memoryReads.confirmDelete') : t('common.action.delete')}
+            </button>
+          </div>
+          <Show when={props.onOpenMemoryPanel}>
+            <button type="button" class="memory-editor-quick-btn" disabled={quickBusy()} onClick={handleOpenPanel}>
+              {t('desktop.execution.memoryReads.openPanel')}
+            </button>
+          </Show>
+        </div>
+      </Show>
     </Modal>
   );
 }

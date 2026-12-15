@@ -733,6 +733,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
   // Memory read / write
   ruleEntries(
     [
+      'memory.get',
       'memory.list',
       'memory.search',
       'memory.budget',

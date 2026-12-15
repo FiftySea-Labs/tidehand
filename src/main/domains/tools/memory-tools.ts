@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
 import { isRunMemoryAllowed, isRunSessionHistoryAllowed } from '../../remote/acl';
 import type { Bots } from '../bots';
+import { formatMemoryReadPreview, recordRunMemoryReads } from '../bots/memory-read-collector';
 import type { readBotSessionHistory } from '../bots/session-history';
 import type { ControlActions } from '../control-actions';
 import type { Memories } from '../memory';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
@@ -168,13 +170,33 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   const botId = execution.run.request.executor.id;
   const runPolicy = ctx.principalPolicy;
 
+  const canRecordMemoryReads =
+    isRunMemoryAllowed(execution.run, runPolicy) &&
+    !isNonOwnerRun(execution.run, runPolicy) &&
+    !isExternalGroupChannel(execution.run) &&
+    !isNativeGroupChatRun(execution.run);
+
   if (name === MEMORY_SEARCH_SPEC.name) {
     if (!memory || !isRunMemoryAllowed(execution.run, runPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
     intent();
-    return memory.searchEffective(botId, parsed.query, parsed.limit);
+    const res = memory.searchEffective(botId, parsed.query, parsed.limit);
+    if (canRecordMemoryReads && res.memories.length > 0) {
+      recordRunMemoryReads(
+        execution.run.id,
+        res.memories.map((item) => ({
+          memoryId: item.id,
+          preview: formatMemoryReadPreview(item.text),
+          tier: item.tier === 'searchable' ? 'searchable' : 'essential',
+          source: 'search',
+          ...(item.pinned ? { pinned: true } : {}),
+          ...(item.until ? { until: item.until } : {}),
+        })),
+      );
+    }
+    return res;
   }
 
   if (name === MEMORY_LIST_SPEC.name) {
@@ -183,7 +205,21 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, memoryListSchema, input, MEMORY_LIST_SPEC.inputSchema);
     intent();
-    return memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
+    const res = memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
+    if (canRecordMemoryReads && res.memories.length > 0) {
+      recordRunMemoryReads(
+        execution.run.id,
+        res.memories.map((item) => ({
+          memoryId: item.id,
+          preview: formatMemoryReadPreview(item.text),
+          tier: item.tier === 'searchable' ? 'searchable' : 'essential',
+          source: 'list',
+          ...(item.pinned ? { pinned: true } : {}),
+          ...(item.until ? { until: item.until } : {}),
+        })),
+      );
+    }
+    return res;
   }
 
   if (name === PROPOSE_MEMORY_SPEC.name) {

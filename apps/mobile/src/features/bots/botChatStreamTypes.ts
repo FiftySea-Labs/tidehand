@@ -1,7 +1,7 @@
 import type React from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
-import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
+import type { MemoryReadReceipt, MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileExecutorInspectorTarget } from '../../components/AppliedActionList';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import type { MobileLanguage } from '../../i18n';
@@ -73,6 +73,8 @@ export interface BotChatMessageListProps {
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
+  onOpenMemoryReads?: (reads: readonly MemoryReadReceipt[]) => void;
+  onInspectMemory?: (botId: string, memoryId: string) => void;
   onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onRetryOutboxMessage?: (entryId: string) => void;
   onCancelOutboxMessage?: (entryId: string) => void;

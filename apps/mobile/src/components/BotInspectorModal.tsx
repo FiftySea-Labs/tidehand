@@ -148,6 +148,7 @@ export function BotInspectorModal(props: {
   onStartGroupChat: () => void;
   onClose: () => void;
   onDismiss?: () => void;
+  initialTab?: 'overview' | 'memory' | 'activity';
 }) {
   const { theme } = useMobileTheme();
   const router = useRouter();
@@ -206,6 +207,12 @@ export function BotInspectorModal(props: {
       (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'inherit',
     );
   }, [props.bot]);
+
+  useEffect(() => {
+    if (props.visible && props.initialTab) {
+      setTab(props.initialTab);
+    }
+  }, [props.visible, props.initialTab]);
 
   useEffect(() => {
     if (props.initialContext !== undefined) {

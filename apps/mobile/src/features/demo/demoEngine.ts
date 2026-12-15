@@ -750,6 +750,10 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
         return [] as T;
       case 'skills.suggestions.settings':
         return { enabled: false, mode: 'suggest' } as T;
+      case 'skills.suggestions.list':
+        return [] as T;
+      case 'memory.get':
+        return { memory: null, status: 'deleted' } as T;
       case 'memory.list':
       case 'memories.list':
         return { items: [], candidates: [] } as T;

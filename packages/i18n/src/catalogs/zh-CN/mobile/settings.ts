@@ -213,6 +213,8 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.skillLearningAutoSuggestTitle': '自动沉淀 Skill 改进建议',
   'mobile.settings.skillLearningAutoSuggestHint':
     '在复杂会话结束后生成可复用的 Skill 草案并推送到待处理供审阅，绝不自动覆盖本地文件。',
+  'mobile.settings.skillLearningPendingSingle': '1 条待审建议 · 前往待处理',
+  'mobile.settings.skillLearningPendingMany': '{count} 条待审建议 · 前往待处理',
   'mobile.settings.systemPermissionsSection': '本机系统权限',
   'mobile.settings.systemPermissionsFooter': '查看并管理当前手机或平板授予搭把手的系统权限。',
   'mobile.settings.permNotifications': '通知',

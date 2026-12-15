@@ -38,6 +38,55 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
   const { getActiveRpc, refreshWorkspace, loadBotConversation, registerRunTarget, setConversationsByBot, chatCtrlRef } =
     deps;
 
+  const getBotMemory = useCallback(
+    async (
+      botId: string,
+      id: string,
+    ): Promise<{ memory: MobileMemoryItem | null; status: 'active' | 'paused' | 'retired' | 'deleted' }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      try {
+        const res = await rpc.invoke<{
+          memory: MobileMemoryItem | null;
+          status: 'active' | 'paused' | 'retired' | 'deleted';
+        }>('memory.get', { botId, id });
+        if (res && typeof res === 'object' && 'status' in res) {
+          return {
+            memory: res.memory ?? null,
+            status: res.memory ? res.status : 'deleted',
+          };
+        }
+      } catch (err) {
+        const rawCode = (err as { code?: unknown } | null)?.code;
+        const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+        if (code === 'NOT_FOUND' || code === 'MEMORY_NOT_FOUND') {
+          return { memory: null, status: 'deleted' };
+        }
+        const canFallback =
+          code === 'UNKNOWN_ACTION' ||
+          code === 'ACTION_NOT_ALLOWED' ||
+          code === 'METHOD_NOT_FOUND' ||
+          code === 'NOT_IMPLEMENTED' ||
+          code === 'UNSUPPORTED_ACTION';
+        if (!canFallback) throw err;
+      }
+
+      const rows = await rpc
+        .invoke<MobileMemoryItem[]>('memory.list', { botId, statusFilter: 'all' })
+        .catch(() => rpc.invoke<MobileMemoryItem[]>('memory.list', { botId, includeInactive: true }));
+      const matched = Array.isArray(rows) ? rows.find((row) => row.id === id) : undefined;
+      if (!matched) return { memory: null, status: 'deleted' };
+      const status =
+        matched.status === 'retired'
+          ? 'retired'
+          : matched.status === 'paused' || matched.enabled === false
+            ? 'paused'
+            : 'active';
+      return { memory: matched, status };
+    },
+    [getActiveRpc],
+  );
+
   const saveBotMemory = useCallback(
     async (input: {
       botId: string;
@@ -537,6 +586,7 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
     () => ({
       getUserProfile,
       saveUserProfile,
+      getBotMemory,
       saveBotMemory,
       deleteBotMemory,
       setBotMemoryTier,
@@ -571,6 +621,7 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
     [
       getUserProfile,
       saveUserProfile,
+      getBotMemory,
       saveBotMemory,
       deleteBotMemory,
       setBotMemoryTier,
