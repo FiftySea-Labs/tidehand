@@ -57,6 +57,47 @@ test('M14 P1: interceptIncomingDeepLink parses multi-host push deep links and se
   assert.equal(consumePendingHostSwitchId(), 'mac-home');
 });
 
+test('M14 P1 regression: bare host test push, notification settings, host-less sessions/groups, and unknown tidehand:// links never hit Unmatched Route', () => {
+  // Legacy / bare host test push URLs (with or without trailing slash, query, or triple slash).
+  assert.equal(interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753'), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+
+  assert.equal(interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753/'), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+
+  assert.equal(interceptIncomingDeepLink('tidehand:///host/4ef2664f-1f1b-4a4e-a362-0ba938307753'), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+
+  // Updated test push target routes straight to Notification Settings after host switch.
+  assert.equal(
+    interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753/settings/notifications'),
+    '/settings/notifications',
+  );
+  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+
+  // Host-less Live Activity / fallback links resolve groups, bot sessions, flow runs, and schedules cleanly.
+  assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1/sess-2'), '/groups/grp-1?sessionId=sess-2');
+  assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1/sessions/sess-2'), '/groups/grp-1?sessionId=sess-2');
+  assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1'), '/groups/grp-1');
+  assert.equal(interceptIncomingDeepLink('tidehand://bots/bot-9/sessions/sess-3'), '/bots/bot-9?sessionId=sess-3');
+  assert.equal(interceptIncomingDeepLink('tidehand://flows/flow-9/runs/run-7'), '/flows/flow-9/runs/run-7');
+  assert.equal(interceptIncomingDeepLink('tidehand://schedules/sch-1'), '/schedules/sch-1');
+
+  // Bare scheme root and unknown tidehand:// links fall back safely to EntryIndex (`/`), never raw `tidehand://...`.
+  assert.equal(interceptIncomingDeepLink('tidehand:///'), '/');
+  assert.equal(interceptIncomingDeepLink('tidehand://'), '/');
+  assert.equal(interceptIncomingDeepLink('tidehand://host'), '/');
+  assert.equal(interceptIncomingDeepLink('tidehand://unknown-future-surface/abc'), '/');
+
+  // Malformed percent-encoding never throws.
+  assert.equal(interceptIncomingDeepLink('tidehand://host/bad%ZZ/bots/b%ZZ'), '/bots/b%25ZZ');
+  assert.equal(consumePendingHostSwitchId(), 'bad%ZZ');
+
+  // Internal Expo Router paths remain untouched.
+  assert.equal(interceptIncomingDeepLink('/(tabs)/bots'), '/(tabs)/bots');
+  assert.equal(interceptIncomingDeepLink('/bots/bot-1'), '/bots/bot-1');
+});
+
 test('M08 P1: hostManager supports renaming host alias and isolated single-host removal', async () => {
   const secrets = createMemorySecrets();
   const cache = new WorkspaceFrameCache(createMemoryKv());

@@ -66,14 +66,140 @@ export function subscribePendingHostSwitch(listener: (hostId: string) => void): 
   return () => hostSwitchListeners.delete(listener);
 }
 
+const MOBILE_SETTINGS_SUBROUTES = new Set([
+  'notifications',
+  'host',
+  'diagnostics',
+  'usage',
+  'appearance',
+  'privacy',
+  'updates',
+  'app-lock',
+  'device-capabilities',
+]);
+
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function encodeSegment(raw: string): string {
+  return encodeURIComponent(safeDecodeSegment(raw));
+}
+
+function appendExtraQuery(baseWithQuery: string, query: string): string {
+  const extra = query.startsWith('?') ? query.slice(1) : '';
+  return extra ? `${baseWithQuery}&${extra}` : baseWithQuery;
+}
+
 /**
- * Pure deep-link interceptor called by `app/+native-intent.ts`.
+ * Resolves the post-scheme / post-host subpath of a `tidehand://` deep link
+ * into a concrete Expo Router href, or `null` when unrecognized.
+ */
+function resolveMobileEntityRoute(subPath: string, query: string): string | null {
+  const normalized = subPath.replace(/^\/+|\/+$/g, '');
+  if (!normalized) return null;
+
+  const attMatch = /^attention\/([^/]+)$/i.exec(normalized);
+  if (attMatch) {
+    return appendExtraQuery(`/(tabs)/inbox?attentionId=${encodeSegment(attMatch[1]!)}`, query);
+  }
+  if (/^(?:attention|inbox)$/i.test(normalized)) {
+    return `/(tabs)/inbox${query}`;
+  }
+
+  const botSessionMatch = /^bots?\/([^/]+)\/sessions\/([^/]+)$/i.exec(normalized);
+  if (botSessionMatch) {
+    return appendExtraQuery(
+      `/bots/${encodeSegment(botSessionMatch[1]!)}?sessionId=${encodeSegment(botSessionMatch[2]!)}`,
+      query,
+    );
+  }
+  const botMatch = /^bots?\/([^/]+)$/i.exec(normalized);
+  if (botMatch) {
+    return `/bots/${encodeSegment(botMatch[1]!)}${query}`;
+  }
+  if (/^bots?$/i.test(normalized)) {
+    return `/(tabs)/bots${query}`;
+  }
+
+  const groupSessionMatch = /^groups?\/([^/]+)(?:\/sessions)?\/([^/]+)$/i.exec(normalized);
+  if (groupSessionMatch) {
+    return appendExtraQuery(
+      `/groups/${encodeSegment(groupSessionMatch[1]!)}?sessionId=${encodeSegment(groupSessionMatch[2]!)}`,
+      query,
+    );
+  }
+  const groupMatch = /^groups?\/([^/]+)$/i.exec(normalized);
+  if (groupMatch) {
+    return `/groups/${encodeSegment(groupMatch[1]!)}${query}`;
+  }
+
+  const flowRunMatch = /^(?:flows?|tasks?)\/([^/]+)\/runs\/([^/]+)$/i.exec(normalized);
+  if (flowRunMatch) {
+    return `/flows/${encodeSegment(flowRunMatch[1]!)}/runs/${encodeSegment(flowRunMatch[2]!)}${query}`;
+  }
+  const flowMatch = /^(?:flows?|tasks?)\/([^/]+)$/i.exec(normalized);
+  if (flowMatch) {
+    return `/flows/${encodeSegment(flowMatch[1]!)}${query}`;
+  }
+  if (/^(?:flows?|tasks?)$/i.test(normalized)) {
+    return `/(tabs)/flows${query}`;
+  }
+
+  const runMatch = /^runs?\/([^/]+)$/i.exec(normalized);
+  if (runMatch) {
+    return `/runs/${encodeSegment(runMatch[1]!)}${query}`;
+  }
+  if (/^runs?$/i.test(normalized)) {
+    return `/runs${query}`;
+  }
+
+  const scheduleMatch = /^schedules?\/([^/]+)$/i.exec(normalized);
+  if (scheduleMatch) {
+    return `/schedules/${encodeSegment(scheduleMatch[1]!)}${query}`;
+  }
+  if (/^schedules?$/i.test(normalized)) {
+    return `/schedules${query}`;
+  }
+
+  if (/^settings\/(?:mcp|capabilities)$/i.test(normalized)) {
+    if (/(?:^\?|&)tab=/i.test(query)) {
+      return `/settings/capabilities${query}`;
+    }
+    return appendExtraQuery('/settings/capabilities?tab=mcp', query);
+  }
+  const settingsSubMatch = /^settings\/([^/]+)$/i.exec(normalized);
+  if (settingsSubMatch) {
+    const section = safeDecodeSegment(settingsSubMatch[1]!).toLowerCase();
+    if (MOBILE_SETTINGS_SUBROUTES.has(section)) {
+      return `/settings/${section}${query}`;
+    }
+    return `/(tabs)/settings${query}`;
+  }
+  if (/^settings$/i.test(normalized)) {
+    return `/(tabs)/settings${query}`;
+  }
+
+  return null;
+}
+
+/**
+ * Pure deep-link interceptor called by `app/+native-intent.ts` and notification tap handlers.
  * - Strips all query secrets from `tidehand://pair?...` and redirects cleanly to `/pair`;
- * - Parses multi-host push deep links `tidehand://host/<hostId>/(attention|bots|flows|runs)/...`
- *   so the active host switches before opening the target screen (M14 §4).
+ * - Parses multi-host push deep links `tidehand://host/<hostId>[/<subPath>]`
+ *   so the active host switches before opening the target screen (M14 §4);
+ * - Resolves host-less `tidehand://...` links via the same route table and falls back
+ *   safely to `/` for bare or unrecognized `tidehand://` URIs so Expo Router never shows
+ *   its built-in Unmatched Route screen.
  */
 export function interceptIncomingDeepLink(path: string): string {
   const trimmed = path.trim();
+  if (!trimmed) return '/';
+
   if (/^tidehand:\/\/pair(?:\?|$)/i.test(trimmed)) {
     setPendingPairUri(trimmed);
     return '/pair';
@@ -86,68 +212,22 @@ export function interceptIncomingDeepLink(path: string): string {
     return '/incoming-share';
   }
 
-  const hostScoped = /^tidehand:\/\/host\/([^/?#]+)\/([^?#]+?)(\?.*)?$/i.exec(trimmed);
+  const hostScoped = /^tidehand:\/\/\/?host\/([^/?#]+)(?:\/([^?#]*))?(\?[^#]*)?(?:#.*)?$/i.exec(trimmed);
   if (hostScoped) {
-    const targetHostId = decodeURIComponent(hostScoped[1]!);
-    const subPath = hostScoped[2]!.replace(/^\/+/, '');
+    const targetHostId = safeDecodeSegment(hostScoped[1]!);
+    const subPath = (hostScoped[2] ?? '').replace(/^\/+|\/+$/g, '');
     const query = hostScoped[3] ?? '';
     setPendingHostSwitchId(targetHostId);
-
-    const attMatch = /^attention\/([^/]+)$/i.exec(subPath);
-    if (attMatch) {
-      const extraQuery = query.startsWith('?') ? `&${query.slice(1)}` : '';
-      return `/(tabs)/inbox?attentionId=${encodeURIComponent(attMatch[1]!)}${extraQuery}`;
-    }
-    const botSessionMatch = /^bots\/([^/]+)\/sessions\/([^/]+)$/i.exec(subPath);
-    if (botSessionMatch) {
-      return `/bots/${encodeURIComponent(botSessionMatch[1]!)}?sessionId=${encodeURIComponent(botSessionMatch[2]!)}`;
-    }
-    const botMatch = /^bots?\/([^/]+)$/i.exec(subPath);
-    if (botMatch) {
-      return `/bots/${encodeURIComponent(botMatch[1]!)}${query}`;
-    }
-    const groupSessionMatch = /^groups\/([^/]+)\/([^/]+)$/i.exec(subPath);
-    if (groupSessionMatch) {
-      return `/groups/${encodeURIComponent(groupSessionMatch[1]!)}?sessionId=${encodeURIComponent(groupSessionMatch[2]!)}`;
-    }
-    const groupMatch = /^groups\/([^/]+)$/i.exec(subPath);
-    if (groupMatch) {
-      return `/groups/${encodeURIComponent(groupMatch[1]!)}${query}`;
-    }
-    const flowMatch = /^(?:flows?|tasks?)\/([^/]+)$/i.exec(subPath);
-    if (flowMatch) {
-      return `/flows/${encodeURIComponent(flowMatch[1]!)}${query}`;
-    }
-    const runMatch = /^runs\/([^/]+)$/i.exec(subPath);
-    if (runMatch) {
-      return `/runs/${encodeURIComponent(runMatch[1]!)}${query}`;
-    }
-    if (/^runs$/i.test(subPath)) {
-      return `/runs${query}`;
-    }
-    if (/^settings\/(?:mcp|capabilities)$/i.test(subPath)) {
-      return '/settings/capabilities?tab=mcp';
-    }
-    return '/(tabs)/bots';
+    return resolveMobileEntityRoute(subPath, query) ?? '/(tabs)/bots';
   }
 
-  const hostNav = /^tidehand:\/\/(bots?|flows?|tasks?|runs?|inbox|settings)(?:\/([^?]+))?(\?.*)?$/i.exec(trimmed);
-  if (hostNav) {
-    const rawSection = hostNav[1]!.toLowerCase();
-    const section =
-      rawSection === 'bot' || rawSection === 'bots'
-        ? 'bots'
-        : rawSection === 'flow' || rawSection === 'flows' || rawSection === 'task' || rawSection === 'tasks'
-          ? 'flows'
-          : rawSection === 'run' || rawSection === 'runs'
-            ? 'runs'
-            : rawSection;
-    const entityId = hostNav[2];
-    const query = hostNav[3] ?? '';
-    if (section === 'bots' && entityId) return `/bots/${encodeURIComponent(entityId)}${query}`;
-    if (section === 'flows' && entityId) return `/flows/${encodeURIComponent(entityId)}${query}`;
-    if (section === 'runs') return entityId ? `/runs/${encodeURIComponent(entityId)}${query}` : `/runs${query}`;
-    return `/(tabs)/${section}${query}`;
+  const schemeMatch = /^tidehand:\/\/([^?#]*?)(\?[^#]*)?(?:#.*)?$/i.exec(trimmed);
+  if (schemeMatch) {
+    const rawSubPath = (schemeMatch[1] ?? '').replace(/^\/+|\/+$/g, '');
+    const query = schemeMatch[2] ?? '';
+    if (!rawSubPath) return '/';
+    return resolveMobileEntityRoute(rawSubPath, query) ?? '/';
   }
-  return trimmed || '/';
+
+  return trimmed;
 }
