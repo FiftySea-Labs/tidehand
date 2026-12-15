@@ -3,7 +3,7 @@ import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Execution, type Run } from '../../../shared/host';
-import { isSensitiveCredentialPath, resolveRealOrParent } from '../../policy/sensitive-paths';
+import { isSensitiveCredentialPath, isZeroFloorProtectedPath, resolveRealOrParent } from '../../policy/sensitive-paths';
 import {
   hasWorkspaceReadAccess,
   resolveExecutorWorkspace,
@@ -81,7 +81,7 @@ const SSH_DIR_HINT_RE = /(?:^|[\\/])\.ssh(?:[\\/]|$)/i;
 export function throwSensitivePathBlocked(targetPath: string): never {
   if (SSH_DIR_HINT_RE.test(targetPath)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      hint: 'Private SSH keys cannot be read directly into chat. Use ssh_list_hosts / ssh_exec (via tool_call) for ~/.ssh/config aliases and remote commands, or run ssh directly via run_shell in Trusted mode.',
+      hint: 'Private SSH keys cannot be read directly into chat. Use ssh_list_hosts / ssh_exec (via tool_call) for ~/.ssh/config aliases and remote commands, or run ssh directly via run_shell in Full access (trusted) mode.',
     });
   }
   throw new HostError('SENSITIVE_PATH_BLOCKED');
@@ -194,6 +194,7 @@ export async function isProtectedReadTarget(
     allowedReadFilePaths?: readonly string[];
     signal?: AbortSignal;
     allowSafeSshConfig?: boolean;
+    trustedOwnerBypass?: boolean;
   },
 ): Promise<boolean> {
   return isProtectedExternalPath(
@@ -202,7 +203,7 @@ export async function isProtectedReadTarget(
     options.ownWorkspacePath,
     options.allowedReadFilePaths,
     options.signal,
-    { allowSafeSshConfig: options.allowSafeSshConfig },
+    { allowSafeSshConfig: options.allowSafeSshConfig, trustedOwnerBypass: options.trustedOwnerBypass },
   );
 }
 
@@ -210,6 +211,10 @@ export async function isProtectedReadTarget(
  * Blocks hard-protected OS credential stores and TideHand's internal dataRoot
  * (SQLite DB, Vault, sibling BOT workspaces, other BOTs' attachments) while
  * permitting the executor's own workspace and explicitly authorized run attachments.
+ *
+ * When `options.trustedOwnerBypass` is true (verified owner single-user `trusted`
+ * context), non-Keychain host development paths are allowed while zero-floor
+ * protections (`dataRoot`, `Library/Keychains`, DB & runtime token files) remain blocked.
  */
 export async function isProtectedExternalPath(
   realPath: string,
@@ -217,8 +222,11 @@ export async function isProtectedExternalPath(
   ownWorkspacePath?: string,
   allowedReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
 ): Promise<boolean> {
+  if (isZeroFloorProtectedPath(realPath, dataRoot, ownWorkspacePath, allowedReadFilePaths)) {
+    return true;
+  }
   for (const allowed of allowedReadFilePaths) {
     try {
       const allowedReal = await withFsTimeout(() => safeRealpath(resolve(allowed)), {
@@ -234,28 +242,30 @@ export async function isProtectedExternalPath(
   if (dataRoot) {
     try {
       const realDataRoot = await safeRealpath(dataRoot);
-      if (within(realDataRoot, realPath)) {
+      const resolvedRealPath = await withFsTimeout(() => safeRealpath(resolve(realPath)), {
+        targetPath: realPath,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (within(realDataRoot, resolvedRealPath)) {
         let inOwnWorkspace = false;
         if (ownWorkspacePath) {
           try {
-            inOwnWorkspace = within(await safeRealpath(ownWorkspacePath), realPath);
+            inOwnWorkspace = within(await safeRealpath(ownWorkspacePath), resolvedRealPath);
           } catch {
             // Fall through to block.
           }
         }
-        // Block all other areas inside dataRoot; if inside ownWorkspace, still fall through
-        // to sensitive-path and Keychains checks below (never short-circuit return false).
         if (!inOwnWorkspace) return true;
       }
     } catch {
-      // Ignore unavailable dataRoot.
+      // Ignore unavailable dataRoot or unresolvable candidate (already checked by isZeroFloorProtectedPath).
     }
   }
-  const normalized = realPath.replace(/\\/g, '/');
-  const lowerSegments = normalized.toLowerCase().split('/').filter(Boolean);
-  for (let i = 0; i < lowerSegments.length - 1; i++) {
-    if (lowerSegments[i] === 'library' && lowerSegments[i + 1] === 'keychains') return true;
+  if (options?.trustedOwnerBypass === true) {
+    return false;
   }
+  const normalized = realPath.replace(/\\/g, '/');
   if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(normalized)) {
     return false;
   }
@@ -306,7 +316,7 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
@@ -326,7 +336,12 @@ export async function resolveTrustedExternalReadTarget(
     }
     throw new HostError('RESOURCE_UNREADABLE');
   }
-  if (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, options)) {
+  if (
+    await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, {
+      ...options,
+      trustedOwnerBypass: options?.trustedOwnerBypass ?? true,
+    })
+  ) {
     throwSensitivePathBlocked(realPath);
   }
   const info = await withFsTimeout(() => stat(realPath), {
@@ -501,7 +516,7 @@ export async function resolveScopedTarget(
     if (!isAbsolute(requested)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     throw new HostError('TOOL_PERMISSION_REQUIRED', {
       reason:
-        'Reading an absolute path outside the bound workspace requires Trusted mode or an authorized read-only folder.',
+        'Reading an absolute path outside the bound workspace requires Full access (trusted) mode or an authorized read-only folder.',
       requiredState: { permissionPolicy: 'trusted', alternative: 'authorize read-only folder or copy into workspace' },
       next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user to Permissions or Workspace & Folders.',
       suggestedLink: {

@@ -59,7 +59,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.createBotGroupChatOr': 'Create BOT, group chat, or manage groups',
   'mobile.bots.csvCopied': 'CSV copied',
   'mobile.bots.currentlyTrustedTightenHint':
-    'Currently Trusted (auto-allows tools for owner runs; only privilege escalation requires confirmation; Mac-only to enable). Turn on the switch above to tighten to Ask.',
+    'Currently Full access (auto-allows tools for owner runs; macOS Keychains, internal storage, and privilege escalation remain protected; Mac-only to enable). Turn on the switch above to tighten to Ask.',
   'mobile.bots.currentlyUsing': 'Currently using',
   'mobile.bots.dailyTokens': 'Daily Tokens',
   'mobile.bots.default': 'Default',
@@ -449,15 +449,15 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.permissionPolicy': 'Permission policy',
   'mobile.bots.policyAsk': 'Ask',
   'mobile.bots.policyWorkspaceAuto': 'Workspace auto',
-  'mobile.bots.policyTrusted': 'Trusted',
+  'mobile.bots.policyTrusted': 'Full access',
   'mobile.bots.allowShell': 'Allow terminal commands (Shell)',
   'mobile.bots.upgradeHostToElevatePrivilege': 'Upgrade TideHand on your Mac host to elevate permissions remotely.',
-  'mobile.bots.enableTrustedTitle': 'Enable Trusted mode?',
+  'mobile.bots.enableTrustedTitle': 'Enable Full access?',
   'mobile.bots.enableTrustedMessageBot':
-    'Trusted mode allows this BOT to run enabled tools on your Mac automatically without asking each time, and approves eligible pending requests. Privilege escalation still requires confirmation, and external groups or non-owner runs never inherit trusted mode.',
+    'Full access allows this BOT to read and write non-Keychain host paths, run unsandboxed shell and background terminals, use enabled tools and screen capture automatically on your Mac, and approves eligible pending requests. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; external groups, native multi-BOT group chats, and non-owner runs never inherit Full access.',
   'mobile.bots.enableTrustedMessageFlow':
-    'Trusted mode allows this Flow to run enabled tools on your Mac automatically without asking each time, and approves eligible pending requests. Explicit Flow approval steps and privilege escalation still require confirmation.',
-  'mobile.bots.enableTrustedConfirm': 'Enable Trusted',
+    'Full access allows this Flow to read and write non-Keychain host paths, run unsandboxed shell and background terminals, use enabled tools and screen capture automatically on your Mac, and approves eligible pending requests. macOS Keychains, TideHand internal storage, explicit Flow approval steps, and privilege escalation remain strictly protected.',
+  'mobile.bots.enableTrustedConfirm': 'Enable Full access',
   'mobile.bots.enableShellTitle': 'Allow terminal commands?',
   'mobile.bots.enableShellMessage':
     'Allows running shell commands inside the workspace on your Mac host. Destructive commands still require confirmation.',
@@ -465,9 +465,9 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.enableWorkspaceWriteMessage':
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.enableConfirm': 'Enable',
-  'mobile.bots.trustAndAllow': 'Always allow (Trusted)',
+  'mobile.bots.trustAndAllow': 'Always allow (Full access)',
   'mobile.bots.groupTrustedDowngradeNotice':
-    'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
+    'Group safety: Members do not inherit Full access auto-approval inside group chats; write and sensitive tools still require approval.',
   'mobile.bots.rewindRestoreFilesToggle': 'Also revert workspace file changes',
   'mobile.bots.rewindRestoreFilesHint': '{count} file(s) will be restored to their state before this message.',
   'mobile.bots.rewindConflictDefaultOffHint':

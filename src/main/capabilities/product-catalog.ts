@@ -29,11 +29,11 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
   },
   {
     key: 'permissions-and-trust',
-    title: 'Permission Policies & High-Trust Mode',
+    title: 'Permission Policies & Full Access Mode',
     oneLiner:
-      'Three tiers per BOT/Flow (ask, workspace_auto, trusted); AI can tighten permissions but only the local desktop owner can widen them.',
+      'Three tiers per BOT/Flow (ask, workspace_auto, trusted / Full access); AI can tighten permissions but only the owner can widen them.',
     detail:
-      'Each BOT or Flow runs under ask (read-only inside bound workspace; confirm writes/shell), workspace_auto (default: auto-allow in-workspace file ops, trusted read-only MCP tools, and routine in-workspace shell commands when an OS-enforced offline sandbox is active; confirm network-intent shell, Vault env, high-risk commands, outside/sensitive/skill paths, or non-sandboxed platforms), or trusted (high-trust: auto-allow enabled local tools, unsandboxed shell, MCP apps, browser, desktop control, and file writes for owner 1:1 BOT and Flow runs; privilege escalation, OS TCC prompts, pinned Flow child privilege drift, and explicit Flow approval checkpoints stay non-bypassable, while protected host data paths stay hard-blocked). Controlled Shell defaults ON (opt-out per BOT/Flow in Inspector -> Apps & Skills). AI tools enforce a one-way ratchet and can never widen permissions; native multi-BOT group chats, external group chats, and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to switch policies or section: "capabilities" for Controlled Shell.',
+      'Each BOT or Flow runs under ask (read-only inside bound workspace; confirm writes/shell), workspace_auto (default: auto-allow in-workspace file ops, trusted read-only MCP tools, and routine in-workspace shell commands when an OS-enforced offline sandbox is active; confirm network-intent shell, Vault env, high-risk commands, outside/sensitive/skill paths, or non-sandboxed platforms), or trusted (displayed as Full access: auto-allow non-Keychain host file reads/writes, unsandboxed shell and background terminals, unclassified native CLI tools, MCP apps, browser, desktop control, and screen capture for owner 1:1 BOT and Flow runs; macOS Keychains, TideHand internal dataRoot/SQLite DB, runtime OAuth/ACP tokens, privilege escalation, OS TCC prompts, pinned Flow child privilege drift, untrusted workspace skills, and explicit Flow approval checkpoints remain strictly protected). Controlled Shell defaults ON (opt-out per BOT/Flow in Inspector -> Apps & Skills). AI tools enforce a one-way ratchet and can never widen permissions; native multi-BOT group chats, external group chats, and non-owner sessions never inherit Full access. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to switch policies or section: "capabilities" for Controlled Shell.',
   },
   {
     key: 'computer-use',
@@ -41,7 +41,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Controlled macOS desktop automation via cua-driver (cua_* tools), opt-in globally in Settings -> Apps -> Local.',
     detail:
-      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Under ask and workspace_auto modes, mutating actions and sensitive apps (Keychain, password managers, System Settings) require explicit confirmation; under owner trusted mode, enabled BOTs and Flows operate Computer Use without routine popups. Shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", capabilityId: "computer_use" }) before assuming availability.',
+      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Under ask and workspace_auto modes, mutating actions and sensitive apps (Keychain, password managers, System Settings) require explicit confirmation; under owner Full access (`trusted`) mode, enabled BOTs and Flows operate Computer Use and screen capture without routine popups. Shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", capabilityId: "computer_use" }) before assuming availability.',
   },
   {
     key: 'built-in-browser',
@@ -81,7 +81,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Inspect runtime readiness and control options via app_capabilities, apply safe reversible edits with Undo, and deep-link owner-only switches.',
     detail:
-      'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Standard/Trusted mode. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation under ask/workspace_auto and auto-apply under owner trusted mode (while privilege escalation still requires confirmation). Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
+      'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Workspace Auto and Full Access (`trusted`) modes. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation under ask/workspace_auto and auto-apply under owner Full Access (`trusted`) mode (while privilege escalation still requires confirmation). Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
   },
   {
     key: 'rich-media-and-previews',
@@ -119,15 +119,15 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
   },
   {
     key: 'permissions-switch',
-    title: 'Switching BOT / Flow Permission Policy (Ask / Workspace Auto / Trusted)',
+    title: 'Switching BOT / Flow Permission Policy (Ask / Workspace Auto / Full Access)',
     summary:
-      'Where to switch a BOT or Flow between Ask, Workspace Auto (workspace_auto), and Trusted (trusted), and where to opt out of Controlled Shell.',
-    aliases: ['permission', 'trusted', 'ask', 'shell', '权限', '高信任', '命令行'],
+      'Where to switch a BOT or Flow between Ask, Workspace Auto (workspace_auto), and Full Access (trusted), and where to opt out of Controlled Shell.',
+    aliases: ['permission', 'trusted', 'full access', 'ask', 'shell', '权限', '完全访问', '高信任', '命令行'],
     content: [
       '1. Click the permission pill in the bottom toolbar of the BOT chat composer (applies to all chats and schedules of that BOT), or open the right-hand BOT/Flow Inspector (Cmd+I / Ctrl+I) -> Runtime -> Permission Policy.',
-      '2. Selecting Trusted opens an explicit confirmation dialog (including active schedule impact) because it auto-allows enabled tools—including unsandboxed shell, MCP apps, browser, desktop control, and file writes—for owner runs (keeping privilege-escalation, OS permission prompts, pinned Flow child drift guards, protected host data path guards, and group/non-owner isolation).',
+      '2. Selecting Full Access (`trusted`) opens an explicit confirmation dialog (including active schedule impact) because it auto-allows enabled tools—including non-Keychain host file reads/writes, unsandboxed shell and background terminals, MCP apps, browser, desktop control, and screen capture—for owner runs (keeping macOS Keychains, TideHand internal storage, runtime OAuth/ACP tokens, privilege-escalation, OS permission prompts, pinned Flow child drift guards, and group/non-owner isolation strictly protected).',
       '3. Controlled Shell is enabled by default (opt-out) for both BOTs and Flows. To disable or re-enable it for a specific BOT or Flow, open Inspector -> Apps & Skills -> Controlled Shell.',
-      'Note: Switching to Trusted requires owner access on the local desktop host (or an owner remote session when remote privilege elevation is enabled by the host).',
+      'Note: Switching to Full Access requires owner access on the local desktop host (or an owner remote session when remote privilege elevation is enabled by the host).',
     ].join('\n'),
   },
   {

@@ -216,9 +216,12 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
                   : t('desktop.execution.workspaceAutoElevationAllowsThisBot')}
               </p>
               <div class="dialog-footer-actions">
-                <Action onClick={() => setPendingPolicy(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action autoFocus onClick={() => setPendingPolicy(undefined)}>
+                  {t('desktop.base.cancel')}
+                </Action>
                 <Action
-                  primary
+                  primary={targetPolicy() !== 'trusted'}
+                  danger={targetPolicy() === 'trusted'}
                   onClick={() => {
                     const next = targetPolicy();
                     setPendingPolicy(undefined);

@@ -10,7 +10,7 @@ import { validateImageBuffer } from '../image-validation';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
-import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
+import { isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
   getTrustedDefaultDirectoryPaths,
@@ -379,7 +379,7 @@ export async function executeReadFile(
             dataRoot,
             runReadFilePaths,
             execution.signal,
-            { allowSafeSshConfig: true },
+            { allowSafeSshConfig: true, trustedOwnerBypass },
           );
           if (trustedTarget) {
             target = trustedTarget;
@@ -411,20 +411,15 @@ export async function executeReadFile(
   }
   const { realPath, matchedRoot } = target;
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  const isTrustedSafeSshConfigRead =
-    trustedOwnerBypass &&
-    isSafeSshConfigOrPublicKeyPath(realPath) &&
-    !(await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
-      allowSafeSshConfig: true,
-    }));
   if (
     !rel ||
     rel.startsWith('..') ||
-    (!isAttachmentRead && !isTrustedSafeSshConfigRead && isSensitiveWorkspacePath(rel)) ||
+    (!isAttachmentRead && !trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
     (!isAttachmentRead &&
-      !isTrustedSafeSshConfigRead &&
       !isCodexSystemSkillRead &&
-      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal)))
+      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+        trustedOwnerBypass,
+      })))
   ) {
     throwSensitivePathBlocked(realPath);
   }
@@ -577,6 +572,7 @@ export async function executeReadImage(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { trustedOwnerBypass },
         );
         if (!trustedTarget) throw error;
         scoped = trustedTarget;
@@ -599,8 +595,10 @@ export async function executeReadImage(
     if (
       !rel ||
       rel.startsWith('..') ||
-      isSensitiveWorkspacePath(rel) ||
-      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal))
+      (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
+      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal, {
+        trustedOwnerBypass,
+      }))
     ) {
       throwSensitivePathBlocked(realPath);
     }

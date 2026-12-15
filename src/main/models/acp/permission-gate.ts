@@ -1,8 +1,9 @@
-import { isAbsolute, relative } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
+import { isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
 import {
@@ -656,13 +657,22 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return false;
-      if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) return false;
       if (isInsideProtectedRuntimeDir(resolvedTarget)) return false;
       if (trustedOwner) {
-        // Genuine Owner `trusted` runs defer non-sensitive outside-workspace path checks
-        // to `evaluateNativeToolDecision` (which still hard-denies sensitive paths and `dataRoot`).
+        // Genuine Owner `trusted` (Full access) runs allow non-Keychain host development paths
+        // while hard-denying zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files)
+        // before delegating to `evaluateNativeToolDecision`.
+        const dataRoot = options.executionProfile?.dataRoot;
+        const absTarget = isAbsolute(target) ? target : resolve(options.cwd, target);
+        if (
+          isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles) ||
+          isZeroFloorProtectedPath(resolvedTarget, dataRoot, options.cwd, allowedReadFiles)
+        ) {
+          return false;
+        }
         continue;
       }
+      if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) return false;
       if (isWrite) {
         const decision = guard.verifyWritePath(target, options.cwd);
         if (!decision.allowed) return false;

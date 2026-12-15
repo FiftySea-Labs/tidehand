@@ -291,7 +291,7 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.collapseAll': 'Collapse all',
   'desktop.settingsGeneral.sshToolsLabel': 'Controlled SSH tools',
   'desktop.settingsGeneral.sshToolsDesc':
-    'Allow owner 1:1 chats to discover ~/.ssh/config aliases and run remote commands via ssh_exec (requires approval unless Trusted).',
+    'Allow owner 1:1 chats to discover ~/.ssh/config aliases and run remote commands via ssh_exec (requires approval unless Full access).',
   'desktop.settingsGeneral.sshHostsSummary': '{configCount} from ~/.ssh/config · {managedCount} saved in TideHand',
   'desktop.settingsGeneral.sshHostsSummaryEmpty': 'No hosts found in ~/.ssh/config or TideHand yet',
   'desktop.settingsGeneral.profileSection': 'Profile',

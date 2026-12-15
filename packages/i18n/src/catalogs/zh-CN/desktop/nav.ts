@@ -135,5 +135,5 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.filterByGroup': '按分组筛选',
   'desktop.nav.collapsedGroupUnread': '{count} 条未读',
   'desktop.nav.groupTrustedDowngradeNotice':
-    '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承高信任免确认，写操作与敏感工具统一走审批。',
+    '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承完全访问免确认，写操作与敏感工具统一走审批。',
 });

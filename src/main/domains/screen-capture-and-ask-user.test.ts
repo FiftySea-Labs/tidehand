@@ -293,7 +293,7 @@ test('capture_screen enforces owner-only interactive runs and rejects non-owner,
   }
 });
 
-test('capture_screen elevates approval to high risk with warning when sensitive app is frontmost even under trustedAutoApprove', async () => {
+test('capture_screen auto-allows under owner Full access while elevating sensitive frontmost apps to high risk in non-trusted modes', async () => {
   const run = makeRun();
   const execution = makeExecution(run);
 
@@ -313,12 +313,29 @@ test('capture_screen elevates approval to high risk with warning when sensitive 
   );
   assert.equal(normalApprovals, 0);
 
-  // Sensitive frontmost app forces high-risk confirmation even when trustedAutoApprove is true.
-  let recordedOptions: ToolApprovalOptions | undefined;
+  // Under owner Full access (`trustedAutoApprove: true`), sensitive frontmost apps proceed without popup
+  // (aligned with Computer Use; macOS Screen Recording TCC remains enforced by the OS).
+  let trustedSensitiveApprovals = 0;
   await executeCaptureScreen(
     {
       host: makeMockCaptureHost(),
       trustedAutoApprove: true,
+      getFrontmostApp: async () => ({ appName: '1Password', bundleId: 'com.1password.1password' }),
+      approve: async () => {
+        trustedSensitiveApprovals += 1;
+      },
+    },
+    execution,
+    { target: 'screen' },
+  );
+  assert.equal(trustedSensitiveApprovals, 0, 'Expected owner Full access capture_screen to bypass sensitive-app popup');
+
+  // Under non-trusted modes (`workspace_auto` / `ask`), sensitive frontmost apps still force high-risk confirmation.
+  let recordedOptions: ToolApprovalOptions | undefined;
+  await executeCaptureScreen(
+    {
+      host: makeMockCaptureHost(),
+      trustedAutoApprove: false,
       getFrontmostApp: async () => ({ appName: '1Password', bundleId: 'com.1password.1password' }),
       approve: async (_name, _payload, options) => {
         recordedOptions = options;
@@ -327,10 +344,9 @@ test('capture_screen elevates approval to high risk with warning when sensitive 
     execution,
     { target: 'screen' },
   );
-  assert.ok(recordedOptions, 'Expected forced approval when 1Password is frontmost');
+  assert.ok(recordedOptions, 'Expected forced approval when 1Password is frontmost in non-trusted mode');
   assert.equal(recordedOptions.riskLevel, 'high');
   assert.equal(recordedOptions.sensitiveReason, 'SENSITIVE_DESKTOP_APP');
-  assert.equal(recordedOptions.nonBypassableOnTrustedUpgrade, true);
   assert.equal(recordedOptions.destructive, true);
   assert.match(String(recordedOptions.destinationOverride ?? ''), /1Password/i);
   assert.match(String(recordedOptions.extraDetails?.warning ?? ''), /1Password/i);
@@ -1397,10 +1413,11 @@ test('3B-P1-2: capture_screen rejects out-of-bounds regions, scales DIP crop coo
       };
     },
   });
+  // Under non-trusted modes, targeting a sensitive window still forces high-risk approval even when TideHand is frontmost.
   await executeCaptureScreen(
     {
       host: sensitiveWindowHost,
-      trustedAutoApprove: true,
+      trustedAutoApprove: false,
       getFrontmostApp: async () => ({ appName: 'TideHand', bundleId: 'com.tidehand.desktop' }),
       approve: async (_name, _payload, options) => {
         recordedOptions = options;
@@ -1409,11 +1426,10 @@ test('3B-P1-2: capture_screen rejects out-of-bounds regions, scales DIP crop coo
     makeExecution(ownerRun),
     { target: 'window', windowId: 'window:99:0' },
   );
-  assert.ok(recordedOptions, 'Expected forced high-risk approval when targeting 1Password window');
+  assert.ok(recordedOptions, 'Expected forced high-risk approval when targeting 1Password window in non-trusted mode');
   assert.equal(recordedOptions.riskLevel, 'high');
   assert.equal(recordedOptions.sensitiveReason, 'SENSITIVE_DESKTOP_APP');
   assert.equal(recordedOptions.destructive, true);
-  assert.equal(recordedOptions.nonBypassableOnTrustedUpgrade, true);
   assert.match(String(recordedOptions.destinationOverride ?? ''), /1Password/i);
 
   // 3. Rejects flow_manual and external IM channel owner DMs (matching register-tools.ts).

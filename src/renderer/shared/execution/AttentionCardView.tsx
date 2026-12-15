@@ -878,7 +878,9 @@ export function AttentionCardView(props: {
                 : translateAny('attention.ui.switchTrustedConfirmBody')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrustedOpen(false)}>{t('desktop.base.cancel')}</Action>
+              <Action autoFocus onClick={() => setConfirmTrustedOpen(false)}>
+                {t('desktop.base.cancel')}
+              </Action>
               <Action
                 danger
                 disabled={props.actionPending}

@@ -284,7 +284,7 @@ describe('AttentionCardView', () => {
     expect(view.container.querySelector('.sem-attention-actor')?.textContent).toContain('Daily Reading Sync');
     const upgradeBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement | null;
     expect(upgradeBtn).not.toBeNull();
-    expect(upgradeBtn?.textContent).toContain('Switch Flow to Trusted');
+    expect(upgradeBtn?.textContent).toContain('Switch Flow to Full access');
 
     upgradeBtn?.click();
     await flushUi();
@@ -547,7 +547,7 @@ describe('AttentionCardView', () => {
 
     const upgradeBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement | null;
     expect(upgradeBtn).not.toBeNull();
-    expect(upgradeBtn?.textContent).toContain('Always allow (Switch to Trusted)');
+    expect(upgradeBtn?.textContent).toContain('Always allow (Switch to Full access)');
     upgradeBtn?.click();
     await flushUi();
     const confirmBtns = Array.from(document.querySelectorAll('.dialog-footer-actions button')) as HTMLButtonElement[];

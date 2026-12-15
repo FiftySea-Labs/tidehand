@@ -51,19 +51,23 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     await flushUi();
 
     const menuItems = Array.from(view.container.querySelectorAll('[role="menuitemradio"]')) as HTMLButtonElement[];
-    const trustedItem = menuItems.find((el) => el.textContent?.includes('Trusted'));
+    const trustedItem = menuItems.find((el) => el.textContent?.includes('Full access'));
     expect(trustedItem).toBeDefined();
 
-    // Selecting Trusted opens the confirmation modal rather than saving immediately.
+    // Selecting Full access opens the confirmation modal rather than saving immediately.
     trustedItem?.click();
     await flushUi();
     expect(view.bridge.calls.some((call) => call.action === 'bots.save')).toBe(false);
 
-    const dialogConfirm = Array.from(view.container.querySelectorAll('.dialog-footer-actions button')).at(
-      -1,
-    ) as HTMLButtonElement;
+    const footerButtons = Array.from(
+      view.container.querySelectorAll('.dialog-footer-actions button'),
+    ) as HTMLButtonElement[];
+    const dialogCancel = footerButtons.at(0);
+    const dialogConfirm = footerButtons.at(-1);
+    expect(dialogCancel?.hasAttribute('autofocus')).toBe(true);
+    expect(dialogConfirm?.classList.contains('danger')).toBe(true);
     expect(dialogConfirm).toBeDefined();
-    dialogConfirm.click();
+    dialogConfirm?.click();
     await flushUi();
 
     const saveCall = view.bridge.calls.find((call) => call.action === 'bots.save');
@@ -97,7 +101,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     await flushUi();
 
     const trustedItem = Array.from(view.container.querySelectorAll('[role="menuitemradio"]')).find((el) =>
-      el.textContent?.includes('Trusted'),
+      el.textContent?.includes('Full access'),
     ) as HTMLButtonElement;
     trustedItem.click();
     await flushUi();
@@ -133,7 +137,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     await flushUi();
 
     const trustedItem = Array.from(view.container.querySelectorAll('[role="menuitemradio"]')).find((el) =>
-      el.textContent?.includes('Trusted'),
+      el.textContent?.includes('Full access'),
     ) as HTMLButtonElement;
     trustedItem.click();
     await flushUi();

@@ -223,8 +223,10 @@ export async function executeListFiles(
       if (
         !rel ||
         rel.startsWith('..') ||
-        isSensitiveWorkspacePath(rel) ||
-        (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+        (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
+        (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+          trustedOwnerBypass,
+        }))
       ) {
         continue;
       }
@@ -517,14 +519,9 @@ export async function executeSearchFiles(
         '--max-filesize',
         '1M',
         '--ignore-case',
-        '--glob',
-        '!.ssh/**',
-        '--glob',
-        '!.aws/**',
-        '--glob',
-        '!.gnupg/**',
-        '--glob',
-        '!.kube/**',
+        ...(trustedOwnerBypass
+          ? []
+          : ['--glob', '!.ssh/**', '--glob', '!.aws/**', '--glob', '!.gnupg/**', '--glob', '!.kube/**']),
         '--max-count',
         String(Math.min(limit + 5, 60)),
         ...(input.regex === true ? [] : ['--fixed-strings']),
@@ -595,8 +592,10 @@ export async function executeSearchFiles(
         if (
           !rel ||
           rel.startsWith('..') ||
-          isSensitiveWorkspacePath(rel) ||
-          (await isProtectedExternalPath(realHit, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+          (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
+          (await isProtectedExternalPath(realHit, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+            trustedOwnerBypass,
+          }))
         ) {
           continue;
         }
@@ -638,8 +637,10 @@ export async function executeSearchFiles(
     if (
       !rel ||
       rel.startsWith('..') ||
-      isSensitiveWorkspacePath(rel) ||
-      (await isProtectedExternalPath(realFile, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+      (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
+      (await isProtectedExternalPath(realFile, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+        trustedOwnerBypass,
+      }))
     ) {
       return;
     }
@@ -767,7 +768,13 @@ export async function executeSearchFiles(
       }
       const rel = relative(root, real).replace(/\\/g, '/');
       if (rel && isGitignored(rel, dirent.isDirectory())) continue;
-      if (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal)) continue;
+      if (
+        await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+          trustedOwnerBypass,
+        })
+      ) {
+        continue;
+      }
       await walk(root, label, real, depth + 1, isGitignored);
     }
   };

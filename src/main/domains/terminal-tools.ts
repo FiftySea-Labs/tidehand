@@ -7,7 +7,8 @@ import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../sh
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
-import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
+import { shellReferencesKeychain, trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
+import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import {
@@ -30,7 +31,7 @@ import {
   TERMINAL_STALL_MS,
 } from './terminal-service-urls';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import type { Vault } from './vault';
 import type { RedactableVaultSecret } from './vault-redactor';
 
@@ -242,6 +243,7 @@ interface TerminalSession {
   cwd: string;
   realWorkspace: string;
   realCwd: string;
+  trackedCwd: string;
   dataRoot?: string;
   runReadFilePaths?: string[];
   sandboxed: boolean;
@@ -650,11 +652,11 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     });
 
     // Bare interactive shells / REPLs can execute arbitrary future stdin commands without
-    // per-command start review; treat them as high-risk and NEVER auto-allow them even in
-    // `workspace_auto` or `trusted` mode.
+    // per-command start review; treat them as high-risk in `ask` and `workspace_auto` modes,
+    // while aligning owner single-user `trusted` (Full access) mode with unsandboxed `run_shell`.
     const interactiveShellBin = detectInteractiveShellOrRepl(preparation.command, preparation.assessment.segments);
     const isInteractiveShell = Boolean(interactiveShellBin);
-    if (interactiveShellBin) {
+    if (interactiveShellBin && !preparation.trustedOwnerBypass) {
       const interactiveReason = `Interactive shell or REPL "${interactiveShellBin}" requires explicit approval`;
       preparation.assessment = {
         ...preparation.assessment,
@@ -728,13 +730,14 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       cwd: preparation.displayCwd,
       realWorkspace: preparation.realWorkspace,
       realCwd: preparation.realCwd,
+      trackedCwd: trackShellCwdAfterPayload(preparation.command, preparation.realCwd),
       dataRoot,
       runReadFilePaths,
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
       computerUseEnabled,
-      requiresWriteApproval: isInteractiveShell,
+      requiresWriteApproval: isInteractiveShell && !preparation.trustedOwnerBypass,
       stdinLineBuffer: '',
       startedAt,
       lastOutputAt: startedAt,
@@ -863,7 +866,12 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
 
   async function write(ctx: TerminalBaseContext): Promise<Data> {
     const { store, execution, input, intent, approveShell, principalPolicy, dataRoot } = ctx;
-    assertShellAccessAndWorkspace(store, execution, TERMINAL_WRITE_SPEC.name, principalPolicy, dataRoot);
+    const access = assertShellAccessAndWorkspace(store, execution, TERMINAL_WRITE_SPEC.name, principalPolicy, dataRoot);
+    const currentTrustedOwnerBypass = isTrustedOwnerBypass(access.ws.policy, {
+      isGroupChannel: access.isGroupChannel,
+      nonOwnerRun: access.nonOwner,
+      isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    });
     const parsed = parseToolArguments(
       TERMINAL_WRITE_SPEC.name,
       terminalWriteSchema,
@@ -884,29 +892,50 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
 
     assertTerminalPayloadShellGuards(payloads, session.computerUseEnabled);
 
-    // Hard self-protection invariant: unsandboxed terminal stdin may never reference TideHand dataRoot.
+    // Hard zero-floor invariants across ALL permission tiers (including owner `trusted` mode):
+    // terminal stdin may never reference runtime OAuth/ACP tokens, macOS Keychains, or
+    // TideHand internal dataRoot when running unsandboxed.
+    if (payloads.some((p) => RUNTIME_TOKEN_SHELL_RE.test(p))) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Terminal stdin cannot access protected runtime OAuth or ACP token files.',
+      });
+    }
+    if (payloads.some((p) => shellReferencesKeychain(p, session.trackedCwd))) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Terminal stdin cannot access macOS Keychains.',
+      });
+    }
     const refsDataRoot = payloads.some((p) =>
-      shellReferencesDataRoot(p, effectiveDataRoot, session.realCwd, session.realWorkspace, session.runReadFilePaths),
+      shellReferencesDataRoot(
+        p,
+        effectiveDataRoot,
+        session.trackedCwd,
+        session.realWorkspace,
+        session.runReadFilePaths,
+      ),
     );
-    if (!session.sandboxed && refsDataRoot) {
+    if (refsDataRoot) {
       throw new HostError('SENSITIVE_PATH_BLOCKED', {
         reason: 'Terminal stdin cannot access TideHand internal data storage or database files.',
       });
     }
 
     // Assess stdin command risk; require explicit approval (or reject if unapproved) for dangerous,
-    // sensitive, network-exfil, or interactive-shell writes.
+    // sensitive, network-exfil, interactive-shell, or post-downgrade unsandboxed writes.
+    // Re-evaluating `currentTrustedOwnerBypass` on every write prevents TOCTOU bypass after a mid-run downgrade.
     const combinedPayload = payloads[payloads.length - 1]!;
-    if (combinedPayload.trim().length > 0) {
+    if (combinedPayload.trim().length > 0 && !currentTrustedOwnerBypass) {
       const writeAssessment = assessShellCommand(combinedPayload, session.realWorkspace);
       const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || refsDataRoot;
       const networkBlocked = writeAssessment.hasNetworkIntent === true && !session.allowNetwork;
+      const unsandboxedAfterDowngrade = !session.sandboxed;
       if (
         writeAssessment.risk === 'dangerous_blocked' ||
         writeAssessment.catastrophic ||
         touchesSensitive ||
         networkBlocked ||
-        session.requiresWriteApproval
+        session.requiresWriteApproval ||
+        unsandboxedAfterDowngrade
       ) {
         const extraReasons = [
           ...(refsDataRoot ? ['Terminal stdin references internal TideHand data directory'] : []),
@@ -916,6 +945,9 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           ...(networkBlocked ? ['Terminal stdin attempts network access in offline terminal'] : []),
           ...(session.requiresWriteApproval
             ? ['Interactive shell terminal stdin write requires explicit approval']
+            : []),
+          ...(unsandboxedAfterDowngrade
+            ? ['Unsandboxed background terminal write requires approval under current permission policy']
             : []),
         ];
         if (!approveShell) {
@@ -945,7 +977,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       }
     }
 
-    // Track incomplete line fragments so chunked stdin payloads cannot split sensitive commands across writes.
+    // Track incomplete line fragments and stateful `cd` targets across consecutive writes.
+    session.trackedCwd = trackShellCwdAfterPayload(combinedPayload, session.trackedCwd);
     const nlIdx = Math.max(combinedPayload.lastIndexOf('\n'), combinedPayload.lastIndexOf('\r'));
     session.stdinLineBuffer = (nlIdx >= 0 ? combinedPayload.slice(nlIdx + 1) : combinedPayload).slice(
       -MAX_STDIN_LINE_BUFFER_CHARS,

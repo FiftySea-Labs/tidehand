@@ -126,9 +126,9 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
     'Unattended run blocked an action requiring approval ({tool} on {domain}). Review permissions or run manually.',
   'desktop.operations.unattendedApprovalBlockedByExecutorNotice':
     'Unattended run blocked an action requiring approval in "{name}" ({tool}).',
-  'desktop.operations.switchExecutorToTrusted': 'Switch "{name}" to Trusted',
-  'desktop.operations.switchExecutorToTrustedAndRetry': 'Switch "{name}" to Trusted & Retry',
-  'desktop.operations.switchedExecutorToTrustedNotice': 'Switched "{name}" to Trusted mode.',
+  'desktop.operations.switchExecutorToTrusted': 'Switch "{name}" to Full access',
+  'desktop.operations.switchExecutorToTrustedAndRetry': 'Switch "{name}" to Full access & Retry',
+  'desktop.operations.switchedExecutorToTrustedNotice': 'Switched "{name}" to Full access mode.',
   'desktop.operations.scheduleReadinessBlocking':
     'Scheduled runs will be blocked because "{name}" requires approval ({policy}).',
   'desktop.operations.scheduleReadinessWarning':
@@ -138,7 +138,7 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleReadinessChildFlow':
     'Scheduled runs call sub-flow "{name}" ({policy}), which may block unattended steps.',
   'desktop.operations.scheduleReadinessUnpinnedStep':
-    'Step "{step}" in "{name}" has no fixed target and will block unattended runs unless Trusted.',
+    'Step "{step}" in "{name}" has no fixed target and will block unattended runs unless Full access.',
   'desktop.operations.scheduleReadinessApprovalStep':
     'Step "{step}" in "{name}" requires manual approval and cannot complete unattended.',
   'desktop.operations.scheduleReadinessMcpGrantMissing':
@@ -150,18 +150,18 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleReadinessMcpIrreversible':
     'MCP tool "{tool}" used by "{name}" is irreversible/destructive and always requires manual confirmation.',
   'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
-    'Workspace skills for "{name}" are not yet trusted. Trusted mode never auto-trusts repository skills — review and trust them in Apps & skills first.',
+    'Workspace skills for "{name}" are not yet trusted. Full access never auto-trusts repository skills — review and trust them in Apps & skills first.',
   'desktop.operations.scheduleReadinessChildPrivilegeDrift':
     'Target "{name}" in step "{step}" was upgraded after pinning and requires re-confirmation in Flow Inspector.',
   'desktop.operations.openWorkspaceSkillTrust': 'Review workspace skills',
   'desktop.operations.scheduleReadinessNestingDepthExceeded':
     'Nested sub-flow chain at "{name}" exceeds the maximum inspection depth and cannot be verified for unattended execution.',
-  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Trusted mode for "{name}"?',
-  'desktop.operations.scheduleReadinessUpgradeConfirmAction': 'Enable Trusted',
-  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': 'Enable Trusted & Retry',
+  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Full access for "{name}"?',
+  'desktop.operations.scheduleReadinessUpgradeConfirmAction': 'Enable Full access',
+  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': 'Enable Full access & Retry',
   'desktop.operations.policyLabelAsk': 'Ask before actions',
   'desktop.operations.policyLabelWorkspaceAuto': 'Workspace auto',
-  'desktop.operations.policyLabelTrusted': 'Trusted',
+  'desktop.operations.policyLabelTrusted': 'Full access',
   'desktop.operations.openedBrowserProfileNotice': 'Opened Built-in Browser ({profile}). Sign in and retry this run.',
   'desktop.operations.openComposer': 'Open in composer',
   'desktop.operations.openFullRunPage': 'Open full run page',
@@ -388,9 +388,9 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleToggleOutcomeUnknown':
     'Connection timed out before confirmation. Refreshing schedule status — verify whether the switch updated before retrying.',
   'desktop.operations.noMatchingSchedules': 'No matching schedules.',
-  'desktop.operations.enableTrustedAndRerun': 'Trust & rerun',
+  'desktop.operations.enableTrustedAndRerun': 'Enable Full access & rerun',
   'desktop.operations.enableTrustedAndRerunConfirm':
-    'Switch "{name}" to Trusted mode and rerun now? Enabled tools will run automatically without pausing for approval; explicit Flow approval steps and privilege escalation still require confirmation.',
+    'Switch "{name}" to Full access and rerun now? Enabled tools will run automatically without pausing for approval; macOS Keychains, TideHand internal storage, explicit Flow approval steps, and privilege escalation remain protected.',
   'desktop.operations.calendarAllEntities': 'All',
   'desktop.operations.calendarFilterByEntity': 'Filter calendar by BOT or Flow',
   'desktop.operations.calendarLegendMore': '+{count} more',

@@ -26,7 +26,6 @@ export const NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES: ReadonlySet<string> = new S
  * - Privilege escalation safety floor (self/cross-entity widening, high-privilege creation)
  * - SEC-03 multi-party / external group boundaries
  * - Explicit human browser handoff
- * - Unclassified native CLI tools
  * - Untrusted workspace skills and explicit skill-learning proposals
  */
 export const NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS: ReadonlySet<string> = new Set([
@@ -35,7 +34,6 @@ export const NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS: ReadonlySet<string> = new
   'BOT_CREATE_HIGH_PRIVILEGE',
   'FLOW_CREATE_HIGH_PRIVILEGE',
   'EXTERNAL_GROUP_WORKSPACE_READ',
-  'UNKNOWN_NATIVE_TOOL_REVIEW',
   'GROUP_CHAT_MUTATION_APPROVAL',
   'BROWSER_HANDOFF_REQUEST',
   'UNTRUSTED_WORKSPACE_SKILL_READ',
