@@ -63,7 +63,13 @@ import {
 } from '../../../src/features/groups/group-chat-helpers';
 import type { MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
 import { stopMobileSpeechTts } from '../../../src/features/media/mobileSpeechTts';
-import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
+import { createVoiceDictationController, type VoiceDictationController } from '../../../src/features/media/voiceInput';
+import {
+  createPostSendClearGuard,
+  createSendSubmissionGate,
+  type PostSendClearGuard,
+  type SendSubmissionGate,
+} from '../../../src/features/bots/postSendClearGuard';
 import {
   canChatInGroup,
   canDownloadAttachmentsOnHost,
@@ -169,17 +175,29 @@ export default function GroupChatScreen() {
   const inputRef = useRef<TextInput | null>(null);
   const nearBottomRef = useRef(true);
   const initialScrollRef = useRef(createInitialBottomScrollTracker());
-  const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
+  const postSendGuardRef = useRef<PostSendClearGuard | null>(null);
+  if (!postSendGuardRef.current) {
+    postSendGuardRef.current = createPostSendClearGuard({ windowMs: 600 });
+  }
+  const sendGateRef = useRef<SendSubmissionGate | null>(null);
+  if (!sendGateRef.current) {
+    sendGateRef.current = createSendSubmissionGate();
+  }
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
   if (!sessionGuardRef.current) {
     sessionGuardRef.current = createSessionSwitchGuard();
   }
 
   useEffect(() => {
+    voiceCtrlRef.current = createVoiceDictationController({
+      onListeningChange: setVoiceListening,
+      onBeforeStart: stopMobileSpeechTts,
+    });
     return () => {
       sessionGuardRef.current?.invalidate();
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
+      voiceCtrlRef.current?.dispose();
+      voiceCtrlRef.current = null;
     };
   }, []);
 
@@ -228,6 +246,18 @@ export default function GroupChatScreen() {
   );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const prevScopeRef = useRef({ groupId: decodedId, sessionId: activeSessionId });
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { groupId: decodedId, sessionId: activeSessionId };
+    if (prev.groupId === decodedId && prev.sessionId === activeSessionId) return;
+    // Initial binding from undefined -> loaded/default session for the same group must NOT
+    // clear freshly armed send guards or interrupt active voice dictation.
+    if (prev.groupId === decodedId && !prev.sessionId && activeSessionId) return;
+    voiceCtrlRef.current?.stop();
+    sendGateRef.current?.reset();
+    postSendGuardRef.current?.disarm();
+  }, [decodedId, activeSessionId]);
   const draftKey = useMemo(
     () => (decodedId ? makeGroupDraftKey(decodedId, activeSessionId) : ''),
     [decodedId, activeSessionId],
@@ -279,6 +309,7 @@ export default function GroupChatScreen() {
   function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';
     if (cmd.id === 'new') {
+      voiceCtrlRef.current?.stop();
       setDraft('');
       composerKit.clearComposerState();
       if (decodedId) {
@@ -314,104 +345,139 @@ export default function GroupChatScreen() {
   }
 
   async function handleVoiceToggle() {
-    if (voiceListening) {
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
-      setVoiceListening(false);
-      return;
-    }
-    stopMobileSpeechTts();
-    try {
-      const session = await startSystemVoiceDictation({
-        language,
-        onTranscript: (text) => setDraft(text),
-        onEnd: () => {
-          voiceSessionRef.current = null;
-          setVoiceListening(false);
-        },
-        onError: (err) => {
-          voiceSessionRef.current = null;
-          setVoiceListening(false);
-          if (err.error !== 'aborted' && err.error !== 'no-speech') {
-            mobileToast.error(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
-          }
-        },
-      });
-      if (session.mode === 'keyboard_fallback') {
+    const ctrl = voiceCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.toggle({
+      language,
+      onTranscript: (text) => setDraft(text),
+      onKeyboardFallback: () => {
         inputRef.current?.focus();
         flashNotice(translateMobile(language, 'chatVoiceKeyboardHint'));
-        return;
-      }
-      voiceSessionRef.current = session;
-      setVoiceListening(true);
-    } catch (err) {
-      flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
-    }
+      },
+      onError: (err) => {
+        if (err instanceof Error) {
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          return;
+        }
+        if (err.error !== 'aborted' && err.error !== 'no-speech') {
+          mobileToast.error(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+        }
+      },
+    });
   }
 
   async function handleSend() {
     const hasContent = draft.trim().length > 0 || composerKit.trayContextRefs.length > 0;
     if (!writable || sending || !hasContent) return;
-    const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
-    if (slashInvocation) {
-      const matched = composerKit.slashItems.find((c) => c.id === slashInvocation.id);
-      if (matched) {
-        handleSelectSlashCommand(matched);
+    const sendGate = sendGateRef.current!;
+    if (!sendGate.beginCommit()) return;
+    let commitReleased = false;
+    const releaseCommit = () => {
+      if (commitReleased) return;
+      commitReleased = true;
+      sendGate.finishCommit();
+    };
+
+    try {
+      voiceCtrlRef.current?.stop();
+      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
+      if (slashInvocation) {
+        const matched = composerKit.slashItems.find((c) => c.id === slashInvocation.id);
+        if (matched) {
+          releaseCommit();
+          handleSelectSlashCommand(matched);
+          return;
+        }
+      }
+      const wire = wireText.trim();
+      if (!wire && contextRefs.length === 0) {
+        releaseCommit();
         return;
       }
-    }
-    const wire = wireText.trim();
-    if (!wire && contextRefs.length === 0) return;
-    const sessionIdAtSend = activeSessionId;
-    const rollbackSnapshot = {
-      draft,
-      trackedMentions: [...composerKit.trackedMentions],
-      trayContextRefs: [...composerKit.trayContextRefs],
-      replyTo,
-    };
-    const replyId = replyTo?.id;
-    setSending(true);
-    try {
-      const sent = await sendGroupMessageWithRollback({
-        snapshot: rollbackSnapshot,
-        sessionIdAtSend,
-        getCurrentSessionId: () => activeSessionIdRef.current,
-        clearComposer: () => {
+      const sessionIdAtSend = activeSessionId;
+      const rollbackSnapshot = {
+        draft,
+        trackedMentions: [...composerKit.trackedMentions],
+        trayContextRefs: [...composerKit.trayContextRefs],
+        replyTo,
+      };
+      const committedDraftText = rollbackSnapshot.draft.trim();
+      const hasPayloadExtras = Boolean(contextRefs.length > 0 || replyTo);
+      const gateDecision = sendGate.commitPayload({
+        text: committedDraftText || wire,
+        hasPayloadExtras,
+      });
+      if (!gateDecision.allowed) {
+        if (gateDecision.reason === 'echo') {
+          if (Platform.OS === 'ios') {
+            postSendGuardRef.current?.arm(committedDraftText);
+            inputRef.current?.clear?.();
+            inputRef.current?.setNativeProps?.({ text: '' });
+          }
           setDraft('');
           draftRef.current = '';
-          trayContextRefsCountRef.current = 0;
           composerKit.clearComposerState();
-          setReplyTo(null);
-        },
-        getCurrentDraft: () => draftRef.current,
-        getCurrentTrayRefCount: () => trayContextRefsCountRef.current,
-        restoreComposer: (snap) => {
-          draftRef.current = snap.draft;
-          trayContextRefsCountRef.current = snap.trayContextRefs.length;
-          composerKit.restoreComposerState(snap.draft, snap.trackedMentions, snap.trayContextRefs);
-          setReplyTo(snap.replyTo);
-        },
-        dispatch: async () => {
-          if (Platform.OS === 'ios') {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-          }
-          await sendGroupMessage(
-            decodedId,
-            sessionIdAtSend,
-            wire,
-            replyId,
-            contextRefs.length ? contextRefs : undefined,
-          );
-        },
-        onError: (err) => {
-          flashNotice(formatRemoteErrorMessage(err, language));
-        },
-      });
-      if (sent) {
-        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+        }
+        releaseCommit();
+        return;
+      }
+      const replyId = replyTo?.id;
+      setSending(true);
+      try {
+        const sent = await sendGroupMessageWithRollback({
+          snapshot: rollbackSnapshot,
+          sessionIdAtSend,
+          getCurrentSessionId: () => activeSessionIdRef.current,
+          clearComposer: () => {
+            if (Platform.OS === 'ios') {
+              if (committedDraftText) {
+                postSendGuardRef.current?.arm(committedDraftText);
+              }
+              inputRef.current?.clear?.();
+              inputRef.current?.setNativeProps?.({ text: '' });
+            }
+            setDraft('');
+            draftRef.current = '';
+            trayContextRefsCountRef.current = 0;
+            composerKit.clearComposerState();
+            setReplyTo(null);
+            releaseCommit();
+          },
+          getCurrentDraft: () => draftRef.current,
+          getCurrentTrayRefCount: () => trayContextRefsCountRef.current,
+          restoreComposer: (snap) => {
+            draftRef.current = snap.draft;
+            trayContextRefsCountRef.current = snap.trayContextRefs.length;
+            composerKit.restoreComposerState(snap.draft, snap.trackedMentions, snap.trayContextRefs);
+            setReplyTo(snap.replyTo);
+          },
+          dispatch: async () => {
+            if (Platform.OS === 'ios') {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            }
+            await sendGroupMessage(
+              decodedId,
+              sessionIdAtSend,
+              wire,
+              replyId,
+              contextRefs.length ? contextRefs : undefined,
+            );
+          },
+          onError: (err) => {
+            if (sendGate.rollback(gateDecision.token)) {
+              postSendGuardRef.current?.disarm();
+            }
+            flashNotice(formatRemoteErrorMessage(err, language));
+          },
+        });
+        if (sent) {
+          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+        }
+      } finally {
+        setSending(false);
       }
     } finally {
-      setSending(false);
+      releaseCommit();
     }
   }
 
@@ -948,6 +1014,7 @@ export default function GroupChatScreen() {
               sessionA2uiBlocks={sessionA2uiBlocks}
               showGroupShortcutStrip={showGroupShortcutStrip}
               inputRef={inputRef}
+              postSendGuard={postSendGuardRef.current}
               composerInputMetrics={composerInputMetrics}
               composerKit={composerKit}
               onClearReply={() => setReplyTo(null)}

@@ -437,6 +437,7 @@ export default function BotChatScreen() {
     retryAttachment,
     removeAttachment,
     handleVoiceToggle,
+    stopVoiceDictation,
   } = useBotAttachmentMedia({
     botId,
     activeHostId,
@@ -906,8 +907,7 @@ export default function BotChatScreen() {
   const {
     handleSelectSlashCommand,
     handleSend,
-    sendCommitSeq,
-    lastSentText,
+    postSendGuard,
     retryingFailedRunId,
     handleRetryFailedRun,
     handleEditFailedUserMessage,
@@ -933,6 +933,7 @@ export default function BotChatScreen() {
     composerKit,
     nearBottomRef,
     inputRef,
+    stopVoiceDictation,
     ensureActiveSessionId: async () => {
       if (resolvedSessionId) return resolvedSessionId;
       if (!botId) return undefined;
@@ -1259,8 +1260,7 @@ export default function BotChatScreen() {
                 canSwitchModel={canSwitchModel}
                 isStreaming={isStreaming}
                 draft={draft}
-                sendCommitSeq={sendCommitSeq}
-                lastSentText={lastSentText}
+                postSendGuard={postSendGuard}
                 inputRef={inputRef}
                 composerInputMetrics={composerInputMetrics}
                 composerKit={composerKit}

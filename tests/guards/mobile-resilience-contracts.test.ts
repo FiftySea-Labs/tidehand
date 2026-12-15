@@ -199,9 +199,21 @@ test('mobile file sharing across src and app uses safeSharing, handles busy sile
   );
   assert.match(convShareSrc, /shareRes\.reason\s*===\s*['"]busy['"]/);
 
-  // Group Chat voice dictation must wire onError so failures surface an error Toast cleanly.
+  // Group Chat voice dictation must use the generation-fenced controller, wire onError so
+  // failures surface an error Toast cleanly, and wire postSendGuard into its floating composer.
   const groupScreenSrc = readFileSync(join(MOBILE_ROOT, 'app', 'groups', '[groupId]', 'index.tsx'), 'utf8');
-  assert.match(groupScreenSrc, /startSystemVoiceDictation\(\{[\s\S]*?onError:/);
+  assert.match(groupScreenSrc, /createVoiceDictationController\(/);
+  assert.match(groupScreenSrc, /ctrl\.toggle\(\{[\s\S]*?onError:/);
+  assert.match(groupScreenSrc, /postSendGuard=\{postSendGuardRef\.current\}/);
+
+  const voiceInputSrc = readFileSync(join(MOBILE_ROOT, 'src', 'features', 'media', 'voiceInput.ts'), 'utf8');
+  assert.match(voiceInputSrc, /startDictation\(\{[\s\S]*?onError:/);
+
+  const groupComposerSrc = readFileSync(
+    join(MOBILE_ROOT, 'src', 'components', 'group-chat', 'GroupChatFloatingComposer.tsx'),
+    'utf8',
+  );
+  assert.match(groupComposerSrc, /postSendGuard\?\.shouldSuppressChange\(/);
 
   // BotChatFloatingComposerBody must arm postSendClearGuard from explicit sendCommitSeq, never prevDraft -> "".
   const composerBodySrc = readFileSync(

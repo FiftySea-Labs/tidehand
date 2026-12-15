@@ -137,3 +137,100 @@ test('createModelSwitchWriteFence isolates hosts, cleans up on clearHost, and pr
   assert.equal(fence.finishWrite(tokB, false), true);
   assert.equal(fence.getFencedSelection('session:b1:s1', 'host-b').fenced, false);
 });
+
+test('createPostSendClearGuard suppresses CJK dictation/Pinyin tail flushes while preserving 1-char follow-ups', async () => {
+  const { createPostSendClearGuard, isLikelyPostSendEcho } = await import('./postSendClearGuard');
+  let nowMs = 20_000;
+  const guard = createPostSendClearGuard({ windowMs: 600, now: () => nowMs });
+
+  // Exact incident pattern: "帮我看看最新" sent, then "帮我看看最新的新闻" flushes 145ms later.
+  guard.arm('帮我看看最新');
+  nowMs = 20_145;
+  assert.equal(guard.shouldSuppressChange('帮我看看最新的新闻'), true);
+  // Longer multi-char dictation tail within window is also suppressed.
+  nowMs = 20_260;
+  assert.equal(guard.shouldSuppressChange('帮我看看最新的新闻报道和解读'), true);
+
+  // Trailing unconfirmed ASCII Pinyin marked text committed on Send (including iOS spaced syllables).
+  assert.equal(isLikelyPostSendEcho('帮我看看zuixin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看 zui xin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看zui xin', '帮我看看最新'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看最新 de xin wen', '帮我看看最新的新闻'), true);
+  assert.equal(isLikelyPostSendEcho('帮我看看zuixin', '完全不同的新问题'), false);
+  assert.equal(isLikelyPostSendEcho('帮我看看 zui xin', '完全不同的新问题'), false);
+
+  // 1-character message safety: "好" followed immediately by "好的，谢谢" must NOT be suppressed.
+  nowMs = 22_000;
+  guard.arm('好');
+  nowMs = 22_120;
+  assert.equal(guard.shouldSuppressChange('好的，谢谢'), false);
+});
+
+test('createSendSubmissionGate blocks re-entrancy, 145ms bounce, and post-send echoes while allowing rollback retry', async () => {
+  const { createSendSubmissionGate } = await import('./postSendClearGuard');
+  let nowMs = 30_000;
+  const gate = createSendSubmissionGate({ cooldownMs: 350, echoWindowMs: 1200, now: () => nowMs });
+
+  // 1. Synchronous commit lock blocks same-frame re-entrancy.
+  assert.equal(gate.beginCommit(), true);
+  assert.equal(gate.beginCommit(), false);
+
+  // Commit first send ("帮我看看最新").
+  const first = gate.commitPayload({ text: '帮我看看最新' });
+  assert.equal(first.allowed, true);
+  gate.finishCommit();
+
+  // 2. 145ms later: blocked by anti-bounce cooldown regardless of content.
+  nowMs = 30_145;
+  assert.equal(gate.beginCommit(), true);
+  const secondBounce = gate.commitPayload({ text: '帮我看看最新的新闻' });
+  assert.deepEqual(secondBounce, { allowed: false, reason: 'cooldown' });
+  gate.finishCommit();
+
+  // 3. 500ms later (past 350ms cooldown, inside 1200ms echo window): echoed prefix extension still blocked.
+  nowMs = 30_500;
+  assert.equal(gate.beginCommit(), true);
+  const lateEcho = gate.commitPayload({ text: '帮我看看最新的新闻' });
+  assert.deepEqual(lateEcho, { allowed: false, reason: 'echo' });
+  gate.finishCommit();
+
+  // 4. Genuine distinct message after 350ms passes cleanly (e.g. intentional steer/queue).
+  nowMs = 30_550;
+  assert.equal(gate.beginCommit(), true);
+  const distinct = gate.commitPayload({ text: '顺便查下今天的天气' });
+  assert.equal(distinct.allowed, true);
+  gate.finishCommit();
+
+  // 5. Failed send rollback clears cooldown immediately and returns true only for the latest token.
+  if (distinct.allowed) {
+    assert.equal(gate.rollback(first.allowed ? first.token : -1), false);
+    assert.equal(gate.rollback(distinct.token), true);
+  }
+  assert.equal(gate.beginCommit(), true);
+  const retried = gate.commitPayload({ text: '顺便查下今天的天气' });
+  assert.equal(retried.allowed, true);
+  gate.finishCommit();
+
+  // Stale rollback from an earlier token must NOT clear cooldown for the newer committed send.
+  if (distinct.allowed) {
+    assert.equal(gate.rollback(distinct.token), false);
+  }
+  nowMs = 30_650;
+  assert.equal(gate.beginCommit(), true);
+  assert.deepEqual(gate.commitPayload({ text: '紧随其后' }), { allowed: false, reason: 'cooldown' });
+  gate.finishCommit();
+
+  // 6. Extras (attachment/location) after 350ms cooldown bypass text-echo rejection.
+  nowMs = 31_000;
+  assert.equal(gate.beginCommit(), true);
+  const withAttachment = gate.commitPayload({ text: '顺便查下今天的天气', hasPayloadExtras: true });
+  assert.equal(withAttachment.allowed, true);
+  gate.finishCommit();
+
+  // 7. Reset clears cooldown on session/BOT switch.
+  gate.reset();
+  assert.equal(gate.beginCommit(), true);
+  const afterSwitch = gate.commitPayload({ text: '顺便查下今天的天气' });
+  assert.equal(afterSwitch.allowed, true);
+  gate.finishCommit();
+});

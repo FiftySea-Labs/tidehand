@@ -149,3 +149,146 @@ test('shareFileSafely enforces availability check, single-flight lock, and iPad-
   assert.equal(shareCalls.length, 1);
   assert.equal(shareCalls[0]?.uri, 'file:///tmp/report.png');
 });
+
+test('createVoiceDictationController stops active session on Send, drops late transcripts, and fences pending starts', async () => {
+  const { createVoiceDictationController } = await import('./voiceInput');
+
+  const listeningHistory: boolean[] = [];
+  const transcripts: string[] = [];
+  let stopCount = 0;
+  let capturedOnTranscript: ((text: string) => void) | undefined;
+  let capturedOnEnd: (() => void) | undefined;
+  let startCalls = 0;
+
+  const ctrl = createVoiceDictationController({
+    onListeningChange: (next) => listeningHistory.push(next),
+    startDictation: async (opts) => {
+      startCalls += 1;
+      capturedOnTranscript = opts.onTranscript;
+      capturedOnEnd = opts.onEnd;
+      return {
+        mode: 'native',
+        stop: () => {
+          stopCount += 1;
+        },
+      };
+    },
+  });
+
+  await ctrl.toggle({
+    language: 'zh-CN',
+    onTranscript: (text) => transcripts.push(text),
+  });
+  assert.equal(ctrl.isListening(), true);
+  capturedOnTranscript?.('帮我看看最新');
+  assert.deepEqual(transcripts, ['帮我看看最新']);
+
+  // Synchronously stop dictation on Send -> native session stops and listening resets immediately.
+  ctrl.stop();
+  assert.equal(ctrl.isListening(), false);
+  assert.equal(stopCount, 1);
+
+  // Late cumulative transcript arriving after Send MUST be dropped and never repopulate draft.
+  capturedOnTranscript?.('帮我看看最新的新闻');
+  capturedOnEnd?.();
+  assert.deepEqual(transcripts, ['帮我看看最新']);
+  assert.deepEqual(listeningHistory, [true, false]);
+
+  // Stopping while a new start is awaiting permission resolution immediately tears down the resolved session.
+  let resolvePendingStart: ((s: { mode: 'native'; stop(): void }) => void) | null = null;
+  let lateStopCalls = 0;
+  let lateOnTranscript: ((text: string) => void) | undefined;
+  const pendingCtrl = createVoiceDictationController({
+    onListeningChange: () => {},
+    startDictation: (opts) => {
+      lateOnTranscript = opts.onTranscript;
+      return new Promise((resolve) => {
+        resolvePendingStart = resolve;
+      });
+    },
+  });
+
+  const p1 = pendingCtrl.toggle({ language: 'zh-CN', onTranscript: (t) => transcripts.push(t) });
+  // Concurrent toggle while starting must be ignored.
+  const p2 = pendingCtrl.toggle({ language: 'zh-CN', onTranscript: (t) => transcripts.push(t) });
+  pendingCtrl.stop();
+  resolvePendingStart!({
+    mode: 'native',
+    stop: () => {
+      lateStopCalls += 1;
+    },
+  });
+  await Promise.all([p1, p2]);
+  lateOnTranscript?.('should-never-write');
+
+  assert.equal(startCalls, 1);
+  assert.equal(lateStopCalls, 1);
+  assert.equal(pendingCtrl.isListening(), false);
+  assert.deepEqual(transcripts, ['帮我看看最新']);
+});
+
+test('createVoiceDictationController handles synchronous start error and prevents stale gen1 permission from stopping gen2', async () => {
+  const { createVoiceDictationController, startSystemVoiceDictation } = await import('./voiceInput');
+
+  // 1. Synchronous native error during start() must not stick controller in listening=true.
+  const listeningStates: boolean[] = [];
+  const errors: string[] = [];
+  const syncErrCtrl = createVoiceDictationController({
+    onListeningChange: (next) => listeningStates.push(next),
+    startDictation: async (opts) => {
+      opts.onEnd?.();
+      opts.onError?.({ error: 'audio-capture', message: 'Audio session busy' });
+      return { mode: 'native', stop() {} };
+    },
+  });
+  await syncErrCtrl.toggle({
+    language: 'zh-CN',
+    onTranscript: () => {},
+    onError: (err) => errors.push(err instanceof Error ? err.message : (err.error ?? '')),
+  });
+  assert.equal(syncErrCtrl.isListening(), false);
+  assert.deepEqual(listeningStates, []);
+  assert.deepEqual(errors, ['audio-capture']);
+
+  // 2. toggle -> stop -> toggle: stale gen1 permission resolving late must abort via shouldAbort
+  // without calling global nativeMod.start() or nativeMod.stop() on active gen2.
+  const permResolvers: Array<(perm: { granted: boolean }) => void> = [];
+  const nativeCalls: string[] = [];
+  activeMockSpeechModule = {
+    isRecognitionAvailable: () => true,
+    requestPermissionsAsync: () =>
+      new Promise((resolve) => {
+        permResolvers.push(resolve);
+      }),
+    start: () => {
+      nativeCalls.push('start');
+    },
+    stop: () => {
+      nativeCalls.push('stop');
+    },
+    addListener: () => ({ remove: () => {} }),
+  };
+
+  const crossGenCtrl = createVoiceDictationController({
+    onListeningChange: () => {},
+    startDictation: startSystemVoiceDictation,
+  });
+
+  const gen1Promise = crossGenCtrl.toggle({ language: 'zh-CN', onTranscript: () => {} });
+  await Promise.resolve();
+  crossGenCtrl.stop();
+  const gen2Promise = crossGenCtrl.toggle({ language: 'zh-CN', onTranscript: () => {} });
+  await Promise.resolve();
+
+  // Gen 2 permission resolves first and starts listening.
+  permResolvers[1]!({ granted: true });
+  await gen2Promise;
+  assert.equal(crossGenCtrl.isListening(), true);
+  assert.deepEqual(nativeCalls, ['start']);
+
+  // Gen 1 permission resolves late: MUST abort cleanly without touching nativeMod.
+  permResolvers[0]!({ granted: true });
+  await gen1Promise;
+  assert.equal(crossGenCtrl.isListening(), true);
+  assert.deepEqual(nativeCalls, ['start']);
+});

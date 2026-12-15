@@ -33,6 +33,8 @@ export async function startSystemVoiceDictation(options: {
   onTranscript: (text: string) => void;
   onEnd?: () => void;
   onError?: (err: VoiceDictationErrorEvent) => void;
+  /** Optional cancellation probe checked after async permission prompt before touching the global native recognizer. */
+  shouldAbort?: () => boolean;
 }): Promise<VoiceDictationSession> {
   const nativeMod = requireOptionalNativeModule<SpeechRecognitionNativeModule>('ExpoSpeechRecognition');
   if (!nativeMod || typeof nativeMod.start !== 'function') {
@@ -59,9 +61,22 @@ export async function startSystemVoiceDictation(options: {
 
   if (typeof nativeMod.requestPermissionsAsync === 'function') {
     const perm = await nativeMod.requestPermissionsAsync();
+    if (options.shouldAbort?.()) {
+      return {
+        mode: 'native',
+        stop() {},
+      };
+    }
     if (!perm?.granted) {
       throw new Error('MICROPHONE_PERMISSION_DENIED');
     }
+  }
+
+  if (options.shouldAbort?.()) {
+    return {
+      mode: 'native',
+      stop() {},
+    };
   }
 
   let finished = false;
@@ -127,6 +142,127 @@ export async function startSystemVoiceDictation(options: {
         nativeMod.stop?.();
       } catch {
         // Ignore native recognizer teardown errors after listeners are detached.
+      }
+    },
+  };
+}
+
+export interface VoiceDictationController {
+  isListening(): boolean;
+  toggle(params: {
+    language: 'en' | 'zh-CN';
+    onTranscript: (text: string) => void;
+    onKeyboardFallback?: () => void;
+    onError?: (err: VoiceDictationErrorEvent | Error) => void;
+  }): Promise<void>;
+  stop(): void;
+  dispose(): void;
+}
+
+/**
+ * Generation-fenced controller wrapping `startSystemVoiceDictation` for mobile composers.
+ * Ensures calling `stop()` (e.g. synchronously on Send or conversation switch) immediately
+ * invalidates any in-flight permission prompt and drops late native interim/final transcripts
+ * so a cleared composer can never be repopulated after submission.
+ */
+export function createVoiceDictationController(options: {
+  onListeningChange: (listening: boolean) => void;
+  startDictation?: typeof startSystemVoiceDictation;
+  onBeforeStart?: () => void;
+}): VoiceDictationController {
+  const startDictation = options.startDictation ?? startSystemVoiceDictation;
+  let activeSession: VoiceDictationSession | null = null;
+  let listening = false;
+  let starting = false;
+  let disposed = false;
+  let generation = 0;
+
+  const setListeningState = (next: boolean) => {
+    if (listening === next) return;
+    listening = next;
+    if (!disposed) {
+      options.onListeningChange(next);
+    }
+  };
+
+  const stopInternal = () => {
+    generation += 1;
+    starting = false;
+    const prev = activeSession;
+    activeSession = null;
+    prev?.stop();
+    setListeningState(false);
+  };
+
+  return {
+    isListening() {
+      return listening;
+    },
+
+    stop() {
+      stopInternal();
+    },
+
+    dispose() {
+      disposed = true;
+      stopInternal();
+    },
+
+    async toggle(params) {
+      if (disposed) return;
+      if (listening || activeSession) {
+        stopInternal();
+        return;
+      }
+      if (starting) return;
+
+      options.onBeforeStart?.();
+      starting = true;
+      const myGen = ++generation;
+      let settled = false;
+      try {
+        const session = await startDictation({
+          language: params.language,
+          shouldAbort: () => disposed || generation !== myGen,
+          onTranscript: (text) => {
+            if (disposed || generation !== myGen) return;
+            params.onTranscript(text);
+          },
+          onEnd: () => {
+            if (generation !== myGen) return;
+            settled = true;
+            activeSession = null;
+            setListeningState(false);
+          },
+          onError: (err) => {
+            if (generation !== myGen) return;
+            settled = true;
+            activeSession = null;
+            setListeningState(false);
+            params.onError?.(err);
+          },
+        });
+        if (disposed || generation !== myGen) {
+          session.stop();
+          return;
+        }
+        if (settled) {
+          return;
+        }
+        if (session.mode === 'keyboard_fallback') {
+          params.onKeyboardFallback?.();
+          return;
+        }
+        activeSession = session;
+        setListeningState(true);
+      } catch (err) {
+        if (disposed || generation !== myGen) return;
+        setListeningState(false);
+        params.onError?.(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        if (generation === myGen) {
+          starting = false;
+        }
       }
     },
   };

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, Platform, Share, type TextInput } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -21,6 +21,12 @@ import type {
   MobileFailedRunSummary,
 } from './botChatStore';
 import type { ComposerAttachmentItem } from './botChatScreenStyles';
+import {
+  createPostSendClearGuard,
+  createSendSubmissionGate,
+  type PostSendClearGuard,
+  type SendSubmissionGate,
+} from './postSendClearGuard';
 
 export function useBotChatSlashAndSend(params: {
   botId: string;
@@ -42,6 +48,8 @@ export function useBotChatSlashAndSend(params: {
   composerKit: ReturnType<typeof useMobileComposerKit>;
   nearBottomRef: { current: boolean };
   inputRef: React.RefObject<TextInput | null>;
+  postSendGuard?: PostSendClearGuard;
+  stopVoiceDictation?: () => void;
   ensureActiveSessionId: () => Promise<string | undefined>;
   handleOpenModelPicker: () => Promise<void>;
   handleInspectRun: (runId: string) => Promise<void>;
@@ -85,6 +93,8 @@ export function useBotChatSlashAndSend(params: {
     composerKit,
     nearBottomRef,
     inputRef,
+    postSendGuard: externalPostSendGuard,
+    stopVoiceDictation,
     ensureActiveSessionId,
     handleOpenModelPicker,
     handleInspectRun,
@@ -113,6 +123,28 @@ export function useBotChatSlashAndSend(params: {
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
   const [sendCommitState, setSendCommitState] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
+  const internalPostSendGuardRef = useRef<PostSendClearGuard | null>(null);
+  if (!externalPostSendGuard && !internalPostSendGuardRef.current) {
+    internalPostSendGuardRef.current = createPostSendClearGuard({ windowMs: 600 });
+  }
+  const postSendGuard = externalPostSendGuard ?? internalPostSendGuardRef.current!;
+  const sendGateRef = useRef<SendSubmissionGate | null>(null);
+  if (!sendGateRef.current) {
+    sendGateRef.current = createSendSubmissionGate();
+  }
+
+  const prevScopeRef = useRef({ botId, sessionId: resolvedSessionId });
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { botId, sessionId: resolvedSessionId };
+    if (prev.botId === botId && prev.sessionId === resolvedSessionId) return;
+    // Initial binding from undefined -> newly created/loaded session for the same BOT must NOT
+    // clear freshly armed send guards or interrupt active voice dictation.
+    if (prev.botId === botId && !prev.sessionId && resolvedSessionId) return;
+    stopVoiceDictation?.();
+    sendGateRef.current?.reset();
+    postSendGuard.disarm();
+  }, [botId, resolvedSessionId, postSendGuard, stopVoiceDictation]);
 
   async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
     if (!botId) return;
@@ -121,11 +153,13 @@ export function useBotChatSlashAndSend(params: {
       if (keepDraft) {
         composerKit.dismissPalette();
       } else {
+        stopVoiceDictation?.();
         setDraft('');
         composerKit.clearComposerState();
       }
     };
     if (cmdId === 'new') {
+      stopVoiceDictation?.();
       setDraft('');
       composerKit.clearComposerState();
       const created = await createBotConversation(botId).catch(() => undefined);
@@ -214,24 +248,54 @@ export function useBotChatSlashAndSend(params: {
       flashNotice(tMobile(language, 'mobile.bots.yourSharedAccessRoleIs'));
       return;
     }
+
+    // Always allow Stop immediately even during post-send cooldown.
+    if (isStreaming && !canSend && activeStreamRunId) {
+      try {
+        await cancelRun(activeStreamRunId);
+      } catch (err) {
+        flashNotice(formatRemoteErrorMessage(err, language));
+      }
+      return;
+    }
+
+    const sendGate = sendGateRef.current!;
+    if (!sendGate.beginCommit()) return;
+    let commitReleased = false;
+    const releaseCommit = () => {
+      if (commitReleased) return;
+      commitReleased = true;
+      sendGate.finishCommit();
+    };
+
     try {
       const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
-      if (slashInvocation && readyAttachmentIds.length === 0) {
+      const isExecutableSlash = Boolean(slashInvocation && readyAttachmentIds.length === 0);
+      if (!canSend && !isExecutableSlash) {
+        releaseCommit();
+        return;
+      }
+
+      // Synchronously stop active voice dictation only once a real send or slash command
+      // is confirmed, so tapping an empty Send button never interrupts ongoing dictation.
+      stopVoiceDictation?.();
+
+      if (isExecutableSlash && slashInvocation) {
+        releaseCommit();
         await executeSlashCommand(slashInvocation.id, slashInvocation.arg);
         return;
       }
 
       const targetSessionId = await ensureActiveSessionId();
-      if (!targetSessionId) return;
-
-      if (isStreaming && !canSend && activeStreamRunId) {
-        await cancelRun(activeStreamRunId);
+      if (!targetSessionId) {
+        releaseCommit();
         return;
       }
-      if (!canSend) return;
 
-      if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      if (isStreaming && !canSend && activeStreamRunId) {
+        releaseCommit();
+        await cancelRun(activeStreamRunId);
+        return;
       }
 
       const rawText = wireText;
@@ -254,6 +318,7 @@ export function useBotChatSlashAndSend(params: {
       const editTargetId = editingMessageId;
       const editingTarget = editTargetId ? messages.find((m) => m.id === editTargetId && m.role === 'user') : undefined;
       if (editTargetId && !rawText.trim() && !editingTarget?.location) {
+        releaseCommit();
         return;
       }
       const locationToSend = attachedLocation ?? undefined;
@@ -266,6 +331,40 @@ export function useBotChatSlashAndSend(params: {
         quote: quotedMessage,
         editingId: editTargetId,
       };
+      const committedDraftText = rollbackSnapshot.draft.trim();
+      const hasPayloadExtras = Boolean(
+        attachmentIds.length > 0 || locationToSend || contextRefs.length > 0 || editTargetId || quotedMessage,
+      );
+      const gateDecision = sendGate.commitPayload({
+        text: committedDraftText || text.trim(),
+        hasPayloadExtras,
+      });
+      if (!gateDecision.allowed) {
+        if (gateDecision.reason === 'echo') {
+          if (Platform.OS === 'ios') {
+            postSendGuard?.arm(committedDraftText);
+            inputRef.current?.clear?.();
+            inputRef.current?.setNativeProps?.({ text: '' });
+          }
+          setDraft('');
+          draftRef.current = '';
+          composerKit.clearComposerState();
+        }
+        releaseCommit();
+        return;
+      }
+
+      if (Platform.OS === 'ios') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        // Arm the clear guard and clear the native TextInput synchronously before React
+        // commits `setDraft('')`, closing the `useEffect` race window for iOS dictation/IME.
+        if (committedDraftText) {
+          postSendGuard?.arm(committedDraftText);
+        }
+        inputRef.current?.clear?.();
+        inputRef.current?.setNativeProps?.({ text: '' });
+      }
+
       setDraft('');
       draftRef.current = '';
       composerKit.clearComposerState();
@@ -274,10 +373,10 @@ export function useBotChatSlashAndSend(params: {
       setQuotedMessage(null);
       setEditingMessageId(null);
       nearBottomRef.current = true;
-      const committedDraftText = rollbackSnapshot.draft.trim();
       if (committedDraftText) {
         setSendCommitState((prev) => ({ seq: prev.seq + 1, text: committedDraftText }));
       }
+      releaseCommit();
 
       try {
         if (editTargetId) {
@@ -315,6 +414,9 @@ export function useBotChatSlashAndSend(params: {
           }
         }
       } catch (sendErr) {
+        if (sendGate.rollback(gateDecision.token)) {
+          postSendGuard?.disarm();
+        }
         if (committedDraftText) {
           setSendCommitState((prev) => ({ seq: prev.seq + 1, text: '' }));
         }
@@ -333,6 +435,8 @@ export function useBotChatSlashAndSend(params: {
       }
     } catch (err) {
       flashNotice(formatRemoteErrorMessage(err, language));
+    } finally {
+      releaseCommit();
     }
   }
 
@@ -393,6 +497,7 @@ export function useBotChatSlashAndSend(params: {
     executeSlashCommand,
     handleSelectSlashCommand,
     handleSend,
+    postSendGuard,
     sendCommitSeq: sendCommitState.seq,
     lastSentText: sendCommitState.text,
     retryingFailedRunId,
