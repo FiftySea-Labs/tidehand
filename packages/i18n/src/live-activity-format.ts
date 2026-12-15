@@ -1,6 +1,6 @@
 import { formatSemanticStepLabel } from './execution-format';
 import type { SupportedLocale } from './locale';
-import { summarizeShellCommandIntent } from './shell-intent';
+import { localizeShellIntentLabel, summarizeShellCommandIntent } from './shell-intent';
 
 const SHELL_TOOL_NAMES = new Set(['run_shell', 'ssh_exec', 'bash', 'Bash', 'exec', 'shell']);
 
@@ -91,8 +91,8 @@ export function tryExtractShellCommandFromRawJson(raw: string | undefined | null
 
 /**
  * Returns true when a candidate string looks like raw serialized JSON, heavily
- * escaped protocol data, or raw CLI syntax that should never appear verbatim on
- * the Lock Screen or Dynamic Island.
+ * escaped protocol data, or raw markup that should never appear verbatim on the
+ * Lock Screen or Dynamic Island.
  */
 export function looksLikeRawProtocolPayload(raw: string): boolean {
   const trimmed = raw.trim();
@@ -131,26 +131,35 @@ export function stripMarkdownForLiveActivity(raw: string): string {
 }
 
 /**
- * Redacts common secret tokens, credential query parameters, and absolute local
- * home directory paths before rendering copy on the Lock Screen.
+ * Redacts secret tokens, credential query parameters, Basic Auth URLs, JWTs,
+ * and absolute local home directory paths (never leaking usernames) before
+ * rendering copy on the Lock Screen.
  */
 export function redactLiveActivitySecretsAndPaths(text: string): string {
   return text
     .replace(
-      /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/gu,
+      /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/gu,
       '•••',
     )
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{10,}=*/giu, '$1•••')
-    .replace(/([?&](?:token|api_?key|secret|password|auth|access_token|signature|sig)=)[^&\s]+/giu, '$1•••')
-    .replace(/(?:\/Users\/|\/home\/)[^/\s"'`]+(?:\/[^\s"'`]*)/gu, (match) => {
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu, '•••')
+    .replace(/\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/-]{10,}=*/giu, '$1•••')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/giu, '$1•••@')
+    .replace(/([?&](?:token|api_?key|key|secret|password|auth|access_token|signature|sig)=)[^&\s]+/giu, '$1•••')
+    .replace(/(?:\/Users\/|\/home\/)[^/\s"'`]+(?:\/[^\s"'`]*)?/gu, (match) => {
       const parts = match.split('/').filter(Boolean);
-      const base = parts[parts.length - 1];
-      return base ? base : '~/…';
+      // `parts` is ['Users', '<username>', ...subpaths]; only reveal leaf file when >= 3 segments exist.
+      if (parts.length >= 3) {
+        return parts[parts.length - 1]!;
+      }
+      return '~';
     })
-    .replace(/[A-Za-z]:\\Users\\[^\\\s"'`]+(?:\\[^\s"'`]*)/gu, (match) => {
+    .replace(/[A-Za-z]:\\Users\\[^\\\s"'`]+(?:\\[^\s"'`]*)?/gu, (match) => {
       const parts = match.split('\\').filter(Boolean);
-      const base = parts[parts.length - 1];
-      return base ? base : '~\\…';
+      // `parts` is ['C:', 'Users', '<username>', ...subpaths]; only reveal leaf file when >= 4 segments exist.
+      if (parts.length >= 4) {
+        return parts[parts.length - 1]!;
+      }
+      return '~';
     });
 }
 
@@ -203,17 +212,27 @@ export function formatLiveActivityStepAction(
   const rawTitle = step.title?.trim() ?? '';
   const rawSummary = step.summary?.trim() ?? '';
 
-  // 1. Defensive unwrap for shell tools (including legacy hosts sending `{"command":...}` in summary).
+  // 1. Defensive unwrap for shell tools (supports both new host raw command summary and legacy `{"command":...}` JSON).
   const extractedCmd = tryExtractShellCommandFromRawJson(rawSummary) ?? tryExtractShellCommandFromRawJson(rawTitle);
   const isShellTool = SHELL_TOOL_NAMES.has(rawName) || Boolean(extractedCmd);
   if (isShellTool) {
-    const cmdCandidate =
-      extractedCmd ||
-      (rawSummary && !looksLikeRawProtocolPayload(rawSummary) ? rawSummary : '') ||
-      (rawTitle && !SHELL_TOOL_NAMES.has(rawTitle) && !looksLikeRawProtocolPayload(rawTitle) ? rawTitle : '');
-    const intent = summarizeShellCommandIntent(cmdCandidate, locale);
-    if (intent) {
-      return clipToVisualColumns(addActivePrefixIfNeeded(intent, locale), maxColumns);
+    // Pass raw shell command directly (even if it contains `\n` or `\"`) unless it's a JSON wrapper.
+    const nonJsonSummary = rawSummary && !/^[[{]/u.test(rawSummary) ? rawSummary : '';
+    const cmdCandidate = extractedCmd || nonJsonSummary;
+    if (cmdCandidate) {
+      const intent = summarizeShellCommandIntent(cmdCandidate, locale);
+      if (intent) {
+        return clipToVisualColumns(addActivePrefixIfNeeded(intent, locale), maxColumns);
+      }
+    }
+    // Never parse English semantic step titles (e.g. "Run script", "Check date & time") as shell binaries;
+    // instead map known English intent labels directly to the active locale.
+    const localizedTitle = localizeShellIntentLabel(rawTitle, locale);
+    if (localizedTitle) {
+      return clipToVisualColumns(addActivePrefixIfNeeded(localizedTitle, locale), maxColumns);
+    }
+    if (rawName === 'ssh_exec') {
+      return locale === 'zh-CN' ? '正在执行远程 SSH 命令' : 'Running SSH command';
     }
     return locale === 'zh-CN' ? '正在执行终端命令' : 'Running shell command';
   }

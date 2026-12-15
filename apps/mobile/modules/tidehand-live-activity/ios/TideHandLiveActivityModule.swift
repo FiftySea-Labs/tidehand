@@ -1,5 +1,8 @@
 import ExpoModulesCore
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -9,17 +12,22 @@ import ActivityKit
 
 private let defaultAppGroupIdentifier = "group.com.fiftysea.tidehand.mobile"
 private let avatarCacheDirName = "live-activity-avatars"
+private let sourceAvatarCacheSubdir = "tidehand-avatars"
 private let maxCachedAvatarFiles = 24
+private let maxSourceAvatarBytes: Int64 = 512 * 1024
 private let avatarTargetPixelSize: CGFloat = 88
 
 private func sanitizeAvatarFileName(_ raw: String?) -> String? {
   guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
     return nil
   }
+  guard raw != ".", raw != "..", raw.count <= 48 else {
+    return nil
+  }
   let base = (raw as NSString).lastPathComponent
-  guard base == raw, base.count <= 48 else { return nil }
+  guard base == raw, base.hasSuffix(".png") else { return nil }
   let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-  guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }), base.hasSuffix(".png") else {
+  guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
     return nil
   }
   return base
@@ -106,23 +114,65 @@ private struct LiveActivityInput: Sendable {
 }
 
 #if canImport(UIKit)
-private func writeDownscaledAvatarToAppGroup(fileName: String, sourceUri: String) -> String? {
-  guard let safeName = sanitizeAvatarFileName(fileName),
-        let dir = resolveAppGroupAvatarDirectory() else {
-    return nil
-  }
-
-  let filePath: String
-  if sourceUri.hasPrefix("file://"), let parsed = URL(string: sourceUri) {
-    filePath = parsed.path
+private func resolveAuthorizedSourceAvatarURL(sourceUri: String) -> URL? {
+  let rawURL: URL
+  if sourceUri.hasPrefix("file://"), let parsed = URL(string: sourceUri), parsed.isFileURL {
+    rawURL = parsed
   } else if sourceUri.hasPrefix("/") {
-    filePath = sourceUri
+    rawURL = URL(fileURLWithPath: sourceUri)
   } else {
     return nil
   }
 
-  guard let rawData = FileManager.default.contents(atPath: filePath),
-        let image = UIImage(data: rawData) else {
+  let canonicalSource = rawURL.resolvingSymlinksInPath().standardizedFileURL
+  guard let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+    return nil
+  }
+  let allowedRoot = cachesRoot
+    .appendingPathComponent(sourceAvatarCacheSubdir, isDirectory: true)
+    .resolvingSymlinksInPath()
+    .standardizedFileURL
+  let allowedPrefix = allowedRoot.path.hasSuffix("/") ? allowedRoot.path : "\(allowedRoot.path)/"
+  guard canonicalSource.path.hasPrefix(allowedPrefix) else {
+    return nil
+  }
+
+  guard let values = try? canonicalSource.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+        values.isRegularFile == true,
+        let size = values.fileSize,
+        size > 0,
+        Int64(size) <= maxSourceAvatarBytes else {
+    return nil
+  }
+  return canonicalSource
+}
+
+private func decodeBoundedThumbnail(from fileURL: URL, maxPixelSize: CGFloat) -> UIImage? {
+  #if canImport(ImageIO)
+  guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+    return nil
+  }
+  let options: [CFString: Any] = [
+    kCGImageSourceCreateThumbnailFromImageAlways: true,
+    kCGImageSourceShouldCacheImmediately: true,
+    kCGImageSourceCreateThumbnailWithTransform: true,
+    kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize * 2),
+  ]
+  guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+    return nil
+  }
+  return UIImage(cgImage: cgImage)
+  #else
+  guard let data = try? Data(contentsOf: fileURL) else { return nil }
+  return UIImage(data: data)
+  #endif
+}
+
+private func writeDownscaledAvatarToAppGroup(fileName: String, sourceUri: String) -> String? {
+  guard let safeName = sanitizeAvatarFileName(fileName),
+        let dir = resolveAppGroupAvatarDirectory(),
+        let canonicalSource = resolveAuthorizedSourceAvatarURL(sourceUri: sourceUri),
+        let image = decodeBoundedThumbnail(from: canonicalSource, maxPixelSize: avatarTargetPixelSize) else {
     return nil
   }
 
@@ -150,6 +200,7 @@ private func writeDownscaledAvatarToAppGroup(fileName: String, sourceUri: String
   let destination = dir.appendingPathComponent(safeName)
   do {
     try pngData.write(to: destination, options: .atomic)
+    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
     pruneAvatarCache(in: dir)
     return safeName
   } catch {
@@ -374,9 +425,10 @@ public final class TideHandLiveActivityModule: Module {
     if let existing = coordinatorStorage as? LiveActivityCoordinator {
       return existing
     }
-    let created = LiveActivityCoordinator { [weak self] cycleId in
+    nonisolated(unsafe) weak var weakSelf = self
+    let created = LiveActivityCoordinator { cycleId in
       DispatchQueue.main.async {
-        self?.sendEvent("onDismissed", ["cycleId": cycleId])
+        weakSelf?.sendEvent("onDismissed", ["cycleId": cycleId])
       }
     }
     coordinatorStorage = created

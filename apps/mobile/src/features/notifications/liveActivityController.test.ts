@@ -800,3 +800,183 @@ test('BOT phases distinguish thinking, responding, attention kinds without repea
   assert.equal(shellApprovalSnap.detail.includes('阿斗'), false);
   assert.equal(shellApprovalSnap.progressMode, 'none');
 });
+
+test('CR P1 regressions: multi-attention localized phaseLabel, clock-skew clamp, Flow DAG boundaries, and Flow terminal after attention', () => {
+  const nowMs = 1_760_000_000_000;
+  // 1. Multi-attention phaseLabel uses localized phrase instead of bare digit, and clamps future host clock skew.
+  const multiAtt = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      attentions: [
+        {
+          id: 'att-1',
+          runId: 'run-1',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs + 15_000,
+          version: 1,
+          details: { entityName: '阿斗' },
+        },
+        {
+          id: 'att-2',
+          runId: 'run-2',
+          kind: 'input',
+          status: 'pending',
+          createdAt: nowMs + 20_000,
+          version: 1,
+          details: { entityName: '阿斗' },
+        },
+      ],
+    }),
+  );
+  assert.ok(multiAtt);
+  assert.equal(multiAtt.phaseLabel, '2 项待确认');
+  assert.equal(multiAtt.startedAtEpochSec, Math.floor(nowMs / 1000));
+
+  // 2. Flow with stepResults before flow.steps hydrates stays determinate.
+  const unhydratedFlow = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      flows: [{ id: 'flow-unhydrated', name: '早报流程' }],
+      activeRuns: {
+        'run-f1': {
+          runId: 'run-f1',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs + 5_000,
+          steps: [],
+          stepResults: {
+            a: { status: 'succeeded', required: true },
+            b: { status: 'running', required: true },
+            c: { status: 'pending', required: true },
+          },
+          lastSeq: 3,
+        },
+      },
+      runTargets: { 'run-f1': { kind: 'flow', flowId: 'flow-unhydrated' } },
+      nowMs,
+    }),
+  );
+  assert.ok(unhydratedFlow);
+  assert.equal(unhydratedFlow.progressMode, 'determinate');
+  assert.equal(unhydratedFlow.stepCompleted, 1);
+  assert.equal(unhydratedFlow.stepTotal, 3);
+  assert.equal(unhydratedFlow.startedAtEpochSec, Math.floor(nowMs / 1000));
+
+  // 3. Flow with known flow.steps (5) never lets 12 inner tool steps inflate denominator before stepResults arrives.
+  const innerTools = Array.from({ length: 12 }, (_, idx) => ({
+    id: `t-${idx}`,
+    name: 'read_file',
+    title: `Read doc-${idx}.md`,
+    status: idx < 11 ? 'confirmed' : 'running',
+  }));
+  const flowWithInnerTools = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f2': {
+          runId: 'run-f2',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: innerTools,
+          lastSeq: 12,
+        },
+      },
+      runTargets: { 'run-f2': { kind: 'flow', flowId: 'flow-5' } },
+      nowMs,
+    }),
+  );
+  assert.ok(flowWithInnerTools);
+  assert.equal(flowWithInnerTools.stepTotal, 5);
+  assert.equal(flowWithInnerTools.stepCompleted, 0);
+
+  // 4. Flow transitioning running (5 steps) -> attention -> completed retains Flow terminal completion copy.
+  const fake = createFakeAdapter();
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    now: () => nowMs,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+  ctrl.reconcile(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f3': {
+          runId: 'run-f3',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: [],
+          stepResults: {
+            'n-0': { status: 'succeeded', required: true },
+            'n-1': { status: 'running', required: true },
+          },
+          lastSeq: 2,
+        },
+      },
+      runTargets: { 'run-f3': { kind: 'flow', flowId: 'flow-5' } },
+    }),
+  );
+  ctrl.reconcile(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs: nowMs + 2_000,
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f3': {
+          runId: 'run-f3',
+          status: 'waiting_approval',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: [],
+          lastSeq: 3,
+        },
+      },
+      runTargets: { 'run-f3': { kind: 'flow', flowId: 'flow-5' } },
+      attentions: [
+        {
+          id: 'att-flow',
+          runId: 'run-f3',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs + 2_000,
+          version: 1,
+          details: { toolName: 'run_shell' },
+        },
+      ],
+    }),
+  );
+  ctrl.reconcile(makeBaseInput({ language: 'zh-CN', nowMs: nowMs + 5_000 }));
+  assert.equal(fake.ended.length, 1);
+  assert.equal(fake.ended[0]!.detail, '流程已完成 · 共 5 步');
+  ctrl.dispose();
+});

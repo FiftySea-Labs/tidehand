@@ -268,6 +268,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.liveActivityPhaseQuestion': '待回复',
   'mobile.settings.liveActivityPhaseTakeover': '待接管',
   'mobile.settings.liveActivityPhaseAttention': '待确认',
+  'mobile.settings.liveActivityPhaseAttentionMulti': '{count} 项待确认',
   'mobile.settings.liveActivityPhaseCompleted': '已完成',
   'mobile.settings.liveActivityPhaseFailed': '未完成',
   'mobile.settings.liveActivityPhaseStale': '状态待更新',

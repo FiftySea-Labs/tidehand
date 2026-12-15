@@ -221,6 +221,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   let cycleStartedAtMs: number | null = null;
   let dismissedCycleId: string | null = null;
   let lastActivePayload: LiveActivityPayload | null = null;
+  let lastFlowStepTotal = 0;
   let lastSentKey: string | null = null;
   let lastStatus: LiveActivityStatus | 'idle' = 'idle';
   let orphanSweepDone = false;
@@ -255,6 +256,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     activeCycleId = null;
     cycleStartedAtMs = null;
     lastActivePayload = null;
+    lastFlowStepTotal = 0;
     lastSentKey = null;
     lastStatus = 'idle';
     cycleRunIds.clear();
@@ -319,6 +321,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         cycleStartedAtMs = currentNow;
         // A new run cycle clears prior-cycle manual-dismiss suppression.
         dismissedCycleId = null;
+        lastFlowStepTotal = 0;
         lastSentKey = null;
         cycleRunIds.clear();
         baselineFailedRunIds.clear();
@@ -339,6 +342,9 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         ...computed,
         cycleId: activeCycleId,
       };
+      if (payload.entityKind === 'flow' && payload.progressMode === 'determinate' && payload.stepTotal > 0) {
+        lastFlowStepTotal = payload.stepTotal;
+      }
       lastActivePayload = payload;
       lastStatus = payload.status;
 
@@ -374,12 +380,16 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         return;
       }
 
-      const isDeterminateFlow =
-        lastActivePayload.entityKind === 'flow' &&
-        lastActivePayload.progressMode === 'determinate' &&
-        lastActivePayload.stepTotal > 0;
+      const resolvedFlowTotal =
+        lastActivePayload.entityKind === 'flow'
+          ? Math.max(
+              lastActivePayload.progressMode === 'determinate' ? lastActivePayload.stepTotal : 0,
+              lastFlowStepTotal,
+            )
+          : 0;
+      const isDeterminateFlow = resolvedFlowTotal > 0;
       const completedDetail = isDeterminateFlow
-        ? tMobile(lang, 'mobile.settings.liveActivityTerminalCompletedFlow', { total: lastActivePayload.stepTotal })
+        ? tMobile(lang, 'mobile.settings.liveActivityTerminalCompletedFlow', { total: resolvedFlowTotal })
         : tMobile(lang, 'mobile.settings.liveActivityTerminalCompleted');
 
       const terminalPayload: LiveActivityPayload = {
@@ -393,8 +403,8 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         progressMode: 'none',
         runningCount: 0,
         attentionCount: 0,
-        stepCompleted: isDeterminateFlow ? lastActivePayload.stepTotal : 0,
-        stepTotal: isDeterminateFlow ? lastActivePayload.stepTotal : 0,
+        stepCompleted: isDeterminateFlow ? resolvedFlowTotal : 0,
+        stepTotal: isDeterminateFlow ? resolvedFlowTotal : 0,
         isStale: false,
         publicBody: failed
           ? tMobile(lang, 'mobile.settings.liveActivityPublicFailedBody')

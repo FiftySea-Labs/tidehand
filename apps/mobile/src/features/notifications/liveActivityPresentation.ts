@@ -285,17 +285,26 @@ function resolveFlowDeterminateProgress(
   const resultEntries = Object.entries(stepResults);
   const runSteps = Array.isArray(stream.steps) ? stream.steps : [];
 
-  // Prefer authoritative DAG definition (`flow.steps` + `stream.stepResults`) when available.
-  if (flowSteps.length > 0 && resultEntries.length > 0) {
+  // Prefer authoritative DAG execution (`stream.stepResults`), even before `flow.steps` finishes hydrating.
+  if (resultEntries.length > 0) {
+    const total = flowSteps.length > 0 ? flowSteps.length : resultEntries.length;
     let completed = 0;
     let activeStepTitle = '';
-    for (const defStep of flowSteps) {
-      const exec = stepResults[defStep.id];
-      if (!exec) continue;
-      if (isStepCompletedStatus(exec.status)) {
-        completed += 1;
-      } else if (isStepActiveStatus(exec.status) && !activeStepTitle) {
-        activeStepTitle = sanitizeLiveActivityCopy(defStep.title, MAX_DETAIL_COLUMNS);
+    if (flowSteps.length > 0) {
+      for (const defStep of flowSteps) {
+        const exec = stepResults[defStep.id];
+        if (!exec) continue;
+        if (isStepCompletedStatus(exec.status)) {
+          completed += 1;
+        } else if (isStepActiveStatus(exec.status) && !activeStepTitle) {
+          activeStepTitle = sanitizeLiveActivityCopy(defStep.title, MAX_DETAIL_COLUMNS);
+        }
+      }
+    } else {
+      for (const [, exec] of resultEntries) {
+        if (isStepCompletedStatus(exec.status)) {
+          completed += 1;
+        }
       }
     }
     const activeTool = [...runSteps].reverse().find((s) => isStepActiveStatus(s.status));
@@ -303,20 +312,42 @@ function resolveFlowDeterminateProgress(
       activeStepTitle ||
       (activeTool ? formatLiveActivityStepAction(activeTool, lang, MAX_DETAIL_COLUMNS) : '') ||
       tMobile(lang, 'mobile.settings.liveActivityRunningStep', {
-        current: Math.min(completed + 1, flowSteps.length),
-        total: flowSteps.length,
+        current: Math.min(completed + 1, total),
+        total,
       });
     return {
       phase: 'tool',
       phaseLabel: tMobile(lang, 'mobile.settings.liveActivityPhaseTool'),
       detail,
       progressMode: 'determinate',
-      stepCompleted: Math.min(completed, flowSteps.length),
+      stepCompleted: Math.min(completed, total),
+      stepTotal: total,
+    };
+  }
+
+  // When `flow.steps` is known before `stepResults` arrives, never let inner tool calls inflate the Flow step denominator.
+  if (flowSteps.length > 0) {
+    const activeTool = [...runSteps].reverse().find((s) => isStepActiveStatus(s.status));
+    const detail =
+      (activeTool ? formatLiveActivityStepAction(activeTool, lang, MAX_DETAIL_COLUMNS) : '') ||
+      tMobile(lang, 'mobile.settings.liveActivityRunningStep', {
+        current: 1,
+        total: flowSteps.length,
+      });
+    return {
+      phase: activeTool ? 'tool' : 'starting',
+      phaseLabel: tMobile(
+        lang,
+        activeTool ? 'mobile.settings.liveActivityPhaseTool' : 'mobile.settings.liveActivityPhaseStarting',
+      ),
+      detail,
+      progressMode: 'determinate',
+      stepCompleted: 0,
       stepTotal: flowSteps.length,
     };
   }
 
-  // Fallback for Flows with explicit `stream.steps` (including legacy snapshots/tests).
+  // Fallback for Flows without `flow.steps` metadata (e.g. legacy snapshots with explicit step list).
   if (runSteps.length > 0) {
     let completed = 0;
     let activeStep: MobileActiveRunStream['steps'][number] | undefined;
@@ -327,7 +358,7 @@ function resolveFlowDeterminateProgress(
         activeStep = step;
       }
     }
-    const total = flowSteps.length > 0 ? Math.max(flowSteps.length, completed) : runSteps.length;
+    const total = runSteps.length;
     const detail =
       (activeStep ? formatLiveActivityStepAction(activeStep, lang, MAX_DETAIL_COLUMNS) : '') ||
       tMobile(lang, 'mobile.settings.liveActivityRunningStep', {
@@ -348,9 +379,9 @@ function resolveFlowDeterminateProgress(
     phase: 'starting',
     phaseLabel: tMobile(lang, 'mobile.settings.liveActivityPhaseStarting'),
     detail: tMobile(lang, 'mobile.settings.liveActivityStarting'),
-    progressMode: flowSteps.length > 0 ? 'determinate' : 'indeterminate',
+    progressMode: 'indeterminate',
     stepCompleted: 0,
-    stepTotal: flowSteps.length,
+    stepTotal: 0,
   };
 }
 
@@ -428,7 +459,7 @@ function classifyAttentionCopy(
 ): { phaseLabel: string; detail: string } {
   if (attentionCount > 1) {
     return {
-      phaseLabel: tMobile(lang, 'mobile.settings.liveActivityPhaseAttention'),
+      phaseLabel: tMobile(lang, 'mobile.settings.liveActivityPhaseAttentionMulti', { count: attentionCount }),
       detail: tMobile(lang, 'mobile.settings.liveActivityAttentionMulti', { count: attentionCount }),
     };
   }
@@ -562,7 +593,8 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
       : waitingRun
         ? resolveRunDeepLink(waitingRun.target, input.activeHostId)
         : 'tidehand://inbox';
-    const startedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? input.fallbackStartedAtMs ?? nowMs;
+    const rawStartedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? input.fallbackStartedAtMs ?? nowMs;
+    const startedMs = Math.min(rawStartedMs, nowMs);
 
     return {
       status: 'attention',
@@ -607,7 +639,8 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   const presentation = flowTarget
     ? resolveFlowDeterminateProgress(primary.stream, flow, lang)
     : resolveBotRunningPresentation(primary.stream, lang);
-  const startedMs = primary.stream.startedAt ?? input.fallbackStartedAtMs ?? nowMs;
+  const rawStartedMs = primary.stream.startedAt ?? input.fallbackStartedAtMs ?? nowMs;
+  const startedMs = Math.min(rawStartedMs, nowMs);
 
   return {
     status: 'running',

@@ -254,6 +254,7 @@ internal object LiveActivityDelivery {
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
       .setContentText(state.detail)
+      .setSubText(state.phaseLabel.ifBlank { null })
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .setOngoing(isOngoing)
       .setOnlyAlertOnce(true)
@@ -273,7 +274,7 @@ internal object LiveActivityDelivery {
     if (isOngoing) {
       if (hasDeterminateSteps) {
         builder.setProgress(state.stepTotal, clampedStep, false)
-      } else if (state.status == "running") {
+      } else if (state.status == "running" && state.progressMode == "indeterminate") {
         builder.setProgress(0, 0, true)
       }
     }
@@ -309,6 +310,7 @@ internal object LiveActivityDelivery {
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
       .setContentText(state.detail)
+      .setSubText(state.phaseLabel.ifBlank { null })
       .setCategory(Notification.CATEGORY_STATUS)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -326,11 +328,11 @@ internal object LiveActivityDelivery {
       builder.setUsesChronometer(true)
     }
 
-    // Omit empty 0% progress bar on attention items without step progress.
+    // Omit empty 0% progress bar on attention items or explicit `progressMode == "none"`.
     if (hasDeterminateSteps) {
       val percent = ((clampedStep.toDouble() / state.stepTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
       builder.setStyle(Notification.ProgressStyle().setProgress(percent))
-    } else if (state.status == "running") {
+    } else if (state.status == "running" && state.progressMode == "indeterminate") {
       builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
     }
 

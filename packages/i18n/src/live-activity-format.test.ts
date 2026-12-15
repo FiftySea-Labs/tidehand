@@ -96,3 +96,53 @@ test('sanitizeLiveActivityCopy blocks protocol payloads, redacts secrets/paths, 
   assert.equal(clipToVisualColumns('正在比对近七日持仓收益与行业轮动变化', 16), '正在比对近七日持…');
   assert.equal(clipToVisualColumns('Hello world from TideHand', 12), 'Hello world…');
 });
+
+test('CR P0-3 & P0-4 regressions: quote-aware shell splitting, English semantic title fallback, and exhaustive path/secret redaction', () => {
+  // P0-3a: Semicolons inside quotes must never leak export values as fake binary names.
+  assert.equal(
+    summarizeShellCommandIntent('export API_SECRET="abc;leak_token" && curl -s https://example.com', 'zh-CN'),
+    '请求网络数据',
+  );
+  // P0-3b: `sudo -u root` must skip value flags instead of treating `root` as the binary.
+  assert.equal(summarizeShellCommandIntent('sudo -u root git status -sb', 'zh-CN'), '查看 Git 仓库状态');
+
+  // P0-3c: New host `run_shell` with escaped characters in summary must parse the real command, not English title.
+  const escapedPython = formatLiveActivityStepAction(
+    {
+      name: 'run_shell',
+      title: 'Run script',
+      summary: 'python3 -c "print(\\"hello\\nworld\\")"',
+    },
+    'zh-CN',
+  );
+  assert.equal(escapedPython, '正在运行脚本');
+  assert.equal(escapedPython.includes('run'), false);
+
+  // P0-3d: Empty summary with English semantic title localizes cleanly instead of parsing `check` / `run` as binaries.
+  assert.equal(
+    formatLiveActivityStepAction({ name: 'run_shell', title: 'Check date & time' }, 'zh-CN'),
+    '正在查看当前系统时间',
+  );
+  assert.equal(formatLiveActivityStepAction({ name: 'run_shell', title: 'Run script' }, 'zh-CN'), '正在运行脚本');
+  assert.equal(
+    formatLiveActivityStepAction({ name: 'run_shell', title: 'Run shell command' }, 'zh-CN'),
+    '正在执行终端命令',
+  );
+
+  // P0-4a: Home paths (bare or trailing slash) must never leak username.
+  assert.equal(redactLiveActivitySecretsAndPaths('Checking /Users/alice/ and /Users/alice'), 'Checking ~ and ~');
+  assert.equal(redactLiveActivitySecretsAndPaths('Dir C:\\Users\\alice\\ and C:\\Users\\alice'), 'Dir ~ and ~');
+  assert.equal(redactLiveActivitySecretsAndPaths('File /Users/alice/project/report.md'), 'File report.md');
+
+  // P0-4b: Query `?key=`, GitHub fine-grained PAT, Google API key, Basic Auth URL, and standalone JWT are redacted.
+  const sensitive =
+    'GET https://admin:SuperSecretPass@api.example.com/v1?key=AIzaSyD12345678901234567890123456789012 ' +
+    'github_pat_11ABCDEF0123456789_xyz987654321 Basic dXNlcjpwYXNzMTIzNDU= ' +
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  const cleaned = redactLiveActivitySecretsAndPaths(sensitive);
+  assert.equal(cleaned.includes('SuperSecretPass'), false);
+  assert.equal(cleaned.includes('AIzaSyD'), false);
+  assert.equal(cleaned.includes('github_pat_'), false);
+  assert.equal(cleaned.includes('dXNlcjpwYXNzMTIzNDU='), false);
+  assert.equal(cleaned.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+});

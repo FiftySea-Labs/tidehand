@@ -18,6 +18,9 @@ import {
   useRunStreamStore,
 } from '../stores/remoteStores';
 
+const MAX_CACHED_AVATAR_ENTRIES = 24;
+const AVATAR_RETRY_COOLDOWN_MS = 30_000;
+
 /**
  * Headless runtime bridge subscribing to run streams, pending attentions,
  * entity rosters, and the Live Activity user toggle to drive iOS Live Activities
@@ -26,29 +29,56 @@ import {
 export function LiveActivitySyncBridge() {
   useEffect(() => {
     let disposed = false;
-    const cachedAvatarFiles: Record<string, string> = {};
+    // Bounded LRU map aligned with the 24-file native App Group disk cache.
+    const cachedAvatarLru = new Map<string, string>();
     const inflightAvatars = new Set<string>();
+    const failedAvatarUntilMs = new Map<string, number>();
 
     const controller = createLiveActivityController({
       isEnabled: getLiveActivityEnabled,
     });
 
+    const recordCachedAvatar = (assetId: string, fileName: string) => {
+      cachedAvatarLru.delete(assetId);
+      cachedAvatarLru.set(assetId, fileName);
+      while (cachedAvatarLru.size > MAX_CACHED_AVATAR_ENTRIES) {
+        const oldestKey = cachedAvatarLru.keys().next().value;
+        if (oldestKey === undefined) break;
+        cachedAvatarLru.delete(oldestKey);
+      }
+    };
+
     const warmAvatarImage = (assetId: string, onCached: () => void) => {
       const normalized = assetId.trim().toLowerCase();
-      if (!normalized || cachedAvatarFiles[normalized] || inflightAvatars.has(normalized)) return;
+      if (!normalized || inflightAvatars.has(normalized)) return;
+      const existing = cachedAvatarLru.get(normalized);
+      if (existing) {
+        // Refresh LRU recency on hit so JS eviction order matches active usage.
+        recordCachedAvatar(normalized, existing);
+        return;
+      }
+      const cooldownUntil = failedAvatarUntilMs.get(normalized) ?? 0;
+      if (Date.now() < cooldownUntil) return;
+
       inflightAvatars.add(normalized);
       void (async () => {
         try {
           const uri = await resolveMobileAvatarImageUri(normalized);
-          if (!uri || disposed) return;
+          if (!uri || disposed) {
+            failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
+            return;
+          }
           const fileName = `avatar-${normalized.slice(0, 16)}.png`;
           const saved = await cacheLiveActivityAvatarImage(fileName, uri);
           if (saved && !disposed) {
-            cachedAvatarFiles[normalized] = saved;
+            failedAvatarUntilMs.delete(normalized);
+            recordCachedAvatar(normalized, saved);
             onCached();
+          } else {
+            failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
           }
         } catch {
-          // Best-effort App Group cache; WidgetKit falls back smoothly to initials/brand.
+          failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
         } finally {
           inflightAvatars.delete(normalized);
         }
@@ -62,10 +92,7 @@ export function LiveActivitySyncBridge() {
       const flow = useFlowStore.getState();
       const host = useHostSessionStore.getState();
 
-      // Lazily mirror active entity custom avatar images into the shared App Group cache.
-      for (const [runId, stream] of Object.entries(runs.activeRuns)) {
-        if (!isRunStatusActive(stream.status)) continue;
-        const target = runs.runTargets[runId];
+      const warmForTarget = (target: (typeof runs.runTargets)[string] | undefined) => {
         if (target?.kind === 'bot') {
           const bot = roster.bots.find((b) => b.id === target.botId);
           if (bot?.avatar?.kind === 'image') {
@@ -77,6 +104,44 @@ export function LiveActivitySyncBridge() {
             warmAvatarImage(flowItem.avatar.assetId, () => scheduler.scheduleRunning());
           }
         }
+      };
+
+      // Lazily mirror custom avatar images for active runs AND pending attention entities.
+      for (const [runId, stream] of Object.entries(runs.activeRuns)) {
+        if (!isRunStatusActive(stream.status)) continue;
+        warmForTarget(runs.runTargets[runId]);
+      }
+      const pendingAttentions =
+        attention.allPendingAttentions.length > 0 ? attention.allPendingAttentions : attention.attentions;
+      for (const att of pendingAttentions) {
+        if (att.status !== 'pending') continue;
+        if (att.runId && runs.runTargets[att.runId]) {
+          warmForTarget(runs.runTargets[att.runId]);
+          continue;
+        }
+        const details = att.details;
+        const botName =
+          (typeof details?.botName === 'string' && details.botName) ||
+          (typeof details?.entityName === 'string' && details.entityName) ||
+          '';
+        if (botName) {
+          const matchedBot = roster.bots.find((b) => b.name === botName);
+          if (matchedBot?.avatar?.kind === 'image') {
+            warmAvatarImage(matchedBot.avatar.assetId, () => scheduler.flushNow());
+          }
+        }
+        const flowName = typeof details?.flowName === 'string' ? details.flowName : '';
+        if (flowName) {
+          const matchedFlow = flow.flows.find((f) => f.name === flowName);
+          if (matchedFlow?.avatar?.kind === 'image') {
+            warmAvatarImage(matchedFlow.avatar.assetId, () => scheduler.flushNow());
+          }
+        }
+      }
+
+      const avatarFilesByAssetId: Record<string, string> = {};
+      for (const [assetId, fileName] of cachedAvatarLru.entries()) {
+        avatarFilesByAssetId[assetId] = fileName;
       }
 
       controller.reconcile({
@@ -92,7 +157,7 @@ export function LiveActivitySyncBridge() {
         activeHostId: host.activeHost?.hostId ?? null,
         connectionState: host.connectionState,
         language: host.language,
-        avatarFilesByAssetId: cachedAvatarFiles,
+        avatarFilesByAssetId,
       });
     };
 

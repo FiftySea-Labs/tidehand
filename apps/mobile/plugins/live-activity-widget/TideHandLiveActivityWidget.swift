@@ -48,6 +48,7 @@ private enum TideHandPalette {
 
   // Warm stone / warm obsidian translucent Lock Screen platter tint.
   static let lockScreenBackground = adaptive(rgba(0xF7F5F0, alpha: 0.82), rgba(0x1A1918, alpha: 0.74))
+  static let lockScreenBackgroundAOD = adaptive(rgba(0xF7F5F0, alpha: 0.48), rgba(0x1A1918, alpha: 0.42))
   static let systemActionForeground = adaptive(rgba(0x181818, alpha: 0.88), rgba(0xF4F2EF, alpha: 0.90))
 
   // Text hierarchy for Lock Screen (light & dark adaptive).
@@ -234,12 +235,28 @@ private struct TideHandMiniWaveView: View {
 
 // MARK: - Shared App Group Avatar Loader & Entity Avatar Badge
 
-private func loadCachedAvatarImage(fileName: String?) -> UIImage? {
-  guard let raw = fileName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+private func sanitizeWidgetAvatarFileName(_ raw: String?) -> String? {
+  guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
     return nil
   }
-  let base = (raw as NSString).lastPathComponent
-  guard base == raw else { return nil }
+  guard trimmed != ".", trimmed != "..", trimmed.count <= 48 else {
+    return nil
+  }
+  let base = (trimmed as NSString).lastPathComponent
+  guard base == trimmed, base.hasSuffix(".png") else {
+    return nil
+  }
+  let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+  guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+    return nil
+  }
+  return base
+}
+
+private func loadCachedAvatarImage(fileName: String?) -> UIImage? {
+  guard let safeName = sanitizeWidgetAvatarFileName(fileName) else {
+    return nil
+  }
   let groupId =
     (Bundle.main.object(forInfoDictionaryKey: "TideHandAppGroup") as? String)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -249,17 +266,15 @@ private func loadCachedAvatarImage(fileName: String?) -> UIImage? {
   }
   let path = container
     .appendingPathComponent("live-activity-avatars", isDirectory: true)
-    .appendingPathComponent(base)
+    .appendingPathComponent(safeName)
   guard let data = try? Data(contentsOf: path) else { return nil }
   return UIImage(data: data)
 }
 
-private struct TideHandEntityAvatarView: View {
+private struct TideHandEntityAvatarGraphic: View {
   let state: TideHandLiveActivityAttributes.ContentState
   let size: CGFloat
   let onIsland: Bool
-  var statusDot: Color? = nil
-  var cutoutColor: Color? = nil
 
   @Environment(\.redactionReasons) private var redactionReasons
 
@@ -282,7 +297,9 @@ private struct TideHandEntityAvatarView: View {
       if isPrivacyRedacted || state.avatarKind == "brand" {
         RoundedRectangle(cornerRadius: size / 2, style: .continuous)
           .fill(onIsland ? Color.white.opacity(0.08) : TideHandPalette.trackFill)
+          .unredacted()
         ClaspTideMarkView(size: size * 0.62, onIsland: onIsland)
+          .unredacted()
       } else if state.avatarKind == "image", let image = loadCachedAvatarImage(fileName: state.avatarFileName) {
         Image(uiImage: image)
           .resizable()
@@ -315,22 +332,36 @@ private struct TideHandEntityAvatarView: View {
       }
     }
     .frame(width: size, height: size)
-    .overlay(alignment: .bottomTrailing) {
-      if let dot = statusDot {
-        let dotSize = max(6.5, size * 0.25)
-        let ringWidth = max(1.3, size * 0.048)
-        Circle()
-          .fill(dot)
-          .frame(width: dotSize, height: dotSize)
-          .overlay(
-            Circle().stroke(
-              cutoutColor ?? (onIsland ? Color.black : TideHandPalette.avatarCutout),
-              lineWidth: ringWidth
+  }
+}
+
+private struct TideHandEntityAvatarView: View {
+  let state: TideHandLiveActivityAttributes.ContentState
+  let size: CGFloat
+  let onIsland: Bool
+  var statusDot: Color? = nil
+  var cutoutColor: Color? = nil
+
+  var body: some View {
+    TideHandEntityAvatarGraphic(state: state, size: size, onIsland: onIsland)
+      .privacySensitive()
+      .frame(width: size, height: size)
+      .overlay(alignment: .bottomTrailing) {
+        if let dot = statusDot {
+          let dotSize = max(6.5, size * 0.25)
+          let ringWidth = max(1.3, size * 0.048)
+          Circle()
+            .fill(dot)
+            .frame(width: dotSize, height: dotSize)
+            .overlay(
+              Circle().stroke(
+                cutoutColor ?? (onIsland ? Color.black : TideHandPalette.avatarCutout),
+                lineWidth: ringWidth
+              )
             )
-          )
-          .offset(x: size * 0.04, y: size * 0.04)
+            .offset(x: size * 0.04, y: size * 0.04)
+        }
       }
-    }
   }
 }
 
@@ -418,6 +449,8 @@ private struct LockScreenLiveActivityView: View {
               tint: tint,
               startedAt: startedAt,
               effectiveStale: effectiveStale,
+              isSystemStaleOnly: context.isStale && !state.isStale,
+              isDeterminateFlow: isDeterminateFlow,
               isLuminanceReduced: isLuminanceReduced
             )
           }
@@ -445,7 +478,7 @@ private struct LockScreenLiveActivityView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 13)
-    .activityBackgroundTint(TideHandPalette.lockScreenBackground)
+    .activityBackgroundTint(isLuminanceReduced ? TideHandPalette.lockScreenBackgroundAOD : TideHandPalette.lockScreenBackground)
     .activitySystemActionForegroundColor(TideHandPalette.systemActionForeground)
     // Tap opens the target conversation or Inbox inside TideHand; never expose lock-screen L1 approval buttons.
     .widgetURL(TideHandPalette.deepLinkUrl(for: state.deepLink))
@@ -457,6 +490,8 @@ private struct LockScreenTrailingStatus: View {
   let tint: Color
   let startedAt: Date
   let effectiveStale: Bool
+  let isSystemStaleOnly: Bool
+  let isDeterminateFlow: Bool
   let isLuminanceReduced: Bool
 
   var body: some View {
@@ -466,13 +501,15 @@ private struct LockScreenTrailingStatus: View {
         .frame(width: 6, height: 6)
 
       if effectiveStale {
-        Text(state.phaseLabel.isEmpty ? "Stale" : state.phaseLabel)
+        // When iOS auto-expires `staleDate`, do not keep displaying the old running `phaseLabel`.
+        let staleText = (!isSystemStaleOnly && !state.phaseLabel.isEmpty) ? state.phaseLabel : "Stale"
+        Text(staleText)
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(TideHandPalette.inkMuted)
       } else if state.status == "attention" {
-        let label = state.attentionCount > 1
-          ? "\(state.attentionCount)"
-          : (state.phaseLabel.isEmpty ? "Review" : state.phaseLabel)
+        let label = !state.phaseLabel.isEmpty
+          ? state.phaseLabel
+          : (state.attentionCount > 1 ? "\(state.attentionCount)" : "Review")
         Text(label)
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(tint)
@@ -482,22 +519,29 @@ private struct LockScreenTrailingStatus: View {
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(tint)
       } else {
-        if !state.phaseLabel.isEmpty && state.progressMode != "determinate" {
-          Text(state.phaseLabel)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(TideHandPalette.inkMuted)
-          if !isLuminanceReduced {
-            Text("·")
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(TideHandPalette.inkMuted)
-          }
-        }
-        if !isLuminanceReduced {
-          Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+        if isDeterminateFlow && isLuminanceReduced {
+          Text("\(min(state.stepCompleted, state.stepTotal)) / \(state.stepTotal)")
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(TideHandPalette.inkMuted)
             .monospacedDigit()
-            .multilineTextAlignment(.trailing)
+        } else {
+          if !state.phaseLabel.isEmpty && !isDeterminateFlow {
+            Text(state.phaseLabel)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(TideHandPalette.inkMuted)
+            if !isLuminanceReduced {
+              Text("·")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(TideHandPalette.inkMuted)
+            }
+          }
+          if !isLuminanceReduced {
+            Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(TideHandPalette.inkMuted)
+              .monospacedDigit()
+              .multilineTextAlignment(.trailing)
+          }
         }
       }
     }
@@ -508,7 +552,7 @@ private struct LockScreenTrailingStatus: View {
 
 // MARK: - Compact Watch Smart Stack / CarPlay View (.small)
 
-@available(iOS 18.0, *)
+@available(iOSApplicationExtension 18.0, *)
 private struct SmallLiveActivityView: View {
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
 
@@ -568,7 +612,7 @@ private struct SmallLiveActivityView: View {
   }
 }
 
-@available(iOS 18.0, *)
+@available(iOSApplicationExtension 18.0, *)
 private struct AdaptiveLiveActivityBannerView: View {
   @Environment(\.activityFamily) private var activityFamily
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
@@ -588,7 +632,7 @@ private struct AdaptiveLiveActivityBannerView: View {
 @MainActor
 private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHandLiveActivityAttributes> {
   ActivityConfiguration(for: TideHandLiveActivityAttributes.self) { context in
-    if #available(iOS 18.0, *) {
+    if #available(iOSApplicationExtension 18.0, *) {
       AdaptiveLiveActivityBannerView(context: context)
     } else {
       LockScreenLiveActivityView(context: context)
@@ -624,7 +668,12 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
                   .monospacedDigit()
               }
             }
-            if isDeterminateFlow {
+            if effectiveStale {
+              Text("Stale")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(TideHandPalette.islandMuted)
+                .lineLimit(1)
+            } else if isDeterminateFlow {
               Text("\(min(state.stepCompleted, state.stepTotal)) / \(state.stepTotal)")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(TideHandPalette.islandMuted)
@@ -643,10 +692,10 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
 
       DynamicIslandExpandedRegion(.trailing, priority: 1) {
         Group {
-          if state.status == "attention" {
-            let badgeText = state.attentionCount > 1
-              ? "\(state.attentionCount)"
-              : (state.phaseLabel.isEmpty ? "Review" : state.phaseLabel)
+          if state.status == "attention" && !effectiveStale {
+            let badgeText = !state.phaseLabel.isEmpty
+              ? state.phaseLabel
+              : (state.attentionCount > 1 ? "\(state.attentionCount)" : "Review")
             Text(badgeText)
               .font(.system(size: 11.5, weight: .semibold))
               .foregroundStyle(tint)
@@ -766,13 +815,33 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
       }
       .padding(.trailing, 3)
     } minimal: {
-      TideHandEntityAvatarView(
-        state: state,
-        size: 20,
-        onIsland: true,
-        statusDot: tint,
-        cutoutColor: Color.black
-      )
+      if state.status == "completed" && !effectiveStale {
+        Image(systemName: "checkmark.circle.fill")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(tint)
+      } else if state.status == "failed" && !effectiveStale {
+        Image(systemName: "exclamationmark.circle.fill")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(tint)
+      } else if isDeterminateFlow {
+        Gauge(
+          value: Double(min(state.stepCompleted, state.stepTotal)),
+          in: 0...Double(max(1, state.stepTotal))
+        ) {
+          EmptyView()
+        }
+        .gaugeStyle(.accessoryCircularCapacity)
+        .tint(tint)
+        .frame(width: 19, height: 19)
+      } else {
+        TideHandEntityAvatarView(
+          state: state,
+          size: 20,
+          onIsland: true,
+          statusDot: tint,
+          cutoutColor: Color.black
+        )
+      }
     }
     .keylineTint(TideHandPalette.keylineTint(for: state.status, isStale: effectiveStale))
     .widgetURL(TideHandPalette.deepLinkUrl(for: state.deepLink))
