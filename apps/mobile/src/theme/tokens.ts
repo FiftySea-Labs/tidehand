@@ -557,3 +557,27 @@ export function hexContrastRatio(fgHex: string, bgHex: string): number {
   const l2 = parse(bgHex);
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
+
+/**
+ * Converts a solid hex or rgb/rgba color into its zero-alpha twin (`rgba(r, g, b, 0)`)
+ * so Reanimated color interpolation never passes through muddy black in Dark Mode.
+ */
+export function colorWithZeroAlpha(color: string): string {
+  const trimmed = color.trim();
+  const hex6 = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})(?:[0-9a-fA-F]{2})?$/.exec(trimmed);
+  if (hex6) {
+    return `rgba(${Number.parseInt(hex6[1]!, 16)}, ${Number.parseInt(hex6[2]!, 16)}, ${Number.parseInt(hex6[3]!, 16)}, 0)`;
+  }
+  const hex3 = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(trimmed);
+  if (hex3) {
+    const r = Number.parseInt(hex3[1]! + hex3[1]!, 16);
+    const g = Number.parseInt(hex3[2]! + hex3[2]!, 16);
+    const b = Number.parseInt(hex3[3]! + hex3[3]!, 16);
+    return `rgba(${r}, ${g}, ${b}, 0)`;
+  }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(trimmed);
+  if (rgb) {
+    return `rgba(${rgb[1]!}, ${rgb[2]!}, ${rgb[3]!}, 0)`;
+  }
+  return 'transparent';
+}

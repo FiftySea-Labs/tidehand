@@ -310,7 +310,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const showStreamingWait = shouldShowStreamingWait({
     streaming: isLiveRow,
     runStatus: liveStream?.status,
-    hasVisibleBodyText: Boolean(rawAssistantText.trim()),
+    hasVisibleBodyText: Boolean(revealed.text.trim()),
     hasBlockingUiBlock: effectiveUiBlocks.length > 0,
     hasInlineAttentions: Boolean(props.hasInlineAttentions),
     reasoning: activitySource?.reasoningText,
@@ -512,7 +512,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         {!isLiveRow && msg.memoryReads && msg.memoryReads.length > 0 && props.onOpenMemoryReads ? (
           <MemoryReadsFooter reads={msg.memoryReads} language={language} onPress={props.onOpenMemoryReads} />
         ) : null}
-        {!isLiveRow && !assistantSummary && !isShareSelecting ? (
+        {!effectiveLiveVisual && !assistantSummary && !isShareSelecting ? (
           <MessageActionBar
             actions={assistantPrimaryActions}
             align="left"

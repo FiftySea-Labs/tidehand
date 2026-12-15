@@ -4,8 +4,10 @@ import { repairStreamingMarkdown, STREAM_REVEAL_DEFAULTS } from '@tidehand/compo
 import { parseRichBlocks, reconcileRichBlocks, sameRichBlock } from './richMarkdownBlocks';
 import {
   computeMobileRevealWindow,
+  createMobileStreamingRevealController,
   createMobileStreamRevealPool,
   resolveMobileInlineWordFadeEnabled,
+  type MobileStreamingRevealState,
 } from './streamingRevealModel';
 
 test('resolveMobileInlineWordFadeEnabled restricts inline word fade to iOS under safe budgets', () => {
@@ -70,8 +72,53 @@ test('createMobileStreamRevealPool starts queued words and skips pending slots c
 test('repairStreamingMarkdown protects Mobile streaming blocks from unclosed syntax flashes', () => {
   const blocks = parseRichBlocks(repairStreamingMarkdown('Check **bold text'));
   assert.equal(blocks.length, 1);
-  assert.equal(blocks[0]?.kind, 'paragraph');
+  assert.equal(blocks[0]?.kind === 'paragraph', true);
   if (blocks[0]?.kind === 'paragraph') {
     assert.equal(blocks[0].text, 'Check **bold text**');
   }
+});
+
+test('createMobileStreamingRevealController clears revealing to false after settle even with an already-queued tick', () => {
+  let now = 1_000;
+  let queued: (() => void) | null = null;
+  let timerId = 1;
+  const states: MobileStreamingRevealState[] = [];
+  const ctrl = createMobileStreamingRevealController({
+    initialText: '',
+    initialStreaming: true,
+    onChange: (next) => states.push(next),
+    now: () => now,
+    schedule: (fn) => {
+      queued = fn;
+      return timerId++ as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancel: () => {
+      queued = null;
+    },
+  });
+
+  const fullText = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi.';
+  // Live burst arrives while streaming=true, scheduling a 33ms tick.
+  ctrl.sync(fullText, true, false);
+  assert.equal(ctrl.getState().revealing, true);
+  assert.ok(ctrl.getState().text.length < fullText.length);
+  assert.ok(queued !== null);
+
+  // Stream settles BEFORE the queued timer fires — controller must enter end-drain
+  // and the existing queued tick must read live streaming=false when drain completes.
+  now += 20;
+  ctrl.sync(fullText, false, false);
+  assert.equal(ctrl.getState().draining, true);
+  assert.equal(ctrl.getState().revealing, true);
+
+  for (let i = 0; i < 10 && queued !== null; i += 1) {
+    now += 33;
+    const fn = queued as () => void;
+    queued = null;
+    fn();
+  }
+
+  assert.deepEqual(ctrl.getState(), { text: fullText, revealing: false, draining: false });
+  assert.equal(queued, null);
+  ctrl.dispose();
 });

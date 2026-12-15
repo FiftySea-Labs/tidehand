@@ -426,12 +426,11 @@ export function GroupChatPage(props: {
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length + streaming.length,
+        streaming: streaming.length > 0,
         tailKey: `${last?.id ?? ''}:${items.length}:${streamSig}`,
       };
     },
-    (snapshot) => {
-      scrollController.update(snapshot);
-    },
+    (snapshot) => scrollController.update(snapshot),
   );
 
   const windowFocused = useDocumentVisibleFocused();

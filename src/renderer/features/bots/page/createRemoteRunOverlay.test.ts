@@ -857,3 +857,36 @@ test('applyCatchUpEventsToOverlay derives default run status for raw lifecycle e
   );
   assert.equal(explicitWaiting['run-explicit-wait']?.status, 'waiting_input');
 });
+
+test('pruneSettledOverlays trims persisted discrete local delta segments without text rollback or catch-up', () => {
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-local-discrete',
+    type: 'run.delta',
+    seq: 3,
+    payload: { text: 'Hello ' },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-local-discrete',
+    type: 'run.delta',
+    seq: 4,
+    payload: { text: 'world!' },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-local-discrete',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: ' How' },
+  });
+
+  // Authoritative runs.list lands at seq=4 while local_run_event already delivered seq=5.
+  const midListRun = makeRun({ id: 'run-local-discrete', status: 'running', text: 'Hello world!', lastSeq: 4 });
+  assert.equal(mergeRemoteRunOverlay(midListRun, overlays['run-local-discrete']).text, 'Hello world! How');
+
+  const pruned = pruneSettledOverlays(overlays, [midListRun]);
+  assert.equal(pruned['run-local-discrete']?.needsCatchUp, undefined);
+  assert.equal(pruned['run-local-discrete']?.text, ' How');
+  assert.equal(pruned['run-local-discrete']?.textFromSeq, 5);
+  assert.equal(pruned['run-local-discrete']?.textLastSeq, 5);
+  assert.equal(mergeRemoteRunOverlay(midListRun, pruned['run-local-discrete']).text, 'Hello world! How');
+});

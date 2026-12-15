@@ -12,14 +12,22 @@ type RunSteeredInput = NonNullable<Run['steeredInputs']>[number];
 
 export const SETTLED_OVERLAY_GRACE_MS = 3_000;
 
+export interface RemoteRunDeltaSegment {
+  fromSeq: number;
+  toSeq: number;
+  text: string;
+}
+
 export interface RemoteRunDeltaOverlay {
   text?: string;
   textFromSeq?: number;
   textLastSeq?: number;
+  textSegments?: RemoteRunDeltaSegment[];
   textReset?: boolean;
   reasoning?: string;
   reasoningFromSeq?: number;
   reasoningLastSeq?: number;
+  reasoningSegments?: RemoteRunDeltaSegment[];
   status?: Run['status'];
   steps?: RunStep[];
   stepNotes?: RunStepNote[];
@@ -32,11 +40,17 @@ export interface RemoteRunDeltaOverlay {
   catchUpTargetSeq?: number;
 }
 
-const CLEAR_TEXT_STREAM = { text: undefined, textFromSeq: undefined, textLastSeq: undefined } as const;
+const CLEAR_TEXT_STREAM = {
+  text: undefined,
+  textFromSeq: undefined,
+  textLastSeq: undefined,
+  textSegments: undefined,
+} as const;
 const CLEAR_REASONING_STREAM = {
   reasoning: undefined,
   reasoningFromSeq: undefined,
   reasoningLastSeq: undefined,
+  reasoningSegments: undefined,
 } as const;
 const CLEAR_CATCH_UP = { needsCatchUp: undefined, catchUpTargetSeq: undefined } as const;
 
@@ -121,9 +135,44 @@ function holdOverlayForCatchUp(
   return { ...current, [runId]: { ...cur, catchUpTargetSeq: nextTarget } };
 }
 
+function trimStreamSegmentsAfterAuthSeq(
+  segments: readonly RemoteRunDeltaSegment[] | undefined,
+  authSeq: number,
+):
+  | { resolved: false }
+  | { resolved: true; text: string; fromSeq: number; lastSeq: number; segments: RemoteRunDeltaSegment[] }
+  | { resolved: true; empty: true } {
+  if (!segments || segments.length === 0) return { resolved: false };
+  // Only trim when every segment in the buffer is an un-coalesced single-seq event (`fromSeq === toSeq`);
+  // coalesced multi-seq remote ranges keep exact `runs.events` catch-up semantics.
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i]!.fromSeq !== segments[i]!.toSeq) return { resolved: false };
+  }
+  let firstKept = 0;
+  while (firstKept < segments.length && segments[firstKept]!.toSeq <= authSeq) {
+    firstKept += 1;
+  }
+  if (firstKept >= segments.length) {
+    return { resolved: true, empty: true };
+  }
+  const head = segments[firstKept]!;
+  if (head.fromSeq <= authSeq) {
+    return { resolved: false };
+  }
+  const remaining = segments.slice(firstKept);
+  return {
+    resolved: true,
+    text: remaining.map((s) => s.text).join(''),
+    fromSeq: head.fromSeq,
+    lastSeq: remaining[remaining.length - 1]!.toSeq,
+    segments: remaining,
+  };
+}
+
 /**
  * Reconciles authoritative snapshot text with a compact `[fromSeq, lastSeq]` buffered overlay
- * using exact sequence boundaries rather than fuzzy suffix-overlap heuristics.
+ * using exact sequence boundaries (and discrete segment boundaries when available) rather
+ * than fuzzy suffix-overlap heuristics.
  */
 function reconcileStreamText(
   baseText: string | undefined,
@@ -131,12 +180,21 @@ function reconcileStreamText(
   overlayText: string | undefined,
   fromSeq: number | undefined,
   lastSeq: number | undefined,
+  segments?: readonly RemoteRunDeltaSegment[],
 ): string | undefined {
   if (!overlayText) return baseText;
   if (typeof baseSeq === 'number' && typeof lastSeq === 'number') {
     if (baseSeq >= lastSeq) return baseText;
-    // Snapshot straddles inside [fromSeq, lastSeq]: wait for catch-up instead of duplicating or corrupting.
-    if (typeof fromSeq === 'number' && baseSeq >= fromSeq) return baseText;
+    // Snapshot straddles inside [fromSeq, lastSeq]: trim strictly persisted prefix segments if discrete,
+    // otherwise wait for catch-up instead of duplicating or corrupting.
+    if (typeof fromSeq === 'number' && baseSeq >= fromSeq) {
+      const trimmed = trimStreamSegmentsAfterAuthSeq(segments, baseSeq);
+      if (trimmed.resolved) {
+        if ('empty' in trimmed) return baseText;
+        return baseText ? `${baseText}${trimmed.text}` : trimmed.text;
+      }
+      return baseText;
+    }
   }
   return baseText ? `${baseText}${overlayText}` : overlayText;
 }
@@ -356,6 +414,7 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
           overlay.text,
           overlay.textFromSeq,
           overlay.textLastSeq ?? overlay.lastSeq,
+          overlay.textSegments,
         );
   const mergedReasoning = itemTerminal
     ? item.reasoning
@@ -365,6 +424,7 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
         overlay.reasoning,
         overlay.reasoningFromSeq,
         overlay.reasoningLastSeq ?? overlay.lastSeq,
+        overlay.reasoningSegments,
       );
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
   const mergedUiBlocks = mergeUiBlocks(item.uiBlocks, overlay.uiBlocks);
@@ -540,7 +600,11 @@ export function applyRemoteRunEventOverlay(
     const prevLast = isText ? cur?.textLastSeq : cur?.reasoningLastSeq;
     const alreadyPersisted = authSeq !== undefined && prevLast !== undefined && authSeq >= prevLast;
     const prevContent = alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
+    const prevSegments = alreadyPersisted ? undefined : isText ? cur?.textSegments : cur?.reasoningSegments;
     const nextFromSeq = (alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
+    const nextSegment =
+      fromSeq !== undefined && seq !== undefined ? { fromSeq, toSeq: seq, text: payload.text } : undefined;
+    const nextSegments = nextSegment ? [...(prevSegments ?? []), nextSegment] : prevSegments;
     const contentPatch =
       payload.text.length > 0
         ? isText
@@ -548,11 +612,13 @@ export function applyRemoteRunEventOverlay(
               text: prevContent + payload.text,
               ...(nextFromSeq !== undefined ? { textFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { textLastSeq: seq } : {}),
+              ...(nextSegments ? { textSegments: nextSegments } : {}),
             }
           : {
               reasoning: prevContent + payload.text,
               ...(nextFromSeq !== undefined ? { reasoningFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { reasoningLastSeq: seq } : {}),
+              ...(nextSegments ? { reasoningSegments: nextSegments } : {}),
             }
         : {};
     return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, ...contentPatch } };
@@ -711,6 +777,52 @@ export function pruneSettledOverlays(
           continue;
         }
       } else if (textState.straddles || reasoningState.straddles) {
+        const trimmedText = textState.straddles
+          ? trimStreamSegmentsAfterAuthSeq(overlay.textSegments, authSeq)
+          : undefined;
+        const trimmedReasoning = reasoningState.straddles
+          ? trimStreamSegmentsAfterAuthSeq(overlay.reasoningSegments, authSeq)
+          : undefined;
+        const textResolved = !textState.straddles || Boolean(trimmedText?.resolved);
+        const reasoningResolved = !reasoningState.straddles || Boolean(trimmedReasoning?.resolved);
+
+        if (textResolved && reasoningResolved) {
+          const textPatch =
+            textState.straddles && trimmedText?.resolved
+              ? 'empty' in trimmedText
+                ? CLEAR_TEXT_STREAM
+                : {
+                    text: trimmedText.text,
+                    textFromSeq: trimmedText.fromSeq,
+                    textLastSeq: trimmedText.lastSeq,
+                    textSegments: trimmedText.segments,
+                  }
+              : textState.caughtUp
+                ? CLEAR_TEXT_STREAM
+                : {};
+          const reasoningPatch =
+            reasoningState.straddles && trimmedReasoning?.resolved
+              ? 'empty' in trimmedReasoning
+                ? CLEAR_REASONING_STREAM
+                : {
+                    reasoning: trimmedReasoning.text,
+                    reasoningFromSeq: trimmedReasoning.fromSeq,
+                    reasoningLastSeq: trimmedReasoning.lastSeq,
+                    reasoningSegments: trimmedReasoning.segments,
+                  }
+              : reasoningState.caughtUp
+                ? CLEAR_REASONING_STREAM
+                : {};
+          next[runId] = {
+            ...overlay,
+            ...textPatch,
+            ...reasoningPatch,
+            ...(clearTextReset ? { textReset: undefined } : {}),
+          };
+          changed = true;
+          continue;
+        }
+
         next[runId] = {
           ...overlay,
           lastSeq: authSeq,
@@ -749,12 +861,20 @@ export function pruneSettledOverlays(
  * Shared remote topic subscription and ephemeral streaming overlay hook for
  * BOT, Group Chat, and Flow views when operating against a remote host.
  */
+export interface LocalRunEventScope {
+  executorKind?: string;
+  executorId?: string;
+  groupChatId?: string;
+  flowId?: string;
+}
+
 export function createRemoteTopicRunOverlay(params: {
   scopeKey: Accessor<string>;
   topics: Accessor<string[]>;
   runs?: Accessor<Run[]>;
   isRemote: Accessor<boolean>;
   activeHostId: Accessor<string | undefined>;
+  matchLocalEvent?: (scope: LocalRunEventScope) => boolean;
   settledGraceMs?: number;
   onCatchUpNeeded?: (runId: string) => void | Promise<void>;
 }) {
@@ -870,7 +990,17 @@ export function createRemoteTopicRunOverlay(params: {
 
   const unsubRemoteRunStream = desktopBridge()?.subscribe((event) => {
     const rt = event.runtime as
-      | { kind?: string; hostId?: string; seq?: number; type?: string; payload?: Record<string, unknown> }
+      | {
+          kind?: string;
+          hostId?: string;
+          seq?: number;
+          type?: string;
+          executorKind?: string;
+          executorId?: string;
+          groupChatId?: string;
+          flowId?: string;
+          payload?: Record<string, unknown>;
+        }
       | undefined;
     const isRemoteEvent = rt?.kind === 'remote_run_event';
     const isLocalEvent = rt?.kind === 'local_run_event';
@@ -878,8 +1008,19 @@ export function createRemoteTopicRunOverlay(params: {
     if (isRemoteEvent) {
       if (!params.isRemote()) return;
       if (rt.hostId && rt.hostId !== params.activeHostId()) return;
-    } else if (params.isRemote()) {
-      return;
+    } else {
+      if (params.isRemote()) return;
+      if (
+        params.matchLocalEvent &&
+        !params.matchLocalEvent({
+          executorKind: rt.executorKind,
+          executorId: rt.executorId,
+          groupChatId: rt.groupChatId,
+          flowId: rt.flowId,
+        })
+      ) {
+        return;
+      }
     }
     const payload = rt.payload;
     const runId = typeof payload?.runId === 'string' ? payload.runId : '';
@@ -961,6 +1102,8 @@ export function createRemoteBotRunOverlay(params: {
     },
     isRemote: params.isRemote,
     activeHostId: params.activeHostId,
+    matchLocalEvent: (scope) =>
+      scope.executorKind === 'bot' && scope.executorId === params.botId() && !scope.groupChatId,
   });
 }
 
@@ -987,6 +1130,7 @@ export function createRemoteGroupRunOverlay(params: {
     },
     isRemote: params.isRemote,
     activeHostId: params.activeHostId,
+    matchLocalEvent: (scope) => scope.groupChatId === params.groupChatId(),
   });
 }
 
@@ -1021,5 +1165,7 @@ export function createRemoteFlowRunOverlay(params: {
     },
     isRemote: params.isRemote,
     activeHostId: params.activeHostId,
+    matchLocalEvent: (scope) =>
+      scope.executorKind === 'flow' && (scope.flowId === params.flowId() || scope.executorId === params.flowId()),
   });
 }

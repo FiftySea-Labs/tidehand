@@ -124,4 +124,36 @@ test('repairStreamingMarkdown closes unclosed inline/math syntax without mutatin
 
   const settledParagraph = 'First **bold** paragraph.\n\nSecond ~~strike';
   assert.equal(repairStreamingMarkdown(settledParagraph), 'First **bold** paragraph.\n\nSecond ~~strike~~');
+
+  // Completed inline code, multi-backtick spans, multiplication, and blockquote lists must remain untouched.
+  assert.equal(repairStreamingMarkdown('Run `[foo](bar`'), 'Run `[foo](bar`');
+  assert.equal(repairStreamingMarkdown('Use ``a ` b``'), 'Use ``a ` b``');
+  assert.equal(repairStreamingMarkdown('Run ``pnpm check'), 'Run ``pnpm check``');
+  assert.equal(repairStreamingMarkdown('Calculate 2 * 3 = 6'), 'Calculate 2 * 3 = 6');
+  assert.equal(repairStreamingMarkdown('> * bullet item'), '> * bullet item');
+  assert.equal(repairStreamingMarkdown('Hello *world'), 'Hello *world*');
+  assert.equal(repairStreamingMarkdown('Hello *world*'), 'Hello *world*');
+});
+
+test('alignRevealBoundary holds incomplete trailing table rows and keeps long mention paths atomic', () => {
+  const partialTable = '| Col A | Col B |\n| val';
+  assert.equal(alignRevealBoundary(partialTable, partialTable.length - 1, 0), partialTable.indexOf('| val'));
+
+  const longPath = `src/${'nested/'.repeat(30)}file.ts`;
+  const longMention = `Open @[Long Reference](file:${longPath}) now`;
+  const insideLongMention = longMention.indexOf('file:') + 180;
+  assert.equal(alignRevealBoundary(longMention, insideLongMention, 0), longMention.indexOf(' now'));
+});
+
+test('StreamingRevealBuffer.advanceLeadingBeat preserves 120Hz next-frame cadence without dt=0 stall', () => {
+  const buf = new StreamingRevealBuffer('');
+  buf.update('Alpha beta gamma delta epsilon zeta eta theta iota kappa.', 1000);
+  const moved = buf.advanceLeadingBeat(1000, 16);
+  assert.equal(moved, true);
+  const afterBeat = buf.shownLength;
+  assert.ok(afterBeat > 0 && afterBeat < buf.sourceLength);
+  // 8.3ms later (120Hz frame), dt must be positive rather than clamped to 0.
+  const nextMoved = buf.tick(1008.3);
+  assert.equal(nextMoved, true);
+  assert.ok(buf.shownLength > afterBeat);
 });

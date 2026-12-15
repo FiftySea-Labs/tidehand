@@ -10,22 +10,43 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { computeMobileRevealWindow, createMobileStreamRevealPool } from '../../features/bots/useStreamingReveal';
+import {
+  colorWithZeroAlpha,
+  computeMobileRevealWindow,
+  createMobileStreamRevealPool,
+  type MobileStreamRevealSlot,
+} from '../../features/bots/useStreamingReveal';
 import { MOBILE_EASE_IN, MOBILE_EASE_OUT, MOBILE_MOTION } from '../../theme/motion';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 
 const StreamRevealPoolContext = createContext<ReturnType<typeof createMobileStreamRevealPool> | null>(null);
 
+/**
+ * Always-mounted lazy reveal pool provider so `RichMessageContent` never toggles its
+ * root element type between `<StreamRevealProvider>` and `<View>` across streaming settle,
+ * length thresholds, or concurrent stream caps. Allocates zero timers/sets unless `add()` is called.
+ */
 export function StreamRevealProvider(props: { children: React.ReactNode }) {
-  const [pool] = useState(() => createMobileStreamRevealPool(4, 16, 28));
-  useEffect(() => () => pool.clear(), [pool]);
-  return <StreamRevealPoolContext.Provider value={pool}>{props.children}</StreamRevealPoolContext.Provider>;
+  const poolRef = useRef<ReturnType<typeof createMobileStreamRevealPool> | null>(null);
+  const [lazyPool] = useState(() => ({
+    add(item: MobileStreamRevealSlot): () => void {
+      if (!poolRef.current) {
+        poolRef.current = createMobileStreamRevealPool(4, 16, 28);
+      }
+      return poolRef.current.add(item);
+    },
+    clear(): void {
+      poolRef.current?.clear();
+    },
+  }));
+  useEffect(() => () => poolRef.current?.clear(), []);
+  return <StreamRevealPoolContext.Provider value={lazyPool}>{props.children}</StreamRevealPoolContext.Provider>;
 }
 
 /**
  * UI-thread GPU-composited opacity fade (`0 -> 1`) for newly appearing Markdown blocks
- * during live streaming. Renders children directly without wrapper overhead for
- * historical messages or under Reduce Motion.
+ * during live streaming. Locks its root element type on mount so historical blocks keep
+ * zero wrapper overhead while live-added blocks never unmount/remount on streaming settle.
  */
 export const StreamingBlockFade = React.memo(function StreamingBlockFade(props: {
   animate: boolean;
@@ -33,12 +54,17 @@ export const StreamingBlockFade = React.memo(function StreamingBlockFade(props: 
   children: React.ReactNode;
 }) {
   const { theme } = useMobileTheme();
-  const shouldAnimate = props.animate && !theme.reduceMotion;
-  const opacity = useSharedValue(shouldAnimate ? 0 : 1);
-  const offset = useSharedValue(shouldAnimate ? (props.translateY ?? 0) : 0);
+  // Lock root element type on mount to preserve zero-remount settle semantics (never swap Animated.View <-> Fragment).
+  const [useAnimatedWrapper] = useState(() => Boolean(props.animate && !theme.reduceMotion));
+  const initialOffset = useAnimatedWrapper ? (props.translateY ?? 0) : 0;
+  const opacity = useSharedValue(useAnimatedWrapper ? 0 : 1);
+  const offset = useSharedValue(initialOffset);
 
   useEffect(() => {
-    if (!shouldAnimate) {
+    if (!useAnimatedWrapper) return;
+    if (theme.reduceMotion) {
+      cancelAnimation(opacity);
+      cancelAnimation(offset);
       opacity.value = 1;
       offset.value = 0;
       return;
@@ -47,7 +73,7 @@ export const StreamingBlockFade = React.memo(function StreamingBlockFade(props: 
       duration: MOBILE_MOTION.streamBlock,
       easing: MOBILE_EASE_OUT,
     });
-    if (props.translateY) {
+    if (initialOffset !== 0) {
       offset.value = withTiming(0, {
         duration: MOBILE_MOTION.streamBlock,
         easing: MOBILE_EASE_OUT,
@@ -57,15 +83,15 @@ export const StreamingBlockFade = React.memo(function StreamingBlockFade(props: 
       cancelAnimation(opacity);
       cancelAnimation(offset);
     };
-  }, [offset, opacity, props.translateY, shouldAnimate]);
+  }, [initialOffset, offset, opacity, theme.reduceMotion, useAnimatedWrapper]);
 
   const animatedStyle = useAnimatedStyle(() =>
-    props.translateY
+    initialOffset !== 0
       ? { opacity: opacity.value, transform: [{ translateY: offset.value }] }
       : { opacity: opacity.value },
   );
 
-  if (!shouldAnimate) {
+  if (!useAnimatedWrapper) {
     return <>{props.children}</>;
   }
   return <Animated.View style={animatedStyle}>{props.children}</Animated.View>;
@@ -74,6 +100,7 @@ export const StreamingBlockFade = React.memo(function StreamingBlockFade(props: 
 function FadingWordSpan(props: { text: string; color: string; style?: TextStyle; onDone: () => void }) {
   const progress = useSharedValue(0);
   const targetColor = props.color;
+  const startColor = colorWithZeroAlpha(targetColor);
 
   useEffect(() => {
     progress.value = withTiming(1, { duration: MOBILE_MOTION.streamReveal, easing: MOBILE_EASE_OUT }, (finished) => {
@@ -83,7 +110,7 @@ function FadingWordSpan(props: { text: string; color: string; style?: TextStyle;
   }, [progress, props.onDone]);
 
   const animStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], ['transparent', targetColor]),
+    color: interpolateColor(progress.value, [0, 1], [startColor, targetColor]),
   }));
 
   return <Animated.Text style={[props.style, animStyle]}>{props.text}</Animated.Text>;
@@ -140,10 +167,11 @@ const RevealedWordSpan = React.memo(function RevealedWordSpan(props: {
 export const StreamingTailText = React.memo(function StreamingTailText(props: {
   text: string;
   enabled: boolean;
+  initialSettled?: boolean;
   color: string;
   style?: TextStyle;
 }) {
-  const [baseline, setBaseline] = useState(props.enabled ? '' : props.text);
+  const [baseline, setBaseline] = useState(props.enabled && !props.initialSettled ? '' : props.text);
   const latestTextRef = useRef(props.text);
 
   useLayoutEffect(() => {

@@ -17,6 +17,7 @@ import {
   shouldShowStreamingWait,
 } from '@tidehand/composer-kit';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
+import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
@@ -130,11 +131,23 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const onShareMessage = props.onShareMessage;
   const onRetryBotReply = props.onRetryBotReply;
   const onReadAloudUnavailable = props.onReadAloudUnavailable;
+  const onSubmitA2uiProp = props.onSubmitA2ui;
   const handleReplyPress = useCallback(() => onQuoteReply(msg), [msg, onQuoteReply]);
   const handleSharePress = useCallback(() => onShareMessage?.(msg), [msg, onShareMessage]);
   const handleRetryPress = useCallback(() => {
     if (msg.runId) onRetryBotReply(msg.runId);
   }, [msg.runId, onRetryBotReply]);
+  const handleSubmitRichA2ui = useCallback(
+    (input: A2uiSurfaceActionInput) =>
+      onSubmitA2uiProp({
+        ...input,
+        groupChatId: props.groupChatId,
+        groupSessionId: props.groupSessionId,
+        messageId: msg.id,
+        runId: msg.runId,
+      }),
+    [msg.id, msg.runId, onSubmitA2uiProp, props.groupChatId, props.groupSessionId],
+  );
   const handleReadAloudPress = useCallback(() => {
     const started = toggleMobileSpeakMessage(msg.id, effectiveText, {
       targetKind: 'group',
@@ -329,7 +342,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const showStreamingWait = shouldShowStreamingWait({
     streaming: isLiveRow,
     runStatus: liveStream?.status,
-    hasVisibleBodyText: Boolean(effectiveText.trim()),
+    hasVisibleBodyText: Boolean(revealed.text.trim()),
     hasBlockingUiBlock: uiBlocks.length > 0,
     reasoning: activitySource?.reasoningText,
     steps: activitySource?.steps,
@@ -460,15 +473,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 streaming={revealed.revealing}
                 concurrentStreams={concurrentGroupStreams}
                 selectable={!effectiveLiveVisual && !isShareSelecting}
-                onSubmitA2ui={(input) =>
-                  props.onSubmitA2ui({
-                    ...input,
-                    groupChatId: props.groupChatId,
-                    groupSessionId: props.groupSessionId,
-                    messageId: msg.id,
-                    runId: msg.runId,
-                  })
-                }
+                onSubmitA2ui={handleSubmitRichA2ui}
                 onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
                 onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
               />
@@ -499,7 +504,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             onSubmitA2ui={props.onSubmitA2ui}
           />
         ))}
-        {!isLiveRow && !botSummary && !isShareSelecting ? (
+        {!effectiveLiveVisual && !botSummary && !isShareSelecting ? (
           <MessageActionBar
             actions={primaryActions}
             align="left"

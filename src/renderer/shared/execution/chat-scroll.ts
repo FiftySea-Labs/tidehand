@@ -209,6 +209,8 @@ export function createChatScrollController(options?: {
   let detachListeners: (() => void) | undefined;
   let virtualOffsetResolver: ((messageId: string) => number | undefined) | undefined;
   let lastNotifiedPinned = state.isPinned();
+  let streamingActiveUntil = 0;
+  let syncObservedContentChild: (() => void) | undefined;
 
   function notifyPinned() {
     const nextPinned = state.isPinned();
@@ -267,12 +269,17 @@ export function createChatScrollController(options?: {
       const dt = Math.min(48, Math.max(8, now - lastAt));
       lastAt = now;
       const delta = Math.max(1.5, remaining * Math.min(1, dt / 65));
+      const prevTop = target.scrollTop;
       programmaticDepth += 1;
       programmaticUntil = Date.now() + 90;
       try {
-        target.scrollTop = Math.min(maxTop, target.scrollTop + delta);
+        target.scrollTop = Math.min(maxTop, prevTop + delta);
       } finally {
         programmaticDepth = Math.max(0, programmaticDepth - 1);
+      }
+      // Guard against high-DPI subpixel clamping where `scrollTop` stops advancing.
+      if (Math.abs(target.scrollTop - prevTop) < 0.25) {
+        return;
       }
       const nextId = requestAnimationFrame(step);
       rafIds.push(nextId);
@@ -444,12 +451,39 @@ export function createChatScrollController(options?: {
       next.addEventListener('touchstart', onTouchStart, { passive: true });
       next.addEventListener('keydown', onKeyDown, { passive: true });
 
+      // Follow buffered reveal / 120ms end-drain height growth smoothly while pinned at bottom.
+      let resizeObserver: ResizeObserver | undefined;
+      let observedContentChild: Element | null = null;
+      const syncObservedChild = () => {
+        if (!resizeObserver) return;
+        const firstChild = next.firstElementChild;
+        if (firstChild && firstChild !== observedContentChild) {
+          if (observedContentChild) resizeObserver.unobserve(observedContentChild);
+          observedContentChild = firstChild;
+          resizeObserver.observe(firstChild);
+        }
+      };
+      if (typeof ResizeObserver === 'function') {
+        resizeObserver = new ResizeObserver(() => {
+          if (element !== next || !state.isPinned()) return;
+          if (Date.now() > streamingActiveUntil) return;
+          const remaining = Math.max(0, next.scrollHeight - next.clientHeight) - next.scrollTop;
+          if (remaining > 1.5) {
+            runDecision('follow-tail', undefined, true);
+          }
+        });
+        syncObservedContentChild = syncObservedChild;
+        syncObservedChild();
+      }
+
       detachListeners = () => {
         next.removeEventListener('scroll', onScroll);
         next.removeEventListener('wheel', onWheel);
         next.removeEventListener('pointerdown', onPointerDown);
         next.removeEventListener('touchstart', onTouchStart);
         next.removeEventListener('keydown', onKeyDown);
+        resizeObserver?.disconnect();
+        syncObservedContentChild = undefined;
       };
 
       if (pendingDecision !== 'none') {
@@ -458,6 +492,10 @@ export function createChatScrollController(options?: {
     },
 
     update(snapshot) {
+      if (snapshot.streaming) {
+        streamingActiveUntil = Date.now() + 500;
+        syncObservedContentChild?.();
+      }
       const enrichedSnapshot: ChatScrollSnapshot =
         snapshot.streaming && snapshot.replyExceedsViewport === undefined && element
           ? { ...snapshot, replyExceedsViewport: measureReplyExceedsViewport(element, snapshot.turnId) }

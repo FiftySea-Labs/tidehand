@@ -241,9 +241,9 @@ export function createStreamingReveal(params: {
         if (buffer.pending) {
           if (wasIdle) {
             // Leading-edge beat: immediately reveal the first natural word/row on arrival
-            // to eliminate idle-to-first-pixel lag, then smoothly pace any remaining backlog.
+            // without stamping a future timestamp so 120Hz displays do not drop the next frame.
             const prevLen = buffer.shownLength;
-            buffer.tick(now + 16);
+            buffer.advanceLeadingBeat(now, 16);
             const nextLen = buffer.shownLength;
             lastPublishAt = now;
             if (nextLen > prevLen) {
@@ -287,15 +287,27 @@ export function createStreamingReveal(params: {
     },
   );
 
-  // Immediately flush any pending reveal backlog if the window becomes hidden.
+  // Immediately flush any pending reveal backlog if the window becomes hidden
+  // (covering both standard Page Visibility and Electron `:root[data-app-hidden="true"]`).
   if (typeof document !== 'undefined') {
-    const onVisibilityChange = () => {
+    const onHiddenCheck = () => {
       if (isDocumentHiddenNow() && buffer.pending) {
         flushImmediately(untrack(params.text));
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    onCleanup(() => document.removeEventListener('visibilitychange', onVisibilityChange));
+    document.addEventListener('visibilitychange', onHiddenCheck);
+    let hiddenObserver: MutationObserver | undefined;
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      hiddenObserver = new MutationObserver(onHiddenCheck);
+      hiddenObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-app-hidden'],
+      });
+    }
+    onCleanup(() => {
+      document.removeEventListener('visibilitychange', onHiddenCheck);
+      hiddenObserver?.disconnect();
+    });
   }
 
   onCleanup(() => {

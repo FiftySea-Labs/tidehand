@@ -106,6 +106,9 @@
 .md-prose-block.is-stream-entering {
   animation: thStreamReveal var(--motion-stream-block) var(--ease-out) both;
 }
+.md-table tr.is-stream-row-entering {
+  animation: thStreamReveal var(--motion-fast) var(--ease-out) both;
+}
 .md-code-block.is-stream-entering,
 .md-table-card.is-stream-entering {
   animation: thStreamBlockIn var(--motion-stream-block) var(--ease-out) both;

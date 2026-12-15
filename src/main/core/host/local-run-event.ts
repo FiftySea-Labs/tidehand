@@ -4,6 +4,10 @@ export interface LocalRuntimeRunEvent {
   runId: string;
   seq: number;
   type: string;
+  executorKind: Run['request']['executor']['kind'];
+  executorId: string;
+  groupChatId?: string;
+  flowId?: string;
   payload: Record<string, unknown>;
 }
 
@@ -46,6 +50,10 @@ export function mapLocalRuntimeRunEvent(
     runId: event.runId,
     seq: event.seq,
     type: mappedType,
+    executorKind: run.request.executor.kind,
+    executorId: run.request.executor.id,
+    ...(run.request.target.groupChatId ? { groupChatId: run.request.target.groupChatId } : {}),
+    ...(run.request.target.flowId ? { flowId: run.request.target.flowId } : {}),
     payload: {
       runId: event.runId,
       rawType: event.type,
@@ -55,4 +63,31 @@ export function mapLocalRuntimeRunEvent(
         : {}),
     },
   };
+}
+
+export function dispatchLocalRuntimeRunEvent(
+  event: { runId: string; seq: number; type: string; payload: Data },
+  run: Run,
+  emit?: (localEvent: LocalRuntimeRunEvent) => void,
+): void {
+  if (!emit) return;
+  const localEvent = mapLocalRuntimeRunEvent(event, run);
+  if (localEvent) emit(localEvent);
+}
+
+export function forwardBotChannelRunActivity(
+  event: { type: string },
+  run: Run,
+  channels: {
+    trackWakeupRun: (sessionId: string, runId: string) => void;
+    notifyNonImSessionActivity: (sessionId: string) => void;
+  },
+): void {
+  if (run.request.executor.kind !== 'bot' || typeof run.request.target.sessionId !== 'string') return;
+  const isStartPhase = event.type === 'queued' || event.type === 'preparing' || event.type === 'started';
+  if (isStartPhase && run.request.origin?.kind === 'channel' && run.request.origin?.delegationWakeup === true) {
+    channels.trackWakeupRun(run.request.target.sessionId, run.id);
+  } else if ((isStartPhase && run.request.origin?.kind !== 'channel') || event.type === 'steer_injected') {
+    channels.notifyNonImSessionActivity(run.request.target.sessionId);
+  }
 }

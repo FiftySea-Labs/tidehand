@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -127,6 +127,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   tabularNums?: boolean;
   selectable?: boolean;
   tailWordFade?: boolean;
+  initialTailSettled?: boolean;
   showTailDot?: boolean;
   blockKey?: string;
   copiedKey?: string | null;
@@ -351,6 +352,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
               key={idx}
               text={span.text}
               enabled
+              initialSettled={props.initialTailSettled}
               color={props.color}
               style={{ color: props.color, ...textLayout.style }}
             />
@@ -506,6 +508,7 @@ interface RichBlockItemProps {
   streaming: boolean;
   isTailBlock: boolean;
   tailWordFade: boolean;
+  initialTailSettled: boolean;
   animateEnter: boolean;
   onCopyText: (key: string, content: string) => void;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
@@ -526,6 +529,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     streaming,
     isTailBlock,
     tailWordFade,
+    initialTailSettled,
     animateEnter,
   } = props;
   const showDot = isTailBlock ? streaming : undefined;
@@ -713,6 +717,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             fontWeight={weight}
             selectable={selectable}
             tailWordFade={tailWordFade}
+            initialTailSettled={initialTailSettled}
             showTailDot={showDot}
             blockKey={`heading-${bIdx}`}
             copiedKey={copiedKey}
@@ -775,6 +780,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             color={theme.colors.textSecondary}
             selectable={selectable}
             tailWordFade={tailWordFade}
+            initialTailSettled={initialTailSettled}
             showTailDot={showDot}
             blockKey={`quote-${bIdx}`}
             copiedKey={copiedKey}
@@ -836,6 +842,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     color={item.checked ? theme.colors.muted : theme.colors.text}
                     selectable={selectable}
                     tailWordFade={Boolean(tailWordFade && isLastItem)}
+                    initialTailSettled={initialTailSettled}
                     showTailDot={isLastItem ? showDot : undefined}
                     blockKey={`list-${bIdx}-${idx}`}
                     copiedKey={copiedKey}
@@ -897,6 +904,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 color={theme.colors.text}
                 selectable={selectable}
                 tailWordFade={Boolean(tailWordFade && isLastChunk)}
+                initialTailSettled={initialTailSettled}
                 showTailDot={isLastChunk ? showDot : undefined}
                 blockKey={`para-${bIdx}-${cIdx}`}
                 copiedKey={copiedKey}
@@ -918,6 +926,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         color={theme.colors.text}
         selectable={selectable}
         tailWordFade={tailWordFade}
+        initialTailSettled={initialTailSettled}
         showTailDot={showDot}
         blockKey={`para-${bIdx}`}
         copiedKey={copiedKey}
@@ -1002,48 +1011,62 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
     [onRootLayout],
   );
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   const handleCopyText = useCallback((key: string, content: string) => {
     void Clipboard.setStringAsync(content).catch(() => {});
     if (Platform.OS === 'ios') {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
     setCopiedKey(key);
-    setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1_500);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedKey((cur) => (cur === key ? null : cur));
+    }, 1_500);
   }, []);
 
-  const content = (
-    <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
-      {blocks.map((block, bIdx) => {
-        const isTailBlock = bIdx === blocks.length - 1;
-        const animateEnter = isStreaming && bIdx >= (initialBlockCountRef.current ?? 0);
-        return (
-          <RichBlockItem
-            key={bIdx}
-            block={block}
-            bIdx={bIdx}
-            language={props.language}
-            selectable={selectable}
-            copiedKey={copiedKey}
-            remoteImagesEnabled={props.remoteImagesEnabled}
-            streaming={isStreaming}
-            isTailBlock={isTailBlock}
-            tailWordFade={Boolean(inlineWordFade && isTailBlock)}
-            animateEnter={animateEnter}
-            onCopyText={handleCopyText}
-            onResolveLocalImage={props.onResolveLocalImage}
-            onSubmitA2ui={props.onSubmitA2ui}
-            onHeadingLayout={onHeadingLayout}
-            onOpenInternalRoute={props.onOpenInternalRoute}
-          />
-        );
-      })}
-    </View>
+  return (
+    <StreamRevealProvider>
+      <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
+        {blocks.map((block, bIdx) => {
+          const isTailBlock = bIdx === blocks.length - 1;
+          const initialCount = initialBlockCountRef.current ?? 0;
+          const animateEnter = isStreaming && bIdx >= initialCount;
+          return (
+            <RichBlockItem
+              key={bIdx}
+              block={block}
+              bIdx={bIdx}
+              language={props.language}
+              selectable={selectable}
+              copiedKey={copiedKey}
+              remoteImagesEnabled={props.remoteImagesEnabled}
+              streaming={isStreaming}
+              isTailBlock={isTailBlock}
+              tailWordFade={Boolean(inlineWordFade && isTailBlock)}
+              initialTailSettled={bIdx < initialCount}
+              animateEnter={animateEnter}
+              onCopyText={handleCopyText}
+              onResolveLocalImage={props.onResolveLocalImage}
+              onSubmitA2ui={props.onSubmitA2ui}
+              onHeadingLayout={onHeadingLayout}
+              onOpenInternalRoute={props.onOpenInternalRoute}
+            />
+          );
+        })}
+      </View>
+    </StreamRevealProvider>
   );
-
-  if (inlineWordFade) {
-    return <StreamRevealProvider>{content}</StreamRevealProvider>;
-  }
-  return content;
 });
 
 const styles = StyleSheet.create({

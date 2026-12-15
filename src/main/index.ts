@@ -894,9 +894,8 @@ async function startDesktopApp() {
             syncTrayState();
             broadcastToWindows({ language });
           },
-          onLocalRunEvent: (event) => {
-            if (!remoteClients?.activeHostId) broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } });
-          },
+          onLocalRunEvent: (event) =>
+            !remoteClients?.activeHostId && broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } }),
           diagnostics: {
             logDir: logsDir,
             crashDumpsDir: app.getPath('crashDumps'),
@@ -1195,8 +1194,5 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
-  const keepInBackground = host ? host.getBehavior().keepRunningInBackground : false;
-  if (!keepInBackground) {
-    app.quit();
-  }
+  if (!(host ? host.getBehavior().keepRunningInBackground : false)) app.quit();
 });

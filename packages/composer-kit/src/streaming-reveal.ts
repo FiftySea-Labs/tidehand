@@ -65,15 +65,21 @@ export function alignRevealBoundary(text: string, index: number, floorIndex = 0)
   if (index >= text.length) return text.length;
   if (index <= 0) return 0;
 
-  // Keep GFM table lines whole so tables stream cleanly row by row.
+  // Keep GFM table lines whole so tables stream cleanly row by row without leaking partial `| cell` syntax.
   const lineStart = text.lastIndexOf('\n', Math.max(0, index - 1)) + 1;
   if (TABLE_LINE_RE.test(text.slice(lineStart, lineStart + 5))) {
     const lineEnd = text.indexOf('\n', index);
-    return lineEnd === -1 ? text.length : lineEnd + 1;
+    if (lineEnd === -1) {
+      const trailingRow = text.slice(lineStart).trimEnd();
+      const isCompleteTableRow = trailingRow.length > 1 && trailingRow.endsWith('|');
+      if (isCompleteTableRow) return text.length;
+      return lineStart >= floorIndex ? lineStart : text.length;
+    }
+    return lineEnd + 1;
   }
 
-  // Keep structured `@[Label](kind:id)` mention tokens atomic.
-  const lookbackStart = Math.max(lineStart, index - 160);
+  // Keep structured `@[Label](kind:id)` mention tokens atomic (labels <=120 + paths <=240 + syntax).
+  const lookbackStart = Math.max(lineStart, index - 384);
   const mentionIdx = text.lastIndexOf('@[', index - 1);
   if (mentionIdx >= lookbackStart) {
     const sliceFromMention = text.slice(mentionIdx);
@@ -194,6 +200,19 @@ export class StreamingRevealBuffer {
     if (this.pending) {
       this.lastTickAt = nowMs;
     }
+  }
+
+  /**
+   * Advances an immediate leading-edge beat on arrival while stamping `lastTickAt = nowMs`
+   * (never a future timestamp) so high-refresh displays (120Hz) do not drop the next frame.
+   */
+  advanceLeadingBeat(nowMs: number, stepMs = 16): boolean {
+    if (!this.pending) {
+      this.lastTickAt = nowMs;
+      return false;
+    }
+    this.lastTickAt = nowMs - Math.max(1, stepMs);
+    return this.tick(nowMs);
   }
 
   tick(nowMs: number, maxLagMs?: number): boolean {
@@ -349,68 +368,137 @@ export function segmentRevealText(text: string): string[] {
   return rawSegments;
 }
 
-function repairTrailingInlineMarkdown(line: string): string {
-  let out = line;
+function scanInlineCodeSpans(line: string): { masked: string; unclosedBackticks: number } {
+  let i = 0;
+  let openLen = 0;
+  let openStart = -1;
+  let lastCopied = 0;
+  let masked = '';
+  while (i < line.length) {
+    if (openLen === 0 && line[i] === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (line[i] === '`') {
+      let runEnd = i;
+      while (runEnd < line.length && line[runEnd] === '`') runEnd += 1;
+      const runLen = runEnd - i;
+      if (openLen === 0) {
+        openLen = runLen;
+        openStart = i;
+      } else if (runLen === openLen) {
+        masked += line.slice(lastCopied, openStart);
+        masked += ' '.repeat(runEnd - openStart);
+        lastCopied = runEnd;
+        openLen = 0;
+        openStart = -1;
+      }
+      i = runEnd;
+      continue;
+    }
+    i += 1;
+  }
+  if (openLen > 0) {
+    return { masked: line, unclosedBackticks: openLen };
+  }
+  if (lastCopied === 0) return { masked: line, unclosedBackticks: 0 };
+  masked += line.slice(lastCopied);
+  return { masked, unclosedBackticks: 0 };
+}
 
-  // 1. Strip incomplete trailing markdown link/image syntax (`[label](https://...` -> `label`).
-  //    Avoid touching structured `@[Label](kind:id)` mentions.
-  const incompleteLink = /(^|[^@!])\[([^\]\n]+)\]\([^)\n]*$/.exec(out);
+const ITALIC_OPENER_PREV_RE = /[\s([{（【「『"']/;
+
+function hasUnclosedSingleStarItalic(maskedOutsideBold: string): boolean {
+  // Mask optional leading blockquote markers (`> `) and bullet list markers (`* `).
+  const withoutListPrefix = maskedOutsideBold.replace(/^((?:[ \t]*>[ \t]?)*[ \t]*)\*([ \t]+)/, (m) =>
+    ' '.repeat(m.length),
+  );
+  let open = false;
+  for (let i = 0; i < withoutListPrefix.length; i += 1) {
+    const ch = withoutListPrefix[i]!;
+    if (ch === '\\' && i + 1 < withoutListPrefix.length) {
+      i += 1;
+      continue;
+    }
+    if (ch !== '*') continue;
+    const prev = i > 0 ? withoutListPrefix[i - 1]! : '';
+    const next = i + 1 < withoutListPrefix.length ? withoutListPrefix[i + 1]! : '';
+    const leftFlanking = next.length > 0 && !/\s/.test(next);
+    const rightFlanking = prev.length > 0 && !/\s/.test(prev);
+    if (!open) {
+      if (leftFlanking && (prev === '' || ITALIC_OPENER_PREV_RE.test(prev))) {
+        open = true;
+      }
+    } else if (rightFlanking) {
+      open = false;
+    }
+  }
+  return open;
+}
+
+function repairTrailingInlineMarkdown(line: string): string {
+  // 1. Scan CommonMark inline code spans of arbitrary backtick length first.
+  //    If currently inside an unclosed code span, close with matching backticks and return immediately
+  //    so code contents are never rewritten by link/emphasis heuristics.
+  const codeScan = scanInlineCodeSpans(line);
+  if (codeScan.unclosedBackticks > 0) {
+    return `${line}${'`'.repeat(codeScan.unclosedBackticks)}`;
+  }
+
+  let out = line;
+  let masked = codeScan.masked;
+
+  // 2. Strip incomplete trailing markdown link/image syntax outside completed code spans
+  //    (`[label](https://...` -> `label`), leaving structured `@[Label](kind:id)` mentions untouched.
+  const incompleteLink = /(^|[^@!])\[([^\]\n]+)\]\([^)\n]*$/.exec(masked);
   if (incompleteLink) {
     const startIdx = incompleteLink.index + incompleteLink[1]!.length;
-    out = `${out.slice(0, startIdx)}${incompleteLink[2]!}`;
+    const labelStart = startIdx + 1;
+    const labelEnd = labelStart + incompleteLink[2]!.length;
+    const originalLabel = out.slice(labelStart, labelEnd);
+    out = `${out.slice(0, startIdx)}${originalLabel}`;
+    masked = `${masked.slice(0, startIdx)}${incompleteLink[2]!}`;
   } else {
-    const incompleteImg = /!\[([^\]\n]*)\]\([^)\n]*$/.exec(out);
+    const incompleteImg = /!\[([^\]\n]*)\]\([^)\n]*$/.exec(masked);
     if (incompleteImg) {
       out = out.slice(0, incompleteImg.index);
+      masked = masked.slice(0, incompleteImg.index);
     }
   }
-
-  // 2. Balance unclosed inline code backticks (single-backtick spans).
-  let backticks = 0;
-  for (let i = 0; i < out.length; i += 1) {
-    if (out[i] === '`' && out[i - 1] !== '\\') {
-      backticks += 1;
-    }
-  }
-  if (backticks % 2 === 1) {
-    return `${out}\``;
-  }
-
-  // Mask completed inline code spans before balancing emphasis delimiters.
-  const outsideCode = out.replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length));
 
   // 3. Balance dangling `**` bold delimiters (ignoring pure horizontal rules).
-  if (!/^\s*\*{3,}\s*$/.test(outsideCode)) {
-    const boldMatches = outsideCode.match(/\*\*/g);
+  if (!/^\s*\*{3,}\s*$/.test(masked)) {
+    const boldMatches = masked.match(/\*\*/g);
     if (boldMatches && boldMatches.length % 2 === 1) {
       const stripped = out.replace(/\*\*$/, '');
       if (stripped !== out) {
         out = stripped;
+        masked = masked.slice(0, -2);
       } else {
         out = `${out}**`;
+        masked = `${masked}**`;
       }
     }
   }
 
   // 4. Balance dangling `~~` strikethrough delimiters.
-  const strikeMatches = outsideCode.match(/~~/g);
+  const strikeMatches = masked.match(/~~/g);
   if (strikeMatches && strikeMatches.length % 2 === 1) {
     const stripped = out.replace(/~~$/, '');
-    out = stripped !== out ? stripped : `${out}~~`;
-  }
-
-  // 5. Balance dangling single `*` italic delimiters (skipping list markers `* ` and `**`).
-  const withoutBold = outsideCode.replace(/\*\*/g, '  ');
-  const trimmedLeadingList = withoutBold.replace(/^(\s*)\*(\s+)/, '$1 $2');
-  let singleStars = 0;
-  for (let i = 0; i < trimmedLeadingList.length; i += 1) {
-    if (trimmedLeadingList[i] === '*' && trimmedLeadingList[i - 1] !== '\\') {
-      singleStars += 1;
+    if (stripped !== out) {
+      out = stripped;
+      masked = masked.slice(0, -2);
+    } else {
+      out = `${out}~~`;
+      masked = `${masked}~~`;
     }
   }
-  if (singleStars % 2 === 1) {
-    const stripped = out.replace(/\*$/, '');
-    out = stripped !== out ? stripped : `${out}*`;
+
+  // 5. Balance dangling single `*` italic delimiters using CommonMark flanking rules
+  //    so multiplication (`2 * 3 = 6`) and blockquote lists (`> * item`) are never altered.
+  const withoutBold = masked.replace(/\*\*/g, '  ');
+  if (hasUnclosedSingleStarItalic(withoutBold)) {
+    out = `${out}*`;
   }
 
   return out;

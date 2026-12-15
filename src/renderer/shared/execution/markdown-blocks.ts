@@ -1,4 +1,4 @@
-import { splitStreamingTrail, streamingTrailReach, type StreamingRevealChunk } from '@tidehand/composer-kit';
+import { streamingTrailReach, type StreamingRevealChunk } from '@tidehand/composer-kit';
 import { createMarkdownParser } from './markdown-parser';
 
 export interface ProseBlock {
@@ -63,70 +63,79 @@ const SKIP_SUBTREE_TAGS = new Set(['pre', 'svg', 'math', 'script', 'style', 'but
 const SKIP_CLASS_RE = /\b(?:katex|mention-chip|md-link-chip|remote-img-inline-gate|local-img-slot)\b/;
 const TAG_TOKEN_RE = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
 const VOID_HTML_TAGS = new Set(['br', 'hr', 'img', 'input', 'wbr', 'col', 'source', 'area', 'base', 'meta', 'link']);
+const INLINE_CLOSING_TAGS = new Set([
+  'a',
+  'code',
+  'em',
+  'strong',
+  'del',
+  's',
+  'b',
+  'i',
+  'u',
+  'span',
+  'mark',
+  'kbd',
+  'sub',
+  'sup',
+  'small',
+]);
+const ENTITY_RE = /^&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);$/;
+
+interface VisibleUnitSpan {
+  rawStart: number;
+  rawEnd: number;
+  /** Canonical unit token used for visible-text diffing across frames. */
+  token: string;
+}
 
 interface HtmlTextRun {
   start: number;
   end: number;
   raw: string;
-  /** Visible decoded length used to match character trail reach. */
-  visibleLen: number;
+  units: VisibleUnitSpan[];
 }
 
-function decodeHtmlEntityLength(raw: string): number {
-  return raw.replace(/&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/g, 'X').length;
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 /**
- * Maps a visible-character range `[visStart, visEnd)` inside an HTML text run
- * (which may contain `&amp;`, `&lt;`, etc.) back to exact raw string offsets
- * without ever splitting inside an HTML entity.
+ * Splits a raw HTML text node into atomic visible units so neither HTML entities
+ * (`&amp;`, `&#x1F680;`) nor UTF-16 surrogate pairs (Emoji) can ever be split across spans.
  */
-function sliceRawHtmlText(raw: string, visStart: number, visEnd: number): string {
-  if (visStart >= visEnd) return '';
-  let vis = 0;
-  let rawStart = -1;
-  let rawEnd = raw.length;
+function tokenizeHtmlTextUnits(raw: string): VisibleUnitSpan[] {
+  const units: VisibleUnitSpan[] = [];
   let i = 0;
   while (i < raw.length) {
-    if (vis === visStart && rawStart === -1) rawStart = i;
-    if (vis === visEnd) {
-      rawEnd = i;
-      break;
-    }
     if (raw[i] === '&') {
       const semi = raw.indexOf(';', i + 1);
-      if (semi > i && semi - i <= 10 && /^&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);$/.test(raw.slice(i, semi + 1))) {
-        i = semi + 1;
-        vis += 1;
-        continue;
+      if (semi > i && semi - i <= 12) {
+        const ent = raw.slice(i, semi + 1);
+        if (ENTITY_RE.test(ent)) {
+          units.push({ rawStart: i, rawEnd: semi + 1, token: ent });
+          i = semi + 1;
+          continue;
+        }
       }
     }
+    const code = raw.charCodeAt(i);
+    if (isHighSurrogate(code) && i + 1 < raw.length && isLowSurrogate(raw.charCodeAt(i + 1))) {
+      units.push({ rawStart: i, rawEnd: i + 2, token: raw.slice(i, i + 2) });
+      i += 2;
+      continue;
+    }
+    units.push({ rawStart: i, rawEnd: i + 1, token: raw[i]! });
     i += 1;
-    vis += 1;
   }
-  if (rawStart === -1) return '';
-  return raw.slice(rawStart, rawEnd);
+  return units;
 }
 
-/**
- * Injects tail-only `.th-stream-chunk` opacity-fade spans and/or the inline breathing
- * `.th-stream-tail-dot` into the active tail prose block's rendered HTML.
- *
- * Skips `<pre>`, `<svg>`, `<math>`, `.katex`, `.mention-chip`, `.md-link-chip`, and `<button>`
- * subtrees, never splits HTML entities, and synchronizes `animation-delay` negatively to
- * `revealedAt - nowMs` so consecutive streaming frames never blink back to opacity 0.
- */
-export function annotateStreamingTailHtml(
-  html: string,
-  trail: readonly StreamingRevealChunk[],
-  nowMs: number,
-  options: { fadeMs: number; dotState: 'live' | 'exiting' | 'hidden' },
-): string {
-  if (!html) return html;
-  const reach = streamingTrailReach(trail);
-  const wantDot = options.dotState !== 'hidden';
-  if (reach <= 0 && !wantDot) return html;
-
+function collectAnimatableTextRuns(html: string): HtmlTextRun[] {
   const runs: HtmlTextRun[] = [];
   const skipDepthStack: boolean[] = [];
   let skipCount = 0;
@@ -140,7 +149,7 @@ export function annotateStreamingTailHtml(
     if (tagStart > cursor && skipCount === 0) {
       const raw = html.slice(cursor, tagStart);
       if (raw.length > 0 && raw.trim().length > 0) {
-        runs.push({ start: cursor, end: tagStart, raw, visibleLen: decodeHtmlEntityLength(raw) });
+        runs.push({ start: cursor, end: tagStart, raw, units: tokenizeHtmlTextUnits(raw) });
       }
     }
 
@@ -165,10 +174,70 @@ export function annotateStreamingTailHtml(
   if (cursor < html.length && skipCount === 0) {
     const raw = html.slice(cursor);
     if (raw.length > 0 && raw.trim().length > 0) {
-      runs.push({ start: cursor, end: html.length, raw, visibleLen: decodeHtmlEntityLength(raw) });
+      runs.push({ start: cursor, end: html.length, raw, units: tokenizeHtmlTextUnits(raw) });
     }
   }
+  return runs;
+}
 
+/**
+ * Extracts the ordered list of atomic visible units from animatable HTML text runs
+ * so callers can diff visible growth directly (immune to hidden Markdown syntax lengths
+ * like long URLs or formatting delimiters).
+ */
+export function extractHtmlVisibleUnits(html: string): string[] {
+  if (!html) return [];
+  const runs = collectAnimatableTextRuns(html);
+  const tokens: string[] = [];
+  for (let i = 0; i < runs.length; i += 1) {
+    const units = runs[i]!.units;
+    for (let u = 0; u < units.length; u += 1) {
+      tokens.push(units[u]!.token);
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Finds the safest insertion offset for `.th-stream-tail-dot`: immediately after any
+ * trailing inline closing tags (`</a>`, `</code>`, `</strong>`, etc.) following `anchorEnd`
+ * so the dot stays on the last line inside the block tag (`</p>`, `</li>`, `</h*>`)
+ * without inheriting link underlines or inline code pill styling.
+ */
+function findTailDotInsertOffset(html: string, anchorEnd: number): number {
+  let pos = anchorEnd;
+  const closeTagRe = /^<\/([a-zA-Z][a-zA-Z0-9-]*)>/;
+  while (pos < html.length) {
+    const m = closeTagRe.exec(html.slice(pos));
+    if (!m) break;
+    const tag = m[1]!.toLowerCase();
+    if (!INLINE_CLOSING_TAGS.has(tag)) break;
+    pos += m[0].length;
+  }
+  return pos;
+}
+
+/**
+ * Injects tail-only `.th-stream-chunk` opacity-fade spans and/or the inline breathing
+ * `.th-stream-tail-dot` into the active tail prose block's rendered HTML.
+ *
+ * Expects `trail` chunk lengths measured in **visible atomic units** (matching
+ * `extractHtmlVisibleUnits`), skips `<pre>`, `<svg>`, `<math>`, `.katex`, `.mention-chip`,
+ * `.md-link-chip`, and `<button>` subtrees, never splits HTML entities or UTF-16 surrogate
+ * pairs, and places the tail dot outside inline closing tags.
+ */
+export function annotateStreamingTailHtml(
+  html: string,
+  trail: readonly StreamingRevealChunk[],
+  nowMs: number,
+  options: { fadeMs: number; dotState: 'live' | 'exiting' | 'hidden' },
+): string {
+  if (!html) return html;
+  const reach = streamingTrailReach(trail);
+  const wantDot = options.dotState !== 'hidden';
+  if (reach <= 0 && !wantDot) return html;
+
+  const runs = collectAnimatableTextRuns(html);
   const dotHtml = wantDot
     ? `<span class="th-stream-tail-dot${options.dotState === 'exiting' ? ' is-exiting' : ''}" aria-hidden="true"></span>`
     : '';
@@ -183,54 +252,78 @@ export function annotateStreamingTailHtml(
     return `${html}${dotHtml}`;
   }
 
-  // Build surgical replacements from the end backwards for runs intersecting the active trail.
+  // Build surgical replacements from the end backwards in atomic visible-unit space.
   const replacements = new Map<number, string>();
   let remainingAfter = 0;
   for (let i = runs.length - 1; i >= 0; i -= 1) {
     const run = runs[i]!;
-    const isLastRun = i === runs.length - 1;
+    const unitCount = run.units.length;
     const intersectsTrail = reach > 0 && remainingAfter < reach;
-    if (!intersectsTrail && !(isLastRun && wantDot)) {
-      remainingAfter += run.visibleLen;
+    if (!intersectsTrail) {
+      remainingAfter += unitCount;
       continue;
     }
 
-    if (intersectsTrail) {
-      // Represent visible characters with placeholders matching length so `splitStreamingTrail`
-      // computes exact chunk boundaries, then map back to entity-safe raw HTML slices.
-      const dummyVisible = 'x'.repeat(run.visibleLen);
-      const split = splitStreamingTrail(dummyVisible, trail, remainingAfter);
-      let visOffset = split.prefix.length;
-      let built = sliceRawHtmlText(run.raw, 0, visOffset);
-      for (let c = 0; c < split.chunks.length; c += 1) {
-        const chunk = split.chunks[c]!;
-        const chunkRaw = sliceRawHtmlText(run.raw, visOffset, visOffset + chunk.text.length);
-        visOffset += chunk.text.length;
-        if (!chunkRaw) continue;
-        const delayMs = Math.max(-options.fadeMs, Math.min(0, Math.round(chunk.revealedAt - nowMs)));
-        built += `<span class="th-stream-chunk" style="animation-delay:${delayMs}ms">${chunkRaw}</span>`;
+    // Walk `trail` backwards to slice atomic unit ranges for this run.
+    const chunks: Array<{ startUnit: number; endUnit: number; revealedAt: number }> = [];
+    let endUnit = unitCount;
+    let skip = remainingAfter;
+    for (let t = trail.length - 1; t >= 0 && endUnit > 0; t -= 1) {
+      const step = trail[t]!;
+      if (step.length <= 0) continue;
+      if (skip >= step.length) {
+        skip -= step.length;
+        continue;
       }
-      if (isLastRun && wantDot) built += dotHtml;
-      replacements.set(i, built);
-    } else if (isLastRun && wantDot) {
-      replacements.set(i, `${run.raw}${dotHtml}`);
+      const take = step.length - skip;
+      skip = 0;
+      const startUnit = Math.max(0, endUnit - take);
+      if (startUnit >= endUnit) continue;
+      chunks.unshift({ startUnit, endUnit, revealedAt: step.revealedAt });
+      endUnit = startUnit;
     }
 
-    remainingAfter += run.visibleLen;
+    let built = endUnit > 0 ? run.raw.slice(0, run.units[endUnit - 1]!.rawEnd) : '';
+    for (let c = 0; c < chunks.length; c += 1) {
+      const chunk = chunks[c]!;
+      const rawStart = run.units[chunk.startUnit]!.rawStart;
+      const rawEnd = run.units[chunk.endUnit - 1]!.rawEnd;
+      const chunkRaw = run.raw.slice(rawStart, rawEnd);
+      if (!chunkRaw) continue;
+      const delayMs = Math.max(-options.fadeMs, Math.min(0, Math.round(chunk.revealedAt - nowMs)));
+      built += `<span class="th-stream-chunk" style="animation-delay:${delayMs}ms">${chunkRaw}</span>`;
+    }
+    replacements.set(i, built);
+    remainingAfter += unitCount;
   }
 
-  if (replacements.size === 0) return html;
+  const lastRun = runs[runs.length - 1]!;
+  const dotInsertOffset = wantDot ? findTailDotInsertOffset(html, lastRun.end) : -1;
 
   let out = '';
   let lastPos = 0;
+  let dotInserted = false;
   for (let i = 0; i < runs.length; i += 1) {
     const replacement = replacements.get(i);
     if (replacement === undefined) continue;
     const run = runs[i]!;
-    out += html.slice(lastPos, run.start);
+    if (wantDot && !dotInserted && dotInsertOffset >= lastPos && dotInsertOffset <= run.start) {
+      out += html.slice(lastPos, dotInsertOffset);
+      out += dotHtml;
+      out += html.slice(dotInsertOffset, run.start);
+      dotInserted = true;
+    } else {
+      out += html.slice(lastPos, run.start);
+    }
     out += replacement;
     lastPos = run.end;
   }
-  out += html.slice(lastPos);
+  if (wantDot && !dotInserted && dotInsertOffset >= lastPos) {
+    out += html.slice(lastPos, dotInsertOffset);
+    out += dotHtml;
+    out += html.slice(dotInsertOffset);
+  } else {
+    out += html.slice(lastPos);
+  }
   return out;
 }

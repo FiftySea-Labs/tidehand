@@ -3,7 +3,11 @@ import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEventLoopDelayMonitor } from './event-loop-monitor';
-import { mapLocalRuntimeRunEvent, type LocalRuntimeRunEvent } from './host/local-run-event';
+import {
+  dispatchLocalRuntimeRunEvent,
+  forwardBotChannelRunActivity,
+  type LocalRuntimeRunEvent,
+} from './host/local-run-event';
 import {
   HostError,
   type Data,
@@ -736,27 +740,10 @@ export function createCoreHost(
 
   runtime.onUsageChange((runId) => remoteEventBus.emitRunUsage(runId));
   runtime.onEvent((event, run) => {
-    if (run.request.executor.kind === 'bot' && typeof run.request.target.sessionId === 'string') {
-      if (
-        (event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
-        run.request.origin?.kind === 'channel' &&
-        run.request.origin?.delegationWakeup === true
-      ) {
-        channels.trackWakeupRun(run.request.target.sessionId, run.id);
-      } else if (
-        ((event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
-          run.request.origin?.kind !== 'channel') ||
-        event.type === 'steer_injected'
-      ) {
-        channels.notifyNonImSessionActivity(run.request.target.sessionId);
-      }
-    }
+    forwardBotChannelRunActivity(event, run, channels);
     channels.onRunEvent(event, run);
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
-    if (adapters.onLocalRunEvent) {
-      const localEvent = mapLocalRuntimeRunEvent(event, run);
-      if (localEvent) adapters.onLocalRunEvent(localEvent);
-    }
+    dispatchLocalRuntimeRunEvent(event, run, adapters.onLocalRunEvent);
     if (run.request.trigger === 'group_message') {
       if (run.request.target.groupChatId && shouldEmitGroupSessionsChangedForRunEvent(run, event.type)) {
         remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);

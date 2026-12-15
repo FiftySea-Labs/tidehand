@@ -23,7 +23,9 @@ export function MarkdownTableBlock(props: {
   isStreamingTail?: boolean;
 }) {
   const { t } = usePreferences();
-  const [entering, setEntering] = createSignal(untrack(() => Boolean(props.entering)));
+  const reducedMotion = typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce';
+  const [entering, setEntering] = createSignal(untrack(() => Boolean(props.entering) && !reducedMotion));
+  const initialRowCount = untrack(() => (props.entering || props.isStreamingTail ? 0 : props.rows.length));
   const [copiedKind, setCopiedKind] = createSignal<'csv' | 'md' | null>(null);
   const [expanded, setExpanded] = createSignal(false);
   const [fadeLeft, setFadeLeft] = createSignal(false);
@@ -104,8 +106,12 @@ export function MarkdownTableBlock(props: {
       </thead>
       <tbody>
         <For each={props.rows}>
-          {(row) => (
-            <tr>
+          {(row, rIdx) => (
+            <tr
+              class={{
+                'is-stream-row-entering': Boolean(props.isStreamingTail && !reducedMotion && rIdx() >= initialRowCount),
+              }}
+            >
               <For each={props.headers}>
                 {(_, cIdx) => (
                   <td

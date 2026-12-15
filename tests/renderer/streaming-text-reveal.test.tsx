@@ -102,4 +102,59 @@ describe('Desktop streaming text reveal & incremental block stability', () => {
     expect(second[0]).toBe(first[0]);
     expect(second[1]).not.toBe(first[1]);
   });
+
+  it('annotateStreamingTailHtml never splits UTF-16 surrogate pairs and places tail dot outside inline links', () => {
+    const emojiHtml = '<p>Hi 🚀</p>';
+    const annotatedEmoji = annotateStreamingTailHtml(emojiHtml, [{ id: 1, length: 1, revealedAt: 100 }], 100, {
+      fadeMs: 220,
+      dotState: 'live',
+    });
+    expect(annotatedEmoji).toContain('<span class="th-stream-chunk" style="animation-delay:0ms">🚀</span>');
+    // Ensure zero lone UTF-16 surrogates exist anywhere in the output.
+    const hasLoneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+      annotatedEmoji,
+    );
+    expect(hasLoneSurrogate).toBe(false);
+
+    const linkHtml = '<p>See <a href="https://example.com/guide">Docs</a></p>';
+    const annotatedLink = annotateStreamingTailHtml(linkHtml, [{ id: 1, length: 4, revealedAt: 100 }], 100, {
+      fadeMs: 220,
+      dotState: 'live',
+    });
+    expect(annotatedLink).toContain('</a><span class="th-stream-tail-dot" aria-hidden="true"></span></p>');
+  });
+
+  it('does not re-fade already settled prose when a long markdown link finishes streaming', async () => {
+    vi.useFakeTimers();
+    const settledPrefix = 'Already settled sentence from 3s ago. ';
+    const [text, setText] = createSignal(settledPrefix);
+    const view = renderWithProviders(() => <MarkdownContent text={text()} streaming />, { language: 'en' });
+    try {
+      await vi.advanceTimersByTimeAsync(400);
+      // Append a long-URL link whose raw Markdown length (53) exceeds visible text length (4).
+      setText(`${settledPrefix}[Docs](https://very-long-url.example.com/guide/intro)`);
+      await vi.advanceTimersByTimeAsync(350);
+
+      const chunks = Array.from(view.container.querySelectorAll('.th-stream-chunk')).map((el) => el.textContent ?? '');
+      // Already settled prefix must never be re-wrapped in `.th-stream-chunk`.
+      expect(chunks.join('')).not.toContain('Already settled');
+      // Tail dot must sit outside `<a>`.
+      const linkEl = view.container.querySelector('a');
+      expect(linkEl?.querySelector('.th-stream-tail-dot')).toBeNull();
+      expect(view.container.querySelector('.th-stream-tail-dot')).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('does not replay entrance animations when mounting into an existing long active stream (>240 chars)', async () => {
+    const longExisting = `${'Existing streamed content already visible before switching sessions. '.repeat(5)}\n\nSecond paragraph.`;
+    const view = renderWithProviders(() => <MarkdownContent text={longExisting} streaming />, { language: 'en' });
+    try {
+      await flushUi();
+      expect(view.container.querySelector('.is-stream-entering')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
 });
