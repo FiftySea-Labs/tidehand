@@ -8,9 +8,11 @@ import type {
   ChannelBotIdentity,
   ChannelDriver,
   ChannelDriverCallbacks,
+  ChannelReactionKind,
   DownloadedInboundMediaResult,
   InboundChannelMediaRef,
   OutboundChannelMedia,
+  ProgressPostHandle,
 } from './types';
 
 export const TELEGRAM_MEDIA_MAX_INBOUND_BYTES = 20 * 1024 * 1024;
@@ -304,13 +306,23 @@ async function readBoundedResponseBytes(
   return { ok: true, bytes: Buffer.concat(chunks, total) };
 }
 
+const TELEGRAM_REACTION_EMOJIS: Readonly<Record<ChannelReactionKind, string>> = {
+  seen: '👀',
+  done: '👍',
+  stopped: '🛑',
+  failed: '😢',
+};
+
 /**
  * Pure-local Telegram Bot API long-polling driver with zero external SDK
  * dependencies. Supports 15s getMe handshake, 429 retry_after backoff,
- * 409 conflict detection, bidirectional photo/file media, and inline
- * keyboard approval buttons.
+ * 409 conflict detection, bidirectional photo/file media, streaming progress
+ * edits with Stop buttons, reactions, and inline keyboard approval buttons.
  */
 export class TelegramChannelDriver implements ChannelDriver {
+  readonly supportsStreamingEdit = true;
+  readonly supportsStopButton = true;
+  readonly supportsReactions = true;
   readonly maxOutboundMediaBytes = TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES;
   private readonly apiBaseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -365,7 +377,10 @@ export class TelegramChannelDriver implements ChannelDriver {
       if (code === 400 && typeof parsed.description === 'string' && /file is too big/iu.test(parsed.description)) {
         throw new HostError('TELEGRAM_MEDIA_TOO_LARGE');
       }
-      throw new HostError('CHANNEL_API_ERROR', { status: code });
+      throw new HostError('CHANNEL_API_ERROR', {
+        status: code,
+        ...(typeof parsed.description === 'string' ? { description: parsed.description } : {}),
+      });
     }
     return parsed.result as T;
   }
@@ -507,9 +522,40 @@ export class TelegramChannelDriver implements ChannelDriver {
     if (update.callback_query) {
       const cq = update.callback_query;
       const raw = cq.data ?? '';
+      const stopMatch = /^stop:([A-Za-z0-9_-]{8,128})$/.exec(raw);
+      if (stopMatch && cq.message) {
+        let answered = false;
+        const answerOnce = async (text?: string, showAlert = false) => {
+          if (answered) return;
+          answered = true;
+          await this.apiCall('answerCallbackQuery', {
+            callback_query_id: cq.id,
+            ...(text ? { text } : {}),
+            ...(showAlert ? { show_alert: true } : {}),
+          }).catch(() => {
+            // Best-effort callback query acknowledgment.
+          });
+        };
+        if (this.callbacks?.onStopAction) {
+          await this.callbacks.onStopAction({
+            channelId: this.channelId,
+            platform: 'telegram',
+            stopToken: stopMatch[1]!,
+            operatorUserId: String(cq.from.id),
+            chatId: String(cq.message.chat.id),
+            messageId: String(cq.message.message_id),
+            threadId: cq.message.message_thread_id !== undefined ? String(cq.message.message_thread_id) : undefined,
+            respondEphemeral: (msg) => answerOnce(msg, true),
+          });
+        }
+        await answerOnce();
+        return;
+      }
       const match = /^(allow_session|allow|deny):([A-Za-z0-9_-]+)$/.exec(raw);
       void this.apiCall('answerCallbackQuery', { callback_query_id: cq.id, text: match ? 'Received' : '' }).catch(
-        () => {},
+        () => {
+          // Best-effort callback query acknowledgment.
+        },
       );
       if (match && cq.message) {
         const isSession = match[1] === 'allow_session';
@@ -827,6 +873,81 @@ export class TelegramChannelDriver implements ChannelDriver {
       chat_id: chatId,
       message_id: Number(messageId),
       text: `[Approval ${label}]`,
-    }).catch(() => {});
+    }).catch(() => {
+      // Best-effort approval card cleanup.
+    });
+  }
+
+  async createProgressPost(
+    chatId: string,
+    text: string,
+    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+  ): Promise<ProgressPostHandle> {
+    const numericThreadId = parseNumericId(options?.threadId);
+    const numericReplyId = parseNumericId(options?.replyToMessageId);
+    const res = await this.apiCall<{ message_id: number }>('sendMessage', {
+      chat_id: chatId,
+      text: (text || 'Working…').slice(0, MAX_MESSAGE_LEN),
+      ...(numericThreadId !== undefined ? { message_thread_id: numericThreadId } : {}),
+      ...(numericReplyId !== undefined ? { reply_to_message_id: numericReplyId } : {}),
+      ...(options?.stopToken
+        ? {
+            reply_markup: {
+              inline_keyboard: [[{ text: 'Stop', callback_data: `stop:${options.stopToken}` }]],
+            },
+          }
+        : {}),
+    });
+    return { messageId: String(res.message_id) };
+  }
+
+  async updateProgressPost(
+    chatId: string,
+    handle: ProgressPostHandle,
+    text: string,
+    options?: { stopToken?: string; final?: boolean },
+  ): Promise<void> {
+    const numericMessageId = parseNumericId(handle.messageId);
+    if (numericMessageId === undefined) return;
+    try {
+      await this.apiCall('editMessageText', {
+        chat_id: chatId,
+        message_id: numericMessageId,
+        text: (text || 'Done.').slice(0, MAX_MESSAGE_LEN),
+        reply_markup:
+          options?.stopToken && !options?.final
+            ? { inline_keyboard: [[{ text: 'Stop', callback_data: `stop:${options.stopToken}` }]] }
+            : { inline_keyboard: [] },
+      });
+    } catch (error) {
+      const desc =
+        error instanceof HostError && typeof error.details?.description === 'string' ? error.details.description : '';
+      if (/message is not modified/iu.test(desc)) return;
+      throw error;
+    }
+  }
+
+  async addReaction(chatId: string, messageId: string, kind: ChannelReactionKind): Promise<void> {
+    const numericMessageId = parseNumericId(messageId);
+    if (numericMessageId === undefined) return;
+    await this.apiCall('setMessageReaction', {
+      chat_id: chatId,
+      message_id: numericMessageId,
+      reaction: [{ type: 'emoji', emoji: TELEGRAM_REACTION_EMOJIS[kind] }],
+    }).catch(() => {
+      // Best-effort reaction update; some Telegram chats disallow bot reactions.
+    });
+  }
+
+  async removeReaction(chatId: string, messageId: string, _kind: 'seen'): Promise<void> {
+    const numericMessageId = parseNumericId(messageId);
+    if (numericMessageId === undefined) return;
+    await this.apiCall('setMessageReaction', {
+      chat_id: chatId,
+      message_id: numericMessageId,
+      reaction: [],
+    }).catch(() => {
+      // Best-effort reaction removal.
+    });
   }
 }

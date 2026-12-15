@@ -10,10 +10,12 @@ import type {
   ChannelBotIdentity,
   ChannelDriver,
   ChannelDriverCallbacks,
+  ChannelReactionKind,
   DownloadedInboundMediaResult,
   FeishuDomainKind,
   InboundChannelMediaRef,
   OutboundChannelMedia,
+  ProgressPostHandle,
 } from './types';
 
 export const FEISHU_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
@@ -337,15 +339,52 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
   });
 }
 
+function buildFeishuProgressCardJson(text: string, stopToken?: string): string {
+  const elements: unknown[] = [
+    {
+      tag: 'markdown',
+      content: text || 'Working…',
+    },
+  ];
+  if (stopToken) {
+    elements.push({
+      tag: 'action',
+      actions: [
+        {
+          tag: 'button',
+          text: { tag: 'plain_text', content: 'Stop' },
+          type: 'danger',
+          value: { kind: 'tidehand_stop', stopToken },
+        },
+      ],
+    });
+  }
+  return JSON.stringify({
+    config: { wide_screen_mode: true },
+    elements,
+  });
+}
+
+const FEISHU_REACTION_EMOJIS: Readonly<Record<ChannelReactionKind, string>> = {
+  seen: 'Typing',
+  done: 'DONE',
+  stopped: 'NO',
+  failed: 'CrossMark',
+};
+
 /**
  * Pure-local Feishu / Lark WebSocket long-connection driver backed by the
  * official `@larksuiteoapi/node-sdk` WSClient (no public webhook server needed).
  */
 export class FeishuChannelDriver implements ChannelDriver {
+  readonly supportsStreamingEdit = true;
+  readonly supportsStopButton = true;
+  readonly supportsReactions = true;
   readonly maxOutboundMediaBytes = FEISHU_MEDIA_MAX_BYTES;
   private readonly retry: ConnectionRetry;
   private readonly mediaDownloadTimeoutMs: number;
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
+  private readonly reactionIds = new Map<string, string>();
   private readonly threadRoots = new Map<string, string>();
   private readonly options: FeishuDriverOptions;
   private client?: Lark.Client;
@@ -414,7 +453,34 @@ export class FeishuChannelDriver implements ChannelDriver {
         const event = data as FeishuCardEvent;
         const operatorId = event.operator?.open_id;
         const value = event.action?.value;
-        if (!operatorId || !value || value.kind !== 'tidehand_approval') return {};
+        if (!operatorId || !value) return {};
+        if (value.kind === 'tidehand_stop') {
+          const stopToken = typeof value.stopToken === 'string' ? value.stopToken.trim() : '';
+          if (!stopToken) return {};
+          let toastContent = 'Stop requested';
+          if (callbacks.onStopAction) {
+            await Promise.race([
+              Promise.resolve(
+                callbacks.onStopAction({
+                  channelId: this.channelId,
+                  platform: 'feishu',
+                  stopToken,
+                  operatorUserId: operatorId,
+                  chatId: event.context?.open_chat_id ?? '',
+                  messageId: event.context?.open_message_id,
+                  respondEphemeral: (msg) => {
+                    toastContent = msg;
+                  },
+                }),
+              ).catch(() => {
+                // Best-effort card stop callback handling.
+              }),
+              new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          }
+          return { toast: { type: 'info', content: toastContent } };
+        }
+        if (value.kind !== 'tidehand_approval') return {};
         const attentionId = typeof value.attentionId === 'string' ? value.attentionId : '';
         const decision = value.decision === 'allow' || value.decision === 'deny' ? value.decision : undefined;
         const rememberForSession = decision === 'allow' && value.rememberForSession === true;
@@ -670,6 +736,7 @@ export class FeishuChannelDriver implements ChannelDriver {
     }
     this.client = undefined;
     this.threadRoots.clear();
+    this.reactionIds.clear();
   }
 
   private async sendFeishuMessage(
@@ -910,5 +977,73 @@ export class FeishuChannelDriver implements ChannelDriver {
       })
       .catch(() => {});
     this.cardSpecs.delete(messageId);
+  }
+
+  async createProgressPost(
+    chatId: string,
+    text: string,
+    options?: { replyToMessageId?: string; threadId?: string; stopToken?: string },
+  ): Promise<ProgressPostHandle> {
+    const sent = await this.sendFeishuMessage(
+      chatId,
+      'interactive',
+      buildFeishuProgressCardJson(text, options?.stopToken),
+      options?.replyToMessageId,
+      options?.threadId,
+    );
+    return { messageId: sent.messageId };
+  }
+
+  async updateProgressPost(
+    _chatId: string,
+    handle: ProgressPostHandle,
+    text: string,
+    options?: { stopToken?: string; final?: boolean },
+  ): Promise<void> {
+    if (!this.client || !handle.messageId) return;
+    await this.client.im.v1.message.patch({
+      path: { message_id: handle.messageId },
+      data: {
+        content: buildFeishuProgressCardJson(text, options?.final ? undefined : options?.stopToken),
+      },
+    });
+  }
+
+  async addReaction(_chatId: string, messageId: string, kind: ChannelReactionKind): Promise<void> {
+    if (!this.client || !isSafeFeishuResourceId(messageId)) return;
+    const emojiType = FEISHU_REACTION_EMOJIS[kind];
+    try {
+      const res = (await this.client.request({
+        method: 'POST',
+        url: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+        data: { reaction_type: { emoji_type: emojiType } },
+      })) as { data?: { reaction_id?: string } } | null;
+      const reactionId = res?.data?.reaction_id;
+      if (reactionId) {
+        if (this.reactionIds.size >= 500) {
+          const oldest = this.reactionIds.keys().next().value;
+          if (oldest) this.reactionIds.delete(oldest);
+        }
+        this.reactionIds.set(`${messageId}:${kind}`, reactionId);
+      }
+    } catch {
+      // Best-effort reaction update; never fail inbound/outbound turns.
+    }
+  }
+
+  async removeReaction(_chatId: string, messageId: string, kind: 'seen'): Promise<void> {
+    if (!this.client || !isSafeFeishuResourceId(messageId)) return;
+    const key = `${messageId}:${kind}`;
+    const reactionId = this.reactionIds.get(key);
+    this.reactionIds.delete(key);
+    if (!reactionId || !isSafeFeishuResourceId(reactionId)) return;
+    try {
+      await this.client.request({
+        method: 'DELETE',
+        url: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(reactionId)}`,
+      });
+    } catch {
+      // Best-effort reaction removal.
+    }
   }
 }

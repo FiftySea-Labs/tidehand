@@ -2,15 +2,13 @@ import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { ChannelOutboundTarget } from '../domains/channel-outbound-tools';
-import { object } from '../domains/common';
-import {
-  DingTalkChannelDriver,
-  DiscordChannelDriver,
-  SlackChannelDriver,
-  WeComChannelDriver,
-} from './extended-drivers';
+import { object, optionalText, text } from '../domains/common';
+import { DINGTALK_MEDIA_MAX_BYTES, DingTalkChannelDriver } from './dingtalk';
+import { DISCORD_MEDIA_MAX_OUTBOUND_BYTES, DiscordChannelDriver } from './discord';
 import { FEISHU_MEDIA_MAX_BYTES, FeishuChannelDriver } from './feishu';
+import { SLACK_MEDIA_MAX_BYTES, SlackChannelDriver } from './slack';
 import { TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES, TelegramChannelDriver } from './telegram';
+import { WECOM_MEDIA_MAX_BYTES, WeComChannelDriver } from './wecom';
 import {
   type ChannelDriver,
   type ChannelPlatform,
@@ -148,6 +146,8 @@ export interface ApprovalCardBinding extends Item {
 
 export interface ChannelDriverFactoryOptions {
   mediaCacheRoot?: string;
+  progressDebounceMs?: number;
+  progressThrottleMs?: Partial<Record<ChannelPlatform, number>>;
   weixinFetchImpl?: IlinkFetchLike;
   weixinQrPollTimeoutMs?: number;
   weixinPollTimeoutMs?: number;
@@ -155,6 +155,60 @@ export interface ChannelDriverFactoryOptions {
   weixinChunkPaceMs?: number;
   weixinIdlePollDelayMs?: number;
   weixinRenderQrDataUrl?: (url: string) => Promise<string>;
+}
+
+/**
+ * Validates and normalizes platform-specific channel credentials while preserving
+ * backward compatibility with legacy DingTalk/WeCom webhook configurations.
+ */
+export function parseChannelCredentials(platform: ChannelPlatform, raw: unknown): Record<string, string> {
+  const creds = object(raw, 'credentials');
+  const cleaned: Record<string, string> = {};
+  if (platform === 'feishu') {
+    cleaned.appId = text(creds.appId, 'appId', 200).trim();
+    cleaned.appSecret = text(creds.appSecret, 'appSecret', 400).trim();
+  } else if (platform === 'dingtalk') {
+    const clientId = optionalText(creds.clientId, 'clientId', 200)?.trim();
+    const clientSecret = optionalText(creds.clientSecret, 'clientSecret', 400)?.trim();
+    const webhookUrl = optionalText(creds.webhookUrl, 'webhookUrl', 1000)?.trim();
+    if (clientId || clientSecret) {
+      cleaned.clientId = text(creds.clientId, 'clientId', 200).trim();
+      cleaned.clientSecret = text(creds.clientSecret, 'clientSecret', 400).trim();
+    } else if (webhookUrl) {
+      cleaned.webhookUrl = webhookUrl;
+      const secretVal = optionalText(creds.secret, 'secret', 400);
+      if (secretVal) cleaned.secret = secretVal.trim();
+    } else {
+      throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
+    }
+  } else if (platform === 'wecom') {
+    const botId = optionalText(creds.botId, 'botId', 200)?.trim();
+    const secret = optionalText(creds.secret, 'secret', 400)?.trim();
+    const webhookUrl = optionalText(creds.webhookUrl, 'webhookUrl', 1000)?.trim();
+    if (botId || secret) {
+      cleaned.botId = text(creds.botId, 'botId', 200).trim();
+      cleaned.secret = text(creds.secret, 'secret', 400).trim();
+    } else if (webhookUrl) {
+      cleaned.webhookUrl = webhookUrl;
+    } else {
+      throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
+    }
+  } else if (platform === 'weixin') {
+    cleaned.botToken = text(creds.botToken, 'botToken', 600).trim();
+    const ilinkBotId = optionalText(creds.ilinkBotId, 'ilinkBotId', 200);
+    if (ilinkBotId) cleaned.ilinkBotId = ilinkBotId.trim();
+  } else if (platform === 'slack') {
+    cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
+    const appToken = optionalText(creds.appToken, 'appToken', 400);
+    if (appToken) cleaned.appToken = appToken.trim();
+    const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
+    if (signingSecret) cleaned.signingSecret = signingSecret.trim();
+  } else {
+    cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
+    const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
+    if (signingSecret) cleaned.signingSecret = signingSecret.trim();
+  }
+  return cleaned;
 }
 
 export const SUPPORTED_CHANNEL_PLATFORMS = new Set<ChannelPlatform>([
@@ -309,6 +363,10 @@ export function resolveOutboundMediaLimitBytes(platform: ChannelPlatform, driver
   if (platform === 'weixin') return WEIXIN_MEDIA_MAX_BYTES;
   if (platform === 'feishu') return FEISHU_MEDIA_MAX_BYTES;
   if (platform === 'telegram') return TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES;
+  if (platform === 'slack') return SLACK_MEDIA_MAX_BYTES;
+  if (platform === 'discord') return DISCORD_MEDIA_MAX_OUTBOUND_BYTES;
+  if (platform === 'dingtalk') return DINGTALK_MEDIA_MAX_BYTES;
+  if (platform === 'wecom') return WECOM_MEDIA_MAX_BYTES;
   return undefined;
 }
 
@@ -323,6 +381,18 @@ export function formatPlatformMediaLimitLabel(platform: ChannelPlatform, limitBy
   if (platform === 'telegram') {
     return mb ? `Telegram's ${mb} MB file limit` : "Telegram's file size limit";
   }
+  if (platform === 'slack') {
+    return mb ? `Slack's ${mb} MB file limit` : "Slack's file size limit";
+  }
+  if (platform === 'discord') {
+    return mb ? `Discord's ${mb} MB file limit` : "Discord's file size limit";
+  }
+  if (platform === 'dingtalk') {
+    return mb ? `DingTalk's ${mb} MB file limit` : "DingTalk's file size limit";
+  }
+  if (platform === 'wecom') {
+    return mb ? `WeCom's ${mb} MB file limit` : "WeCom's file size limit";
+  }
   return mb ? `the ${mb} MB file limit` : 'the file size limit';
 }
 
@@ -330,13 +400,23 @@ export function formatInboundMediaFailureNotice(failedMediaCodes: readonly strin
   const isTooLarge =
     failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') ||
     failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE') ||
-    failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE');
+    failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('SLACK_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('DISCORD_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('DINGTALK_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('WECOM_MEDIA_TOO_LARGE');
+  const is20Mb =
+    failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('SLACK_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('DISCORD_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('DINGTALK_MEDIA_TOO_LARGE') ||
+    failedMediaCodes.includes('WECOM_MEDIA_TOO_LARGE');
   if (partial) {
     if (!isTooLarge) return 'Note: one or more attached files failed verification and were skipped.';
     if (failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')) {
       return 'Note: one or more attached files exceeded the 5 MB limit and were skipped.';
     }
-    if (failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE')) {
+    if (is20Mb) {
       return 'Note: one or more attached files exceeded the 20 MB limit and were skipped.';
     }
     return 'Note: one or more attached files exceeded the size limit and were skipped.';
@@ -345,7 +425,7 @@ export function formatInboundMediaFailureNotice(failedMediaCodes: readonly strin
     if (failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')) {
       return 'That image or file exceeds the 5 MB limit and could not be received.';
     }
-    if (failedMediaCodes.includes('TELEGRAM_MEDIA_TOO_LARGE')) {
+    if (is20Mb) {
       return 'That image or file exceeds the 20 MB limit and could not be received.';
     }
     return 'That image or file exceeds the size limit and could not be received.';
