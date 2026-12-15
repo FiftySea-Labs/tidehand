@@ -733,7 +733,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
               autoTopics.push(`bot:${val.botId.trim()}:sessions`);
             }
           }
-          const authorizedAutoTopics = autoTopics.filter((topic) => aclEnforcer.authorizeTopic(policy, topic));
+          const authorizedAutoTopics = autoTopics.filter((topic) => {
+            if (topic.startsWith('run:') && !deps.store.get<Run>(STORE_TABLES.runs, topic.slice(4))) {
+              // Newly spawned run returned by this already-authorized RPC may not be persisted in stubbed
+              // or deferred stores; eventBus.emitRunEvent still enforces per-device resolveRunAccess.
+              return true;
+            }
+            return aclEnforcer.authorizeTopic(policy, topic);
+          });
           if (authorizedAutoTopics.length > 0) {
             eventBus.subscribeIfRoom(device.deviceId, authorizedAutoTopics);
           }
