@@ -7,6 +7,7 @@ import {
   type QuietHoursConfig,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { isGlobalShortcutId, validateGlobalShortcutChord } from '../../shared/overlay';
 import {
   ALLOWED_SHORTCUT_IDS,
   DEFAULT_DESKTOP_BEHAVIOR,
@@ -61,6 +62,8 @@ export interface NotificationPlatformAdapter {
 export interface CoreSettingsHooks {
   loginItem?: LoginItemService;
   onBehaviorChange?: (behavior: DesktopBehavior) => void;
+  onShortcutsChange?: (shortcuts: ShortcutOverrides) => void;
+  onStatusIslandChange?: (enabled: boolean) => void;
   onLanguageChange?: (language: DesktopLanguage) => void;
   revealData?: (targetPath: string) => void;
   openLoginItemsSettings?: () => Promise<void> | void;
@@ -106,6 +109,7 @@ export function createCoreSettings(
         remoteChatContentEnabled:
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
         sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
+        statusIslandEnabled: stored?.behavior?.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -180,10 +184,18 @@ export function createCoreSettings(
       if (val === null) {
         next[key] = null;
       } else if (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 40) {
-        next[key] = val.trim();
+        const trimmed = val.trim();
+        if (isGlobalShortcutId(key)) {
+          const check = validateGlobalShortcutChord(trimmed);
+          if (!check.valid) {
+            throw new HostError('INVALID_INPUT', { shortcutId: key, reason: check.reason ?? 'invalid_format' });
+          }
+        }
+        next[key] = trimmed;
       }
     }
     store.put<Settings>('settings', { ...current, version: current.version + 1, shortcuts: next });
+    hooks.onShortcutsChange?.(next);
     return snapshot();
   }
 
@@ -210,13 +222,21 @@ export function createCoreSettings(
         typeof patch.sshEnabled === 'boolean'
           ? patch.sshEnabled
           : (currentBehavior.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled),
+      statusIslandEnabled:
+        typeof patch.statusIslandEnabled === 'boolean'
+          ? patch.statusIslandEnabled
+          : (currentBehavior.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled),
     };
+    const islandChanged = (currentBehavior.statusIslandEnabled ?? true) !== (nextBehavior.statusIslandEnabled ?? true);
     store.put<Settings>('settings', {
       ...current,
       version: current.version + 1,
       behavior: nextBehavior,
     });
     hooks.onBehaviorChange?.(nextBehavior);
+    if (islandChanged) {
+      hooks.onStatusIslandChange?.(nextBehavior.statusIslandEnabled !== false);
+    }
     return snapshot();
   }
 
@@ -314,6 +334,7 @@ export function createCoreSettings(
           remoteChatContentEnabled:
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
           sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,
+          statusIslandEnabled: typeof raw.statusIslandEnabled === 'boolean' ? raw.statusIslandEnabled : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );

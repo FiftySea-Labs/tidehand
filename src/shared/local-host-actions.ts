@@ -16,6 +16,8 @@ export const LOCAL_ALWAYS_PREFIXES = [
   'telemetry.',
   'dictation.',
   'settings.',
+  'shortcuts.',
+  'overlay.',
   'systemPermissions.',
   'loginItem.',
   'artifactSandbox.',

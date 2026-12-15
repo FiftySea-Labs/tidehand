@@ -9,13 +9,16 @@ export type AppShortcutId =
   | 'newItem'
   | 'findInChat'
   | 'switchHost'
-  | 'toggleTerminal';
+  | 'toggleTerminal'
+  | 'summonQuickDock'
+  | 'toggleStatusIsland';
 export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
   id: AppShortcutId;
   labelKey: DesktopStaticKey;
-  defaultChord: string;
+  defaultChord: string | null;
+  scope?: 'app' | 'global';
 }
 
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
@@ -27,6 +30,18 @@ export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'findInChat', labelKey: 'desktop.nav.shortcut.findInChat', defaultChord: 'Mod+F' },
   { id: 'switchHost', labelKey: 'desktop.nav.shortcut.switchHost', defaultChord: 'Mod+Shift+H' },
   { id: 'toggleTerminal', labelKey: 'desktop.nav.shortcut.toggleTerminal', defaultChord: 'Mod+`' },
+  {
+    id: 'summonQuickDock',
+    labelKey: 'desktop.nav.shortcut.summonQuickDock',
+    defaultChord: 'Mod+Shift+Space',
+    scope: 'global',
+  },
+  {
+    id: 'toggleStatusIsland',
+    labelKey: 'desktop.nav.shortcut.toggleStatusIsland',
+    defaultChord: null,
+    scope: 'global',
+  },
 ];
 
 const STORAGE_KEY = 'tidehand:shortcuts';
@@ -90,6 +105,7 @@ export function normalizeEventKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'a
     return null;
   }
   const code = event.code ?? '';
+  if (key === ' ' || code === 'Space') return 'Space';
   if (event.altKey || key === 'Dead' || (key.length === 1 && key.charCodeAt(0) > 127)) {
     if (/^Key([A-Z])$/.test(code)) return code.slice(3);
     if (/^Digit([0-9])$/.test(code)) return code.slice(5);

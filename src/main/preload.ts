@@ -1,10 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Data, TideHandBridge } from '../shared/host';
+import type { OverlayStateSnapshot } from '../shared/overlay';
 import type { PtyPushEvent } from '../shared/terminals';
 
 type ChangeEvent = Parameters<Parameters<TideHandBridge['subscribe']>[0]>[0];
 type ChangeListener = (event: ChangeEvent) => void;
 type PtyListener = (event: PtyPushEvent) => void;
+type OverlayListener = (state: OverlayStateSnapshot) => void;
 
 // Multiplex all renderer subscriptions over a single `ipcRenderer.on` channel
 // to avoid MaxListeners warnings and redundant IPC event fan-out.
@@ -12,6 +14,8 @@ const listeners = new Set<ChangeListener>();
 let ipcAttached = false;
 const ptyListeners = new Set<PtyListener>();
 let ptyIpcAttached = false;
+const overlayListeners = new Set<OverlayListener>();
+let overlayIpcAttached = false;
 
 function onHostChanged(_event: Electron.IpcRendererEvent, detail: ChangeEvent) {
   for (const listener of listeners) {
@@ -29,6 +33,16 @@ function onPtyData(_event: Electron.IpcRendererEvent, detail: PtyPushEvent) {
       listener(detail);
     } catch {
       // Isolate individual PTY listener errors.
+    }
+  }
+}
+
+function onOverlayState(_event: Electron.IpcRendererEvent, state: OverlayStateSnapshot) {
+  for (const listener of overlayListeners) {
+    try {
+      listener(state);
+    } catch {
+      // Isolate individual overlay listener errors.
     }
   }
 }
@@ -57,6 +71,20 @@ const bridge: TideHandBridge = {
       if (ptyListeners.size === 0 && ptyIpcAttached) {
         ipcRenderer.removeListener('tidehand:pty-data', onPtyData);
         ptyIpcAttached = false;
+      }
+    };
+  },
+  subscribeOverlay(listener) {
+    overlayListeners.add(listener);
+    if (!overlayIpcAttached) {
+      ipcRenderer.on('tidehand:overlay-state', onOverlayState);
+      overlayIpcAttached = true;
+    }
+    return () => {
+      overlayListeners.delete(listener);
+      if (overlayListeners.size === 0 && overlayIpcAttached) {
+        ipcRenderer.removeListener('tidehand:overlay-state', onOverlayState);
+        overlayIpcAttached = false;
       }
     };
   },

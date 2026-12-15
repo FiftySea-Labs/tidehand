@@ -194,6 +194,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
       keepRunningInBackground: boolean;
       preventSleepDuringRuns: boolean;
       remoteChatContentEnabled: boolean;
+      statusIslandEnabled: boolean;
     }>,
   ) {
     const current = data.data();
@@ -207,6 +208,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
             preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
             remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
             sshEnabled: current.behavior?.sshEnabled ?? true,
+            statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
             ...patch,
           },
         }),
@@ -409,6 +411,15 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   checked={settings().behavior?.remoteChatContentEnabled ?? false}
                   disabled={action.pending()}
                   onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
+                />
+              </div>
+              <div class="setting-row" data-setting-target="general.statusIsland">
+                <SwitchField
+                  label={t('desktop.settingsGeneral.statusIsland')}
+                  description={t('desktop.settingsGeneral.statusIslandDesc')}
+                  checked={settings().behavior?.statusIslandEnabled ?? true}
+                  disabled={action.pending()}
+                  onChange={(checked) => updateBehavior({ statusIslandEnabled: checked })}
                 />
               </div>
             </div>

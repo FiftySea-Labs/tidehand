@@ -20,6 +20,7 @@ export interface DesktopSettingsData {
     preventSleepDuringRuns: boolean;
     remoteChatContentEnabled?: boolean;
     sshEnabled?: boolean;
+    statusIslandEnabled?: boolean;
   };
   sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   shortcuts?: ShortcutOverrides;

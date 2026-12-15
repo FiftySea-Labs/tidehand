@@ -3,6 +3,12 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import type { SystemPermissionStatus } from '../../../shared/system-permissions';
 
+export interface DisplayNotchMetrics {
+  topInset: number;
+  leftInset?: number;
+  rightInset?: number;
+}
+
 export interface MacosNativePermissionsAddon {
   getNotificationStatus(): Promise<SystemPermissionStatus>;
   requestNotificationAccess(): Promise<SystemPermissionStatus>;
@@ -17,6 +23,7 @@ export interface MacosNativePermissionsAddon {
   requestScreenRecordingAccess(): boolean;
   getAccessibilityStatus(): SystemPermissionStatus;
   promptAccessibilityAccess(): boolean;
+  getDisplayNotchMetrics?(): DisplayNotchMetrics;
 }
 
 let cachedAddon: MacosNativePermissionsAddon | null | undefined;
@@ -124,4 +131,35 @@ export function loadMacosNativePermissionsAddon(): MacosNativePermissionsAddon |
 
 export function resetMacosNativePermissionsAddonCacheForTest(): void {
   cachedAddon = undefined;
+}
+
+/**
+ * Queries real macOS primary display `NSScreen.safeAreaInsets` when the native
+ * addon exposes `getDisplayNotchMetrics()`. Safely falls back to `{ topInset: 0 }`
+ * on non-macOS hosts or when the native addon has not been rebuilt yet.
+ */
+export function getDisplayNotchMetrics(): DisplayNotchMetrics {
+  if (process.platform !== 'darwin') {
+    return { topInset: 0 };
+  }
+  const addon = loadMacosNativePermissionsAddon();
+  if (!addon || typeof addon.getDisplayNotchMetrics !== 'function') {
+    return { topInset: 0 };
+  }
+  try {
+    const raw = addon.getDisplayNotchMetrics();
+    const topInset =
+      raw && typeof raw.topInset === 'number' && Number.isFinite(raw.topInset) && raw.topInset > 0 ? raw.topInset : 0;
+    const leftInset =
+      raw && typeof raw.leftInset === 'number' && Number.isFinite(raw.leftInset) && raw.leftInset > 0
+        ? raw.leftInset
+        : 0;
+    const rightInset =
+      raw && typeof raw.rightInset === 'number' && Number.isFinite(raw.rightInset) && raw.rightInset > 0
+        ? raw.rightInset
+        : 0;
+    return { topInset, leftInset, rightInset };
+  } catch {
+    return { topInset: 0 };
+  }
 }
