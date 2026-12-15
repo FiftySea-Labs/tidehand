@@ -110,7 +110,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     () => props.bot.id,
     () => props.sessionId,
   );
-  const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true);
+  const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true, {
+    // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
+    // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
+    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
+  });
   const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(
     'botTasks.list',
     () => (selected() ? { botId: props.bot.id, sessionId: selected(), includeTerminal: false } : undefined),
@@ -331,12 +335,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     activeHostId: () => remote.activeHost()?.hostId,
   });
 
+  const mergedBotRuns = createMemo(() => {
+    const liveOverlay = remoteLiveByRun();
+    const mergedSource = optimisticSend.mergeRuns(runs.data() ?? []);
+    return mergedSource.map((item) => mergeRemoteRunOverlay(item, liveOverlay[item.id]));
+  });
+
   const sessionRuns = createMemo(() => {
     const id = selected();
     if (!id) return [] as Run[];
-    const liveOverlay = remoteLiveByRun();
-    const mergedSource = optimisticSend.mergeRuns(runs.data() ?? []);
-    return mergedSource
+    return mergedBotRuns()
       .filter(
         (item) =>
           !isInternalProactiveReflectionRun(item) &&
@@ -344,7 +352,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           item.request.executor.id === props.bot.id &&
           item.request.target.sessionId === id,
       )
-      .map((item) => mergeRemoteRunOverlay(item, liveOverlay[item.id]))
       .sort((a, b) => b.createdAt - a.createdAt);
   });
 
@@ -1350,7 +1357,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 sessionId={secondarySessionId()!}
                 primarySessionId={selected()}
                 sessions={sessions.data() ?? []}
-                runs={runs.data() ?? []}
+                runs={mergedBotRuns()}
                 models={models.data()}
                 focused={focusedPane() === 'secondary'}
                 onFocus={() => setFocusedPane('secondary')}

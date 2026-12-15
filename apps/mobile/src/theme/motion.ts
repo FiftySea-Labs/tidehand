@@ -8,6 +8,8 @@ export const MOBILE_MOTION = {
   base: 220,
   enter: 260,
   exit: 140,
+  streamReveal: 150,
+  streamBlock: 180,
 } as const;
 
 export const MOBILE_EASE_OUT = Easing.bezier(0.22, 1, 0.36, 1);

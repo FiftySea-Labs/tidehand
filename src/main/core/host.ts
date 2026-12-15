@@ -3,6 +3,7 @@ import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEventLoopDelayMonitor } from './event-loop-monitor';
+import { mapLocalRuntimeRunEvent, type LocalRuntimeRunEvent } from './host/local-run-event';
 import {
   HostError,
   type Data,
@@ -147,6 +148,7 @@ export type CoreHostAdapters = {
   onStatusIslandChange?: (enabled: boolean) => void;
   onBotDeleted?: (botId: string) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
+  onLocalRunEvent?: (event: LocalRuntimeRunEvent) => void;
   updateBackend?: UpdateBackend;
   updateHooks?: {
     beforeInstall?: (targetVersion: string) => Promise<void>;
@@ -751,6 +753,10 @@ export function createCoreHost(
     }
     channels.onRunEvent(event, run);
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
+    if (adapters.onLocalRunEvent) {
+      const localEvent = mapLocalRuntimeRunEvent(event, run);
+      if (localEvent) adapters.onLocalRunEvent(localEvent);
+    }
     if (run.request.trigger === 'group_message') {
       if (run.request.target.groupChatId && shouldEmitGroupSessionsChangedForRunEvent(run, event.type)) {
         remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);

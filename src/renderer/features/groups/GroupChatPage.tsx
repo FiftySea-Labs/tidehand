@@ -123,6 +123,7 @@ export function GroupChatPage(props: {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
         : undefined,
     true,
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,

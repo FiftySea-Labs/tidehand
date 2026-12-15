@@ -109,7 +109,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       lastPersistedAt: number;
     }
   >();
-  const STREAM_DELTA_FLUSH_MS = 50;
+  const STREAM_DELTA_FLUSH_MS = 32;
   const STREAM_DB_CHECKPOINT_MS = 500;
   let domains: Domains;
   let models: Models;

@@ -21,6 +21,7 @@ import { buildBotMessageActions } from '../../features/bots/messageActionBarMode
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import type { MobileStreamingMode } from '../../features/bots/modelSelection';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
+import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
@@ -179,6 +180,14 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
         : msg.text,
     [isLiveRow, language, msg, rawAssistantText],
   );
+  const revealed = useStreamingReveal(
+    msg.role === 'assistant' ? displayText : '',
+    Boolean(msg.role === 'assistant' && isLiveRow),
+    {
+      reduceMotion: theme.reduceMotion,
+    },
+  );
+  const effectiveLiveVisual = isLiveRow || revealed.draining;
 
   const hasBotAndSession = Boolean(props.botId && props.sessionId);
   const { primary: assistantPrimaryActions } = useMemo(
@@ -427,15 +436,16 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                 </Pressable>
               </View>
             ) : null}
-            {displayText.trim() ? (
+            {revealed.text.trim() ? (
               <RichMessageContent
-                text={displayText}
+                text={revealed.text}
                 language={language}
-                selectable={!isLiveRow && !isShareSelecting}
+                streaming={revealed.revealing}
+                selectable={!effectiveLiveVisual && !isShareSelecting}
                 onResolveLocalImage={props.onResolveLocalImage}
                 onSubmitA2ui={props.onSubmitA2ui}
-                onRootLayout={!isLiveRow && props.trackOutline ? handleContentRootLayout : undefined}
-                onHeadingLayout={!isLiveRow && props.trackOutline ? handleHeadingLayout : undefined}
+                onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
+                onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
               />
             ) : null}
           </>

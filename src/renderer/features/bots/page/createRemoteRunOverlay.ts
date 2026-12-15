@@ -872,8 +872,15 @@ export function createRemoteTopicRunOverlay(params: {
     const rt = event.runtime as
       | { kind?: string; hostId?: string; seq?: number; type?: string; payload?: Record<string, unknown> }
       | undefined;
-    if (rt?.kind !== 'remote_run_event') return;
-    if (rt.hostId && rt.hostId !== params.activeHostId()) return;
+    const isRemoteEvent = rt?.kind === 'remote_run_event';
+    const isLocalEvent = rt?.kind === 'local_run_event';
+    if (!isRemoteEvent && !isLocalEvent) return;
+    if (isRemoteEvent) {
+      if (!params.isRemote()) return;
+      if (rt.hostId && rt.hostId !== params.activeHostId()) return;
+    } else if (params.isRemote()) {
+      return;
+    }
     const payload = rt.payload;
     const runId = typeof payload?.runId === 'string' ? payload.runId : '';
     if (!runId || !payload) return;

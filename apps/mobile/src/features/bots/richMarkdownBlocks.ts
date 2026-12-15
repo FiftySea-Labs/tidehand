@@ -355,3 +355,91 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
 
   return blocks;
 }
+
+/**
+ * Structural equality helper for parsed Mobile Markdown blocks so completed
+ * leading blocks retain exact object identity across streaming token updates.
+ */
+export function sameRichBlock(a: RichContentBlock, b: RichContentBlock): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'hr':
+      return true;
+    case 'paragraph':
+      return b.kind === 'paragraph' && a.text === b.text;
+    case 'heading':
+      return b.kind === 'heading' && a.level === b.level && a.text === b.text;
+    case 'blockquote':
+      return b.kind === 'blockquote' && a.text === b.text && a.depth === b.depth;
+    case 'code':
+      return b.kind === 'code' && a.language === b.language && a.code === b.code;
+    case 'mermaid':
+    case 'chart':
+      return b.kind === a.kind && a.code === b.code;
+    case 'svg':
+    case 'html':
+      return b.kind === a.kind && a.code === b.code && a.defaultView === b.defaultView;
+    case 'a2ui':
+      return b.kind === 'a2ui' && a.index === b.index && a.code === b.code;
+    case 'math':
+      return b.kind === 'math' && a.expression === b.expression;
+    case 'image':
+      return b.kind === 'image' && a.alt === b.alt && a.url === b.url && a.linkHref === b.linkHref;
+    case 'list': {
+      if (b.kind !== 'list' || a.ordered !== b.ordered || a.richItems.length !== b.richItems.length) return false;
+      for (let i = 0; i < a.richItems.length; i += 1) {
+        const ai = a.richItems[i]!;
+        const bi = b.richItems[i]!;
+        if (
+          ai.text !== bi.text ||
+          ai.depth !== bi.depth ||
+          ai.ordered !== bi.ordered ||
+          ai.index !== bi.index ||
+          ai.checked !== bi.checked
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case 'table': {
+      if (b.kind !== 'table' || a.headers.length !== b.headers.length || a.rows.length !== b.rows.length) {
+        return false;
+      }
+      for (let i = 0; i < a.headers.length; i += 1) {
+        if (a.headers[i] !== b.headers[i]) return false;
+      }
+      for (let r = 0; r < a.rows.length; r += 1) {
+        const ar = a.rows[r]!;
+        const br = b.rows[r]!;
+        if (ar.length !== br.length) return false;
+        for (let c = 0; c < ar.length; c += 1) {
+          if (ar[c] !== br[c]) return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+/**
+ * Reuses prior block references for unchanged leading blocks so `React.memo`
+ * block rows skip reconciliation entirely while tail text streams in.
+ */
+export function reconcileRichBlocks(
+  prev: readonly RichContentBlock[] | undefined,
+  next: RichContentBlock[],
+): RichContentBlock[] {
+  if (!prev || prev.length === 0) return next;
+  let allIdentical = prev.length === next.length;
+  const merged = next.map((block, idx) => {
+    const existing = prev[idx];
+    if (existing && sameRichBlock(existing, block)) {
+      return existing;
+    }
+    allIdentical = false;
+    return block;
+  });
+  return allIdentical ? (prev as RichContentBlock[]) : merged;
+}

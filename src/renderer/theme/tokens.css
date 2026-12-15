@@ -29,6 +29,8 @@
   --motion-base: 220ms;
   --motion-enter: 260ms;
   --motion-exit: 140ms;
+  --motion-stream-reveal: 220ms;
+  --motion-stream-block: 180ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
@@ -318,6 +320,8 @@
   --motion-base: 0ms;
   --motion-enter: 0ms;
   --motion-exit: 0ms;
+  --motion-stream-reveal: 0ms;
+  --motion-stream-block: 0ms;
   --duration-fast: 0ms;
   --duration-normal: 0ms;
   --duration-panel: 0ms;
@@ -339,6 +343,8 @@
     --motion-base: 0ms;
     --motion-enter: 0ms;
     --motion-exit: 0ms;
+    --motion-stream-reveal: 0ms;
+    --motion-stream-block: 0ms;
     --duration-fast: 0ms;
     --duration-normal: 0ms;
     --duration-panel: 0ms;

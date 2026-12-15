@@ -21,6 +21,7 @@ import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
+import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { toggleMobileSpeakMessage, useMobileSpeechTtsStore } from '../../features/media/mobileSpeechTts';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -83,7 +84,18 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     !msg.streaming && msg.runId ? s.settledRunActivityByRunId[msg.runId] : undefined,
   );
   const isLiveRow = Boolean(msg.streaming && liveStream && isMobileActiveStreamingStatus(liveStream.status));
+  const concurrentGroupStreams = useRunStreamStore((s) =>
+    msg.streaming && props.groupSessionId ? (s.activeRunsByGroupSession[props.groupSessionId]?.length ?? 1) : 1,
+  );
   const effectiveText = isLiveRow && liveStream ? liveStream.text : msg.text;
+  const revealed = useStreamingReveal(
+    msg.sender.kind === 'bot' ? effectiveText : '',
+    Boolean(msg.sender.kind === 'bot' && isLiveRow),
+    {
+      reduceMotion: theme.reduceMotion,
+    },
+  );
+  const effectiveLiveVisual = isLiveRow || revealed.draining;
   const activitySource = isLiveRow && liveStream ? liveStream : settledActivity;
   const isSpeaking = useMobileSpeechTtsStore((s) => s.status !== 'idle' && s.messageId === msg.id);
 
@@ -441,11 +453,13 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 <StreamingIndicator />
               </View>
             ) : null}
-            {effectiveText.trim() ? (
+            {revealed.text.trim() ? (
               <RichMessageContent
-                text={effectiveText}
+                text={revealed.text}
                 language={language}
-                selectable={!isLiveRow && !isShareSelecting}
+                streaming={revealed.revealing}
+                concurrentStreams={concurrentGroupStreams}
+                selectable={!effectiveLiveVisual && !isShareSelecting}
                 onSubmitA2ui={(input) =>
                   props.onSubmitA2ui({
                     ...input,
@@ -455,8 +469,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                     runId: msg.runId,
                   })
                 }
-                onRootLayout={!isLiveRow && props.trackOutline ? handleContentRootLayout : undefined}
-                onHeadingLayout={!isLiveRow && props.trackOutline ? handleHeadingLayout : undefined}
+                onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
+                onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
               />
             ) : null}
           </>

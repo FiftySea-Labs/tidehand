@@ -894,6 +894,9 @@ async function startDesktopApp() {
             syncTrayState();
             broadcastToWindows({ language });
           },
+          onLocalRunEvent: (event) => {
+            if (!remoteClients?.activeHostId) broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } });
+          },
           diagnostics: {
             logDir: logsDir,
             crashDumpsDir: app.getPath('crashDumps'),

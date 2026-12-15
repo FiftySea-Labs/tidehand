@@ -225,6 +225,20 @@ export function createChatScrollController(options?: {
     timerIds = [];
   }
 
+  function isReducedMotionPreferred(): boolean {
+    if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce') {
+      return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function scrollToBottomNow(target: HTMLElement) {
     programmaticDepth += 1;
     programmaticUntil = Date.now() + 90;
@@ -233,6 +247,38 @@ export function createChatScrollController(options?: {
     } finally {
       programmaticDepth = Math.max(0, programmaticDepth - 1);
     }
+  }
+
+  function smoothFollowBottom(target: HTMLElement, token: number) {
+    let lastAt = performance.now();
+    const step = () => {
+      if (token !== settleToken || element !== target || !state.isPinned()) return;
+      const maxTop = Math.max(0, target.scrollHeight - target.clientHeight);
+      const remaining = maxTop - target.scrollTop;
+      if (
+        remaining <= 1.5 ||
+        isReducedMotionPreferred() ||
+        (target.clientHeight > 0 && remaining > target.clientHeight * 1.2)
+      ) {
+        if (remaining > 0.5) scrollToBottomNow(target);
+        return;
+      }
+      const now = performance.now();
+      const dt = Math.min(48, Math.max(8, now - lastAt));
+      lastAt = now;
+      const delta = Math.max(1.5, remaining * Math.min(1, dt / 65));
+      programmaticDepth += 1;
+      programmaticUntil = Date.now() + 90;
+      try {
+        target.scrollTop = Math.min(maxTop, target.scrollTop + delta);
+      } finally {
+        programmaticDepth = Math.max(0, programmaticDepth - 1);
+      }
+      const nextId = requestAnimationFrame(step);
+      rafIds.push(nextId);
+    };
+    const id = requestAnimationFrame(step);
+    rafIds.push(id);
   }
 
   function findTurnPromptElement(target: HTMLElement, turnId?: string): HTMLElement | null {
@@ -282,7 +328,7 @@ export function createChatScrollController(options?: {
     return activeTurnHeight > target.clientHeight * 0.92;
   }
 
-  function runDecision(decision: ChatScrollDecision, turnId?: string) {
+  function runDecision(decision: ChatScrollDecision, turnId?: string, smoothFollow = false) {
     if (decision === 'none') return;
     if (!element) {
       pendingDecision =
@@ -308,11 +354,15 @@ export function createChatScrollController(options?: {
     }
 
     if (decision === 'follow-tail') {
-      const id = requestAnimationFrame(() => {
-        if (token !== settleToken || element !== target || !state.isPinned()) return;
-        scrollToBottomNow(target);
-      });
-      rafIds.push(id);
+      if (smoothFollow && !isReducedMotionPreferred()) {
+        smoothFollowBottom(target, token);
+      } else {
+        const id = requestAnimationFrame(() => {
+          if (token !== settleToken || element !== target || !state.isPinned()) return;
+          scrollToBottomNow(target);
+        });
+        rafIds.push(id);
+      }
       return;
     }
 
@@ -415,7 +465,7 @@ export function createChatScrollController(options?: {
       const decision = state.onUpdate(enrichedSnapshot);
       notifyPinned();
       if (decision !== 'none') {
-        runDecision(decision, enrichedSnapshot.turnId);
+        runDecision(decision, enrichedSnapshot.turnId, Boolean(enrichedSnapshot.streaming));
       }
     },
 

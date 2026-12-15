@@ -90,19 +90,98 @@
 .md-prose {
   min-width: 0;
 }
-.md-prose.is-streaming-tail > :last-child::after {
-  content: "";
+.md-prose-block {
+  min-width: 0;
+}
+.md-prose > .md-prose-block + .md-prose-block,
+.md-prose > * + * {
+  margin-top: 10px;
+}
+.md-prose-block > * + * {
+  margin-top: 10px;
+}
+.th-stream-chunk {
+  animation: thStreamReveal var(--motion-stream-reveal) var(--ease-out) both;
+}
+.md-prose-block.is-stream-entering {
+  animation: thStreamReveal var(--motion-stream-block) var(--ease-out) both;
+}
+.md-code-block.is-stream-entering,
+.md-table-card.is-stream-entering {
+  animation: thStreamBlockIn var(--motion-stream-block) var(--ease-out) both;
+}
+.th-stream-tail-dot {
   display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 6px;
+  width: 4.5px;
+  height: 4.5px;
+  margin-left: 5px;
   vertical-align: middle;
   border-radius: 50%;
   background: var(--accent);
-  animation: stepPulse 1.1s ease-in-out infinite;
+  animation: thStreamDotBreath 1.3s ease-in-out infinite;
 }
-.md-prose > * + * {
-  margin-top: 10px;
+.th-stream-tail-dot.is-header-dot {
+  margin-left: 7px;
+}
+.th-stream-tail-dot.is-exiting {
+  animation: thStreamDotOut var(--motion-exit) var(--ease-in) forwards;
+}
+@keyframes thStreamReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes thStreamBlockIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes thStreamDotBreath {
+  0%,
+  100% {
+    opacity: 0.32;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+@keyframes thStreamDotOut {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .th-stream-chunk,
+  .md-prose-block.is-stream-entering,
+  .md-code-block.is-stream-entering,
+  .md-table-card.is-stream-entering {
+    animation: none;
+  }
+  .th-stream-tail-dot {
+    animation: none;
+    opacity: 0.65;
+  }
+}
+:root[data-motion="reduce"] .th-stream-chunk,
+:root[data-motion="reduce"] .md-prose-block.is-stream-entering,
+:root[data-motion="reduce"] .md-code-block.is-stream-entering,
+:root[data-motion="reduce"] .md-table-card.is-stream-entering {
+  animation: none;
+}
+:root[data-motion="reduce"] .th-stream-tail-dot {
+  animation: none;
+  opacity: 0.65;
 }
 .md-prose h1,
 .md-prose h2,
